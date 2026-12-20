@@ -96,9 +96,16 @@ export async function initialize(
   }
 
   const config = session.requireConfig();
-  if (config.isAsyncUserInteractionEnabled()) {
-    // Freeze the rollout after authentication and before publishing session tools.
-    await ensureConfigReadyForRequest({ signal: ctx.signal });
+  // Both decisions use the same authenticated QCS snapshot before publishing tools.
+  const readiness = config.isAsyncUserInteractionEnabled()
+    ? await ensureConfigReadyForRequest({ signal: ctx.signal })
+    : undefined;
+  await config.preparePendingSessionTools?.(
+    ctx.signal,
+    'authenticated',
+    readiness,
+  );
+  if (readiness) {
     await config.setAsyncUserInteractionEnabled(
       isAsyncUserInteractionFeatureGateEnabled(),
     );

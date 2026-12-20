@@ -36,12 +36,15 @@ import { sessionManager, type Session } from '@qwen-code/core/sessions';
 import type {
   ThreadCallContext,
   ThreadHost,
+  ThreadSetModelRequest,
   ThreadTerminationReason,
 } from './thread-session/contract/hostContext.js';
 import type {
   ThreadInitializeResult,
   ThreadAddDirectoriesResult,
   ThreadAppliedFlagSettings,
+  ThreadReloadSkillsResult,
+  ThreadSkillsDialog,
   ThreadGoalResult,
   ThreadInterruptResult,
   ThreadMcpReloadOutcome,
@@ -58,7 +61,7 @@ import type {
 import type { ThreadResumeData } from './thread-session/contract/threadResumeData.js';
 import type { ThreadForkRequest } from './thread-session/contract/threadOpenRequest.js';
 import type { ThreadSession } from './thread-session/threadSession.js';
-import { SessionPhaseLog } from './thread-session/phase-log/sessionPhaseLog.js';
+import { SessionPhaseLog } from './thread-session/telemetry/sessionPhaseLog.js';
 import type { CliArgs } from '../config/config.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -413,7 +416,7 @@ export class ThreadManager {
     } finally {
       this.opening.delete(sessionId);
     }
-    // open 的外层 run() 已收尾，此时归还恢复读取名额；空闲期不再占用或受 60s 时限约束。
+    // open 的外层 run() 已结束，归还恢复读取名额，供其他会话使用。
     session.releaseResumeLease();
 
     const generation = (this.lastGeneration.get(sessionId) ?? 0) + 1;
@@ -797,13 +800,7 @@ export class ThreadManager {
   async setModel(
     ctx: ThreadCallContext,
     sessionId: string,
-    request: {
-      model?: string;
-      reasoningEffort?: string | null;
-      contextWindow?: unknown;
-      /** ACP 的模型选择要写回设置；SDK 的会话级切换是临时的。 */
-      persisted?: boolean;
-    },
+    request: ThreadSetModelRequest,
   ): Promise<void> {
     return this.requireSession(sessionId).setModel(ctx, request);
   }
@@ -957,8 +954,15 @@ export class ThreadManager {
   async reloadSkills(
     ctx: ThreadCallContext,
     sessionId: string,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<ThreadReloadSkillsResult> {
     return this.requireSession(sessionId).reloadSkills(ctx);
+  }
+
+  async getSkillsDialog(
+    ctx: ThreadCallContext,
+    sessionId: string,
+  ): Promise<ThreadSkillsDialog> {
+    return this.requireSession(sessionId).getSkillsDialog(ctx);
   }
 
   async setProxy(
@@ -1063,12 +1067,10 @@ export class ThreadManager {
     _ctx: ThreadCallContext,
     sessionId: string,
     options: {
-      readonly plugins?: boolean;
       readonly serverNames?: readonly string[];
     } = {},
   ): Promise<unknown> {
     return this.dispatchMcp(sessionId, 'mcp_reload', {
-      plugins: options.plugins === true,
       ...(options.serverNames !== undefined
         ? { serverNames: options.serverNames }
         : {}),
@@ -1077,7 +1079,6 @@ export class ThreadManager {
 
   async reloadMcpForAllSessions(
     options: {
-      readonly plugins?: boolean;
       readonly serverNames?: readonly string[];
       readonly enterprise?: { targets?: readonly ManagedMcpRefreshTarget[]; assertCurrent: () => void };
     } = {},
@@ -1090,7 +1091,6 @@ export class ThreadManager {
           return manager ? reloadSessionMcpServers(manager.getContext() as unknown as Config, options, options.enterprise) : Promise.resolve(missingMcpResult('mcp_reload'));
         }
         return this.dispatchMcp(sessionId, 'mcp_reload', {
-          plugins: options.plugins === true,
           ...(options.serverNames !== undefined
             ? { serverNames: options.serverNames }
             : {}),
@@ -1156,15 +1156,20 @@ export class ThreadManager {
   }
 
   async listMcpResources(
-    _ctx: ThreadCallContext,
+    ctx: ThreadCallContext,
     sessionId: string,
     serverName: string,
     cursor?: string,
   ): Promise<unknown> {
-    return this.dispatchMcp(sessionId, 'mcp_list_resources', {
-      serverName,
-      cursor,
-    });
+    return this.dispatchMcp(
+      sessionId,
+      'mcp_list_resources',
+      {
+        serverName,
+        cursor,
+      },
+      ctx.signal,
+    );
   }
 
   async readMcpResource(
@@ -1182,6 +1187,52 @@ export class ThreadManager {
       },
       ctx.signal,
     );
+  }
+
+  async subscribeMcpResource(
+    ctx: ThreadCallContext,
+    sessionId: string,
+    serverName: string,
+    uri: string,
+  ): Promise<unknown> {
+    return this.dispatchMcp(
+      sessionId,
+      'mcp_subscribe_resource',
+      {
+        serverName,
+        uri,
+      },
+      ctx.signal,
+    );
+  }
+
+  async unsubscribeMcpResource(
+    ctx: ThreadCallContext,
+    sessionId: string,
+    serverName: string,
+    uri: string,
+  ): Promise<unknown> {
+    return this.dispatchMcp(
+      sessionId,
+      'mcp_unsubscribe_resource',
+      {
+        serverName,
+        uri,
+      },
+      ctx.signal,
+    );
+  }
+
+  async deliverSdkMcpMessage(
+    _ctx: ThreadCallContext,
+    sessionId: string,
+    serverName: string,
+    message: unknown,
+  ): Promise<unknown> {
+    return this.dispatchMcp(sessionId, 'mcp_message', {
+      serverName,
+      message,
+    });
   }
 
   async callMcpTool(
@@ -1273,22 +1324,44 @@ export class ThreadManager {
     serverId: string,
     toolName: string,
     args: Record<string, unknown>,
+    options?: {
+      readonly signal?: AbortSignal;
+      readonly _meta?: Record<string, unknown>;
+    },
   ): ReturnType<DaemonMcpService['callTool']> {
-    return this.mcpAdmin.callTool(serverId, toolName, args);
+    return this.mcpAdmin.callTool(serverId, toolName, args, options);
   }
 
   listMcpServerResources(
     serverId: string,
     cursor?: string,
+    options?: { readonly signal?: AbortSignal },
   ): ReturnType<DaemonMcpService['listResources']> {
-    return this.mcpAdmin.listResources(serverId, cursor);
+    return this.mcpAdmin.listResources(serverId, cursor, options);
   }
 
   readMcpServerResource(
     serverId: string,
     uri: string,
+    options?: { readonly signal?: AbortSignal },
   ): ReturnType<DaemonMcpService['readResource']> {
-    return this.mcpAdmin.readResource(serverId, uri);
+    return this.mcpAdmin.readResource(serverId, uri, options);
+  }
+
+  subscribeMcpServerResource(
+    serverId: string,
+    uri: string,
+    options?: { readonly signal?: AbortSignal },
+  ): ReturnType<DaemonMcpService['subscribeResource']> {
+    return this.mcpAdmin.subscribeResource(serverId, uri, options);
+  }
+
+  unsubscribeMcpServerResource(
+    serverId: string,
+    uri: string,
+    options?: { readonly signal?: AbortSignal },
+  ): ReturnType<DaemonMcpService['unsubscribeResource']> {
+    return this.mcpAdmin.unsubscribeResource(serverId, uri, options);
   }
 
   authMcpServer(
@@ -1306,7 +1379,7 @@ export class ThreadManager {
 
   private sessionMcpManager(sessionId: string): SessionMcpManager | undefined {
     return (
-      this.sessions.get(sessionId)?.session.getMcpClientManager?.() ??
+      this.sessions.get(sessionId)?.session.getSessionMcpManager?.() ??
       this.params.mcpManager?.getSession(sessionId)
     );
   }
@@ -1508,6 +1581,7 @@ export class ThreadManager {
         );
       }
       const fork = await createForkTranscript({
+        sourceRepository: this.get(request.fork.sourceSessionId)?.getForkSourceRepository(),
         sourcePath: request.fork.sourceTranscriptPath,
         sessionMirror: request.cliArgs.sessionMirror,
         sourceSessionId: request.fork.sourceSessionId,

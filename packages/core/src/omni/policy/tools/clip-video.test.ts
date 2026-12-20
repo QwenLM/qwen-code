@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../../../code-mode/tool-call-runtime.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -114,7 +115,10 @@ describe('OmniClipVideoTool', () => {
 
   it('cuts [startSec, startSec+durationSec] with a frame-accurate re-encode', async () => {
     probe({ durationMs: 63_000 });
-    const { result, signal } = await run({ startSec: 10, durationSec: 15 });
+    const { result, signal } = await runWithToolCallSource(
+      { kind: 'code_mode' },
+      () => run({ startSec: 10, durationSec: 15 }),
+    );
 
     expect(mocks.probeMediaMetadata).toHaveBeenCalledWith(
       inputPath,
@@ -151,6 +155,9 @@ describe('OmniClipVideoTool', () => {
     );
 
     expect(result.error).toBeUndefined();
+    expect(result.codeModeData).toEqual({
+      fields: { outputFiles: [outputPath] },
+    });
     expect(result.llmContent).toContain(`Output file: ${outputPath}`);
     expect(result.llmContent).toContain('Use read_file');
     expect(result.artifacts).toEqual([

@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
@@ -24,6 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -92,6 +95,18 @@ class ConsolidatedActionStoreTest {
         assertThatThrownBy(() -> admit("key4", "request4", response("deny"))).isInstanceOf(ManagedAgentException.class);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation WHERE operation_kind='ACTION_RESPONSE'", Long.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE namespace='ACTION_DECISION'", Long.class)).isEqualTo(1);
+    }
+
+    @Test
+    void admissionRecordsTheCallersTraceContext() {
+        String traceparent = "00-11111111111111111111111111111111-2222222222222222-01";
+        ManagedTracer tracer = mock(ManagedTracer.class);
+        when(tracer.currentContext()).thenReturn(Optional.of(TraceContext.parse(traceparent, "tenant=alpha")));
+        actions.configureTracer(tracer);
+        admit("key1", "request1", response("allow"));
+        assertThat(jdbc.queryForMap("SELECT traceparent, tracestate FROM ma_operation WHERE operation_kind='ACTION_RESPONSE'"))
+                .containsEntry("traceparent", traceparent)
+                .containsEntry("tracestate", "tenant=alpha");
     }
 
     @Test

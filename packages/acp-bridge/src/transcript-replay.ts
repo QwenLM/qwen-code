@@ -53,6 +53,8 @@ import {
 } from '@qwen-code/qwen-code-core/goalWire';
 // Type-only (erased): this module ships in the browser replay bundle.
 import type {
+  AgentMentionRemoteTarget,
+  AgentMessageTokenUsage,
   QwenAgentMessageMeta,
   SessionAgentAuthor,
   SessionAgentStep,
@@ -111,6 +113,8 @@ export interface TranscriptReplayStateV1 {
 
 export interface TranscriptReplayToolMetadata {
   readonly title: string;
+  /** Present when the producer knows whether this title is machine text. */
+  readonly titleIsMachine?: boolean;
   readonly locations: readonly ToolCallLocation[];
   readonly kind: ToolKind;
 }
@@ -329,6 +333,7 @@ const AGENT_TERMINAL_STATUSES: ReadonlySet<string> = new Set([
   'failed',
   'cancelled',
   'offline',
+  'indeterminate',
 ] satisfies SessionAgentTerminalStatus[]);
 
 /** `SubagentValidator`'s name constraint, re-checked on the replay side. */
@@ -377,6 +382,73 @@ function parseAgentSteps(value: unknown): SessionAgentStep[] | undefined {
   return steps.length > 0 ? steps : undefined;
 }
 
+function parseAgentTimestamp(value: unknown): string | number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === 'string' && value.length > 0 && value.length <= 64) {
+    return value;
+  }
+  return undefined;
+}
+
+function parseAgentMessageUsage(
+  value: unknown,
+): AgentMessageTokenUsage | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  const out: AgentMessageTokenUsage = {};
+  const keys = [
+    'inputTokens',
+    'outputTokens',
+    'totalTokens',
+    'thoughtTokens',
+    'cachedReadTokens',
+  ] as const;
+  let hasField = false;
+  for (const key of keys) {
+    const raw = value[key];
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+      out[key] = raw;
+      hasField = true;
+    }
+  }
+  return hasField ? out : undefined;
+}
+
+function parseAgentRemoteTarget(
+  value: unknown,
+): AgentMentionRemoteTarget | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (
+    typeof value['targetKey'] !== 'string' ||
+    value['targetKey'].length === 0 ||
+    typeof value['displayName'] !== 'string' ||
+    value['displayName'].length === 0
+  ) {
+    return undefined;
+  }
+  return {
+    targetKey: value['targetKey'],
+    displayName: value['displayName'],
+    ...(typeof value['remoteSessionId'] === 'string' &&
+    value['remoteSessionId'].length > 0
+      ? { remoteSessionId: value['remoteSessionId'] }
+      : {}),
+    ...(typeof value['remotePromptId'] === 'string' &&
+    value['remotePromptId'].length > 0
+      ? { remotePromptId: value['remotePromptId'] }
+      : {}),
+    ...(typeof value['workspaceCwd'] === 'string' &&
+    value['workspaceCwd'].length > 0
+      ? { workspaceCwd: value['workspaceCwd'] }
+      : {}),
+    ...(typeof value['instanceLabel'] === 'string' &&
+    value['instanceLabel'].length > 0
+      ? { instanceLabel: value['instanceLabel'] }
+      : {}),
+  };
+}
+
 export interface AgentRecordTranscriptUpdateInput {
   /** uuid of the `agent_message` / `agent_mention` record. */
   readonly recordId: string;
@@ -384,6 +456,8 @@ export interface AgentRecordTranscriptUpdateInput {
   /** The record's `systemPayload`; validated here. */
   readonly payload: unknown;
   readonly timestamp?: string | number;
+  /** Durable idempotency key persisted on the record, when known. */
+  readonly recordKey?: string;
 }
 
 /**
@@ -405,6 +479,14 @@ export function createAgentRecordTranscriptUpdate(
   if (!payload || typeof payload['displayText'] !== 'string') return undefined;
   const displayText = payload['displayText'];
   const author = parseAgentAuthor(payload['author']);
+  const recordKey =
+    typeof input.recordKey === 'string' && input.recordKey.length > 0
+      ? input.recordKey
+      : undefined;
+  const includeInModelContext =
+    typeof payload['includeInModelContext'] === 'boolean'
+      ? payload['includeInModelContext']
+      : undefined;
   if (input.subtype === 'agent_message') {
     const runId =
       typeof payload['runId'] === 'string' && payload['runId'].length > 0
@@ -420,11 +502,30 @@ export function createAgentRecordTranscriptUpdate(
         ? payload['error']
         : undefined;
     const steps = parseAgentSteps(payload['steps']);
+    const nativeSessionId =
+      typeof payload['nativeSessionId'] === 'string' &&
+      payload['nativeSessionId'].length > 0
+        ? payload['nativeSessionId']
+        : undefined;
+    const triggerRecordId =
+      typeof payload['triggerRecordId'] === 'string' &&
+      payload['triggerRecordId'].length > 0
+        ? payload['triggerRecordId']
+        : undefined;
     const totalTokens =
       typeof payload['totalTokens'] === 'number' &&
       Number.isFinite(payload['totalTokens'])
         ? payload['totalTokens']
         : undefined;
+    const startedAt = parseAgentTimestamp(payload['startedAt']);
+    const endedAt = parseAgentTimestamp(payload['endedAt']);
+    const durationMs =
+      typeof payload['durationMs'] === 'number' &&
+      Number.isFinite(payload['durationMs']) &&
+      payload['durationMs'] >= 0
+        ? payload['durationMs']
+        : undefined;
+    const usage = parseAgentMessageUsage(payload['usage']);
     // A failed run can end with no reply text; show why instead of nothing.
     // TODO(multi-agent): UI copy for an empty failed reply is a placeholder.
     const squadOutcome =
@@ -443,13 +544,21 @@ export function createAgentRecordTranscriptUpdate(
     if (text.length === 0) return undefined;
     const agentMeta: QwenAgentMessageMeta = {
       kind: 'agent_message',
+      ...(recordKey ? { recordId: input.recordId, recordKey } : {}),
       ...(author ? { author } : {}),
       ...(runId ? { runId } : {}),
       ...(status ? { status } : {}),
       ...(error ? { error } : {}),
       ...(steps ? { steps } : {}),
+      ...(nativeSessionId ? { nativeSessionId } : {}),
+      ...(triggerRecordId ? { triggerRecordId } : {}),
       ...(totalTokens !== undefined ? { totalTokens } : {}),
+      ...(startedAt !== undefined ? { startedAt } : {}),
+      ...(endedAt !== undefined ? { endedAt } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(usage ? { usage } : {}),
       ...(squadOutcome ? { squadOutcome } : {}),
+      ...(includeInModelContext === false ? { includeInModelContext } : {}),
     };
     return createTranscriptMessageUpdate({
       role: 'assistant',
@@ -483,8 +592,10 @@ export function createAgentRecordTranscriptUpdate(
   const sentTo = isObjectRecord(payload['sentTo'])
     ? payload['sentTo']
     : undefined;
+  const remoteTarget = parseAgentRemoteTarget(payload['remoteTarget']);
   const mentionMeta: QwenAgentMessageMeta = {
     kind: 'agent_mention',
+    ...(recordKey ? { recordId: input.recordId, recordKey } : {}),
     mentionedAgentIds,
     ...(sentTo &&
     typeof sentTo['sessionId'] === 'string' &&
@@ -499,9 +610,11 @@ export function createAgentRecordTranscriptUpdate(
           },
         }
       : {}),
+    ...(remoteTarget ? { remoteTarget } : {}),
     ...(mentionedSquadIds.length > 0 ? { mentionedSquadIds } : {}),
     ...(mentionError ? { error: mentionError } : {}),
     ...(author ? { author } : {}),
+    ...(includeInModelContext === false ? { includeInModelContext } : {}),
   };
   return createTranscriptMessageUpdate({
     role: 'user',
@@ -575,9 +688,24 @@ export function createTranscriptUsageUpdate(
         }
       : {}),
   };
+  // ACP's usage fields are numeric, so an unreported side is sent as 0. The
+  // marker keeps "not reported" distinguishable from a measured zero for
+  // readers that chart or rank per-request usage.
+  const usageMissing = [
+    ...(finiteNumber(usageMetadata.promptTokenCount) === undefined
+      ? ['input']
+      : []),
+    ...(finiteNumber(usageMetadata.candidatesTokenCount) === undefined
+      ? ['output']
+      : []),
+  ];
   const meta = buildUpdateMeta({
     ...options,
-    extra: { usage, ...(options.extra ?? {}) },
+    extra: {
+      usage,
+      ...(usageMissing.length > 0 ? { usageMissing } : {}),
+      ...(options.extra ?? {}),
+    },
   });
   return {
     sessionUpdate: 'agent_message_chunk',
@@ -938,7 +1066,8 @@ function parseTelemetryTiming(
       ? payload['uiEvent']
       : undefined
     : undefined;
-  if (!uiEvent) return undefined;
+  // Classifier API metrics are replayed into session stats only.
+  if (!uiEvent || uiEvent['permission_classifier'] === true) return undefined;
   const eventName = uiEvent['event.name'];
   if (
     eventName !== EVENT_API_RESPONSE &&
@@ -1044,6 +1173,9 @@ export function createTranscriptToolCallStartUpdate(
         provenance: provenance.provenance,
         ...(provenance.serverId ? { serverId: provenance.serverId } : {}),
         ...(options.extra ?? {}),
+        ...(options.metadata.titleIsMachine !== undefined
+          ? { titleIsMachine: options.metadata.titleIsMachine }
+          : {}),
       },
     }),
   } as SessionUpdate;
@@ -1402,6 +1534,9 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         subtype: record.subtype,
         payload: record.systemPayload,
         timestamp: record.timestamp,
+        ...(typeof record.externalRecordKey === 'string'
+          ? { recordKey: record.externalRecordKey }
+          : {}),
       });
       if (update) yield emit(update);
       return;
@@ -1867,7 +2002,12 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           ...meta,
           extra: {
             qwenDiscreteMessage: true,
-            promptCancelled: { promptId, cancelledAt, elapsedMs },
+            promptCancelled: {
+              promptId,
+              cancelledAt,
+              elapsedMs,
+              ...(payload['cancelReason'] === 'user' ? { reason: 'user' } : {}),
+            },
           },
         }),
       );

@@ -57,7 +57,7 @@ it('hands the bounded candidate to Manager and releases admission when open fail
       }),
     );
     expect(attempt.signal.aborted).toBe(true);
-    const next = await beginResumeRead({ limits: { timeoutMs: 100 } });
+    const next = await beginResumeRead({ signal: AbortSignal.timeout(100) });
     next.finish();
   } finally {
     attempt.finish();
@@ -135,6 +135,8 @@ it.each(['open', 'afterResponse', 'shutdown', 'success'])(
     vi.spyOn(lifecycle, 'currentConfig').mockReturnValue({
       getEffectiveQuestion: () => '',
       getSessionPersistence: () => true,
+      getModelProviderManager: () => ({ listModels: async () => [] }),
+      reconcileModelWithListedModels: async () => {},
     });
     try {
       if (stage === 'success') {

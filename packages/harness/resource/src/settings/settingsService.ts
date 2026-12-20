@@ -27,6 +27,7 @@ import {
   type SettingsFileChangeEvent,
   type UserSettingsSource,
 } from './settingsFileSource.js';
+import { parse } from 'comment-json';
 import stripJsonComments from 'strip-json-comments';
 import { isSettingsObject, mergeDefinedSettings } from './mergeSettings.js';
 import type {
@@ -58,25 +59,34 @@ interface ReadResult {
 function empty(path: string): ReadResult {
   return { file: { path, settings: {}, originalSettings: {} }, errors: [] };
 }
-function readSettings(path: string, source?: SettingsFileSource): ReadResult {
+function readSettings(
+  path: string,
+  source?: SettingsFileSource,
+  rejectInvalid = false,
+): ReadResult {
   const result = empty(path);
   try {
     const rawJson = source ? source.read() : readFileSync(path, 'utf8');
     if (rawJson === undefined) return result;
     const text = rawJson.replace(/^\uFEFF/, '');
-    const value: unknown = JSON.parse(stripJsonComments(text));
+    let value: unknown;
+    try {
+      value = JSON.parse(stripJsonComments(text));
+    } catch {
+      // Accept JSONC trailing commas as the locked writer does.
+      value = parse(text, null, true);
+    }
     if (!isSettingsObject(value))
       throw new Error('Settings must be a JSON object.');
     result.file.settings = value;
     result.file.rawJson = rawJson;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      const message = error instanceof Error ? error.message : String(error);
+      if (rejectInvalid)
+        throw new Error(`Failed to read settings from ${path}: ${message}`);
       result.file.loadRejected = true;
-      result.errors.push({
-        path,
-        severity: 'warning',
-        message: error instanceof Error ? error.message : String(error),
-      });
+      result.errors.push({ path, severity: 'warning', message });
     }
   }
   return result;
@@ -267,22 +277,31 @@ export class SettingsService {
     this.initialized = true;
   }
 
-  /**
-   * 企业托管策略的只读投影。策略文件与普通设置文件形状不同，不参与 merge；
-   * 读取失败按“无策略”处理，坏文件不会放宽限制（由调用方保留 last-known）。
-   */
-  getPolicySettings(): { path: string; value: Record<string, unknown> } | undefined {
-    this.assertAvailable();
-    if (!this.policySettingsPath) return undefined;
-    const result = readSettings(this.policySettingsPath);
-    if (result.file.loadRejected || !result.file.rawJson) return undefined;
-    return {
-      path: this.policySettingsPath,
-      value: result.file.settings as Record<string, unknown>,
-    };
+  /** Fresh, unmerged settings values for callers already holding a scope transaction. */
+  static readFile(path: string): SettingsValues {
+    return readSettings(path, undefined, true).file.settings;
   }
 
-  private resolveEnvironment(values: SettingsValues): SettingsValues {
+  /**
+   * 企业托管策略的只读投影。默认由调用方保留上次有效策略；
+   * 需要严格校验的调用可以拒绝读取失败的策略文件。
+   */
+  getPolicySettings({ rejectInvalid = false } = {}): {
+    path: string;
+    value: SettingsValues;
+  } | undefined {
+    this.assertAvailable();
+    if (!this.policySettingsPath) return undefined;
+    const result = readSettings(
+      this.policySettingsPath,
+      undefined,
+      rejectInvalid,
+    );
+    if (!result.file.rawJson) return undefined;
+    return { path: this.policySettingsPath, value: result.file.settings };
+  }
+
+  resolveEnvironment(values: SettingsValues): SettingsValues {
     return resolveEnvVarsInObject(values, {
       rootSkipKeys: new Set(['hooks']),
       customEnv: this.context.environment as Record<string, string> | undefined,

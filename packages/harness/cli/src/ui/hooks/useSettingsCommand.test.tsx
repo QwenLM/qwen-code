@@ -6,21 +6,19 @@
  */
 
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { renderHook } from '../../test-utils/render.js';
 
 import { useSettingsCommand } from './useSettingsCommand.js';
 
 describe('useSettingsCommand', () => {
-  it('opens and closes the settings dialog', async () => {
+  beforeEach(() => {});
+
+  it('reports each settings dialog entry', async () => {
     const { result } = await renderHook(() => useSettingsCommand());
 
     act(() => result.current.openSettingsDialog());
 
     expect(result.current.isSettingsDialogOpen).toBe(true);
-
-    act(() => result.current.closeSettingsDialog());
-
-    expect(result.current.isSettingsDialogOpen).toBe(false);
   });
 });

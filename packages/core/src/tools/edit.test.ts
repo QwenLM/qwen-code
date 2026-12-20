@@ -30,6 +30,7 @@ vi.mock('../telemetry/loggers.js', () => ({
   logFileOperation: vi.fn(),
 }));
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import type { Mock } from 'vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { EditToolParams } from './edit.js';
@@ -96,6 +97,7 @@ describe('EditTool', () => {
   let baseLlmClient: any;
   let fileReadCache: FileReadCache;
   let mockFileHistoryService: { trackEdit: ReturnType<typeof vi.fn> };
+  let commitAttributionService: CommitAttributionService;
   let fsService: StandardFileSystemService;
 
   beforeEach(() => {
@@ -107,6 +109,7 @@ describe('EditTool', () => {
     fs.mkdirSync(rootDir);
     fileReadCache = new FileReadCache();
     mockFileHistoryService = { trackEdit: vi.fn() };
+    commitAttributionService = new CommitAttributionService();
     fsService = new StandardFileSystemService();
     llmClient = { generateJson: mockGenerateJson };
     baseLlmClient = { generateJson: vi.fn() };
@@ -157,6 +160,7 @@ describe('EditTool', () => {
       getFileReadCache: () => fileReadCache,
       getFileReadCacheDisabled: vi.fn().mockReturnValue(false),
       getFileHistoryService: () => mockFileHistoryService,
+      getCommitAttributionService: () => commitAttributionService,
       isRecordArtifactEnabled: vi.fn().mockReturnValue(false),
     } as unknown as Config;
 
@@ -1107,6 +1111,18 @@ describe('EditTool', () => {
     describe('deleting text that ends a line', () => {
       it.each([
         {
+          name: 'replace_all leaves a blank line for mixed literal matches',
+          content: 'foo();\nxfoo();\n',
+          params: { old_string: 'foo();', new_string: '', replace_all: true },
+          expected: '\nx\n',
+        },
+        {
+          name: 'fuzzy line deletion leaves an inline copy untouched',
+          content: 'foo \nx foo \n',
+          params: { old_string: 'foo  ', new_string: '', replace_all: true },
+          expected: 'x foo \n',
+        },
+        {
           name: 'a trailing comment keeps its line break',
           content: 'const a = 1; // TODO\nconst b = 2;\n',
           params: { old_string: ' // TODO', new_string: '' },
@@ -1130,7 +1146,9 @@ describe('EditTool', () => {
       it('rejects an ambiguous deletion instead of deleting the line', async () => {
         seedFile(filePath, 'foo(); // x\nfoo();\n');
         const result = await run(edit(filePath, 'foo();', ''));
-        expect(result.error).toBeDefined();
+        expect(result.error?.type).toBe(
+          ToolErrorType.EDIT_EXPECTED_OCCURRENCE_MISMATCH,
+        );
         expect(readText(filePath)).toBe('foo(); // x\nfoo();\n');
       });
     });
@@ -1228,6 +1246,21 @@ describe('EditTool', () => {
             kind: 'file',
             workspacePath: 'notes/summary.md',
           }),
+        ]);
+        expect(result.artifacts?.[0]).not.toHaveProperty('updateOnly');
+      });
+
+      it('registers an edited text deliverable when explicitly requested', async () => {
+        const file = path.join(rootDir, 'invitation.txt');
+        seedFile(file, '10:00');
+
+        const result = await run(
+          edit(file, '10:00', '14:00', { record_as_artifact: true }),
+        );
+
+        expect(result.llmContent).toContain('automatically recorded');
+        expect(result.artifacts).toMatchObject([
+          { workspacePath: 'invitation.txt', kind: 'file' },
         ]);
         expect(result.artifacts?.[0]).not.toHaveProperty('updateOnly');
       });
@@ -1356,10 +1389,6 @@ describe('EditTool', () => {
     // tests for `recordEdit` exist; these guard the wiring at the tool
     // boundary (e.g. someone moving the call out of the success path).
     describe('commit-attribution wiring', () => {
-      beforeEach(() => {
-        CommitAttributionService.resetInstance();
-      });
-
       it('records AI-originated edits in the attribution service', async () => {
         const updated = 'new line';
         // Prior-read enforcement (origin/main #3774) requires the file
@@ -1369,7 +1398,7 @@ describe('EditTool', () => {
         await run(edit(filePath));
 
         const attribution =
-          CommitAttributionService.getInstance().getFileAttribution(filePath);
+          commitAttributionService.getFileAttribution(filePath);
         expect(attribution).toBeDefined();
         // The exact char count is a computeCharContribution detail; only
         // assert the entry exists with a positive contribution.
@@ -1384,7 +1413,7 @@ describe('EditTool', () => {
         await run(edit(filePath, 'old', 'new', { modified_by_user: true }));
 
         expect(
-          CommitAttributionService.getInstance().getFileAttribution(filePath),
+          commitAttributionService.getFileAttribution(filePath),
         ).toBeUndefined();
       });
     });
@@ -1478,9 +1507,12 @@ describe('EditTool', () => {
     it('should successfully replace multiple occurrences when replace_all is true', async () => {
       seedFile(filePath, 'old text\nold text\nold text');
 
-      const result = await run(
-        edit(filePath, 'old', 'new', { replace_all: true }),
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run(edit(filePath, 'old', 'new', { replace_all: true })),
       );
+      expect(result.codeModeData).toEqual({
+        fields: { created: false, replacements: 3 },
+      });
 
       expect(result.llmContent).toBe(`The file: ${filePath} has been updated.`);
       expect(result.llmContent).not.toMatch(/Showing lines/);
@@ -2454,8 +2486,14 @@ describe('EditTool', () => {
         vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '0');
         const memoryFile = path.join(getAutoMemoryRoot(rootDir), 'notes.md');
         fs.mkdirSync(path.dirname(memoryFile), { recursive: true });
-        seedFile(memoryFile, 'v1\ntarget\n');
-        modifyExternally(memoryFile, 'v2\ntarget\n');
+        seedFile(
+          memoryFile,
+          '---\nname: Notes\ntype: project\n---\nv1\ntarget\n',
+        );
+        modifyExternally(
+          memoryFile,
+          '---\nname: Notes\ntype: project\n---\nv2\ntarget\n',
+        );
         const allowed = await run(edit(memoryFile, 'target', 'updated'));
         expect(allowed.error).toBeUndefined();
         const privateFile = path.join(tempDir, 'memory-base', 'settings.json');

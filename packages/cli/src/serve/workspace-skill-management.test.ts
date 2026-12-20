@@ -4,10 +4,10 @@ import * as path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 
 import archiver from 'archiver';
-import { Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { ZipFile, type Entry } from 'yauzl';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 import {
   deleteWorkspaceSkill,
   installWorkspaceSkill,

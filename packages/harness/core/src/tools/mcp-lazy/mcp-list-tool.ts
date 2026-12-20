@@ -8,8 +8,9 @@
 import type { Config } from '../../config/config.js';
 import { defineDeclarativeTool } from '../define-tool.js';
 import { Kind } from '../tools.js';
-
+import { bucketMcpListResultCount } from './telemetry.js';
 import { MCP_LIST_TOOL_NAME } from './constants.js';
+import { recordDiscovery, recordSearchResults } from '../discovery-stats.js';
 import {
   DEFAULT_SEARCH_LIMIT,
   ToolSearchIndex,
@@ -26,7 +27,7 @@ interface McpListParams {
   includeDescription?: boolean;
 }
 
-type McpManager = NonNullable<ReturnType<Config['getMcpClientManager']>>;
+type McpManager = NonNullable<ReturnType<Config['getSessionMcpManager']>>;
 type McpEntry = ReturnType<McpManager['getLazyDiscoveredMcpTools']>[number];
 interface SearchableEntry extends SearchableTool {
   entry: McpEntry;
@@ -138,7 +139,7 @@ export const McpListTool = defineDeclarativeTool<
   },
   isConcurrencySafe: () => true,
   execute: async (params, ctx, config) => {
-    const manager = config.getMcpClientManager();
+    const manager = config.getSessionMcpManager();
     if (ctx.extensionExecutionRawRecord) {
       Object.assign(
         ctx.extensionExecutionRawRecord,
@@ -163,6 +164,15 @@ export const McpListTool = defineDeclarativeTool<
       return {
         llmContent: JSON.stringify({ tools: [], total: 0 }),
         returnDisplay: 'No MCP client manager available.',
+        data: {
+          mcp_operation: 'list',
+          mcp_invocation_path: 'lazy',
+          mcp_operation_outcome: 'manager_unavailable',
+          mcp_list_keyword_used: Boolean(params.keyword?.trim()),
+          mcp_list_include_description:
+            params.includeDescription === true,
+          mcp_list_result_count_bucket: '0',
+        },
       };
     }
     const server = params.server?.trim();
@@ -184,6 +194,15 @@ export const McpListTool = defineDeclarativeTool<
         ? entries.filter((entry) => entry.serverName === listServer)
         : entries;
 
+    const sessionId = ctx.sessionId ?? config.getSessionId();
+    if (keyword)
+      recordSearchResults(
+        sessionId,
+        filtered.map((entry) => entry.qualifiedName),
+        ctx.promptId,
+      );
+    else recordDiscovery(sessionId, ctx.promptId);
+
     const tools = filtered.map((e) =>
       includeDesc
         ? { name: e.qualifiedName, description: e.description ?? '' }
@@ -202,6 +221,16 @@ export const McpListTool = defineDeclarativeTool<
     return {
       llmContent: JSON.stringify(payload),
       returnDisplay: `Found ${tools.length} MCP tool${tools.length === 1 ? '' : 's'}${server ? ` on ${server}` : ''}${keyword ? ` matching "${keyword}"` : ''}.`,
+      data: {
+        mcp_operation: 'list',
+        mcp_invocation_path: 'lazy',
+        mcp_operation_outcome:
+          tools.length === 0 ? 'empty_result' : 'success',
+        mcp_list_keyword_used: Boolean(keyword),
+        mcp_list_server_used: Boolean(server),
+        mcp_list_include_description: includeDesc,
+        mcp_list_result_count_bucket: bucketMcpListResultCount(tools.length),
+      },
     };
   },
 });

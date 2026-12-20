@@ -1,4 +1,4 @@
-import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
+import { isShellResultDisplay } from '../../../utils/shell-result-display';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckIcon,
@@ -8,6 +8,7 @@ import {
   LoaderCircleIcon,
 } from 'lucide-react';
 import type { ACPToolCall } from '../../../adapters/types';
+import { backgroundShellTaskId } from '../../../adapters/toolClassification';
 import { useSharedNow } from '../../../hooks/useSharedNow';
 import { parseShellLiveOutput } from './shellLiveOutput';
 import { formatElapsed } from './toolDisplay';
@@ -148,6 +149,9 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                   : 'shell.result.completed',
               );
 
+  const documentTaskId = documentMode && backgroundShellTaskId(tool);
+  if (documentTaskId) return `${t('tasks.kind.shell')} · ${documentTaskId}`;
+
   if (documentMode && !result) {
     return (
       <div className={styles.expandedCard}>
@@ -157,7 +161,10 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
           </span>
         </div>
         <div className={styles.expandedCardBody}>
-          <pre className={styles.expandedOutput}>
+          <pre
+            className={styles.expandedOutput}
+            dir={output ? 'ltr' : undefined}
+          >
             {output ? sanitizeControlChars(output) : emptyOutput}
           </pre>
         </div>
@@ -200,7 +207,10 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
           <div className={styles.shellSection}>
             <details open>
               <summary>{t('shell.result.command')}</summary>
-              <pre className={`${styles.expandedOutput} ${styles.shellOutput}`}>
+              <pre
+                className={`${styles.expandedOutput} ${styles.shellOutput}`}
+                dir="ltr"
+              >
                 {sanitizeControlChars(command)}
               </pre>
             </details>
@@ -238,6 +248,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                   el.scrollHeight - el.scrollTop - el.clientHeight < 24;
               }}
               className={`${styles.expandedOutput} ${styles.shellOutput}`}
+              dir={output ? 'ltr' : undefined}
             >
               {output
                 ? segments?.map((seg, i) => (
@@ -276,7 +287,10 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
         {result && result.notices.length > 0 && (
           <details className={styles.shellDetails} open>
             <summary>{t('shell.result.notices')}</summary>
-            <pre className={`${styles.expandedOutput} ${styles.shellOutput}`}>
+            <pre
+              className={`${styles.expandedOutput} ${styles.shellOutput}`}
+              dir="ltr"
+            >
               {sanitizeControlChars(result.notices.join('\n\n'))}
             </pre>
           </details>
@@ -287,7 +301,9 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
           </div>
         )}
         {result?.error && (
-          <pre className={styles.shellFailure}>{result.error}</pre>
+          <pre className={styles.shellFailure} dir="ltr">
+            {result.error}
+          </pre>
         )}
         {!!result?.signal && (
           <div className={styles.shellFailure}>
@@ -327,7 +343,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
               {result && (
                 <>
                   <dt>{t('shell.result.directory')}</dt>
-                  <dd>{sanitizeControlChars(result.directory)}</dd>
+                  <dd dir="ltr">{sanitizeControlChars(result.directory)}</dd>
                 </>
               )}
               {result?.exitCode != null &&
@@ -342,7 +358,9 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
               {result && result.outputFiles.length > 0 && (
                 <>
                   <dt>{t('shell.result.outputFiles')}</dt>
-                  <dd>{sanitizeControlChars(result.outputFiles.join('\n'))}</dd>
+                  <dd dir="ltr">
+                    {sanitizeControlChars(result.outputFiles.join('\n'))}
+                  </dd>
                 </>
               )}
               {result?.pid && (

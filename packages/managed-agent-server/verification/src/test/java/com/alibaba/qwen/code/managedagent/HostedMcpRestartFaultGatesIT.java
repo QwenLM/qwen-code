@@ -727,9 +727,15 @@ class HostedMcpRestartFaultGatesIT {
     }
 
     private void awaitSealed(SessionRef session) {
-        waitFor(() -> assertThat(jdbc.queryForObject("SELECT state FROM ma_session_head"
-                + " WHERE tenant_id = ? AND session_id = ?", String.class, tenant,
-                session.id())).isEqualTo("SEALED"));
+        waitFor(() -> {
+            assertThat(jdbc.queryForObject("SELECT state FROM ma_session_head"
+                    + " WHERE tenant_id = ? AND session_id = ?", String.class, tenant,
+                    session.id())).isEqualTo("SEALED");
+            assertThat(Files.readString(temporary.resolve("harness.log")))
+                    .as("the suspension gate clears only after teardown finishes")
+                    .contains("qwen serve: Hosted Session " + session.id()
+                            + " suspended idle.");
+        });
     }
 
     @Test
@@ -1991,8 +1997,6 @@ class HostedMcpRestartFaultGatesIT {
                         "--qwen.managed-agent.harness.capability-digest="
                                 + CAPABILITY,
                         "--qwen.managed-agent.runtime-broker.enabled=true",
-                        "--qwen.managed-agent.runtime-broker.port="
-                                + brokerPort,
                         "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                         "--qwen.managed-agent.runtime-broker.durable-local-process=true",
                         "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -2419,6 +2423,6 @@ class HostedMcpRestartFaultGatesIT {
     private void probePorts() {
         port = reservePort();
         harnessPort = reservePort();
-        brokerPort = reservePort();
+        brokerPort = port;
     }
 }

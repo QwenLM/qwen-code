@@ -10,7 +10,7 @@ export type UiLocale = 'zh-CN' | 'en';
 /**
  * Resolve a normalized UI locale from a raw locale string (or the environment).
  *
- * Precedence mirrors the standard locale field: LC_ALL > LC_MESSAGES > LANG >
+ * Precedence mirrors telemetry's locale field: LC_ALL > LC_MESSAGES > LANG >
  * LANGUAGE. The charset/modifier suffix (`.UTF-8`, `@euro`) and region are
  * stripped down to the language subtag. Chinese maps to `zh-CN`, everything
  * else falls back to `en`. Missing or blank values also default to `en`.

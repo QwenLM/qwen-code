@@ -9,7 +9,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { getCliVersion } from '../utils/version.js';
+import { getServeHost } from '@qwen-code/serve/host.js';
 import {
   readWorkspaceFiles,
   WorkspaceFileError,
@@ -598,7 +598,7 @@ async function ensure(
 ): Promise<Record<string, unknown>> {
   const resourceId = text(request['resourceId']);
   const expectedQwenVersion = text(request['expectedQwenVersion']);
-  if (expectedQwenVersion !== (await getCliVersion())) {
+  if (expectedQwenVersion !== (await getServeHost().getVersion())) {
     throw new SshBootstrapError(
       'ssh_runtime_version_conflict',
       'Pinned Qwen version does not match this installation.',
@@ -911,7 +911,7 @@ export async function executeSshBootstrap(
               sessionScope,
             );
         if (identity && !uploading) await verifySshStorage(identity, marker);
-        return { qwenVersion: await getCliVersion(), files };
+        return { qwenVersion: await getServeHost().getVersion(), files };
       } catch (error) {
         if (error instanceof WorkspaceFileError)
           throw new SshBootstrapError(error.code, error.message);
@@ -934,7 +934,7 @@ export async function executeSshBootstrap(
     return {
       platform: process.platform,
       nodeVersion: process.version,
-      qwenVersion: await getCliVersion(),
+      qwenVersion: await getServeHost().getVersion(),
       identity,
       marker: (await optionalJson(path.join(root, MARKER))) ?? null,
     };

@@ -53,6 +53,20 @@ public interface ManagedWorkspaceRegistry {
 
     public boolean externalFilesAllowed(ContextBinding binding);
 
+    /** Whether this binding still identifies a registered, shared external package Workspace. */
+    default boolean isExternalPackageWorkspace(ContextBinding binding) { return false; }
+
+    /** Includes the operator opt-in and the negotiated Harness contract for a new launch. */
+    default boolean externalPackageChildrenAllowed(ContextBinding binding) { return false; }
+
+    /** Whether the external foreground-Shell profile is negotiated and current. */
+    public boolean externalShellAllowed(ContextBinding binding);
+
+    /** Whether the external foreground-Shell profile is negotiated at all. */
+    public default boolean externalShellAvailable() {
+        return false;
+    }
+
     public record WorkspaceSummary(String workspaceId, String displayName,
             String state, boolean canCreateSession, String defaultCwdRelative, boolean canSelectDirectory) {
         public WorkspaceSummary(String workspaceId, String displayName, String state, boolean canCreateSession) {

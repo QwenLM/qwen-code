@@ -6,29 +6,33 @@
 
 import { isSessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import { SessionAttachmentUploadError } from '@qwen-code/acp-bridge/sessionAttachments';
+import { TrustGateError } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { SessionSourceError } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import {
-  emitDaemonLog,
   InvalidSessionTranscriptCursorError,
   InvalidSessionTranscriptTurnAnchorError,
-  recordDaemonBridgeError,
-  recordDaemonError,
-  SessionIdCaseConflictError,
   SessionTranscriptPageTooLargeError,
   SessionTranscriptSnapshotUnavailableError,
   SessionTranscriptTooLargeError,
-  SessionWriterError,
-  SessionSourceError,
-  TrustGateError,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SessionWriterError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { recordDaemonBridgeError } from '@qwen-code/qwen-code-core/telemetry/daemon-metrics.js';
+import {
+  emitDaemonLog,
+  recordDaemonError,
+} from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import type { Response } from 'express';
 import { restoreRetryAfterSeconds } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { GeneratedUiStateError } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import {
   SessionArtifactLibraryError,
+  SessionMoveError,
   SessionStorageEntryError,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   AcpChildCapacityExceededError,
   BranchWhilePromptActiveError,
@@ -90,6 +94,10 @@ import {
   WorktreeResetUnsupportedError,
   WorktreeSessionSupersededError,
 } from './worktree-reset-errors.js';
+import {
+  WorktreeRestoreIntegrityError,
+  WorktreeRestoreUnavailableError,
+} from './worktree-restore-errors.js';
 
 export type BridgeErrorContext = {
   route?: string;
@@ -412,6 +420,19 @@ export function sendBridgeError(
     });
     return;
   }
+  if (
+    err instanceof BridgeTimeoutError &&
+    err.label === 'guardedSetSessionModel'
+  ) {
+    recordExpectedBridgeError(err, ctx, daemonLog);
+    res.status(504).json({
+      error: err.message,
+      code: 'model_switch_timeout',
+      errorKind: 'model_switch_timeout',
+      timeoutMs: err.timeoutMs,
+    });
+    return;
+  }
   if (err instanceof BridgeChannelQuarantinedError) {
     recordExpectedBridgeError(err, ctx, daemonLog);
     // Quarantine lasts until the channel drains, which is strictly longer than
@@ -538,6 +559,27 @@ export function sendBridgeError(
   if (err instanceof SessionArtifactLibraryError) {
     recordExpectedBridgeError(err, ctx, daemonLog);
     res.status(409).json({ error: err.message, code: err.code });
+    return;
+  }
+  if (err instanceof SessionMoveError) {
+    recordExpectedBridgeError(err, ctx, daemonLog);
+    if (err.reason === 'not_found') {
+      res.status(404).json({
+        error: 'Session not found.',
+        code: 'session_not_found',
+        sessionId: err.sessionId,
+      });
+      return;
+    }
+    res.status(409).json({
+      error: err.message,
+      code:
+        err.reason === 'target_exists' || err.reason === 'subagent_conflict'
+          ? 'session_move_conflict'
+          : 'session_move_unsupported',
+      reason: err.reason,
+      sessionId: err.sessionId,
+    });
     return;
   }
   if (err instanceof SessionStorageEntryError) {
@@ -767,6 +809,23 @@ export function sendBridgeError(
     });
     return;
   }
+  if (err instanceof WorktreeRestoreUnavailableError) {
+    res.status(409).json({
+      error: err.message,
+      code: err.code,
+      ...(ctx?.sessionId === undefined ? {} : { sessionId: ctx.sessionId }),
+    });
+    return;
+  }
+  if (err instanceof WorktreeRestoreIntegrityError) {
+    res.status(409).json({
+      error: err.message,
+      code: err.code,
+      sessionId: err.sessionId,
+      ...(err.path === undefined ? {} : { path: err.path }),
+    });
+    return;
+  }
   if (err instanceof WorktreeMarkerMissingError) {
     res.status(409).json({
       error: err.message,
@@ -804,6 +863,14 @@ export function sendBridgeError(
       error: err.message,
       code: 'worktree_reset_invalid_state',
       sessionId: err.sessionId,
+    });
+    return;
+  }
+  if (err instanceof InvalidWorktreeRootError) {
+    res.status(400).json({
+      error: err.message,
+      code: err.code,
+      ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
     });
     return;
   }
@@ -1159,6 +1226,14 @@ export function sendBridgeError(
           errorKind: kind,
           retryable: true,
           ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
+        });
+        return;
+      }
+      if (kind === 'model_route_changed') {
+        res.status(409).json({
+          error: errorMessage(err),
+          code: kind,
+          errorKind: kind,
         });
         return;
       }

@@ -215,6 +215,7 @@ describe('createPermissionQueueStore', () => {
     expect(typeof store.presentProxied).toBe('function');
     expect(typeof store.getSnapshot).toBe('function');
     expect(typeof store.getById).toBe('function');
+    expect(typeof store.getIdleLatencyMs).toBe('function');
     expect(typeof store.subscribe).toBe('function');
     expect(store.size).toBe(0);
   });
@@ -421,6 +422,53 @@ describe('createPermissionQueueStore', () => {
       refreshed?.approve();
       await expect(pending).resolves.toEqual({ kind: 'approved' });
       expect(ids(store)).toEqual(['first', 'last']);
+    });
+  });
+
+  // ==========================================================================
+  // idle latency
+  // ==========================================================================
+
+  describe('getIdleLatencyMs', () => {
+    it('measures enqueue-to-first-interaction, once, until the prompt settles', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+        const store = createPermissionQueueStore();
+        const pending = store.askHandler(makeAskContext('a'));
+        await untilQueued(store, 'a');
+
+        vi.advanceTimersByTime(250);
+        store.getById('a')?.noteFirstInteraction();
+        vi.advanceTimersByTime(750);
+
+        expect(store.getIdleLatencyMs('a')).toBe(250);
+
+        // Idempotent: only the first interaction counts.
+        store.getById('a')?.noteFirstInteraction();
+        expect(store.getIdleLatencyMs('a')).toBe(250);
+
+        store.getById('a')?.approve();
+        await pending;
+        // The measurement is gone once the prompt is off screen.
+        expect(store.getIdleLatencyMs('a')).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('is undefined when nobody touched the prompt', async () => {
+      const store = createPermissionQueueStore();
+      const ctx = makeAskContext('a');
+      const pending = store.askHandler(ctx);
+      await untilQueued(store, 'a');
+
+      expect(store.getIdleLatencyMs('a')).toBeUndefined();
+
+      // Settled by a recheck, still untouched: still undefined, not zero.
+      ctx.deliverRecheck({ kind: 'allow' });
+      await pending;
+      expect(store.getIdleLatencyMs('a')).toBeUndefined();
     });
   });
 

@@ -68,6 +68,8 @@ import type {
   SameHostToolTextWriteRequest,
 } from './fs/workspace-file-system.js';
 
+import { SANDBOX_DELEGATED_WRITE_MESSAGE } from './execution-sandbox/guards.js';
+
 /** Route label used in audit events for ACP-triggered fs operations. */
 const ACP_WRITE_ROUTE = 'ACP writeTextFile';
 const ACP_READ_ROUTE = 'ACP readTextFile';
@@ -75,6 +77,8 @@ const ACP_READ_ROUTE = 'ACP readTextFile';
 interface BridgeFileSystemAdapterOptions {
   /** Same-host daemon wiring only; generic adapters must leave this disabled. */
   allowSameHostToolWritesOutsideWorkspace?: boolean;
+  /** Fail closed on delegated ACP writeTextFile calls under tools.executionSandbox. */
+  blockDelegatedWrites?: boolean;
 }
 
 /**
@@ -110,6 +114,9 @@ export function createBridgeFileSystemAdapter(
     async writeText(
       params: WriteTextFileRequest,
     ): Promise<WriteTextFileResponse> {
+      if (options.blockDelegatedWrites === true) {
+        throw new Error(SANDBOX_DELEGATED_WRITE_MESSAGE);
+      }
       const ctx = buildAuditContext(params, ACP_WRITE_ROUTE);
       if (
         options.allowSameHostToolWritesOutsideWorkspace === true &&

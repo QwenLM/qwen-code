@@ -15,6 +15,8 @@
 
 import type { FSWatcher } from 'chokidar';
 
+import { randomUUID } from 'node:crypto';
+
 import { CONFIG_DIR } from '../utils/paths.js';
 import { cronToHuman } from './cron-parser.js';
 import {
@@ -33,6 +35,12 @@ import {
   readCronTasks,
   removeCronTasks,
 } from './cron-tasks.js';
+import {
+  buildCronTaskMetadata,
+  cronLifetimeHours,
+  emitCronTaskLifecycle,
+} from './cron-telemetry.js';
+import type { CronDeleteReason } from './cron-event.js';
 import type { CronFireSink } from './cron-fire-registry.js';
 
 /** Check for cron fires every 1 second (1000 ms). */
@@ -57,6 +65,28 @@ export function isRecurringTaskAged(
   if (maxAgeMs === 0) return false;
   return nowMs - t.createdAt >= maxAgeMs;
 }
+
+/**
+ * Per-session telemetry inputs the scheduler cannot own.
+ *
+ * All four describe one conversation rather than the process, so all four come
+ * from the owning `CronManager`: a shared fire counter let two sessions advance
+ * each other's `cron_fire_seq`, a shared submission clock made an abandoned loop
+ * in one session look attended because somebody was typing in another, and a
+ * shared fire registry let one session's turn claim the fires another session's
+ * scheduler had parked.
+ *
+ * Extends the registry's own surface rather than restating it — the two counter
+ * and clock readers live on `CronManager`, the two registry methods on the
+ * `CronFireRegistry` it holds, and the manager composes them into one object so
+ * the scheduler has a single seam to be handed.
+ */
+export type CronFireContext = CronFireSink & {
+  /** Next one-based fire index for a task within the owning session. */
+  nextFireSeq: (taskId: string) => number;
+  /** Milliseconds since the owning session's user was last present. */
+  getIdleMs: (now: number) => number | undefined;
+};
 
 export type CronSchedulerOptions = {
   /** Called when a task fires (regular or missed-on-startup). */
@@ -116,16 +146,18 @@ export type CronSchedulerOptions = {
    */
   onBudgetExhausted?: (t: CronTask, verdict: CronBudgetVerdict) => void;
   /**
-   * The owning session's parked-fire registry. Injected rather than reached
-   * through a module global: the registry belongs to one session, and a shared
-   * one would hand its fires to whichever session's agent loop happened to
-   * dequeue the prompt.
+   * This session's fire counter, presence clock, prompt-cache clock and parked
+   * fire registry. Injected rather than reached through module globals: all four
+   * belong to one session, and a scheduler reading process-wide ones would report
+   * another session's numbers and hand its fires to whichever session's agent
+   * loop happened to dequeue the prompt.
    *
    * Omitted only by callers that drive a scheduler without a manager, which get
-   * no parking — so their fires are never charged back to a task. Production
+   * a scheduler-local counter, no presence signal and no parking — so fires are
+   * still reported but no `executed` row follows the `triggered` one. Production
    * always supplies it.
    */
-  fireContext?: CronFireSink;
+  fireContext?: CronFireContext;
 };
 
 export type CronScheduler = {
@@ -161,9 +193,22 @@ export function createCronScheduler(
     fireContext,
   } = options;
 
-  // A scheduler is created per CronManager, so a context handed in is already
-  // per-session. Without one there is no agent loop to claim the fire and no
-  // manager to charge it to, so nothing is parked.
+  // A scheduler is created per CronManager, so a scheduler-local counter is
+  // already per-session. The rest of the fallback reports nothing and parks
+  // nothing, because there is no session to have been present in and no agent
+  // loop to claim the fire; it exists for callers that drive a scheduler
+  // without a manager.
+  const localFireSeq = new Map<string, number>();
+  const fireTelemetry: CronFireContext = fireContext ?? {
+    nextFireSeq: (taskId) => {
+      const next = (localFireSeq.get(taskId) ?? 0) + 1;
+      localFireSeq.set(taskId, next);
+      return next;
+    },
+    getIdleMs: () => undefined,
+    getLastRequestGap: () => ({}),
+    registerFire: () => {},
+  };
 
   // File-backed tasks only. Session tasks are read fresh per tick.
   let tasks: CronTask[] = [];
@@ -188,7 +233,8 @@ export function createCronScheduler(
 
     const now = Date.now();
     const missed = findMissedTasks(next, now).filter(
-      t => !t.recurring && !missedAsked.has(t.id) && (!filter || filter(t, false)),
+      (t) =>
+        !t.recurring && !missedAsked.has(t.id) && (!filter || filter(t, false)),
     );
     if (missed.length > 0) {
       for (const t of missed) {
@@ -201,8 +247,9 @@ export function createCronScheduler(
       } else {
         onFire(buildMissedTaskNotification(missed));
       }
+      for (const t of missed) reportDelete(t, false, 'missed_expired', now);
       void removeCronTasks(
-        missed.map(t => t.id),
+        missed.map((t) => t.id),
         dir,
       ).catch(() => {
         // Surfacing failures here would conflict with the missed-task UX —
@@ -252,6 +299,7 @@ export function createCronScheduler(
       // the fourth is the one that costs money the user asked us not to spend.
       const verdict = checkCronBudget(t);
       if (verdict) {
+        reportDelete(t, isSession, 'budget_exhausted', now);
         onBudgetExhausted?.(t, verdict);
         if (isSession) {
           sessionTasks?.remove([t.id]);
@@ -268,10 +316,7 @@ export function createCronScheduler(
         return;
       }
 
-      // Parked before the fire callback so the pending entry exists by the time
-      // a synchronous consumer starts the turn: that turn is what the claimed
-      // task gets charged for.
-      fireContext?.registerFire({ taskId: t.id, isWakeup: false });
+      reportFire(t, isSession, now, next, fireTelemetry);
 
       if (onFireTask) {
         onFireTask(t);
@@ -299,11 +344,13 @@ export function createCronScheduler(
         }
       } else if (isSession) {
         // One-shot (or aged-out recurring) session task: synchronous removal.
+        reportDelete(t, true, aged ? 'aged_out' : 'one_shot_completed', now);
         sessionTasks?.remove([t.id]);
         nextFireAt.delete(t.id);
       } else {
         // One-shot file task: delete from disk. inFlight guards against
         // double-fire during the async removeCronTasks + chokidar reload.
+        reportDelete(t, false, aged ? 'aged_out' : 'one_shot_completed', now);
         inFlight.add(t.id);
         void removeCronTasks([t.id], dir)
           .catch(() => {
@@ -404,6 +451,97 @@ export function createCronScheduler(
 export { hasCronTasksSync };
 
 /**
+ * Reports a task leaving the store.
+ *
+ * Emitted here rather than inside removeCronTasks: that primitive is shared by
+ * every removal path and cannot tell why it was called, and the reason is the
+ * only part of a delete that carries signal.
+ *
+ * `cron_lifetime_hours` on this row is the task's closed-out total lifespan.
+ */
+function reportDelete(
+  task: CronTask,
+  isSession: boolean,
+  reason: CronDeleteReason,
+  now: number,
+): void {
+  try {
+    emitCronTaskLifecycle({
+      ...buildCronTaskMetadata(
+        { ...task, durable: isSession ? false : true },
+        'unknown',
+        { now },
+      ),
+      cron_stage: 'deleted',
+      cron_delete_reason: reason,
+      cron_lifetime_hours: cronLifetimeHours(task, now),
+      ...(task.fireCount !== undefined
+        ? { cron_fire_total: task.fireCount }
+        : {}),
+    });
+  } catch {
+    // Suppress — observability must not break cleanup.
+  }
+}
+
+/**
+ * Reports one fire and parks it for the agent loop to claim.
+ *
+ * Called before the fire callback so the pending entry exists by the time a
+ * synchronous consumer starts the turn. Telemetry is best-effort: a throw here
+ * must never stop a task from firing.
+ *
+ * `dueAt` is the jittered target, not the raw cron match, so the drift this
+ * reports is what the user experienced rather than what the expression asked
+ * for. It goes negative when a one-shot took its early-fire lead.
+ *
+ * `ctx` is the owning session's telemetry context, so the counter, the presence
+ * reading, the cache gap and the parked entry all belong to the session that
+ * will run the prompt.
+ */
+function reportFire(
+  task: CronTask,
+  isSession: boolean,
+  now: number,
+  dueAt: number,
+  ctx: CronFireContext,
+): void {
+  try {
+    const meta = buildCronTaskMetadata(
+      // The runtime `durable` flag never survives a disk round-trip, so the
+      // store the task came from is the only reliable persistence signal here.
+      { ...task, durable: isSession ? false : true },
+      'unknown',
+      { now },
+    );
+    const seq = ctx.nextFireSeq(task.id);
+    const fire = {
+      cron_fire_id: randomUUID(),
+      cron_fire_seq: seq,
+      // Session tasks cannot outlive their session, so the per-session index
+      // already is the lifetime total. File-backed tasks carry the persisted
+      // count, which markCronTasksFired advances after this point — hence the +1.
+      cron_fire_total: isSession ? seq : (task.fireCount ?? 0) + 1,
+      cron_lifetime_hours: cronLifetimeHours(task, now),
+      cron_user_idle_duration_ms: ctx.getIdleMs(now),
+      ...ctx.getLastRequestGap(now),
+      cron_fire_drift_latency_ms: Math.round(now - dueAt),
+    };
+    // Registered before the fire callback so the pending entry carries the drift
+    // too: the executed row is built from this object, which is what makes it a
+    // superset of the triggered row.
+    ctx.registerFire(meta, fire);
+    emitCronTaskLifecycle({
+      ...meta,
+      ...fire,
+      cron_stage: 'triggered',
+    });
+  } catch {
+    // Suppress — observability must not break scheduling.
+  }
+}
+
+/**
  * Build the missed-task notification text. Guidance precedes the task list
  * and the list is wrapped in a code fence so a multi-line imperative prompt
  * is not interpreted as immediate instructions.
@@ -417,7 +555,7 @@ export function buildMissedTaskNotification(missed: CronTask[]): string {
     `First ask the user whether to run ${plural ? 'each one' : 'it'} now. ` +
     `Only execute if the user confirms.`;
 
-  const blocks = missed.map(t => {
+  const blocks = missed.map((t) => {
     const meta = `[${cronToHuman(t.cron)}, created ${new Date(t.createdAt).toLocaleString()}]`;
     // Use a fence one longer than any backtick run in the prompt so a
     // prompt containing ``` cannot close the fence early.

@@ -646,6 +646,7 @@ export interface CoreEvents {
   [CoreEvent.RequestEditorSelection]: never[];
   [CoreEvent.EditorSelected]: [EditorSelectedPayload];
   [CoreEvent.SlashCommandConflicts]: [SlashCommandConflictsPayload];
+
   [CoreEvent.TurnComplete]: [TurnCompletePayload];
   [CoreEvent.TrustChanged]: [TrustChangedPayload];
   [CoreEvent.CompressionProgress]: [CompressionProgressPayload];

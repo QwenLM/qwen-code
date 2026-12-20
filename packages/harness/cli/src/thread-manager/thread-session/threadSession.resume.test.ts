@@ -79,6 +79,17 @@ async function dispose(options: ThreadSessionParams): Promise<void> {
   await options.settingsService.dispose();
 }
 
+function setEnsureAuthReady(
+  options: ThreadSessionParams,
+  ensureAuthReady: () => Promise<void>,
+): void {
+  (
+    options.host.requests as unknown as {
+      ensureAuthReady?: () => Promise<void>;
+    }
+  ).ensureAuthReady = ensureAuthReady;
+}
+
 function userMessage(uuid: string, sessionId: string): Message {
   return {
     type: 'user',
@@ -477,7 +488,7 @@ describe('ThreadSession resume 元数据', () => {
         }
       ).releasedResumeAttempt;
       expect(failedAttempt?.signal.aborted).toBe(true);
-      const other = await beginResumeRead({ limits: { timeoutMs: 100 } });
+      const other = await beginResumeRead({ signal: AbortSignal.timeout(100) });
       other.finish();
 
 
@@ -800,6 +811,72 @@ describe('ThreadSession resume 恢复应用', () => {
     internals.resumeSnapshot = undefined;
     await internals.applyResumeRuntimeConfig({} as Config);
     expect(mockedRestore).toHaveBeenCalledTimes(1);
+    return dispose(options);
+  });
+
+  it('恢复运行配置前先等宿主身份准备结算', async () => {
+    mockedRestore.mockClear();
+    const order: string[] = [];
+    const options = params();
+    const ensureAuthReady = vi.fn(async () => {
+      order.push('auth');
+    });
+    setEnsureAuthReady(options, ensureAuthReady);
+    mockedRestore.mockImplementationOnce(async () => {
+      order.push('restore');
+      return {};
+    });
+    const session = new ThreadSession(options);
+    const internals = internalsOf(session);
+    internals.resumeSnapshot = {
+      sessionId: 'resume-metadata',
+      messages: [],
+      model: 'm-1',
+    } as SessionResumeData;
+
+    await internals.applyResumeRuntimeConfig({} as Config);
+
+    expect(ensureAuthReady).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['auth', 'restore']);
+    return dispose(options);
+  });
+
+  it('身份准备失败时原样上抛且不恢复运行配置', async () => {
+    mockedRestore.mockClear();
+    const failure = new Error('AUTH_REQUIRED');
+    const options = params();
+    setEnsureAuthReady(
+      options,
+      vi.fn(async () => {
+        throw failure;
+      }),
+    );
+    const session = new ThreadSession(options);
+    const internals = internalsOf(session);
+    internals.resumeSnapshot = {
+      sessionId: 'resume-metadata',
+      messages: [],
+      model: 'm-1',
+    } as SessionResumeData;
+
+    await expect(
+      internals.applyResumeRuntimeConfig({} as Config),
+    ).rejects.toBe(failure);
+    expect(mockedRestore).not.toHaveBeenCalled();
+    return dispose(options);
+  });
+
+  it('没有恢复快照时不触发宿主身份准备', async () => {
+    const options = params();
+    const ensureAuthReady = vi.fn(async () => {});
+    setEnsureAuthReady(options, ensureAuthReady);
+    const session = new ThreadSession(options);
+    const internals = internalsOf(session);
+    internals.resumeSnapshot = undefined;
+
+    await internals.applyResumeRuntimeConfig({} as Config);
+
+    expect(ensureAuthReady).not.toHaveBeenCalled();
     return dispose(options);
   });
 

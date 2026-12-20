@@ -21,7 +21,11 @@ import {
   type TranscriptGraphView,
   type LeafSelectionPolicy,
 } from './graph-resolver.js';
-import { buildTranscriptIndex, type TranscriptIndex } from './index.js';
+import {
+  buildTranscriptIndex,
+  type ResumeTranscriptIndex,
+  type TranscriptIndex,
+} from './index.js';
 import {
   buildFileHistorySnapshotChain,
   dropMalformedAttachments,
@@ -73,6 +77,7 @@ export interface ResumeTranscriptResult {
   readonly retainedEntries: number;
   readonly retainedMessageCount: number;
   readonly hasCompactBoundary: boolean;
+  readonly view?: 'historical';
   readonly resumeSessionAt?: string;
   readonly resumeDropsTurn?: string;
 }
@@ -134,19 +139,23 @@ export interface ResolveSessionOptions extends TranscriptReadOptions {
 export interface TranscriptRepositoryOptions {
   readonly scanner?: EntryScanner;
   readonly beforeStrongRead?: (filePath: string) => Promise<void>;
+  /** Flush and capture a committed boundary in the parent writer's append queue. */
+  readonly captureCommittedEnd?: (filePath: string) => Promise<TranscriptFileSnapshot | undefined>;
 }
 
 /** High-level read boundary for indexes, resume projection and writer hydration. */
 export class TranscriptRepository implements SessionWriterStateSource {
   private readonly scanner: EntryScanner;
   private readonly beforeStrongRead?: (filePath: string) => Promise<void>;
+  private readonly captureCommittedEnd?: TranscriptRepositoryOptions['captureCommittedEnd'];
 
   constructor(options: TranscriptRepositoryOptions = {}) {
     this.scanner = options.scanner ?? new EntryScanner();
     this.beforeStrongRead = options.beforeStrongRead;
+    this.captureCommittedEnd = options.captureCommittedEnd;
   }
 
-  /** Fork 消费完整历史投影；读取名额由本方法持有并释放，不转交 Writer。 */
+  /** 与恢复共享读取名额，fork 只消费开始读取时已有的历史。 */
   async readForFork(
     filePath: string,
     sessionId: string,
@@ -154,21 +163,27 @@ export class TranscriptRepository implements SessionWriterStateSource {
     ResumeTranscriptResult,
     'chain' | 'metadata' | 'fileHistorySnapshots' | 'contentReplacements'
   > | null> {
-    const attempt = await beginResumeRead();
-    try {
-      const result = await this.readForResume(filePath, {
-        sessionId,
-        attempt,
-        view: 'historical',
-        consistency: 'flush-pending',
-      });
-      if (!result) return null;
-      const { chain, metadata, fileHistorySnapshots, contentReplacements } =
-        result;
-      return { chain, metadata, fileHistorySnapshots, contentReplacements };
-    } finally {
-      attempt.finish();
-    }
+    return this.withBoundedIndex(
+      filePath,
+      { consistency: 'flush-pending' },
+      async (index, attempt) => {
+        const { chain, fileHistorySnapshots, contentReplacements } =
+          await runTranscriptSteps(
+            this.projectIndexSteps(index, { sessionId, view: 'historical' }),
+            attempt,
+          );
+        if (chain.some((message) => message.sessionId && message.sessionId !== sessionId)) {
+          throw new ResumeReadError('unsafe');
+        }
+        return {
+          chain,
+          metadata: index.metadata,
+          fileHistorySnapshots,
+          contentReplacements,
+        };
+      },
+      this.captureCommittedEnd,
+    );
   }
 
   /** 专用恢复读取借用 attempt；不改变 full/historical 的默认职责。 */
@@ -238,6 +253,7 @@ export class TranscriptRepository implements SessionWriterStateSource {
                   index,
                   options.sessionId,
                   session.resolved,
+                  messageUuids,
                 ),
               );
               const lastWorktree = index.entriesInFileOrder.findLast(
@@ -270,7 +286,6 @@ export class TranscriptRepository implements SessionWriterStateSource {
                 ...(originalCwd ? { originalCwd } : {}),
                 writerState: {
                   ...state.writerState,
-                  messageUuids,
                   ...(selection
                     ? {
                         mainParentUuid: selection.retainedLeafUuid,
@@ -285,6 +300,7 @@ export class TranscriptRepository implements SessionWriterStateSource {
                 retainedEntries,
                 retainedMessageCount: index.messagesByUuid.size,
                 hasCompactBoundary: session.compatible.hasCompactBoundary,
+                ...(options.view ? { view: options.view } : {}),
                 resumeSessionAt: options.resumeSessionAt,
                 resumeDropsTurn: options.resumeDropsTurn,
               };
@@ -296,9 +312,6 @@ export class TranscriptRepository implements SessionWriterStateSource {
           } catch (error) {
             if (!isResumeReadError(error) || error.reason !== 'snapshot')
               throw error;
-            // 失效重读不退还 bytesRead：同一 attempt 的累计 I/O 预算仍生效。
-            // 默认 8 GiB 覆盖不超过 4 GiB 的候选文件完整重读一次；更大的文件
-            // 若持续变化，第二次扫描按 budget 失败而不是无限追赶。
             options.attempt.retrySnapshot();
           }
         }
@@ -314,7 +327,7 @@ export class TranscriptRepository implements SessionWriterStateSource {
     }
   }
 
-  /** Complete index, including inactive branches, under an owned read budget. */
+  /** Read the complete index, including inactive branches, in one resume attempt. */
   async loadBoundedIndex(
     filePath: string,
     options: Pick<TranscriptReadOptions, 'consistency'> & {
@@ -324,7 +337,7 @@ export class TranscriptRepository implements SessionWriterStateSource {
     return this.withBoundedIndex(filePath, options, async (index) => index);
   }
 
-  /** Projection and full-index verification share one snapshot and read budget. */
+  /** Projection and full-index verification share one snapshot and resume attempt. */
   async resolveBoundedSession(
     filePath: string,
     options: ResolveSessionOptions & { signal?: AbortSignal } = {},
@@ -340,11 +353,12 @@ export class TranscriptRepository implements SessionWriterStateSource {
       signal?: AbortSignal;
     },
     project: (index: TranscriptIndex, attempt: ResumeReadAttempt) => Promise<T>,
+    captureCommittedEnd?: TranscriptRepositoryOptions['captureCommittedEnd'],
   ): Promise<T | null> {
     const attempt = await beginResumeRead({ signal: options.signal });
     try {
       return await attempt.run(async () => {
-        if (options.consistency === 'flush-pending')
+        if (!captureCommittedEnd && options.consistency === 'flush-pending')
           await this.beforeStrongRead?.(filePath);
         for (;;) {
           try {
@@ -353,6 +367,7 @@ export class TranscriptRepository implements SessionWriterStateSource {
               attempt,
               this.scanner,
               (index) => project(index, attempt),
+              await captureCommittedEnd?.(filePath),
             );
           } catch (error) {
             if (!isResumeReadError(error) || error.reason !== 'snapshot')
@@ -443,7 +458,7 @@ export class TranscriptRepository implements SessionWriterStateSource {
   }
 
   private *resolveIndexSteps(
-    index: TranscriptIndex,
+    index: ResumeTranscriptIndex,
     options: ResolveSessionOptions,
   ) {
     const view = options.view ?? 'runtime';
@@ -489,7 +504,7 @@ export class TranscriptRepository implements SessionWriterStateSource {
   }
 
   createResumeReadState(
-    session: ProjectedTranscriptSession,
+    session: ProjectedTranscriptSession<ResumeTranscriptIndex>,
     sessionId: string,
     writerState?: SessionWriterStateSnapshot,
   ): TranscriptResumeReadState {
@@ -532,7 +547,7 @@ export class TranscriptRepository implements SessionWriterStateSource {
   }
 
   private buildSessionWriterState(
-    index: TranscriptIndex,
+    index: ResumeTranscriptIndex,
     sessionId: string,
   ): SessionWriterStateSnapshot {
     const compatible = applyTranscriptCompatibility(index);
@@ -547,9 +562,10 @@ export class TranscriptRepository implements SessionWriterStateSource {
   }
 
   private writerStateFromChain(
-    index: TranscriptIndex,
+    index: ResumeTranscriptIndex,
     sessionId: string,
     resolved: ResolvedTranscriptChain,
+    messageUuids: readonly string[] = [...index.messagesByUuid.keys()],
   ): SessionWriterStateSnapshot {
     const mainParentUuid = resolved.leafUuid ?? null;
     const metadata = index.metadata;
@@ -565,7 +581,7 @@ export class TranscriptRepository implements SessionWriterStateSource {
       resolved.messages,
     ).get(sessionId);
     return {
-      messageUuids: [...index.messagesByUuid.keys()],
+      messageUuids,
       mainParentUuid,
       ...(customTitle ? { customTitle } : {}),
       ...(aiTitle ? { aiTitle } : {}),

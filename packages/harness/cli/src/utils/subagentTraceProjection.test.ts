@@ -203,9 +203,9 @@ describe('subagentTraceProjection', () => {
       {
         id: 'tool-read',
         displayName: 'Read',
-        description: 'src/file.ts · lines 5-6',
+        description: 'src/file.ts · lines 4-5',
         args: JSON.stringify({
-          description: 'src/file.ts · lines 5-6',
+          description: 'src/file.ts · lines 4-5',
         }),
         status: 'running',
       },
@@ -218,7 +218,7 @@ describe('subagentTraceProjection', () => {
     ).toMatchObject({
       callId: 'tool-read',
       name: 'Read',
-      description: 'src/file.ts · lines 5-6',
+      description: 'src/file.ts · lines 4-5',
     });
   });
 

@@ -29,7 +29,7 @@ import type {
 } from '../workflows/workflow-types.js';
 import type { Message } from '../protocol/transcript/message.js';
 
-const EVICT_GRACE_MS = 30_000;
+export const EVICT_GRACE_MS = 30_000;
 const PROGRESS_THROTTLE_MS = 100;
 export const MAX_BASH_OUTPUT_SIZE = 10_000_000;
 export const BASH_OUTPUT_TRUNCATION_BUFFER = 1_000_000;
@@ -84,6 +84,8 @@ function stopIdleTeammateShells(task: UnifiedTask | undefined): void {
 
 export class TaskRegistry extends EventEmitter {
   private readonly tasks = new Map<string, UnifiedTask>();
+  private readonly supersededNotifications = new Map<number, AgentUnifiedTask>();
+  private readonly stoppedAgentExecutions = new Map<string, number>();
   private concurrentAgentSlots = 0;
   private readonly agentSlotWaiters: AgentSlotWaiter[] = [];
   private readonly progressThrottles = new Map<string, number>();
@@ -131,6 +133,13 @@ export class TaskRegistry extends EventEmitter {
 
     const existing = this.tasks.get(task.id);
     if (existing) {
+      // SendMessage reuses the agent ID. Its predecessor can still be flushing
+      // output before queueing its terminal notification.
+      if (existing.type === 'local_agent' && existing.isBackgrounded &&
+          isTerminalStatus(existing.status) && !existing.notified &&
+          existing.executionId !== task.executionId) {
+        this.supersededNotifications.set(existing.executionId, existing);
+      }
       this.update(task.id, task);
       return;
     }
@@ -214,9 +223,11 @@ export class TaskRegistry extends EventEmitter {
     return this.concurrentAgentSlots;
   }
 
-  update(taskId: string, patch: UnifiedTaskPatch): void {
+  update(taskId: string, patch: UnifiedTaskPatch, expectedExecutionId?: number): void {
     const existing = this.tasks.get(taskId);
     if (!existing) return;
+
+    if (expectedExecutionId !== undefined && existing.executionId !== expectedExecutionId) return;
 
     // 更新任务状态时保留创建时的业务 ID，不能把后台结果挪到后续会话。
     let updated = {
@@ -570,11 +581,26 @@ export class TaskRegistry extends EventEmitter {
     }
   }
 
+  /** TaskStop and session shutdown can await the same in-flight stop. */
+  claimAgentStoppedNotification(taskId: string, executionId: number): boolean {
+    const task = this.get(taskId);
+    if (
+      !task || !isAgentTask(task) || task.executionId !== executionId ||
+      task.status === 'completed' || task.status === 'failed' ||
+      this.stoppedAgentExecutions.get(taskId) === executionId
+    ) {
+      return false;
+    }
+    this.stoppedAgentExecutions.set(taskId, executionId);
+    return true;
+  }
+
   remove(taskId: string): void {
     const task = this.tasks.get(taskId);
     if (!task) return;
     stopIdleTeammateShells(task);
     this.tasks.delete(taskId);
+    this.stoppedAgentExecutions.delete(taskId);
     this.progressThrottles.delete(taskId);
     this.messageThrottles.delete(taskId);
     this.transcriptViewerCounts.delete(taskId);
@@ -587,18 +613,21 @@ export class TaskRegistry extends EventEmitter {
     return this.tasks.get(taskId);
   }
 
+  // Historical Bash records can share a PID (also the public ID for older callers).
   getByPublicId(publicId: string): UnifiedTask | undefined {
+    let latest: UnifiedTask | undefined;
     for (const task of this.tasks.values()) {
-      if (task.publicId === publicId) return task;
+      if (task.publicId === publicId) latest = task;
     }
-    return undefined;
+    return latest;
   }
 
   getByExecutionId(executionId: number): UnifiedTask | undefined {
+    let latest: UnifiedTask | undefined;
     for (const task of this.tasks.values()) {
-      if (task.executionId === executionId) return task;
+      if (task.executionId === executionId) latest = task;
     }
-    return undefined;
+    return latest;
   }
 
   all(): UnifiedTask[] {
@@ -669,8 +698,18 @@ export class TaskRegistry extends EventEmitter {
     }
   }
 
-  /** Mark a task once its completion notification has been queued. */
-  markNotified(taskId: string): void {
+  getSupersededNotifications(): AgentUnifiedTask[] {
+    return [...this.supersededNotifications.values()];
+  }
+
+  /** A late output flush may acknowledge only its own execution. */
+  markNotified(taskId: string, executionId?: number): void {
+    if (executionId !== undefined) {
+      if (this.supersededNotifications.get(executionId)?.id === taskId) {
+        this.supersededNotifications.delete(executionId);
+      }
+      if (this.tasks.get(taskId)?.executionId !== executionId) return;
+    }
     const task = this.tasks.get(taskId);
     if (!task || task.notified) return;
     this.update(taskId, { notified: true });
@@ -712,6 +751,8 @@ export class TaskRegistry extends EventEmitter {
       clearTimeout(timer);
     }
     this.tasks.clear();
+    this.supersededNotifications.clear();
+    this.stoppedAgentExecutions.clear();
     this.concurrentAgentSlots = 0;
     for (const waiter of this.agentSlotWaiters.splice(0)) {
       if (waiter.signal && waiter.onAbort) {

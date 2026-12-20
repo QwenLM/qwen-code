@@ -54,7 +54,6 @@ import { isRemoteWorkerMode } from '../../utils/headless.js';
 import type { SystemPrompt } from '../../prompts/types.js';
 import type { ModelStreamTool } from '../../provider/modelStreamRequest.js';
 import { runLogger } from '../../utils/runLogger.js';
-
 import type {
   AssistantMessage,
   Message as TranscriptMessage,

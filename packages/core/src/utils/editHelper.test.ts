@@ -526,6 +526,15 @@ describe('maybeAugmentOldStringForDeletion', () => {
     ).toBe('console.log("hi")\n');
   });
 
+  it.each([false, true])(
+    'keeps a repeated match at EOF visible (line-based: %s)',
+    (lineBased) => {
+      expect(
+        maybeAugmentOldStringForDeletion('foo\nfoo', 'foo', '', lineBased),
+      ).toBe('foo');
+    },
+  );
+
   it('leaves strings untouched when not deleting', () => {
     expect(
       maybeAugmentOldStringForDeletion(

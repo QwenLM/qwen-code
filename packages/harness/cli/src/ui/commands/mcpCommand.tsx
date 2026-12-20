@@ -34,7 +34,7 @@ const reloadCommand: SlashCommand = {
       };
     }
 
-    const mcpClientManager = config.getMcpClientManager();
+    const mcpClientManager = config.getSessionMcpManager();
     if (!mcpClientManager) {
       return {
         type: 'message',

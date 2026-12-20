@@ -125,8 +125,11 @@ or a shared daemon. Those decisions are outside this revision.
   Assistant previews are capped at 600 Unicode code points and use the normal
   row's existing snippet slot and styles. Visible rows load bounded transcript
   pages without attaching or starting sessions. Preview failures use the shared
-  notice layout and can be retried; loading and partial failure remain
-  distinguishable from an empty queue.
+  notice layout and can be retried, except a permanent `413` over a static size
+  cap: `transcript_too_large` or `transcript_page_too_large` without
+  `retryable: true` cannot succeed while the append-only transcript stays over
+  the cap, so the row shows the notice with no retry affordance. Loading and
+  partial failure remain distinguishable from an empty queue.
 - Selecting a conversation clears its existing completion dot through the
   sidebar's shared state. Mark all read removes the priority section's unread
   identities from that same in-memory set; it neither clears the snapshot nor

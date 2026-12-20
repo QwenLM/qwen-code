@@ -18,8 +18,8 @@ const PROCESS_QUERY_TIMEOUT_MS = 2_000;
 const PROCESS_QUERY_MAX_BUFFER = 8 * 1024 * 1024;
 const PROCESS_POLL_MS = 50;
 const PROCESS_STATE_POLL_MS = 250;
-const MAX_OWNED_PROCESSES = 256;
-const MAX_OWNERSHIP_DEPTH = 8;
+const MAX_OWNED_PROCESSES = 4_096;
+const MAX_OWNERSHIP_DEPTH = 32;
 const POSIX_PS = '/bin/ps';
 const WINDOWS_TASKKILL = `${process.env['SystemRoot'] || 'C:\\Windows'}\\System32\\taskkill.exe`;
 const STRING_EXEC_OPTIONS: ExecFileOptionsWithStringEncoding = {
@@ -706,9 +706,10 @@ function collectOwnership(
   const groups = new Set<number>();
   const visited = new Set<number>();
   const queue = [{ depth: 0, pid: rootPid }];
+  let queueIndex = 0;
   let truncated = false;
-  while (queue.length > 0) {
-    const current = queue.shift()!;
+  while (queueIndex < queue.length) {
+    const current = queue[queueIndex++]!;
     if (visited.has(current.pid)) continue;
     if (visited.size >= MAX_OWNED_PROCESSES) {
       truncated = true;

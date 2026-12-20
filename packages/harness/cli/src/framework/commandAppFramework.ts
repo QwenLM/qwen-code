@@ -200,7 +200,7 @@ export class CommandAppFramework extends AppFramework {
       create: async () => {
         const registry = new AppPluginRegistry(this.createAppPlugins(), {
           signal: this.signal,
-          mode: 'headless',
+          mode: 'command',
           localSession: this.isLocalSession(),
           getLaunchSetting: (section) =>
             (

@@ -292,6 +292,28 @@ function schemaSummary(
   );
 }
 
+export function McpStatusSnapshot({
+  message,
+}: {
+  message: SerializedMcpStatusMessage;
+}) {
+  const { t } = useI18n();
+  const servers = message.status.servers ?? [];
+  if (!servers.length) return <div>{t('mcp.empty')}</div>;
+  return (
+    <div>
+      <strong>MCP</strong>
+      <ul>
+        {servers.map((server) => (
+          <li key={server.name}>
+            {server.name} — {statusDisplay(server, t).text}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function McpStatusMessage({
   message,
 }: {

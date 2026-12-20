@@ -15,25 +15,28 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ExtensionManager } from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import type { Response } from 'express';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
-import { resolveLanguageSetting } from '../../i18n/index.js';
+import { resolveLanguageSetting } from '@qwen-code/serve/support/i18n/index.js';
 import {
   CORRUPTED_SUFFIX,
   ENV_CORRUPTED_PATH,
   ENV_WAS_RECOVERED,
   getUserSettingsPath,
   loadSettings,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   createExtensionsController,
   redactExtensionDisplaySource,
 } from './workspace-extensions-controller.js';
 
-vi.mock('../../i18n/index.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../i18n/index.js')>();
+vi.mock('@qwen-code/serve/support/i18n/index.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/i18n/index.js')
+    >();
   return {
     ...actual,
     resolveLanguageSetting: vi.fn().mockReturnValue('en'),
@@ -44,12 +47,14 @@ vi.mock('../../i18n/index.js', async (importOriginal) => {
 // afterEach restoreAllMocks clears vi.fn implementations, so the describe
 // beforeEach re-installs the real one.
 const actualLoadSettings = vi.hoisted(() => ({
-  fn: undefined as unknown as typeof import('../../config/settings.js').loadSettings,
+  fn: undefined as unknown as typeof import('@qwen-code/settings/config/settings.js').loadSettings,
 }));
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   actualLoadSettings.fn = actual.loadSettings;
   return {
     ...actual,
@@ -745,7 +750,7 @@ describe('createExtensionsController', () => {
         use: noop,
         locals: {},
       } as unknown as Parameters<typeof registerWorkspaceExtensionRoutes>[0];
-      registerWorkspaceExtensionRoutes(app, {
+      const stopPreparation = registerWorkspaceExtensionRoutes(app, {
         boundWorkspace: '/work/bound',
         bridge: {},
         workspace: {},
@@ -755,6 +760,7 @@ describe('createExtensionsController', () => {
         sendBridgeError: noop,
         env: runtimeEnv,
       } as unknown as RoutesDeps);
+      await stopPreparation();
 
       expect(controllerDepsSeen).toEqual([
         expect.objectContaining({ env: runtimeEnv }),

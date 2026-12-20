@@ -37,7 +37,6 @@ import type { Config } from '../config/config.js';
 import { resolveWorktreeResourcePath } from '../services/worktree/pathIdentity.js';
 import { coreEvents, CoreEvent } from '../utils/events.js';
 import { runLogger } from '../utils/runLogger.js';
-import { inferEntrySurface } from '../utils/entry-surface.js';
 import { renderUserMemory } from '../prompts/snippets.js';
 import { HookEventName, type InstructionsLoadReason } from '../hooks/types.js';
 import { OutputFormat } from '../output/types.js';
@@ -50,9 +49,7 @@ import {
   evaluateAgentsMdSize,
   type AgentsMdSizeSnapshot,
 } from '../utils/agentsMdSize.js';
-import {
-  getScopedAutoMemoryDirs,
-} from '../memory/structured-memory-store.js';
+import { getScopedAutoMemoryDirs } from '../memory/structured-memory-store.js';
 import {
   loadScopedMemoryIndexFileStates,
   renderScopedMemoryIndexFileStates,
@@ -62,7 +59,7 @@ import * as path from 'node:path';
 import type { Message } from '../protocol/transcript/message.js';
 import { getCurrentLocalDate } from '../utils/date.js';
 import { raceWithAbortSignal } from '../utils/abort-race.js';
-
+import { inferEntrySurface } from '../config/entry-surface.js';
 
 /**
  * Resolves the effective load reason and optional globs for a memory file.
@@ -78,6 +75,7 @@ function resolveLoadReason(
     : { loadReason: fallback };
 }
 
+/** Optional observation supplied by the caller; memory owns no startup/logging policy. */
 type MemoryOperationObserver = <T>(
   name: string,
   action: () => Promise<T>,
@@ -261,7 +259,7 @@ export class MemoryContextManager {
   /**
    * Refreshes the memory by reloading global, extension, and project memory.
    * Internal context updates may suppress only the new size notification;
-   * measurement, diagnostics and existing memory warnings are unchanged.
+   * measurement and existing memory warnings are unchanged.
    */
   refresh(
     loadReason: InstructionsLoadReason = 'session_start',
@@ -984,6 +982,12 @@ export class MemoryContextManager {
 
   getAutoMemoryIndexFileStates(): readonly ScopedMemoryIndexFileState[] {
     return this.autoMemoryIndexFileStates;
+  }
+
+  clearAutoMemoryIndex(): void {
+    this.autoMemoryIndexContent = '';
+    this.autoMemoryIndexFileStates = [];
+    this.clearUserContextCache();
   }
 
   getRuleFileStates(): readonly RuleFileState[] {

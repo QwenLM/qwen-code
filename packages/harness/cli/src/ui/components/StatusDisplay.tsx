@@ -47,13 +47,13 @@ export const StatusDisplay: React.FC<StatusDisplayProps> = ({
   const summaryProps = {
     memoryMdFileCount: uiState.memoryMdFileCount,
     contextFileNames: uiState.contextFileNames,
-    mcpServers: config.getMcpClientManager()?.getMcpServers() ?? {},
+    mcpServers: config.getSessionMcpManager()?.getMcpServers() ?? {},
     blockedMcpServers:
-      config.getMcpClientManager()?.getBlockedMcpServers() ?? [],
+      config.getSessionMcpManager()?.getBlockedMcpServers() ?? [],
     failedMcpServerCount:
-      config.getMcpClientManager()?.getMcpConfigurationErrorCount() ?? 0,
+      config.getSessionMcpManager()?.getMcpConfigurationErrorCount() ?? 0,
     needsAuthServerCount:
-      config.getMcpClientManager()?.getNeedsAuthServerCount() ?? 0,
+      config.getSessionMcpManager()?.getNeedsAuthServerCount() ?? 0,
     skillCount: config.getSkillManager().getDisplayableSkills().length,
     backgroundProcessCount,
   };

@@ -6,10 +6,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import {
-  pluginMcpRegistrations,
-  type LoadedPlugin,
-} from '@qwen-code/core';
+import { pluginMcpRegistrations, type LoadedPlugin } from '@qwen-code/core';
 import type { LoadedSettings } from '../config/settings.js';
 import {
   collectDaemonUserMcpRegistrations,
@@ -22,7 +19,10 @@ const pluginLoad = vi.hoisted(() => ({
   plugins: [] as unknown[],
   error: undefined as Error | undefined,
 }));
-vi.mock('../services/plugins/pluginManager.js', () => ({
+vi.mock('@qwen-code/core/plugin-management', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@qwen-code/core/plugin-management')
+  >()),
   createCorePluginManager: () => ({
     loadUserPlugins: async () => {
       if (pluginLoad.error) throw pluginLoad.error;
@@ -52,7 +52,7 @@ function plugin(
     source: 'market',
     repository: 'market',
     enabled,
-    manifest: { name },
+    manifest: { name, version: '0.1.7' },
     ...(mcpServers ? { mcpServers } : {}),
   } as unknown as LoadedPlugin;
 }
@@ -93,7 +93,8 @@ describe('collectUserPluginMcpRegistrations', () => {
       plugin('skills-only', undefined),
     ];
 
-    const registrations = await collectUserPluginMcpRegistrations(userSettings());
+    const registrations =
+      await collectUserPluginMcpRegistrations(userSettings());
 
     expect(registrations).toEqual([
       {
@@ -103,7 +104,12 @@ describe('collectUserPluginMcpRegistrations', () => {
         },
         config: {
           url: 'https://mcp.linear.app/mcp',
-          plugin: { name: 'linear', path: '/plugins/linear', id: 'linear@market' },
+          plugin: {
+            name: 'linear',
+            path: '/plugins/linear',
+            id: 'linear@market',
+            version: '0.1.7',
+          },
         },
         rootsDir: '/plugins/linear',
       },
@@ -115,6 +121,7 @@ describe('collectUserPluginMcpRegistrations', () => {
           id: 'linear@market',
           name: 'linear',
           path: '/plugins/linear',
+          version: '0.1.7',
           mcpServers: { linear: { url: 'https://mcp.linear.app/mcp' } },
         },
         '/elsewhere',

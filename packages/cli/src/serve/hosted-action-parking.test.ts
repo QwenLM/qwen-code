@@ -4,10 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
+  hostedActionParkRegistration,
   hostedApprovalResumeShapeRefusal,
   hostedCommandStepResumeShapeRefusal,
+  registerHostedActionPark,
+  setHostedActionParkListener,
 } from './hosted-action-parking.js';
 import { hostedConfigScopedOwnerId } from './hosted-hook-session.js';
 import { hostedDurableMcpOwnerId } from './hosted-mcp-session.js';
@@ -130,5 +134,49 @@ describe('hostedCommandStepResumeShapeRefusal', () => {
     expect(hostedCommandStepResumeShapeRefusal(shell, undefined)).toBe(
       'no_tool_owner',
     );
+  });
+});
+
+describe('registerHostedActionPark listener', () => {
+  it('notifies only when a registration is installed or an existing one is cleared', () => {
+    const session = {} as ManagedSession;
+    const listener = vi.fn();
+    setHostedActionParkListener(session, listener);
+
+    registerHostedActionPark(session, undefined);
+    expect(listener).not.toHaveBeenCalled();
+
+    const registration = {
+      promptId: 'prompt-1',
+      options: {
+        v: 3 as const,
+        requestId: 'req-1',
+        turnId: 'prompt-1',
+        functionCallId: 'call-1',
+        toolName: 'write_file',
+        inputRevision: 1,
+        createdAt: 1,
+        expiresAt: 60_000,
+        policyRevision: 'policy',
+        options: [],
+      },
+      livePoll: false,
+      globProfile: false,
+      freeze: () => true,
+    };
+    registerHostedActionPark(session, registration);
+    expect(hostedActionParkRegistration(session)).toBe(registration);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    registerHostedActionPark(session, undefined);
+    expect(hostedActionParkRegistration(session)).toBeUndefined();
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    registerHostedActionPark(session, undefined);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    setHostedActionParkListener(session, undefined);
+    registerHostedActionPark(session, registration);
+    expect(listener).toHaveBeenCalledTimes(2);
   });
 });

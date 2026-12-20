@@ -55,7 +55,7 @@ drain 已完整但不可达。`runPrWatchDrainTick` 把 restore、准入、regis
 五条边界明确决定：
 
 - **legacy standalone 收养分支与 virtual-subagent 分支留在路由。** 两者都是自带回滚的 HTTP 形状早返回，且都不是 drain 能定位的 workspace 会话。共享函数只覆盖 workspace-session 路径。
-- **`res.writable` 没有进程内对应物。** 核心接受必填的 `isCancelled` 谓词；路由传 `() => !res.writable`，进程内调用方传 `() => false`。必填而非可选，避免任何调用方静默继承「永不取消」。它所守卫的清理移入核心，使两个调用方都获得它。telemetry 则相反：`onWorkspaceResolved` 可选，因为进程内调用方没有可挂载 workspace 的响应。
+- **`res.writable` 没有进程内对应物。** 核心接受必填的 `isCancelled` 谓词；路由传 `() => isClientDisconnected(res)`（`!res.writableFinished && (res.destroyed || res.socket?.writable === false)`），进程内调用方传 `() => false`。路由此前传的是 `() => !res.writable`，它在断连时永不翻转，因此它本该驱动的守卫从未触发。必填而非可选，避免任何调用方静默继承「永不取消」。它所守卫的清理移入核心，使两个调用方都获得它。telemetry 则相反：`onWorkspaceResolved` 可选，因为进程内调用方没有可挂载 workspace 的响应。
 - **`resolveRuntimeForSessionRestore` 不抽取。** 它的六个 `res` 出口是 drain 不做的路由决策——drain 已知接收者的 runtime，并在 dispatch 前立即重新解析。抽取它意味着为进程内调用者根本碰不到的失败发明 typed-error 变体。
 - **worktree 复挂与它的两个锁 helper 一起搬移。** `reconcileRestoredSessionWorktree` 虽是模块级，却并非全参数注入：它调用 `ownershipLockKeyForWorktree` 与 `assertWorktreeOwnershipLockHeld`，而这两者的其他消费者只有 restore 核心与一个仅供测试的别名。三者一并搬移，`server/worktree-ownership-op.test.ts` 改从新家导入该别名。
 - **响应 shaping 在最后一次共享态读取处切分。** `withPromptTerminals` 与 `readRecentPromptTerminals` 留在核心，因为它们在持有 worktree 锁时读取 prompt 账本；路由只做脱敏与写响应。唯一的顺序差异是 reservation 与锁改为在 `res.json` 之前而非之后释放——该写入不触碰任何共享态，因为 payload 已是本地快照。
@@ -157,7 +157,7 @@ refresh 的 slim listing 已知每个被列出 PR 的 state。在同一门控下
 
 - 路由 parity（§1，判据）：**169 条 parity 判据**＝93 条 load/resume + 76 条 worktree-reset、prompt-terminal 与 REST 契约用例。214 条 multi-workspace 与 4 条锁 key 用例是额外守卫，**不计入** 169。本文所有数字都用这一个定义。判据套件的断言、标题与计数均未改动，只把 worktree 的 mock 接线重指到 core 深模块。在切出点测得、并在搬移后复现。重指本身是承重的：不重指时 restore 绕过 double，这两个套件共 35 条用例变红，因此重指之前的绿跑不构成证据。
 - 对适配接缝做变异见证，每条都同时对搬移后的核心与抽取前的路由各跑一次。仅就 HTTP 判据而言：去掉 worktree 锁释放被击杀（15 条红），只改日志措辞的对照存活；但有四处接缝在**两侧都存活**——两条取消臂、internal runtime 的 telemetry sink、以及 reservation 释放。它们是既有缺口，不是搬移弄丢的覆盖。字节等价比对**无法**担保其中三处，因为那三处本身就是已声明的适配；只有 reservation 释放落在字节一致区内。因此这四处改由下面的核心直调用例钉住，而不是留给静态比对。
-- 单元（共享 restore 核心）：同源共置的套件直接驱动 `restoreSessionCore`，不经 HTTP。它按**位置**钉住每条取消臂——复挂之前只读一次 sidecar，之后读两次——并按**清理语义**钉住 `void` 与 `await` 的区别，用一个受控闸门的 kill 观测，使断言完全不依赖时序。它同时钉住 internal runtime 的 telemetry sink，以及成功与失败两条路径上的 reservation 释放。六个变异体死亡：两条臂各自永不取消、telemetry sink 被删、reservation 永不释放、以及 `void`/`await` 两个方向的互换；只改日志措辞的对照存活。刻意不走 HTTP 断连——`server.test.ts:18935` 的注释记录了 supertest 加 Node 的 close 事件时序在 CI 上 flaky，该注释现已指向本套件。
+- 单元（共享 restore 核心）：同源共置的套件直接驱动 `restoreSessionCore`，不经 HTTP。它按**位置**钉住每条取消臂——复挂之前只读一次 sidecar，之后读两次——并按**清理语义**钉住 `void` 与 `await` 的区别，用一个受控闸门的 kill 观测，使断言完全不依赖时序。它同时钉住 internal runtime 的 telemetry sink，以及成功与失败两条路径上的 reservation 释放。六个变异体死亡：两条臂各自永不取消、telemetry sink 被删、reservation 永不释放、以及 `void`/`await` 两个方向的互换；只改日志措辞的对照存活。本套件无需 HTTP 断连。路由侧另有覆盖：supertest 加 Node 的 close 事件时序正是当初跳过路由级断连用例的原因，而改用真实 `http.request` 并等待**服务端**响应的 `close` 事件即可消除该不稳定性。`server.test.ts` 现有四条这样的用例，那里的注释同时记录了旧约束与解除它的做法。
 - 单元（随 §2 与 §4）：`release()` 恰好 detach 一次；`onRestored` 在锁释放后触发且不被 await。这两者在那之前没有调用方，故 §1 不为它们加测试。`isCancelled` **不属于**这一组——它是必填的、路由今天就在传，上面的核心套件已覆盖它。
 - 单元（wake 映射）：每个 Gone 码映射为 `gone`，每个临时码映射为 `unavailable`，成功映射为带「恰好 detach 一次」release 的 `restored`。
 - 单元（钩子）：resume 会 drain 被恢复会话所在的 workspace 并带上它的 id；已到达核心之后失败的 restore 不调度任何 drain；永不落定的 drain 不拉长 restore。最后这条钉住的是用户可见性质，而非仅路由的 `void`：`server.ts` 的包装器不返回 local 的结果，所以即便把钩子改成 await 也会立即落定——不阻塞这一保证由两层共同成立，因此「把路由改成 await」这个变异在端到端不可观测。per-PR 锁不被重入同样由上文的结构性论证给出，而不是由某条用例钉住。
@@ -179,5 +179,5 @@ refresh 的 slim listing 已知每个被列出 PR 的 state。在同一门控下
 
 ## 开放问题
 
-- 继承自主设计（手动 push 账本）；此处均不决定。默认开启时机与 `cancelled`/`stale` CI 谓词已于 2026-11-14 定案：默认关闭，保留 core 的谓词。
+- 继承自主设计（手动 push 账本）；此处均不决定。默认开启时机与 `cancelled`/`stale` CI 谓词原于 2026-11-14 定案（默认关闭，保留旧 core 谓词）；CI 谓词已于 **2026-12-08 取代**：core 的 `aggregateChecks` 与 `parseGhPrView` 现排除 `CANCELLED`/`STALE` 并按检查项收敛重跑（详见主设计决策 5）。
 - `gh` hosts 枚举是否应跨 tick 缓存。拟议：每次构建 deps 时读一次，因为 daemon 运行期间新增主机是运维动作，重启已覆盖；若 PR B 的别名需要实时 channel 托管变化再议。

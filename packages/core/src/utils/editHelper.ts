@@ -474,9 +474,10 @@ export function normalizeEditStrings(
 }
 
 /**
- * When deleting text and the on-disk content contains the same substring with a
- * trailing newline, automatically consume that newline so the removal does not
- * leave a blank line behind.
+ * Consume the trailing newline only when every deletion target spans whole
+ * lines and has a newline to remove. Literal edits consider all non-overlapping
+ * occurrences. Fuzzy line edits can target only whole lines, so an inline copy
+ * of the normalized text must not affect those edits.
  */
 export function maybeAugmentOldStringForDeletion(
   fileContent: string | null,
@@ -493,33 +494,35 @@ export function maybeAugmentOldStringForDeletion(
     return oldString;
   }
 
-  // Only a deletion that empties whole lines leaves a blank line behind. Take
-  // the newline only when every match is a whole line followed by `\n`: a
-  // match inside a line would otherwise join that line with the next one,
-  // and widening only some matches would change how many there are, which
-  // the uniqueness check and replace_all both rely on.
+  // Widening just some targets would change the uniqueness check and
+  // cause replace_all to miss the others. Keep EOF matches in the check.
   const offsets = lineBasedMatch
     ? findLineBasedMatchOffsets(fileContent, oldString)
-    : findLiteralMatchOffsets(fileContent, oldString);
-  const everyMatchIsWholeLine =
-    offsets.length > 0 &&
-    offsets.every(
-      (offset) =>
-        (offset === 0 || fileContent[offset - 1] === '\n') &&
-        fileContent[offset + oldString.length] === '\n',
-    );
-  return everyMatchIsWholeLine ? `${oldString}\n` : oldString;
+    : literalMatchOffsets(fileContent, oldString);
+  let found = false;
+  for (const offset of offsets) {
+    if (
+      (offset !== 0 && fileContent[offset - 1] !== '\n') ||
+      fileContent[offset + oldString.length] !== '\n'
+    ) {
+      return oldString;
+    }
+    found = true;
+  }
+  return found ? `${oldString}\n` : oldString;
 }
 
-/** Offsets of the non-overlapping matches {@link countOccurrences} counts. */
-function findLiteralMatchOffsets(source: string, substr: string): number[] {
-  const offsets: number[] = [];
+/** Iterate without allocating an array for every occurrence in a file. */
+function* literalMatchOffsets(
+  source: string,
+  substr: string,
+): Generator<number> {
+  if (substr === '') return;
   let index = source.indexOf(substr);
   while (index !== -1) {
-    offsets.push(index);
+    yield index;
     index = source.indexOf(substr, index + substr.length);
   }
-  return offsets;
 }
 
 /**
@@ -527,15 +530,9 @@ function findLiteralMatchOffsets(source: string, substr: string): number[] {
  * {@link source}. Returns 0 when the substring is empty.
  */
 export function countOccurrences(source: string, substr: string): number {
-  if (substr === '') {
-    return 0;
-  }
-
   let count = 0;
-  let index = source.indexOf(substr);
-  while (index !== -1) {
+  for (const _ of literalMatchOffsets(source, substr)) {
     count++;
-    index = source.indexOf(substr, index + substr.length);
   }
   return count;
 }

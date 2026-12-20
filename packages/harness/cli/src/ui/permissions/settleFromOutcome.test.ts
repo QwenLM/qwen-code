@@ -44,6 +44,7 @@ function makeQueuedPrompt(
     approve: vi.fn(),
     reject: vi.fn(),
     abort: vi.fn(),
+    noteFirstInteraction: vi.fn(),
     ...overrides,
   };
 }

@@ -17,6 +17,12 @@ import {
 } from '../../utils/fsErrorMessages.js';
 import { runLogger } from '../../utils/runLogger.js';
 import { encodeTranscriptEntry } from './entry-codec.js';
+import type { TranscriptFileSnapshot } from './scanner.js';
+import {
+  sameTranscriptSnapshot,
+  snapshotFromStat,
+  type TitleNeutralAppend,
+} from './snapshot.js';
 
 export interface TranscriptFileSystem {
   mkdir(
@@ -106,6 +112,8 @@ export class AppendChannel {
   private operationTail: Promise<void> = Promise.resolve();
   private lastScheduledOperation: Promise<void> = Promise.resolve();
   private prepared = false;
+  private lastTitleNeutralAppend?: TitleNeutralAppend;
+  private committedEnd?: Pick<TranscriptFileSnapshot, 'device' | 'inode' | 'size'>;
   // A failed physical append may have written bytes. Repair this exact boundary
   // before accepting another batch; a failed rollback must never be forgotten.
   private rollback:
@@ -160,11 +168,40 @@ export class AppendChannel {
     return this.barrier();
   }
 
+  /** Only trust a batch published on this channel. Capture its identity while
+   * appends are ordered, then let the fork scan outside the write queue. */
+  captureCommittedEnd(): Promise<TranscriptFileSnapshot | undefined> {
+    return this.withExclusiveRead(async () => {
+      const end = this.committedEnd;
+      if (!end || this.rollback || !Number.isSafeInteger(end.inode) || end.inode <= 0) {
+        return undefined;
+      }
+      let handle: FileHandle;
+      try {
+        handle = await this.fileSystem.open(this.filePath, 'r');
+      } catch (error) {
+        if (isNodeError(error) && error.code === 'ENOENT') return undefined;
+        throw error;
+      }
+      try {
+        const stat = await handle.stat();
+        if (stat.dev !== end.device || stat.ino !== end.inode || stat.size !== end.size) {
+          return undefined;
+        }
+        return { ...end, modifiedTimeMs: stat.mtimeMs, changedTimeMs: stat.ctimeMs };
+      } finally {
+        await handle.close();
+      }
+    });
+  }
+
   /**
    * 将短时最终校验与接管排入追加顺序域；失败不污染已有写入通道。
    * 回调不能再次 barrier 或申请准入。读取须在域外取得名额，并在回调内使用有界读取器。
    */
-  withExclusiveRead<T>(callback: () => Promise<T>): Promise<T> {
+  withExclusiveRead<T>(
+    callback: (titleNeutralAppend?: TitleNeutralAppend) => Promise<T>,
+  ): Promise<T> {
     this.assertUsable();
     this.cancelDrainTimer();
     this.schedulePendingRequests();
@@ -173,7 +210,7 @@ export class AppendChannel {
       async () => {
         // 沿用 barrier 的失败语义，不能越过尚未成功的追加直接接管。
         await priorCompletion;
-        return callback();
+        return callback(this.lastTitleNeutralAppend);
       },
       () => false,
     );
@@ -362,6 +399,8 @@ export class AppendChannel {
 
     const operation = this.enqueueFileOperation(
       async () => {
+        const previous = this.lastTitleNeutralAppend;
+        this.lastTitleNeutralAppend = undefined;
         await this.prepareForAppend();
         // 仅在批次开始时重建缺失文件；Windows 回滚需要不带 O_APPEND 的读写句柄。
         const handle = await this.fileSystem.open(
@@ -369,20 +408,42 @@ export class AppendChannel {
           fsConstants.O_RDWR | fsConstants.O_CREAT,
           0o600,
         );
+        let committedEnd: NonNullable<typeof this.committedEnd>;
         try {
           await this.rollbackAppend(handle);
-          const startSize = (await handle.stat()).size;
-          this.rollback = { size: startSize, records };
+          const stat = await handle.stat();
+          this.rollback = { size: stat.size, records };
+          let end = stat.size;
           try {
             for (const chunk of chunks) {
+              const bytes = Buffer.concat(chunk.map((record) => record.bytes));
               await this.fileSystem.appendFile(
                 this.filePath,
-                Buffer.concat(chunk.map((record) => record.bytes)),
+                bytes,
                 {
                   mode: 0o600,
                   flag: fsConstants.O_WRONLY | fsConstants.O_APPEND,
                 },
               );
+              end += bytes.length;
+            }
+            committedEnd = { device: stat.dev, inode: stat.ino, size: end };
+            if (
+              Number.isSafeInteger(stat.ino) && stat.ino > 0 &&
+              records.every(({ entry }) =>
+                entry.type === 'worktree-state' || entry.type === 'runtime-config',
+              )
+            ) {
+              // A failed stat only disables title reuse; the append already succeeded.
+              const after = await handle.stat().catch(() => undefined);
+              if (after && after.size === end && after.dev === stat.dev && after.ino === stat.ino) {
+                this.lastTitleNeutralAppend = {
+                  before: previous && sameTranscriptSnapshot(previous.after, stat)
+                    ? previous.before
+                    : snapshotFromStat(stat),
+                  after: snapshotFromStat(after),
+                };
+              }
             }
           } catch (error) {
             try {
@@ -401,6 +462,7 @@ export class AppendChannel {
           await handle.close();
         }
         this.rollback = undefined;
+        this.committedEnd = committedEnd;
         // Publish only after the entire batch succeeds. A failed batch has no
         // acknowledged prefix, so callers can retry without duplicate records.
         await this.notifyCommitted(records.map((record) => record.entry));

@@ -72,11 +72,20 @@ export function resolveShellCapabilityDecision(input: {
   };
 }
 
+export function usesPowerShellToolQcs(
+  platform = getPlatform(),
+  override = parsePowerShellToolOverride(process.env[ENV_USE_POWERSHELL_TOOL]),
+): boolean {
+  return platform === 'windows' && override === undefined;
+}
+
 /**
  * Resolves one coherent capability snapshot for a tool-registry rebuild.
  * QCS controls every Windows entrypoint unless explicitly overridden.
  */
-export async function resolveShellCapabilitySnapshot(): Promise<ShellCapabilitySnapshot> {
+export async function resolveShellCapabilitySnapshot(
+  qcsAvailable = true,
+): Promise<ShellCapabilitySnapshot> {
   const platform = getPlatform();
   const override = parsePowerShellToolOverride(
     process.env[ENV_USE_POWERSHELL_TOOL],
@@ -85,7 +94,7 @@ export async function resolveShellCapabilitySnapshot(): Promise<ShellCapabilityS
     platform === 'windows' ? probeGitBashPathSync() !== null : true;
 
   const qcsEnabled =
-    platform === 'windows' && override === undefined
+    qcsAvailable && usesPowerShellToolQcs(platform, override)
       ? isPowerShellToolQcsEnabled()
       : false;
   const decision = resolveShellCapabilityDecision({

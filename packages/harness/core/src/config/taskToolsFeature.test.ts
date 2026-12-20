@@ -6,8 +6,11 @@
  */
 
 import { createEmptyLoadedSettings } from '../test-utils/config.js';
+import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
+import { ResourceService } from '@qwen-code/resource';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentLoopContext } from './agent-loop-context.js';
 import { Config } from './config.js';
 import { TASKS_FEATURE_ENV } from './feature-flags.js';
@@ -20,8 +23,13 @@ import {
 } from '../tools/tool-names.js';
 
 describe('persistent task tool registration', () => {
+  // The host binds the user resource root before any Config acquires resources.
+  const homeDir = mkdtempSync(path.join(os.tmpdir(), 'task-tools-home-'));
+  const resourceService = new ResourceService();
+  resourceService.getUserResource({ homeDir });
   const baseParams = {
     loadedSettings: createEmptyLoadedSettings(),
+    resourceService,
     sessionId: 'test-session',
     targetDir: os.tmpdir(),
     cwd: os.tmpdir(),
@@ -31,6 +39,11 @@ describe('persistent task tool registration', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  afterAll(async () => {
+    await resourceService.dispose();
+    rmSync(homeDir, { recursive: true, force: true });
   });
 
   it('registers the four task tools and omits TodoWrite by default', async () => {

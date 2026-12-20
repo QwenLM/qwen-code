@@ -168,7 +168,7 @@ describe('ManagePlugins', () => {
           ],
         },
       });
-      vi.spyOn(config, 'getMcpClientManager').mockReturnValue({
+      vi.spyOn(config, 'getSessionMcpManager').mockReturnValue({
         getMcpServers: () => ({ office: { command: 'node' } }),
         getServerStatus: () => connectionStatus,
         getMcpServerConfigurationError: () => undefined,

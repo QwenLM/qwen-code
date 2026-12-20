@@ -209,6 +209,7 @@ describe('repo-hygiene workflow structure', () => {
     expect(job('dedup')).toContain('timeout-minutes: 5');
     expect(job('scan')).toContain('timeout-minutes: 120');
     expect(job('fix')).toContain('timeout-minutes: 180');
+    expect(job('publish')).toContain('timeout-minutes: 10');
     expect(step('Run scan agent')).toContain('timeout-minutes: 70');
     expect(step('Run fix agent')).toContain('timeout-minutes: 80');
   });
@@ -241,6 +242,8 @@ describe('repo-hygiene workflow structure', () => {
       'write_file(**/pnpm-workspace.yaml)',
       'write_file(**/.pnpmfile.mjs)',
       'write_file(**/eslint.config.*)',
+      'write_file(**/.oxlintrc.json)',
+      'write_file(**/oxlint.config.*)',
       'write_file(**/vitest.config.*)',
       'write_file(**/vite.config.*)',
       'write_file(**/tsconfig.json)',
@@ -307,19 +310,202 @@ describe('repo-hygiene workflow structure', () => {
     expect(verify).not.toContain('npm_config_cache=${WORKDIR}/');
   });
 
-  it('pushes from a clean clone with neutralized git config and bypassed hooks', () => {
+  it('isolates untrusted scan and fix jobs from write PATs and raw model keys', () => {
+    const scanJob = job('scan');
+    const fixJob = job('fix');
+    const publishJob = job('publish');
+
+    // Neither untrusted execution job may hold the write PAT. `secrets.` is
+    // what a real env block spells it as; the bare name also appears in prose
+    // and in error echoes, which leak nothing.
+    expect(scanJob).not.toContain('secrets.CI_DEV_BOT_PAT');
+    expect(fixJob).not.toContain('secrets.CI_DEV_BOT_PAT');
+    // A workflow-level env entry is inherited by every job — including the two
+    // untrusted ones — and sits outside both job() slices.
+    const workflowEnv = workflow.slice(
+      workflow.indexOf('\nenv:'),
+      workflow.indexOf('\njobs:'),
+    );
+    expect(workflowEnv).toContain('WORKDIR');
+    expect(workflowEnv).not.toContain('secrets.CI_DEV_BOT_PAT');
+
+    // Both agent steps route upstream model keys through the host-side proxy.
+    for (const stepName of ['Run scan agent', 'Run fix agent']) {
+      const agentStep = step(stepName);
+      expect(agentStep).not.toMatch(/^\s+OPENAI_API_KEY:/m);
+      expect(agentStep).not.toMatch(/^\s+OPENAI_BASE_URL:/m);
+      expect(agentStep).toContain(
+        "UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'",
+      );
+      expect(agentStep).toContain("OPENAI_PROXY_MODE: 'docker-bridge'");
+      expect(agentStep).toContain(
+        'bash .github/scripts/ci/run-with-openai-proxy.sh',
+      );
+    }
+
+    // Publishing runs in a dedicated trusted job that checks out no repo code.
+    expect(publishJob).toBeTruthy();
+    expect(publishJob).not.toContain('actions/checkout');
+    expect(publishJob).toContain('Download fix artifacts');
+    // Pinned on the push step's own env: the sibling creds step and its error
+    // echoes also name the PAT, so a job-wide match survives deleting this.
+    expect(step('Push and open PR')).toContain(
+      "GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'",
+    );
+  });
+
+  it('pushes from a clean bare repo after verifying bundle and head SHA', () => {
     const publish = step('Push and open PR');
+    const publishBody = stepBody('Push and open PR');
+    const bundleBody = stepBody('Package verified branch bundle');
+    expect(publish).toContain('^hygiene/[0-9]{8}-[0-9]{4}$');
+    // Both halves of the SHA guard plus its refusal. Matching the regex
+    // literal alone cannot tell "both SHAs validated" from "one validated".
+    expect(publishBody).toContain(
+      'if [[ ! "${BASE_SHA}" =~ ^[0-9a-f]{40}$ ]] || [[ ! "${EXPECTED_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then',
+    );
+    expect(publishBody).toMatch(
+      /Refusing to publish without valid 40-hex base\/head SHAs\.'\n\s*exit 1/,
+    );
     expect(publish).toContain('export GIT_CONFIG_GLOBAL=/dev/null');
     expect(publish).toContain('export GIT_CONFIG_SYSTEM=/dev/null');
+    expect(publish).toContain('git init --bare "${PUSH_DIR}"');
     expect(publish).toContain(
-      'git clone --no-checkout "file://${GITHUB_WORKSPACE}" "${PUSH_DIR}"',
+      'git -C "${PUSH_DIR}" bundle verify "${WORKDIR}/hygiene.bundle"',
     );
     expect(publish).toContain('push --no-verify');
+    // verify needs the base commit the depth-1 fetch materialises, and the
+    // bundle fetch needs a repo that already passed verify. Reordering these
+    // makes every publish die on a missing prerequisite. The presence
+    // assertions keep the indexOf comparisons from passing on a -1.
+    const baseFetch = publishBody.indexOf('fetch --depth=1');
+    const verifyAt = publishBody.indexOf('bundle verify');
+    const bundleFetch = publishBody.indexOf(
+      'fetch "${WORKDIR}/hygiene.bundle"',
+    );
+    expect(baseFetch).toBeGreaterThan(-1);
+    expect(verifyAt).toBeGreaterThan(-1);
+    expect(bundleFetch).toBeGreaterThan(-1);
+    expect(baseFetch).toBeLessThan(verifyAt);
+    expect(verifyAt).toBeLessThan(bundleFetch);
+    // The bundle must be cut from the same explicit ref the publisher fetches
+    // and pushes: git resolves a bare name against refs/tags/ first, so a
+    // same-named tag would silently become the "verified head".
+    expect(bundleBody).toContain(
+      'HEAD_SHA="$(git rev-parse "refs/heads/${BRANCH}")"',
+    );
+    expect(bundleBody).toContain(
+      'git bundle create "${WORKDIR}/hygiene.bundle" "${BASE_SHA}..refs/heads/${BRANCH}"',
+    );
     // The PAT rides only on the push command line, never into a config file.
     expect(publish).toContain(
       'https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git',
     );
+    // The resolved branch tip must equal the recorded head, and that refusal
+    // must precede the push: this equality is the publisher's main integrity
+    // check, so dropping or reordering it would publish unverified content.
+    expect(publish).toContain(
+      'ACTUAL_HEAD="$(git -C "${PUSH_DIR}" rev-parse "refs/heads/${BRANCH}")"',
+    );
+    expect(publish).toMatch(
+      /if \[\[ "\$\{ACTUAL_HEAD\}" != "\$\{EXPECTED_HEAD_SHA\}" \]\]; then[\s\S]*?exit 1[\s\S]*?push --no-verify/,
+    );
   });
+
+  it('keeps the push step gated by the credential check', () => {
+    // A step condition holding no status check function gets an implicit
+    // success(), so a failed 'Check bot credentials' skips the push. Adding
+    // always()/failure()/cancelled(), or moving the creds check after the
+    // push, would drop that gate and publish with an unverified PAT.
+    const pushStep = step('Push and open PR');
+    const condition =
+      pushStep.match(/\n\s+if:\s*"?\$\{\{([\s\S]*?)\}\}/)?.[1] ?? '';
+    expect(condition).toContain("needs.fix.outputs.has_bundle == 'true'");
+    expect(condition).not.toMatch(/\b(success|always|cancelled|failure)\s*\(/);
+    expect(job('publish')).toMatch(
+      /- name: 'Check bot credentials'[\s\S]*?- name: 'Push and open PR'/,
+    );
+  });
+
+  it.skipIf(!gitAvailable)(
+    'transfers a verified branch bundle into a clean bare publisher repo and pushes it',
+    () => {
+      withTmpDir((root) => {
+        const origin = join(root, 'origin.git');
+        const worker = join(root, 'worker');
+        const publishDir = join(root, 'publish.git');
+        const bundlePath = join(root, 'hygiene.bundle');
+        const gitEnv = {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_SYSTEM: '/dev/null',
+          GIT_AUTHOR_NAME: 'test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        };
+        const runGit = (cwd, args) => {
+          const res = spawnSync('git', args, {
+            cwd,
+            encoding: 'utf8',
+            env: gitEnv,
+          });
+          expect(res.status, res.stderr || res.stdout).toBe(0);
+          return res.stdout.trim();
+        };
+
+        runGit(root, ['init', '--bare', '--initial-branch=main', origin]);
+        runGit(root, ['clone', origin, worker]);
+        writeFileSync(join(worker, 'README.md'), 'base\n');
+        runGit(worker, ['add', 'README.md']);
+        runGit(worker, ['commit', '-m', 'base']);
+        runGit(worker, ['push', 'origin', 'main']);
+
+        const baseSha = runGit(worker, ['rev-parse', 'origin/main']);
+        const branch = 'hygiene/20261214-0300';
+        runGit(worker, ['checkout', '-b', branch]);
+        writeFileSync(join(worker, 'README.md'), 'fixed\n');
+        runGit(worker, ['add', 'README.md']);
+        runGit(worker, ['commit', '-m', 'docs: hygiene fix [fix-1]']);
+        const headSha = runGit(worker, ['rev-parse', `refs/heads/${branch}`]);
+
+        runGit(worker, [
+          'bundle',
+          'create',
+          bundlePath,
+          `${baseSha}..refs/heads/${branch}`,
+        ]);
+        runGit(worker, ['bundle', 'verify', bundlePath]);
+
+        // Simulate the trusted publish job with zero repo checkout.
+        runGit(root, ['init', '--bare', publishDir]);
+        runGit(publishDir, [
+          'fetch',
+          '--depth=1',
+          origin,
+          `${baseSha}:refs/heads/base`,
+        ]);
+        runGit(publishDir, ['bundle', 'verify', bundlePath]);
+        runGit(publishDir, [
+          'fetch',
+          bundlePath,
+          `refs/heads/${branch}:refs/heads/${branch}`,
+        ]);
+        expect(runGit(publishDir, ['rev-parse', `refs/heads/${branch}`])).toBe(
+          headSha,
+        );
+        runGit(publishDir, [
+          'push',
+          '--no-verify',
+          origin,
+          `refs/heads/${branch}:refs/heads/${branch}`,
+        ]);
+        expect(runGit(origin, ['rev-parse', `refs/heads/${branch}`])).toBe(
+          headSha,
+        );
+      });
+    },
+  );
 });
 
 describe('repo-hygiene size gate', () => {
