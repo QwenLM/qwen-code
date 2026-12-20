@@ -1028,6 +1028,35 @@ describe('managed-local diagnostics routes & helpers', () => {
     expect(res.payload.lines[0]).not.toContain(encoded);
   });
 
+  it('redacts short configured database passwords only as standalone tokens', async () => {
+    await writeFile(
+      path.join(dataDir, 'logs', 'server.log'),
+      'SQLException: password=abc123 for user qwen\nembedded abc123xyz untouched\n',
+    );
+    const res = await readManagedLocalLogTail(
+      makeOptions({
+        localOps: {
+          startedAt: new Date().toISOString(),
+          redactedSecrets: ['abc123'],
+        },
+      }),
+      'server',
+      50,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.payload.redactedLines).toBe(1);
+    expect(res.payload.lines[0]).toBe(
+      'SQLException: password=<redacted> for user qwen',
+    );
+    expect(res.payload.lines[1]).toBe('embedded abc123xyz untouched');
+
+    const tiny = redactManagedLocalLogLine('password=ab and abcd and ab!', [
+      'ab',
+    ]);
+    expect(tiny.text).toBe('password=<redacted> and abcd and <redacted>!');
+  });
+
   it('redacts direct redactManagedLocalLogLine calls with signing and bearer markers', () => {
     const { text, redacted } = redactManagedLocalLogLine(
       `Authorization: Bearer ${SECRETS.publicToken} X-Qwen-Signature: v1=${'a'.repeat(64)}`,
@@ -1094,5 +1123,28 @@ describe('managed-local diagnostics routes & helpers', () => {
         error: 'primary_listener_required',
       });
     }
+  });
+
+  it('reports databaseEngine=mysql, databaseTarget, and databaseBytes=null in MySQL mode', async () => {
+    await writeFile(path.join(dataDir, 'logs', 'server.log'), 'mysql-ready\n');
+    const status = await collectManagedLocalOpsStatus(
+      makeOptions({
+        localOps: {
+          startedAt: '2026-12-18T00:00:00.000Z',
+          javaPid: process.pid,
+          harnessPid: process.pid,
+          databaseEngine: 'mysql',
+          databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+          redactedSecrets: Object.values(SECRETS),
+        },
+      }),
+    );
+    expect(status.storage.status).toBe('ok');
+    expect(status.storage.databaseEngine).toBe('mysql');
+    expect(status.storage.databaseTarget).toBe(
+      'mysql://127.0.0.1:3306/qwen_managed_agent',
+    );
+    expect(status.storage.databaseBytes).toBeNull();
+    expect(status.storage.logsBytes).toBeGreaterThan(0);
   });
 });
