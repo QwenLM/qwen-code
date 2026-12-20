@@ -1,5 +1,6 @@
 import { CloudIcon, CornerDownLeftIcon, SearchIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { compileConversationSearchPattern } from '../../utils/conversation-search-snippet';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import {
@@ -7,70 +8,7 @@ import {
   type ManagedAgentSessionSummary,
   type ManagedSessionSearchMatch,
 } from './managed-agent-provider';
-import {
-  MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS,
-  matchesManagedSearchQuery,
-} from './managed-sidebar-bridge';
-
-export const MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS =
-  MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS;
-
-export interface ManagedSessionListScope {
-  readonly provider: unknown;
-  readonly clientId: string;
-  readonly archiveState: 'unarchived' | 'archived';
-  readonly listRevision: number;
-  readonly searchTargetKey?: string;
-  readonly titleQuery?: string;
-}
-
-export function planManagedSessionListFetch(
-  prev: ManagedSessionListScope | undefined,
-  next: ManagedSessionListScope,
-  options: { gateway: boolean; home?: boolean; titleQuery: string },
-): {
-  catalogChanged: boolean;
-  preserveSessions: boolean;
-  delayMs: number;
-} {
-  const catalogChanged =
-    prev !== undefined &&
-    (prev.provider !== next.provider ||
-      prev.clientId !== next.clientId ||
-      prev.archiveState !== next.archiveState);
-  const revisionChanged =
-    prev !== undefined && prev.listRevision !== next.listRevision;
-  const searchTargetChangedOnly =
-    prev !== undefined &&
-    prev.searchTargetKey !== next.searchTargetKey &&
-    (prev.titleQuery ?? '') === options.titleQuery;
-  const debouncedSurface = options.gateway || Boolean(options.home);
-  return {
-    catalogChanged,
-    preserveSessions: debouncedSurface && !catalogChanged,
-    delayMs:
-      prev !== undefined &&
-      debouncedSurface &&
-      !catalogChanged &&
-      !revisionChanged &&
-      !searchTargetChangedOnly &&
-      Boolean(options.titleQuery)
-        ? MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS
-        : 0,
-  };
-}
-
-export function syncManagedSessionSummary(
-  rows: ManagedAgentSessionSummary[],
-  summary: ManagedAgentSessionSummary,
-  allowAppend: boolean,
-): ManagedAgentSessionSummary[] {
-  const previous = rows.find((row) => row.sessionId === summary.sessionId);
-  if (previous === summary || (!allowAppend && !previous)) return rows;
-  return previous
-    ? rows.map((row) => (row.sessionId === summary.sessionId ? summary : row))
-    : [...rows, summary];
-}
+import { matchesManagedSearchQuery } from './managed-sidebar-bridge';
 
 export interface ManagedStandaloneSearchError {
   readonly httpError?: {
@@ -206,13 +144,15 @@ export function computeManagedStandaloneSearchItems({
   });
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function HighlightMatch({ text, query }: { text: string; query: string }) {
-  if (!query) return text;
-  const match = new RegExp(escapeRegExp(query), 'i').exec(text);
+function HighlightMatch({
+  text,
+  pattern,
+}: {
+  text: string;
+  pattern: RegExp | undefined;
+}) {
+  if (!pattern) return text;
+  const match = pattern.exec(text);
   if (!match) return text;
   const start = match.index;
   const end = start + match[0].length;
@@ -231,12 +171,12 @@ function HighlightSnippet({
   snippet,
   matchStart,
   matchEnd,
-  query,
+  pattern,
 }: {
   snippet: string;
   matchStart?: number;
   matchEnd?: number;
-  query: string;
+  pattern: RegExp | undefined;
 }) {
   if (
     typeof matchStart === 'number' &&
@@ -255,7 +195,7 @@ function HighlightSnippet({
       </>
     );
   }
-  return <HighlightMatch text={snippet} query={query} />;
+  return <HighlightMatch text={snippet} pattern={pattern} />;
 }
 
 export function ManagedStandaloneSearchResults({
@@ -290,7 +230,7 @@ export function ManagedStandaloneSearchResults({
   const { t } = useI18n();
   const trimmed = query.trim();
   const normalizedQuery = trimmed.toLocaleLowerCase();
-  const queryPattern = trimmed ? new RegExp(escapeRegExp(trimmed), 'i') : null;
+  const queryPattern = compileConversationSearchPattern(trimmed);
   const errorDetails = error?.httpError
     ? [
         t('managed.errorDetails', {
@@ -424,7 +364,7 @@ export function ManagedStandaloneSearchResults({
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate text-sm text-foreground">
-                    <HighlightMatch text={item.title} query={trimmed} />
+                    <HighlightMatch text={item.title} pattern={queryPattern} />
                   </span>
                   {item.running && (
                     <span
@@ -445,7 +385,7 @@ export function ManagedStandaloneSearchResults({
                       snippet={item.snippet}
                       matchStart={item.matchStart}
                       matchEnd={item.matchEnd}
-                      query={trimmed}
+                      pattern={queryPattern}
                     />
                   </div>
                 ) : (
@@ -453,7 +393,7 @@ export function ManagedStandaloneSearchResults({
                     <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
                       <HighlightMatch
                         text={item.session.sessionId}
-                        query={trimmed}
+                        pattern={queryPattern}
                       />
                     </div>
                   )
@@ -464,7 +404,10 @@ export function ManagedStandaloneSearchResults({
                   title={item.workspaceLabel}
                   className="max-w-28 truncate text-xs text-muted-foreground"
                 >
-                  <HighlightMatch text={item.workspaceLabel} query={trimmed} />
+                  <HighlightMatch
+                    text={item.workspaceLabel}
+                    pattern={queryPattern}
+                  />
                 </span>
               )}
               {relativeTime && (

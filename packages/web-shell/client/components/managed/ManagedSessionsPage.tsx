@@ -104,18 +104,16 @@ import {
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
 import {
-  planManagedSessionListFetch,
-  syncManagedSessionSummary,
-  type ManagedSessionListScope,
-} from './ManagedStandaloneSearchResults';
-import {
   EMPTY_MANAGED_SEARCH_STATE,
   fetchManagedSessionCatalogOrSearch,
   managedSearchTargetKey,
+  planManagedSessionListFetch,
   replaceManagedSessionCatalog,
   resolveManagedSearchTarget,
+  syncManagedSessionSummary,
   useManagedSidebarBridge,
   type ManagedNavigationSearchScope,
+  type ManagedSessionListScope,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
 } from './managed-sidebar-bridge';

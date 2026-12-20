@@ -9,12 +9,14 @@ import { ThemeProvider, WebShellThemeId } from '../../themeContext';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import {
   computeManagedStandaloneSearchItems,
-  MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS,
   ManagedStandaloneSearchResults,
-  planManagedSessionListFetch,
-  syncManagedSessionSummary,
 } from './ManagedStandaloneSearchResults';
-import { replaceManagedSessionCatalog } from './managed-sidebar-bridge';
+import {
+  MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS,
+  planManagedSessionListFetch,
+  replaceManagedSessionCatalog,
+  syncManagedSessionSummary,
+} from './managed-sidebar-bridge';
 import { ManagedStandaloneSidebar } from './ManagedStandaloneSidebar';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;

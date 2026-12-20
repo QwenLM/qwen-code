@@ -178,6 +178,66 @@ export function replaceManagedSessionCatalog(
   });
 }
 
+export const MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS =
+  MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS;
+
+export interface ManagedSessionListScope {
+  readonly provider: unknown;
+  readonly clientId: string;
+  readonly archiveState: 'unarchived' | 'archived';
+  readonly listRevision: number;
+  readonly searchTargetKey?: string;
+  readonly titleQuery?: string;
+}
+
+export function planManagedSessionListFetch(
+  prev: ManagedSessionListScope | undefined,
+  next: ManagedSessionListScope,
+  options: { gateway: boolean; home?: boolean; titleQuery: string },
+): {
+  catalogChanged: boolean;
+  preserveSessions: boolean;
+  delayMs: number;
+} {
+  const catalogChanged =
+    prev !== undefined &&
+    (prev.provider !== next.provider ||
+      prev.clientId !== next.clientId ||
+      prev.archiveState !== next.archiveState);
+  const revisionChanged =
+    prev !== undefined && prev.listRevision !== next.listRevision;
+  const searchTargetChangedOnly =
+    prev !== undefined &&
+    prev.searchTargetKey !== next.searchTargetKey &&
+    (prev.titleQuery ?? '') === options.titleQuery;
+  const debouncedSurface = options.gateway || Boolean(options.home);
+  return {
+    catalogChanged,
+    preserveSessions: debouncedSurface && !catalogChanged,
+    delayMs:
+      prev !== undefined &&
+      debouncedSurface &&
+      !catalogChanged &&
+      !revisionChanged &&
+      !searchTargetChangedOnly &&
+      Boolean(options.titleQuery)
+        ? MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS
+        : 0,
+  };
+}
+
+export function syncManagedSessionSummary(
+  rows: ManagedAgentSessionSummary[],
+  summary: ManagedAgentSessionSummary,
+  allowAppend: boolean,
+): ManagedAgentSessionSummary[] {
+  const previous = rows.find((row) => row.sessionId === summary.sessionId);
+  if (previous === summary || (!allowAppend && !previous)) return rows;
+  return previous
+    ? rows.map((row) => (row.sessionId === summary.sessionId ? summary : row))
+    : [...rows, summary];
+}
+
 export interface ManagedSidebarHostFilters {
   readonly workspaceFilter: string;
   readonly archivedSearchQuery: string;

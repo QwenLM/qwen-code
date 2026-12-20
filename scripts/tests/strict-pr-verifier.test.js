@@ -118,6 +118,7 @@ describe('strict-pr-verifier', () => {
     'commands/autofix-pr/refusal',
     'commands/autofix-pr/schedule',
     'config/config',
+    'services/web-shell-brand',
   ])(
     'selects the retained CLI test when only the moved %s module changes',
     (name) => {
