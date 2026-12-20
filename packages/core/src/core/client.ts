@@ -15,8 +15,12 @@ import {
   type WorkflowIntentTrigger,
 } from './workflow-intent.js';
 import { isTopLevelSession } from '../agents/runtime/agent-context.js';
-import { logWorkflowKeyword } from '../telemetry/loggers.js';
-import { LoopType, WorkflowKeywordEvent } from '../telemetry/types.js';
+import { logLoopDetected, logWorkflowKeyword } from '../telemetry/loggers.js';
+import {
+  LoopDetectedEvent,
+  LoopType,
+  WorkflowKeywordEvent,
+} from '../telemetry/types.js';
 import {
   captureHookExecutionOwner,
   runWithHookExecutionOwner,
@@ -5973,7 +5977,23 @@ export class LlmClient {
               capCountedCallIds.add(callId);
             }
           }
-          if (!duplicateCapRequest && this.toolCallCap.check(event)) {
+          if (
+            event.type === LlmEventType.LoopDetected ||
+            (!duplicateCapRequest && this.toolCallCap.check(event))
+          ) {
+            const stop =
+              event.type === LlmEventType.LoopDetected
+                ? (event.value ?? { loopType: LoopType.STALLED_TOOL_CALLS })
+                : {
+                    loopType: LoopType.TURN_TOOL_CALL_CAP,
+                    ...this.toolCallCap.getStop(),
+                  };
+            if (event.type === LlmEventType.LoopDetected) {
+              logLoopDetected(
+                this.config,
+                new LoopDetectedEvent(stop.loopType, prompt_id),
+              );
+            }
             // Drop every tool call collected before the cap so the run halts
             // here. Stream consumers build their own list from the yielded
             // ToolCallRequest events and stop on LoopDetected.
@@ -5986,10 +6006,7 @@ export class LlmClient {
             }
             yield {
               type: LlmEventType.LoopDetected,
-              value: {
-                loopType: LoopType.TURN_TOOL_CALL_CAP,
-                ...this.toolCallCap.getStop(),
-              },
+              value: stop,
             };
             if (arenaAgentClient) {
               await arenaAgentClient.reportError('Loop detected');
@@ -5997,7 +6014,7 @@ export class LlmClient {
             this.lastApiCompletionTimestamp = Date.now();
             endCurrentInteraction('error', 'loop detected', 'loop_detected');
             this.cancelPendingMemoryPrefetch('no_safe_delivery_point');
-            this.fireLoopDetectedStopFailure(LoopType.TURN_TOOL_CALL_CAP);
+            this.fireLoopDetectedStopFailure(stop.loopType);
             settleMemoryDelivery();
             return turn;
           }
