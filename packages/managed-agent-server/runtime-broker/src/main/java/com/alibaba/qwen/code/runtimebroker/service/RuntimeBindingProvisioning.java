@@ -21,7 +21,6 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Bindin
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -109,16 +108,6 @@ final class RuntimeBindingProvisioning {
                 sessionRepository, executionRepository, provisioner, brokerOwnerId, operationLeaseDuration, clock);
     }
 
-    // Only a failure that is evidence about identity may block the recovery of
-    // a restored binding. Other non-retryable transport codes say nothing
-    // about who is behind the endpoint - a throttle or an incompatible route
-    // answers 429, 408 or 404, which the transport reports as a
-    // non-retryable incompatibility - and blocking on those would wedge the
-    // binding behind an operator until the transient condition is forgotten.
-    private static final Set<String> IDENTITY_FAILURES = Set.of(
-            "managed_runtime_identity_conflict",
-            "managed_runtime_unauthorized");
-
     CompletionStage<BindingContext> ensureBinding(
             RuntimeProvisionRequest request) {
         RuntimeBindingRecord record = bindingRepository.findOrCreate(request);
@@ -152,50 +141,10 @@ final class RuntimeBindingProvisioning {
                         if (error == null) {
                             confirmed.complete(context);
                         } else {
-                            Throwable cause = unwrap(error);
-                            boolean invalidate = cause instanceof RuntimeBrokerException failure
-                                    && IDENTITY_FAILURES.contains(failure.getCode());
-                            if (!invalidate) {
-                                try {
-                                    invalidate = !provisioner.canRetryFailedConfirm(live.lease());
-                                } catch (RuntimeException checkFailure) {
-                                    cause.addSuppressed(checkFailure);
-                                    invalidate = true;
-                                }
-                            }
-                            boolean keepBlocked = false;
-                            if (invalidate) {
-                                try {
-                                    keepBlocked = provisioner.requiresIdleBeforeLostRecovery(record.getRequest())
-                                            && executionRepository.hasActiveByBinding(
-                                                    record.getBindingId(), record.getGeneration());
-                                    if (keepBlocked) {
-                                        bindingRegistry.invalidateBindingToRecoveryBlocked(record);
-                                    } else {
-                                        bindingRegistry.invalidateBinding(record);
-                                    }
-                                } catch (RuntimeException invalidationFailure) {
-                                    cause.addSuppressed(invalidationFailure);
-                                }
-                            }
-                            if (keepBlocked) {
-                                confirmed.completeExceptionally(conflict(
-                                        "runtime_broker_recovery_blocked",
-                                        "Pending tool execution requires confirmation before lost recovery."));
-                            } else if (invalidate
-                                    && provisioner.replacesInvalidatedBinding(record.getRequest())
-                                    && cause instanceof RuntimeBrokerException failure
-                                    && IDENTITY_FAILURES.contains(failure.getCode())) {
-                                ensureBinding(request).whenCompleteAsync((retried, retryError) -> {
-                                    if (retryError == null) {
-                                        confirmed.complete(retried);
-                                    } else {
-                                        confirmed.completeExceptionally(unwrap(retryError));
-                                    }
-                                }, provisionTracing.tracer().inCurrentContext());
-                            } else {
-                                confirmed.completeExceptionally(cause);
-                            }
+                            RuntimeRecoveryAdmission.completeConfirmFailure(
+                                    provisioner, executionRepository, bindingRegistry, record,
+                                    request, live.lease(), unwrap(error), confirmed,
+                                    this::ensureBinding, provisionTracing.tracer().inCurrentContext());
                         }
                     }, provisionTracing.tracer().inCurrentContext());
             return confirmed;
@@ -733,16 +682,12 @@ final class RuntimeBindingProvisioning {
                                         "Runtime recovery claim expired"));
                             }
                             latest = lostRecovery.renewRecoveryClaim(latest);
-                            if (provisioner.requiresIdleBeforeLostRecovery(latest.getRequest())
-                                    && executionRepository.hasActiveByBinding(
-                                            latest.getBindingId(), latest.getGeneration())) {
-                                if (latest.getState()
-                                        != RuntimeBindingRecord.State.RECOVERY_BLOCKED) {
+                            if (RuntimeRecoveryAdmission.requiresConfirmation(
+                                    provisioner, executionRepository, latest)) {
+                                if (latest.getState() != RuntimeBindingRecord.State.RECOVERY_BLOCKED) {
                                     blockRecovery(latest);
                                 }
-                                return failed(conflict(
-                                        "runtime_broker_recovery_blocked",
-                                        "Pending tool execution requires confirmation before lost recovery."));
+                                return failed(RuntimeRecoveryAdmission.recoveryBlocked());
                             }
                             RuntimeBindingRecord lost =
                                     bindingRepository.compareAndSet(latest,
@@ -823,7 +768,7 @@ final class RuntimeBindingProvisioning {
                     .whenComplete((ignored, error) -> {
                         Throwable cause = unwrap(error);
                         if (cause instanceof RuntimeBrokerException failure
-                                && IDENTITY_FAILURES.contains(failure.getCode())) {
+                                && RuntimeRecoveryAdmission.IDENTITY_FAILURES.contains(failure.getCode())) {
                             blockRecovery(bindingId, operationGeneration);
                         }
                     })
@@ -1040,16 +985,12 @@ final class RuntimeBindingProvisioning {
                         }
                         if (observed.getOutcome() == RuntimeObservation.Outcome.NOT_FOUND
                                 && observed.getLossEvidence() != null) {
-                            if (provisioner.requiresIdleBeforeLostRecovery(current.getRequest())
-                                    && executionRepository.hasActiveByBinding(
-                                            current.getBindingId(), current.getGeneration())) {
-                                if (current.getState()
-                                        != RuntimeBindingRecord.State.RECOVERY_BLOCKED) {
+                            if (RuntimeRecoveryAdmission.requiresConfirmation(
+                                    provisioner, executionRepository, current)) {
+                                if (current.getState() != RuntimeBindingRecord.State.RECOVERY_BLOCKED) {
                                     blockRecovery(current);
                                 }
-                                return failed(conflict(
-                                        "runtime_broker_recovery_blocked",
-                                        "Pending tool execution requires confirmation before lost recovery."));
+                                return failed(RuntimeRecoveryAdmission.recoveryBlocked());
                             }
                             RuntimeBindingRecord lost = bindingRepository.compareAndSet(current,
                                     current.withRecoveryEvidence(observed.getLossEvidence(),
