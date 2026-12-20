@@ -7,6 +7,10 @@ import java.util.List;
 import java.util.Map;
 
 public interface ManagedAgentSettings {
+    public default boolean isSessionComponentTimingsEnabled() {
+        return false;
+    }
+
     public Harness getHarness();
     public boolean admitsPublicChildAgents();
     public boolean isExternalWorkspaceFilesConfigured();

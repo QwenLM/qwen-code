@@ -362,9 +362,9 @@ export interface ServeOptions {
    */
   tlsKey?: string;
   /**
-   * Path to a JSON file containing built-in remote OAuth (GitHub / OIDC)
-   * configuration. Overrides `QWEN_SERVE_OAUTH_CONFIG` and `serve.oauth` in
-   * operator-owned settings.
+   * Path to a JSON file containing built-in remote OAuth (GitHub / OIDC /
+   * DingTalk) configuration. Overrides `QWEN_SERVE_OAUTH_CONFIG` and
+   * `serve.oauth` in operator-owned settings.
    */
   oauthConfig?: string;
   /**
