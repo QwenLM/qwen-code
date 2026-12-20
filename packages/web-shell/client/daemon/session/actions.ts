@@ -617,6 +617,17 @@ export function createDaemonSessionActions({
       : undefined;
   };
 
+  function applyPromptLinkOptions(
+    promptRequest: Record<string, unknown>,
+    options?: { promptLinkId?: string; promptLinkEdited?: boolean },
+  ): void {
+    if (!options?.promptLinkId) return;
+    promptRequest['promptLinkId'] = options.promptLinkId;
+    if (options.promptLinkEdited !== undefined) {
+      promptRequest['promptLinkEdited'] = options.promptLinkEdited;
+    }
+  }
+
   async function submitSessionPrompt(
     session: DaemonSessionClient,
     request: PromptRequest,
@@ -1747,12 +1758,7 @@ export function createDaemonSessionActions({
         if (options?.suppressInputHistory) {
           promptRequest['suppressInputHistory'] = true;
         }
-        if (options?.promptLinkId) {
-          promptRequest['promptLinkId'] = options.promptLinkId;
-          if (options.promptLinkEdited !== undefined) {
-            promptRequest['promptLinkEdited'] = options.promptLinkEdited;
-          }
-        }
+        applyPromptLinkOptions(promptRequest, options);
         let accepted: PromptAdmission;
         const guardedBeforeDispatch = options?.beforeDispatch
           ? (clientId: string | undefined): void | Promise<void> => {
@@ -2266,6 +2272,7 @@ export function createDaemonSessionActions({
       if (options?.suppressInputHistory) {
         promptRequest['suppressInputHistory'] = true;
       }
+      applyPromptLinkOptions(promptRequest, options);
       options?.onAdmissionStarted?.();
       let accepted: PromptAdmission;
       try {
@@ -2469,12 +2476,7 @@ export function createDaemonSessionActions({
         if (options?.suppressInputHistory) {
           promptRequest['suppressInputHistory'] = true;
         }
-        if (options?.promptLinkId) {
-          promptRequest['promptLinkId'] = options.promptLinkId;
-          if (options.promptLinkEdited !== undefined) {
-            promptRequest['promptLinkEdited'] = options.promptLinkEdited;
-          }
-        }
+        applyPromptLinkOptions(promptRequest, options);
         options?.onAdmissionStarted?.();
         let accepted: PromptAdmission;
         try {

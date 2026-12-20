@@ -442,4 +442,93 @@ describe('PromptLinkStore', () => {
     expect(afterReplay.sentCount).toBe(1);
     expect(afterReplay.events.some((e) => e.kind === 'sent')).toBe(false);
   });
+
+  it('hydrates sentPromptIds from legacy disk files and caps persisted sentPromptIds at 1,000 entries', async () => {
+    let clock = 1_700_000_000_000;
+    const { storagePath, store } = await makeStore(() => clock);
+    const created = await store.create({ text: 'Legacy backfill link' }, ALICE);
+    expect(
+      await store.recordSent({
+        id: created.id,
+        actor: BOB,
+        sessionId: 'sess-legacy',
+        promptId: 'legacy-prompt-1',
+      }),
+    ).toBe(true);
+
+    // Strip sentPromptIds on disk to simulate an older file before the field existed.
+    const legacyDisk = JSON.parse(await fs.readFile(storagePath, 'utf8')) as {
+      schemaVersion: 1;
+      links: Array<Record<string, unknown>>;
+    };
+    delete legacyDisk.links[0]['sentPromptIds'];
+    await fs.writeFile(storagePath, JSON.stringify(legacyDisk), 'utf8');
+
+    const hydratedStore = new PromptLinkStore({
+      storagePath,
+      now: () => clock,
+    });
+    // Push 55 opened events to evict the legacy sent event from the 50-event ring.
+    for (let i = 0; i < 55; i += 1) {
+      clock += 1;
+      await hydratedStore.recordClientEvent(
+        created.id,
+        { kind: 'opened' },
+        BOB,
+      );
+    }
+    const beforeLegacyReplay = (await hydratedStore.list(ALICE))[0];
+    expect(beforeLegacyReplay.events.some((e) => e.kind === 'sent')).toBe(
+      false,
+    );
+    expect(
+      await hydratedStore.recordSent({
+        id: created.id,
+        actor: BOB,
+        sessionId: 'sess-legacy',
+        promptId: 'legacy-prompt-1',
+      }),
+    ).toBe(true);
+    expect((await hydratedStore.list(ALICE))[0].sentCount).toBe(1);
+
+    // Seed 999 sentPromptIds on disk, reload, then record 2 more distinct sends and verify the 1,000 cap.
+    const capDisk = JSON.parse(await fs.readFile(storagePath, 'utf8')) as {
+      schemaVersion: 1;
+      links: Array<Record<string, unknown>>;
+    };
+    capDisk.links[0]['sentPromptIds'] = Array.from(
+      { length: 999 },
+      (_, idx) => `seed-p-${idx}`,
+    );
+    await fs.writeFile(storagePath, JSON.stringify(capDisk), 'utf8');
+
+    const cappedStore = new PromptLinkStore({
+      storagePath,
+      now: () => clock,
+    });
+    expect(
+      await cappedStore.recordSent({
+        id: created.id,
+        actor: BOB,
+        sessionId: 'sess-legacy',
+        promptId: 'new-p-1000',
+      }),
+    ).toBe(true);
+    expect(
+      await cappedStore.recordSent({
+        id: created.id,
+        actor: BOB,
+        sessionId: 'sess-legacy',
+        promptId: 'new-p-1001',
+      }),
+    ).toBe(true);
+    const persisted = JSON.parse(await fs.readFile(storagePath, 'utf8')) as {
+      schemaVersion: 1;
+      links: Array<{ id: string; sentPromptIds?: string[] }>;
+    };
+    const ids = persisted.links.find((l) => l.id === created.id)?.sentPromptIds;
+    expect(ids).toHaveLength(1000);
+    expect(ids?.[0]).toBe('seed-p-1');
+    expect(ids?.at(-1)).toBe('new-p-1001');
+  });
 });
