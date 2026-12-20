@@ -2907,6 +2907,7 @@ export function ChatPane({
                       historyBoundary: transcriptHistory.boundary,
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
+                      pinnedPrompt: true,
                       transcriptActivity: store,
                       tailContent: transcriptTail,
                       tailKey: followupTailKey,

@@ -14,6 +14,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from 'react';
+import { provisionalTurnAt } from '../daemon/session/turn-navigation-store';
 import { BookmarkIcon } from 'lucide-react';
 import type {
   DaemonSessionTurnBookmark,
@@ -396,7 +397,7 @@ export function GlobalTurnNavigation({
               const label =
                 entry?.label ??
                 bookmark?.label ??
-                state.provisionalTurns[ordinal - state.totalTurns]?.label;
+                provisionalTurnAt(state, ordinal)?.label;
               const title = [
                 t('timeline.turnPrefix', { index: ordinal + 1 }),
                 isBookmarked ? t('timeline.bookmarked') : undefined,
