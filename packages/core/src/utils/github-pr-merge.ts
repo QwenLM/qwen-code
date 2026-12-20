@@ -410,6 +410,43 @@ function classifyGraphqlPayloadError(
   );
 }
 
+const AUTO_MERGE_UNSTABLE_STATE_ERROR =
+  'Required merge rules are already satisfied, but non-required checks are still running or failing. GitHub does not allow auto-merge in this state; merge directly or wait for those checks to finish.';
+const AUTO_MERGE_READY_STATE_ERROR =
+  'All merge requirements are already satisfied. Merge the pull request directly instead of enabling auto-merge.';
+
+function formatAutoMergeUnavailableStateError(
+  status: SessionPrMergeStateStatus | undefined,
+): string | undefined {
+  if (status === 'unstable') return AUTO_MERGE_UNSTABLE_STATE_ERROR;
+  if (status === 'clean' || status === 'has_hooks') {
+    return AUTO_MERGE_READY_STATE_ERROR;
+  }
+  return undefined;
+}
+
+function normalizeAutoMergeMutationError(
+  error: Extract<EnableGitHubPullRequestAutoMergeResult, { kind: 'error' }>,
+): Extract<EnableGitHubPullRequestAutoMergeResult, { kind: 'error' }> {
+  if (/pull request\b.*\bunstable status\b/i.test(error.message)) {
+    return {
+      ...error,
+      reason: 'unprocessable',
+      message: AUTO_MERGE_UNSTABLE_STATE_ERROR,
+    };
+  }
+  if (
+    /pull request\b.*\b(?:clean|has[_ ]hooks) status\b/i.test(error.message)
+  ) {
+    return {
+      ...error,
+      reason: 'unprocessable',
+      message: AUTO_MERGE_READY_STATE_ERROR,
+    };
+  }
+  return error;
+}
+
 function headShaMatches(
   actualHeadSha: string,
   expectedHeadSha: string,
@@ -927,6 +964,17 @@ export async function enableGitHubPullRequestAutoMerge(
       message: 'The pull request head commit changed; refresh and retry.',
     };
   }
+  const unavailableStateError =
+    info.mergeable !== 'conflicting'
+      ? formatAutoMergeUnavailableStateError(info.mergeStateStatus)
+      : undefined;
+  if (unavailableStateError) {
+    return {
+      kind: 'error',
+      reason: 'unprocessable',
+      message: unavailableStateError,
+    };
+  }
 
   const { hostArgs, childEnv } = ghHostDispatch(target, options.env);
   const args = [
@@ -962,24 +1010,28 @@ export async function enableGitHubPullRequestAutoMerge(
         const parsedErr = JSON.parse(raw.stdout) as unknown;
         const gqlErr = extractGraphqlError(parsedErr);
         if (gqlErr) {
-          return classifyGraphqlPayloadError(
-            gqlErr,
-            'gh api graphql enablePullRequestAutoMerge',
-            GH_ACTION_TIMEOUT_MS,
-            options.env,
-            cwd,
+          return normalizeAutoMergeMutationError(
+            classifyGraphqlPayloadError(
+              gqlErr,
+              'gh api graphql enablePullRequestAutoMerge',
+              GH_ACTION_TIMEOUT_MS,
+              options.env,
+              cwd,
+            ),
           );
         }
       } catch {
         // Fall through.
       }
     }
-    return classifyGhFailure(
-      Object.assign(raw.error, { stderr: raw.stderr }),
-      'gh api graphql enablePullRequestAutoMerge',
-      GH_ACTION_TIMEOUT_MS,
-      options.env,
-      cwd,
+    return normalizeAutoMergeMutationError(
+      classifyGhFailure(
+        Object.assign(raw.error, { stderr: raw.stderr }),
+        'gh api graphql enablePullRequestAutoMerge',
+        GH_ACTION_TIMEOUT_MS,
+        options.env,
+        cwd,
+      ),
     );
   }
   const stdout = raw.stdout;
@@ -997,12 +1049,14 @@ export async function enableGitHubPullRequestAutoMerge(
   }
   const gqlErr = extractGraphqlError(parsed);
   if (gqlErr) {
-    return classifyGraphqlPayloadError(
-      gqlErr,
-      'gh api graphql enablePullRequestAutoMerge',
-      GH_ACTION_TIMEOUT_MS,
-      options.env,
-      cwd,
+    return normalizeAutoMergeMutationError(
+      classifyGraphqlPayloadError(
+        gqlErr,
+        'gh api graphql enablePullRequestAutoMerge',
+        GH_ACTION_TIMEOUT_MS,
+        options.env,
+        cwd,
+      ),
     );
   }
 

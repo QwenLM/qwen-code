@@ -54,6 +54,8 @@ function makeMergeInfoGraphqlPayload(overrides?: {
   state?: string;
   isDraft?: boolean;
   headRefOid?: string;
+  mergeable?: string;
+  mergeStateStatus?: string;
   autoMergeAllowed?: boolean;
   squashMergeAllowed?: boolean;
   mergeCommitAllowed?: boolean;
@@ -80,8 +82,8 @@ function makeMergeInfoGraphqlPayload(overrides?: {
           headRefOid: overrides?.headRefOid ?? 'a'.repeat(40),
           headRefName: 'feat/pr-merge',
           baseRefName: 'main',
-          mergeable: 'MERGEABLE',
-          mergeStateStatus: 'CLEAN',
+          mergeable: overrides?.mergeable ?? 'MERGEABLE',
+          mergeStateStatus: overrides?.mergeStateStatus ?? 'CLEAN',
           viewerCanMergeAsAdmin: true,
           autoMergeRequest:
             overrides?.autoMergeRequest !== undefined
@@ -294,7 +296,9 @@ describe('github-pr-merge', () => {
   });
 
   it('enables auto-merge using server-resolved pullRequestId and expectedHeadOid', async () => {
-    mockExecOnce({ stdout: makeMergeInfoGraphqlPayload() });
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'BLOCKED' }),
+    });
     mockExecOnce({
       stdout: JSON.stringify({
         data: {
@@ -334,7 +338,7 @@ describe('github-pr-merge', () => {
     expect(mutationArgs).toContain('commitHeadline=Auto-merge headline');
   });
 
-  it('refuses enable auto-merge before mutation on draft, disabled repo, disallowed method, or head mismatch', async () => {
+  it('refuses enable auto-merge before mutation on draft, disabled repo, disallowed method, head mismatch, or already-mergeable states', async () => {
     mockExecOnce({ stdout: makeMergeInfoGraphqlPayload({ isDraft: true }) });
     const draft = await enableGitHubPullRequestAutoMerge(
       'https://github.com/QwenLM/qwen-code/pull/42',
@@ -368,7 +372,10 @@ describe('github-pr-merge', () => {
     });
 
     mockExecOnce({
-      stdout: makeMergeInfoGraphqlPayload({ headRefOid: 'b'.repeat(40) }),
+      stdout: makeMergeInfoGraphqlPayload({
+        headRefOid: 'b'.repeat(40),
+        mergeStateStatus: 'UNSTABLE',
+      }),
     });
     const headMismatch = await enableGitHubPullRequestAutoMerge(
       'https://github.com/QwenLM/qwen-code/pull/42',
@@ -379,7 +386,52 @@ describe('github-pr-merge', () => {
       kind: 'error',
       reason: 'head_mismatch',
     });
-    expect(execFile).toHaveBeenCalledTimes(4);
+
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'UNSTABLE' }),
+    });
+    const unstable = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(unstable).toMatchObject({
+      kind: 'error',
+      reason: 'unprocessable',
+    });
+    expect(unstable.kind === 'error' && unstable.message).toContain(
+      'non-required checks',
+    );
+
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'CLEAN' }),
+    });
+    const clean = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(clean).toMatchObject({
+      kind: 'error',
+      reason: 'unprocessable',
+    });
+    expect(clean.kind === 'error' && clean.message).toContain(
+      'Merge the pull request directly',
+    );
+
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'HAS_HOOKS' }),
+    });
+    const hasHooks = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(hasHooks).toMatchObject({
+      kind: 'error',
+      reason: 'unprocessable',
+    });
+    expect(execFile).toHaveBeenCalledTimes(7);
   });
 
   it('disables auto-merge via GraphQL only when currently enabled', async () => {
@@ -424,8 +476,10 @@ describe('github-pr-merge', () => {
     expect(mutationArgs).toContain('pullRequestId=PR_kwDO_test_42');
   });
 
-  it('surfaces GraphQL errors from non-zero gh exit stdout', async () => {
-    mockExecOnce({ stdout: makeMergeInfoGraphqlPayload() });
+  it('surfaces and normalizes GraphQL errors from non-zero gh exit stdout and stderr', async () => {
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'BLOCKED' }),
+    });
     mockExecOnce({
       error: new Error('exit 1'),
       stdout: JSON.stringify({
@@ -434,16 +488,120 @@ describe('github-pr-merge', () => {
       stderr: 'gh: Pull request is in clean status',
     });
 
-    const res = await enableGitHubPullRequestAutoMerge(
+    const cleanRes = await enableGitHubPullRequestAutoMerge(
       'https://github.com/QwenLM/qwen-code/pull/42',
       tmpDir,
       { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
     );
-    expect(res).toMatchObject({
+    expect(cleanRes).toMatchObject({
       kind: 'error',
       reason: 'unprocessable',
-      message: 'Pull request is in clean status',
     });
+    expect(cleanRes.kind === 'error' && cleanRes.message).toContain(
+      'Merge the pull request directly',
+    );
+
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'BEHIND' }),
+    });
+    mockExecOnce({
+      error: new Error('exit 1'),
+      stdout: JSON.stringify({
+        errors: [
+          { message: 'Pull request Pull request is in unstable status' },
+        ],
+      }),
+      stderr: 'gh: Pull request Pull request is in unstable status',
+    });
+
+    const unstableRes = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(unstableRes).toMatchObject({
+      kind: 'error',
+      reason: 'unprocessable',
+    });
+    expect(unstableRes.kind === 'error' && unstableRes.message).toContain(
+      'non-required checks',
+    );
+    expect(unstableRes.kind === 'error' && unstableRes.message).not.toContain(
+      'Pull request Pull request',
+    );
+
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'UNKNOWN' }),
+    });
+    mockExecOnce({
+      error: new Error('exit 1'),
+      stdout: '',
+      stderr: 'gh: Pull request Pull request is in unstable status',
+    });
+
+    const stderrRes = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(stderrRes).toMatchObject({
+      kind: 'error',
+      reason: 'unprocessable',
+    });
+    expect(stderrRes.kind === 'error' && stderrRes.message).toContain(
+      'non-required checks',
+    );
+
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'BLOCKED' }),
+    });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        errors: [
+          { message: 'Pull request Pull request is in unstable status' },
+        ],
+      }),
+    });
+
+    const http200Res = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(http200Res).toMatchObject({
+      kind: 'error',
+      reason: 'unprocessable',
+    });
+    expect(http200Res.kind === 'error' && http200Res.message).toContain(
+      'non-required checks',
+    );
+    expect(http200Res.kind === 'error' && http200Res.message).not.toContain(
+      'Pull request Pull request',
+    );
+
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'BLOCKED' }),
+    });
+    mockExecOnce({
+      error: new Error('exit 1'),
+      stdout: JSON.stringify({
+        errors: [{ message: 'Pull request is in has_hooks status' }],
+      }),
+      stderr: 'gh: Pull request is in has_hooks status',
+    });
+
+    const hasHooksRes = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(hasHooksRes).toMatchObject({
+      kind: 'error',
+      reason: 'unprocessable',
+    });
+    expect(hasHooksRes.kind === 'error' && hasHooksRes.message).toContain(
+      'Merge the pull request directly',
+    );
   });
 
   it('uses -f (not -F) for all string GraphQL variables including numeric repo names like 2048', async () => {
@@ -462,7 +620,10 @@ describe('github-pr-merge', () => {
 
     const numericSha = '1'.repeat(40);
     mockExecOnce({
-      stdout: makeMergeInfoGraphqlPayload({ headRefOid: numericSha }),
+      stdout: makeMergeInfoGraphqlPayload({
+        headRefOid: numericSha,
+        mergeStateStatus: 'BLOCKED',
+      }),
     });
     mockExecOnce({
       stdout: JSON.stringify({

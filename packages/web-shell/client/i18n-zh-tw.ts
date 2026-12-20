@@ -3134,6 +3134,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     '此 PR 存在合併衝突，請先解決衝突後再合併。',
   'sidebar.sessionPrMergeBlockedHint':
     '合併規則或檢查尚未全部滿足，直接合併可能遭 GitHub 拒絕，可改用自動合併。',
+  'sidebar.sessionPrMergeUnstableHint':
+    '必需的合併規則已滿足，但仍有非必需檢查正在執行或失敗。此狀態下無法使用自動合併，你可以立即合併，或等待這些檢查完成。',
   'sidebar.sessionPrMergeHeadLabel': (v) => `提交 ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': '提交標題（選填）',
   'sidebar.sessionPrMergeCommitTitlePlaceholder': '留空則使用 GitHub 預設標題',

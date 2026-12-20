@@ -149,12 +149,19 @@ export function MergePrDialog({
   const isOpenPr = data?.state === 'open';
   const hasConflict =
     data?.mergeable === 'conflicting' || data?.mergeStateStatus === 'dirty';
-  const isDraft = data?.isDraft === true;
+  const isDraft = data?.isDraft === true || data?.mergeStateStatus === 'draft';
+  const isUnstable =
+    !isDraft && !hasConflict && data?.mergeStateStatus === 'unstable';
   const isBlocked =
     !isDraft &&
     !hasConflict &&
     (data?.mergeStateStatus === 'blocked' ||
-      data?.mergeStateStatus === 'behind' ||
+      data?.mergeStateStatus === 'behind');
+  const autoMergeUnsupportedByState =
+    !isDraft &&
+    !hasConflict &&
+    (data?.mergeStateStatus === 'clean' ||
+      data?.mergeStateStatus === 'has_hooks' ||
       data?.mergeStateStatus === 'unstable');
 
   const canMergeNow =
@@ -165,12 +172,16 @@ export function MergePrDialog({
     Boolean(headSha) &&
     busyAction === null;
 
-  const canEnableAutoMerge =
+  const showEnableAutoMerge =
     isOpenPr &&
-    !isDraft &&
-    !hasConflict &&
     data?.autoMergeAllowed === true &&
     data?.autoMergeRequest === null &&
+    !autoMergeUnsupportedByState;
+
+  const canEnableAutoMerge =
+    showEnableAutoMerge &&
+    !isDraft &&
+    !hasConflict &&
     Boolean(activeMethod) &&
     Boolean(headSha) &&
     busyAction === null;
@@ -461,6 +472,15 @@ export function MergePrDialog({
               </div>
             )}
 
+            {isUnstable && (
+              <div
+                className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
+                data-web-shell-merge-pr-unstable-hint=""
+              >
+                {t('sidebar.sessionPrMergeUnstableHint')}
+              </div>
+            )}
+
             {allowedMethods.length === 0 ? (
               <div
                 className="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive"
@@ -577,29 +597,27 @@ export function MergePrDialog({
           >
             {t('sidebar.sessionPrActionCancel')}
           </Button>
-          {data?.state === 'open' &&
-            data.autoMergeAllowed &&
-            data.autoMergeRequest === null && (
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={!canEnableAutoMerge}
-                className="gap-1.5 max-md:min-h-11"
-                data-web-shell-merge-pr-enable-auto=""
-                onClick={() => void handleEnableAutoMerge()}
-              >
-                {busyAction === 'enable_auto_merge' ? (
-                  <Spinner className="size-3.5" />
-                ) : (
-                  <TimerIcon className="size-3.5" aria-hidden="true" />
-                )}
-                <span>
-                  {busyAction === 'enable_auto_merge'
-                    ? t('sidebar.sessionPrAutoMergeEnabling')
-                    : t('sidebar.sessionPrAutoMergeEnable')}
-                </span>
-              </Button>
-            )}
+          {showEnableAutoMerge && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={!canEnableAutoMerge}
+              className="gap-1.5 max-md:min-h-11"
+              data-web-shell-merge-pr-enable-auto=""
+              onClick={() => void handleEnableAutoMerge()}
+            >
+              {busyAction === 'enable_auto_merge' ? (
+                <Spinner className="size-3.5" />
+              ) : (
+                <TimerIcon className="size-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {busyAction === 'enable_auto_merge'
+                  ? t('sidebar.sessionPrAutoMergeEnabling')
+                  : t('sidebar.sessionPrAutoMergeEnable')}
+              </span>
+            </Button>
+          )}
           {data?.state === 'open' && (
             <Button
               type="button"
