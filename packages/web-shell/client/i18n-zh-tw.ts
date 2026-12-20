@@ -2493,6 +2493,20 @@ export const ZH_TW: Record<string, MessageValue> = {
     '實時頁面：從歷史訊息開啟連結，也會顯示當前內容，不是當時儲存的版本。',
   'webPreview.invalidUrl':
     '請使用獨立開發伺服器的 HTTP/HTTPS 地址，主機名或 IPv4 均可，且不含登入憑證。不能預覽 Web Shell 或 daemon 地址。',
+  'webPreview.inspect': '點選元素',
+  'webPreview.inspectHint': '點擊預覽中的任意元素，將其選擇器和 HTML 帶入對話',
+  'webPreview.inspectLoopbackOnly':
+    '點選元素僅支援本地回環開發伺服器（localhost / 127.0.0.1）',
+  'webPreview.inspectActive':
+    '點選模式已開啟——點擊元素即可帶入對話（Shift+點擊可連續選擇，Esc 退出）。',
+  'webPreview.diagnostics': '主控台',
+  'webPreview.diagnosticsHint': '擷取此預覽頁面的主控台錯誤與執行階段例外',
+  'webPreview.diagnosticsEmpty': '尚未擷取到主控台警告或執行階段錯誤。',
+  'webPreview.sendDiagnostics': '傳送到對話',
+  'webPreview.clearDiagnostics': '清空診斷日誌',
+  'webPreview.bridgeFailed': '無法啟動本地預覽審查橋接。',
+  'webPreview.stopCapture': '停止擷取',
+  'webPreview.stopCaptureHint': '撤銷審查橋接工作階段，恢復直接預覽',
   'terminal.title': '終端',
   'terminal.open': '開啟終端',
   'terminal.notice.exited': (v) => `程序已退出，退出碼 ${v?.exitCode ?? '?'}`,
@@ -3051,6 +3065,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPr': (v) => `拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `拉取請求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 個）`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `在 GitHub 上開啟拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrStateDraft': '草稿',
   'sidebar.sessionPrStateMerged': '已合入',
   'sidebar.sessionPrStateClosed': '已關閉',
@@ -4581,6 +4597,9 @@ export const ZH_TW: Record<string, MessageValue> = {
     `顯示其餘 ${v?.count ?? 0} 項 · ${v?.duration ?? ''}`,
   'tokenUsage.showFewer': '收起',
   'tokenUsage.approvalTimeNote': '工具耗時包含等待核准的時間。',
+  'tokenUsage.executionOnlyTimeNote':
+    '工具耗時僅統計執行階段，不含等待核准的時間。',
+  'tokenUsage.toolTimingPartialNote': '工具耗時僅涵蓋部分已記錄的工具執行。',
   'tokenUsage.excludedTime': '未計入的工具耗時',
   'tokenUsage.overlapTime': (v) => `重疊：${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `未歸類：${v?.duration ?? ''}`,
@@ -4624,6 +4643,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.toolTimeUnavailable': '此後端不提供工具耗時。',
   'tokenUsage.allModels': '全部模型',
   'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.otherTools': '其他工具',
+  'tokenUsage.timelineSetupQueue': '準備與排隊',
+  'tokenUsage.timelineApprovalWait': '等待核准',
+  'tokenUsage.timelineModelHook': 'Hook 呼叫',
+  'tokenUsage.timelineModelCompression': '上下文壓縮',
+  'tokenUsage.timelineChildAgent': '子智慧體',
+  'tokenUsage.timelineWorkflow': '工作流程',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `快取：${v?.count ?? 0}（已統計 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>

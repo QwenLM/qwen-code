@@ -140,6 +140,12 @@ export interface AutofixCentralDriverDeps {
     audit: PrWatchAuditState | undefined,
   ) => Promise<void>;
   onAuditEvent?: (event: AutofixAuditEvent) => void;
+  preCompressSession?: (input: {
+    runtime: WorkspaceRuntime;
+    sessionId: string;
+    workspaceCwd: string;
+    prKey: string;
+  }) => Promise<unknown>;
   applyRepairModel?: (input: {
     runtime: WorkspaceRuntime;
     sessionId: string;
@@ -1383,6 +1389,18 @@ export class AutofixCentralDriver {
 
       runtime.generationGuard?.assertOpen();
       assertCurrent();
+      if (this.deps.preCompressSession) {
+        await this.deps
+          .preCompressSession({
+            runtime,
+            sessionId: event.sessionId,
+            workspaceCwd: event.workspaceCwd,
+            prKey: event.prKey,
+          })
+          .catch(() => undefined);
+        runtime.generationGuard?.assertOpen();
+        assertCurrent();
+      }
       if (this.deps.applyRepairModel) {
         const modelResult = await this.deps.applyRepairModel({
           runtime,

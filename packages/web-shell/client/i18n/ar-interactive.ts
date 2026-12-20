@@ -2099,6 +2099,23 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'صفحة حية. يؤدي فتح رابط من رسالة سابقة إلى عرض محتواه الحالي، وليس نسخة محفوظة.',
   'webPreview.invalidUrl':
     'استخدم عنوان تطوير HTTP/HTTPS منفصلًا باسم مضيف أو عنوان IPv4، دون بيانات تسجيل دخول. لا يمكن معاينة عناوين Web Shell والخدمة الخلفية.',
+  'webPreview.inspect': 'فحص',
+  'webPreview.inspectHint':
+    'انقر فوق أي عنصر في المعاينة لإرسال محدد CSS وHTML الخاص به إلى المحادثة',
+  'webPreview.inspectLoopbackOnly':
+    'يتوفر الفحص لخوادم التطوير المحلية فقط (localhost / 127.0.0.1)',
+  'webPreview.inspectActive':
+    'وضع الفحص نشط — انقر على عنصر لإرساله إلى المحادثة (Shift+نقر للاختيار المتعدد، Esc للإلغاء).',
+  'webPreview.diagnostics': 'وحدة التحكم',
+  'webPreview.diagnosticsHint':
+    'التقاط أخطاء وحدة التحكم واستثناءات وقت التشغيل من هذه المعاينة',
+  'webPreview.diagnosticsEmpty': 'لم يتم التقاط أي تحذيرات أو أخطاء تشغيل بعد.',
+  'webPreview.sendDiagnostics': 'إرسال إلى المحادثة',
+  'webPreview.clearDiagnostics': 'مسح التشخيصات الملتقطة',
+  'webPreview.bridgeFailed': 'تعذر بدء جسر فحص المعاينة المحلية.',
+  'webPreview.stopCapture': 'إيقاف الالتقاط',
+  'webPreview.stopCaptureHint':
+    'إلغاء جلسة جسر الفحص والعودة إلى المعاينة المباشرة',
   'terminal.title': 'الطرفية',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>

@@ -1908,16 +1908,19 @@ function parseTailLinesParam(raw: unknown): number | null {
 }
 
 /**
- * Mounts process-global authenticated local Managed ops endpoints on the fused
- * front door (`qwen serve --managed`). Never mounted for standalone gateway
- * (`managedOnly: true`) or plain non-managed `qwen serve`.
+ * Mounts process-global authenticated local Managed ops endpoints when the
+ * server owns the local Managed backend (`options.localOps` and
+ * `options.dataDirectory` are both present). External standalone gateways
+ * (`--managed-web-config` / `managed-web-serve.ts`) provide neither and never
+ * mount these routes; local `--managed` and `--managed --managed-only` both
+ * provide them.
  */
 export function mountManagedLocalDiagnostics(
   app: Application,
   options: ManagedLocalWebOptions,
   deps: ManagedLocalDiagnosticsDeps = {},
 ): void {
-  if (options.managedOnly) return;
+  if (!options.localOps || !options.dataDirectory) return;
 
   app.get('/managed/local/ops/status', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
