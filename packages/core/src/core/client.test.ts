@@ -8463,6 +8463,8 @@ Other open files:
         ...requestWith(
           memoryRecallPart(expect.stringContaining('Unique strong hit.')),
         ),
+        undefined,
+        { toolResultsOnly: true },
       );
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
         mockConfig,
@@ -8500,6 +8502,8 @@ Other open files:
         ...requestWith(
           memoryRecallPart(expect.stringContaining('Refined model result.')),
         ),
+        undefined,
+        { toolResultsOnly: true },
       );
     });
 
