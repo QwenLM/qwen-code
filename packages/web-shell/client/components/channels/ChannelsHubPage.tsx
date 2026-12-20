@@ -1,0 +1,136 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useState, type Ref } from 'react';
+import { ArrowLeftIcon } from 'lucide-react';
+import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { ChannelEventsPage } from './ChannelEventsPage';
+import { ChannelsManagerPage } from './ChannelsManagerPage';
+import styles from './ChannelsHubPage.module.css';
+
+export type ChannelsHubTab = 'settings' | 'logs';
+
+export interface ChannelsHubPageProps {
+  channelSetupTypes?: readonly string[];
+  onClose?: () => void;
+  initialFocusRef?: Ref<HTMLHeadingElement>;
+  activeTab: ChannelsHubTab;
+  onTabChange: (tab: ChannelsHubTab) => void;
+  initialWorkspaceCwd?: string;
+  navigationRequest?: number;
+}
+
+export function ChannelsHubPage({
+  channelSetupTypes,
+  onClose,
+  initialFocusRef,
+  activeTab,
+  onTabChange,
+  initialWorkspaceCwd,
+  navigationRequest,
+}: ChannelsHubPageProps) {
+  const { t } = useI18n();
+  const [selectedWorkspaceCwd, setSelectedWorkspaceCwd] = useState<
+    string | undefined
+  >(() => initialWorkspaceCwd);
+  const [logChannelFilter, setLogChannelFilter] = useState<
+    string | undefined
+  >();
+
+  useEffect(() => {
+    if (navigationRequest === undefined) return;
+    if (initialWorkspaceCwd !== undefined) {
+      setSelectedWorkspaceCwd(initialWorkspaceCwd);
+    }
+    setLogChannelFilter(undefined);
+  }, [initialWorkspaceCwd, navigationRequest]);
+
+  const handleTabChange = useCallback(
+    (value: string) => {
+      const nextTab = value as ChannelsHubTab;
+      if (nextTab === 'logs') {
+        setLogChannelFilter(undefined);
+      }
+      onTabChange(nextTab);
+    },
+    [onTabChange],
+  );
+
+  const handleInspectLogs = useCallback(
+    (channelName: string, workspaceCwd?: string) => {
+      if (workspaceCwd !== undefined) {
+        setSelectedWorkspaceCwd(workspaceCwd);
+      }
+      setLogChannelFilter(channelName);
+      onTabChange('logs');
+    },
+    [onTabChange],
+  );
+
+  return (
+    <Tabs
+      value={activeTab}
+      onValueChange={handleTabChange}
+      className={styles.page}
+      data-testid="channels-hub-page"
+    >
+      <header className={styles.pageHeader}>
+        <div className={styles.headerTitleGroup}>
+          {onClose ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              className={styles.backButton}
+              onClick={onClose}
+              aria-label={t('channels.action.back')}
+            >
+              <ArrowLeftIcon className="rtl:-scale-x-100" />
+            </Button>
+          ) : null}
+          <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
+            {t('sidebar.channels')}
+          </h1>
+        </div>
+        <TabsList
+          className={styles.tabsList}
+          aria-label={t('channels.tabs.sections')}
+        >
+          <TabsTrigger value="settings">
+            {t('channels.tabs.settings')}
+          </TabsTrigger>
+          <TabsTrigger value="logs">{t('channels.tabs.logs')}</TabsTrigger>
+        </TabsList>
+      </header>
+
+      <TabsContent value="settings" className={styles.tabContent}>
+        {activeTab === 'settings' ? (
+          <ChannelsManagerPage
+            embedded
+            channelSetupTypes={channelSetupTypes}
+            initialWorkspaceCwd={initialWorkspaceCwd}
+            navigationRequest={navigationRequest}
+            workspaceCwd={selectedWorkspaceCwd}
+            onWorkspaceCwdChange={setSelectedWorkspaceCwd}
+            onInspectLogs={handleInspectLogs}
+          />
+        ) : null}
+      </TabsContent>
+
+      <TabsContent value="logs" className={styles.tabContent}>
+        {activeTab === 'logs' ? (
+          <ChannelEventsPage
+            embedded
+            workspaceCwd={selectedWorkspaceCwd}
+            onWorkspaceCwdChange={setSelectedWorkspaceCwd}
+            initialChannel={logChannelFilter}
+          />
+        ) : null}
+      </TabsContent>
+    </Tabs>
+  );
+}

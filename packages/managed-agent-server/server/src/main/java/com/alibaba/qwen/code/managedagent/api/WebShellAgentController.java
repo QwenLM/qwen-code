@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
@@ -60,6 +61,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/agent/web-shell/v1")
@@ -226,9 +229,8 @@ public class WebShellAgentController {
             tenant.requireActorId();
         }
         if (selection == null && (request.approvalMode() != null || request.planMode() != null)) {
-            throw new ManagedAgentException(400,
-                    "unsupported_approval_mode",
-                    "Approval mode selection requires a bound Workspace.");
+            throw WorkspaceToolProfiles.unsupportedApprovalMode(
+                    "Approval mode selection requires a bound Workspace.", List.of());
         }
         if (selection == null && request.modelId() != null) {
             throw new ManagedAgentException(400, "unsupported_feature",

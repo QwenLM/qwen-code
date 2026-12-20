@@ -6,14 +6,8 @@
 
 import { lstatSync, mkdirSync, realpathSync, type Stats } from 'node:fs';
 import { lstat, mkdtemp } from 'node:fs/promises';
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-} from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 
 export type WorkspaceRuntimeProvenance =
   | 'existing'
@@ -36,7 +30,7 @@ const isSamePath = (left: string, right: string): boolean =>
 /** Tests strict path containment without relying on string prefixes. */
 const isWithinRoot = (candidate: string, root: string): boolean => {
   const rel = relative(root, candidate);
-  return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel);
+  return rel.length > 0 && isContainedRelative(rel);
 };
 
 /** Returns whether a canonical path is a daemon-shaped direct scratch child. */

@@ -1,6 +1,9 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -45,6 +48,25 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     public RuntimeProvisionRequest createRequest(RuntimeScope scope, String isolationKey, String harnessSessionId) {
         if (!WorkspaceExecutionProfile.admitsCapabilityDigest(scope.getCapabilityDigest())) {
             return delegate.createRequest(scope, isolationKey);
+        }
+        if (harnessSessionId == null && isolationKey == null
+                && "workspace".equals(scope.getIsolationClass())
+                && (WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                        || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                                .equals(scope.getCapabilityDigest()))
+                && scope.getLifecycleAuthority() == null) {
+            if (resolver == null) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
+            resolver.requireExternalWorkspaceCurrent(scope, scope.getWorkspaceId());
+            var selected = delegate.createRequest(scope, null);
+            if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(selected)
+                    || !scope.equals(selected.getScope())
+                    || selected.getIsolationKey() != null
+                    || !scope.getWorkspaceId().equals(selected.getStorageId())) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
+            return selected;
         }
         var resolved = resolver.resolve(harnessSessionId, scope.getLifecycleAuthority());
         if (!resolved.scope().equals(scope)) {
@@ -96,6 +118,12 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
 
     private void requireReady(RuntimeProvisionRequest request) {
         if (!request.isManagedContext() || !executionStore.verifiedRecoveryEnabled()) {
+            return;
+        }
+        if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                && HarnessOwnership.sharesRuntimeSessions(request)) {
+            resolver.requireExternalWorkspaceCurrent(
+                    request.getScope(), request.getStorageId());
             return;
         }
         if (request.getIsolationKey() != null) {
@@ -182,6 +210,11 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public boolean isUsable(RuntimeLease lease) {
         return delegate.isUsable(lease);
+    }
+
+    @Override
+    public void configureTracer(ManagedTracer tracer) {
+        delegate.configureTracer(tracer);
     }
 
     @Override

@@ -12,6 +12,7 @@ import {
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { CreateSubSessionInfo } from '@qwen-code/acp-bridge/bridgeOptions';
+import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import {
   SubSessionLaunchRefusal,
   type OutgoingSubSessionStatus,
@@ -56,12 +57,19 @@ const REFUSAL_STATUS = {
   workspace_untrusted: 403,
 } as const;
 
-const LAUNCH_REFUSAL_STATUS = {
+type MappedLaunchRefusalCode = Exclude<
+  SubSessionLaunchRefusal['code'],
+  'disk_space_critical'
+>;
+
+const LAUNCH_REFUSAL_STATUS: Record<MappedLaunchRefusalCode, number> = {
+  session_not_found: 404,
   too_many: 429,
   parent_not_persisted: 503,
   approval_mode_incompatible: 400,
   unauthorized: 401,
-} as const;
+  model_policy_rejected: 400,
+};
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
@@ -105,6 +113,10 @@ const LAUNCH_FIELDS: Record<
   },
   callerWorkspaceCwd: { required: true, valid: (v) => text(v, 4096) },
   callerTitle: { required: false, valid: (v) => text(v, 200) },
+  sessionId: {
+    required: false,
+    valid: (v) => parseCallerSuppliedSessionId(v).kind === 'valid',
+  },
   name: { required: false, valid: (v) => text(v, 200) },
   model: { required: false, valid: (v) => text(v, 256) },
 };
@@ -119,6 +131,7 @@ interface LaunchRequest {
   callerSessionId: string;
   callerWorkspaceCwd: string;
   callerTitle?: string;
+  sessionId?: string;
   name?: string;
   model?: string;
 }
@@ -323,6 +336,7 @@ export function registerDaemonLinkRoutes(
       if (!resolution) return;
       res.json({
         protocolVersion: DAEMON_LINK_PROTOCOL_VERSION,
+        supportsSessionFollowUp: true,
         workspaceId: resolution.workspaceId,
         workspaceCwd: resolution.workspaceCwd,
         workspaceGeneration: resolution.workspaceGeneration,
@@ -360,6 +374,15 @@ export function registerDaemonLinkRoutes(
         return;
       }
       const launch = input as unknown as LaunchRequest;
+      if (launch.sessionId !== undefined && (launch.model || launch.name)) {
+        refuse(
+          res,
+          400,
+          'invalid_launch_request',
+          'A follow-up cannot set a model or name.',
+        );
+        return;
+      }
       const target = admit(res, grant, launch.workspaceId);
       if (!target) return;
       // The path is compared, never used: the launcher runs in the
@@ -489,7 +512,7 @@ export function registerDaemonLinkRoutes(
           signal: new AbortController().signal,
           reserve: () => () => {},
           reserveFirstTurn: () => () => {},
-          started(task: { sessionId: string }) {
+          started(task: { id: string; sessionId: string }) {
             accepted = true;
             res.status(200);
             res.setHeader('Content-Type', 'text/event-stream');
@@ -497,6 +520,7 @@ export function registerDaemonLinkRoutes(
             res.flushHeaders();
             emit('accepted', {
               sessionId: task.sessionId,
+              ...(launch.sessionId !== undefined ? { taskId: task.id } : {}),
               workspaceId: target.workspaceId,
               workspaceCwd: target.workspaceCwd,
               workspaceGeneration: target.workspaceGeneration,
@@ -538,6 +562,9 @@ export function registerDaemonLinkRoutes(
         prompt: launch.prompt,
         completion: launch.completion,
         callerSessionId: `daemon-link:${grant.id}:${launch.callerSessionId}`,
+        ...(launch.sessionId !== undefined
+          ? { sessionId: launch.sessionId }
+          : {}),
         ...(launch.name ? { name: launch.name } : {}),
         ...(launch.model ? { model: launch.model } : {}),
       };
@@ -568,7 +595,11 @@ export function registerDaemonLinkRoutes(
           }
           releaseStream();
           if (error instanceof SubSessionLaunchRefusal) {
-            refuse(res, LAUNCH_REFUSAL_STATUS[error.code], error.code, message);
+            const status =
+              error.code === 'disk_space_critical'
+                ? 500
+                : LAUNCH_REFUSAL_STATUS[error.code];
+            refuse(res, status, error.code, message);
           } else {
             refuse(res, 500, 'launch_failed', message);
           }

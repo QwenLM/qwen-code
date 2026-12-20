@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { Settings } from '../../config/settings.js';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
 import {
   DEFAULT_LIVE_ENDPOINT,
   DEFAULT_LIVE_SHORTCUT,

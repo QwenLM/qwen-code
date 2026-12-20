@@ -183,6 +183,13 @@ describe('execution tool facade', () => {
       expect(facade.description).toContain(
         'Automatic session artifact registration is unavailable',
       );
+      for (const tool of [
+        facade,
+        wrap(new EditTool(config)),
+        wrap(new NotebookEditTool(config)),
+      ]) {
+        expect(tool.schema.description).toContain('Omit record_as_artifact');
+      }
       expect(facade.description).toContain('prior-read enforcement');
       expect(facade.schema.description).toBe(facade.description);
       expect(facade.schema.parametersJsonSchema).toEqual(
@@ -191,6 +198,12 @@ describe('execution tool facade', () => {
       expect(config.isRecordArtifactEnabled()).toBe(artifactEnabled);
     },
   );
+
+  it('shows the registration limit based on the schema even for a renamed tool', () => {
+    const tool = new EditTool(config);
+    Object.defineProperty(tool, 'name', { value: 'custom_edit' });
+    expect(wrap(tool).schema.description).toContain('Omit record_as_artifact');
+  });
 
   it('preserves schema and classifier metadata while never calling host build or filesystem', async () => {
     const file = await writeWorkspaceFile('file.txt', 'before\n');

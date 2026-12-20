@@ -5,5 +5,6 @@
  */
 
 export * from './manifest.js';
+export { loadAgentPluginHooks } from './hooks.js';
 export * from './mcp.js';
 export * from './skills.js';

@@ -371,7 +371,7 @@ MQ3 实测情况：各行在两个控制面节点、一个 MySQL 数据库和一
 （公开事件通道的重复与乱序仍归 MQ2d 的门禁；唤醒不携带 epoch，过期唤醒行也就没有代际可变）；
 该文档同时记录了现有实现与上表「要求的行为」的出入：节点在处理唤醒时崩溃，会让共享的
 bootstrap 通道停顿约两分钟；没有生产者重试缓冲，broker 离开期间发出的信封会被丢弃；
-故障期间重启的节点要关掉开关才能启动；Turn 调度租约原先用的是 JVM 时钟，[2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.zh-CN.md) 已将其改为数据库时间。
+故障期间重启的节点原先要关掉开关才能启动（已在 [2026-12-12-managed-agent-event-transport-soft-degrade](2026-12-12-managed-agent-event-transport-soft-degrade.zh-CN.md) 中修复，现改为 broker 不可达时软降级启动并在后台重跑能力探针后自动重连）；Turn 调度租约原先用的是 JVM 时钟，[2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.zh-CN.md) 已将其改为数据库时间。
 
 ## 9. 约束与风险
 

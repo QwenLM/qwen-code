@@ -1,0 +1,57 @@
+{
+  "registryOwner": "qwenlm",
+  "mirrorPrefix": "qwen-code-mirror",
+  "images": [
+    {
+      "id": "node-22.22.3-bookworm",
+      "upstream": "docker.io/library/node",
+      "upstreamTag": "22.22.3-bookworm",
+      "mirrorRepo": "node",
+      "mirrorTag": "22.22.3-bookworm",
+      "digest": "sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3",
+      "consumers": [".github/workflows/audio-capture-prebuilds.yml"]
+    },
+    {
+      "id": "node-22-bookworm-pr-review",
+      "upstream": "docker.io/library/node",
+      "upstreamTag": "22-bookworm",
+      "mirrorRepo": "node",
+      "mirrorTag": "22-bookworm-pr-review",
+      "digest": "sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e",
+      "consumers": [
+        ".github/workflows/qwen-code-pr-review.yml",
+        ".github/workflows/qwen-issue-followup-bot.yml"
+      ]
+    },
+    {
+      "id": "node-22-slim",
+      "upstream": "docker.io/library/node",
+      "upstreamTag": "22-slim",
+      "mirrorRepo": "node",
+      "mirrorTag": "22-slim",
+      "digest": "sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5",
+      "consumers": ["Dockerfile"]
+    },
+    {
+      "id": "fedora-44",
+      "upstream": "docker.io/library/fedora",
+      "upstreamTag": "44",
+      "mirrorRepo": "fedora",
+      "mirrorTag": "44",
+      "digest": "sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80",
+      "consumers": [".github/workflows/desktop-release.yml"]
+    },
+    {
+      "id": "fedora-45",
+      "upstream": "docker.io/library/fedora",
+      "upstreamTag": "45",
+      "mirrorRepo": "fedora",
+      "mirrorTag": "45",
+      "digest": "sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88",
+      "consumers": [
+        ".github/workflows/desktop-release.yml",
+        ".github/actions/verify-desktop-rpm/action.yml"
+      ]
+    }
+  ]
+}

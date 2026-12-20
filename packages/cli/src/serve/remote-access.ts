@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
@@ -41,6 +41,13 @@ export interface RemoteAccessOptions {
   origins?: string[];
 }
 
+interface RemoteAccessCertificate {
+  subject: string;
+  issuer: string;
+  fingerprintSha256: string;
+  validTo: string;
+}
+
 interface ActiveEntrance {
   server: Server;
   sockets: Set<Socket>;
@@ -50,9 +57,56 @@ interface ActiveEntrance {
   token: string;
   generation: string;
   origins: string[];
+  certificate?: RemoteAccessCertificate;
+}
+
+function compactDistinguishedName(name: string): string {
+  return name
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(', ');
+}
+
+function parseCertificate(cert: Buffer): RemoteAccessCertificate {
+  const parsed = new X509Certificate(cert);
+  return {
+    subject: compactDistinguishedName(parsed.subject),
+    issuer: compactDistinguishedName(parsed.issuer),
+    fingerprintSha256: parsed.fingerprint256,
+    validTo: parsed.validTo,
+  };
 }
 
 const LOCAL_ORIGINS = ['http://127.0.0.1:*', 'http://localhost:*'];
+const MAX_REJECTED_ORIGINS = 8;
+const REJECTED_ORIGIN_TTL_MS = 30 * 60_000;
+const MAX_REJECTED_ORIGIN_LENGTH = 512;
+
+interface RejectedOrigin {
+  origin: string;
+  count: number;
+  lastSeenAt: number;
+}
+
+function normalizeRejectedOrigin(origin: string): string | undefined {
+  if (
+    origin.length === 0 ||
+    origin.length > MAX_REJECTED_ORIGIN_LENGTH ||
+    origin === 'null'
+  ) {
+    return undefined;
+  }
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return undefined;
+    }
+    return url.origin === origin ? url.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function exactOrigins(origins: string[]): string[] {
   if (origins.length > 32) {
@@ -92,6 +146,7 @@ export class RemoteAccessService {
   #active?: ActiveEntrance;
   #transition: Promise<unknown> = Promise.resolve();
   #disposed = false;
+  #rejectedOrigins = new Map<string, RejectedOrigin>();
 
   constructor(
     private readonly deps: {
@@ -110,6 +165,7 @@ export class RemoteAccessService {
       active: Boolean(active),
       defaultPort: this.deps.getPort(),
       interfaces: remoteAccessInterfaces(),
+      rejectedOrigins: this.#rejectedOriginSnapshot(),
       ...(active
         ? {
             url: active.url,
@@ -118,6 +174,7 @@ export class RemoteAccessService {
             generation: active.generation,
             origins: active.origins,
             encrypted: Boolean(this.deps.tlsPaths),
+            ...(active.certificate ? { certificate: active.certificate } : {}),
           }
         : {}),
     };
@@ -135,6 +192,7 @@ export class RemoteAccessService {
           'The daemon is shutting down.',
         );
       if (this.#active) return this.status();
+      this.#rejectedOrigins.clear();
       const interfaces = remoteAccessInterfaces();
       const address =
         options.address ??
@@ -156,10 +214,14 @@ export class RemoteAccessService {
       const matcher = new MutableOriginAllowlist(
         parseAllowOriginPatterns([...LOCAL_ORIGINS, ...origins]),
       );
+      const onRejectedOrigin = (origin: string) => {
+        this.#recordRejectedOrigin(origin);
+      };
       const tls = this.deps.tlsPaths;
+      const tlsCert = tls ? readFileSync(tls.cert) : undefined;
       const server = tls
         ? createSecureServer(
-            { cert: readFileSync(tls.cert), key: readFileSync(tls.key) },
+            { cert: tlsCert!, key: readFileSync(tls.key) },
             this.deps.app,
           )
         : createServer(this.deps.app);
@@ -175,10 +237,15 @@ export class RemoteAccessService {
       server.headersTimeout = 10_000;
       server.requestTimeout = 30 * 60_000;
       server.keepAliveTimeout = 5000;
-      tagListener(server, { kind: 'remote-access', allowedOrigins: matcher });
+      tagListener(server, {
+        kind: 'remote-access',
+        allowedOrigins: matcher,
+        onRejectedOrigin,
+      });
       this.deps.credentials.setRemoteToken(token);
       try {
         this.deps.attachWebSocket(server);
+        const certificate = tlsCert ? parseCertificate(tlsCert) : undefined;
         await new Promise<void>((resolve, reject) => {
           server.once('error', reject);
           server.listen(port, address, () => {
@@ -197,6 +264,7 @@ export class RemoteAccessService {
               authority: `${address}:${bound.port}`,
               origin: url,
               allowedOrigins: matcher,
+              onRejectedOrigin,
             });
             this.#active = {
               server,
@@ -207,6 +275,7 @@ export class RemoteAccessService {
               token,
               generation: randomUUID(),
               origins,
+              ...(certificate ? { certificate } : {}),
             };
             resolve();
           });
@@ -244,7 +313,11 @@ export class RemoteAccessService {
         authority: `${active.address}:${active.port}`,
         origin: active.url,
         allowedOrigins: matcher,
+        onRejectedOrigin: (origin) => this.#recordRejectedOrigin(origin),
       });
+      for (const origin of [...this.#rejectedOrigins.keys()]) {
+        if (matcher.allows(origin)) this.#rejectedOrigins.delete(origin);
+      }
       this.#disconnect(active);
       return this.status();
     });
@@ -265,6 +338,7 @@ export class RemoteAccessService {
     return this.#serialize(async () => {
       const active = this.#active;
       this.deps.credentials.setRemoteToken(undefined);
+      this.#rejectedOrigins.clear();
       if (!active) return this.status();
       const closed = new Promise<void>((resolve, reject) => {
         active.server.close((error) => (error ? reject(error) : resolve()));
@@ -272,6 +346,7 @@ export class RemoteAccessService {
       this.deps.detachWebSocket(active.server);
       for (const socket of active.sockets) socket.destroy();
       await closed;
+      this.#rejectedOrigins.clear();
       this.#active = undefined;
       return this.status();
     });
@@ -292,6 +367,46 @@ export class RemoteAccessService {
     this.deps.detachWebSocket(active.server);
     for (const socket of active.sockets) socket.destroy();
     this.deps.attachWebSocket(active.server);
+  }
+
+  #recordRejectedOrigin(origin: string): void {
+    const normalized = normalizeRejectedOrigin(origin);
+    if (!normalized) return;
+    const now = Date.now();
+    this.#pruneRejectedOrigins(now);
+    const existing = this.#rejectedOrigins.get(normalized);
+    if (existing) {
+      existing.count += 1;
+      existing.lastSeenAt = now;
+      this.#rejectedOrigins.delete(normalized);
+      this.#rejectedOrigins.set(normalized, existing);
+      return;
+    }
+    this.#rejectedOrigins.set(normalized, {
+      origin: normalized,
+      count: 1,
+      lastSeenAt: now,
+    });
+    while (this.#rejectedOrigins.size > MAX_REJECTED_ORIGINS) {
+      const oldest = this.#rejectedOrigins.keys().next().value;
+      if (oldest === undefined) break;
+      this.#rejectedOrigins.delete(oldest);
+    }
+  }
+
+  #pruneRejectedOrigins(now: number): void {
+    for (const [origin, entry] of this.#rejectedOrigins) {
+      if (now - entry.lastSeenAt >= REJECTED_ORIGIN_TTL_MS) {
+        this.#rejectedOrigins.delete(origin);
+      }
+    }
+  }
+
+  #rejectedOriginSnapshot(): RejectedOrigin[] {
+    this.#pruneRejectedOrigins(Date.now());
+    return [...this.#rejectedOrigins.values()]
+      .map((entry) => ({ ...entry }))
+      .sort((a, b) => b.lastSeenAt - a.lastSeenAt);
   }
 
   #serialize<T>(operation: () => Promise<T>): Promise<T> {

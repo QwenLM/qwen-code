@@ -168,6 +168,7 @@ describe('ManagedExtensionRuntime', () => {
       {},
       'a',
       undefined,
+      undefined,
     );
     await fs.writeFile(path.join(root, 'asset.txt'), 'drift');
     await expect(runtime.getToolContext('a', 2, pin)).rejects.toThrow(
@@ -643,6 +644,39 @@ describe('content-only component degradation', () => {
     });
     await runtime.activate('a', input.operationId);
     expect(deps.install).toHaveBeenCalledOnce();
+    const external = new ManagedExtensionRuntime({
+      ...deps,
+      agentsEnabled: 'authorized-session',
+    });
+    const grant = {
+      toolProfile: 'hosted-workspace-shell/1',
+      baseMcpServers: [],
+      baseHookCatalog: null,
+      externalPackageChildren: true,
+    };
+    await expect(external.prepare('b', input, grant)).rejects.toThrow(
+      'tools exceed',
+    );
+    const agent = {
+      name: 'expert',
+      description: 'Review',
+      systemPrompt: 'Review.',
+      tools: ['read_file'],
+    };
+    vi.mocked(deps.compile).mockResolvedValue({
+      ...contributionsWith({}),
+      agents: [agent],
+    });
+    const allowed = await external.prepare('b', input, grant);
+    expect(allowed.packages[0]!.contributions.agents).toEqual([agent]);
+    const restarted = new ManagedExtensionRuntime({
+      ...deps,
+      agentsEnabled: 'authorized-session',
+    });
+    expect(await restarted.prepare('b', input, grant)).toEqual(allowed);
+    await expect(restarted.prepare('b', input)).rejects.toThrow(
+      'identity conflicts',
+    );
   });
 
   it('degrades process components before profile admission on the mcp profile', async () => {
@@ -708,5 +742,152 @@ describe('content-only component degradation', () => {
     ).rejects.toThrow(
       'Session profile does not admit extension Shell execution.',
     );
+  });
+
+  it('returns lightweight prepared status from operationStatus without bulky package contributions', async () => {
+    const deps = dependencies();
+    const runtime = new ManagedExtensionRuntime(deps);
+    const input = command();
+    await runtime.prepare('a', input);
+    const status = await runtime.operationStatus('a', input.operationId);
+    expect(status).toMatchObject({
+      operationId: input.operationId,
+      state: 'prepared',
+      expectedRevision: 0,
+      revision: 1,
+      executionMode: 'developer-process-group',
+    });
+    expect(status).not.toHaveProperty('packages');
+  });
+
+  it('warms compiled packages on prematerialize and fails open when warmCompile throws', async () => {
+    const deps = dependencies();
+    const warmed: Array<{ directory: string; digest: string }> = [];
+    const runtime = new ManagedExtensionRuntime({
+      ...deps,
+      warmCompile: async (directory, digest) => {
+        warmed.push({ directory, digest });
+        throw new Error('best-effort warmup error');
+      },
+    });
+    const archive = await packageArchive('warm-probe');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    await expect(
+      runtime.warmCompiledPackages([archive.digest]),
+    ).resolves.toBeUndefined();
+    expect(warmed).toHaveLength(1);
+    expect(warmed[0]!.digest).toBe(archive.digest);
+    expect(warmed[0]!.directory).toContain(archive.digest);
+  });
+
+  it('reclaims disk clones and persisted receipts when releaseSession runs after admission closes', async () => {
+    let admitted = true;
+    const superseded: Array<{
+      sessionId: string;
+      ops: readonly string[];
+      roots: readonly string[];
+    }> = [];
+    const deps: ManagedExtensionRuntimeDependencies = {
+      ...dependencies(),
+      admitted: async () => admitted,
+      onSuperseded: (sessionId, ops, roots) => {
+        superseded.push({ sessionId, ops, roots });
+      },
+    };
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('release-cleanup');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const op1 = {
+      ...command(),
+      extensions: [
+        {
+          extensionId: 'release-cleanup',
+          packageRevision: 1,
+          packageDigest: archive.digest,
+        },
+      ],
+    };
+    await runtime.prepare('sess-rel', op1);
+    await runtime.activate('sess-rel', op1.operationId);
+
+    // Simulate WorkspaceActivations marking session inactive BEFORE invoking onRelease.
+    admitted = false;
+    await expect(runtime.releaseSession('sess-rel')).resolves.toBeUndefined();
+
+    expect(superseded).toHaveLength(1);
+    expect(superseded[0]!.sessionId).toBe('sess-rel');
+    expect(superseded[0]!.ops).toContain(op1.operationId);
+    expect(superseded[0]!.roots.length).toBeGreaterThan(0);
+    for (const root of superseded[0]!.roots) {
+      await expect(fs.access(root)).rejects.toThrow();
+    }
+    const sessionsDir = path.join(deps.directory, 'sessions');
+    const remaining = await fs.readdir(sessionsDir).catch(() => []);
+    expect(remaining).toEqual([]);
+  });
+
+  it('repairs drifted materialized template directories during restoreMaterialized', async () => {
+    const deps = dependencies();
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('template-repair');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const dir1 = await runtime.cache.materialize(archive.digest);
+
+    // Corrupt BOTH the session clone and the cached template directory on disk.
+    await fs.writeFile(path.join(dir1, 'qwen-extension.json'), 'corrupted');
+    const templateDir = path.join(
+      runtime.cache.directory,
+      'materialized',
+      archive.digest,
+    );
+    await fs.writeFile(
+      path.join(templateDir, 'qwen-extension.json'),
+      'corrupted-template',
+    );
+
+    await expect(
+      runtime.cache.restoreMaterialized(archive.digest, dir1),
+    ).resolves.toBeUndefined();
+    await expect(
+      runtime.cache.verifyMaterialized(archive.digest, dir1),
+    ).resolves.toBeUndefined();
+  });
+
+  it('cleans up materialized roots and notifies onSuperseded when prepare stage throws', async () => {
+    const superseded: Array<{
+      ops: readonly string[];
+      roots: readonly string[];
+    }> = [];
+    const deps: ManagedExtensionRuntimeDependencies = {
+      ...dependencies(),
+      stage: async () => {
+        throw new Error('stage failed');
+      },
+      onSuperseded: (_sessionId, ops, roots) => {
+        superseded.push({ ops, roots });
+      },
+    };
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('stage-fail');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const op = {
+      ...command(),
+      extensions: [
+        {
+          extensionId: 'stage-fail',
+          packageRevision: 1,
+          packageDigest: archive.digest,
+        },
+      ],
+    };
+    await expect(runtime.prepare('sess-fail', op)).rejects.toThrow(
+      'stage failed',
+    );
+    expect(superseded).toHaveLength(1);
+    expect(superseded[0]!.ops).toEqual([op.operationId]);
+    expect(superseded[0]!.roots.length).toBeGreaterThan(0);
+    for (const root of superseded[0]!.roots) {
+      await expect(fs.access(root)).rejects.toThrow();
+    }
   });
 });

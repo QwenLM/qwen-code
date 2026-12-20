@@ -39,11 +39,11 @@ class BackfillWitnessesTest {
                                         "SELECT version FROM flyway_schema_history"
                                                 + " WHERE success = TRUE AND type = 'BASELINE'",
                                         String.class))
-                .isEqualTo("1");
+                .isEqualTo(ManagedSchema.latestVersion());
     }
 
     @Test
-    void serverInitializesAFreshCatalogWithTheSingleVersionedBaseline() {
+    void serverInitializesAFreshCatalogFromTheFrozenBaseline() {
         var source = source();
         activate(source);
         ManagedSchema.validate(source);

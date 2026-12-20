@@ -971,4 +971,28 @@ describe('HostedMonitorLoop', () => {
     expect(committed(rig.authority).observationSequence).toBe(0);
     await closeLoop(rig);
   });
+
+  it('abandonLocal ends local tracking without terminating the worker watch or settling late exits', async () => {
+    const harness = await createHarness();
+    const rig = await openLoop(harness);
+    await rig.loop.start(params({}));
+    expect(rig.loop.live).toBe(true);
+
+    rig.loop.abandonLocal();
+    expect(rig.loop.live).toBe(false);
+    expect(rig.executor.terminateCalls).toBe(0);
+
+    rig.executor.onLine?.('after abandon');
+    await rig.executor.exitNaturally();
+    await rig.executor.fail();
+    await rig.clock.advance(5_000);
+    await rig.loop.done;
+
+    expect(rig.executor.terminateCalls).toBe(0);
+    expect(committed(rig.authority)).toMatchObject({
+      observationSequence: 0,
+      run: { state: 'running', execution: 'running_attached' },
+    });
+    await closeLoop(rig);
+  });
 });

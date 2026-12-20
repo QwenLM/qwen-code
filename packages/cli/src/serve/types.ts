@@ -50,6 +50,93 @@ export type ServeChannelSelection =
   | { mode: 'all' }
   | { mode: 'names'; names: string[] };
 
+export interface ServeArgs {
+  port: number;
+  hostname: string;
+  profile: 'default' | 'hosted-harness';
+  managed: boolean;
+  'managed-only'?: boolean;
+  'managed-data-dir'?: string;
+  'managed-approval-mode'?: string;
+  'managed-web-config'?: string;
+  'hosted-harness-capability-digest'?: string;
+  token?: string;
+  'openai-logging-dir'?: string | string[];
+  'max-sessions'?: number;
+  'max-total-sessions'?: number;
+  'load-admission': boolean;
+  'max-pending-prompts-per-session': number;
+  'max-connections': number;
+  'max-sse-connections'?: number;
+  'event-ring-size': number;
+  'event-ring-max-bytes': number;
+  'compacted-replay-max-bytes': number;
+  'max-journal-events'?: number;
+  'max-journal-bytes'?: number;
+  workspace?: string | string[];
+  'conversations-dir'?: string;
+  'memory-project-scope'?: MemoryProjectScope;
+  'require-auth': boolean;
+  'enable-session-shell': boolean;
+  'tls-cert'?: string;
+  'tls-key'?: string;
+  'oauth-config'?: string;
+  web: boolean;
+  open: boolean;
+  'open-with-auth': boolean;
+  'token-qr'?: boolean;
+  'local-control': boolean;
+  'local-control-address'?: string;
+  'agent-host-server'?: string;
+  'agent-host-workspace-id'?: string;
+  join?: string;
+  'agent-host-name'?: string;
+  'agent-host-allow-http'?: boolean;
+  // Read from the kebab-case key only — the camelCase mirror that yargs
+  // synthesizes is convenient for handlers but type-confusing here. The
+  // handler reads `argv['http-bridge']` directly.
+  'http-bridge': boolean;
+  'mcp-client-budget'?: number;
+  'memory-budget-mb'?: number;
+  'memory-pressure-mode'?: 'off' | 'observe';
+  'child-heap-mode'?: ChildHeapMode;
+  'mcp-budget-mode'?: 'enforce' | 'warn' | 'off';
+  'allow-origin'?: string[];
+  'allow-private-auth-base-url': boolean;
+  'prompt-deadline-ms'?: number;
+  'strict-verifier'?: string;
+  'experimental-paired-engines': boolean;
+  'experimental-managed-agents': boolean;
+  'experimental-managed-runtime-worker': boolean;
+  'experimental-managed-runtime-auto-local': boolean;
+  'experimental-managed-runtime-url'?: string;
+  'experimental-managed-runtime-token'?: string;
+  'managed-runtime-broker-url'?: string;
+  'managed-runtime-broker-require-tls': 'true' | 'false';
+  'managed-runtime-broker-token'?: string;
+  'writer-idle-timeout-ms'?: number;
+  'channel-idle-timeout-ms'?: number;
+  'idle-acp-reclaim-after-ms'?: number;
+  'initialize-timeout-ms'?: number;
+  'session-restore-timeout-ms'?: number;
+  'session-reap-interval-ms'?: number;
+  'session-idle-timeout-ms'?: number;
+  'session-prompt-settled-close-grace-ms'?: number;
+  'max-sessions-per-child'?: number;
+  'permission-response-timeout-ms'?: number;
+  'external-tool-guard-mode': 'off' | 'required';
+  'external-tool-guard-endpoint'?: string;
+  'external-tool-guard-timeout-ms'?: number;
+  'rate-limit'?: boolean;
+  'rate-limit-prompt'?: number;
+  'rate-limit-mutation'?: number;
+  'rate-limit-read'?: number;
+  'rate-limit-window-ms'?: number;
+  experimentalLsp?: boolean;
+  restoreAskUserQuestion?: boolean;
+  channel?: string[];
+}
+
 export interface ChannelWebhookConfigSource {
   workspaceCwd: string;
   channelNames?: readonly string[];
@@ -61,6 +148,8 @@ export interface ServeOptions {
   port: number;
   /** Launcher-owned Conversations working root, fixed until daemon restart. */
   conversationsDir?: string;
+  /** Runtime OpenAI API log directory forwarded to lifecycle housekeeping. */
+  openaiLoggingDir?: string;
   /** Deployment boundary for provider selection and exposed surfaces. */
   profile?: ServeProfile;
   /**
@@ -99,15 +188,15 @@ export interface ServeOptions {
    * this, new `POST /session` requests that would spawn fresh sessions
    * return 503. Attaching to an existing session (same workspace under
    * `sessionScope: 'single'`) still works — so an idle daemon doesn't
-   * block reconnects from existing users. Defaults to 32: comfortably
-   * above single-user usage, well below the design's N≈50 cliff where
-   * per-session RSS (~30–50 MB) and FD pressure start to bite. Set to
-   * `0` or `Infinity` to disable.
+   * block reconnects from existing users. Defaults to 128; per-session RSS
+   * (~30–50 MB) and FD pressure scale with the live count, so size it to the
+   * host's headroom. Set to `0` or `Infinity` to disable.
    *
    * This is a fairness and FD lever rather than a memory lever. Sessions
-   * multiplex onto their workspace's single ACP child, so per-session RSS is
-   * spent inside that child's heap, which nothing currently bounds beyond
-   * V8's own ceiling.
+   * shard across their workspace's ACP children (`maxSessionsPerChild`,
+   * default 8), and a per-shard RSS high-water mark overflows fresh work to a
+   * new child, so per-session RSS is spread across children rather than
+   * accumulating in a single heap.
    */
   maxSessions?: number;
   /**
@@ -270,6 +359,12 @@ export interface ServeOptions {
    */
   tlsKey?: string;
   /**
+   * Path to a JSON file containing built-in remote OAuth (GitHub / OIDC /
+   * DingTalk) configuration. Overrides `QWEN_SERVE_OAUTH_CONFIG` and
+   * `serve.oauth` in operator-owned settings.
+   */
+  oauthConfig?: string;
+  /**
    * Serve the built Web Shell SPA at the daemon root (default true). Set
    * false (the CLI's `--no-web`) for an API-only daemon. No effect when the
    * Web Shell assets aren't present in the build.
@@ -318,15 +413,16 @@ export interface ServeOptions {
   /**
    * Whether the daemon derives and acts on a memory-pressure level.
    *
-   * `observe` (default) reports the level alongside the raw figures and raises
-   * a status issue when it leaves `normal`. `off` still reports the figures —
-   * the point of this phase is to gather data, including from deployments that
-   * do not want the signal acting on them yet — but raises no issue, so the
-   * daemon's overall `status` rollup is unchanged.
+   * `observe` (default) reports the level alongside the raw figures, raises
+   * a status issue when it leaves `normal`, and at `hard` / `critical`
+   * pressure releases eligible detached-retention entries through the child's
+   * conditional-close guard (attached sessions and reported background work
+   * remain protected; there is no general heap reduction). `off` still reports
+   * the figures, but suppresses both the issue and this targeted reclamation,
+   * leaving the daemon's overall `status` rollup unchanged.
    *
-   * There is deliberately no `enforce`: nothing here remediates, and a value a
-   * caller can pass but never use is a dead switch. It arrives with the
-   * enforcement.
+   * There is deliberately no `enforce` general heap-reduction mode; an
+   * unrecognized value fails boot rather than silently downgrading.
    */
   memoryPressureMode?: 'off' | 'observe';
   /**
@@ -368,6 +464,7 @@ export interface ServeOptions {
    * endpoints.
    */
   allowPrivateAuthBaseUrl?: boolean;
+  strictVerifier?: string;
   /**
    * Server-side wallclock cap on a single
    * `POST /session/:id/prompt` from receipt to completion.
@@ -391,6 +488,8 @@ export interface ServeOptions {
   experimentalManagedRuntimeToken?: string;
   /** Java Runtime Broker origin used only by the Hosted Harness profile. */
   managedRuntimeBrokerUrl?: string;
+  /** Require HTTPS for a non-loopback Broker origin. Defaults to true. */
+  managedRuntimeBrokerRequireTls?: boolean;
   /** Service credential used only for Harness-to-Broker calls. */
   managedRuntimeBrokerToken?: string;
   /** Deployment-generated digest for the Hosted Harness private contract. */
@@ -408,17 +507,41 @@ export interface ServeOptions {
   writerIdleTimeoutMs?: number;
   /** ACP child auto-reap delay. Keepalive windows may extend it. */
   channelIdleTimeoutMs?: number;
+  /**
+   * Minimum idle time (ms) of a zero-session ACP channel before the periodic
+   * idle sweep reclaims it. `0` disables the sweep. Default: 300000 (5 min).
+   * An explicit positive `channelIdleTimeoutMs` raises the effective threshold
+   * to at least that value; hard/critical tree memory pressure lowers it to 0.
+   */
+  idleAcpReclaimAfterMs?: number;
   /** Session reaper scan interval in ms. 0 = disabled. Default: 60000. */
   sessionReapIntervalMs?: number;
   /** Session idle timeout in ms. 0 = disabled. Default: 1800000 (30 min). */
   sessionIdleTimeoutMs?: number;
   /**
-   * Grace period after a prompt settles before an otherwise-idle session may
-   * be auto-closed, in ms. 0 = disabled (original behavior). Set to a value
-   * greater than the client's max SSE poll interval to prevent session rebuilds
-   * for poll-based clients. Default: 0.
+   * Grace period after a prompt settles or the last registered client detaches
+   * before an otherwise-idle session may be auto-closed, in ms. `0` = disabled
+   * (immediate close). Clients use this window to reconnect without triggering
+   * a session rebuild, unless released early by hard/critical memory pressure
+   * (in `observe` mode), `maxSessions` admission eviction, worktree reset,
+   * condemned-channel drain, or explicit close/kill/shutdown.
+   * Default: `300000` (5 min) for `runQwenServe` (bare Bridge embedders retain `0`).
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum detached idle sessions retained hot within
+   * `sessionPromptSettledCloseGraceMs` per workspace bridge. `0` disables
+   * detached retention; `Infinity` allows retention up to `maxSessions - 1`.
+   * Default: adaptive `clamp(Math.floor(maxSessions / 4), 4, 16)`.
+   */
+  maxDetachedRetainedSessions?: number;
+  /**
+   * Maximum concurrent live sessions hosted by a single ACP child process per
+   * workspace before overflowing to a new ACP child shard. `0` disables
+   * sharding (legacy single-channel mode). Default: `8` for `runQwenServe`
+   * (disabled when `experimentalPairedEngines` is enabled).
+   */
+  maxSessionsPerChild?: number;
   /**
    * ACP child request timeout, including the `initialize` handshake,
    * in ms. Must be a positive
@@ -503,6 +626,7 @@ export interface HostedHarnessCapabilities {
 
 export interface CapabilitiesEnvelope {
   v: 1;
+  firstTaskAvailable?: true;
   /** Private process generation and protocol for the Hosted Harness client. */
   hostedHarness?: HostedHarnessCapabilities;
   /**
@@ -515,6 +639,12 @@ export interface CapabilitiesEnvelope {
    * additive to v=1; older v=1 daemons omit it.
    */
   qwenCodeVersion?: string;
+  /**
+   * Shell chosen by the daemon host for direct shell-command execution.
+   * Optional additive field: older daemons omit it and clients must not
+   * assume a shell quoting contract when it is absent.
+   */
+  shell?: 'bash' | 'powershell' | 'cmd';
   /** Process-wide live-state polling interval in milliseconds; older daemons omit it. */
   sessionLiveStatePollIntervalMs?: number;
   mode: ServeMode;
@@ -553,10 +683,13 @@ export interface CapabilitiesEnvelope {
     ssh?: { host: string; port?: number; directory: string };
     primary: boolean;
     trusted: boolean;
+    /** New whenever the workspace is registered again; routing only. */
+    workspaceGeneration?: string;
     /** Whether persistent Agent collaboration is enabled for this workspace. */
     agentCollaborationEnabled?: boolean;
     workflowsEnabled?: boolean;
     removable?: boolean;
+    startup?: boolean;
     kind?: 'live';
   }>;
   /**
@@ -595,6 +728,8 @@ export interface CapabilitiesEnvelope {
     maxSessionsPerWorkspace?: number | null;
     maxTotalSessions?: number | null;
     sessionRestoreTimeoutMs?: number;
+    /** Present when `workspace_session_live_state_batch` is advertised. */
+    maxSessionLiveStateBatchWorkspaces?: number;
     /** Present when `workspace_file_upload` is advertised. */
     maxWorkspaceFileUploadBytes?: number;
     /** Only raw Skill archives and zip-file sources; legacy limits are unchanged. */

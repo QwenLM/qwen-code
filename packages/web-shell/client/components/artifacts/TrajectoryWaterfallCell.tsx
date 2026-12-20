@@ -67,6 +67,7 @@ export function TrajectoryWaterfallCell({
           data-testid="trajectory-waterfall-span"
           data-row-key={span.rowKey}
           data-lane={span.lane}
+          data-phase={span.row.kind === 'phase' ? 'true' : undefined}
           data-error={span.error || undefined}
           data-zero={zero || undefined}
           data-at-end={(zero && length > 0 && start === to) || undefined}

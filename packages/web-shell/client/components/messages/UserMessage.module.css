@@ -4,7 +4,7 @@
   gap: 8px;
   align-items: baseline;
   padding: 5px 0;
-  background: var(--accent);
+  background: var(--message-user-bg, var(--accent));
 }
 
 .prefix {
@@ -59,7 +59,7 @@
   margin-bottom: 4px;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -76,7 +76,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: var(--web-shell-text-sm, 13px);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -87,11 +87,11 @@
   max-width: 100%;
   padding: 8px 12px;
   border-radius: 6px;
-  background: var(--accent);
+  background: var(--message-user-bg, var(--accent));
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: calc(1.5 * var(--web-shell-leading-scale, 1));
   text-align: start;
 }
 
@@ -100,7 +100,11 @@
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--accent) 82%, var(--background));
+  background: color-mix(
+    in srgb,
+    var(--message-user-bg, var(--accent)) 82%,
+    var(--background)
+  );
 }
 
 .scheduledTaskRun {
@@ -144,7 +148,7 @@
 
 .scheduledTaskEyebrow {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -152,7 +156,7 @@
 .scheduledTaskName {
   overflow: hidden;
   color: var(--foreground);
-  font-size: 15px;
+  font-size: var(--web-shell-text-md, 15px);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -171,7 +175,7 @@
   align-items: baseline;
   gap: 5px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
 }
 
 .scheduledTaskMetaItem code,
@@ -179,7 +183,7 @@
   overflow: hidden;
   color: var(--foreground);
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -193,13 +197,13 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   line-height: 1;
 }
 
 .scheduledTaskId {
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
 }
 
 .scheduledTaskId code {
@@ -212,8 +216,8 @@
   padding-top: 12px;
   border-top: 1px solid var(--border);
   color: var(--foreground);
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: calc(1.55 * var(--web-shell-leading-scale, 1));
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -323,7 +327,7 @@
   padding: 3px 10px;
   border: 0;
   border-radius: 5px;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   cursor: pointer;
 }
 
@@ -371,7 +375,7 @@
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.2;
   vertical-align: middle;
 }
@@ -390,7 +394,7 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.5;
   opacity: 0;
   pointer-events: none;
@@ -477,7 +481,7 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   line-height: 1.4;
 }
 

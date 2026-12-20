@@ -22,6 +22,7 @@ import type {
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { EditorType } from '@qwen-code/qwen-code-core/utils/editor.js';
 import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { isShellSandboxWritablePath } from '@qwen-code/qwen-code-core/sandbox/runtime-shell-policy.js';
 import { buildHumanReadableRuleLabel } from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { isEditorAvailable } from '@qwen-code/qwen-code-core/utils/editor.js';
@@ -66,8 +67,10 @@ export const ToolConfirmationMessage: React.FC<
     autoModeFallback?.reason === 'classifier_unavailable' ||
     autoModeFallback?.reason === 'consecutive_unavailable';
   const hidesAlwaysAllow =
-    'hideAlwaysAllow' in confirmationDetails &&
-    confirmationDetails.hideAlwaysAllow === true;
+    ('hideAlwaysAllow' in confirmationDetails &&
+      confirmationDetails.hideAlwaysAllow === true) ||
+    (confirmationDetails.type === 'info' &&
+      confirmationDetails.permissionRules?.length === 0);
 
   // An open right-click context menu owns the keyboard while it is up. The
   // dispatch in KeypressContext is a broadcast that discards return values,
@@ -105,11 +108,21 @@ export const ToolConfirmationMessage: React.FC<
   const [ideClient, setIdeClient] = useState<IdeClient | null>(null);
   const [isDiffingEnabled, setIsDiffingEnabled] = useState(false);
 
+  const shellSandbox = config.getShellExecutionSandbox?.();
+  const isIdeDiffAllowedForFile =
+    !shellSandbox ||
+    (confirmationDetails.type === 'edit' &&
+      isShellSandboxWritablePath(shellSandbox, confirmationDetails.filePath));
+  const canUseIdeDiff =
+    config.getIdeMode() && isDiffingEnabled && isIdeDiffAllowedForFile;
+
   useEffect(() => {
     let isMounted = true;
     if (config.getIdeMode()) {
       const getIdeClient = async () => {
-        const client = await IdeClient.getInstance();
+        const client = await IdeClient.getInstance({
+          sandboxed: Boolean(config.getShellExecutionSandbox?.()),
+        });
         if (isMounted) {
           setIdeClient(client);
           setIsDiffingEnabled(client?.isDiffingEnabled() ?? false);
@@ -138,7 +151,7 @@ export const ToolConfirmationMessage: React.FC<
       confirmationDetails.type === 'edit' &&
       !confirmationDetails.skipIdeDiff
     ) {
-      if (config.getIdeMode() && isDiffingEnabled) {
+      if (canUseIdeDiff) {
         const cliOutcome =
           outcome === ToolConfirmationOutcome.Cancel ? 'rejected' : 'accepted';
         await ideClient?.resolveDiffFromCli(
@@ -288,18 +301,14 @@ export const ToolConfirmationMessage: React.FC<
       value: ToolConfirmationOutcome.ProceedOnce,
       key: 'Yes, allow once',
     });
-    if (isTrustedFolder && !confirmationDetails.hideAlwaysAllow) {
+    if (isTrustedFolder && !hidesAlwaysAllow) {
       options.push({
         label: t('Yes, allow always'),
         value: ToolConfirmationOutcome.ProceedAlways,
         key: 'Yes, allow always',
       });
     }
-    if (
-      !confirmationDetails.hideModify &&
-      (!config.getIdeMode() || !isDiffingEnabled) &&
-      editorAvailable
-    ) {
+    if (!confirmationDetails.hideModify && !canUseIdeDiff && editorAvailable) {
       options.push({
         label: t('Modify with external editor'),
         value: ToolConfirmationOutcome.ModifyWithEditor,
@@ -415,7 +424,7 @@ export const ToolConfirmationMessage: React.FC<
       value: ToolConfirmationOutcome.ProceedOnce,
       key: 'Yes, allow once',
     });
-    if (isTrustedFolder && !confirmationDetails.hideAlwaysAllow) {
+    if (isTrustedFolder && !hidesAlwaysAllow) {
       const friendlyLabel = executionProps.permissionRules?.length
         ? ` ${buildHumanReadableRuleLabel(executionProps.permissionRules)}`
         : '';
@@ -583,7 +592,7 @@ export const ToolConfirmationMessage: React.FC<
       value: ToolConfirmationOutcome.ProceedOnce,
       key: 'Yes, allow once',
     });
-    if (isTrustedFolder && !confirmationDetails.hideAlwaysAllow) {
+    if (isTrustedFolder && !hidesAlwaysAllow) {
       const friendlyLabel =
         'permissionRules' in infoProps &&
         (infoProps as { permissionRules?: string[] }).permissionRules?.length
@@ -685,7 +694,7 @@ export const ToolConfirmationMessage: React.FC<
       value: ToolConfirmationOutcome.ProceedOnce,
       key: 'Yes, allow once',
     });
-    if (isTrustedFolder && !confirmationDetails.hideAlwaysAllow) {
+    if (isTrustedFolder && !hidesAlwaysAllow) {
       const friendlyLabel = mcpProps.permissionRules?.length
         ? ` ${buildHumanReadableRuleLabel(mcpProps.permissionRules)}`
         : '';
@@ -777,7 +786,7 @@ export const ToolConfirmationMessage: React.FC<
                 },
               ]
             : []),
-          ...(isTrustedFolder && !confirmationDetails.hideAlwaysAllow
+          ...(isTrustedFolder && !hidesAlwaysAllow
             ? [
                 {
                   key: 'proceed-always',

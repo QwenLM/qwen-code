@@ -12,13 +12,16 @@ import type { ServeWorkspaceSkillsStatus } from '@qwen-code/acp-bridge/status';
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
-vi.mock('../../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStderrLineSafe: mockWriteStderrLine,
 }));
 
 const { createDaemonWorkspaceService } = await import('../index.js');
 import { createWorkspaceSkillsStatusProvider } from '../../workspace-skills-status.js';
+// Preload lazily imported skill management so its cold Vitest transform stays
+// in collection rather than eating the 15s test budget of the 6s read case.
+import '../../workspace-skill-management.js';
 import type {
   DaemonWorkspaceServiceDeps,
   WorkspaceRequestContext,

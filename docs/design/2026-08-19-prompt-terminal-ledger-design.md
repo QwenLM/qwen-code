@@ -1,5 +1,7 @@
 # Prompt Terminal Ledger
 
+[English](2026-08-19-prompt-terminal-ledger-design.md) | [简体中文](2026-08-19-prompt-terminal-ledger-design.zh-CN.md)
+
 ## Problem
 
 The daemon's turn terminal events (`turn_complete` / `turn_error`) are synthesized by the ACP bridge from agent signals and published over SSE. They are never persisted. After a daemon restart, `POST /session/:id/load` performs a cold restore whose replay is produced by the agent subprocess re-reading the session JSONL transcript (`collectHistoryReplayUpdates` → `HistoryReplayer`), which emits only `session_update` chunk-class events — never terminal events.
@@ -43,7 +45,7 @@ Records are single-line JSON objects, append-only:
 
 `terminal` is one of `completed | cancelled | error | interrupted`. `code` carries the flush origin (`daemon_shutdown`, `session_killed`, `channel_closed`, `session_closed`) or the normalized turn error code; `stopReason` carries the agent stop reason when present. `tailUuid` (in_flight only) is the dispatch marker: the uuid of the transcript's last record at admission, best-effort (absent when the transcript is missing/unreadable or for records written before the marker existed).
 
-The reader (`readPromptLedgerRecords`) tolerates torn tails: lines that fail structural validation are dropped, a missing file reads as empty. The writer (`appendPromptLedgerRecord`) seals a torn tail before appending: if the file is non-empty and its last byte is not `\n` (a crash mid-append), a newline is appended first so the next record cannot fuse with the torn fragment — without the seal, one torn tail plus one fresh append loses both records.
+The reader (`readPromptLedgerRecordsAsync`) tolerates torn tails: lines that fail structural validation are dropped, a missing file reads as empty. The writer (`appendPromptLedgerRecord`) seals a torn tail before appending: if the file is non-empty and its last byte is not `\n` (a crash mid-append), a newline is appended first so the next record cannot fuse with the torn fragment — without the seal, one torn tail plus one fresh append loses both records.
 
 `danglingInFlightPromptIds` reduces records per promptId (last write wins) and returns ids whose latest record is `in_flight`, in first-appearance order (admission order).
 
@@ -137,6 +139,7 @@ Records contain only `v`, `promptId`, `state`/`terminal`, `code`, `stopReason`, 
 - A compression checkpoint written at or after the target's admission voids the evidence chain (nothing appended).
 - The visible tail must be strictly after every other prompt's settled terminal (FIFO evidence); otherwise it belongs to that prompt's turn.
 - A `prompt_deadline_exceeded` terminal of another prompt voids the evidence chain: the deadline path releases the FIFO while the wedged agent may keep writing, so that terminal does not fence its turn's writes. The veto is unconditional and permanent (missing terminals over wrong ones).
+- A ledger exceeding `RECONCILE_LEDGER_MAX_BYTES` (1 MiB) is never reconciled on either the initial read or the TOCTOU refetch (fails closed with a bounded stderr diagnostic via `writeStderrLineSafe` and appends nothing).
 - The verdict is re-checked against the ledger immediately before the append (TOCTOU fence): any record landed during the reconciliation window voids the verdict.
 - Residual ordering-breakage classes (recordless predecessors, backward clock steps, non-model-record tails) survive only on marker-less admissions (legacy records, capture failure); they are documented under "Residual attribution risk" and can only degrade attribution quality under compound failures. Ownership classes (recordless predecessor with continued writes, ledger-less cross-client writers) survive even with a marker: transcript records carry no writer identity, and closing them requires a transcript-record schema change (see "Residual attribution risk").
 - The ledger sidecar is created owner-only (`0o600`), matching the transcript's protection; it is never created with umask-default permissions.

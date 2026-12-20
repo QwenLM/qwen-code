@@ -150,6 +150,7 @@ const FIELD_LABEL_KEYS: Record<string, Record<string, string>> = {
       'channels.editor.field.github.deliverToBoundSessions',
     requireBoundWatch: 'channels.editor.field.github.requireBoundWatch',
     prCommentWatch: 'channels.editor.field.github.prCommentWatch',
+    trustedCiBotLogin: 'channels.editor.field.github.trustedCiBotLogin',
     prWatchEvents: 'channels.editor.field.github.prWatchEvents',
     boundSessionActions: 'channels.editor.field.github.boundSessionActions',
   },
@@ -204,6 +205,7 @@ const BOUND_SESSION_FIELD_KEYS = new Set([
   'deliverToBoundSessions',
   'requireBoundWatch',
   'prCommentWatch',
+  'trustedCiBotLogin',
   'prWatchEvents',
   'boundSessionActions',
 ]);
@@ -1551,7 +1553,7 @@ export function ChannelEditorDialog({
         className={
           fullscreen
             ? 'flex h-[calc(100vh-2rem)] max-w-[calc(100vw-2rem)] flex-col p-5 sm:max-w-[calc(100vw-2rem)]'
-            : 'max-w-[calc(100%-2rem)] p-5 sm:max-w-xl'
+            : 'flex max-w-[calc(100%-2rem)] flex-col p-5 sm:max-w-xl'
         }
       >
         <DialogHeader>

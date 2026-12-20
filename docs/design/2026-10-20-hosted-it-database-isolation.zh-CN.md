@@ -36,17 +36,17 @@ context 和子进程。extension 跳过嵌套类 context，且不会在测试方
 
 ## CI 分片
 
-SDK Java 工作流将 Hosted MySQL 分为 Workspace、Runtime 与 Session Relay、Workflow 与 Extensions
-三个 job。将最初清单中 35 个类的[成功基线](https://github.com/QwenLM/qwen-code/actions/runs/47022279235)
-记录用于回放，估算这三组的 Failsafe 执行时间分别约为 41、38 和 43 分钟。估算未计入 job 初始化、排队和附加门禁。
+SDK Java 工作流将 Hosted MySQL 分为四个 job。Public Workspace 单独执行
+`HostedPublicWorkspaceIT`，Workspace、Runtime 与 Session Relay、Workflow 与 Extensions
+分担其余测试类。详见[耗时分析](2026-12-14-managed-agent-java-ci.zh-CN.md)。
 
 每个 job 都校验分片清单将每个 Hosted IT 源文件恰好分配一次。报告检查脚本先生成精确到类的
 选择器，再校验 Failsafe XML 中记录了同一个选择器且完整执行当前分片，并拒绝其他选择器和测试失败。
-三个 job 均成功时，可复用工作流才成功。对于早于分片清单的不可变发布 ref，Workspace job
-运行原有完整套件。
+可复用工作流要求所有启用的分片均成功。旧版本有三分片清单时保留原来的三个选择器，
+没有清单时由 Workspace 运行原有完整套件。遇到未知布局时任务失败。
 
-每片使用自己的 MySQL 容器、宿主机端口和 cgroup。Workspace job 检查延迟报告并运行 O4 门禁，
-Runtime 与 Session Relay job 运行 Broker 故障门禁，Workflow 与 Extensions job 运行 Hosted
+每片使用自己的 MySQL 容器、宿主机端口和 cgroup。Workspace job 检查延迟报告，
+Runtime 与 Session Relay job 运行 Broker 故障门禁和 O4，Workflow 与 Extensions job 运行 Hosted
 准入门禁。准备步骤成功时，Hosted 验证失败后附加门禁仍会运行。各 job 在附加 Maven clean
 清除 Hosted 报告前上传这些报告。
 

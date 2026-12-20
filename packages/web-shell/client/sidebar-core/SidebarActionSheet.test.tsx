@@ -1,0 +1,111 @@
+// @vitest-environment jsdom
+import { useState } from 'react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../i18n';
+import { SidebarActionSheet } from './SidebarActionSheet';
+
+afterEach(cleanup);
+
+it.each(['escape', 'dialog'])(
+  'hands focus back only on dismissal: %s',
+  async (method) => {
+    const trigger = document.createElement('button');
+    document.body.append(trigger);
+    const focus = vi.spyOn(trigger, 'focus');
+    const onSelect = vi.fn();
+    function Sheet() {
+      const [open, setOpen] = useState(true);
+      return (
+        <I18nProvider initialLanguage="en">
+          <SidebarActionSheet
+            open={open}
+            onOpenChange={setOpen}
+            label="Example"
+            returnFocusEl={open ? trigger : null}
+            actions={[
+              {
+                id: 'edit',
+                label: 'Edit',
+                icon: null,
+                opensDialog: true,
+                onSelect,
+              },
+            ]}
+          />
+        </I18nProvider>
+      );
+    }
+    try {
+      render(<Sheet />);
+      const dialog = screen.getByRole('dialog');
+      if (method === 'escape') {
+        fireEvent.keyDown(dialog, { key: 'Escape' });
+        await waitFor(() => expect(document.activeElement).toBe(trigger));
+        expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+        expect(onSelect).not.toHaveBeenCalled();
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+        await waitFor(() => expect(onSelect).toHaveBeenCalledTimes(1));
+        expect(focus).not.toHaveBeenCalled();
+      }
+      expect(dialog.isConnected).toBe(false);
+    } finally {
+      trigger.remove();
+    }
+  },
+);
+
+it('ignores a late subpage load after switching targets', async () => {
+  let finish!: (loaded: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => {
+    finish = resolve;
+  });
+  const onLoad = vi.fn(() => pending);
+  const sheet = (targetId: string) => (
+    <I18nProvider initialLanguage="en">
+      <SidebarActionSheet
+        open
+        onOpenChange={vi.fn()}
+        targetId={targetId}
+        label={targetId}
+        actions={[
+          {
+            id: 'choose',
+            label: 'Choose',
+            icon: null,
+            opensSubpage: true,
+            onSelect: vi.fn(),
+          },
+        ]}
+        subpage={{
+          title: 'Options',
+          loading: false,
+          onLoad,
+          render: () => 'Choices',
+        }}
+      />
+    </I18nProvider>
+  );
+  const { rerender } = render(sheet('first'));
+  const choose = () => screen.getByRole('button', { name: 'Choose' });
+  fireEvent.click(choose());
+  expect(onLoad).toHaveBeenCalledTimes(1);
+  expect(choose()).toHaveProperty('disabled', true);
+  rerender(sheet('second'));
+  await act(async () => {
+    finish(true);
+    await pending;
+  });
+  expect(screen.getByRole('dialog', { name: 'second' })).toBeTruthy();
+  expect(choose()).toHaveProperty('disabled', false);
+  fireEvent.click(choose());
+  expect(await screen.findByText('Choices')).toBeTruthy();
+});
