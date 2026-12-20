@@ -94,7 +94,8 @@ const userTextRebuilds = (previous: Message, next: Message): boolean => {
   const text = userText(next);
   return (
     userText(previous) !== text ||
-    (text !== undefined && !sameSourceBlockIds(previous, next))
+    (text !== undefined &&
+      (previous.role !== next.role || !sameSourceBlockIds(previous, next)))
   );
 };
 
@@ -446,21 +447,38 @@ const DaemonSessionTranscriptViewport = forwardRef<
     rebuildTurnOrdinal,
     turnOrdinalRebuilds,
   );
-  // The pill's label source: each user message's text (mid-turn insertions
-  // included) by its source block id. A turn's later user message supersedes
-  // its opening prompt as the label.
-  const rebuildUserText = useCallback((source: Message[]) => {
-    const map = new Map<string, string>();
-    for (const message of source) {
-      const text = userText(message);
-      if (text !== undefined)
-        for (const id of message.sourceBlockIds ?? []) map.set(id, text);
-    }
-    return map;
-  }, []);
+  // The virtualizer can evict a clarification while its answer remains
+  // visible. Carry it forward only within the same turn. Keep the actual
+  // prompt row distinct so output never counts as a visible prompt.
+  const rebuildUserText = useCallback(
+    (source: Message[]) => {
+      const map = new Map<string, { text: string; inherited: boolean }>();
+      let insertion: { text: string; inherited: boolean } | undefined;
+      let ordinal: number | undefined;
+      for (const message of source) {
+        const text = userText(message);
+        for (const id of message.sourceBlockIds ?? []) {
+          const current = turnOrdinal?.get(id);
+          if (current !== ordinal) insertion = undefined;
+          ordinal = current;
+          if (text !== undefined) {
+            map.set(id, { text, inherited: false });
+            insertion =
+              message.role === 'system' && current !== undefined
+                ? { text, inherited: true }
+                : undefined;
+          } else if (insertion) {
+            map.set(id, insertion);
+          }
+        }
+      }
+      return map;
+    },
+    [turnOrdinal],
+  );
   const userTextByBlock = useStableBlockMap(
     Boolean(pinnedPrompt && turnNavigation),
-    pinnedPrompt,
+    turnOrdinal,
     messages,
     rebuildUserText,
     userTextRebuilds,
@@ -516,7 +534,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
         prompts: row.dataset.messageRowKey?.startsWith('msg:')
           ? ids.map((id) => blockOrdinal.get(id))
           : [],
-        userText:
+        prompt:
           row.dataset.messageRowKey?.startsWith('msg:') && userTextByBlock
             ? ids
                 .map((id) => userTextByBlock.get(id))
@@ -551,9 +569,11 @@ const DaemonSessionTranscriptViewport = forwardRef<
     // the text, or a skipped prompt shape would print the previous turn's
     // prompt under this turn's number.
     const line = readingLine(rect.top, rect.bottom);
-    const lastUser = measured
-      .filter((row) => row.userText !== undefined && row.top <= line)
-      .pop();
+    const prompts = measured.filter(
+      (row) => row.prompt && row.top <= line && row.ordinal === range?.current,
+    );
+    const lastUser =
+      prompts.filter((row) => !row.prompt?.inherited).pop() ?? prompts.at(-1);
     const next = range && {
       ...range,
       promptInView:
@@ -563,13 +583,13 @@ const DaemonSessionTranscriptViewport = forwardRef<
             row.bottom > rect.top &&
             row.top < rect.bottom,
         ) ||
-        (lastUser
-          ? lastUser.bottom > rect.top && lastUser.top < rect.bottom
-          : false),
-      lastUserText:
-        lastUser && lastUser.ordinal === range.current
-          ? lastUser.userText || undefined
-          : undefined,
+        Boolean(
+          lastUser &&
+            !lastUser.prompt?.inherited &&
+            lastUser.bottom > rect.top &&
+            lastUser.top < rect.bottom,
+        ),
+      lastUserText: lastUser?.prompt?.text || undefined,
     };
     setFollow((previous) =>
       previous &&
@@ -607,16 +627,18 @@ const DaemonSessionTranscriptViewport = forwardRef<
     navigationVisible,
     pinnedPrompt,
   ]);
+  const updateFollowRef = useRef(updateFollow);
+  updateFollowRef.current = updateFollow;
   const scheduleFollow = useCallback(() => {
     if (followFrame.current !== undefined) return;
     followFrame.current = requestAnimationFrame(() => {
       followFrame.current = undefined;
-      if (!restoring.current) updateFollow();
+      if (!restoring.current) updateFollowRef.current();
     });
-  }, [updateFollow]);
+  }, []);
   useLayoutEffect(() => {
     scheduleFollow();
-  }, [scheduleFollow, messages, blockOrdinal]);
+  }, [scheduleFollow, messages, blockOrdinal, updateFollow]);
   useLayoutEffect(() => {
     const scroll = scroller();
     if (!scroll || typeof ResizeObserver === 'undefined') return;
@@ -624,8 +646,6 @@ const DaemonSessionTranscriptViewport = forwardRef<
     observer.observe(scroll);
     return () => observer.disconnect();
   }, [scheduleFollow, scroller, viewKey]);
-  const updateFollowRef = useRef(updateFollow);
-  updateFollowRef.current = updateFollow;
   useLayoutEffect(
     () => () => {
       if (followFrame.current !== undefined)

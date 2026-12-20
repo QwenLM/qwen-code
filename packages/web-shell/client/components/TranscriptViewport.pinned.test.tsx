@@ -88,7 +88,7 @@ vi.mock('./MessageList', () => ({
 
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import styles from './TranscriptViewport.module.css';
-import { TranscriptViewport } from './TranscriptViewport';
+import { followRangeFromRows, TranscriptViewport } from './TranscriptViewport';
 
 // The mid-* rows use the shape the transcript adapter actually emits for a
 // mid-turn insertion (transcriptToMessages.ts): a system message with its
@@ -115,10 +115,15 @@ const messages = [
   'output-0a',
   'output-0b',
   'prompt-1',
-  'mid-1',
   'output-1a',
   'output-1b',
 ].map(message);
+
+const withMid = [
+  ...messages.slice(0, 4),
+  message('mid-1'),
+  ...messages.slice(4),
+];
 
 function navigation(overrides: Record<string, unknown> = {}) {
   return {
@@ -252,6 +257,67 @@ describe('TranscriptViewport pinned prompt', () => {
     ).toBeNull();
   });
 
+  it('keeps the latest clarification when only later output is mounted', () => {
+    observed.rows = [{ id: 'output-1b', top: -10, bottom: 300 }];
+    renderViewport({
+      messages: [
+        ...withMid.slice(0, -1),
+        message('mid-2'),
+        message('output-1b'),
+      ],
+    });
+    expect(pinnedText()).toBe('mid-2 text');
+  });
+
+  it('updates inherited text when an unmounted clarification is edited', () => {
+    observed.rows = [{ id: 'output-1b', top: -10, bottom: 300 }];
+    renderViewport({ messages: withMid });
+    expect(pinnedText()).toBe('mid-1 text');
+    const edited = withMid.map((row) =>
+      row.id === 'mid-1' ? { ...row, content: 'edited' } : row,
+    );
+    act(() =>
+      root!.render(
+        <TranscriptViewport
+          messages={edited}
+          pendingApproval={null}
+          sessionViewportComponent={DaemonTranscriptViewport}
+          pinnedPrompt
+        />,
+      ),
+    );
+    settleFrames();
+    expect(pinnedText()).toBe('edited');
+  });
+
+  it('does not use a later clarification or leak one across turns', () => {
+    observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
+    renderViewport({
+      messages: [
+        message('prompt-0'),
+        message('mid-0'),
+        message('prompt-1'),
+        message('output-1a'),
+        message('mid-1'),
+      ],
+    });
+    expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('excludes rows merely touching the top or bottom edge', () => {
+    expect(
+      followRangeFromRows(
+        [
+          { ordinal: 0, top: -100, bottom: 0 },
+          { ordinal: 1, top: 0, bottom: 300 },
+          { ordinal: 2, top: 300, bottom: 350 },
+        ],
+        0,
+        300,
+      ),
+    ).toEqual({ start: 1, end: 1, current: 1 });
+  });
+
   it('keeps the label when the prompt row has left the virtualizer window', () => {
     observed.rows = [{ id: 'output-0b', top: -10, bottom: 300 }];
     renderViewport();
@@ -361,7 +427,7 @@ describe('TranscriptViewport pinned prompt', () => {
       { id: 'prompt-1', top: -60, bottom: -30 },
       { id: 'mid-1', top: 50, bottom: 90 },
     ];
-    renderViewport();
+    renderViewport({ messages: withMid });
     expect(pinnedText()).toBeUndefined();
   });
 
@@ -370,7 +436,7 @@ describe('TranscriptViewport pinned prompt', () => {
       { id: 'prompt-1', top: -60, bottom: -30 },
       { id: 'mid-1', top: 100, bottom: 140 },
     ];
-    renderViewport();
+    renderViewport({ messages: withMid });
     expect(pinnedText()).toBeUndefined();
   });
 
@@ -380,7 +446,7 @@ describe('TranscriptViewport pinned prompt', () => {
       { id: 'mid-1', top: -60, bottom: -20 },
       { id: 'output-1a', top: -20, bottom: 300 },
     ];
-    renderViewport();
+    renderViewport({ messages: withMid });
     expect(pinnedText()).toBe('mid-1 text');
   });
 
@@ -390,7 +456,7 @@ describe('TranscriptViewport pinned prompt', () => {
       { id: 'mid-1', top: -30, bottom: 20 },
       { id: 'output-1a', top: 20, bottom: 300 },
     ];
-    renderViewport();
+    renderViewport({ messages: withMid });
     expect(pinnedText()).toBeUndefined();
   });
 
@@ -400,7 +466,7 @@ describe('TranscriptViewport pinned prompt', () => {
       { id: 'mid-1', top: 200, bottom: 240 },
       { id: 'output-1a', top: 240, bottom: 300 },
     ];
-    renderViewport();
+    renderViewport({ messages: withMid });
     expect(pinnedText()).toBe('prompt-1 text');
   });
 
@@ -531,9 +597,9 @@ describe('TranscriptViewport pinned prompt', () => {
       { id: 'mid-1', top: -60, bottom: -20 },
       { id: 'output-1a', top: -20, bottom: 300 },
     ];
-    renderViewport();
+    renderViewport({ messages: withMid });
     expect(pinnedText()).toBe('mid-1 text');
-    const edited = messages.map((row) =>
+    const edited = withMid.map((row) =>
       row.sourceBlockIds?.[0] === 'mid-1'
         ? { ...row, content: 'edited prompt' }
         : { ...row },

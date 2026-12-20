@@ -54,7 +54,12 @@ export function followRangeFromRows(
   for (const row of rows) {
     if (row.ordinal !== undefined) lastMapped = row.ordinal;
     const effective = row.ordinal ?? lastMapped ?? Math.max(0, firstMapped - 1);
-    if (row.bottom < viewportTop || row.top > viewportBottom) continue;
+    if (
+      row.bottom <= viewportTop ||
+      row.top >= viewportBottom ||
+      row.bottom <= row.top
+    )
+      continue;
     start = start === undefined ? effective : Math.min(start, effective);
     end = end === undefined ? effective : Math.max(end, effective);
     firstVisible ??= effective;
