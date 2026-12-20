@@ -37,7 +37,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -70,7 +69,7 @@ import java.util.regex.Pattern;
  */
 @Repository
 public class JdbcManagedExtensionRecordStore
-        implements ManagedExtensionRecordStore {
+        implements ManagedExtensionRecordStore, ManagedExtensionRecordReader {
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory
                     .builder().streamReadConstraints(StreamReadConstraints
                             .builder().maxNestingDepth(ManagedSessionStoreModels
@@ -142,7 +141,7 @@ public class JdbcManagedExtensionRecordStore
 
     @Autowired
     public JdbcManagedExtensionRecordStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
-            @Lazy AgentStateStore sessions, JdbcManagedTaskEventStore taskEvents) {
+            AgentStateStore sessions, JdbcManagedTaskEventStore taskEvents) {
         this.jdbc = jdbc;
         this.sessions = sessions;
         this.taskEvents = taskEvents;

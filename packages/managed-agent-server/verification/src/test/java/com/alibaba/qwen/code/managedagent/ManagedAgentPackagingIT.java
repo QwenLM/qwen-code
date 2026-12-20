@@ -3,12 +3,28 @@ package com.alibaba.qwen.code.managedagent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.jar.JarInputStream;
 import java.util.jar.Manifest;
 import java.util.zip.ZipFile;
@@ -57,6 +73,14 @@ class ManagedAgentPackagingIT {
                 var aotInitializer = executable.getEntry("BOOT-INF/classes/" + AOT_INITIALIZER_CLASS);
                 if (expectAot) {
                     assertThat(aotInitializer).as("AOT initializer when -Pmanaged-local-aot is active").isNotNull();
+                    assertThat(executable.getEntry(
+                            "BOOT-INF/classes/com/alibaba/qwen/code/managedagent/config/ManagedTelemetryConfiguration$OtelTracing__BeanDefinitions.class"))
+                            .as("AOT build must not bake OTel tracing beans from host environment")
+                            .isNull();
+                    assertThat(executable.getEntry(
+                            "BOOT-INF/classes/com/alibaba/qwen/code/managedagent/config/ManagedTelemetryConfiguration$OtlpMetrics__BeanDefinitions.class"))
+                            .as("AOT build must not bake OTLP metrics beans from host environment")
+                            .isNull();
                 } else {
                     assertThat(aotInitializer).as("AOT initializer in default non-AOT build").isNull();
                 }
@@ -114,6 +138,147 @@ class ManagedAgentPackagingIT {
         } finally {
             if (process.isAlive()) {
                 process.destroyForcibly();
+            }
+        }
+    }
+
+    @Test
+    void managedLocalBootMatchesAotModeAndDoesNotExportDisabledTelemetry() throws Exception {
+        boolean expectAot = Boolean.parseBoolean(System.getProperty("managed.artifact.expectAot", "false"));
+        Path jar = Path.of(System.getProperty("managed.artifact.directory") + "/qwen-managed-agent-server-"
+                + System.getProperty("managed.artifact.version") + "-exec.jar").toAbsolutePath();
+        Path dataDir = Files.createDirectories(directory.resolve("aot-data")).toRealPath();
+        if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            Files.setPosixFilePermissions(dataDir, PosixFilePermissions.fromString("rwx------"));
+        }
+        Path dummyWorker = directory.resolve("dummy-worker.js");
+        Files.writeString(dummyWorker, "// test placeholder\n", StandardCharsets.UTF_8);
+        Path log = directory.resolve("aot-boot.log");
+
+        int serverPort;
+        try (var probe = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            serverPort = probe.getLocalPort();
+        }
+        var collectorHits = new AtomicInteger();
+        try (var collector = new ServerSocket(0, 8, InetAddress.getLoopbackAddress())) {
+            int collectorPort = collector.getLocalPort();
+            Thread acceptor = new Thread(() -> {
+                while (!collector.isClosed()) {
+                    try (Socket socket = collector.accept()) {
+                        collectorHits.incrementAndGet();
+                        socket.getOutputStream().write(
+                                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                        .getBytes(StandardCharsets.US_ASCII));
+                    } catch (SocketException closed) {
+                        break;
+                    } catch (Exception ignored) {
+                        // Best-effort loopback sink for telemetry leak detection.
+                    }
+                }
+            }, "aot-otlp-sink");
+            acceptor.setDaemon(true);
+            acceptor.start();
+
+            Path legacyDir = dataDir.resolve("legacy");
+            String workspaceId = HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256")
+                            .digest(legacyDir.toString().getBytes(StandardCharsets.UTF_8)))
+                    .substring(0, 16);
+            String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+
+            List<String> command = new ArrayList<>();
+            command.add(javaBin);
+            if (expectAot) {
+                command.add("-Dspring.aot.enabled=true");
+            }
+            command.add("-jar");
+            command.add(jar.toString());
+
+            var builder = new ProcessBuilder(command)
+                    .directory(dataDir.toFile())
+                    .redirectErrorStream(true)
+                    .redirectOutput(log.toFile());
+            var env = builder.environment();
+            env.keySet().removeIf(key -> {
+                String canonical = key.replace(".", "").replace("_", "").replace("-", "").toUpperCase(Locale.ROOT);
+                return canonical.startsWith("SPRING")
+                        || canonical.startsWith("SERVER")
+                        || canonical.startsWith("MANAGEMENT")
+                        || canonical.startsWith("QWEN")
+                        || canonical.startsWith("OTEL")
+                        || canonical.equals("JAVATOOLOPTIONS")
+                        || canonical.equals("JDKJAVAOPTIONS")
+                        || canonical.equals("JAVAOPTIONS");
+            });
+            env.put("SPRING_PROFILES_ACTIVE", "managed-local");
+            env.put("SERVER_ADDRESS", "127.0.0.1");
+            env.put("SERVER_PORT", Integer.toString(serverPort));
+            env.put("QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY", dataDir.toString());
+            env.put("QWEN_MANAGED_AGENT_AUTH_MODE", "signed");
+            env.put("QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+            env.put("QWEN_MANAGED_AGENT_SERVER_ADDRESS", "127.0.0.1");
+            env.put("QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED", "true");
+            env.put("QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL", "http://127.0.0.1:" + serverPort);
+            env.put("QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210");
+            env.put("QWEN_MANAGED_AGENT_WORKSPACE_ID", workspaceId);
+            env.put("QWEN_MANAGED_AGENT_WORKSPACE_CWD", legacyDir.toString());
+            env.put("QWEN_MANAGED_AGENT_WORKSPACE_CREATION_ROOT", dataDir.resolve("workspaces").toString());
+            env.put("QWEN_MANAGED_AGENT_HARNESS_ENABLED", "true");
+            env.put("QWEN_MANAGED_AGENT_HARNESS_TOKEN", "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
+            env.put("QWEN_MANAGED_AGENT_CAPABILITY_DIGEST", "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+            env.put("QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED", "true");
+            env.put("QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED", "true");
+            env.put("QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED", "true");
+            env.put("QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN", "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef");
+            env.put("QWEN_MANAGED_AGENT_RUNTIME_PROVISIONER", "local-process");
+            env.put("QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS", "true");
+            env.put("QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY", "false");
+            env.put("QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED", "true");
+            env.put("QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID", "managed-local-v1");
+            env.put("QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+            env.put("QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY", dataDir.resolve("runtime").toString());
+            env.put("QWEN_MANAGED_AGENT_NODE_EXECUTABLE", javaBin);
+            env.put("QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY", dummyWorker.toString());
+            env.put("QWEN_MANAGED_AGENT_TELEMETRY_ENABLED", "false");
+            env.put("QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED", "false");
+            env.put("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:" + collectorPort);
+            env.put("QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT", "http://127.0.0.1:" + collectorPort + "/v1/traces");
+
+            Process process = builder.start();
+            try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()) {
+                URI livenessUri = URI.create("http://127.0.0.1:" + serverPort + "/actuator/health/liveness");
+                boolean ready = false;
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                while (System.nanoTime() < deadline && process.isAlive()) {
+                    try {
+                        HttpResponse<String> response = client.send(
+                                HttpRequest.newBuilder(livenessUri).timeout(Duration.ofSeconds(2)).GET().build(),
+                                HttpResponse.BodyHandlers.ofString());
+                        if (response.statusCode() == 200) {
+                            ready = true;
+                            break;
+                        }
+                    } catch (Exception ignored) {
+                        // Server still booting.
+                    }
+                    Thread.sleep(50);
+                }
+                assertThat(ready).as("server liveness; log:\n" + Files.readString(log)).isTrue();
+                process.destroy();
+                assertThat(process.waitFor(20, TimeUnit.SECONDS)).isTrue();
+                String output = Files.readString(log);
+                if (expectAot) {
+                    assertThat(output).contains("AOT-processed");
+                } else {
+                    assertThat(output).doesNotContain("AOT-processed");
+                }
+                assertThat(collectorHits.get())
+                        .as("loopback OTLP collector must receive zero requests when telemetry is disabled at runtime")
+                        .isZero();
+            } finally {
+                if (process.isAlive()) {
+                    process.destroyForcibly();
+                }
             }
         }
     }

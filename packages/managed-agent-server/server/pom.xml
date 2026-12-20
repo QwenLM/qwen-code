@@ -242,6 +242,7 @@
                         </goals>
                         <configuration>
                             <classifier>exec</classifier>
+                            <forceCreation>true</forceCreation>
                         </configuration>
                     </execution>
                 </executions>
@@ -333,6 +334,37 @@
                                     <profiles>
                                         <profile>managed-local</profile>
                                     </profiles>
+                                    <jvmArguments>-Dspring.application.json={}</jvmArguments>
+                                    <arguments>
+                                        <argument>--spring.application.json={}</argument>
+                                        <argument>--spring.profiles.active=managed-local</argument>
+                                        <argument>--spring.profiles.include=</argument>
+                                        <argument>--spring.config.name=application</argument>
+                                        <argument>--spring.config.location=classpath:/</argument>
+                                        <argument>--spring.config.additional-location=</argument>
+                                        <argument>--spring.config.import=</argument>
+                                        <argument>--spring.autoconfigure.exclude=</argument>
+                                        <argument>--spring.main.web-application-type=servlet</argument>
+                                        <argument>--spring.flyway.enabled=true</argument>
+                                        <argument>--management.tracing.enabled=false</argument>
+                                        <argument>--management.otlp.metrics.export.enabled=false</argument>
+                                        <argument>--management.otlp.tracing.export.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.session-store.enabled=true</argument>
+                                        <argument>--qwen.managed-agent.harness.enabled=true</argument>
+                                        <argument>--qwen.managed-agent.runtime-broker.enabled=true</argument>
+                                        <argument>--qwen.managed-agent.telemetry.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.telemetry.metrics-export-enabled=false</argument>
+                                        <argument>--qwen.managed-agent.channels.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.client-files.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.event-transport.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.object-storage.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.session-resource-gc.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.session-resource-gc.worker-enabled=false</argument>
+                                        <argument>--qwen.managed-agent.tool-publication.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.runtime-broker.mcp-parking.enabled=false</argument>
+                                        <argument>--qwen.managed-agent.runtime-broker.external-recovery-enabled=false</argument>
+                                        <argument>--qwen.managed-agent.runtime-broker.external-terminal-retirement-enabled=false</argument>
+                                    </arguments>
                                 </configuration>
                             </execution>
                         </executions>

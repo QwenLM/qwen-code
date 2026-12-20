@@ -41,17 +41,17 @@ cannot be cast to class org.springframework.cglib.proxy.Dispatcher
 ```
 
 - **根因**：`JdbcManagedExtensionRecordStore` 是带有 `@Repository` 的具体类（AOT 构建期已预先生成 CGLIB 代理类 `JdbcManagedExtensionRecordStore$$SpringCGLIB$$0`）。两个持久层 Bean（`JdbcManagedSessionSkills` 与 `ManagedAgentStore`）通过在具体类注入点标注 `@Lazy JdbcManagedExtensionRecordStore` 来打破循环依赖。在 AOT 模式下，`ContextAnnotationAutowireCandidateResolver.buildLazyResolutionProxy` 复用了预生成的 `$$SpringCGLIB$$0` 类，但延迟解析代理的 callback 布局与 `@Repository` 代理不一致，导致 `setCallbacks` 抛出 `ClassCastException`。
-- **修复**：将 `@Lazy` 移至 `JdbcManagedExtensionRecordStore` 构造函数的接口边界参数 `@Lazy AgentStateStore sessions`，并移除 `JdbcManagedSessionSkills` 与 `ManagedAgentStore` 上对具体类的 `@Lazy`。由于 `AgentStateStore` 是接口，Spring 使用 JDK 动态代理而非 CGLIB，在打破循环依赖的同时彻底消除 CGLIB 代理名称碰撞。
-- **架构守卫**：新增 `ManagedLocalAotCompatibilityTest`，使用 ArchUnit 扫描全部 13 个已编译生产模块，确保未来任何 `@Lazy` 字段或参数均只指向接口。
+- **修复**：引入极简的 `ManagedExtensionRecordReader` 接口（由 `JdbcManagedExtensionRecordStore` 实现），将 `@Lazy` 保留在消费侧注入点（`JdbcManagedSessionSkills.resources` 与 `ManagedAgentStore` 的 `@Autowired` `configRecords` 参数）并改为接口类型 `ManagedExtensionRecordReader`。由于注入目标为接口，Spring 使用实现 `Advised` 的 JDK 动态代理而非 CGLIB，在彻底消除 AOT CGLIB 碰撞的同时完整保留消费侧延迟解析语义（兼容 `allowCircularReferences=false`、自定义 `@Bean` 故障注入工厂与可选 Bean 缺省场景）。
+- **架构守卫**：新增 `ManagedLocalAotCompatibilityTest`，使用 ArchUnit 扫描全部 13 个已编译生产模块（并断言至少巡检 5 个真实 `@Lazy` 注入位点），确保未来任何 `@Lazy` 字段或参数均只指向接口。
 
 ### 2. 隔离暂存的 opt-in Maven Profile（`-Pmanaged-local-aot`）
 
 在 `packages/managed-agent-server/server/pom.xml` 中：
 
-- 将 `<mainClass>com.alibaba.qwen.code.managedagent.ManagedAgentServerApplication</mainClass>` 提升至 `spring-boot-maven-plugin` 顶层 `<configuration>`，由 `repackage` 与 `process-aot` 共享唯一主类声明。
+- 将 `<mainClass>com.alibaba.qwen.code.managedagent.ManagedAgentServerApplication</mainClass>` 提升至 `spring-boot-maven-plugin` 顶层 `<configuration>`，由 `repackage` 与 `process-aot` 共享唯一主类声明；同时在共享的 `standalone-resources` 执行中启用 `<forceCreation>true</forceCreation>`，确保不执行 `clean` 在 `-Pmanaged-local-aot` 与默认构建间来回切换时始终重建 `-exec.jar`。
 - 新增显式 opt-in profile `managed-local-aot`（默认绝不激活）：
-  1. 在 `prepare-package` 阶段，通过 `maven-resources-plugin:copy-resources` 将 `target/classes` 暂存复制到 `target/aot-classes`。
-  2. 以 `<classesDirectory>${project.build.directory}/aot-classes</classesDirectory>` 和 `<profiles><profile>managed-local</profile></profiles>` 执行 `spring-boot:process-aot`。
+  1. 在 `prepare-package` 阶段，先由 `maven-clean-plugin:clean` 清空 `target/aot-classes`，再由 `maven-resources-plugin:copy-resources`（`overwrite=true`）将 `target/classes` 暂存复制到 `target/aot-classes`。
+  2. 以 `<classesDirectory>${project.build.directory}/aot-classes</classesDirectory>`、`<profiles><profile>managed-local</profile></profiles>`、`<jvmArguments>-Dspring.application.json={}</jvmArguments>` 以及显式命令行 `--...` 参数执行 `spring-boot:process-aot`，将 `spring.profiles.active`、配置路径与全部 `@ConditionalOnProperty` 开关（含 `qwen.managed-agent.telemetry.enabled=false` 与 `metrics-export-enabled=false`）钉死，杜绝宿主机环境变量污染生成的 AOT Bean 图。
   3. `maven-jar-plugin`（`standalone-resources`，classifier `exec`）从 `target/aot-classes` 打包并在 `META-INF/MANIFEST.MF` 写入 `Qwen-Managed-Local-Aot: true`，随后 `spring-boot:repackage` 原样保留该条目。
 - **为何隔离暂存至 `target/aot-classes`**：若直接让 `process-aot` 写入 `target/classes`，生成的 BeanDefinition 会落在其他模块的包名下（如 `com.alibaba.qwen.code.managedagent.persistence.*`），破坏 `ModuleArchitectureTest` 的包独占不变量并污染库 JAR。暂存至 `target/aot-classes` 后，`server/target/classes` 与 `qwen-managed-agent-server-<ver>.jar` 与非 AOT 构建保持 100% 条目一致。
 - **双模可执行 JAR**：`-exec.jar` 中的 AOT 产物在未传 `-Dspring.aot.enabled=true` 时完全休眠。不带该参数运行同一份 `-exec.jar` 时，Spring Boot 按标准动态模式启动，完整支持云端多 profile、MySQL 8.0、H2、RocketMQ、OSS 与 OpenTelemetry。
@@ -67,7 +67,7 @@ cannot be cast to class org.springframework.cglib.proxy.Dispatcher
 
 ### 4. 构建与发布集成
 
-- `scripts/managed-local-dev.mjs`：本地 `npm run dev:managed-local` 打包 `server-exec.jar` 时传入 `-Pmanaged-local-aot`。
+- `scripts/managed-local-dev.mjs`：本地 `npm run dev:managed-local` 打包 `server-exec.jar` 时传入 `-Pmanaged-local-aot`，并在传给 Maven 的子进程环境中剥离宿主机 `QWEN_MANAGED_AGENT_*`、`SPRING_*`、`MANAGEMENT_*`、`SERVER_*` 与 `OTEL_*` 环境变量。
 - `.github/workflows/release-managed-runtime.yml`：发布校验/打包步骤使用 `-Pcentral-release,managed-local-aot`，使发布的 Managed Runtime JAR 开箱携带 `managed-local` AOT 产物，同时保持库 JAR 纯净与云端用法零影响。
 
 ## 验证与基准实测结果
@@ -91,6 +91,6 @@ cannot be cast to class org.springframework.cglib.proxy.Dispatcher
 
 ### 已验证的验收标准
 
-- `packages/managed-agent-server` 全部 15 个模块通过 Checkstyle、SpotBugs、`ClassSizeRatchetTest`、`ModuleArchitectureTest`、`ManagedLocalAotCompatibilityTest`、`ManagedLocalConfigurationTest`、持久层回归单测（119/119）以及 `ManagedAgentPackagingIT`（`-Pmanaged-local-aot` 与默认构建双臂均通过）。
+- `packages/managed-agent-server` 全部 15 个模块通过 Checkstyle、SpotBugs、`ClassSizeRatchetTest`、`ModuleArchitectureTest`、`ManagedLocalAotCompatibilityTest`、`ManagedLocalConfigurationTest`、`ManagedAgentStoreWiringTest`（9/9）、`ManagedAgentStoreFactoryWiringTest`（3/3）、持久层回归单测以及 `ManagedAgentPackagingIT`（含无 `clean` 双向 profile 切换以及污染宿主环境变量构建后 AOT 活体启动的回环 OTLP 零上报验证）。
 - 真 MySQL 8.0.46（`READ-COMMITTED`）云端兼容性实测通过：使用 `-Pmanaged-local-aot` 构建的 `-exec.jar` 在不传 `-Dspring.aot.enabled=true` 时以默认 profile 启动，完成 Flyway V1–V7 迁移（建表 64 张）、`/actuator/health` 返回 `UP` 并优雅停机。
 - 隔离 `HOME` + `QWEN_RUNTIME_DIR` 下真实 `qwen serve --managed` 全栈 4 场景端到端验证通过（AOT 冷启 `auto-edit`、AOT 温启 `default`、telemetry 自动回退、非 AOT 基线 JAR 向后兼容）：`/health`、`/managed/boot`、`/managed/local/ops/status`、`POST /api/agent/web-shell/v1/workspaces/query`、动态 `approvalMode`/`modelPresets`/`port` 及 `SIGTERM` 优雅退出码 0（零残留进程）。

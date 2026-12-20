@@ -54,7 +54,7 @@ final class AgentSessionPolicies {
     final AgentStoreRows storeRows;
     final WorktreeFiles worktreeFiles;
     private final HarnessRules harnessRules;
-    private final JdbcManagedExtensionRecordStore configRecords;
+    private final ManagedExtensionRecordReader configRecords;
     final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
@@ -74,7 +74,7 @@ final class AgentSessionPolicies {
             AgentStoreRows storeRows,
             WorktreeFiles worktreeFiles,
             HarnessRules harnessRules,
-            JdbcManagedExtensionRecordStore configRecords,
+            ManagedExtensionRecordReader configRecords,
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             Clock clock,

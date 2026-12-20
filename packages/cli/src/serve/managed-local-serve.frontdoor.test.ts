@@ -662,6 +662,16 @@ describe('runManagedLocalServe front-door parity', () => {
       telemetryEnabled: boolean,
     ): Promise<string[]> => {
       vi.unstubAllEnvs();
+      for (const key of Object.keys(process.env)) {
+        const canonical = key.replace(/[._-]/g, '').toUpperCase();
+        if (
+          canonical === 'QWENMANAGEDAGENTAOT' ||
+          canonical === 'QWENMANAGEDAGENTTELEMETRYENABLED' ||
+          canonical === 'QWENMANAGEDAGENTTELEMETRYMETRICSEXPORTENABLED'
+        ) {
+          vi.stubEnv(key, undefined);
+        }
+      }
       if (telemetryEnabled) {
         vi.stubEnv('QWEN_MANAGED_AGENT_TELEMETRY_ENABLED', 'true');
       }

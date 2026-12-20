@@ -41,17 +41,17 @@ cannot be cast to class org.springframework.cglib.proxy.Dispatcher
 ```
 
 - **Root cause**: `JdbcManagedExtensionRecordStore` is a `@Repository` concrete class (CGLIB-proxied at build time as `JdbcManagedExtensionRecordStore$$SpringCGLIB$$0`). Two persistence beans (`JdbcManagedSessionSkills` and `ManagedAgentStore`) broke their circular dependency with `JdbcManagedExtensionRecordStore` by annotating concrete-class injection points with `@Lazy JdbcManagedExtensionRecordStore`. In AOT mode, `ContextAnnotationAutowireCandidateResolver.buildLazyResolutionProxy` reuses the pre-generated `$$SpringCGLIB$$0` class whose callback layout differs from a lazy-resolution proxy.
-- **Fix**: Move `@Lazy` to the interface boundary in `JdbcManagedExtensionRecordStore`'s constructor (`@Lazy AgentStateStore sessions`), and remove `@Lazy` from `JdbcManagedSessionSkills` and `ManagedAgentStore`. Because `AgentStateStore` is an interface, Spring uses a JDK dynamic proxy instead of CGLIB, cleanly breaking the cycle with zero CGLIB collision.
-- **Guardrail**: `ManagedLocalAotCompatibilityTest` scans all 13 compiled production modules with ArchUnit to ensure no future `@Lazy` field or parameter targets a concrete class.
+- **Fix**: Introduce a minimal `ManagedExtensionRecordReader` interface (implemented by `JdbcManagedExtensionRecordStore`) and keep `@Lazy` on the consumer injection points (`JdbcManagedSessionSkills.resources` and `ManagedAgentStore`'s `@Autowired` `configRecords` parameter) typed against `ManagedExtensionRecordReader`. Because the injected type is an interface, Spring uses a JDK dynamic proxy implementing `Advised` instead of CGLIB, cleanly preserving consumer-side lazy resolution (`allowCircularReferences=false`, custom `@Bean` factory overrides such as faulting test stores, and optional bean absence) with zero CGLIB collision.
+- **Guardrail**: `ManagedLocalAotCompatibilityTest` scans all 13 compiled production modules with ArchUnit (verifying at least 5 real `@Lazy` injection sites are inspected) to ensure no future `@Lazy` field or parameter targets a concrete class.
 
 ### 2. Opt-in Maven Profile (`-Pmanaged-local-aot`) with Isolated Staging
 
 In `packages/managed-agent-server/server/pom.xml`:
 
-- Promote `<mainClass>com.alibaba.qwen.code.managedagent.ManagedAgentServerApplication</mainClass>` to top-level `spring-boot-maven-plugin` configuration so both `repackage` and `process-aot` share a single entry point.
+- Promote `<mainClass>com.alibaba.qwen.code.managedagent.ManagedAgentServerApplication</mainClass>` to top-level `spring-boot-maven-plugin` configuration so both `repackage` and `process-aot` share a single entry point, and enable `<forceCreation>true</forceCreation>` on the shared `standalone-resources` execution so switching between `-Pmanaged-local-aot` and default builds without `clean` always recreates `-exec.jar`.
 - Add an explicit opt-in profile `managed-local-aot` (never active by default):
-  1. In `prepare-package`, `maven-resources-plugin:copy-resources` stages `target/classes` into `target/aot-classes`.
-  2. `spring-boot:process-aot` runs against `<classesDirectory>${project.build.directory}/aot-classes</classesDirectory>` with `<profiles><profile>managed-local</profile></profiles>`.
+  1. In `prepare-package`, `maven-clean-plugin:clean` wipes `target/aot-classes` and `maven-resources-plugin:copy-resources` (`overwrite=true`) stages `target/classes` into `target/aot-classes`.
+  2. `spring-boot:process-aot` runs against `<classesDirectory>${project.build.directory}/aot-classes</classesDirectory>` with `<profiles><profile>managed-local</profile></profiles>`, `<jvmArguments>-Dspring.application.json={}</jvmArguments>`, and explicit command-line `--...` arguments pinning `spring.profiles.active`, config locations, and every `@ConditionalOnProperty` switch (including `qwen.managed-agent.telemetry.enabled=false` and `metrics-export-enabled=false`) so host shell environment variables cannot contaminate the generated AOT bean graph.
   3. `maven-jar-plugin` (`standalone-resources`, classifier `exec`) packages `target/aot-classes` and writes `Qwen-Managed-Local-Aot: true` to `META-INF/MANIFEST.MF`, which `spring-boot:repackage` preserves.
 - **Why stage into `target/aot-classes`**: Writing AOT classes into `target/classes` pollutes the module output directory with bean definitions in sibling packages (`com.alibaba.qwen.code.managedagent.persistence.*`), breaking `ModuleArchitectureTest`'s split-package invariant and leaking generated classes into library JARs. Staging into `target/aot-classes` leaves `server/target/classes` and `qwen-managed-agent-server-<ver>.jar` 100% byte/entry identical to a non-AOT build.
 - **Dual-mode executable JAR**: AOT artifacts in `-exec.jar` are dormant unless `-Dspring.aot.enabled=true` is passed. Running the same `-exec.jar` without `-Dspring.aot.enabled=true` executes standard dynamic Spring Boot startup with full cloud profile, MySQL 8.0, H2, RocketMQ, OSS, and OpenTelemetry support.
@@ -67,7 +67,7 @@ In `packages/managed-agent-server/server/pom.xml`:
 
 ### 4. Build & Release Integration
 
-- `scripts/managed-local-dev.mjs`: passes `-Pmanaged-local-aot` when packaging `server-exec.jar` for local `npm run dev:managed-local`.
+- `scripts/managed-local-dev.mjs`: passes `-Pmanaged-local-aot` when packaging `server-exec.jar` for local `npm run dev:managed-local` and scrubs host `QWEN_MANAGED_AGENT_*`, `SPRING_*`, `MANAGEMENT_*`, `SERVER_*`, and `OTEL_*` variables from the Maven build subprocess environment.
 - `.github/workflows/release-managed-runtime.yml`: passes `-Pcentral-release,managed-local-aot` on the release verification/packaging command so published Managed Runtime JARs include `managed-local` AOT while keeping the library JAR pure and cloud usage unaffected.
 
 ## Verification & Benchmark Results
@@ -91,6 +91,6 @@ Additional measurements:
 
 ### Acceptance Criteria Verified
 
-- All 15 `packages/managed-agent-server` modules pass Checkstyle, SpotBugs, `ClassSizeRatchetTest`, `ModuleArchitectureTest`, `ManagedLocalAotCompatibilityTest`, `ManagedLocalConfigurationTest`, persistence regression tests (119/119), and `ManagedAgentPackagingIT` (both with and without `-Pmanaged-local-aot`).
+- All 15 `packages/managed-agent-server` modules pass Checkstyle, SpotBugs, `ClassSizeRatchetTest`, `ModuleArchitectureTest`, `ManagedLocalAotCompatibilityTest`, `ManagedLocalConfigurationTest`, `ManagedAgentStoreWiringTest` (9/9), `ManagedAgentStoreFactoryWiringTest` (3/3), persistence regression tests, and `ManagedAgentPackagingIT` (including no-`clean` profile switching in both directions and live AOT boot verifying zero OTLP collector hits even when built under polluted host telemetry env).
 - Real MySQL 8.0.46 (`READ-COMMITTED`) cloud compatibility verified on `-Pmanaged-local-aot` `-exec.jar` without `-Dspring.aot.enabled=true` (default profile, Flyway V1–V7 creating 64 tables, `/actuator/health` UP, graceful shutdown).
 - Full-stack `qwen serve --managed` E2E verified in isolated `HOME` + `QWEN_RUNTIME_DIR` across 4 scenarios (AOT cold `auto-edit`, AOT warm `default`, telemetry automatic fallback, non-AOT baseline JAR compatibility): `/health`, `/managed/boot`, `/managed/local/ops/status`, `POST /api/agent/web-shell/v1/workspaces/query`, dynamic `approvalMode`/`modelPresets`/`port`, and graceful `SIGTERM` exit 0 with zero leftover processes.

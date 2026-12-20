@@ -647,8 +647,15 @@ describe('Managed runtime publication gates', () => {
       '<classifier>exec</classifier>',
       '<classifier>exec</classifier>',
     ]);
+    expect(serverPom).toContain('<forceCreation>true</forceCreation>');
     expect(serverPom).toContain('<id>managed-local-aot</id>');
     expect(serverPom).toContain('<goal>process-aot</goal>');
+    expect(serverPom).toContain(
+      '<argument>--qwen.managed-agent.telemetry.enabled=false</argument>',
+    );
+    expect(serverPom).toContain(
+      '<argument>--qwen.managed-agent.telemetry.metrics-export-enabled=false</argument>',
+    );
     expect(serverPom).toContain(
       '<Qwen-Managed-Local-Aot>true</Qwen-Managed-Local-Aot>',
     );

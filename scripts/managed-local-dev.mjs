@@ -1397,6 +1397,18 @@ export async function runManagedLocalDev(
       log(
         `[dev:managed-local] Packaging Managed Agent server JAR (${serverCheck.reason})...`,
       );
+      const mavenServerEnv = Object.fromEntries(
+        Object.entries(buildEnv).filter(([key]) => {
+          const canonical = key.replace(/[._-]/g, '').toUpperCase();
+          return (
+            !canonical.startsWith('QWENMANAGEDAGENT') &&
+            !canonical.startsWith('SPRING') &&
+            !canonical.startsWith('MANAGEMENT') &&
+            !canonical.startsWith('SERVER') &&
+            !canonical.startsWith('OTEL')
+          );
+        }),
+      );
       runCommand(
         'mvn',
         [
@@ -1413,7 +1425,7 @@ export async function runManagedLocalDev(
           '-Dcheckstyle.skip=true',
           '-Dspotbugs.skip=true',
         ],
-        { cwd: repoRoot, env: buildEnv },
+        { cwd: repoRoot, env: mavenServerEnv },
       );
       if (fs.existsSync(serverJar)) {
         const now = new Date();

@@ -36,7 +36,7 @@ final class ChildSessionAdmissions {
     private final AgentStoreRows storeRows;
     private final AgentEventJournal eventJournal;
     private final AgentSessionCommands sessionCommands;
-    private final JdbcManagedExtensionRecordStore configRecords;
+    private final ManagedExtensionRecordReader configRecords;
     private final ManagedSessionModelConfigs modelConfigs;
     private final JdbcManagedSessionSkills creationSkills;
     private final JdbcManagedAgentDefinitionStore definitions;
@@ -46,7 +46,7 @@ final class ChildSessionAdmissions {
 
     ChildSessionAdmissions(JdbcTemplate jdbc, Clock clock, AgentStoreRows storeRows,
             AgentEventJournal eventJournal, AgentSessionCommands sessionCommands,
-            JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
+            ManagedExtensionRecordReader configRecords, ManagedSessionModelConfigs modelConfigs,
             JdbcManagedSessionSkills creationSkills, JdbcManagedAgentDefinitionStore definitions,
             ExtensionPackages extensionPackages, boolean workspaceFilesEnabled, JdbcManagedWorkspaceRegistry workspaces) {
         this.jdbc = jdbc;

@@ -67,8 +67,8 @@ class ManagedLocalAotCompatibilityTest {
             }
         }
         assertThat(inspectedLazySites[0])
-                .as("expected at least 4 @Lazy injection sites to be inspected across production modules")
-                .isGreaterThanOrEqualTo(4);
+                .as("expected at least 5 @Lazy injection sites to be inspected across production modules")
+                .isGreaterThanOrEqualTo(5);
         assertThat(violations)
                 .as("@Lazy injection points must target interfaces to avoid Spring AOT CGLIB proxy collisions")
                 .isEmpty();

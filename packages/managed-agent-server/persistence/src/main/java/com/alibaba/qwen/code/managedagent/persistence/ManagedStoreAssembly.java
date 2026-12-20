@@ -49,7 +49,7 @@ final class ManagedStoreAssembly {
             ExtensionPackages extensionPackages,
             JdbcWorkspaceLifecycleStore lifecycle, JdbcManagedAgentDefinitionStore definitions,
             JdbcSessionWorktreeStore sessionWorktrees,
-            JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
+            ManagedExtensionRecordReader configRecords, ManagedSessionModelConfigs modelConfigs,
             JdbcJournalPacks journalPacks, ManagedTracer tracer, ActionParkingMetrics actionParkingMetrics,
             PlatformTransactionManager transactionManager) {
         String approvalMode =
