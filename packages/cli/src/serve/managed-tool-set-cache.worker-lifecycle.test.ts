@@ -13,11 +13,15 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import * as tar from 'tar';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { compileManagedExtensionPackage } from '@qwen-code/qwen-code-core/extension/managed-package.js';
+import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
+import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';
 import {
   getSessionModel,
   getSessionProjectDir,
 } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
+import { ManagedToolSetCache } from './managed-tool-set-cache.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
 import type { ManagedCsiMountReceipt } from './managed-csi-envelope.js';
 import {
@@ -536,4 +540,50 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
     },
     30_000,
   );
+
+  it('does not retain per-file commitAttribution or fileReadCache state across write_file and edit calls', async () => {
+    const ws = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-write-retention-')),
+    );
+    tempDirs.push(ws);
+    const cache = new ManagedToolSetCache();
+    const caSpy = vi.spyOn(Config.prototype, 'getCommitAttributionService');
+    const controller = new AbortController();
+    try {
+      const toolSet = cache.getOrCreate({
+        sessionId: 'write-retention-session',
+        directory: ws,
+        workspaceRoot: ws,
+        resident: false,
+      });
+      const writeTool = toolSet.tools.get(WriteFileTool.Name) as WriteFileTool;
+      const editTool = toolSet.tools.get(EditTool.Name) as EditTool;
+
+      for (let i = 0; i < 20; i += 1) {
+        const target = path.join(ws, `file-${i}.txt`);
+        await writeTool.buildAndExecute(
+          { file_path: target, content: `v1-${i}` },
+          controller.signal,
+        );
+        await editTool.buildAndExecute(
+          { file_path: target, old_string: `v1-${i}`, new_string: `v2-${i}` },
+          controller.signal,
+        );
+        expect(fs.readFileSync(target, 'utf8')).toBe(`v2-${i}`);
+      }
+
+      const cachedConfig = caSpy.mock.contexts[0] as Config | undefined;
+      expect(cachedConfig).toBeDefined();
+      expect(
+        cachedConfig!.getCommitAttributionService().getAttributions().size,
+      ).toBe(0);
+      const internalFileReadCache =
+        cachedConfig!.getFileReadCache() as unknown as {
+          byInode: Map<string, unknown>;
+        };
+      expect(internalFileReadCache.byInode.size).toBe(0);
+    } finally {
+      cache.clear();
+    }
+  });
 });

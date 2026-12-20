@@ -276,11 +276,24 @@ export class ManagedToolSetCache {
         todoWriteEnabled: true,
         artifactRecordingSupported: false,
       });
-      // Managed workers run no agent loop to consume active todo reminders;
-      // keep reminder mutators as no-ops on cached worker Configs so repeated
-      // todo_write calls across turns do not retain per-prompt map entries.
+      // Managed workers run no agent loop, commit-attribution consumer, or
+      // in-worker file-read cache; neutralize these mutators on cached worker
+      // Configs so repeated todo_write / write_file / edit calls across turns
+      // do not retain unbounded per-prompt or per-file state.
       built.setActiveTodoReminder = () => {};
       built.recordActiveTodoPlanWriter = () => {};
+      built.getCommitAttributionService().recordEdit = () => {};
+      built.getFileReadCache().recordWrite = (absPath, stats) => ({
+        inodeKey: `${stats.dev}:${stats.ino}`,
+        realPath: absPath,
+        mtimeMs: stats.mtimeMs,
+        sizeBytes: stats.size,
+        lastReadWasFull: false,
+        lastReadCacheable: false,
+        readBaselineNeedsRefresh: false,
+        readResidentInHistory: false,
+        lastReadRangeResident: false,
+      });
       registerSessionProjectDir(sessionId, built.storage.getProjectDir());
       return built;
     });
