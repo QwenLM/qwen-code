@@ -142,7 +142,9 @@ qwen serve --managed --managed-only --open
   - 保持与 `qwen daemon` 发现记录及健康/状态探活的兼容（`/health`、`/daemon/status`，
     并在发现记录中写入 `managedLocal.managedOnly: true`）。
 - **支持的参数范围**：`--managed`、`--managed-only`、`--managed-data-dir`、
-  `--managed-approval-mode`、`--port`、`--hostname`、`--tls-cert`、`--tls-key`、
+  `--managed-approval-mode`、`--managed-db-url`、`--managed-db-username`、
+  `--managed-db-password`、`--managed-db-password-file`、`--port`、`--hostname`、
+  `--tls-cert`、`--tls-key`、
   `--allow-origin`、`--token`、`--require-auth`、`--web`、`--open`、`--no-open`、
   `--open-with-auth`、`--no-open-with-auth`、`--token-qr`、`--no-token-qr`。
   单独传 `--managed-only`（不带 `--managed`）会立即报错；所有仅属于旧 Local Daemon 的

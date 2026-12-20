@@ -167,7 +167,9 @@ qwen serve --managed --managed-only --open
     (`/health`, `/daemon/status`, and `managedLocal.managedOnly: true` in the
     discovery record).
 - **Supported flags**: `--managed`, `--managed-only`, `--managed-data-dir`,
-  `--managed-approval-mode`, `--port`, `--hostname`, `--tls-cert`, `--tls-key`,
+  `--managed-approval-mode`, `--managed-db-url`, `--managed-db-username`,
+  `--managed-db-password`, `--managed-db-password-file`, `--port`,
+  `--hostname`, `--tls-cert`, `--tls-key`,
   `--allow-origin`, `--token`, `--require-auth`, `--web`, `--open`,
   `--no-open`, `--open-with-auth`, `--no-open-with-auth`, `--token-qr`, and
   `--no-token-qr`. Passing `--managed-only` without `--managed` fails

@@ -98,6 +98,10 @@ export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
   '--managed-only',
   '--managed-data-dir',
   '--managed-approval-mode',
+  '--managed-db-url',
+  '--managed-db-username',
+  '--managed-db-password',
+  '--managed-db-password-file',
   '--port',
   '--hostname',
   '--tls-cert',
@@ -708,6 +712,18 @@ export function buildManagedLocalServeOptionsFromArgv(
       approvalMode,
       ...(argv['managed-data-dir'] !== undefined
         ? { dataDirectory: argv['managed-data-dir'] }
+        : {}),
+      ...(argv['managed-db-url'] !== undefined
+        ? { databaseUrl: argv['managed-db-url'] }
+        : {}),
+      ...(argv['managed-db-username'] !== undefined
+        ? { databaseUsername: argv['managed-db-username'] }
+        : {}),
+      ...(argv['managed-db-password'] !== undefined
+        ? { databasePassword: argv['managed-db-password'] }
+        : {}),
+      ...(argv['managed-db-password-file'] !== undefined
+        ? { databasePasswordFile: argv['managed-db-password-file'] }
         : {}),
       ...(argv.token !== undefined ? { token: argv.token } : {}),
       ...(argv['tls-cert'] !== undefined ? { tlsCert: argv['tls-cert'] } : {}),
