@@ -235,7 +235,8 @@ describe('FileHistoryService', () => {
         const persisted = structuredClone(service.getSnapshots());
         const absoluteKey = Object.keys(persisted[0].trackedFileBackups).find(
           (key) => key.endsWith(`${sep}a.txt`),
-        )!;
+        );
+        if (!absoluteKey) throw new Error('Missing absolute backup key');
         for (const snapshot of persisted) {
           const backups = snapshot.trackedFileBackups;
           if (absoluteKey in backups) {
@@ -280,6 +281,27 @@ describe('FileHistoryService', () => {
 
       afterEach(async () => {
         await rm(root, { recursive: true, force: true });
+      });
+
+      it('keeps one relative key beneath a symlinked workspace prefix', async () => {
+        const link = join(root, 'link');
+        await symlink(root, link);
+        const cwd = join(link, 'proj');
+        const svc = new FileHistoryService('s-prefix', true, cwd);
+        const file = join(cwd, 'a.ts');
+        const spelling = cwd + '/sub/../a.ts';
+        await writeFile(file, 'v0');
+        await svc.makeSnapshot('p1');
+        await svc.trackEdit(spelling);
+        await writeFile(spelling, 'v1');
+        await svc.makeSnapshot('p2');
+        await svc.trackEdit(file);
+        await writeFile(file, 'v2');
+        expect(Object.keys(svc.getSnapshots()[1].trackedFileBackups)).toEqual([
+          'a.ts',
+        ]);
+        expect((await svc.rewind('p1', false)).filesFailed).toEqual([]);
+        expect(await readFile(file, 'utf8')).toBe('v0');
       });
 
       it('restores the physical file', async () => {

@@ -5,7 +5,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, realpathSync, type Stats } from 'node:fs';
+import { constants, lstatSync, realpathSync, type Stats } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -1686,8 +1686,8 @@ export class FileHistoryService {
    * Absolute form of `filePath` that names the file the tools write. The
    * tools write the raw spelling, so this follows the OS: Windows collapses
    * `..` lexically, while POSIX takes `..` from the directory a symlink
-   * points to. On POSIX a `..` therefore goes up from the real path of the
-   * directory before it (`root/alias/../a.ts` with `alias -> proj/sub` is
+   * points to. On POSIX only resolve a symlink immediately before `..` to its
+   * target (`root/alias/../a.ts` with `alias -> proj/sub` is
    * `proj/a.ts`, not `root/a.ts`); every other segment stays as spelled, so
    * a clean workspace-relative path keys exactly as before.
    */
@@ -1702,13 +1702,21 @@ export class FileHistoryService {
     for (const segment of absolute.slice(current.length).split(sep)) {
       if (segment === '' || segment === '.') continue;
       if (segment === '..') {
-        let real = current;
+        let parent = dirname(current);
         try {
-          real = realpathSync(current);
+          // Preserve a symlinked workspace prefix when cancelling a plain directory.
+          if (lstatSync(current).isSymbolicLink()) {
+            parent = dirname(realpathSync(current));
+            // A link can also lead back into the workspace via its physical path.
+            const physicalCwd = realpathSync(this.cwd);
+            if (isSubpath(physicalCwd, parent)) {
+              parent = join(this.cwd, relative(physicalCwd, parent));
+            }
+          }
         } catch {
-          // A missing directory is not a symlink; go up lexically.
+          // Keep the best available parent if a directory is missing.
         }
-        current = dirname(real);
+        current = parent;
       } else {
         current = join(current, segment);
       }
