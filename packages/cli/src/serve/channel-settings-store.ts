@@ -10,7 +10,7 @@ import type { ChannelConfigFieldDescriptor } from '@qwen-code/channel-base';
 import {
   CHANNEL_OUTPUT_MODE_FIELD,
   parseChannelOutputMode,
-} from '@qwen-code/channel-base';
+} from '@qwen-code/channel-base/output-mode';
 import {
   getPlugin,
   UNSAFE_OBJECT_KEYS,
@@ -25,7 +25,7 @@ import {
   loadSettings,
   saveSettings,
   type SettingsFile,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 
 export type ChannelSecretUpdate =
   | { operation: 'preserve' }

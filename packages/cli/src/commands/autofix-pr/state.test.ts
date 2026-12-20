@@ -161,6 +161,32 @@ describe('vouchedScanRoots', () => {
     expect(await vouchedScanRootsAsync(adversarial)).toEqual([bare, wt]);
   });
 
+  it('requires onlyRoots-selected roots to pass vouching before being returned', async () => {
+    const badTargetWt = join(dir, 'bad-target-only-roots');
+    mkdirSync(badTargetWt, { recursive: true });
+    writeFileSync(
+      join(badTargetWt, '.git'),
+      `gitdir: ${join(foreign, '.git')}\n`,
+    );
+    const plantedTmp = join(badTargetWt, '.qwen', 'tmp');
+    mkdirSync(plantedTmp, { recursive: true });
+    writeFileSync(
+      join(plantedTmp, 'autofix-pr-7-state.json'),
+      JSON.stringify({ forged: true }),
+    );
+
+    expect(
+      await vouchedScanRootsAsync([bare, badTargetWt], {
+        onlyRoots: new Set([badTargetWt]),
+      }),
+    ).toEqual([bare]);
+    expect(
+      await vouchedScanRootsAsync([bare, wt], {
+        onlyRoots: new Set([wt]),
+      }),
+    ).toEqual([bare, wt]);
+  });
+
   it('scales linearly with worktree count and yields to the event loop asynchronously', async () => {
     const makeRoots = (n: number) => [
       bare,
@@ -402,6 +428,8 @@ describe('stateDefect', () => {
       ['watch', { every: 2, reply: true, instructions: 'a\nb' }],
       ['lastPush', { sha: 'not-a-sha', snapshotRoundId: 'r1' }],
       ['lastPush', { sha: 'a'.repeat(40), snapshotRoundId: '' }],
+      ['alreadyOnRemoteSha', 'not-a-sha'],
+      ['alreadyOnRemoteSha', 123],
       ['watch', { every: 2, reply: true, instructions: 'a\u0085b' }],
       ['watch', { every: 2, reply: true, instructions: 'a\u202eb' }],
       ['watch', { every: 2, reply: true, instructions: '', task: 'x; id' }],
@@ -411,6 +439,8 @@ describe('stateDefect', () => {
       ['needsHuman', [{ sha: 'a', at: 'b' }]],
       ['inPlace', 'yes'],
       ['inPlaceWatch', 1],
+      ['autonomous', false],
+      ['autonomous', 'yes'],
     ] as const) {
       expect(stateDefect({ ...valid, [field]: value } as AutofixPrState)).toBe(
         field,

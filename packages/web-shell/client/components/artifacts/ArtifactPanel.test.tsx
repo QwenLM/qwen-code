@@ -5179,7 +5179,7 @@ describe('ArtifactPanel review downloads', () => {
     },
   );
 
-  it('renders a saved unified patch without full file bodies', () => {
+  it.each([false, true])('renders direct edit blocks (write: %s)', (write) => {
     const fileDiff =
       '--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new';
     const changes = [
@@ -5188,7 +5188,13 @@ describe('ArtifactPanel review downloads', () => {
         status: 'modified' as const,
         toolCallId: 'tool-app',
         isArtifact: false,
-        diffs: [{ oldText: '', newText: '', fileDiff }],
+        diffs: [
+          ...(write
+            ? [{ oldText: '', newText: 'old', fullContent: true }]
+            : []),
+          { oldText: '', newText: '', fileDiff },
+          { oldText: '', newText: '', fileDiff },
+        ],
       },
     ];
     const container = document.createElement('div');
@@ -5229,8 +5235,16 @@ describe('ArtifactPanel review downloads', () => {
         ?.click();
     });
 
-    expect(container.textContent).toContain('old');
-    expect(container.textContent).toContain('new');
+    const preview = container.querySelector('[class*="diffPreview"]')!;
+    const blocks = Array.from(preview.children);
+    expect(blocks).toHaveLength(write ? 3 : 2);
+    if (write)
+      expect(blocks.shift()?.className).toContain('codeMirrorDiffWrap');
+    for (const edit of blocks) {
+      expect(edit.querySelector('[class*="linesFill"]')).not.toBeNull();
+      expect(edit.textContent).toContain('old');
+      expect(edit.textContent).toContain('new');
+    }
     expect(container.textContent).not.toContain('No diff available.');
   });
 

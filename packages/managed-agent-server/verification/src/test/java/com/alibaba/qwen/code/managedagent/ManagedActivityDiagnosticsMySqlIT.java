@@ -1,27 +1,23 @@
 package com.alibaba.qwen.code.managedagent;
 
-import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
-import org.junit.jupiter.api.AfterEach;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaMySqlDatabase;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import javax.sql.DataSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Execution(ExecutionMode.SAME_THREAD)
 class ManagedActivityDiagnosticsMySqlIT extends ManagedActivityDiagnosticsTest {
-    private IsolatedManagedSchemaMySqlTestDatabase database;
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
 
     @Override
     protected DataSource dataSource() {
-        database = new IsolatedManagedSchemaMySqlTestDatabase();
-        return database.source();
-    }
-
-    @AfterEach
-    void cleanup() {
-        if (database != null) {
-            database.close();
-        }
+        return database.initializedSource();
     }
 
     @Test

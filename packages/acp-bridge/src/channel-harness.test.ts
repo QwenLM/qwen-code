@@ -12,9 +12,11 @@ import {
   WORKTREE_MCP_DEFER_META_KEY,
   type BridgeSession,
 } from './bridgeTypes.js';
+import { AcpChildCapacityExceededError } from './bridgeErrors.js';
 import { createChannelHarness } from './channel-harness.js';
 import * as channelLifecycle from './channel-lifecycle.js';
 import { createSessionControlPlane } from './session-control-plane.js';
+import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 
 describe('channel harness ownership', () => {
   afterEach(() => {
@@ -553,6 +555,204 @@ describe('channel harness ownership', () => {
     } finally {
       throwOnTermination = false;
       await bridge.shutdown();
+    }
+  });
+
+  it('keeps a reserved overflow shard alive while a cold restore waits on a runtime MCP replay queued behind a sibling add', async () => {
+    // A cold restore reserves the overflow shard, then awaits a runtime MCP
+    // replay queued behind a sibling's in-flight add. Until that replay
+    // dequeues the shard hosts no session and holds no workspace control, so
+    // an idle probe reaching it here would reap the child the restore is
+    // about to land on. Two overlapping guards prevent that (the shard
+    // reservation and the in-flight restore count); this pins the protection
+    // itself, which is what the combined mutation in the PR report reverts.
+    let openAddGate!: () => void;
+    const addGate = new Promise<void>((resolve) => {
+      openAddGate = resolve;
+    });
+    let signalAddEntered!: () => void;
+    const addEntered = new Promise<void>((resolve) => {
+      signalAddEntered = resolve;
+    });
+    const addOk = (params: Record<string, unknown>) => ({
+      name: params['name'],
+      transport: 'stdio' as const,
+      replaced: false,
+      shadowedSettings: false,
+      toolCount: 1,
+      originatorClientId: 't',
+    });
+    let primaryAdds = 0;
+    const primary = makeChannel({
+      newSessionImpl: async () => ({ sessionId: 'm7-primary' }),
+      extMethodImpl: async (method, params) => {
+        if (method !== SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return {};
+        }
+        primaryAdds += 1;
+        // The first add lands so the desired set is non-empty — otherwise the
+        // replay short-circuits before enqueueing and there is no queued wait.
+        // The second add holds the mutation queue.
+        if (primaryAdds === 2) {
+          signalAddEntered();
+          await addGate;
+        }
+        return addOk(params);
+      },
+    });
+    const overflow = makeChannel({
+      newSessionImpl: async () => ({ sessionId: 'm7-overflow' }),
+      extMethodImpl: async (method, params) =>
+        method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd
+          ? addOk(params)
+          : {},
+    });
+    const channels = [primary, overflow];
+    let next = 0;
+    const infos: channelLifecycle.HarnessChannel[] = [];
+    let harness!: ReturnType<typeof createChannelHarness>;
+    let signalOverflowReady!: () => void;
+    const overflowReady = new Promise<void>((resolve) => {
+      signalOverflowReady = resolve;
+    });
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        sessionScope: 'thread',
+        maxSessions: 8,
+        maxSessionsPerChild: 1,
+        channelIdleTimeoutMs: 0,
+        channelFactory: async () => channels[next++]!.channel,
+      },
+      (options) => {
+        harness = createChannelHarness({
+          ...options,
+          constructHarnessChannel(channel, id) {
+            const info = options.constructHarnessChannel(channel, id);
+            infos.push(info);
+            return info;
+          },
+        });
+        const acquire = harness.acquireShardForFreshSession;
+        let acquires = 0;
+        harness.acquireShardForFreshSession = async (engine) => {
+          const acquired = await acquire(engine);
+          acquires += 1;
+          if (acquires === 2) signalOverflowReady();
+          return acquired;
+        };
+        return harness;
+      },
+    );
+
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.addRuntimeMcpServer('m7-existing', { command: 'x' }, 't');
+      const addPromise = bridge.addRuntimeMcpServer(
+        'm7-server',
+        { command: 'x' },
+        't',
+      );
+      await addEntered;
+      const outcome = bridge
+        .loadSession({ sessionId: 'm7-restored', workspaceCwd: WS_A })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      await overflowReady;
+      // Microtask flush, not a timer: sibling cases in this file install
+      // fake timers, and the restore only needs to reach the queued replay
+      // await, which is a promise chain rather than a scheduled callback.
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      const probe = infos[1]!;
+      expect(probe.shardReservations).toBe(1);
+      expect(probe.workspaceControlInFlight).toBe(0);
+      await harness.startIdleTimer(probe, 'idle probe during queued replay');
+      const killed = overflow.killed;
+      openAddGate();
+      await addPromise;
+      const restoreOutcome = await outcome;
+      expect(killed).toBe(false);
+      expect(restoreOutcome).toBeUndefined();
+      expect(
+        overflow.agent.loadSessionCalls.map((call) => call.sessionId),
+      ).toEqual(['m7-restored']);
+    } finally {
+      openAddGate();
+      await bridge.shutdown().catch(() => undefined);
+    }
+  });
+
+  it('attributes coalesced overflow shard acquisition as joined and capacity fallback as reused', async () => {
+    let pSeq = 0;
+    const primary = makeChannel({
+      newSessionImpl: async () => ({ sessionId: `p${++pSeq}` }),
+    });
+    const overflow = makeChannel({
+      newSessionImpl: async () => ({ sessionId: 'o1' }),
+    });
+    let releaseSecond!: (ch: AcpChannel) => void;
+    let rejectThird!: (err: unknown) => void;
+    let spawnCall = 0;
+    let harness!: ReturnType<typeof createChannelHarness>;
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        sessionScope: 'thread',
+        maxSessions: 8,
+        maxSessionsPerChild: 2,
+        channelFactory: async () => {
+          spawnCall += 1;
+          if (spawnCall === 1) return primary.channel;
+          if (spawnCall === 2) {
+            return new Promise<AcpChannel>((resolve) => {
+              releaseSecond = resolve;
+            });
+          }
+          return new Promise<AcpChannel>((_resolve, reject) => {
+            rejectThird = reject;
+          });
+        },
+      },
+      (options) => {
+        harness = createChannelHarness(options);
+        return harness;
+      },
+    );
+
+    try {
+      // Fill primary to cap (2).
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      // Two concurrent overflow acquisitions: first spawns, second joins via
+      // ShardStartupCoordinator.tryReserve and must report channelPath=joined.
+      const firstOverflow = harness.acquireShardForFreshSession(undefined);
+      const secondOverflow = harness.acquireShardForFreshSession(undefined);
+      expect(harness.startingFor(undefined)).toBeDefined();
+      releaseSecond(overflow.channel);
+      const [a1, a2] = await Promise.all([firstOverflow, secondOverflow]);
+      expect(a1.channel).toBe(a2.channel);
+      expect(a1.channelPath).toBe('spawned_on_request');
+      expect(a2.channelPath).toBe('joined');
+      // Keep both live reservations so overflow shard is now at load 2 (full)
+      // alongside primary (full). Next two concurrent acquisitions trigger a
+      // third spawn; when it hits AcpChildCapacityExceededError both the direct
+      // starter and the coalesced waiter must fall back to a healthy shard as
+      // reused.
+      const thirdDirect = harness.acquireShardForFreshSession(undefined);
+      const thirdJoined = harness.acquireShardForFreshSession(undefined);
+      rejectThird(new AcpChildCapacityExceededError(2, 2));
+      const [fb1, fb2] = await Promise.all([thirdDirect, thirdJoined]);
+      expect(fb1.channelPath).toBe('reused');
+      expect(fb2.channelPath).toBe('reused');
+      a1.releaseReservation();
+      a2.releaseReservation();
+      fb1.releaseReservation();
+      fb2.releaseReservation();
+    } finally {
+      await bridge.shutdown().catch(() => undefined);
     }
   });
 });

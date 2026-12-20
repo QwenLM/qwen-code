@@ -34,11 +34,11 @@
 
 父设计把恢复路径写作"现有的 Managed Runtime continue 路径"。那是 G1 Runtime 执行的 report/continue/cancel 协议，并不处理审批等待；真正承担恢复的是上面的审批续跑 driver。本文按此修正。
 
-### 1.4 默认配置下的收益很小
+### 1.4 默认配置下需要独立的停靠延迟
 
-停靠沿用第一阶段的空闲定时器，而提交等待本身就是一次活动。默认值下，审批 10 分钟后过期，空闲挂起要在 10 分钟加最多 10% 抖动后才触发，过期总是先到，所以停靠几乎不会发生。即使调长 `approvalTimeoutMs`，30 分钟的 Turn deadline 也把单次停靠限制在约 20 分钟以内。
+如果停靠只沿用第一阶段的空闲定时器，提交等待本身就是一次活动：在默认 10 分钟审批超时与 10 分钟（加最多 10% 抖动）的第一阶段空闲周期下，过期总是先到，停靠几乎不会发生。即使调长 `approvalTimeoutMs`，30 分钟的 Turn deadline 也把单次停靠限制在约 20 分钟以内。
 
-收益只在两种情况下出现：部署调长了 Turn deadline 与审批超时；或者空闲时长按父设计逐步缩短。第四阶段的主要价值是去掉通往"空闲时长为零"终态的最后一个常见阻塞，而不是在今天的默认值下省资源。是否为停靠单设一个更短的延迟，列为开放问题，由测量决定。
+因此第四阶段在 `qwen.managed-agent.action-parking.enabled` 之外新增独立的控制面配置 `qwen.managed-agent.action-parking.idle-delay`（默认 `60s`，范围 `1s`–`10m`），通过 writer grant 中的 `actionParkIdleMs` 公告给 Harness。当 Session 持有等待中的 Turn 且控制面公告了 Action parking 时，Harness 使用 `min(idleSuspendMs, actionParkIdleMs)`（从进入等待起计时），同时保持普通空闲 Session 的 10 分钟第一阶段空闲周期不变；等待结束或记录一次停靠拒绝后立即恢复为普通空闲周期。这样既让快速人工审批保持热态，又让无人响应的审批在默认超时下即可停靠，便于开展 §7 测量与上线。
 
 ## 2. 目标与范围
 
@@ -226,7 +226,7 @@ Harness 事件流只由 `HarnessCoordinator` 读取（`stream` 与 `observeStrea
 
 ## 9. 上线方式
 
-- 控制面新增设置 `qwen.managed-agent.action-parking.enabled`（默认 `false`）。它要求 `qwen.managed-agent.wake-dispatch.enabled` 同时开启：两者都开启时，才在 writer grant 中声明 `actionParking`，机制与 `wakeDispatch`、`runtimeObservation` 相同；只开启前者时，启动即报出明确的配置错误，不静默忽略。
+- 控制面新增设置 `qwen.managed-agent.action-parking.enabled`（默认 `false`）与 `qwen.managed-agent.action-parking.idle-delay`（默认 `60s`，范围 `1s`–`10m`）。启用 Action parking 要求 `qwen.managed-agent.wake-dispatch.enabled` 同时开启：两者都开启时，才在 writer grant 中声明 `actionParking` 与 `actionParkIdleMs`，机制与 `wakeDispatch`、`runtimeObservation` 相同；只开启前者时，启动即报出明确的配置错误，不静默忽略。
 - 控制面改动（证书列、停靠 CAS、解除停靠、恢复视图）先于 Harness 改动合入，或与它在同一版本中发布。与其他 Managed Agent 改动一样，不支持新旧版本混跑。
 - 关闭开关后，Harness 不再停靠；已停靠的 Turn 照常在到期或解除停靠时被重新派发。回滚不能丢弃证书，也不能把停靠的 Turn 当作失败处理。
 
@@ -257,7 +257,7 @@ Harness 事件流只由 `HarnessCoordinator` 读取（`stream` 与 `observeStrea
 
 ## 13. 开放问题
 
-1. 是否为停靠单设一个更短的延迟。默认值下停靠几乎不发生（§1.4），而更短的延迟会把更多决定变成冷打开。由 §7 决定。
+1. 已解决：停靠通过控制面独立配置 `qwen.managed-agent.action-parking.idle-delay`（默认 `60s`，范围 `1s`–`10m`，经 `WriterGrant.actionParkIdleMs` 下发）与第一阶段的 10 分钟普通空闲周期解耦（§1.4、§9）。最终生产取值仍依据 §7 测量结果微调。
 2. 长时间停靠期间，是否像提问等待那样交还 Turn 的 Runtime 成员资格。
 3. 冷恢复扩展后再纳入的范围：Hooks、MCP、子 Session、wake 触发的 Turn、团队计划审批。除团队计划审批外，其余各项的方案见[覆盖面设计](2026-11-22-managed-action-parking-coverage.zh-CN.md)。
 4. 与 3b 后台 hold 同时存在时，两种证书如何合并。方案见[覆盖面设计](2026-11-22-managed-action-parking-coverage.zh-CN.md)的 S2 切片。

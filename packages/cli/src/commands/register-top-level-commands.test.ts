@@ -10,7 +10,7 @@ import type { Argv, CommandModule } from 'yargs';
 import { commandMetadata } from './command-metadata.js';
 
 const language = vi.hoisted(() => ({ current: 'en' }));
-vi.mock('../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (key: string) => `${language.current}:${key}`,
   initializeI18n: vi.fn(),
   resolveLanguageSetting: (value: string) => value,

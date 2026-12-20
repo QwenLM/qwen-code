@@ -5,10 +5,8 @@ import type {
   ChannelWebhookTargetConfig,
   GroupSenderPolicy,
 } from '@qwen-code/channel-base';
-import {
-  parseChannelOutputMode,
-  resolvePrivatePolicy,
-} from '@qwen-code/channel-base';
+import { parseChannelOutputMode } from '@qwen-code/channel-base/output-mode';
+import { resolvePrivatePolicy } from '@qwen-code/channel-base/private-policy';
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { isInternalSecretEnvVar } from '@qwen-code/qwen-code-core/utils/sanitize-child-env.js';
 import { resolveChannelCwd } from './channel-cwd.js';

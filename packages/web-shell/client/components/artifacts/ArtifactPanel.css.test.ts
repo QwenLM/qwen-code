@@ -74,10 +74,16 @@ describe('ArtifactPanel review diff preview', () => {
     expect(rules).toHaveLength(1);
     expect(declarations(rules[0]!)).toEqual([
       'min-width: 0',
-      'min-height: 320px',
-      'flex: 1 1 320px',
+      'min-height: 0',
+      'flex: 1 1 0',
       'display: flex',
       'flex-direction: column',
+    ]);
+    const mixed = find('.diffPreview > .codeMirrorDiffWrap:not(:only-child)');
+    expect(mixed).toHaveLength(1);
+    expect(declarations(mixed[0]!)).toEqual([
+      'min-height: 320px',
+      'flex-basis: 320px',
     ]);
   });
 });
