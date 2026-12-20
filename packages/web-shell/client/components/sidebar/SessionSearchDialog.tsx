@@ -44,6 +44,7 @@ interface SessionSearchDialogProps
   managedFailed?: boolean;
   managedTruncated?: boolean;
   onRetryManaged?: () => void;
+  onManagedSearchScopeChange?: (scope: SessionSearchScope) => void;
   onQueryChange: (query: string) => void;
   /**
    * Daemon capability tags. Resolving `session_search_stream` here keeps the
@@ -114,6 +115,7 @@ export function SessionSearchDialog({
   managedFailed = false,
   managedTruncated = false,
   onRetryManaged,
+  onManagedSearchScopeChange,
   onQueryChange,
   capabilityFeatures,
   ...options
@@ -122,6 +124,17 @@ export function SessionSearchDialog({
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
   const [scope, setScope] = useState<SessionSearchScope>('all');
+  useEffect(() => {
+    onManagedSearchScopeChange?.(scope);
+  }, [onManagedSearchScopeChange, scope]);
+  const resetManagedScopeRef = useRef(onManagedSearchScopeChange);
+  resetManagedScopeRef.current = onManagedSearchScopeChange;
+  useEffect(
+    () => () => {
+      resetManagedScopeRef.current?.('all');
+    },
+    [],
+  );
   const panelRef = useRef<HTMLDivElement>(null);
   const id = useId();
   const suppressDaemon = Boolean(managedActive && scope === 'current');

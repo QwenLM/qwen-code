@@ -9566,6 +9566,9 @@ export function WebShellSidebar({
           managedFailed={searchManagedSnapshot?.searchFailed}
           managedTruncated={searchManagedSnapshot?.searchTruncated}
           onRetryManaged={searchManagedSnapshot?.onRetrySearch}
+          onManagedSearchScopeChange={
+            searchManagedSnapshot?.onSearchScopeChange
+          }
           additionalContent={
             managedWorkspaces && !sectionView && !managedSidebarSnapshot ? (
               <div ref={setManagedSearchSlot} />

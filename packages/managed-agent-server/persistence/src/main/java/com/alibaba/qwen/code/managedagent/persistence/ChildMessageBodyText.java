@@ -27,8 +27,36 @@ final class ChildMessageBodyText {
     }
 
     /**
-     * Batched variant of {@link #read} for a whole candidate set, so a bounded
-     * search scan spends one round-trip instead of one per externalized row.
+     * Reads only metadata for a candidate set (no {@code inline_bytes} BLOBs),
+     * returning {@code byte_length} keyed by {@link #bodyKey} for resources
+     * whose metadata passes the same readability check as {@link #read}.
+     */
+    static Map<String, Long> readBodyLengths(JdbcTemplate jdbc, String tenantId,
+            List<BodyRef> refs, int timeoutSeconds) {
+        Map<String, Long> lengths = new LinkedHashMap<>();
+        if (refs.isEmpty()) {
+            return lengths;
+        }
+        StringBuilder sql = new StringBuilder(
+                "SELECT session_id, resource_id, byte_length, state, kind,"
+                        + " schema_version, deletion_operation_ref"
+                        + " FROM ma_resource WHERE ");
+        List<Object> arguments = new ArrayList<>(refs.size() * 2 + 1);
+        appendBodyLookupPredicate(sql, arguments, tenantId, refs);
+        var parameters = ToolPublicationRetentionStore.boundedParameters(
+                jdbc, timeoutSeconds, arguments.toArray());
+        jdbc.query(sql.toString(), parameters, result -> {
+            if (hasReadableMetadata(result.getString("state"), result.getString("kind"),
+                    result.getInt("schema_version"), result.getString("deletion_operation_ref"))) {
+                String key = bodyKey(result.getString("session_id"), result.getString("resource_id"));
+                lengths.put(key, result.getLong("byte_length"));
+            }
+        });
+        return lengths;
+    }
+
+    /**
+     * Batched variant of {@link #read} for one byte-bounded slice of candidates.
      * Absent keys mean the resource is missing or failed verification, which the
      * caller treats exactly like a failed single read.
      */
@@ -41,18 +69,9 @@ final class ChildMessageBodyText {
         StringBuilder sql = new StringBuilder(
                 "SELECT session_id, resource_id, inline_bytes, kind, schema_version,"
                         + " byte_length, sha256, state, deletion_operation_ref"
-                        + " FROM ma_resource WHERE tenant_id = ? AND (");
+                        + " FROM ma_resource WHERE ");
         List<Object> arguments = new ArrayList<>(refs.size() * 2 + 1);
-        arguments.add(tenantId);
-        for (int i = 0; i < refs.size(); i++) {
-            if (i > 0) {
-                sql.append(" OR ");
-            }
-            sql.append("(session_id = ? AND resource_id = ?)");
-            arguments.add(refs.get(i).sessionId());
-            arguments.add(refs.get(i).resourceId());
-        }
-        sql.append(')');
+        appendBodyLookupPredicate(sql, arguments, tenantId, refs);
         var parameters = ToolPublicationRetentionStore.boundedParameters(
                 jdbc, timeoutSeconds, arguments.toArray());
         jdbc.query(sql.toString(), parameters, result -> {
@@ -70,16 +89,37 @@ final class ChildMessageBodyText {
         return bodies;
     }
 
+    private static void appendBodyLookupPredicate(StringBuilder sql, List<Object> arguments,
+            String tenantId, List<BodyRef> refs) {
+        sql.append("tenant_id = ? AND (");
+        arguments.add(tenantId);
+        for (int i = 0; i < refs.size(); i++) {
+            if (i > 0) {
+                sql.append(" OR ");
+            }
+            sql.append("(session_id = ? AND resource_id = ?)");
+            arguments.add(refs.get(i).sessionId());
+            arguments.add(refs.get(i).resourceId());
+        }
+        sql.append(')');
+    }
+
     static String bodyKey(String sessionId, String resourceId) {
         return sessionId + '\u0000' + resourceId;
     }
 
+    private static boolean hasReadableMetadata(String state, String kind,
+            int schemaVersion, String deletionOperationRef) {
+        return "REFERENCED".equals(state)
+                && "managed-message-parts".equals(kind)
+                && schemaVersion == 1
+                && deletionOperationRef == null;
+    }
+
     private static String verifiedBody(byte[] bytes, String state, String kind,
             int schemaVersion, String deletionOperationRef, long byteLength, String sha256) {
-        if (!"REFERENCED".equals(state)
-                || !"managed-message-parts".equals(kind)
-                || schemaVersion != 1
-                || deletionOperationRef != null || bytes == null
+        if (!hasReadableMetadata(state, kind, schemaVersion, deletionOperationRef)
+                || bytes == null
                 || bytes.length != byteLength
                 || !ToolPublicationContract.sha256(bytes).equals(sha256)) {
             throw new IllegalStateException("Child message body resource is unavailable or corrupt");

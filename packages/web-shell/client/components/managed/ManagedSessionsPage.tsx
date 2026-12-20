@@ -109,10 +109,12 @@ import {
   type ManagedSessionListScope,
 } from './ManagedStandaloneSearchResults';
 import {
-  EMPTY_MANAGED_SEARCH_MATCHES,
+  EMPTY_MANAGED_SEARCH_STATE,
   fetchManagedSessionCatalogOrSearch,
   replaceManagedSessionCatalog,
+  resolveManagedSearchWorkspaceId,
   useManagedSidebarBridge,
+  type ManagedNavigationSearchScope,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
 } from './managed-sidebar-bridge';
@@ -1840,23 +1842,45 @@ function ManagedSessionsContent({
     // disablement by delivering a new summary without touching the record.
   }, [pending, sessionId, detail.summary, interactive]);
 
+  const supportsContentSearch = typeof provider.searchSessions === 'function';
   const listTitleQuery =
-    provider.titleSearch || typeof provider.searchSessions === 'function'
+    provider.titleSearch || supportsContentSearch
       ? (home ? navigationSearch : (titleQuery ?? '')).trim()
       : '';
   const searching = gateway && Boolean(listTitleQuery);
   const [settledListQuery, setSettledListQuery] = useState('');
-  const [searchMatches, setSearchMatches] = useState(
-    EMPTY_MANAGED_SEARCH_MATCHES,
-  );
-  const [searchTruncated, setSearchTruncated] = useState(false);
+  const [searchState, setSearchState] = useState(EMPTY_MANAGED_SEARCH_STATE);
+  const [navSearchScope, setNavSearchScope] =
+    useState<ManagedNavigationSearchScope>('all');
+  const activeManagedWorkspaceId =
+    sessionWorkspaceId === null
+      ? undefined
+      : (sessionWorkspaceId ?? workspaceId);
+  const searchWorkspaceId = resolveManagedSearchWorkspaceId({
+    home,
+    navigationActive,
+    query: listTitleQuery,
+    supportsContentSearch,
+    scope: navSearchScope,
+    activeWorkspaceId: activeManagedWorkspaceId,
+  });
   const prevListScope = useRef<ManagedSessionListScope | undefined>(undefined);
   useEffect(() => {
     if (hostSessionOnly) {
       prevListScope.current = undefined;
       return;
     }
-    const scope = { provider, clientId, archiveState, listRevision };
+    const scope = {
+      provider,
+      clientId,
+      archiveState,
+      listRevision,
+      searchWorkspaceId,
+      titleQuery: listTitleQuery,
+    };
+    const searchWorkspaceChanged =
+      prevListScope.current !== undefined &&
+      prevListScope.current.searchWorkspaceId !== searchWorkspaceId;
     const { catalogChanged, preserveSessions, delayMs } =
       planManagedSessionListFetch(prevListScope.current, scope, {
         gateway,
@@ -1871,12 +1895,10 @@ function ManagedSessionsContent({
       setSessions([]);
       if (catalogChanged) setUnfilteredSessions([]);
       setSettledListQuery('');
-      setSearchMatches(EMPTY_MANAGED_SEARCH_MATCHES);
-      setSearchTruncated(false);
+      setSearchState(EMPTY_MANAGED_SEARCH_STATE);
       setListLoaded(false);
-    } else if (!listTitleQuery) {
-      setSearchMatches(EMPTY_MANAGED_SEARCH_MATCHES);
-      setSearchTruncated(false);
+    } else if (!listTitleQuery || searchWorkspaceChanged) {
+      setSearchState(EMPTY_MANAGED_SEARCH_STATE);
     }
     setNextCursor(undefined);
     setListError(undefined);
@@ -1887,6 +1909,7 @@ function ManagedSessionsContent({
         archiveState,
         query: listTitleQuery,
         useContentSearch: home || gateway,
+        workspaceId: searchWorkspaceId,
         limit: 50,
         signal: abort.signal,
       })
@@ -1898,8 +1921,10 @@ function ManagedSessionsContent({
               : mergeManagedSessionCatalog(current, page.sessions),
           );
           if (!listTitleQuery) setUnfilteredSessions(page.sessions);
-          setSearchMatches(page.searchMatches);
-          setSearchTruncated(page.truncated);
+          setSearchState({
+            matches: page.searchMatches,
+            truncated: page.truncated,
+          });
           setSettledListQuery(listTitleQuery);
           setNextCursor(page.nextCursor);
           setListLoaded(true);
@@ -1909,8 +1934,7 @@ function ManagedSessionsContent({
             if (preserveSessions) {
               setSessions([]);
               setSettledListQuery('');
-              setSearchMatches(EMPTY_MANAGED_SEARCH_MATCHES);
-              setSearchTruncated(false);
+              setSearchState(EMPTY_MANAGED_SEARCH_STATE);
             }
             setListError({
               ...(failure instanceof JavaManagedAgentHttpError
@@ -1936,6 +1960,7 @@ function ManagedSessionsContent({
     listRevision,
     archiveState,
     listTitleQuery,
+    searchWorkspaceId,
     hostSessionOnly,
     home,
   ]);
@@ -2810,10 +2835,6 @@ function ManagedSessionsContent({
   const retrySearch = useCallback(() => {
     setListRevision((current) => current + 1);
   }, []);
-  const activeManagedWorkspaceId =
-    sessionWorkspaceId === null
-      ? undefined
-      : (sessionWorkspaceId ?? workspaceId);
   const grouped = (home || gateway) && provider.workspaceBinding;
   const {
     navigationSessions,
@@ -2832,9 +2853,10 @@ function ManagedSessionsContent({
     onSelectSession: openSession,
     searchLoading: listLoading,
     searchFailed: Boolean(listError),
-    searchTruncated,
-    searchMatches,
+    searchTruncated: searchState.truncated,
+    searchMatches: searchState.matches,
     onRetrySearch: retrySearch,
+    onSearchScopeChange: setNavSearchScope,
     activeWorkspaceId: activeManagedWorkspaceId,
   });
 
@@ -4736,7 +4758,7 @@ function ManagedSessionsContent({
       onRefresh={refresh}
       query={titleQuery}
       onSearch={
-        provider.titleSearch || typeof provider.searchSessions === 'function'
+        provider.titleSearch || supportsContentSearch
           ? setTitleQuery
           : undefined
       }
@@ -4746,11 +4768,9 @@ function ManagedSessionsContent({
       searchSessions={sessions}
       unfilteredSessions={unfilteredSessions}
       settledSearchQuery={settledListQuery}
-      searchMatches={searchMatches}
-      searchTruncated={searchTruncated}
-      contentSearch={Boolean(
-        provider.contentSearch || typeof provider.searchSessions === 'function',
-      )}
+      searchMatches={searchState.matches}
+      searchTruncated={searchState.truncated}
+      contentSearch={Boolean(provider.contentSearch || supportsContentSearch)}
       workspaceLabelMap={workspaceLabelMap}
       archiveState={provider.lifecycle ? archiveState : undefined}
       onArchiveStateChange={provider.lifecycle ? setArchiveState : undefined}

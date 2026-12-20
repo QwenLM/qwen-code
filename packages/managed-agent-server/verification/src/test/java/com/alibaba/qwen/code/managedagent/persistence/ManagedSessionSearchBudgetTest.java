@@ -4,7 +4,9 @@ import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -19,6 +21,9 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import javax.sql.DataSource;
 
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.sql.ResultSet;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -27,6 +32,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -136,6 +144,144 @@ class ManagedSessionSearchBudgetTest {
         assertThat(hydrationTimedOut.truncated()).isTrue();
     }
 
+    @Test
+    void rechecksReadAccessAndArchiveStateWhenHydratingContentHits() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String workspaceId = "ws-revoke-" + UUID.randomUUID();
+        seedWorkspace(tenant, workspaceId);
+        grantWorkspace(tenant, workspaceId, "alice", "READER");
+        String sessionId = seedWorkspaceSession(
+                tenant, workspaceId, "Original title", "Body carries " + QUERY + ".", 2_000L);
+
+        // Positive control: with the grant intact, the hit hydrates with its current title.
+        SessionSearchResult allowed = search(jdbc, fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "unarchived", workspaceId, 20);
+        assertThat(allowed.hits()).hasSize(1);
+        assertThat(allowed.hits().get(0).session().sessionId()).isEqualTo(sessionId);
+        assertThat(allowed.hits().get(0).session().title()).isEqualTo("Original title");
+
+        // Revoke Alice's READER grant and rewrite the title between candidate scan and hydration.
+        AtomicBoolean intercepted = new AtomicBoolean();
+        JdbcTemplate revokingBeforeHydration = runningBefore("AND ma_session.session_id IN (", () -> {
+            intercepted.set(true);
+            jdbc.update("DELETE FROM ma_workspace_access WHERE tenant_id = ? AND workspace_id = ?"
+                            + " AND actor_id = ?",
+                    tenant, workspaceId, "alice".getBytes(StandardCharsets.UTF_8));
+            jdbc.update("UPDATE ma_session SET title = 'Secret updated title'"
+                            + " WHERE tenant_id = ? AND session_id = ?",
+                    tenant, sessionId);
+        });
+        SessionSearchResult afterRevoke = search(revokingBeforeHydration, fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "unarchived", workspaceId, 20);
+        assertThat(intercepted.get()).isTrue();
+        assertThat(afterRevoke.hits()).isEmpty();
+
+        // Also recheck archive state if the session is archived between candidate scan and hydration.
+        grantWorkspace(tenant, workspaceId, "alice", "READER");
+        AtomicBoolean archivedBeforeHydration = new AtomicBoolean();
+        JdbcTemplate archivingBeforeHydration = runningBefore("AND ma_session.session_id IN (", () -> {
+            archivedBeforeHydration.set(true);
+            jdbc.update("UPDATE ma_session SET status = 'ARCHIVED' WHERE tenant_id = ? AND session_id = ?",
+                    tenant, sessionId);
+        });
+        SessionSearchResult afterArchive = search(archivingBeforeHydration, fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "unarchived", workspaceId, 20);
+        assertThat(archivedBeforeHydration.get()).isTrue();
+        assertThat(afterArchive.hits()).isEmpty();
+        assertThat(search(jdbc, fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "archived", workspaceId, 20).hits())
+                .extracting(hit -> hit.session().sessionId())
+                .containsExactly(sessionId);
+    }
+
+    @Test
+    void skipsExternalBodyReadsWhenInlineCandidatesFillTheLimit() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String firstInline = seedSession(tenant, "Inline newest", "First " + QUERY + ".", 20_000L);
+        seedSession(tenant, "Inline second", "Second " + QUERY + ".", 19_000L);
+
+        // 32 unrelated external bodies of ~256 KiB each (over 8 MiB total) behind the inline hits.
+        String padding = "x".repeat(256 * 1024);
+        String externalNeedle = "only-in-external-body-marker";
+        String externalSession = null;
+        for (int i = 0; i < 32; i++) {
+            String text = i == 0 ? padding + " " + externalNeedle : padding;
+            String id = seedExternalSession(
+                    tenant, "External " + i, "res-ext-" + i, text, 10_000L - i);
+            if (i == 0) {
+                externalSession = id;
+            }
+        }
+
+        ExternalBodyProbe probe = new ExternalBodyProbe();
+        SessionSearchResult inlineFull = search(probe.jdbc(), fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "all", null, 1);
+        assertThat(inlineFull.hits()).extracting(hit -> hit.session().sessionId())
+                .containsExactly(firstInline);
+        assertThat(inlineFull.truncated()).isTrue();
+        assertThat(probe.resourceQueries.get()).isZero();
+        assertThat(probe.blobReadCalls.get()).isZero();
+        assertThat(probe.blobBytesRead.get()).isZero();
+
+        // Positive control: searching for a term only present in an external body does read it.
+        ExternalBodyProbe controlProbe = new ExternalBodyProbe();
+        SessionSearchResult externalHit = search(controlProbe.jdbc(), fixedClock())
+                .searchSessions(tenant, "alice", externalNeedle, "all", null, 1);
+        assertThat(externalHit.hits()).extracting(hit -> hit.session().sessionId())
+                .containsExactly(externalSession);
+        assertThat(controlProbe.blobReadCalls.get()).isGreaterThan(0);
+        assertThat(controlProbe.blobBytesRead.get()).isGreaterThanOrEqualTo(256 * 1024L);
+
+        // Even when an external candidate sorts ahead of inline hits (e.g. query "[" matches
+        // the placeholder parts_json "[]" of a newer external row), inline hits still short-circuit
+        // before any ma_resource query runs.
+        String bracketTenant = UUID.randomUUID().toString();
+        seedExternalSession(bracketTenant, "Newer external", "res-br-1", padding, 30_000L);
+        String bracketInline1 = seedSession(bracketTenant, "Bracket inline 1", "array [first]", 20_000L);
+        seedSession(bracketTenant, "Bracket inline 2", "array [second]", 10_000L);
+        ExternalBodyProbe bracketProbe = new ExternalBodyProbe();
+        SessionSearchResult bracketResult = search(bracketProbe.jdbc(), fixedClock())
+                .searchSessions(bracketTenant, "alice", "[", "all", null, 1);
+        assertThat(bracketResult.hits()).extracting(hit -> hit.session().sessionId())
+                .containsExactly(bracketInline1);
+        assertThat(bracketResult.truncated()).isTrue();
+        assertThat(bracketProbe.resourceQueries.get()).isZero();
+        assertThat(bracketProbe.blobReadCalls.get()).isZero();
+    }
+
+    @Test
+    void fetchesExternalBodiesInByteBoundedBatchesAndHonorsTotalByteBudget() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String padding = "y".repeat(128 * 1024);
+        String firstExternal = seedExternalSession(
+                tenant, "External hit 1", "res-b-1", padding + " " + QUERY, 6_000L);
+        seedExternalSession(tenant, "External hit 2", "res-b-2", padding + " " + QUERY, 5_000L);
+        for (int i = 3; i <= 6; i++) {
+            seedExternalSession(tenant, "External miss " + i, "res-b-" + i, padding, 6_000L - i * 500L);
+        }
+
+        // Batch cap 200 KiB fits one ~128 KiB body per fetch; limit=1 stops after the first two hits.
+        ExternalBodyProbe batchProbe = new ExternalBodyProbe();
+        SessionSearchResult batched = search(batchProbe.jdbc(), fixedClock(),
+                200L * 1024, 10L * 1024 * 1024)
+                .searchSessions(tenant, "alice", QUERY, "all", null, 1);
+        assertThat(batched.hits()).extracting(hit -> hit.session().sessionId())
+                .containsExactly(firstExternal);
+        assertThat(batched.truncated()).isTrue();
+        assertThat(batchProbe.blobReadCalls.get()).isEqualTo(2);
+        assertThat(batchProbe.batchBytes).hasSize(2);
+        assertThat(batchProbe.batchBytes).allSatisfy(bytes -> assertThat(bytes).isLessThanOrEqualTo(200L * 1024));
+
+        // Total byte budget 200 KiB caps a miss scan to one ~128 KiB body and flags truncation.
+        ExternalBodyProbe totalProbe = new ExternalBodyProbe();
+        SessionSearchResult budgetCapped = search(totalProbe.jdbc(), fixedClock(),
+                200L * 1024, 200L * 1024)
+                .searchSessions(tenant, "alice", "absent-needle-xyz", "all", null, 5);
+        assertThat(budgetCapped.hits()).isEmpty();
+        assertThat(budgetCapped.truncated()).isTrue();
+        assertThat(totalProbe.blobReadCalls.get()).isEqualTo(1);
+    }
+
     /** Records the query timeout the production setter puts on the real statement. */
     private JdbcTemplate observingOn(String sqlFragment, List<Integer> timeouts) {
         return observingOn(sqlFragment, timeouts, jdbc.getDataSource());
@@ -181,10 +327,77 @@ class ManagedSessionSearchBudgetTest {
         };
     }
 
+    /** Runs a callback immediately before any query carrying the SQL fragment executes. */
+    private JdbcTemplate runningBefore(String sqlFragment, Runnable action) {
+        return new ManagedSchemaJdbcTemplate(Objects.requireNonNull(jdbc.getDataSource())) {
+            @Override
+            public <T> T query(PreparedStatementCreator creator, PreparedStatementSetter setter,
+                    ResultSetExtractor<T> extractor) {
+                String sql = creator instanceof SqlProvider provider ? provider.getSql() : "";
+                if (sql != null && sql.contains(sqlFragment)) {
+                    action.run();
+                }
+                return super.query(creator, setter, extractor);
+            }
+        };
+    }
+
+    /** Counts ma_resource queries and actual ResultSet.getBytes BLOB reads per batch. */
+    private final class ExternalBodyProbe {
+        final AtomicInteger resourceQueries = new AtomicInteger();
+        final AtomicInteger blobReadCalls = new AtomicInteger();
+        final AtomicLong blobBytesRead = new AtomicLong();
+        final List<Long> batchBytes = new ArrayList<>();
+
+        JdbcTemplate jdbc() {
+            return new ManagedSchemaJdbcTemplate(Objects.requireNonNull(jdbc.getDataSource())) {
+                @Override
+                public <T> T query(PreparedStatementCreator creator, PreparedStatementSetter setter,
+                        ResultSetExtractor<T> extractor) {
+                    String sql = creator instanceof SqlProvider provider ? provider.getSql() : "";
+                    if (sql == null || !sql.contains("FROM ma_resource")) {
+                        return super.query(creator, setter, extractor);
+                    }
+                    resourceQueries.incrementAndGet();
+                    if (!sql.contains("inline_bytes")) {
+                        return super.query(creator, setter, extractor);
+                    }
+                    AtomicLong thisBatchBytes = new AtomicLong();
+                    ResultSetExtractor<T> wrapped = rs -> {
+                        ResultSet proxy = (ResultSet) Proxy.newProxyInstance(
+                                ResultSet.class.getClassLoader(),
+                                new Class<?>[] {ResultSet.class},
+                                (target, method, args) -> {
+                                    Object value = method.invoke(rs, args);
+                                    if ("getBytes".equals(method.getName()) && value instanceof byte[] bytes) {
+                                        blobReadCalls.incrementAndGet();
+                                        blobBytesRead.addAndGet(bytes.length);
+                                        thisBatchBytes.addAndGet(bytes.length);
+                                    }
+                                    return value;
+                                });
+                        return extractor.extractData(proxy);
+                    };
+                    T result = super.query(creator, setter, wrapped);
+                    batchBytes.add(thisBatchBytes.get());
+                    return result;
+                }
+            };
+        }
+    }
+
     private AgentSessionContentSearch search(JdbcTemplate template, Clock clock) {
         return new AgentSessionContentSearch(
                 new AgentStoreRows(new SdkHarnessRules(), template, objectMapper),
                 new LocalWorktreeFiles(), template, objectMapper, clock);
+    }
+
+    private AgentSessionContentSearch search(JdbcTemplate template, Clock clock,
+            long maxExternalBodyBatchBytes, long maxExternalBodyTotalBytes) {
+        return new AgentSessionContentSearch(
+                new AgentStoreRows(new SdkHarnessRules(), template, objectMapper),
+                new LocalWorktreeFiles(), template, objectMapper, clock,
+                maxExternalBodyBatchBytes, maxExternalBodyTotalBytes);
     }
 
     private static Clock fixedClock() {
@@ -223,10 +436,15 @@ class ManagedSessionSearchBudgetTest {
     }
 
     private String seedSession(String tenant, String title, String bodyText) throws Exception {
+        return seedSession(tenant, title, bodyText, 1L);
+    }
+
+    private String seedSession(String tenant, String title, String bodyText, long modifiedAt)
+            throws Exception {
         String sessionId = "session-" + UUID.randomUUID();
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, title,"
-                        + " gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', ?, 1, 1)",
-                tenant, sessionId, title);
+                        + " gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', ?, 1, ?)",
+                tenant, sessionId, title, modifiedAt);
         String parts = objectMapper.writeValueAsString(List.of(
                 new ItemPartRecord("p1", "input_text", bodyText, 1L, 1L, 1L, 1L, 1L)));
         jdbc.update("INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id,"
@@ -236,6 +454,69 @@ class ManagedSessionSearchBudgetTest {
                         + " VALUES (?, ?, 'item-1', 'turn-1', 'message', 'user', 'completed',"
                         + " '{}', 1, 1, 1, 1, 1, ?)",
                 tenant, sessionId, parts);
+        return sessionId;
+    }
+
+    private void seedWorkspace(String tenant, String workspaceId) {
+        jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
+                        + " storage_id, display_name, config_ref, policy_ref, state)"
+                        + " VALUES (?, ?, 1, ?, ?, 'config', 'policy', 'ACTIVE')",
+                tenant, workspaceId, "storage-" + workspaceId, workspaceId);
+    }
+
+    private void grantWorkspace(String tenant, String workspaceId, String actorId, String role) {
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES (?, ?, ?, ?)",
+                tenant, workspaceId, actorId.getBytes(StandardCharsets.UTF_8), role);
+    }
+
+    private String seedWorkspaceSession(String tenant, String workspaceId, String title,
+            String bodyText, long modifiedAt) throws Exception {
+        String sessionId = "session-" + UUID.randomUUID();
+        String descriptorRef = JdbcManagedWorkspaceRegistry.descriptorRef("config", "policy");
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, workspace_id,"
+                        + " workspace_generation, workspace_storage_id, cwd_relative,"
+                        + " context_config_ref, context_revision, workspace_config_ref,"
+                        + " workspace_policy_ref, agent_id, title, status, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, 1, ?, '.', ?, 1, 'config', 'policy',"
+                        + " 'qwen-code', ?, 'ACTIVE', 1, ?)",
+                tenant, sessionId, workspaceId, "storage-" + workspaceId, descriptorRef,
+                title, modifiedAt);
+        String parts = objectMapper.writeValueAsString(List.of(
+                new ItemPartRecord("p1", "input_text", bodyText, 1L, 1L, 1L, 1L, 1L)));
+        jdbc.update("INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id,"
+                        + " item_type, item_role, item_status, attributes_json,"
+                        + " first_sequence, last_sequence, gmt_create, gmt_modified,"
+                        + " revision, parts_json)"
+                        + " VALUES (?, ?, 'item-1', 'turn-1', 'message', 'user', 'completed',"
+                        + " '{}', 1, 1, 1, 1, 1, ?)",
+                tenant, sessionId, parts);
+        return sessionId;
+    }
+
+    private String seedExternalSession(String tenant, String title, String resourceId,
+            String bodyText, long modifiedAt) throws Exception {
+        String sessionId = "session-" + UUID.randomUUID();
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, title,"
+                        + " gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', ?, 1, ?)",
+                tenant, sessionId, title, modifiedAt);
+        byte[] bodyBytes = objectMapper.writeValueAsBytes(List.of(
+                new ItemPartRecord("p1", "output_text", bodyText, 1L, 1L, 1L, 1L, 1L)));
+        jdbc.update("INSERT INTO ma_resource (tenant_id, session_id, resource_id, kind,"
+                        + " schema_version, byte_length, sha256, storage_kind, inline_bytes,"
+                        + " state, gmt_create)"
+                        + " VALUES (?, ?, ?, 'managed-message-parts', 1, ?, ?, 'MYSQL_INLINE', ?,"
+                        + " 'REFERENCED', 1)",
+                tenant, sessionId, resourceId, bodyBytes.length,
+                DigestUtils.sha256Hex(bodyBytes), bodyBytes);
+        String resourceRef = ManagedIdentityRefs.resourceRef(tenant, sessionId, resourceId);
+        jdbc.update("INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id,"
+                        + " item_type, item_role, item_status, attributes_json,"
+                        + " first_sequence, last_sequence, gmt_create, gmt_modified,"
+                        + " revision, parts_json, body_resource_ref)"
+                        + " VALUES (?, ?, 'item-1', 'turn-1', 'message', 'assistant', 'completed',"
+                        + " '{}', 1, 1, 1, 1, 1, '[]', ?)",
+                tenant, sessionId, resourceRef);
         return sessionId;
     }
 }

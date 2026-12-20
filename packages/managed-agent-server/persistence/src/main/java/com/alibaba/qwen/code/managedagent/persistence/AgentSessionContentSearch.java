@@ -23,6 +23,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -37,6 +38,9 @@ import java.util.regex.Pattern;
 final class AgentSessionContentSearch {
     private static final Logger LOG = LoggerFactory.getLogger(AgentSessionContentSearch.class);
     static final int MAX_CONTENT_CANDIDATE_ROWS = 500;
+    static final long MAX_EXTERNAL_BODY_BATCH_BYTES = 2L * 1024 * 1024;
+    static final int MAX_EXTERNAL_BODY_BATCH_ROWS = 16;
+    static final long MAX_EXTERNAL_BODY_TOTAL_BYTES = 16L * 1024 * 1024;
     private static final long SEARCH_DEADLINE_MILLIS = 5_000L;
     private static final int SNIPPET_BEFORE_CHARS = 60;
     private static final int SNIPPET_AFTER_CHARS = 140;
@@ -64,17 +68,32 @@ final class AgentSessionContentSearch {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final long maxExternalBodyBatchBytes;
+    private final long maxExternalBodyTotalBytes;
 
     AgentSessionContentSearch(AgentStoreRows storeRows,
             WorktreeFiles worktreeFiles,
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             Clock clock) {
+        this(storeRows, worktreeFiles, jdbc, objectMapper, clock,
+                MAX_EXTERNAL_BODY_BATCH_BYTES, MAX_EXTERNAL_BODY_TOTAL_BYTES);
+    }
+
+    AgentSessionContentSearch(AgentStoreRows storeRows,
+            WorktreeFiles worktreeFiles,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            Clock clock,
+            long maxExternalBodyBatchBytes,
+            long maxExternalBodyTotalBytes) {
         this.storeRows = storeRows;
         this.worktreeFiles = worktreeFiles;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.maxExternalBodyBatchBytes = maxExternalBodyBatchBytes;
+        this.maxExternalBodyTotalBytes = maxExternalBodyTotalBytes;
     }
 
     SessionSearchResult searchSessions(String tenantId, String actorId,
@@ -123,7 +142,9 @@ final class AgentSessionContentSearch {
             Map<String, SessionRecord> loaded = Map.of();
             try {
                 loaded = loadSessionsByIds(
-                        tenantId, new ArrayList<>(scan.matches().keySet()), worktrees, deadlineMillis);
+                        tenantId, actorId, archiveClause, workspaceClause,
+                        filterWorkspace ? workspaceId : null,
+                        new ArrayList<>(scan.matches().keySet()), worktrees, deadlineMillis);
             } catch (QueryTimeoutException timeout) {
                 LOG.debug("Session search hydration ran out of budget for tenant {}", tenantId, timeout);
                 truncated = true;
@@ -221,77 +242,177 @@ final class AgentSessionContentSearch {
 
         boolean candidateOverflow = candidates.size() > MAX_CONTENT_CANDIDATE_ROWS;
         int scanCount = Math.min(candidates.size(), MAX_CONTENT_CANDIDATE_ROWS);
-        Map<String, String> bodies;
-        boolean bodiesTruncated = false;
-        try {
-            bodies = prefetchBodies(tenantId, candidates, scanCount, deadlineMillis);
-        } catch (QueryTimeoutException timeout) {
-            LOG.debug("Session content body read ran out of budget for tenant {}", tenantId, timeout);
-            bodies = Map.of();
-            bodiesTruncated = true;
-        }
         Pattern pattern = Pattern.compile(Pattern.quote(query),
                 Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
         Map<String, SessionSearchMatch> matches = new LinkedHashMap<>();
+        List<MessageCandidate> externalCandidates = new ArrayList<>();
         boolean truncated = false;
 
+        // Evaluate inline candidates before touching ma_resource BLOBs so
+        // inline hits that already fill the limit cost zero external reads.
         for (int i = 0; i < scanCount; i++) {
             if (clock.millis() >= deadlineMillis) {
                 truncated = true;
                 break;
             }
             MessageCandidate candidate = candidates.get(i);
+            if (candidate.bodyResourceRef() != null) {
+                externalCandidates.add(candidate);
+                continue;
+            }
             if (alreadyMatched.contains(candidate.sessionId())) {
                 continue;
             }
-            String plainText = extractPlainText(candidate, bodies);
-            if (plainText == null || plainText.isEmpty()) {
-                continue;
-            }
-            Matcher matcher = pattern.matcher(plainText);
-            if (!matcher.find()) {
-                continue;
-            }
-            if (matches.size() >= remaining) {
+            if (recordCandidateMatch(candidate, candidate.partsJson(), pattern,
+                    alreadyMatched, matches, remaining)) {
                 truncated = true;
                 break;
             }
-            alreadyMatched.add(candidate.sessionId());
-            matches.put(candidate.sessionId(), buildContentMatch(
-                    plainText, matcher.start(), matcher.end(), candidate.role()));
         }
-        if (candidateOverflow || bodiesTruncated) {
+        if (!truncated && !externalCandidates.isEmpty()) {
+            truncated = scanExternalCandidates(tenantId, externalCandidates, pattern,
+                    alreadyMatched, matches, remaining, deadlineMillis);
+        }
+        if (candidateOverflow) {
             truncated = true;
         }
         return new ContentScan(matches, truncated);
     }
 
-    private Map<String, String> prefetchBodies(String tenantId,
-            List<MessageCandidate> candidates, int scanCount, long deadlineMillis) {
-        List<ChildMessageBodyText.BodyRef> refs = new ArrayList<>();
-        for (int i = 0; i < scanCount; i++) {
-            MessageCandidate candidate = candidates.get(i);
+    private boolean scanExternalCandidates(String tenantId,
+            List<MessageCandidate> externalCandidates, Pattern pattern,
+            Set<String> alreadyMatched, Map<String, SessionSearchMatch> matches,
+            int remaining, long deadlineMillis) {
+        List<ExternalCandidate> candidates = new ArrayList<>();
+        Set<ChildMessageBodyText.BodyRef> uniqueRefs = new LinkedHashSet<>();
+        for (MessageCandidate candidate : externalCandidates) {
+            if (alreadyMatched.contains(candidate.sessionId())) {
+                continue;
+            }
             String resourceId = bodyResourceId(candidate.bodyResourceRef());
-            if (resourceId != null) {
-                refs.add(new ChildMessageBodyText.BodyRef(candidate.sessionId(), resourceId));
+            if (resourceId == null) {
+                continue;
+            }
+            ChildMessageBodyText.BodyRef ref =
+                    new ChildMessageBodyText.BodyRef(candidate.sessionId(), resourceId);
+            candidates.add(new ExternalCandidate(candidate, ref));
+            uniqueRefs.add(ref);
+        }
+        if (candidates.isEmpty()) {
+            return false;
+        }
+        if (clock.millis() >= deadlineMillis) {
+            return true;
+        }
+
+        Map<String, Long> bodyLengths;
+        try {
+            bodyLengths = ChildMessageBodyText.readBodyLengths(
+                    jdbc, tenantId, List.copyOf(uniqueRefs), statementTimeoutSeconds(deadlineMillis));
+        } catch (QueryTimeoutException timeout) {
+            LOG.debug("Session content body metadata read ran out of budget for tenant {}", tenantId, timeout);
+            return true;
+        }
+        List<ExternalCandidate> pending = new ArrayList<>(candidates.size());
+        for (ExternalCandidate item : candidates) {
+            String key = ChildMessageBodyText.bodyKey(item.ref().sessionId(), item.ref().resourceId());
+            if (bodyLengths.containsKey(key)) {
+                pending.add(item);
             }
         }
-        return ChildMessageBodyText.readBodies(
-                jdbc, tenantId, refs, statementTimeoutSeconds(deadlineMillis));
+        if (pending.isEmpty()) {
+            return false;
+        }
+
+        int cursor = 0;
+        long totalBytesRead = 0L;
+        while (cursor < pending.size()) {
+            if (clock.millis() >= deadlineMillis) {
+                return true;
+            }
+            List<ExternalCandidate> batch = new ArrayList<>();
+            List<ChildMessageBodyText.BodyRef> batchRefs = new ArrayList<>();
+            Set<String> batchKeys = new HashSet<>();
+            long batchBytes = 0L;
+            boolean budgetExhausted = false;
+            while (cursor < pending.size() && batchRefs.size() < MAX_EXTERNAL_BODY_BATCH_ROWS) {
+                ExternalCandidate item = pending.get(cursor);
+                if (alreadyMatched.contains(item.candidate().sessionId())) {
+                    cursor++;
+                    continue;
+                }
+                String key = ChildMessageBodyText.bodyKey(
+                        item.ref().sessionId(), item.ref().resourceId());
+                boolean alreadyInBatch = batchKeys.contains(key);
+                long addedBytes = alreadyInBatch ? 0L : Math.max(0L, bodyLengths.get(key));
+                if (!alreadyInBatch
+                        && addedBytes > maxExternalBodyTotalBytes - totalBytesRead - batchBytes) {
+                    budgetExhausted = true;
+                    break;
+                }
+                if (!alreadyInBatch && !batch.isEmpty()
+                        && addedBytes > maxExternalBodyBatchBytes - batchBytes) {
+                    break;
+                }
+                batch.add(item);
+                if (batchKeys.add(key)) {
+                    batchRefs.add(item.ref());
+                    batchBytes += addedBytes;
+                }
+                cursor++;
+            }
+            if (batch.isEmpty()) {
+                return budgetExhausted;
+            }
+            Map<String, String> bodies;
+            try {
+                bodies = ChildMessageBodyText.readBodies(
+                        jdbc, tenantId, batchRefs, statementTimeoutSeconds(deadlineMillis));
+            } catch (QueryTimeoutException timeout) {
+                LOG.debug("Session content body read ran out of budget for tenant {}", tenantId, timeout);
+                return true;
+            }
+            totalBytesRead += batchBytes;
+            for (ExternalCandidate item : batch) {
+                if (clock.millis() >= deadlineMillis) {
+                    return true;
+                }
+                MessageCandidate candidate = item.candidate();
+                if (alreadyMatched.contains(candidate.sessionId())) {
+                    continue;
+                }
+                String rawJson = bodies.get(ChildMessageBodyText.bodyKey(
+                        item.ref().sessionId(), item.ref().resourceId()));
+                if (recordCandidateMatch(candidate, rawJson, pattern,
+                        alreadyMatched, matches, remaining)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
-    private String extractPlainText(MessageCandidate candidate, Map<String, String> bodies) {
-        String rawJson;
-        if (candidate.bodyResourceRef() != null) {
-            String resourceId = bodyResourceId(candidate.bodyResourceRef());
-            rawJson = resourceId == null ? null
-                    : bodies.get(ChildMessageBodyText.bodyKey(candidate.sessionId(), resourceId));
-            if (rawJson == null) {
-                return null;
-            }
-        } else {
-            rawJson = candidate.partsJson();
+    private boolean recordCandidateMatch(MessageCandidate candidate, String rawJson,
+            Pattern pattern, Set<String> alreadyMatched,
+            Map<String, SessionSearchMatch> matches, int remaining) {
+        String plainText = extractPlainText(candidate.sessionId(), rawJson);
+        if (plainText == null || plainText.isEmpty()) {
+            return false;
         }
+        Matcher matcher = pattern.matcher(plainText);
+        if (!matcher.find()) {
+            return false;
+        }
+        if (matches.size() >= remaining) {
+            return true;
+        }
+        alreadyMatched.add(candidate.sessionId());
+        matches.put(candidate.sessionId(), buildContentMatch(
+                plainText, matcher.start(), matcher.end(), candidate.role()));
+        return false;
+    }
+
+    private String extractPlainText(String sessionId, String rawJson) {
         if (rawJson == null || rawJson.isEmpty()) {
             return null;
         }
@@ -299,7 +420,7 @@ final class AgentSessionContentSearch {
         try {
             parts = objectMapper.readValue(rawJson, AgentMessageProjection.PARTS_TYPE);
         } catch (IOException failure) {
-            LOG.debug("Skipping unparseable message parts for session {}", candidate.sessionId(), failure);
+            LOG.debug("Skipping unparseable message parts for session {}", sessionId, failure);
             return null;
         }
         if (parts == null || parts.isEmpty()) {
@@ -346,18 +467,22 @@ final class AgentSessionContentSearch {
         return (int) Math.max(1L, (deadlineMillis - clock.millis() + 999L) / 1_000L);
     }
 
-    private Map<String, SessionRecord> loadSessionsByIds(String tenantId,
+    private Map<String, SessionRecord> loadSessionsByIds(String tenantId, String actorId,
+            String archiveClause, String workspaceClause, String workspaceId,
             List<String> sessionIds,
             Map<String, JdbcSessionWorktreeStore.Row> worktrees, long deadlineMillis) {
-        List<Object> arguments = new ArrayList<>(sessionIds.size() + 1);
+        List<Object> arguments = new ArrayList<>(sessionIds.size() + 4);
         arguments.add(tenantId);
+        arguments.add(actorId);
+        arguments.add(actorId);
+        if (workspaceId != null) {
+            arguments.add(workspaceId);
+        }
         arguments.addAll(sessionIds);
         Map<String, SessionRecord> sessions = new HashMap<>(sessionIds.size() * 2);
         jdbc.query(
-                SESSION_SELECT_FROM
-                        + " WHERE ma_session.session_kind = 'PUBLIC'"
-                        + " AND ma_session.tenant_id = ?"
-                        + " AND ma_session.status <> 'DELETED'"
+                SESSION_SELECT_FROM + AUTHORIZED_SESSION_WHERE
+                        + archiveClause + workspaceClause
                         + " AND ma_session.session_id IN ("
                         + AgentStoreRows.placeholders(sessionIds.size()) + ")",
                 ToolPublicationRetentionStore.boundedParameters(
@@ -450,6 +575,10 @@ final class AgentSessionContentSearch {
 
     private record MessageCandidate(String sessionId, String role,
             String partsJson, String bodyResourceRef) {
+    }
+
+    private record ExternalCandidate(MessageCandidate candidate,
+            ChildMessageBodyText.BodyRef ref) {
     }
 
     private record ContentScan(Map<String, SessionSearchMatch> matches, boolean truncated) {

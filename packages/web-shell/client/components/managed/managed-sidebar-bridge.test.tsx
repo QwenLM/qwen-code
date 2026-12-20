@@ -437,6 +437,21 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
     expect(searched.nextCursor).toBeUndefined();
 
     searchSessions.mockClear();
+    await fetchManagedSessionCatalogOrSearch(provider, {
+      ...base,
+      useContentSearch: true,
+      workspaceId: 'ws-alpha',
+    });
+    expect(searchSessions).toHaveBeenCalledWith({
+      clientId: 'c1',
+      query: 'cirrus',
+      archiveState: 'unarchived',
+      workspaceId: 'ws-alpha',
+      limit: 50,
+      signal,
+    });
+
+    searchSessions.mockClear();
     listSessions.mockClear();
     const listed = await fetchManagedSessionCatalogOrSearch(provider, {
       ...base,

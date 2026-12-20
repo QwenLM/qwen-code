@@ -1115,9 +1115,13 @@ export function createJavaManagedAgentProvider(
         const response = await client.searchSessions(
           {
             query: request.query,
-            archiveState: request.archiveState,
-            workspaceId: request.workspaceId,
-            limit: request.limit,
+            ...(request.archiveState !== undefined
+              ? { archiveState: request.archiveState }
+              : {}),
+            ...(request.workspaceId
+              ? { workspaceId: request.workspaceId }
+              : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
           },
           request.signal,
         );
