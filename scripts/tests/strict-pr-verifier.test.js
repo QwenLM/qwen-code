@@ -408,6 +408,69 @@ describe('strict-pr-verifier', () => {
     },
   );
 
+  it.each([
+    ['keeps co-changed package APIs on the same base revision', false],
+    [
+      'rotates mutation candidates across packages within the shared budget',
+      true,
+    ],
+  ])('%s', async (_name, changeBehavior) => {
+    const dir = makeTempRepo();
+    const producer = 'packages/a/src/guard.ts';
+    const dependency = 'packages/b/src/flag.ts';
+    const guard = (name, extra = '') =>
+      `import { ${name} } from '../../b/src/flag.js';\nexport const ready = () => ${name}();\n${extra}`;
+    const flag = (name, value) =>
+      `export function ${name}() {\n  return ${value};\n}\n`;
+    commitFiles(
+      dir,
+      {
+        '.gitignore': 'node_modules\n',
+        'packages/a/package.json': '{"type":"module"}',
+        'packages/b/package.json': '{"type":"module"}',
+        'packages/a/vitest.config.ts': 'export default {};\n',
+        'packages/b/vitest.config.ts': 'export default {};\n',
+        [producer]: guard('oldFlag'),
+        [dependency]: flag('oldFlag', true),
+        'packages/a/src/guard.test.ts':
+          "import { expect, it } from 'vitest';\nimport { ready } from './guard.js';\nit('reads flag', () => expect(typeof ready()).toBe('boolean'));\n",
+      },
+      'base',
+    );
+    git(dir, ['checkout', '-b', 'co-changed-packages']);
+    const head = commitFiles(
+      dir,
+      {
+        [producer]: guard(
+          'newFlag',
+          'export function unused() {\n  if (Date.now() >= 2) return true;\n  return false;\n}\n',
+        ),
+        [dependency]: flag('newFlag', !changeBehavior),
+        ...(changeBehavior
+          ? {
+              'packages/b/src/flag.test.ts':
+                "import { expect, it } from 'vitest';\nimport { newFlag } from './flag.js';\nit('rejects the flag', () => expect(newFlag()).toBe(false));\n",
+            }
+          : {}),
+      },
+      'rename both sides and optionally change the flag',
+    );
+
+    const result = await verifyCheckout({
+      prKey: 'github.com/o/r#32',
+      headSha: head,
+      checkout: dir,
+      baseRefName: 'main',
+    });
+    if (changeBehavior) {
+      expect(result.status, result.evidence).toBe('passed');
+      expect(result.mutation).toContain('killed 1/2 (flag.ts:2');
+    } else {
+      expect(result.status, result.evidence).toBe('inconclusive');
+      expect(result.evidence).toContain('A/B did not diverge');
+    }
+  });
+
   it('blocks when no base ref is available instead of guessing HEAD~1', async () => {
     const dir = makeTempRepo({ linkNodeModules: false });
     commitFiles(

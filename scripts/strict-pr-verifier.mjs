@@ -1380,25 +1380,23 @@ export async function verifyCheckout(input) {
     let abDiverged = false;
     let abInterceptedAny = false;
     let abNonDivergentDesc = '';
+    const substitutions = {};
+    // Co-changed dependencies must all come from base, even across packages.
+    // The overlay only substitutes and records files the suite actually loads.
+    for (const relPath of changedProdFiles) {
+      const absPath = join(checkout, relPath);
+      if (!existsSync(absPath)) continue;
+      const canon = realpathSync(absPath);
+      const baseBlob = tryGitRaw(checkout, [
+        'show',
+        `${baseInfo.baseSha}:${relPath}`,
+      ]);
+      // Missing base blob is a real divergence sentinel, not a skip.
+      substitutions[canon] = baseBlob;
+    }
     for (const { bucket, testRelPaths, passed } of abCandidates) {
       const vitestBin = findVitestBin(checkout, bucket.pkgDir);
-      if (!vitestBin) continue;
-      const substitutions = {};
-      // The overlay records only changed files the suite actually loads.
-      const abProdFiles =
-        bucket.prodFiles.size > 0 ? bucket.prodFiles : changedProdFiles;
-      for (const relPath of abProdFiles) {
-        const absPath = join(checkout, relPath);
-        if (!existsSync(absPath)) continue;
-        const canon = realpathSync(absPath);
-        const baseBlob = tryGitRaw(checkout, [
-          'show',
-          `${baseInfo.baseSha}:${relPath}`,
-        ]);
-        // Missing base blob is a real divergence sentinel, not a skip.
-        substitutions[canon] = baseBlob;
-      }
-      if (Object.keys(substitutions).length === 0) continue;
+      if (!vitestBin || Object.keys(substitutions).length === 0) continue;
       // Prefer changed tests first (most likely to assert new HEAD behavior),
       // keeping the first A/B pass fast.
       const changedFirst = testRelPaths.filter((t) =>
@@ -1486,50 +1484,52 @@ export async function verifyCheckout(input) {
     let killed = 0;
     let firstKilled = '';
     let firstSurvived = '';
-    for (const { bucket, testRelPaths } of mutationBuckets) {
+    const owners = new Map();
+    for (const executed of mutationBuckets) {
+      for (const file of executed.bucket.prodFiles) owners.set(file, executed);
+    }
+    const candidates = extractMutationCandidates(
+      checkout,
+      baseInfo.baseSha,
+      headSha,
+      [...owners.keys()],
+    );
+    for (const candidate of candidates) {
       if (attempted >= MAX_MUTANTS || probesRun >= MAX_MUTATION_PROBES) break;
+      const { bucket, testRelPaths } = owners.get(candidate.relPath);
       const vitestBin = findVitestBin(checkout, bucket.pkgDir);
       if (!vitestBin) continue;
-      const candidates = extractMutationCandidates(
+      probesRun += 1;
+      const directTests = discoverCollocatedTests(
         checkout,
-        baseInfo.baseSha,
-        headSha,
-        [...bucket.prodFiles],
+        candidate.relPath,
+        bucket,
+        { includeTopicSplits: true },
+      ).filter((t) => testRelPaths.includes(t));
+      const mutTests =
+        directTests.length > 0
+          ? directTests.slice(0, 3)
+          : testRelPaths.slice(0, 3);
+      const t0 = Date.now();
+      logStep(`mutation ${candidate.label} on ${mutTests.length} test(s)...`);
+      const mutRun = await runVitestOverlay({
+        checkout,
+        bucket,
+        testRelPaths: mutTests,
+        vitestBin,
+        mode: 'mutate',
+        mutation: candidate,
+      });
+      logStep(
+        `mutation ${candidate.label} exit=${mutRun.code} intercepted=${mutRun.intercepted.length} (${Date.now() - t0}ms)`,
       );
-      for (const candidate of candidates) {
-        if (attempted >= MAX_MUTANTS || probesRun >= MAX_MUTATION_PROBES) break;
-        probesRun += 1;
-        const directTests = discoverCollocatedTests(
-          checkout,
-          candidate.relPath,
-          bucket,
-          { includeTopicSplits: true },
-        ).filter((t) => testRelPaths.includes(t));
-        const mutTests =
-          directTests.length > 0
-            ? directTests.slice(0, 3)
-            : testRelPaths.slice(0, 3);
-        const t0 = Date.now();
-        logStep(`mutation ${candidate.label} on ${mutTests.length} test(s)...`);
-        const mutRun = await runVitestOverlay({
-          checkout,
-          bucket,
-          testRelPaths: mutTests,
-          vitestBin,
-          mode: 'mutate',
-          mutation: candidate,
-        });
-        logStep(
-          `mutation ${candidate.label} exit=${mutRun.code} intercepted=${mutRun.intercepted.length} (${Date.now() - t0}ms)`,
-        );
-        if (mutRun.intercepted.length === 0) continue;
-        attempted += 1;
-        if (mutRun.code !== 0) {
-          killed += 1;
-          if (!firstKilled) firstKilled = candidate.label;
-        } else if (!firstSurvived) {
-          firstSurvived = candidate.label;
-        }
+      if (mutRun.intercepted.length === 0) continue;
+      attempted += 1;
+      if (mutRun.code !== 0) {
+        killed += 1;
+        if (!firstKilled) firstKilled = candidate.label;
+      } else if (!firstSurvived) {
+        firstSurvived = candidate.label;
       }
     }
     if (attempted > 0) {
