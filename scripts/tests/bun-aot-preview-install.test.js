@@ -253,6 +253,64 @@ describe.skipIf(process.platform === 'win32' || !supportsHostTarget)(
       expect(tree(classic)).toEqual(beforeClassic);
     });
 
+    it('refuses to roll back to a snapshot that fails the smoke test and keeps the live build', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-dir');
+      const target = supportsHostTarget ? hostTarget : 'linux-x64';
+
+      const archiveA = buildArchive(root, 'aot-a', {
+        version: '0.30.8-preview.0',
+        target,
+      });
+      expect(
+        runInstaller(
+          ['--archive', archiveA, '--target', target, '--dir', installDir],
+          { HOME: home },
+        ).status,
+      ).toBe(0);
+      const archiveB = buildArchive(root, 'aot-b', {
+        version: '0.30.9-preview.0',
+        target,
+      });
+      expect(
+        runInstaller(
+          ['--archive', archiveB, '--target', target, '--dir', installDir],
+          { HOME: home },
+        ).status,
+      ).toBe(0);
+
+      const snapshot = path.join(installDir, 'qwen-code.previous');
+      const liveBefore = tree(path.join(installDir, 'qwen-code'));
+
+      // Still a real executable file, so layout and manifest validation pass;
+      // only the smoke test can see that it no longer runs.
+      put(
+        path.join(snapshot, 'bin/qwen'),
+        '#!/usr/bin/env sh\nexit 70\n',
+        true,
+      );
+      const crashing = runInstaller(['--rollback', '--dir', installDir], {
+        HOME: home,
+      });
+      expect(crashing.status).not.toBe(0);
+      expect(crashing.stderr).toContain('rollback aborted');
+      expect(tree(path.join(installDir, 'qwen-code'))).toEqual(liveBefore);
+
+      put(
+        path.join(snapshot, 'bin/qwen'),
+        "#!/usr/bin/env sh\nprintf '%s\\n' 0.0.0-stale\n",
+        true,
+      );
+      const stale = runInstaller(['--rollback', '--dir', installDir], {
+        HOME: home,
+      });
+      expect(stale.status).not.toBe(0);
+      expect(stale.stderr).toContain('rollback aborted');
+      expect(tree(path.join(installDir, 'qwen-code'))).toEqual(liveBefore);
+      expect(existsSync(snapshot)).toBe(true);
+    });
+
     it('rejects bad SHA256, wrong flavor, wrong target, symlink entries, and failing smoke tests without corrupting an existing install', () => {
       const root = makeRoot();
       const home = path.join(root, 'home');

@@ -253,6 +253,15 @@ if [ "${rollback}" -eq 1 ]; then
     [ -d "${dir}/qwen-code.previous" ] ||
         fail "no previous AOT preview found at ${dir}/qwen-code.previous"
     validate_aot_tree "${dir}/qwen-code.previous" "${host_target}" ""
+    smoke_home="${work}/smoke-home"
+    mkdir -p "${smoke_home}"
+    actual_version=$(env -i HOME="${smoke_home}" PATH="/usr/bin:/bin" "${dir}/qwen-code.previous/bin/qwen" --version 2>"${work}/smoke.err") || {
+        err_detail=$(cat "${work}/smoke.err" 2>/dev/null || true)
+        fail "rollback aborted: preserved bin/qwen --version exited non-zero${err_detail:+ (${err_detail})}; current installation left unchanged"
+    }
+    actual_version=$(printf '%s' "${actual_version}" | tr -d '\r\n')
+    [ "${actual_version}" = "${m_version}" ] ||
+        fail "rollback aborted: preserved bin/qwen --version reported '${actual_version}', expected '${m_version}'; current installation left unchanged"
     stage=$(mktemp -d "${dir}/.qwen-aot-stage.XXXXXX")
     trap '' INT TERM
     if [ -d "${dir}/qwen-code" ]; then
