@@ -7,8 +7,14 @@
 import { describe, expect, it } from 'vitest';
 import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
 import { derivePrAttention } from './prAttention';
-import { prSuggestions } from './pr-suggestions';
+import {
+  derivePrSuggestionPlan,
+  isNoisePrComment,
+  prSuggestionReasons,
+  prSuggestions,
+} from './pr-suggestions';
 
+const headSha = 'a'.repeat(40);
 const observedAt = '2026-12-16T10:00:00Z';
 const stale = '2026-12-16T09:55:00Z';
 
@@ -17,7 +23,12 @@ function attention(activity: Partial<DaemonSessionPrActivity> = {}) {
     number: 1,
     url: 'https://github.com/owner/repo/pull/1',
     state: 'open',
-    activity: { observedAt, commentsObservedAt: observedAt, ...activity },
+    activity: {
+      headSha,
+      observedAt,
+      commentsObservedAt: observedAt,
+      ...activity,
+    },
   });
 }
 
@@ -44,10 +55,54 @@ describe('prSuggestions', () => {
     );
   });
 
-  it('offers only a read-only action for a fresh comment alone', () => {
-    const state = { ...attention(), hasNewComment: true };
+  it('offers only a read-only action for a fresh human comment alone', () => {
+    const state = {
+      ...attention({
+        latestComment: {
+          id: 'c1',
+          createdAt: observedAt,
+          author: 'alice',
+          excerpt: 'Please check edge case',
+        },
+      }),
+      hasNewComment: true,
+    };
     expect(prSuggestions(state, false)).toEqual(['comment']);
+    expect(prSuggestionReasons(state, false)).toEqual([
+      { kind: 'comment', author: 'alice' },
+    ]);
     expect(prSuggestions(state, true)).toEqual([]);
+  });
+
+  it('filters automated bot and release notification comments', () => {
+    for (const comment of [
+      { id: 'b1', createdAt: observedAt, author: 'github-actions[bot]' },
+      { id: 'b2', createdAt: observedAt, author: 'qwen-code-bot' },
+      { id: 'b3', createdAt: observedAt, author: 'qwen-code-review-bot' },
+      { id: 'b4', createdAt: observedAt, author: 'codecov[bot]' },
+      {
+        id: 'b5',
+        createdAt: observedAt,
+        author: 'release-user',
+        excerpt: 'Released in v0.30.5',
+      },
+    ]) {
+      expect(isNoisePrComment(comment)).toBe(true);
+      const state = {
+        ...attention({ latestComment: comment }),
+        hasNewComment: true,
+      };
+      expect(prSuggestions(state, false)).toEqual([]);
+    }
+    expect(
+      isNoisePrComment({
+        id: 'h1',
+        createdAt: observedAt,
+        author: 'reviewer',
+        excerpt: 'Could we rename this helper?',
+      }),
+    ).toBe(false);
+    expect(isNoisePrComment(undefined)).toBe(false);
   });
 
   it('ignores stale comments and threads without masking current CI', () => {
@@ -63,9 +118,148 @@ describe('prSuggestions', () => {
     ]);
   });
 
+  it('surfaces verification failures and findings matching the current head', () => {
+    const failed = attention({
+      verification: {
+        status: 'failed',
+        reason: 'blocked',
+        headSha,
+        updatedAt: observedAt,
+      },
+    });
+    expect(derivePrSuggestionPlan(failed, false)).toEqual({
+      kinds: ['verify', 'analyze', 'deep'],
+      reasons: [{ kind: 'verify', status: 'failed', reason: 'blocked' }],
+    });
+
+    const findings = attention({
+      verification: {
+        status: 'passed_with_findings',
+        reason: 'findings',
+        headSha: headSha.slice(0, 12),
+        updatedAt: observedAt,
+      },
+    });
+    expect(derivePrSuggestionPlan(findings, false)).toEqual({
+      kinds: ['verify', 'analyze', 'deep'],
+      reasons: [{ kind: 'verify', status: 'findings', reason: 'findings' }],
+    });
+
+    for (const ignored of [
+      attention({
+        verification: {
+          status: 'failed',
+          headSha: 'f'.repeat(40),
+          updatedAt: observedAt,
+        },
+      }),
+      attention({
+        verification: {
+          status: 'passed',
+          reason: 'merge_ready',
+          headSha,
+          updatedAt: observedAt,
+        },
+      }),
+      attention({
+        verification: {
+          status: 'running',
+          headSha,
+          updatedAt: observedAt,
+        },
+      }),
+      attention({
+        verification: {
+          status: 'inconclusive',
+          headSha,
+          updatedAt: observedAt,
+        },
+      }),
+    ]) {
+      expect(prSuggestions(ignored, false)).toEqual([]);
+    }
+  });
+
+  it('downgrades procedural changes_requested while CI is pending and zero fresh threads exist', () => {
+    const procedural = attention({
+      reviewDecision: 'changes_requested',
+      checks: 'pending',
+      unresolvedReviewThreads: 0,
+    });
+    expect(derivePrSuggestionPlan(procedural, false)).toEqual({
+      kinds: ['analyze'],
+      reasons: [{ kind: 'changes', threads: 0, pendingCi: true }],
+    });
+
+    const withThreads = attention({
+      reviewDecision: 'changes_requested',
+      checks: 'pending',
+      unresolvedReviewThreads: 2,
+    });
+    expect(prSuggestions(withThreads, false)).toEqual([
+      'changes',
+      'analyze',
+      'deep',
+    ]);
+
+    const staleComments = attention({
+      reviewDecision: 'changes_requested',
+      checks: 'pending',
+      commentsObservedAt: stale,
+      unresolvedReviewThreads: 0,
+    });
+    expect(prSuggestions(staleComments, false)).toEqual([
+      'changes',
+      'analyze',
+      'deep',
+    ]);
+
+    const settledCi = attention({
+      reviewDecision: 'changes_requested',
+      checks: 'passing',
+      unresolvedReviewThreads: 0,
+    });
+    expect(prSuggestions(settledCi, false)).toEqual([
+      'changes',
+      'analyze',
+      'deep',
+    ]);
+  });
+
+  it('offers behind-base sync only when clean and CI is not pending', () => {
+    const behind = attention({
+      mergeable: 'mergeable',
+      mergeStateStatus: 'behind',
+      checks: 'passing',
+    });
+    expect(derivePrSuggestionPlan(behind, false)).toEqual({
+      kinds: ['behind'],
+      reasons: [{ kind: 'behind' }],
+    });
+    expect(prSuggestions(behind, true)).toEqual([]);
+
+    const behindPending = attention({
+      mergeable: 'mergeable',
+      mergeStateStatus: 'behind',
+      checks: 'pending',
+    });
+    expect(prSuggestions(behindPending, false)).toEqual([]);
+
+    const behindWithCiFailure = attention({
+      mergeable: 'mergeable',
+      mergeStateStatus: 'behind',
+      checks: 'failing',
+    });
+    expect(prSuggestions(behindWithCiFailure, false)).toEqual([
+      'ci',
+      'analyze',
+      'deep',
+    ]);
+  });
+
   it.each([
     ['conflict', attention({ mergeable: 'conflicting' })],
-    ['ci', attention({ checks: 'failing' })],
+    ['ci', attention({ checks: 'failing', failingChecks: ['Linux build'] })],
     ['review', attention({ unresolvedReviewThreads: 2 })],
     [
       'changes',
@@ -82,6 +276,17 @@ describe('prSuggestions', () => {
       }),
     ],
     ['all', attention({ mergeable: 'conflicting', checks: 'failing' })],
+    [
+      'all',
+      attention({
+        checks: 'failing',
+        verification: {
+          status: 'failed',
+          headSha,
+          updatedAt: observedAt,
+        },
+      }),
+    ],
     ['all', { ...attention({ checks: 'failing' }), hasNewComment: true }],
   ] as const)(
     'orders %s before analysis and deep verification (case %#)',
