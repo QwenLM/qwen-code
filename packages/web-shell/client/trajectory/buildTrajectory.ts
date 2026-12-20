@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  extractToolPhaseBreakdown,
+  normalizeTranscriptTraceId,
+} from '@qwen-code/sdk-protocol';
 import type {
   DaemonTextTranscriptBlock,
   DaemonToolTranscriptBlock,
@@ -176,6 +180,10 @@ export function buildTrajectory(
         ? { firstVisibleOffsetMs: timing.firstVisibleOffsetMs }
         : {}),
     };
+    const requestTraceId =
+      timing.traceId !== undefined
+        ? normalizeTranscriptTraceId(timing.traceId)
+        : undefined;
     const row: TrajectoryRequestRow = {
       kind: 'request',
       key: uniqueKey(`req:${recordId ?? timing.responseId ?? rows.length}`),
@@ -192,6 +200,7 @@ export function buildTrajectory(
         ? { responseId: timing.responseId }
         : {}),
       ...(timing.promptId !== undefined ? { promptId: timing.promptId } : {}),
+      ...(requestTraceId !== undefined ? { traceId: requestTraceId } : {}),
     };
 
     if (subagentId !== undefined) {
@@ -257,6 +266,43 @@ export function buildTrajectory(
         : {}),
     };
     if (timing.toolStatus !== undefined) row.toolStatus = timing.toolStatus;
+    const phaseBreakdown =
+      timing.phaseBreakdown !== undefined
+        ? extractToolPhaseBreakdown(timing.phaseBreakdown)
+        : undefined;
+    if (phaseBreakdown !== undefined) row.phaseBreakdown = phaseBreakdown;
+    const traceId =
+      timing.traceId !== undefined
+        ? normalizeTranscriptTraceId(timing.traceId)
+        : undefined;
+    if (traceId !== undefined) row.traceId = traceId;
+  };
+
+  const addToolPhase = (
+    entry: Extract<TrajectoryEntry, { kind: 'toolPhase' }>,
+  ) => {
+    const row = rows[toolRowByCallId.get(entry.callId) ?? -1];
+    if (row?.kind !== 'tool' || row.depth > 0) return;
+    if (
+      entry.toolName !== undefined &&
+      row.block.toolName !== undefined &&
+      entry.toolName !== row.block.toolName &&
+      entry.toolName !==
+        resolveToolCallName(row.block.toolName, row.block.rawInput)
+    ) {
+      return;
+    }
+    if (
+      row.phaseBreakdown === undefined &&
+      entry.phaseBreakdown !== undefined
+    ) {
+      const phaseBreakdown = extractToolPhaseBreakdown(entry.phaseBreakdown);
+      if (phaseBreakdown !== undefined) row.phaseBreakdown = phaseBreakdown;
+    }
+    if (row.traceId === undefined && entry.traceId !== undefined) {
+      const traceId = normalizeTranscriptTraceId(entry.traceId);
+      if (traceId !== undefined) row.traceId = traceId;
+    }
   };
 
   const addBlock = (block: DaemonTranscriptBlock) => {
@@ -313,12 +359,23 @@ export function buildTrajectory(
   };
 
   const addTurnPhase = (
-    raw: TrajectoryTurnPhaseTimings,
+    raw: TrajectoryTurnPhaseTimings | undefined,
     turnId: string | undefined,
+    rawTraceId: string | undefined,
   ) => {
-    const phaseTimings = sanitizePhaseTimings(raw);
-    if (!phaseTimings) return;
+    const phaseTimings = raw
+      ? sanitizePhaseTimings(raw, { allowStandaloneEnvironment: true })
+      : undefined;
+    const traceId =
+      rawTraceId !== undefined
+        ? normalizeTranscriptTraceId(rawTraceId)
+        : undefined;
+    if (!phaseTimings && traceId === undefined) return;
     const active = turn ?? openTurn(true);
+    if (traceId !== undefined) {
+      active.traceId = traceId;
+    }
+    if (!phaseTimings) return;
     active.phaseTimings = active.phaseTimings
       ? { ...active.phaseTimings, ...phaseTimings }
       : phaseTimings;
@@ -383,7 +440,9 @@ export function buildTrajectory(
       }
       usageRowIndex = undefined;
     } else if (entry.kind === 'turnPhase') {
-      addTurnPhase(entry.phaseTimings, entry.turnId);
+      addTurnPhase(entry.phaseTimings, entry.turnId, entry.traceId);
+    } else if (entry.kind === 'toolPhase') {
+      addToolPhase(entry);
     } else if (entry.timing.kind === 'request') {
       addRequest(entry.timing, entry.recordId);
     } else {

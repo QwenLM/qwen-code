@@ -1272,7 +1272,11 @@ function writeManifest(packageRoot, manifest) {
       null,
       2,
     ) + '\n',
+    { mode: 0o644 },
   );
+  if (process.platform !== 'win32') {
+    fs.chmodSync(manifestPath, 0o644);
+  }
 }
 
 function createArchive(outputExtension, outputPath, cwd) {
@@ -1369,6 +1373,7 @@ export {
   TARGET_PREBUILD_DIR,
   TARGETS,
   standaloneArchiveName,
+  writeManifest,
   writeSha256Sums,
   // Exported so a test can hold the allowlist and the build's stamp together:
   // the packager aborts on any dist entry it does not know, and nothing else
