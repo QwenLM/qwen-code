@@ -13,10 +13,12 @@ import {
   TELEGRAM_API_BASE_URL,
   TELEGRAM_API_TIMEOUT_MS,
   TELEGRAM_CHAT_ID_RE,
+  filterNonEmptyTelegramChunks,
   isDefinitiveTelegramError,
   isTelegramHtmlParseError,
   redactTelegramToken,
   splitAttributedTelegramHtml,
+  splitAttributedTelegramText,
   stripTelegramHtmlToPlainText,
   type TelegramApiResponse,
   type TelegramMessage,
@@ -92,6 +94,7 @@ async function postTelegramJson(
   }
 
   const bodyBuf = Buffer.from(JSON.stringify(payload), 'utf8');
+  const abortController = new AbortController();
   let agent: HttpsProxyAgent<string> | undefined;
 
   try {
@@ -104,11 +107,17 @@ async function postTelegramJson(
       let req: http.ClientRequest;
       try {
         if (parsedProxy && targetUrl.protocol === 'https:') {
-          agent = new HttpsProxyAgent(parsedProxy);
+          // Pass the AbortSignal into HttpsProxyAgent so an unresponsive
+          // proxy CONNECT handshake closes its underlying socket on timeout
+          // instead of holding the request open indefinitely.
+          agent = new HttpsProxyAgent<'http://'>(parsedProxy, {
+            signal: abortController.signal,
+          });
           req = https.request(targetUrl, {
             method: 'POST',
             agent,
             headers,
+            signal: abortController.signal,
           });
         } else if (parsedProxy && targetUrl.protocol === 'http:') {
           headers['Host'] = targetUrl.host;
@@ -126,12 +135,14 @@ async function postTelegramJson(
             method: 'POST',
             path: targetUrl.toString(),
             headers,
+            signal: abortController.signal,
           });
         } else {
           const transport = targetUrl.protocol === 'https:' ? https : http;
           req = transport.request(targetUrl, {
             method: 'POST',
             headers,
+            signal: abortController.signal,
           });
         }
       } catch (error) {
@@ -146,11 +157,6 @@ async function postTelegramJson(
       }
 
       let settled = false;
-      const timer = setTimeout(() => {
-        req.destroy(
-          new Error(`Telegram API request timed out after ${timeoutMs}ms`),
-        );
-      }, timeoutMs);
       const done = (
         outcome:
           | { ok: true; value: TelegramHttpResponse }
@@ -162,6 +168,21 @@ async function postTelegramJson(
         if (outcome.ok) resolve(outcome.value);
         else reject(outcome.error);
       };
+      const timer = setTimeout(() => {
+        const timeoutError = sendFailure(
+          `Telegram API request timed out after ${timeoutMs}ms`,
+          false,
+          token,
+        );
+        // Settle the promise with the timeout error before aborting so a
+        // synchronous ABORT_ERR on an already-connected socket cannot mask the
+        // timeout diagnostic, while still cancelling the proxy CONNECT
+        // handshake and destroying the underlying socket immediately.
+        done({ ok: false, error: timeoutError });
+        abortController.abort(timeoutError);
+        req.destroy(timeoutError);
+        agent?.destroy();
+      }, timeoutMs);
 
       req.on('error', (error) => {
         done({
@@ -368,7 +389,9 @@ export function createManagedTelegramClient(
       }
       if (data.ok === true) {
         const rawMsgId =
-          data.result && typeof data.result === 'object'
+          data.result &&
+          typeof data.result === 'object' &&
+          !Array.isArray(data.result)
             ? (data.result as { message_id?: unknown }).message_id
             : undefined;
         return typeof rawMsgId === 'number' && Number.isSafeInteger(rawMsgId)
@@ -442,6 +465,7 @@ export function createManagedTelegramClient(
       if (
         !result ||
         typeof result !== 'object' ||
+        Array.isArray(result) ||
         typeof result.id !== 'number' ||
         !Number.isSafeInteger(result.id) ||
         result.id <= 0
@@ -482,9 +506,21 @@ export function createManagedTelegramClient(
         throw sendFailure('Telegram message text is empty.', true, token);
       }
       const html = telegramFormat(text);
-      const chunks = splitAttributedTelegramHtml(html, undefined, undefined);
+      const htmlChunks = filterNonEmptyTelegramChunks(
+        splitAttributedTelegramHtml(html, undefined, undefined),
+      );
       const toSend =
-        chunks.length > 0 ? chunks : [{ text, isHtml: false as const }];
+        htmlChunks.length > 0
+          ? htmlChunks
+          : filterNonEmptyTelegramChunks(
+              splitAttributedTelegramText(text, undefined).map((part) => ({
+                text: part,
+                isHtml: false as const,
+              })),
+            );
+      if (toSend.length === 0) {
+        throw sendFailure('Telegram message text is empty.', true, token);
+      }
 
       let firstMessageId: string | undefined;
       for (let i = 0; i < toSend.length; i++) {

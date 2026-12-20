@@ -5,9 +5,11 @@
  */
 
 import { createServer, type Server } from 'node:http';
+import net from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   TELEGRAM_MESSAGE_LIMIT,
+  filterNonEmptyTelegramChunks,
   isDefinitiveTelegramError,
   isTelegramHtmlParseError,
   stripTelegramHtmlToPlainText,
@@ -79,6 +81,19 @@ describe('telegram-protocol error helpers', () => {
     expect(
       stripTelegramHtmlToPlainText('<b>a &lt; b &amp; c &amp;lt; d</b>'),
     ).toBe('a < b & c &lt; d');
+
+    expect(
+      filterNonEmptyTelegramChunks([
+        { text: '   \n\n  ', isHtml: false },
+        { text: '<pre><code>   \n\t  </code></pre>', isHtml: true },
+        { text: '<b>   </b>', isHtml: true },
+        { text: '<b>&lt;ok&gt;</b>', isHtml: true },
+        { text: '0', isHtml: false },
+      ]),
+    ).toEqual([
+      { text: '<b>&lt;ok&gt;</b>', isHtml: true },
+      { text: '0', isHtml: false },
+    ]);
   });
 });
 
@@ -426,5 +441,125 @@ describe('createManagedTelegramClient against real local HTTP server', () => {
       message: 'Unsupported Telegram proxy protocol: socks5:',
       definitive: false,
     });
+  });
+
+  it('times out and closes the underlying socket when an HTTPS target hits a silent CONNECT proxy', async () => {
+    let connectRequests = 0;
+    let closedSockets = 0;
+    const silentProxy = net.createServer((socket) => {
+      socket.on('data', (chunk) => {
+        if (chunk.toString('utf8').startsWith('CONNECT ')) {
+          connectRequests += 1;
+        }
+      });
+      socket.on('close', () => {
+        closedSockets += 1;
+      });
+    });
+    await new Promise<void>((resolve) =>
+      silentProxy.listen(0, '127.0.0.1', resolve),
+    );
+    const proxyPort = (silentProxy.address() as net.AddressInfo).port;
+
+    try {
+      const client = createManagedTelegramClient({
+        token: TEST_TOKEN,
+        apiBaseUrl: 'https://api.telegram.org',
+        proxyUrl: `http://127.0.0.1:${proxyPort}`,
+        timeoutMs: 100,
+      });
+
+      const started = Date.now();
+      await expect(client.getUpdates()).rejects.toMatchObject({
+        message: expect.stringMatching(/timed out after 100ms/),
+        definitive: false,
+      });
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeLessThan(1000);
+
+      await expect(client.getMe()).rejects.toMatchObject({
+        message: expect.stringMatching(/timed out after 100ms/),
+        definitive: false,
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(connectRequests).toBe(2);
+      expect(closedSockets).toBe(2);
+    } finally {
+      await new Promise<void>((resolve) => silentProxy.close(() => resolve()));
+    }
+  });
+
+  it('reports a deterministic timeout error and closes the socket on a stalled direct HTTP server', async () => {
+    let closedSockets = 0;
+    const stalledServer = createServer((req, _res) => {
+      req.resume();
+      req.socket.on('close', () => {
+        closedSockets += 1;
+      });
+    });
+    servers.push(stalledServer);
+    await new Promise<void>((resolve) =>
+      stalledServer.listen(0, '127.0.0.1', resolve),
+    );
+    const port = (stalledServer.address() as net.AddressInfo).port;
+
+    const client = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl: `http://127.0.0.1:${port}`,
+      timeoutMs: 80,
+    });
+    await expect(client.getUpdates()).rejects.toMatchObject({
+      message: 'Telegram API request timed out after 80ms',
+      definitive: false,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(closedSockets).toBe(1);
+  });
+
+  it('omits whitespace-only separator and HTML code chunks before numbering so multi-chunk replies settle accepted', async () => {
+    let msgId = 700;
+    const { apiBaseUrl, requests } = await startFakeTelegram((req) => {
+      const text = String(req.body['text'] ?? '');
+      // Mirror TDLib rejecting empty or whitespace-only text (including HTML tags around whitespace).
+      const visible =
+        req.body['parse_mode'] === 'HTML' ? text.replace(/<[^>]*>/g, '') : text;
+      if (visible.trim().length === 0) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error_code: 400,
+            description: 'Bad Request: message text is empty',
+          },
+        };
+      }
+      msgId += 1;
+      return {
+        status: 200,
+        body: { ok: true, result: { message_id: msgId } },
+      };
+    });
+
+    const client = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl,
+    });
+
+    // Exact boundary case: 4096 'a' + '\n\n' + 4096 'b' previously emitted a standalone '\n\n' chunk.
+    const twoParagraphs = `${'a'.repeat(TELEGRAM_MESSAGE_LIMIT)}\n\n${'b'.repeat(TELEGRAM_MESSAGE_LIMIT)}`;
+    const res1 = await client.sendMessage('1001', twoParagraphs);
+    expect(res1).toEqual({ messageId: '701' });
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.body['text']).toBe('a'.repeat(TELEGRAM_MESSAGE_LIMIT));
+    expect(requests[1]?.body['text']).toBe('b'.repeat(TELEGRAM_MESSAGE_LIMIT));
+
+    // Whitespace-only fenced code block between two full-length paragraphs is also skipped cleanly.
+    const withBlankCodeBlock = `${'c'.repeat(TELEGRAM_MESSAGE_LIMIT)}\n\`\`\`\n   \n\`\`\`\n${'d'.repeat(TELEGRAM_MESSAGE_LIMIT)}`;
+    const res2 = await client.sendMessage('1001', withBlankCodeBlock);
+    expect(res2).toEqual({ messageId: '703' });
+    expect(requests).toHaveLength(4);
+    expect(requests[2]?.body['text']).toBe('c'.repeat(TELEGRAM_MESSAGE_LIMIT));
+    expect(requests[3]?.body['text']).toBe('d'.repeat(TELEGRAM_MESSAGE_LIMIT));
   });
 });

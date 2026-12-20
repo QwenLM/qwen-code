@@ -97,6 +97,7 @@ describe('ManagedTelegramStateStore', () => {
       version: 1,
       generation: 1,
       lastUpdateId: 0,
+      lastUpdateExpiresAt: 1700604800000,
       pending: [{ eventId: 'telegram:10', event: makeEvent('telegram:10') }],
       outbound: [{ deliveryId: 'd1', ordinal: 0, messageId: 'mid-1' }],
       recent: ['telegram:9'],
@@ -121,16 +122,26 @@ describe('ManagedTelegramStateStore', () => {
     expect(() => store.load()).toThrow(/could not be read/);
   });
 
-  it('rejects invalid lastUpdateId, over-cap arrays, and missing nested replyContext fields', () => {
+  it('rejects invalid lastUpdateId/expiry coupling, over-cap arrays, and missing nested replyContext fields', () => {
     const valid: ManagedTelegramState = {
       version: 1,
       generation: 1,
       lastUpdateId: 42,
+      lastUpdateExpiresAt: 1700604800000,
       pending: [{ eventId: 'telegram:42', event: makeEvent('telegram:42') }],
       outbound: [],
       recent: [],
     };
     expect(validManagedTelegramState(valid)).toBe(true);
+    expect(
+      validManagedTelegramState({ ...valid, lastUpdateExpiresAt: undefined }),
+    ).toBe(false);
+    expect(
+      validManagedTelegramState({ ...valid, lastUpdateId: undefined }),
+    ).toBe(false);
+    expect(
+      validManagedTelegramState({ ...valid, lastUpdateExpiresAt: -1 }),
+    ).toBe(false);
     expect(validManagedTelegramState({ ...valid, lastUpdateId: -1 })).toBe(
       false,
     );
@@ -186,5 +197,42 @@ describe('ManagedTelegramStateStore', () => {
         ],
       }),
     ).toBe(false);
+  });
+
+  it('scans sibling ledgers for the freshest unexpired entry cursor and skips corrupt files', () => {
+    const a = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-a');
+    const b = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-b');
+    const c = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-c');
+
+    a.save({
+      version: 1,
+      generation: 1,
+      lastUpdateId: 900,
+      lastUpdateExpiresAt: 1000,
+      pending: [],
+      outbound: [],
+      recent: [],
+    });
+    b.save({
+      version: 1,
+      generation: 1,
+      lastUpdateId: 77,
+      lastUpdateExpiresAt: 5000,
+      pending: [],
+      outbound: [],
+      recent: [],
+    });
+    writeFileSync(c.file, '{corrupt');
+
+    // At now=2000, A (expires 1000) is expired and ignored; B (expires 5000) wins; C is reported skipped.
+    const scan = b.entryUpdateCursor(2000);
+    expect(scan.cursor).toEqual({
+      lastUpdateId: 77,
+      lastUpdateExpiresAt: 5000,
+    });
+    expect(scan.skipped).toEqual([c.file]);
+
+    // At now=5000, both A and B are expired.
+    expect(b.entryUpdateCursor(5000).cursor).toBeUndefined();
   });
 });

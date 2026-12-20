@@ -48,11 +48,17 @@ export interface ManagedTelegramOutboundSegment {
   receipt?: ManagedReceipt;
 }
 
+export interface ManagedTelegramUpdateCursor {
+  lastUpdateId: number;
+  lastUpdateExpiresAt: number;
+}
+
 export interface ManagedTelegramState {
   version: 1;
   generation: number;
   instanceRefusals?: number;
   lastUpdateId?: number;
+  lastUpdateExpiresAt?: number;
   pending: ManagedTelegramPendingEvent[];
   outbound: ManagedTelegramOutboundSegment[];
   recent: string[];
@@ -69,6 +75,15 @@ export function validManagedTelegramState(
 ): value is ManagedTelegramState {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const state = value as ManagedTelegramState;
+  const validCursor =
+    (state.lastUpdateId === undefined &&
+      state.lastUpdateExpiresAt === undefined) ||
+    (typeof state.lastUpdateId === 'number' &&
+      Number.isSafeInteger(state.lastUpdateId) &&
+      state.lastUpdateId >= 0 &&
+      typeof state.lastUpdateExpiresAt === 'number' &&
+      Number.isSafeInteger(state.lastUpdateExpiresAt) &&
+      state.lastUpdateExpiresAt >= 0);
   return (
     state.version === 1 &&
     Number.isSafeInteger(state.generation) &&
@@ -76,8 +91,7 @@ export function validManagedTelegramState(
     (state.instanceRefusals === undefined ||
       (Number.isSafeInteger(state.instanceRefusals) &&
         state.instanceRefusals >= 0)) &&
-    (state.lastUpdateId === undefined ||
-      (Number.isSafeInteger(state.lastUpdateId) && state.lastUpdateId >= 0)) &&
+    validCursor &&
     Array.isArray(state.pending) &&
     state.pending.length <= MANAGED_TELEGRAM_PENDING_LIMIT &&
     state.pending.every(
@@ -168,5 +182,54 @@ export class ManagedTelegramStateStore extends ManagedLedgerStore<ManagedTelegra
       label: 'Telegram',
       validate: validManagedTelegramState,
     });
+  }
+
+  /**
+   * Scan every registration ledger beneath this entry lock for the freshest
+   * unexpired Telegram update cursor. Telegram's `getUpdates` queue belongs to
+   * the bot rather than the control-plane registration, so adopting the
+   * entry's cursor prevents a registration switch (e.g. a new `--channel-id`)
+   * from re-consuming an unconfirmed update while keeping `pending` and
+   * `outbound` ledgers strictly isolated per registration.
+   */
+  entryUpdateCursor(now: number): {
+    cursor?: ManagedTelegramUpdateCursor;
+    skipped: string[];
+  } {
+    let best: ManagedTelegramUpdateCursor | undefined;
+    const { skipped } = this.scanSiblingLedgers((parsed) => {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return;
+      }
+      const record = parsed as {
+        lastUpdateId?: unknown;
+        lastUpdateExpiresAt?: unknown;
+      };
+      if (
+        typeof record.lastUpdateId !== 'number' ||
+        !Number.isSafeInteger(record.lastUpdateId) ||
+        record.lastUpdateId < 0 ||
+        typeof record.lastUpdateExpiresAt !== 'number' ||
+        !Number.isSafeInteger(record.lastUpdateExpiresAt) ||
+        record.lastUpdateExpiresAt < 0
+      ) {
+        return;
+      }
+      if (now >= record.lastUpdateExpiresAt) {
+        return;
+      }
+      if (
+        !best ||
+        record.lastUpdateExpiresAt > best.lastUpdateExpiresAt ||
+        (record.lastUpdateExpiresAt === best.lastUpdateExpiresAt &&
+          record.lastUpdateId > best.lastUpdateId)
+      ) {
+        best = {
+          lastUpdateId: record.lastUpdateId,
+          lastUpdateExpiresAt: record.lastUpdateExpiresAt,
+        };
+      }
+    });
+    return { cursor: best, skipped };
   }
 }

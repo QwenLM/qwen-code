@@ -17,6 +17,12 @@ export const TELEGRAM_API_BASE_URL = 'https://api.telegram.org';
 export const TELEGRAM_API_TIMEOUT_MS = 15_000;
 export const TELEGRAM_MESSAGE_LIMIT = 4096;
 export const TELEGRAM_CHAT_ID_RE = /^-?\d+$/;
+/**
+ * Telegram Bot API resets `update_id` to a random value after at least a week
+ * with no new updates, so persisted update cursors expire after 7 days of
+ * inactivity instead of permanently blocking smaller post-idle IDs.
+ */
+export const TELEGRAM_UPDATE_CURSOR_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const NON_DEFINITIVE_TELEGRAM_CODES: ReadonlySet<number> = new Set([
   401, 407, 408, 429,
@@ -160,15 +166,35 @@ export function escapeTelegramHtml(value: string): string {
     .replaceAll('>', '&gt;');
 }
 
-export function stripTelegramHtmlToPlainText(html: string): string {
-  const stripped = html
+export function extractTelegramHtmlVisibleText(html: string): string {
+  return html
     .replace(/<[^>]*>/g, '')
     .replaceAll('&lt;', '<')
     .replaceAll('&gt;', '>')
     .replaceAll('&quot;', '"')
     .replaceAll('&#39;', "'")
     .replaceAll('&amp;', '&');
+}
+
+export function stripTelegramHtmlToPlainText(html: string): string {
+  const stripped = extractTelegramHtmlVisibleText(html);
   return stripped.trim().length > 0 ? stripped : html;
+}
+
+/**
+ * Remove chunks that carry no visible text (such as whitespace-only separator
+ * chunks or whitespace-only HTML code blocks), because TDLib rejects empty or
+ * whitespace-only messages with HTTP 400.
+ */
+export function filterNonEmptyTelegramChunks(
+  chunks: ReadonlyArray<{ text: string; isHtml: boolean }>,
+): Array<{ text: string; isHtml: boolean }> {
+  return chunks.filter((chunk) => {
+    const visible = chunk.isHtml
+      ? extractTelegramHtmlVisibleText(chunk.text)
+      : chunk.text;
+    return visible.trim().length > 0;
+  });
 }
 
 export function splitAttributedTelegramHtml(

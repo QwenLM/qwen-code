@@ -23,6 +23,7 @@ import type {
 } from '@qwen-code/channel-base';
 import {
   TELEGRAM_CHAT_ID_RE,
+  TELEGRAM_UPDATE_CURSOR_TTL_MS,
   deriveTelegramBotIdentityKey,
   redactTelegramToken,
   type TelegramUpdate,
@@ -210,6 +211,7 @@ export class ManagedTelegramAdapter {
         outbound: [],
         recent: [],
       };
+      this.reconcileEntryCursor(this.state);
       this.driver.rearmStallIfHeld(this.state);
       this.persist();
       this.abort = new AbortController();
@@ -219,6 +221,8 @@ export class ManagedTelegramAdapter {
       const me = await this.deps.getMe();
       if (
         !me ||
+        typeof me !== 'object' ||
+        Array.isArray(me) ||
         typeof me.id !== 'number' ||
         !Number.isSafeInteger(me.id) ||
         me.id <= 0
@@ -301,7 +305,11 @@ export class ManagedTelegramAdapter {
       {
         resolveTarget: (delivery) => {
           const context =
-            delivery.replyContext as Partial<TelegramReplyContext> | null;
+            delivery.replyContext &&
+            typeof delivery.replyContext === 'object' &&
+            !Array.isArray(delivery.replyContext)
+              ? (delivery.replyContext as Partial<TelegramReplyContext>)
+              : null;
           const chatId = context?.chatId;
           if (
             typeof chatId !== 'string' ||
@@ -324,7 +332,7 @@ export class ManagedTelegramAdapter {
               outcome: 'accepted',
               ordinal: segment.ordinal,
               providerMessageId,
-              acceptedAt: (this.deps.now ?? Date.now)(),
+              acceptedAt: this.now(),
             };
           } catch (error) {
             const definitive = (error as TelegramSendFailure).definitive;
@@ -337,9 +345,63 @@ export class ManagedTelegramAdapter {
     );
   }
 
+  private now(): number {
+    return (this.deps.now ?? Date.now)();
+  }
+
+  private reconcileEntryCursor(state: ManagedTelegramState): void {
+    const now = this.now();
+    const { cursor: siblingCursor, skipped } =
+      this.store.entryUpdateCursor(now);
+    if (skipped.length > 0) {
+      this.log(
+        `Managed Telegram skipped ${skipped.length} unreadable sibling ledger(s) while checking the entry update cursor.`,
+      );
+    }
+
+    const ownFresh =
+      state.lastUpdateId !== undefined &&
+      state.lastUpdateExpiresAt !== undefined &&
+      now < state.lastUpdateExpiresAt;
+
+    if (!ownFresh) {
+      if (state.lastUpdateId !== undefined) {
+        state.recent = [];
+      }
+      if (siblingCursor) {
+        state.lastUpdateId = siblingCursor.lastUpdateId;
+        state.lastUpdateExpiresAt = siblingCursor.lastUpdateExpiresAt;
+      } else {
+        state.lastUpdateId = undefined;
+        state.lastUpdateExpiresAt = undefined;
+      }
+      return;
+    }
+
+    if (
+      siblingCursor &&
+      (siblingCursor.lastUpdateExpiresAt > state.lastUpdateExpiresAt! ||
+        (siblingCursor.lastUpdateExpiresAt === state.lastUpdateExpiresAt! &&
+          siblingCursor.lastUpdateId > state.lastUpdateId!))
+    ) {
+      state.lastUpdateId = siblingCursor.lastUpdateId;
+      state.lastUpdateExpiresAt = siblingCursor.lastUpdateExpiresAt;
+    }
+  }
+
   private async pollInbound(state: ManagedTelegramState): Promise<boolean> {
+    const pollNow = this.now();
+    const cursorExpired =
+      state.lastUpdateId !== undefined &&
+      (state.lastUpdateExpiresAt === undefined ||
+        pollNow >= state.lastUpdateExpiresAt);
+    const effectiveLastUpdateId = cursorExpired
+      ? undefined
+      : state.lastUpdateId;
     const offset =
-      state.lastUpdateId !== undefined ? state.lastUpdateId + 1 : undefined;
+      effectiveLastUpdateId !== undefined
+        ? effectiveLastUpdateId + 1
+        : undefined;
     let updates: TelegramUpdate[];
     try {
       updates = await this.deps.getUpdates(offset);
@@ -359,6 +421,7 @@ export class ManagedTelegramAdapter {
       if (
         !raw ||
         typeof raw !== 'object' ||
+        Array.isArray(raw) ||
         typeof raw.update_id !== 'number' ||
         !Number.isSafeInteger(raw.update_id) ||
         raw.update_id < 0
@@ -372,11 +435,13 @@ export class ManagedTelegramAdapter {
     validUpdates.sort((a, b) => a.update_id - b.update_id);
 
     const previousLastUpdateId = state.lastUpdateId;
+    const previousLastUpdateExpiresAt = state.lastUpdateExpiresAt;
     const previousPending = state.pending;
     const previousRecent = state.recent;
 
-    let nextLastUpdateId = state.lastUpdateId;
+    let nextLastUpdateId = effectiveLastUpdateId;
     let nextPending = state.pending;
+    const nextRecent = cursorExpired ? [] : state.recent;
     let changed = false;
     let stagedAny = false;
 
@@ -394,7 +459,7 @@ export class ManagedTelegramAdapter {
       }
 
       const msg = update.message;
-      if (!msg || typeof msg !== 'object') {
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
         this.log(
           `Managed Telegram update ${update.update_id} has no message; skipped.`,
         );
@@ -405,7 +470,7 @@ export class ManagedTelegramAdapter {
 
       if (
         msg.from?.is_bot === true ||
-        (msg.from !== undefined && String(msg.from.id) === this.botId)
+        (msg.from?.id !== undefined && String(msg.from.id) === this.botId)
       ) {
         this.log(
           `Managed Telegram update ${update.update_id} is from a bot; skipped.`,
@@ -464,7 +529,7 @@ export class ManagedTelegramAdapter {
 
       const eventId = `telegram:${update.update_id}`;
       if (
-        state.recent.includes(eventId) ||
+        nextRecent.includes(eventId) ||
         nextPending.some((entry) => entry.eventId === eventId)
       ) {
         nextLastUpdateId = update.update_id;
@@ -503,7 +568,12 @@ export class ManagedTelegramAdapter {
     if (!changed) return false;
 
     state.lastUpdateId = nextLastUpdateId;
+    state.lastUpdateExpiresAt =
+      nextLastUpdateId !== undefined
+        ? this.now() + TELEGRAM_UPDATE_CURSOR_TTL_MS
+        : undefined;
     state.pending = nextPending;
+    state.recent = nextRecent;
     try {
       this.persist();
       this.loggedPersistFailure = false;
@@ -511,6 +581,7 @@ export class ManagedTelegramAdapter {
       // Roll back every field touched by this poll batch so the next tick
       // re-fetches from the prior offset and loses zero messages.
       state.lastUpdateId = previousLastUpdateId;
+      state.lastUpdateExpiresAt = previousLastUpdateExpiresAt;
       state.pending = previousPending;
       state.recent = previousRecent;
       if (!this.loggedPersistFailure) {
