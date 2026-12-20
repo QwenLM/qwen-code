@@ -372,7 +372,10 @@ describe('Managed runtime publication gates', () => {
       'Verify the executable JAR and publication profile',
     ).run;
     expect(verification).toContain(
-      'qwen-managed-agent-server-${CLI_VERSION}-exec.jar',
+      'runtime_jar="packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-${CLI_VERSION}-exec.jar"',
+    );
+    expect(verification).toContain(
+      'if [[ ! -f "${runtime_jar}" ]]; then runtime_jar="packages/managed-agent-server/server/target/qwen-managed-agent-server-${CLI_VERSION}-exec.jar"; fi',
     );
     expect(verification).toContain(
       'Main-Class: org.springframework.boot.loader.launch.JarLauncher',

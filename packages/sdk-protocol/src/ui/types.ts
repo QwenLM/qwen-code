@@ -234,6 +234,7 @@ export interface DaemonUiUserShellResultEvent extends DaemonUiEventBase {
   signal?: number | string | null;
   aborted?: boolean;
   timedOut?: boolean;
+  truncated?: boolean;
   error?: string;
 }
 
