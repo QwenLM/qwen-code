@@ -68,12 +68,16 @@ class ManagedQqTokenManager {
     this.cache = undefined;
   }
 
-  async getToken(): Promise<string> {
+  async getToken(signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted) {
+      throw sendFailure('QQ access token request aborted.', false);
+    }
     if (this.cache && this.now() < this.cache.expiresAt) {
       return this.cache.token;
     }
     let resp: Response;
     try {
+      const timeout = AbortSignal.timeout(QQ_API_TIMEOUT_MS);
       resp = await fetch(this.tokenUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -81,7 +85,7 @@ class ManagedQqTokenManager {
           appId: this.appId,
           clientSecret: this.appSecret,
         }),
-        signal: AbortSignal.timeout(QQ_API_TIMEOUT_MS),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -172,6 +176,7 @@ export function createManagedQqSender(
   messageId: string,
   replyMsgId?: string,
   msgSeq?: number,
+  signal?: AbortSignal,
 ) => Promise<QqSendResult> {
   const apiBase = (
     options.apiBaseUrl ?? getApiBase(Boolean(options.sandbox))
@@ -192,7 +197,11 @@ export function createManagedQqSender(
     _messageId: string,
     replyMsgId?: string,
     msgSeq?: number,
+    signal?: AbortSignal,
   ): Promise<QqSendResult> => {
+    if (signal?.aborted) {
+      throw sendFailure('QQ sendMessage aborted.', false);
+    }
     if (!QQ_OPENID_RE.test(openId)) {
       throw sendFailure('QQ openId is invalid.', true);
     }
@@ -207,12 +216,18 @@ export function createManagedQqSender(
 
     let firstProviderMessageId: string | undefined;
     for (let i = 0; i < chunks.length; i++) {
-      const token = await tokenManager.getToken().catch((err) => {
+      if (signal?.aborted) {
+        throw sendFailure('QQ sendMessage aborted.', false);
+      }
+      const token = await tokenManager.getToken(signal).catch((err) => {
         if (i > 0 && err instanceof Error) {
           throw sendFailure(err.message, false);
         }
         throw err;
       });
+      if (signal?.aborted) {
+        throw sendFailure('QQ sendMessage aborted.', false);
+      }
       const payload: Record<string, unknown> = {
         content: chunks[i]!,
         msg_type: 0,
@@ -224,6 +239,7 @@ export function createManagedQqSender(
 
       let resp: Response;
       try {
+        const timeout = AbortSignal.timeout(QQ_API_TIMEOUT_MS);
         resp = await fetch(
           `${apiBase}/v2/users/${encodeURIComponent(openId)}/messages`,
           {
@@ -233,7 +249,7 @@ export function createManagedQqSender(
               'Content-Type': 'application/json',
             },
             body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(QQ_API_TIMEOUT_MS),
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
           },
         );
       } catch (error) {
@@ -248,6 +264,9 @@ export function createManagedQqSender(
       }
 
       const rawBody = await resp.text().catch(() => '');
+      if (signal?.aborted) {
+        throw sendFailure('QQ sendMessage aborted.', false);
+      }
       if (!resp.ok) {
         const code = parseQQErrorCode(rawBody);
         if (
@@ -280,8 +299,10 @@ export function createManagedQqSender(
       }
 
       // Require a parseable JSON object (with absent or zero `code`/`err_code`)
-      // before marking the chunk accepted: truncated 200 or non-JSON proxy
-      // answers stay unknown rather than silently settling an undelivered reply.
+      // carrying a non-empty message `id` before marking the chunk accepted:
+      // truncated 200, non-JSON proxy answers, or error-shaped objects without
+      // a provider message id stay unknown rather than silently settling an
+      // undelivered reply.
       let data: unknown;
       try {
         data = JSON.parse(rawBody);
@@ -319,12 +340,15 @@ export function createManagedQqSender(
           false,
         );
       }
-      if (
-        i === 0 &&
-        typeof record.id === 'string' &&
-        record.id.trim().length > 0
-      ) {
-        firstProviderMessageId = record.id.trim();
+      const providerId = typeof record.id === 'string' ? record.id.trim() : '';
+      if (!providerId) {
+        throw sendFailure(
+          'QQ sendMessage response missing a provider message id',
+          false,
+        );
+      }
+      if (i === 0) {
+        firstProviderMessageId = providerId;
       }
     }
 
@@ -451,8 +475,14 @@ export function createManagedQqStreamClient(
       signal: AbortSignal.timeout(QQ_API_TIMEOUT_MS),
     });
     const rawBody = await resp.text().catch(() => '');
+    const errorCode = parseQQErrorCode(rawBody);
+    if (
+      resp.status === 401 ||
+      (errorCode !== undefined && QQ_INVALID_TOKEN_CODES.has(errorCode))
+    ) {
+      tokenManager.evict();
+    }
     if (!resp.ok) {
-      if (resp.status === 401) tokenManager.evict();
       throw new Error(`QQ Bot gateway request failed (HTTP ${resp.status})`);
     }
     let data: unknown;
@@ -461,10 +491,22 @@ export function createManagedQqStreamClient(
     } catch {
       throw new Error('QQ Bot gateway response was not valid JSON');
     }
-    const url =
+    const record =
       data && typeof data === 'object' && !Array.isArray(data)
-        ? (data as { url?: unknown }).url
+        ? (data as Record<string, unknown>)
         : undefined;
+    const bodyCode = record?.['code'] ?? record?.['err_code'];
+    if (
+      typeof bodyCode === 'number' &&
+      Number.isFinite(bodyCode) &&
+      QQ_INVALID_TOKEN_CODES.has(bodyCode)
+    ) {
+      tokenManager.evict();
+    }
+    if (bodyCode !== undefined && bodyCode !== 0) {
+      throw new Error(`QQ Bot gateway refused: code ${String(bodyCode)}`);
+    }
+    const url = record?.['url'];
     if (typeof url !== 'string' || !url.trim()) {
       throw new Error('QQ Bot gateway response missing WebSocket URL');
     }
@@ -740,6 +782,7 @@ export function createManagedQqDeps(
         messageId: string,
         replyMsgId?: string,
         msgSeq?: number,
+        signal?: AbortSignal,
       ) => Promise<QqSendResult>)
     | undefined;
 
@@ -788,11 +831,18 @@ export function createManagedQqDeps(
         onEvent,
       );
     },
-    sendMessage: async (openId, text, messageId, replyMsgId, msgSeq) => {
+    sendMessage: async (
+      openId,
+      text,
+      messageId,
+      replyMsgId,
+      msgSeq,
+      signal,
+    ) => {
       if (!activeSender) {
         throw sendFailure('QQ sender is not initialized.', false);
       }
-      return activeSender(openId, text, messageId, replyMsgId, msgSeq);
+      return activeSender(openId, text, messageId, replyMsgId, msgSeq, signal);
     },
     lock: (directory, onCompromised) =>
       acquireManagedChannelLock(directory, onCompromised),

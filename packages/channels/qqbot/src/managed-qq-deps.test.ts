@@ -270,6 +270,117 @@ describe('createManagedQqSender against real local HTTP server', () => {
     });
   });
 
+  it('requires a non-empty provider message id on every chunk response and stays unknown otherwise', async () => {
+    const { apiBaseUrl, tokenUrl, count, requests } = await startFakeQqHttp(
+      (req, c) => {
+        if (req.url.includes('/getAppAccessToken')) {
+          return {
+            status: 200,
+            body: { access_token: 'tok-ids', expires_in: 7200 },
+          };
+        }
+        switch (c.send) {
+          case 1:
+            return {
+              status: 200,
+              body: { error: 'upstream unavailable' },
+            };
+          case 2:
+            return { status: 200, body: { id: 'ok1' } };
+          case 3:
+            return { status: 200, body: { success: false } };
+          default:
+            return { status: 200, body: { id: '   ' } };
+        }
+      },
+    );
+    const send = createManagedQqSender({
+      appId: '102000001',
+      appSecret: 'sec-1',
+      apiBaseUrl,
+      tokenUrl,
+      chunkLimit: 10,
+    });
+
+    // Single chunk: HTTP 200 without a message id must stay unknown.
+    await expect(send(ALICE_OPENID, 'hello', 'm-single')).rejects.toMatchObject(
+      {
+        definitive: false,
+      },
+    );
+    // Two chunks: chunk 0 has id 'ok1', final chunk lacks id -> whole segment unknown.
+    await expect(
+      send(ALICE_OPENID, '1234567890abcdefgh', 'm-multi'),
+    ).rejects.toMatchObject({
+      definitive: false,
+    });
+    // Blank id is likewise not success evidence.
+    await expect(
+      send(ALICE_OPENID, 'hello', 'm-blank-id'),
+    ).rejects.toMatchObject({
+      definitive: false,
+    });
+    expect(count.send).toBe(4);
+    expect(requests.filter((r) => r.url.includes('/v2/users/'))).toHaveLength(
+      4,
+    );
+  });
+
+  it('evicts the cached token when /gateway rejects it with invalid-token codes on HTTP 400 or HTTP 200', async () => {
+    let mode: '400-code' | '200-code' | '401' = '400-code';
+    let tokenCalls = 0;
+    const gatewayAuths: Array<string | undefined> = [];
+    const { apiBaseUrl, tokenUrl } = await startFakeQqHttp((req) => {
+      if (req.url.includes('/getAppAccessToken')) {
+        tokenCalls += 1;
+        return {
+          status: 200,
+          body: { access_token: `gw-tok-${tokenCalls}`, expires_in: 7200 },
+        };
+      }
+      if (req.url.includes('/gateway')) {
+        const auth = req.headers['authorization'];
+        gatewayAuths.push(typeof auth === 'string' ? auth : undefined);
+        if (mode === '400-code') {
+          return {
+            status: 400,
+            body: { code: 11244, message: 'token invalid' },
+          };
+        }
+        if (mode === '200-code') {
+          return { status: 200, body: { code: 11244 } };
+        }
+        return { status: 401, body: {} };
+      }
+      return { status: 404, body: {} };
+    });
+
+    for (const nextMode of ['400-code', '200-code', '401'] as const) {
+      mode = nextMode;
+      tokenCalls = 0;
+      gatewayAuths.length = 0;
+      const client = createManagedQqStreamClient(
+        {
+          appId: '102000001',
+          appSecret: 'sec-1',
+          apiBaseUrl,
+          tokenUrl,
+        },
+        () => {},
+      );
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await expect(client.connect()).rejects.toThrow();
+      }
+      client.disconnect();
+      expect(tokenCalls).toBe(3);
+      expect(gatewayAuths).toEqual([
+        'QQBot gw-tok-1',
+        'QQBot gw-tok-2',
+        'QQBot gw-tok-3',
+      ]);
+    }
+  });
+
   it('enforces production validateGatewayUrl when gatewayUrl override is not supplied', async () => {
     const { apiBaseUrl, tokenUrl } = await startFakeQqHttp((req) => {
       if (req.url.includes('/getAppAccessToken')) {

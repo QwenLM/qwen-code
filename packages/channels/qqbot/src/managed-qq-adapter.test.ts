@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createServer } from 'node:http';
 import {
   mkdirSync,
   mkdtempSync,
@@ -28,6 +29,7 @@ import {
   type ManagedQqStreamEvent,
   type QqSendFailure,
 } from './managed-qq-adapter.js';
+import { createManagedQqDeps } from './managed-qq-deps.js';
 import {
   MANAGED_QQ_PENDING_LIMIT,
   MANAGED_QQ_REPLY_SEQ_LIMIT,
@@ -36,6 +38,14 @@ import {
 const ALICE_OPENID = '0123456789ABCDEF0123456789ABCDEF';
 const MALLORY_OPENID = 'FEDCBA9876543210FEDCBA9876543210';
 const SECRET_VALUE = 'super-secret-qq-credential-never-log';
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
 
 function makeC2CEvent(
   id: string,
@@ -167,7 +177,9 @@ describe('ManagedQqAdapter', () => {
       sendMessage: async (openId, text, messageId, replyMsgId, msgSeq) => {
         if (sendFail) throw sendFail;
         sent.push({ openId, text, messageId, replyMsgId, msgSeq });
-        return nextProviderId ? { providerMessageId: nextProviderId } : {};
+        return {
+          providerMessageId: nextProviderId ?? `qq-prov-${sent.length}`,
+        };
       },
       lock: async (_dir, onCompromised) => {
         triggerCompromise = onCompromised;
@@ -381,6 +393,17 @@ describe('ManagedQqAdapter', () => {
       },
       segments: [{ ordinal: 0, segmentId: 's0', text: 'nope' }],
     });
+    // Allowed senderId with a different openId must also be rejected without sending.
+    plane.outbox.push({
+      deliveryId: 'd-sender-mismatch',
+      replyContext: {
+        openId: MALLORY_OPENID,
+        senderId: ALICE_OPENID,
+        appId: '102000001',
+        replyMsgId: 'inbound-3',
+      },
+      segments: [{ ordinal: 0, segmentId: 's0', text: 'nope' }],
+    });
 
     await adapter.tick();
     expect(sent.map((s) => ({ text: s.text, msgSeq: s.msgSeq }))).toEqual([
@@ -406,6 +429,7 @@ describe('ManagedQqAdapter', () => {
       },
       { deliveryId: 'd-wrong-app', receipt: { outcome: 'rejected' } },
       { deliveryId: 'd-bad-openid', receipt: { outcome: 'rejected' } },
+      { deliveryId: 'd-sender-mismatch', receipt: { outcome: 'rejected' } },
     ]);
 
     // Persisted replySeq tracks the monotonic counter across deliveries.
@@ -449,6 +473,23 @@ describe('ManagedQqAdapter', () => {
 
     // Transient receipt failure leaves outbound entry and replays without re-sending.
     setSendFail(undefined);
+    // Accepted requires the provider message id; a blank id stays unknown.
+    setProviderId('');
+    plane.outbox.push({
+      deliveryId: 'd-no-provider-id',
+      replyContext: {
+        openId: ALICE_OPENID,
+        senderId: ALICE_OPENID,
+        appId: '102000001',
+      },
+      segments: [{ ordinal: 0, segmentId: 's0', text: 'w' }],
+    });
+    await adapter.tick();
+    expect(plane.receipts.at(-1)).toEqual({
+      deliveryId: 'd-no-provider-id',
+      receipt: { outcome: 'unknown' },
+    });
+    setProviderId(undefined);
     const sendsBefore = sent.length;
     plane.refuseReceipt = { status: 503 };
     plane.outbox.push({
@@ -587,4 +628,151 @@ describe('ManagedQqAdapter', () => {
     ]);
     await second.adapter.disconnect();
   });
+
+  it('stops sending when lock ownership is lost while fetching the access token', async () => {
+    const result = await runLockLossScenario('token');
+    expect(result.sendBodies).toHaveLength(0);
+    expect(result.receipts).toEqual([
+      { deliveryId: 'd-lock-token', receipt: { outcome: 'unknown' } },
+    ]);
+    expect(result.state.outbound).toHaveLength(1);
+    expect(result.state.outbound[0].receipt).toBeUndefined();
+  });
+
+  it('stops remaining chunks when lock ownership is lost during the first chunk send', async () => {
+    const result = await runLockLossScenario('chunk');
+    expect(result.sendBodies).toHaveLength(1);
+    expect(result.sendBodies[0]).toMatchObject({
+      content: '1234567890',
+      msg_id: 'reply-chunk',
+      msg_seq: 1,
+    });
+    expect(result.receipts).toEqual([
+      { deliveryId: 'd-lock-chunk', receipt: { outcome: 'unknown' } },
+    ]);
+    expect(result.state.outbound).toHaveLength(1);
+    expect(result.state.outbound[0].receipt).toBeUndefined();
+  });
+
+  async function runLockLossScenario(scenario: 'token' | 'chunk'): Promise<{
+    sendBodies: Array<Record<string, unknown>>;
+    receipts: Array<{ deliveryId: string; receipt: ManagedReceipt }>;
+    state: {
+      outbound: Array<{ deliveryId: string; receipt?: ManagedReceipt }>;
+    };
+  }> {
+    const sendBodies: Array<Record<string, unknown>> = [];
+    const tokenStarted = deferred();
+    const tokenRelease = deferred();
+    const chunkStarted = deferred();
+    const chunkRelease = deferred();
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        const url = req.url ?? '';
+        const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        const respond = (status: number, value: unknown) => {
+          if (res.writableEnded || res.destroyed) return;
+          try {
+            res.writeHead(status, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(value));
+          } catch {
+            // The aborted client closed its socket.
+          }
+        };
+        if (url.includes('/getAppAccessToken')) {
+          tokenStarted.resolve();
+          void (
+            scenario === 'token' ? tokenRelease.promise : Promise.resolve()
+          ).then(() =>
+            respond(200, { access_token: 'tok-abort', expires_in: 7200 }),
+          );
+          return;
+        }
+        if (url.includes('/v2/users/')) {
+          sendBodies.push(body);
+          chunkStarted.resolve();
+          void chunkRelease.promise.then(() =>
+            respond(200, { id: `qq-chunk-${sendBodies.length}` }),
+          );
+          return;
+        }
+        respond(404, {});
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const plane = new FakeControlPlane();
+      const settings = {
+        appId: '102000001',
+        appSecret: SECRET_VALUE,
+        sandbox: false,
+      };
+      const realDeps = createManagedQqDeps({
+        settings,
+        apiBaseUrl: base,
+        tokenUrl: `${base}/app/getAppAccessToken`,
+        chunkLimit: 10,
+        log: () => {},
+      });
+      let compromise!: () => void;
+      const deps: ManagedQqAdapterDeps = {
+        ...realDeps,
+        createStreamClient: () => ({
+          connect: vi.fn(async () => undefined),
+          disconnect: vi.fn(),
+        }),
+        lock: async (_dir, onCompromised) => {
+          compromise = onCompromised;
+          return async () => {};
+        },
+      };
+      const adapter = new ManagedQqAdapter({
+        name: 'qq-main',
+        cwd,
+        config: {
+          type: 'qq',
+          appID: '102000001',
+          appSecret: SECRET_VALUE,
+          allowedUsers: [ALICE_OPENID],
+        },
+        controlPlane: plane,
+        deps,
+        pollLoop: false,
+      });
+      await adapter.connect();
+      plane.outbox.push({
+        deliveryId: `d-lock-${scenario}`,
+        replyContext: {
+          openId: ALICE_OPENID,
+          senderId: ALICE_OPENID,
+          appId: '102000001',
+          replyMsgId: `reply-${scenario}`,
+        },
+        segments: [{ ordinal: 0, segmentId: 's0', text: '1234567890abcdefgh' }],
+      });
+      const tickPromise = adapter.tick();
+      if (scenario === 'token') {
+        await tokenStarted.promise;
+        compromise();
+        tokenRelease.resolve();
+      } else {
+        await chunkStarted.promise;
+        compromise();
+        chunkRelease.resolve();
+      }
+      await tickPromise;
+      await adapter.disconnect();
+      const state = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
+      return { sendBodies, receipts: plane.receipts, state };
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
 });

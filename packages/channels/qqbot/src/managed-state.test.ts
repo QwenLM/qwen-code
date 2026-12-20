@@ -33,6 +33,7 @@ import {
 } from './qq-protocol.js';
 
 const ALICE_OPENID = '0123456789ABCDEF0123456789ABCDEF';
+const MALLORY_OPENID = 'FEDCBA9876543210FEDCBA9876543210';
 
 function makeEvent(id: string) {
   return {
@@ -334,6 +335,58 @@ describe('ManagedQqStateStore', () => {
                 senderId: ALICE_OPENID,
                 appId: '',
               },
+            },
+          },
+        ],
+      }),
+    ).toBe(false);
+
+    // replyContext.senderId must equal replyContext.openId and event.senderId.
+    expect(
+      validManagedQqState({
+        ...valid,
+        pending: [
+          {
+            eventId: 'qq:m1',
+            event: {
+              ...makeEvent('qq:m1'),
+              replyContext: {
+                ...makeEvent('qq:m1').replyContext,
+                senderId: MALLORY_OPENID,
+              },
+            },
+          },
+        ],
+      }),
+    ).toBe(false);
+
+    expect(
+      validManagedQqState({
+        ...valid,
+        pending: [
+          {
+            eventId: 'qq:m1',
+            event: {
+              ...makeEvent('qq:m1'),
+              replyContext: {
+                ...makeEvent('qq:m1').replyContext,
+                openId: MALLORY_OPENID,
+              },
+            },
+          },
+        ],
+      }),
+    ).toBe(false);
+
+    expect(
+      validManagedQqState({
+        ...valid,
+        pending: [
+          {
+            eventId: 'qq:m1',
+            event: {
+              ...makeEvent('qq:m1'),
+              senderId: MALLORY_OPENID,
             },
           },
         ],

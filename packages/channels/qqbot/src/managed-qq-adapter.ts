@@ -103,6 +103,7 @@ export interface ManagedQqAdapterDeps {
     messageId: string,
     replyMsgId?: string,
     msgSeq?: number,
+    signal?: AbortSignal,
   ) => Promise<QqSendResult | void>;
   readonly lock: (
     directory: string,
@@ -392,13 +393,16 @@ export class ManagedQqAdapter {
       resolveTarget: (delivery) => {
         const context = delivery.replyContext as Partial<QqReplyContext> | null;
         const openId = context?.openId;
+        const senderId = context?.senderId;
         const appId = context?.appId;
         const replyMsgId = context?.replyMsgId;
         if (
           typeof openId !== 'string' ||
           !QQ_OPENID_RE.test(openId) ||
+          typeof senderId !== 'string' ||
+          senderId !== openId ||
           appId !== this.settings.appId ||
-          !isManagedSenderAllowed(this.policy, context?.senderId ?? '') ||
+          !isManagedSenderAllowed(this.policy, senderId) ||
           (replyMsgId !== undefined &&
             (typeof replyMsgId !== 'string' || replyMsgId.trim().length === 0))
         ) {
@@ -446,20 +450,23 @@ export class ManagedQqAdapter {
             prepared.messageId,
             target.replyMsgId,
             prepared.msgSeq,
+            this.abort?.signal,
           );
           const candidateId = result?.providerMessageId?.trim();
-          const providerMessageId =
-            candidateId && candidateId.length <= 512
-              ? candidateId
-              : prepared.messageId;
+          if (!candidateId || candidateId.length > 512) {
+            // Never fabricate a local UUID as a QQ provider message id: an
+            // accepted receipt without the provider's identity is ambiguous.
+            return { outcome: 'unknown' };
+          }
           return {
             outcome: 'accepted',
             ordinal: segment.ordinal,
-            providerMessageId,
+            providerMessageId: candidateId,
             acceptedAt: (this.deps.now ?? Date.now)(),
           };
         } catch (error) {
-          const definitive = (error as QqSendFailure).definitive;
+          const definitive =
+            (error as QqSendFailure | null | undefined)?.definitive === true;
           return definitive ? { outcome: 'rejected' } : { outcome: 'unknown' };
         }
       },

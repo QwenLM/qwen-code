@@ -125,7 +125,8 @@ export function validManagedQqState(value: unknown): value is ManagedQqState {
         typeof rc.openId === 'string' &&
         QQ_OPENID_RE.test(rc.openId) &&
         typeof rc.senderId === 'string' &&
-        rc.senderId.length > 0 &&
+        rc.senderId === rc.openId &&
+        rc.senderId === ev.senderId &&
         typeof rc.appId === 'string' &&
         rc.appId.length > 0 &&
         (rc.replyMsgId === undefined ||
