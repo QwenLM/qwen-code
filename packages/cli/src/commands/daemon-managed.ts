@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
+import type { Argv } from 'yargs';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import {
   getGlobalQwenDirLite,
@@ -18,6 +19,7 @@ import {
   isProcessAlive,
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryManagedLocalApprovalMode,
+  type DaemonDiscoveryManagedLocalDatabaseEngine,
   type DaemonDiscoveryRecord,
 } from '../serve/daemon-discovery.js';
 import {
@@ -26,6 +28,16 @@ import {
   processStartTime,
 } from '../serve/daemon-identity.js';
 import { isLoopbackBind } from '../serve/loopback-binds.js';
+import {
+  MANAGED_LOCAL_DB_PASSWORD_ENV,
+  MANAGED_LOCAL_DB_PASSWORD_FILE_ENV,
+  MANAGED_LOCAL_DB_URL_ENV,
+  MANAGED_LOCAL_DB_USERNAME_ENV,
+  resolveManagedLocalDatabaseConfig,
+  validateAndFormatMySqlJdbcUrl,
+  type ManagedLocalDatabaseCliInput,
+  type ResolveManagedLocalDatabaseDeps,
+} from '../serve/managed-local-database.js';
 
 export const MANAGED_START_TIMEOUT_MS = 120_000;
 export const MANAGED_START_READY_TIMEOUT_MS = 120_000;
@@ -61,7 +73,25 @@ const MANAGED_LOG_FILENAMES: Readonly<Record<ManagedDaemonLogSource, string>> =
     harness: 'harness.log',
   };
 
-export interface ManagedStartOptionInput {
+export const MANAGED_DB_PASSWORD_ARGV_WARNING =
+  '--managed-db-password is visible in this shell process list; prefer QWEN_MANAGED_LOCAL_DB_PASSWORD or --managed-db-password-file.';
+
+export interface ManagedDatabaseCliOptionInput {
+  'managed-db-url'?: string | string[];
+  'managed-db-username'?: string | string[];
+  'managed-db-password'?: string | string[];
+  'managed-db-password-file'?: string | string[];
+}
+
+export interface ValidatedManagedDatabaseCliOptions {
+  databaseUrl?: string;
+  databaseUsername?: string;
+  databasePassword?: string;
+  databasePasswordFile?: string;
+  databaseDisplayTarget?: string;
+}
+
+export interface ManagedStartOptionInput extends ManagedDatabaseCliOptionInput {
   managed?: boolean;
   'managed-data-dir'?: string | string[];
   'managed-approval-mode'?: string | string[];
@@ -80,6 +110,11 @@ export type ManagedStartOptionValidation =
       managedDataDir?: string;
       effectiveDataDir: string;
       managedApprovalMode?: DaemonDiscoveryManagedLocalApprovalMode;
+      databaseUrl?: string;
+      databaseUsername?: string;
+      databasePassword?: string;
+      databasePasswordFile?: string;
+      databaseDisplayTarget?: string;
     }
   | { error: string };
 
@@ -91,6 +126,7 @@ export interface ManagedRestartPlanResult {
   startArgs?: string[];
   workspaces?: string[];
   env?: NodeJS.ProcessEnv;
+  managedDatabaseCli?: ManagedLocalDatabaseCliInput;
 }
 
 export type ManagedLogResolution =
@@ -170,6 +206,216 @@ export function canonicalizeManagedDataDirForMatch(directory: string): string {
   }
 }
 
+const MANAGED_DB_FLAGS = [
+  ['managed-db-url', '--managed-db-url'],
+  ['managed-db-username', '--managed-db-username'],
+  ['managed-db-password', '--managed-db-password'],
+  ['managed-db-password-file', '--managed-db-password-file'],
+] as const;
+
+export function hasAnyManagedDatabaseCliOption(
+  input: ManagedDatabaseCliOptionInput,
+): string | undefined {
+  for (const [key, flag] of MANAGED_DB_FLAGS) {
+    if (input[key] !== undefined) return flag;
+  }
+  return undefined;
+}
+
+export function validateManagedDatabaseCliOptions(
+  argv: ManagedDatabaseCliOptionInput,
+  options: {
+    requireManaged: boolean;
+    notManagedMessage: (flag: string) => string;
+    cwd?: string;
+  },
+): { ok: true; value: ValidatedManagedDatabaseCliOptions } | { error: string } {
+  for (const [key, flag] of MANAGED_DB_FLAGS) {
+    if (Array.isArray(argv[key])) {
+      return { error: `pass ${flag} once.` };
+    }
+  }
+  const rawUrl = argv['managed-db-url'] as string | undefined;
+  const rawUsername = argv['managed-db-username'] as string | undefined;
+  const rawPassword = argv['managed-db-password'] as string | undefined;
+  const rawPasswordFile = argv['managed-db-password-file'] as
+    | string
+    | undefined;
+
+  if (!options.requireManaged) {
+    const firstFlag = hasAnyManagedDatabaseCliOption(argv);
+    if (firstFlag) {
+      return { error: options.notManagedMessage(firstFlag) };
+    }
+    return { ok: true, value: {} };
+  }
+
+  for (const [raw, flag] of [
+    [rawUrl, '--managed-db-url'],
+    [rawUsername, '--managed-db-username'],
+    [rawPassword, '--managed-db-password'],
+    [rawPasswordFile, '--managed-db-password-file'],
+  ] as const) {
+    if (raw !== undefined && raw.includes('\0')) {
+      return { error: `${flag} must not contain NUL bytes.` };
+    }
+  }
+  if (rawUrl !== undefined && rawUrl.trim().length === 0) {
+    return { error: '--managed-db-url must not be empty.' };
+  }
+  if (rawUsername !== undefined && rawUsername.trim().length === 0) {
+    return { error: '--managed-db-username must not be empty.' };
+  }
+  if (rawPasswordFile !== undefined && rawPasswordFile.trim().length === 0) {
+    return { error: '--managed-db-password-file must not be empty.' };
+  }
+  if (rawPassword !== undefined && rawPasswordFile !== undefined) {
+    return {
+      error:
+        '--managed-db-password and --managed-db-password-file cannot be used together.',
+    };
+  }
+
+  let databaseUrl: string | undefined;
+  let databaseDisplayTarget: string | undefined;
+  if (rawUrl !== undefined) {
+    try {
+      const validated = validateAndFormatMySqlJdbcUrl(rawUrl.trim());
+      databaseUrl = validated.url;
+      databaseDisplayTarget = validated.displayTarget;
+    } catch (error) {
+      return {
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  const cwd = options.cwd ?? process.cwd();
+  const databaseUsername =
+    rawUsername !== undefined ? rawUsername.trim() : undefined;
+  const databasePasswordFile =
+    rawPasswordFile !== undefined
+      ? resolveConfigPathLite(rawPasswordFile.trim(), cwd)
+      : undefined;
+
+  return {
+    ok: true,
+    value: {
+      ...(databaseUrl !== undefined ? { databaseUrl } : {}),
+      ...(databaseUsername !== undefined ? { databaseUsername } : {}),
+      ...(rawPassword !== undefined ? { databasePassword: rawPassword } : {}),
+      ...(databasePasswordFile !== undefined ? { databasePasswordFile } : {}),
+      ...(databaseDisplayTarget !== undefined ? { databaseDisplayTarget } : {}),
+    },
+  };
+}
+
+export function resolveManagedDatabaseEnvPasswordFile(
+  value: string | undefined,
+  cwd: string = process.cwd(),
+): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return '';
+  if (
+    trimmed === '~' ||
+    trimmed.startsWith('~/') ||
+    trimmed.startsWith('~\\')
+  ) {
+    return trimmed;
+  }
+  return isFullyQualifiedPath(trimmed) ? trimmed : path.resolve(cwd, trimmed);
+}
+
+/**
+ * Prepares `env` for a detached managed-local child: resolves relative
+ * `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE` against the caller's cwd, passes any
+ * CLI `--managed-db-password` through `QWEN_MANAGED_LOCAL_DB_PASSWORD` instead
+ * of child argv, and drops superseded env password sources.
+ */
+export function applyManagedDatabaseChildEnv(
+  env: NodeJS.ProcessEnv,
+  cli: ManagedLocalDatabaseCliInput,
+  cwd: string = process.cwd(),
+): void {
+  const envFile = resolveManagedDatabaseEnvPasswordFile(
+    env[MANAGED_LOCAL_DB_PASSWORD_FILE_ENV],
+    cwd,
+  );
+  if (envFile !== undefined) {
+    env[MANAGED_LOCAL_DB_PASSWORD_FILE_ENV] = envFile;
+  }
+  if (cli.databasePassword !== undefined) {
+    env[MANAGED_LOCAL_DB_PASSWORD_ENV] = cli.databasePassword;
+    delete env[MANAGED_LOCAL_DB_PASSWORD_FILE_ENV];
+  } else if (cli.databasePasswordFile !== undefined) {
+    delete env[MANAGED_LOCAL_DB_PASSWORD_ENV];
+    delete env[MANAGED_LOCAL_DB_PASSWORD_FILE_ENV];
+  }
+}
+
+export function addManagedDatabaseOptions<T>(yargs: Argv<T>): Argv<T> {
+  return yargs
+    .option('managed-db-url', {
+      type: 'string',
+      requiresArg: true,
+      describe:
+        'MySQL JDBC URL for --managed (for example jdbc:mysql://127.0.0.1:3306/qwen_managed_agent)',
+    })
+    .option('managed-db-username', {
+      type: 'string',
+      requiresArg: true,
+      describe: 'MySQL username for --managed when a MySQL URL is configured',
+    })
+    .option('managed-db-password', {
+      type: 'string',
+      requiresArg: true,
+      describe:
+        'MySQL password for --managed; prefer QWEN_MANAGED_LOCAL_DB_PASSWORD or --managed-db-password-file',
+    })
+    .option('managed-db-password-file', {
+      type: 'string',
+      requiresArg: true,
+      describe:
+        'Path to an owner-only file containing the MySQL password for --managed',
+    }) as Argv<T>;
+}
+
+export function appendManagedDatabaseStartArgs(
+  childArgs: string[],
+  options: {
+    managedDbUrl?: string;
+    managedDbUsername?: string;
+    managedDbPasswordFile?: string;
+  },
+): void {
+  if (options.managedDbUrl !== undefined) {
+    childArgs.push('--managed-db-url', options.managedDbUrl);
+  }
+  if (options.managedDbUsername !== undefined) {
+    childArgs.push('--managed-db-username', options.managedDbUsername);
+  }
+  if (options.managedDbPasswordFile !== undefined) {
+    childArgs.push('--managed-db-password-file', options.managedDbPasswordFile);
+  }
+}
+
+export async function prepareManagedStartChildEnv(
+  env: NodeJS.ProcessEnv,
+  managedConfig: Extract<ManagedStartOptionValidation, { managed: true }>,
+  token: string | undefined,
+  deps: ResolveManagedLocalDatabaseDeps = {},
+): Promise<void> {
+  if (token === undefined) {
+    // An inherited empty/whitespace QWEN_SERVER_TOKEN would make
+    // `serve --managed` fail explicit-token validation instead of reusing
+    // `state.json`'s persisted loopback publicToken.
+    delete env['QWEN_SERVER_TOKEN'];
+  }
+  applyManagedDatabaseChildEnv(env, managedConfig);
+  await resolveManagedLocalDatabaseConfig(managedConfig, { ...deps, env });
+}
+
 export function validateManagedStartOptions(
   argv: ManagedStartOptionInput,
   env: Readonly<NodeJS.ProcessEnv> = process.env,
@@ -183,6 +429,11 @@ export function validateManagedStartOptions(
   if (Array.isArray(rawApprovalMode)) {
     return { error: 'pass --managed-approval-mode once.' };
   }
+  const dbCheck = validateManagedDatabaseCliOptions(argv, {
+    requireManaged: argv.managed === true,
+    notManagedMessage: (flag) => `${flag} requires --managed.`,
+    cwd,
+  });
   if (!argv.managed) {
     if (rawDataDir !== undefined) {
       return { error: '--managed-data-dir requires --managed.' };
@@ -193,7 +444,13 @@ export function validateManagedStartOptions(
     if (argv['managed-only'] === true) {
       return { error: '--managed-only requires --managed.' };
     }
+    if ('error' in dbCheck) {
+      return dbCheck;
+    }
     return { managed: false };
+  }
+  if ('error' in dbCheck) {
+    return dbCheck;
   }
 
   if (!argv.web) {
@@ -237,6 +494,7 @@ export function validateManagedStartOptions(
       ...(explicit !== undefined ? { managedDataDir: explicit } : {}),
       effectiveDataDir: effective,
       ...(managedApprovalMode !== undefined ? { managedApprovalMode } : {}),
+      ...dbCheck.value,
     };
   } catch (error) {
     return {
@@ -481,11 +739,20 @@ export function formatManagedStartSummary(
   const modeLabel = managedLocal.managedOnly
     ? 'managed-local (managed-only)'
     : 'managed-local';
+  const dbDetail =
+    managedLocal.databaseEngine === 'mysql'
+      ? managedLocal.databaseTarget
+        ? `db=mysql(${managedLocal.databaseTarget})`
+        : 'db=mysql'
+      : managedLocal.databaseEngine === 'h2'
+        ? 'db=h2'
+        : undefined;
   const modeDetails = [
     modeLabel,
     ...(managedLocal.approvalMode
       ? [`approval=${managedLocal.approvalMode}`]
       : []),
+    ...(dbDetail ? [dbDetail] : []),
     ...(managedLocal.dataDirectory
       ? [`data=${managedLocal.dataDirectory}`]
       : []),
@@ -505,7 +772,7 @@ export function formatManagedStartSummary(
 
 export function buildManagedLocalRestartPlan(
   record: DaemonDiscoveryRecord,
-  options: {
+  options: ManagedDatabaseCliOptionInput & {
     token?: string;
     web?: boolean;
     requireAuth?: boolean;
@@ -514,6 +781,7 @@ export function buildManagedLocalRestartPlan(
   command: string,
   prefix: readonly string[],
   baseEnv: NodeJS.ProcessEnv,
+  cwd: string = process.cwd(),
 ): ManagedRestartPlanResult {
   if (options.web === false) {
     return {
@@ -531,7 +799,40 @@ export function buildManagedLocalRestartPlan(
     return { error: '--token must not be empty.' };
   }
 
+  const dbCheck = validateManagedDatabaseCliOptions(options, {
+    requireManaged: true,
+    notManagedMessage: (flag) =>
+      `${flag} is only supported when restarting a managed-local daemon.`,
+    cwd,
+  });
+  if ('error' in dbCheck) {
+    return { error: dbCheck.error };
+  }
+  const dbCli = dbCheck.value;
   const managedLocal = record.managedLocal!;
+  if (
+    managedLocal.databaseEngine === 'h2' &&
+    hasAnyManagedDatabaseCliOption(options) !== undefined
+  ) {
+    return {
+      error:
+        `port ${record.port} is bound to embedded H2 storage and cannot restart with --managed-db-*; ` +
+        'stop it and start a dedicated --managed-data-dir for MySQL.',
+    };
+  }
+  if (
+    managedLocal.databaseEngine === 'mysql' &&
+    managedLocal.databaseTarget &&
+    dbCli.databaseDisplayTarget &&
+    dbCli.databaseDisplayTarget !== managedLocal.databaseTarget
+  ) {
+    return {
+      error:
+        `--managed-db-url targets "${dbCli.databaseDisplayTarget}", ` +
+        `but port ${record.port} is bound to "${managedLocal.databaseTarget}".`,
+    };
+  }
+
   const managedOnly = managedLocal.managedOnly === true;
   let workspaces: string[] | undefined;
   if (!managedOnly) {
@@ -565,6 +866,9 @@ export function buildManagedLocalRestartPlan(
       '--token is visible in this shell process list; prefer QWEN_SERVER_TOKEN.',
     );
   }
+  if (dbCli.databasePassword !== undefined) {
+    notices.push(MANAGED_DB_PASSWORD_ARGV_WARNING);
+  }
   notices.push(
     'restarting a managed-local daemon: continuing an active Managed Session may wait for its previous SQL writer lease to expire (60s default).',
   );
@@ -579,6 +883,7 @@ export function buildManagedLocalRestartPlan(
   } else {
     delete env['QWEN_SERVER_TOKEN'];
   }
+  applyManagedDatabaseChildEnv(env, dbCli, cwd);
 
   const stopArgs = [...prefix, 'daemon', 'stop', '--port', String(record.port)];
   if (options.force) stopArgs.push('--force');
@@ -600,6 +905,15 @@ export function buildManagedLocalRestartPlan(
   if (managedLocal.approvalMode !== undefined) {
     startArgs.push('--managed-approval-mode', managedLocal.approvalMode);
   }
+  if (dbCli.databaseUrl !== undefined) {
+    startArgs.push('--managed-db-url', dbCli.databaseUrl);
+  }
+  if (dbCli.databaseUsername !== undefined) {
+    startArgs.push('--managed-db-username', dbCli.databaseUsername);
+  }
+  if (dbCli.databasePasswordFile !== undefined) {
+    startArgs.push('--managed-db-password-file', dbCli.databasePasswordFile);
+  }
   if (managedOnly) {
     startArgs.push('--managed-only');
   } else {
@@ -611,6 +925,21 @@ export function buildManagedLocalRestartPlan(
     }
   }
 
+  const managedDatabaseCli: ManagedLocalDatabaseCliInput = {
+    ...(dbCli.databaseUrl !== undefined
+      ? { databaseUrl: dbCli.databaseUrl }
+      : {}),
+    ...(dbCli.databaseUsername !== undefined
+      ? { databaseUsername: dbCli.databaseUsername }
+      : {}),
+    ...(dbCli.databasePassword !== undefined
+      ? { databasePassword: dbCli.databasePassword }
+      : {}),
+    ...(dbCli.databasePasswordFile !== undefined
+      ? { databasePasswordFile: dbCli.databasePasswordFile }
+      : {}),
+  };
+
   return {
     notices,
     command,
@@ -618,7 +947,147 @@ export function buildManagedLocalRestartPlan(
     startArgs,
     ...(workspaces !== undefined ? { workspaces } : {}),
     env,
+    ...(Object.keys(managedDatabaseCli).length > 0
+      ? { managedDatabaseCli }
+      : {}),
   };
+}
+
+const MAX_STORAGE_META_READ_BYTES = 64 * 1024;
+
+interface ExpectedManagedDatabaseBinding {
+  engine: DaemonDiscoveryManagedLocalDatabaseEngine;
+  target?: string;
+}
+
+async function readExpectedDatabaseBindingFromDataDir(
+  dataDir: string,
+): Promise<ExpectedManagedDatabaseBinding | undefined> {
+  if (!dataDir || dataDir.includes('\0') || !isFullyQualifiedPath(dataDir)) {
+    return undefined;
+  }
+  let realDataDir: string;
+  try {
+    const dirStat = await fsp.lstat(dataDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      return undefined;
+    }
+    realDataDir = await fsp.realpath(dataDir);
+  } catch {
+    return undefined;
+  }
+  const metaPath = path.join(realDataDir, 'storage-meta.json');
+  try {
+    const opened = await openNoFollowRegularFile(metaPath);
+    if (opened.ok) {
+      try {
+        if (opened.stat.size <= MAX_STORAGE_META_READ_BYTES) {
+          const parsed: unknown = JSON.parse(
+            await opened.handle.readFile({ encoding: 'utf8' }),
+          );
+          if (isRecord(parsed)) {
+            if (parsed['databaseEngine'] === 'mysql') {
+              const rawTarget = parsed['databaseTarget'];
+              const target =
+                typeof rawTarget === 'string' && rawTarget.trim().length > 0
+                  ? rawTarget.trim()
+                  : undefined;
+              return { engine: 'mysql', ...(target ? { target } : {}) };
+            }
+            if (parsed['databaseEngine'] === 'h2') {
+              return { engine: 'h2' };
+            }
+          }
+        }
+      } finally {
+        await opened.handle.close().catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore unreadable or malformed metadata; fall through to H2 file check.
+  }
+  try {
+    const h2File = path.join(realDataDir, 'database', 'managed.mv.db');
+    const h2Stat = await fsp.lstat(h2File);
+    if (!h2Stat.isSymbolicLink() && h2Stat.isFile()) {
+      return { engine: 'h2' };
+    }
+  } catch {
+    // No legacy H2 file present.
+  }
+  return undefined;
+}
+
+function hasAnyManagedDatabaseEnvVar(
+  env: Readonly<NodeJS.ProcessEnv> | undefined,
+): boolean {
+  if (!env) return false;
+  return (
+    (env[MANAGED_LOCAL_DB_URL_ENV]?.trim().length ?? 0) > 0 ||
+    (env[MANAGED_LOCAL_DB_USERNAME_ENV]?.trim().length ?? 0) > 0 ||
+    (env[MANAGED_LOCAL_DB_PASSWORD_ENV]?.length ?? 0) > 0 ||
+    (env[MANAGED_LOCAL_DB_PASSWORD_FILE_ENV]?.trim().length ?? 0) > 0
+  );
+}
+
+/**
+ * Validates that a `qwen daemon restart` against a managed-local daemon has
+ * compatible database configuration before stopping the live daemon.
+ */
+export async function validateManagedLocalRestartDatabase(
+  record: DaemonDiscoveryRecord,
+  plan: ManagedRestartPlanResult,
+  deps: ResolveManagedLocalDatabaseDeps = {},
+): Promise<void> {
+  const managedLocal = record.managedLocal;
+  if (!managedLocal?.enabled) return;
+
+  const expected: ExpectedManagedDatabaseBinding | undefined =
+    managedLocal.databaseEngine !== undefined
+      ? {
+          engine: managedLocal.databaseEngine,
+          ...(managedLocal.databaseTarget
+            ? { target: managedLocal.databaseTarget }
+            : {}),
+        }
+      : managedLocal.dataDirectory
+        ? await readExpectedDatabaseBindingFromDataDir(
+            managedLocal.dataDirectory,
+          )
+        : undefined;
+
+  const cli = plan.managedDatabaseCli ?? {};
+  const hasCli = Object.keys(cli).length > 0;
+  const env = deps.env ?? plan.env ?? {};
+  if (!expected && !hasCli && !hasAnyManagedDatabaseEnvVar(env)) {
+    return;
+  }
+
+  const resolved = await resolveManagedLocalDatabaseConfig(cli, {
+    ...deps,
+    env,
+  });
+
+  if (expected?.engine === 'mysql') {
+    if (resolved.engine !== 'mysql') {
+      const targetSuffix = expected.target ? ` (${expected.target})` : '';
+      throw new Error(
+        `restarting MySQL-backed managed-local daemon on port ${record.port}${targetSuffix} requires MySQL configuration via --managed-db-url, ${MANAGED_LOCAL_DB_URL_ENV}, or managed.database settings.`,
+      );
+    }
+    if (expected.target && resolved.displayTarget !== expected.target) {
+      throw new Error(
+        `configured MySQL target "${resolved.displayTarget}" does not match port ${record.port}'s bound target "${expected.target}".`,
+      );
+    }
+    return;
+  }
+
+  if (expected?.engine === 'h2' && resolved.engine === 'mysql') {
+    throw new Error(
+      `port ${record.port} is bound to embedded H2 storage and cannot restart into MySQL (${resolved.displayTarget}); stop it and start a dedicated --managed-data-dir for MySQL.`,
+    );
+  }
 }
 
 const MANAGED_OPS_DETAIL_TIMEOUT_MS = 2_500;
@@ -785,6 +1254,24 @@ function isManagedLocalOpsStatus(
     }
   }
 
+  const storage = value['storage'];
+  if (!isOptionalRecord(storage)) return false;
+  if (storage) {
+    if (
+      storage['databaseEngine'] !== undefined &&
+      storage['databaseEngine'] !== 'h2' &&
+      storage['databaseEngine'] !== 'mysql'
+    ) {
+      return false;
+    }
+    if (
+      storage['databaseTarget'] !== undefined &&
+      typeof storage['databaseTarget'] !== 'string'
+    ) {
+      return false;
+    }
+  }
+
   const workers = value['workers'];
   if (
     workers !== undefined &&
@@ -878,6 +1365,14 @@ export function formatManagedLocalOpsDetail(
       ? `harness=${sanitize(ops.harness.status)}(${sanitize(ops.harness.state)})`
       : `harness=${sanitize(ops.harness.status)}`,
   ];
+  if (ops.storage?.databaseEngine === 'mysql') {
+    const target = ops.storage.databaseTarget
+      ? sanitize(ops.storage.databaseTarget).trim()
+      : '';
+    parts.push(target ? `db=mysql(${target})` : 'db=mysql');
+  } else if (ops.storage?.databaseEngine === 'h2') {
+    parts.push('db=h2');
+  }
 
   const cp = ops.controlPlane;
   if (cp) {

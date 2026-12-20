@@ -761,4 +761,42 @@ describe('managed-local pure gateway', () => {
       },
     });
   });
+
+  it('publishes sanitized MySQL metadata in daemon discovery without leaking secrets', async () => {
+    gateway = await startGateway({
+      managedLocalWeb: {
+        javaUrl,
+        signingKey: SIGNING_KEY,
+        tenantId: 'tenant-local',
+        actorId: 'owner',
+        productScope: 'local:test-install',
+        agentId: 'qwen-code',
+        approvalMode: 'default',
+        dataDirectory: dataDir,
+        localOps: {
+          startedAt: new Date(Date.now() - 5_000).toISOString(),
+          javaPid: process.pid,
+          harnessPid: process.pid,
+          databaseEngine: 'mysql',
+          databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+          redactedSecrets: [BROWSER_TOKEN, INTERNAL_SECRET, SIGNING_KEY],
+        },
+      },
+    });
+
+    const discoveries = readDaemonDiscoveries(discoveryDir);
+    expect(discoveries.entries).toHaveLength(1);
+    expect(discoveries.entries[0]!.record.managedLocal).toEqual({
+      enabled: true,
+      dataDirectory: dataDir,
+      approvalMode: 'default',
+      managedOnly: true,
+      databaseEngine: 'mysql',
+      databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+    });
+    const raw = JSON.stringify(discoveries.entries[0]!.record);
+    expect(raw).not.toContain(BROWSER_TOKEN);
+    expect(raw).not.toContain(INTERNAL_SECRET);
+    expect(raw).not.toContain(SIGNING_KEY);
+  });
 });

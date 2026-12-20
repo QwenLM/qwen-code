@@ -160,7 +160,7 @@ qwen serve --managed --managed-only --open
     Local Daemon (`Mode: managed-only (no legacy local daemon)`).
   - WebShell renders the Managed-only navigation surface and includes a compact
     **Local service status** icon button in the sidebar to inspect Java
-    readiness, Hosted Harness health, H2 storage, durable workers, lease
+    readiness, Hosted Harness health, H2/MySQL storage, durable workers, lease
     takeover, and redacted tail logs (external `--managed-web-config` gateways
     do not expose local diagnostics).
   - Keeps `qwen daemon` discovery and health/status probe compatibility
@@ -234,15 +234,19 @@ Managed Agent instance in the background with `qwen daemon`:
 # Start in the background and wait until ready (loopback uses state.json token by default)
 qwen daemon start --managed --wait
 
-# Optional custom data directory and deployment approval mode
+# Optional custom data directory, approval mode, and external MySQL configuration
 qwen daemon start --managed \
   --managed-data-dir /absolute/private/data \
   --managed-approval-mode auto-edit \
+  --managed-db-url 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false&allowPublicKeyRetrieval=true' \
+  --managed-db-username qwen_managed \
+  --managed-db-password-file /absolute/path/mysql.pw \
   --port 4170 \
   --wait
 
-# Inspect running daemons ([managed-local] or [managed-local:only] in table, full metadata in --json)
+# Inspect running daemons ([managed-local] or [managed-local:only], --detail shows db=h2|mysql(...), full metadata in --json)
 qwen daemon status
+qwen daemon status --detail
 qwen daemon status --json
 
 # Tail or follow front-door, Java server, or Hosted Harness logs
@@ -250,10 +254,11 @@ qwen daemon logs --port 4170 --source daemon --follow
 qwen daemon logs --port 4170 --source server --lines 100
 qwen daemon logs --port 4170 --source harness --follow
 
-# Gracefully stop (75s graceful window covering front door + sequential Harness & Java/H2 shutdown)
+# Gracefully stop (75s graceful window covering front door + sequential Harness & Java shutdown)
 qwen daemon stop --port 4170
 
 # Restart in place, replaying recorded port, hostname, data dir, approval mode, and workspaces
+# (MySQL instances require --managed-db-* flags, QWEN_MANAGED_LOCAL_DB_*, or managed.database settings matching the bound target)
 qwen daemon restart --port 4170
 ```
 
@@ -262,15 +267,26 @@ qwen daemon restart --port 4170
   reuse the persisted `publicToken` in `state.json`. On non-loopback binds
   (`--hostname 0.0.0.0`, etc.), an explicit `--token` or `QWEN_SERVER_TOKEN` is
   still required. Passing `--save-token` always requires an explicit token.
-- **Database environment**: Host `QWEN_MANAGED_LOCAL_DB_*` variables are
-  preserved into the detached Managed process, while parent session and private
+- **Database configuration and hygiene**: Both `qwen daemon start --managed`
+  and `qwen daemon restart` accept `--managed-db-url`, `--managed-db-username`,
+  `--managed-db-password`, and `--managed-db-password-file` (relative password
+  file paths are resolved against the caller's working directory, and CLI
+  `--managed-db-password` is forwarded to the detached child via
+  `QWEN_MANAGED_LOCAL_DB_PASSWORD` instead of child `argv` while emitting a
+  process-list warning). Host `QWEN_MANAGED_LOCAL_DB_*` variables are preserved
+  into the detached Managed process, while parent session and private
   attribution markers are stripped.
-- **Safety guards**: Discovery records never store tokens, signing keys, or
-  database credentials. `daemon start --managed` refuses to spawn a second
-  instance against an already-active `dataDirectory`. `daemon restart` refuses
-  HTTPS instances and refuses self-terminating restarts invoked from inside a
-  shell hosted by that daemon. `daemon logs --source server|harness` rejects
-  symlinked directories or log files.
+- **Safety guards**: Discovery records store only non-secret database metadata
+  (`databaseEngine` and sanitized `databaseTarget`) and never store tokens,
+  signing keys, or database credentials. `daemon start --managed` validates
+  MySQL configuration before spawning and refuses to spawn a second instance
+  against an already-active `dataDirectory`. `daemon restart` verifies MySQL
+  configuration and target compatibility before stopping the live daemon (so a
+  MySQL daemon is never stopped when replacement credentials are missing or
+  point to a different catalog), refuses HTTPS instances, and refuses
+  self-terminating restarts invoked from inside a shell hosted by that daemon.
+  `daemon logs --source server|harness` rejects symlinked directories or log
+  files.
 
 ## Workspaces and persistent data
 

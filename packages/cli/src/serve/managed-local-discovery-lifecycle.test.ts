@@ -206,6 +206,12 @@ describe('managed local front-door discovery lifecycle', () => {
           dataDirectory: dataDir,
           approvalMode: 'auto-edit',
           managedOnly: true,
+          localOps: {
+            startedAt: new Date().toISOString(),
+            databaseEngine: 'mysql',
+            databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+            redactedSecrets: ['mysql_secret_pw_5544'],
+          },
         },
       },
     );
@@ -217,6 +223,7 @@ describe('managed local front-door discovery lifecycle', () => {
       const rawJson = fs.readFileSync(discoveryPath, 'utf8');
       expect(rawJson).not.toContain('ext_secret_token_9876543210');
       expect(rawJson).not.toContain('ext_signing_key_1234567890');
+      expect(rawJson).not.toContain('mysql_secret_pw_5544');
       const { entries, invalid } = readDaemonDiscoveries(discoveryDir);
       expect(invalid).toEqual([]);
       expect(entries).toHaveLength(1);
@@ -225,6 +232,8 @@ describe('managed local front-door discovery lifecycle', () => {
         dataDirectory: dataDir,
         approvalMode: 'auto-edit',
         managedOnly: true,
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
       });
     } finally {
       await handle.close();
