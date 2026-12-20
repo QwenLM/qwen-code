@@ -388,6 +388,22 @@ it('allows one search to alternate between hits and no matches as files change',
   }
 });
 
+it('allows a changing filter whose results alternate as the file changes', () => {
+  const send = batchSequence();
+  // A fresh glob each round over one target while that file alternates, so
+  // every result differs from the latest batch on it and none is its baseline.
+  const actions = Array.from({ length: 14 }, (_, i) =>
+    send([
+      {
+        name: 'grep_search',
+        args: { pattern: 'rule', path: '/src', glob: '*'.repeat(i + 1) },
+        output: i % 2 ? EMPTY.output : FOUND.output,
+      },
+    ]),
+  );
+  expect(actions.filter(Boolean)).toEqual([]);
+});
+
 it.each([
   { kind: 'empty', other: EMPTY.output },
   { kind: 'different match', other: FOUND.output },

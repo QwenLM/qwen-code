@@ -461,9 +461,10 @@ export class StalledToolGuard {
     const own = history.find((s) => s.glob === entry.glob);
     if (own && own.matched !== entry.matched) return false;
     // Widening a filter can reproduce hits just seen under another one, so the
-    // baseline is the whole latest batch of that kind: result order is not
-    // evidence, and one filter's hits are not another filter's baseline.
-    const latest = history.find((s) => s.matched === entry.matched)?.batch;
+    // baseline is the whole latest batch on that target, newest first: result
+    // order is not evidence, one filter's hits are not another filter's
+    // baseline, and a batch of the other kind means the results did change.
+    const latest = history[0]?.batch;
     const prior = same(own)
       ? own
       : history.find((s) => s.batch === latest && same(s));
