@@ -117,9 +117,9 @@ qwen serve \
 - **IPv6 通配绑定会通过本机实际分配的回环地址回连**：`--hostname ::`（或 `[::]`）会绑定一个 IPv6 套接字。（空的 `--hostname` 永远不会到达监听器：启动时会在绑定前将其视为操作者错误并拒绝，因此未设置 `HOSTNAME` 的 compose 文件会明确报错，而不是悄悄绑定到通配地址。）该套接字是双栈的（Node 会在其上固定 `IPV6_V6ONLY=0`，所以 `net.ipv6.bindv6only` sysctl 不会改变这一点），两个回环地址通常都能访问它；但完全没有 IPv4 的主机只有 `::1`，而绑定了 `::` 但回环接口上没有 `::1` 的主机（例如 `net.ipv6.conf.lo.disable_ipv6=1`）只有 `127.0.0.1`。如果本机分配了该地址，worker 会连接 `[::1]`，否则连接 `127.0.0.1`。用于 IPv6 通配绑定的服务证书应在 SAN 中同时包含两个回环地址（`mkcert localhost 127.0.0.1 ::1` 即可覆盖）；启动时的信任诊断会检查 worker 实际要连接的 URL，并指出缺失项。`--hostname 0.0.0.0` 不受影响，仍需要 `127.0.0.1`。
 - **原地轮换 `--tls-cert` 需要重启守护进程**：守护进程提供的是启动时读取的证书内容，因此在重启之前，重新拉起的 worker 可能加载到比守护进程所提供的更新的内容，导致握手失败。
 
-## 内置第三方 OAuth 登录（GitHub / OIDC）
+## 内置第三方 OAuth 登录（GitHub / OIDC / 钉钉）
 
-要在远程浏览器中用短期、可撤销的 `HttpOnly` 会话 Cookie（HTTPS 下为 `__Host-qwen_session`）取代长期有效的静态 bearer 令牌，请为 **GitHub** 和/或任何支持授权码 + PKCE 以及非对称 JWKS ID 令牌的标准 **OpenID Connect (OIDC)** 身份提供商配置内置 OAuth。
+要在远程浏览器中用短期、可撤销的 `HttpOnly` 会话 Cookie（HTTPS 下为 `__Host-qwen_session`）取代长期有效的静态 bearer 令牌，请为 **GitHub**、任何支持授权码 + PKCE 以及非对称 JWKS ID 令牌的标准 **OpenID Connect (OIDC)** 身份提供商，和/或 **钉钉** 开放平台 OAuth 2.0 配置内置 OAuth。
 
 可以在操作者自有的设置中配置（`~/.qwen/settings.json` 的 `serve.oauth` 下；出于安全考虑，工作区设置会被忽略），也可以通过传给 `--oauth-config <path>`（或 `QWEN_SERVE_OAUTH_CONFIG`）的独立 JSON 文件配置：
 
@@ -148,12 +148,22 @@ qwen serve \
       "clientSecretEnv": "QWEN_SERVE_OIDC_CLIENT_SECRET",
       "allowedSubjects": ["user-sub-1"],
       "allowedEmails": ["alice@example.com"]
+    },
+    {
+      "id": "dingtalk",
+      "type": "dingtalk",
+      "label": "DingTalk",
+      "clientId": "dingxxxxxxxx",
+      "clientSecretEnv": "QWEN_SERVE_DINGTALK_CLIENT_SECRET",
+      "allowedSubjects": ["unionId_xxxxxxxx"],
+      "allowedCorpIds": ["ding9f50xxxx"],
+      "corpId": "ding9f50xxxx"
     }
   ]
 }
 ```
 
-将提供商回调 URL 注册为 `<publicOrigin>/auth/oauth/callback/<provider-id>`（例如 `https://daemon.example.com/auth/oauth/callback/github`），导出密钥环境变量，然后启动：
+将提供商回调 URL 注册为 `<publicOrigin>/auth/oauth/callback/<provider-id>`（例如 `https://daemon.example.com/auth/oauth/callback/github` 或 `https://daemon.example.com/auth/oauth/callback/dingtalk`），导出密钥环境变量，然后启动：
 
 ```bash
 export QWEN_SERVE_GITHUB_CLIENT_SECRET="..."
@@ -162,8 +172,9 @@ qwen serve --hostname 0.0.0.0 --oauth-config /etc/qwen/oauth.json
 
 安全特性与选项：
 
-- **失败即关闭的授权允许列表**：OAuth 身份验证只证明身份，不代表拥有主机权限。每个提供商都必须在 `allowedSubjects`（推荐使用不可变的 GitHub 数字用户 ID 或 OIDC `sub`）、`allowedLogins`（GitHub）或 `allowedEmails`（OIDC，严格要求 `email_verified: true`）中至少列出一项。允许列表为空时启动失败。
-- **远程源必须使用 HTTPS**：非回环的 `publicOrigin` 和 OIDC `issuer` 值必须使用 `https://`。重定向 URI 始终根据 `publicOrigin` 构建，从不使用转发的请求头。
+- **失败即关闭的授权允许列表**：OAuth 身份验证只证明身份，不代表拥有主机权限。每个提供商都必须在 `allowedSubjects`（推荐使用不可变的 GitHub 数字用户 ID、OIDC `sub` 或钉钉 `unionId`）、`allowedLogins`（GitHub）或 `allowedEmails`（OIDC，严格要求 `email_verified: true`）中至少列出一项。对于钉钉，`allowedSubjects`（`unionId`）为必填项（因钉钉不声明 `email_verified`，配置 `allowedEmails` 或 `allowedLogins` 会在启动期报错拒绝），访客账号（`visitor: true`）一律拒绝；可选的 `allowedCorpIds` 作为严格的 **AND** 组织约束（会自动附带 `corpid` 授权范围）。首次使用钉钉扫码被拒时，守护进程仅在服务端日志打印该用户的 `unionId`，便于运维者直接复制到 `allowedSubjects` 中而不向浏览器泄露任何信息。
+- **远程源必须使用 HTTPS**：非回环的 `publicOrigin`、OIDC `issuer` 以及可选的自定义基础地址（`webBaseUrl`、`authBaseUrl`、`apiBaseUrl`）都必须使用 `https://`。重定向 URI 始终根据 `publicOrigin` 构建，从不使用转发的请求头。
+- **钉钉前置条件**：需在钉钉开发者后台为应用开通个人通讯录读权限（`Contact.User.Read`）以通过 `GET /v1.0/contact/users/me` 获取 `unionId`，并登记 `<publicOrigin>/auth/oauth/callback/<provider-id>` 作为回调 URL。可选的 `corpId` 仅用于在钉钉登录页预选组织（不替代 `allowedCorpIds` 服务端校验）；可选的 `authBaseUrl` / `apiBaseUrl` 可覆盖默认的 `https://login.dingtalk.com` 与 `https://api.dingtalk.com`，以支持专属钉钉或私有化部署。
 - **同源 `HttpOnly` 会话 + CSRF/CSWSH 防护**：浏览器会话使用 `HttpOnly; SameSite=Lax` Cookie（HTTPS 下加上 `Secure`）。使用 Cookie 验证的修改请求要求 `Origin` / `Sec-Fetch-Site: same-origin` 严格同源，使用 Cookie 验证的 WebSocket 升级要求经过验证的同源 `Origin`。只有会话的 SHA-256 哈希会持久保存（`0600`）在 `$RUNTIME_DIR/daemon/oauth-sessions.json` 中；`publicOrigin` 或提供商的允许列表/客户端配置发生变化时，已持久保存的会话会被忽略。
 - **与 bearer 令牌共存**：`allowBearer` 默认为 `true`，因此 CLI、SDK 和渠道 worker 可以继续使用 `QWEN_SERVER_TOKEN`，而浏览器通过 OAuth 登录（登录界面上有一个可折叠的 bearer 令牌备用入口）。设置 `allowBearer: false` 可在主监听器上禁用 bearer 身份验证；该模式下 Web Shell 的配对二维码/邀请和兑换端点有意不可用，因此 **Mobile access** 配对无法签发设备令牌，请改为在手机上通过 OAuth 登录。
 - **会话管理**：在 Web Shell 中打开 **Daemon Status**，可以查看活跃的浏览器会话、撤销丢失的设备或退出登录。

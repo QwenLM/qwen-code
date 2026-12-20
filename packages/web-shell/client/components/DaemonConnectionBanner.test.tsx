@@ -325,4 +325,31 @@ describe('DaemonConnectionBanner OAuth session expiry recovery', () => {
     expect(buttonByText('重新登录')).toBeTruthy();
     expect(buttonByText('重试连接')).toBeTruthy();
   });
+
+  it('navigates directly to DingTalk OAuth login on 401 when DingTalk is the sole provider', async () => {
+    window.history.replaceState(null, '', '/session/dt-42');
+    const calls = { count: 0 };
+    vi.stubGlobal(
+      'fetch',
+      configFetch(calls, () =>
+        jsonResponse({
+          enabled: true,
+          providers: [{ id: 'dingtalk', type: 'dingtalk', label: 'DingTalk' }],
+        }),
+      ),
+    );
+    const onStartOAuth = vi.fn();
+    const availability = createAvailability('auth-required');
+
+    await mountBanner(availability.controller, { onStartOAuth });
+
+    const relogin = buttonByText('Sign in again');
+    expect(relogin).toBeTruthy();
+    await act(async () => {
+      relogin!.click();
+    });
+    expect(onStartOAuth).toHaveBeenCalledWith(
+      `${window.location.origin}/auth/oauth/login/dingtalk?returnTo=${encodeURIComponent('/session/dt-42')}`,
+    );
+  });
 });

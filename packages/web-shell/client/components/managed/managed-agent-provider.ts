@@ -22,6 +22,8 @@ import type {
   ManagedToolResultReader,
   ManagedWorkspaceArtifactReader,
 } from './managed-tool-result-types';
+import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
+import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
 export type ManagedAgentSessionPhase =
   | 'created'
@@ -126,6 +128,8 @@ export function managedPermissionRulesEqual(
 export type ManagedSessionSkill = components['schemas']['SessionCreationSkill'];
 export type ManagedDiagnosticContextUsage =
   components['schemas']['ManagedDiagnosticContextUsage'];
+export type ManagedDiagnosticActivityStats =
+  components['schemas']['ManagedDiagnosticActivityStats'];
 export type ManagedDiagnosticStats =
   components['schemas']['ManagedDiagnosticStats'];
 export type ManagedDiagnosticResources =
@@ -143,8 +147,8 @@ export const MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH =
 export interface ManagedDiagnosticsProvider {
   getActivityStatistics?(
     sessionId: string,
-    options: ManagedAgentRequestOptions,
-  ): Promise<components['schemas']['ManagedDiagnosticActivityStats']>;
+    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
+  ): Promise<ManagedDiagnosticActivityStats>;
   listActivity?(
     sessionId: string,
     options: ManagedAgentRequestOptions & {
@@ -159,7 +163,7 @@ export interface ManagedDiagnosticsProvider {
   ): Promise<ManagedDiagnosticContextUsage>;
   getStatistics(
     sessionId: string,
-    options: ManagedAgentRequestOptions,
+    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
   ): Promise<ManagedDiagnosticStats>;
   getResources(
     sessionId: string,
@@ -169,6 +173,11 @@ export interface ManagedDiagnosticsProvider {
     sessionId: string,
     options: ManagedAgentRequestOptions & { cursor?: string; limit?: number },
   ): Promise<ManagedDiagnosticAgentTrace>;
+  getComponentTimings?: ManagedComponentTimingsReader;
+  getTurnTimeline?(
+    sessionId: string,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedTurnTimelineSnapshot>;
 }
 export type ManagedSessionRecovery = components['schemas']['SessionRecovery'];
 export type ManagedTurnCancelOperation =
@@ -288,6 +297,7 @@ export interface ManagedAgentSessionSummary {
     childAgents?: boolean;
     tasks?: boolean;
     diagnostics?: boolean;
+    componentTimings?: boolean;
     artifacts?: boolean;
     /** The caller may submit later Turns to this Workspace-bound Session. */
     workspaceTurns?: boolean;

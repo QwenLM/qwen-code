@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
@@ -14,6 +15,8 @@ import {
 } from '../acp-session-bridge.js';
 import { AutofixConcurrencyGate } from '../server/autofix-concurrency-gate.js';
 import { AutofixCentralDriver } from '../server/autofix-central-driver.js';
+import { PrRepairModelRouter } from '../server/pr-repair-model-router.js';
+import { DEFAULT_AUTOFIX_PR_REPAIR_CONFIG } from '../server/pr-watch-config.js';
 import { sendBridgeError } from '../server/error-response.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
 import {
@@ -27,6 +30,7 @@ import {
   parseAutofixPrUrl,
   registerAutofixPrSessionStartRoutes,
   SlidingStartDedupeStore,
+  type RegisterAutofixPrSessionStartRoutesDeps,
 } from './autofix-pr-session-start.js';
 
 const SESSION_A = '11111111-1111-4111-8111-111111111111';
@@ -42,9 +46,11 @@ function makeRuntime(opts: {
   liveSessionIds?: string[];
   generationGuard?: WorkspaceGenerationGuard;
   sendPromptImpl?: AcpSessionBridge['sendPrompt'];
+  setSessionModelImpl?: AcpSessionBridge['setSessionModel'];
 }): {
   runtime: WorkspaceRuntime;
   sendPrompt: ReturnType<typeof vi.fn>;
+  setSessionModel: ReturnType<typeof vi.fn>;
 } {
   const liveSet = new Set(opts.liveSessionIds ?? []);
   const sendPrompt = vi.fn(
@@ -54,6 +60,7 @@ function makeRuntime(opts: {
         return { stopReason: 'end_turn' as const };
       }),
   );
+  const setSessionModel = vi.fn(opts.setSessionModelImpl ?? (async () => ({})));
   const bridge = {
     getSessionSummary: vi.fn((id: string) => {
       if (!liveSet.has(id)) throw new SessionNotFoundError(id);
@@ -63,6 +70,7 @@ function makeRuntime(opts: {
     getSessionLastEventId: vi.fn(() => 7),
     getSessionEventEpoch: vi.fn(() => 'epoch-1'),
     sendPrompt,
+    setSessionModel,
   } as unknown as AcpSessionBridge;
 
   const runtime = {
@@ -75,7 +83,7 @@ function makeRuntime(opts: {
     generationGuard: opts.generationGuard ?? createWorkspaceGenerationGuard(),
   } as unknown as WorkspaceRuntime;
 
-  return { runtime, sendPrompt };
+  return { runtime, sendPrompt, setSessionModel };
 }
 
 function makeApp(
@@ -86,6 +94,8 @@ function makeApp(
     now?: () => number;
     dedupeStore?: SlidingStartDedupeStore;
     gate?: AutofixConcurrencyGate;
+    repairModelRouter?: PrRepairModelRouter;
+    applySessionModel?: RegisterAutofixPrSessionStartRoutesDeps['applySessionModel'];
   } = {},
 ) {
   const app = express();
@@ -798,5 +808,172 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     expect(ws1.sendPrompt).not.toHaveBeenCalled();
     expect(ws2.sendPrompt).not.toHaveBeenCalled();
     expect(wsSingle.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('validates optional modelServiceId, switches session model transiently before sendPrompt, and rolls back on failure', async () => {
+    const order: string[] = [];
+    const ws = makeRuntime({
+      workspaceId: 'ws-model',
+      workspaceCwd: '/tmp/ws-model',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+      setSessionModelImpl: async (_sid, req) => {
+        order.push(`set:${req.modelId}`);
+        expect(req._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY]).toBe(false);
+        return {};
+      },
+      sendPromptImpl: async (_sid, _req, _sig, opts) => {
+        order.push('sendPrompt');
+        opts?.onPromptAdmitted?.();
+        return { stopReason: 'end_turn' as const };
+      },
+    });
+    const { app } = makeApp([ws.runtime]);
+    const url = `/workspaces/ws-model/sessions/${SESSION_A}/autofix-pr/start`;
+
+    // Rejects invalid modelServiceId variants with 400 before touching bridge.
+    for (const bad of [
+      '',
+      '   ',
+      '\nlead(a)',
+      'bad\u0007id',
+      'x'.repeat(257),
+      42,
+    ]) {
+      const res = await request(app)
+        .post(url)
+        .send({ prUrl: 'https://github.com/o/r/pull/1', modelServiceId: bad });
+      expect([res.status, res.body.code]).toEqual([
+        400,
+        'invalid_autofix_pr_start_body',
+      ]);
+    }
+    expect(ws.setSessionModel).not.toHaveBeenCalled();
+    expect(ws.sendPrompt).not.toHaveBeenCalled();
+
+    // Valid modelServiceId trims and applies transient switch before sendPrompt.
+    const ok = await request(app).post(url).send({
+      prUrl: 'https://github.com/o/r/pull/1',
+      modelServiceId: '  deepseek-flash(ch-a)  ',
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body.modelServiceId).toBe('deepseek-flash(ch-a)');
+    expect(order).toEqual(['set:deepseek-flash(ch-a)', 'sendPrompt']);
+
+    // Omitted modelServiceId with unconfigured repair pool is a pure no-op.
+    order.length = 0;
+    const noOp = await request(app)
+      .post(url)
+      .send({ prUrl: 'https://github.com/o/r/pull/2' });
+    expect(noOp.status).toBe(200);
+    expect(noOp.body.modelServiceId).toBeUndefined();
+    expect(order).toEqual(['sendPrompt']);
+
+    // Failed applySessionModel blocks sendPrompt and rolls back dedupe for retry.
+    const applySessionModel = vi
+      .fn()
+      .mockResolvedValueOnce({
+        applied: false as const,
+        reason: 'rate_limited',
+        message: '429 rate limited',
+      })
+      .mockResolvedValueOnce({
+        applied: true as const,
+        modelServiceId: 'deepseek-flash(ch-b)',
+      });
+    const ws2 = makeRuntime({
+      workspaceId: 'ws-retry',
+      workspaceCwd: '/tmp/ws-retry',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_B],
+    });
+    const retryApp = makeApp([ws2.runtime], { applySessionModel }).app;
+    const retryUrl = `/workspaces/ws-retry/sessions/${SESSION_B}/autofix-pr/start`;
+    const first = await request(retryApp).post(retryUrl).send({
+      prUrl: 'https://github.com/o/r/pull/3',
+      modelServiceId: 'deepseek-flash(ch-a)',
+    });
+    expect([first.status, first.body.code, first.body.reason]).toEqual([
+      429,
+      'model_switch_failed',
+      'rate_limited',
+    ]);
+    expect(ws2.sendPrompt).not.toHaveBeenCalled();
+
+    const retried = await request(retryApp).post(retryUrl).send({
+      prUrl: 'https://github.com/o/r/pull/3',
+      modelServiceId: 'deepseek-flash(ch-a)',
+    });
+    expect(retried.status).toBe(200);
+    expect(retried.body.modelServiceId).toBe('deepseek-flash(ch-b)');
+    expect(ws2.sendPrompt).toHaveBeenCalledTimes(1);
+
+    // Configured repairModelRouter applies default pool when modelServiceId is omitted.
+    const router = new PrRepairModelRouter({
+      ...DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
+      modelServiceId: 'deepseek-flash(pool-1)',
+    });
+    const ws3 = makeRuntime({
+      workspaceId: 'ws-pool',
+      workspaceCwd: '/tmp/ws-pool',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    const poolApp = makeApp([ws3.runtime], { repairModelRouter: router }).app;
+    const poolRes = await request(poolApp)
+      .post(`/workspaces/ws-pool/sessions/${SESSION_A}/autofix-pr/start`)
+      .send({ prUrl: 'https://github.com/o/r/pull/4' });
+    expect(poolRes.status).toBe(200);
+    expect(poolRes.body.modelServiceId).toBe('deepseek-flash(pool-1)');
+    expect(ws3.setSessionModel).toHaveBeenCalledTimes(1);
+
+    // Concurrent click while applySessionModel is in-flight returns 409 busy
+    // instead of racing ahead to sendPrompt before model switch completes.
+    let releaseSwitch!: () => void;
+    let markSwitchEntered!: () => void;
+    const switchPending = new Promise<void>((resolve) => {
+      releaseSwitch = resolve;
+    });
+    const switchStarted = new Promise<void>((resolve) => {
+      markSwitchEntered = resolve;
+    });
+    const ws4 = makeRuntime({
+      workspaceId: 'ws-race',
+      workspaceCwd: '/tmp/ws-race',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    const raceApp = makeApp([ws4.runtime], {
+      applySessionModel: async () => {
+        markSwitchEntered();
+        await switchPending;
+        return { applied: true, modelServiceId: 'deepseek-flash(ch-a)' };
+      },
+    }).app;
+    const raceUrl = `/workspaces/ws-race/sessions/${SESSION_A}/autofix-pr/start`;
+    const firstReq = request(raceApp)
+      .post(raceUrl)
+      .send({
+        prUrl: 'https://git.internal.example/o/r/pull/5',
+        modelServiceId: 'deepseek-flash(ch-a)',
+      })
+      .then((r) => r);
+    await switchStarted;
+    const secondReq = await request(raceApp).post(raceUrl).send({
+      prUrl: 'https://git.internal.example/o/r/pull/5',
+      modelServiceId: 'deepseek-flash(ch-a)',
+    });
+    expect([secondReq.status, secondReq.body.code]).toEqual([
+      409,
+      'autofix_pr_busy',
+    ]);
+    expect(ws4.sendPrompt).not.toHaveBeenCalled();
+    releaseSwitch();
+    expect((await firstReq).status).toBe(200);
+    expect(ws4.sendPrompt).toHaveBeenCalledTimes(1);
   });
 });
