@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   prepareJavaLaunch: vi.fn(),
   startCdsTraining: vi.fn(),
   invalidateRuntimeCache: vi.fn(async (_dir?: string) => {}),
+  onCaptureLogOffset: undefined as (() => void) | undefined,
 }));
 
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
@@ -61,6 +62,17 @@ vi.mock('./managed-local-web.js', () => ({
 vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
+vi.mock('./managed-local-storage-doctor.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./managed-local-storage-doctor.js')>();
+  return {
+    ...actual,
+    captureLogOffset: async (logPath: string) => {
+      mocks.onCaptureLogOffset?.();
+      return actual.captureLogOffset(logPath);
+    },
+  };
+});
 vi.mock('./managed-local-gateway.js', () => ({
   startManagedLocalGateway: mocks.startGateway,
 }));
@@ -911,6 +923,73 @@ describe('runManagedLocalServe runtime cache & prewarm integration', () => {
       expect(bootstrapStartedWhileMarkPending).toBe(true);
       await handle.close();
     } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('does not spawn a retry JVM when Harness exits during fallback log-offset capture', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-cache-harness-capture-'),
+    );
+    await mkdir(path.join(directory, 'logs'), { recursive: true });
+    const cacheDir = path.join(directory, 'runtime-cache', 'corrupt-key');
+    const release = vi.fn(async () => {});
+    const children: ChildProcess[] = [];
+    let captureCalls = 0;
+
+    mocks.onCaptureLogOffset = () => {
+      if (++captureCalls !== 2) return;
+      Object.assign(children[0]!, { exitCode: 4 });
+      children[0]!.emit('exit', 4, null);
+    };
+    mocks.prepareJavaLaunch.mockResolvedValue({
+      args: ['-jar', path.join(cacheDir, 'app', 'server.jar')],
+      mode: 'extracted',
+      needsCdsTraining: true,
+      cacheDir,
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState,
+      directory,
+      release,
+    });
+    mocks.spawn.mockImplementation(() => {
+      const index = children.length;
+      const child = Object.assign(new EventEmitter(), {
+        pid: 560_000 + index,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: vi.fn(() => {
+          Object.assign(child, { signalCode: 'SIGTERM' });
+          child.emit('exit', null, 'SIGTERM');
+          return true;
+        }),
+      }) as unknown as ChildProcess;
+      if (index === 1) {
+        queueMicrotask(() => child.emit('exit', 1, null));
+      }
+      children.push(child);
+      return child;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValue(new Error('connect ECONNREFUSED')),
+    );
+
+    try {
+      await expect(
+        runManagedLocalServe({
+          port: 4200,
+          managedOnly: true,
+          dataDirectory: directory,
+        }),
+      ).rejects.toThrow(/harness exited \(4\)/u);
+      expect(mocks.invalidateRuntimeCache).toHaveBeenCalledWith(cacheDir);
+      // Harness and the cached server only; the retry JVM is never spawned.
+      expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      mocks.onCaptureLogOffset = undefined;
       await rm(directory, { recursive: true, force: true });
     }
   });

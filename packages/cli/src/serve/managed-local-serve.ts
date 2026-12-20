@@ -718,6 +718,8 @@ export async function runManagedLocalServe(
     };
 
     let serverLogOffset = await captureLogOffset(serverLogPath);
+    if (closing) throw new Error('Managed startup interrupted.');
+    if (harnessStartupFailure) throw harnessStartupFailure;
     let activeServer = start(
       'server',
       runtime.java,
@@ -780,14 +782,14 @@ export async function runManagedLocalServe(
           pendingFallbackCleanup = undefined;
         }
       }
-      if (closing) throw new Error('Managed startup interrupted.');
-      if (harnessStartupFailure) throw harnessStartupFailure;
       javaLaunch = {
         args: ['-jar', runtime.serverJar],
         mode: 'fat-jar',
         needsCdsTraining: false,
       };
       serverLogOffset = await captureLogOffset(serverLogPath);
+      if (closing) throw new Error('Managed startup interrupted.');
+      if (harnessStartupFailure) throw harnessStartupFailure;
       activeServer = start(
         'server',
         runtime.java,
