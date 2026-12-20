@@ -192,7 +192,7 @@ export function PersonalWorkersDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto">
+      <DialogContent className="w-[calc(100vw-2rem)] max-w-2xl sm:max-w-2xl max-h-[85vh] overflow-y-auto overflow-x-hidden p-6">
         <DialogHeader>
           <DialogTitle>Personal NAT Workers</DialogTitle>
           <DialogDescription>
