@@ -88,7 +88,19 @@ describe('ManagedWeixinStateStore', () => {
       cursor: 'buf-1',
       contextTokens: { 'wx_alice@im.wechat': 'ctx-tok-1' },
       pending: [{ eventId: 'weixin:101', event: makeEvent('weixin:101') }],
-      outbound: [{ deliveryId: 'd1', ordinal: 0, messageId: 'mid-1' }],
+      outbound: [
+        {
+          deliveryId: 'd1',
+          ordinal: 0,
+          messageId: 'mid-1',
+          receipt: {
+            outcome: 'accepted',
+            ordinal: 0,
+            providerMessageId: 'mid-1',
+            acceptedAt: 1700000000000,
+          },
+        },
+      ],
       recent: ['weixin:100'],
     };
     store.save(state);

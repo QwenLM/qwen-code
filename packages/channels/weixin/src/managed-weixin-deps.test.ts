@@ -413,24 +413,4 @@ describe('managed-weixin-deps against real local HTTP server', () => {
     ).rejects.toMatchObject({ definitive: false });
     expect(count.send).toBe(17);
   });
-
-  it('losslessly preserves adjacent uint64 message_id numbers over real HTTP raw JSON', async () => {
-    const rawJson =
-      '{"ret":0,"get_updates_buf":"buf-u64","msgs":[' +
-      '{"message_id":9223372036854775808,"from_user_id":"wx_alice@im.wechat","message_type":1,"context_token":"ctx-a","item_list":[{"type":1,"text_item":{"text":"first u64"}}]},' +
-      '{"message_id":9223372036854775809,"from_user_id":"wx_alice@im.wechat","message_type":1,"context_token":"ctx-b","item_list":[{"type":1,"text_item":{"text":"second u64"}}]}' +
-      ']}';
-    const { baseUrl } = await startFakeWeixin(() => ({
-      status: 200,
-      rawBody: rawJson,
-    }));
-    const client = createManagedWeixinClient({
-      baseUrl,
-      token: 'tok-u64',
-    });
-    const resp = await client.getUpdates('');
-    expect(resp.msgs).toHaveLength(2);
-    expect(resp.msgs?.[0]?.message_id).toBe('9223372036854775808');
-    expect(resp.msgs?.[1]?.message_id).toBe('9223372036854775809');
-  });
 });

@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  getUpdatesOnce,
   getUploadUrl,
   sendMessage,
   sendMessageOnce,
   uploadToCdn,
 } from './api.js';
+import { WEIXIN_POLL_TIMED_OUT } from './weixin-protocol.js';
 import { MessageItemType, MessageState, MessageType } from './types.js';
 
 describe('uploadToCdn', () => {
@@ -152,5 +154,43 @@ describe('HTTP 200 body transport interruption retry semantics', () => {
       sendMessageOnce('https://wx.invalid', 'tok', sampleMsg, { fetchImpl }),
     ).rejects.toThrow(TypeError);
     expect(calls).toBe(1);
+  });
+});
+
+describe('getUpdatesOnce poll deadline ownership', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('does not arm an internal 40s timer when timeoutMs is above 40000', async () => {
+    vi.useFakeTimers();
+    let capturedSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn().mockImplementation(
+      (_input: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          capturedSignal = init?.signal as AbortSignal;
+          capturedSignal.addEventListener('abort', () =>
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
+          );
+        }),
+    ) as unknown as typeof fetch;
+
+    const promise = getUpdatesOnce('https://wx.invalid', 'tok', 'buf-1', {
+      timeoutMs: 45_000,
+      fetchImpl,
+    });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const resp = await promise;
+    expect(resp).toMatchObject({
+      ret: 0,
+      msgs: [],
+      get_updates_buf: 'buf-1',
+    });
+    expect(
+      (resp as unknown as Record<symbol, unknown>)[WEIXIN_POLL_TIMED_OUT],
+    ).toBe(true);
   });
 });

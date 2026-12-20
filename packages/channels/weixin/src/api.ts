@@ -131,7 +131,7 @@ async function post<T>(
   path: string,
   body: unknown,
   token?: string,
-  timeoutMs: number | undefined = 40000,
+  timeoutMs?: number,
   signal?: AbortSignal,
   fetchImpl: typeof fetch = fetch,
 ): Promise<T> {
@@ -357,7 +357,13 @@ export async function getConfig(
     context_token: contextToken,
     base_info: baseInfo(),
   };
-  return post<GetConfigResp>(baseUrl, '/ilink/bot/getconfig', body, token);
+  return post<GetConfigResp>(
+    baseUrl,
+    '/ilink/bot/getconfig',
+    body,
+    token,
+    40000,
+  );
 }
 
 export async function sendTyping(
@@ -366,7 +372,13 @@ export async function sendTyping(
   req: Omit<SendTypingReq, 'base_info'>,
 ): Promise<SendTypingResp> {
   const body: SendTypingReq = { ...req, base_info: baseInfo() };
-  return post<SendTypingResp>(baseUrl, '/ilink/bot/sendtyping', body, token);
+  return post<SendTypingResp>(
+    baseUrl,
+    '/ilink/bot/sendtyping',
+    body,
+    token,
+    40000,
+  );
 }
 
 interface GetUploadUrlReq {
@@ -423,6 +435,7 @@ export async function getUploadUrl(
       '/ilink/bot/getuploadurl',
       body,
       token,
+      40000,
     );
 
     // Check API-level error first

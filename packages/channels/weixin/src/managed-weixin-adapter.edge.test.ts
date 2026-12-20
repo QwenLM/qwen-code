@@ -659,6 +659,7 @@ describe('ManagedWeixinAdapter review edge cases', () => {
       item_list: [],
     };
     let replayWithoutEcho = false;
+    let returnEmptyOnce = false;
 
     const adapter = new ManagedWeixinAdapter({
       name: 'wx-echo-shift',
@@ -671,17 +672,27 @@ describe('ManagedWeixinAdapter review edge cases', () => {
       },
       controlPlane: plane,
       deps: {
-        getUpdates: async () => ({
-          ret: 0,
-          get_updates_buf: 'buf-echo-final',
-          msgs: replayWithoutEcho
-            ? userMessages(33)
-            : [
-                ...userMessages(32),
-                botEcho,
-                makeUserMessage(33, { text: 'u-33' }),
-              ],
-        }),
+        getUpdates: async () => {
+          if (returnEmptyOnce) {
+            returnEmptyOnce = false;
+            return {
+              ret: 0,
+              msgs: [],
+              get_updates_buf: 'buf-empty-must-not-advance',
+            };
+          }
+          return {
+            ret: 0,
+            get_updates_buf: 'buf-echo-final',
+            msgs: replayWithoutEcho
+              ? userMessages(33)
+              : [
+                  ...userMessages(32),
+                  botEcho,
+                  makeUserMessage(33, { text: 'u-33' }),
+                ],
+          };
+        },
         sendMessage: async () => {},
         lock: async () => async () => {},
         log: () => {},
@@ -702,6 +713,20 @@ describe('ManagedWeixinAdapter review edge cases', () => {
       anchorEventId: 'weixin:32',
     });
     expect(afterFirst.cursor).toBeUndefined();
+
+    // A healthy empty page must not clear the active checkpoint or advance the
+    // cursor; otherwise a resumed backlog would restart at index 0.
+    returnEmptyOnce = true;
+    await adapter.tick();
+    expect(plane.admitted).toHaveLength(32);
+    const afterEmpty = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
+    expect(afterEmpty.batchProgress).toEqual({
+      cursor: '',
+      offset: 33,
+      anchorIndex: 31,
+      anchorEventId: 'weixin:32',
+    });
+    expect(afterEmpty.cursor).toBeUndefined();
 
     // Replay the same cursor with the bot echo removed: message 33 shifts from
     // index 33 to index 32, right after the anchor at index 31.

@@ -555,6 +555,17 @@ export class ManagedWeixinAdapter {
     let stateChanged = false;
     let batchExhaustedCapacity = false;
     const msgs = Array.isArray(resp.msgs) ? resp.msgs : [];
+    if (
+      msgs.length === 0 &&
+      state.batchProgress !== undefined &&
+      state.batchProgress.cursor === currentCursor
+    ) {
+      // A healthy empty page cannot prove an in-progress batch checkpoint is
+      // stale: keep both the cursor and checkpoint so clearing it would not
+      // restart at index 0 and replay evicted recent ids if the server resumes
+      // the backlog later.
+      return 0;
+    }
     const startIndex = resolveBatchStartIndex(
       msgs,
       state.batchProgress,
