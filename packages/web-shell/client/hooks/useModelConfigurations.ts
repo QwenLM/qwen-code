@@ -28,7 +28,7 @@ export function useModelConfigurations(enabled: boolean, cwd?: string) {
     enabled,
   );
   // Attribute by the settling client-bound loader: the resource keeps the
-  // previous payload and error across client swaps.
+  // previous payload and error across client and workspace swaps.
   const data = isCurrentData() ? result.data : undefined;
   const error = isCurrentError() ? result.error : undefined;
   return { ...result, data, error, models: data?.models ?? NO_MODELS };
