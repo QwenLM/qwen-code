@@ -190,6 +190,30 @@ class ManagedLocalConfigurationTest {
         assertThatThrownBy(() -> source(directory)).isInstanceOf(Exception.class);
     }
 
+    @Test
+    void refusesCloudEventTransportObjectStorageAndResourceGc() throws Exception {
+        Path directory = temporary.toRealPath();
+        var withEventTransport = managed(directory);
+        withEventTransport.getEventTransport().setEnabled(true);
+        assertThatThrownBy(() -> configure(directory, properties(directory), server(), withEventTransport))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("RocketMQ event transport");
+
+        var withObjectStorage = managed(directory);
+        withObjectStorage.getObjectStorage().setEnabled(true);
+        assertThatThrownBy(() -> configure(directory, properties(directory), server(), withObjectStorage))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("OSS object storage");
+
+        var withResourceGc = managed(directory);
+        withResourceGc.getSessionResourceGc().setEnabled(true);
+        assertThatThrownBy(() -> configure(directory, properties(directory), server(), withResourceGc))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("session resource GC");
+
+        assertThat(Files.exists(directory.resolve("database"))).isFalse();
+    }
+
     private static DruidDataSource source(Path directory) throws Exception {
         return configure(directory, properties(directory), server(), managed(directory));
     }

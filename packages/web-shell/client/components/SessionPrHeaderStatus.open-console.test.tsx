@@ -14,7 +14,11 @@ import type {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
-import { resetPrAttentionAckForTests } from '../utils/prAttention';
+import {
+  derivePrAttention,
+  ensurePrAttentionBaseline,
+  resetPrAttentionAckForTests,
+} from '../utils/prAttention';
 import {
   PrConsoleOpenerContext,
   type OpenPrConsoleHandler,
@@ -111,10 +115,10 @@ afterEach(() => {
 describe('SessionPrHeaderStatus in-app console entry', () => {
   it('still refreshes on hover-open and reports the open state while the console owns plain clicks', async () => {
     const onOpen = vi.fn();
-    const { container } = renderStatus({
-      onOpen,
-      onOpenPrConsole: vi.fn(() => true),
-    });
+    const { container } = renderStatus(
+      { onOpen },
+      vi.fn(() => true),
+    );
 
     const trigger = summary(container);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
@@ -133,9 +137,9 @@ describe('SessionPrHeaderStatus in-app console entry', () => {
   });
 
   it('opens the decision console on a plain click and keeps the external link icon and modified clicks external', () => {
-    const onOpenPrConsole = vi.fn(() => true);
+    const contextOpener = vi.fn(() => true);
     const onOpen = vi.fn();
-    const { container } = renderStatus({ onOpen, onOpenPrConsole });
+    const { container } = renderStatus({ onOpen }, contextOpener);
 
     const trigger = summary(container);
     expect(trigger.getAttribute('data-web-shell-pr-open-console')).toBe('');
@@ -146,8 +150,14 @@ describe('SessionPrHeaderStatus in-app console entry', () => {
     expect(external?.target).toBe('_blank');
 
     act(() => trigger.click());
-    expect(onOpenPrConsole).toHaveBeenCalledTimes(1);
-    expect(onOpenPrConsole).toHaveBeenCalledWith(pr);
+    expect(contextOpener).toHaveBeenCalledTimes(1);
+    expect(contextOpener).toHaveBeenCalledWith({
+      number: 42,
+      url: pr.url,
+      workspaceCwd: '/repo/demo',
+      gitCwd: undefined,
+      gitSessionId: undefined,
+    });
     expect(openerState.calls).toHaveLength(0);
     expect(onOpen).not.toHaveBeenCalled();
 
@@ -160,7 +170,7 @@ describe('SessionPrHeaderStatus in-app console entry', () => {
         }),
       );
     });
-    expect(onOpenPrConsole).toHaveBeenCalledTimes(1);
+    expect(contextOpener).toHaveBeenCalledTimes(1);
     expect(openerState.calls).toEqual([pr.url]);
 
     act(() => {
@@ -168,39 +178,154 @@ describe('SessionPrHeaderStatus in-app console entry', () => {
         new MouseEvent('click', { bubbles: true, cancelable: true }),
       );
     });
-    expect(onOpenPrConsole).toHaveBeenCalledTimes(1);
+    expect(contextOpener).toHaveBeenCalledTimes(1);
     expect(openerState.calls).toEqual([pr.url, pr.url]);
   });
 
-  it('falls back to the shared console opener context when no prop is supplied', () => {
+  it('opens GitHub on middle click across desktop pill, compact pill, and external icon while acknowledging attention', () => {
     const contextOpener = vi.fn(() => true);
-    const { container } = renderStatus({}, contextOpener);
+    const prWithNewComment: DaemonSessionPrInfo = {
+      ...pr,
+      activity: {
+        observedAt: nowIso,
+        latestComment: {
+          id: 'IC_new_comment_1',
+          createdAt: nowIso,
+          author: 'reviewer',
+          excerpt: 'Please check',
+        },
+      },
+    };
+    const commentedSession: DaemonSessionSummary = {
+      ...session,
+      sessionId: 'sess-pr-header-auxclick',
+      prs: [prWithNewComment],
+    };
 
-    act(() => summary(container).click());
-    expect(contextOpener).toHaveBeenCalledWith({
-      number: 42,
-      url: pr.url,
-      workspaceCwd: '/repo/demo',
-      gitCwd: undefined,
-      gitSessionId: undefined,
+    // 1. Desktop pill middle-click opens externally without invoking the console.
+    const desktop = renderStatus({ session: commentedSession }, contextOpener);
+    const desktopTrigger = summary(desktop.container);
+    act(() => {
+      desktopTrigger.dispatchEvent(
+        new MouseEvent('auxclick', {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+        }),
+      );
     });
+    expect(openerState.calls).toHaveLength(0);
+    act(() => {
+      desktopTrigger.dispatchEvent(
+        new MouseEvent('auxclick', {
+          bubbles: true,
+          cancelable: true,
+          button: 1,
+        }),
+      );
+    });
+    expect(openerState.calls).toEqual([pr.url]);
+    expect(contextOpener).not.toHaveBeenCalled();
+
+    // 2. External link icon middle-click acknowledges PR attention and skips console.
+    const olderIso = new Date(Date.now() - 60_000).toISOString();
+    const prWithOlderComment: DaemonSessionPrInfo = {
+      ...pr,
+      activity: {
+        observedAt: olderIso,
+        latestComment: {
+          id: 'IC_old_comment_0',
+          createdAt: olderIso,
+          author: 'reviewer',
+          excerpt: 'Initial note',
+        },
+      },
+    };
+    const iconSession: DaemonSessionSummary = {
+      ...commentedSession,
+      sessionId: 'sess-pr-header-auxclick-icon',
+    };
+    ensurePrAttentionBaseline(iconSession.sessionId, prWithOlderComment);
+    const iconView = renderStatus({ session: iconSession }, contextOpener);
+    const external = iconView.container.querySelector<HTMLAnchorElement>(
+      '[data-web-shell-pr-open-external="42"]',
+    )!;
+    expect(
+      derivePrAttention(iconSession.sessionId, prWithNewComment).hasNewComment,
+    ).toBe(true);
+    act(() => {
+      external.dispatchEvent(
+        new MouseEvent('auxclick', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+        }),
+      );
+    });
+    expect(
+      derivePrAttention(iconSession.sessionId, prWithNewComment).hasNewComment,
+    ).toBe(true);
+    act(() => {
+      external.dispatchEvent(
+        new MouseEvent('auxclick', {
+          bubbles: true,
+          cancelable: true,
+          button: 1,
+        }),
+      );
+    });
+    expect(
+      derivePrAttention(iconSession.sessionId, prWithNewComment).hasNewComment,
+    ).toBe(false);
+    expect(contextOpener).not.toHaveBeenCalled();
+
+    // 3. Compact pill middle-click opens externally when a console opener exists,
+    //    and stays a no-op without an opener or on non-middle auxclick.
+    openerState.calls.length = 0;
+    const compactWithOpener = renderStatus({ compact: true }, contextOpener);
+    const compactTrigger = summary(compactWithOpener.container);
+    act(() => {
+      compactTrigger.dispatchEvent(
+        new MouseEvent('auxclick', {
+          bubbles: true,
+          cancelable: true,
+          button: 1,
+        }),
+      );
+    });
+    expect(openerState.calls).toEqual([pr.url]);
+    expect(contextOpener).not.toHaveBeenCalled();
+    expect(compactTrigger.getAttribute('aria-expanded')).toBe('false');
+
+    openerState.calls.length = 0;
+    const compactWithoutOpener = renderStatus({ compact: true });
+    act(() => {
+      summary(compactWithoutOpener.container).dispatchEvent(
+        new MouseEvent('auxclick', {
+          bubbles: true,
+          cancelable: true,
+          button: 1,
+        }),
+      );
+    });
+    expect(openerState.calls).toHaveLength(0);
   });
 
   it('keeps the compact ActionSheet entry and opens the console from its PR row without stealing focus back', async () => {
     const dialogFocusTarget = document.createElement('button');
     dialogFocusTarget.textContent = 'Dialog focus target';
     document.body.appendChild(dialogFocusTarget);
-    const onOpenPrConsole = vi.fn(() => {
+    const contextOpener = vi.fn(() => {
       // Real React dialogs mount and claim focus on the post-commit render
       // after the sheet transitions to closed; FocusScope blocks synchronous
       // focus outside the sheet inside the click handler itself.
       queueMicrotask(() => dialogFocusTarget.focus());
       return true;
     });
-    const { container, portalRoot } = renderStatus({
-      compact: true,
-      onOpenPrConsole,
-    });
+    const { container, portalRoot } = renderStatus(
+      { compact: true },
+      contextOpener,
+    );
 
     const trigger = summary(container);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
@@ -223,10 +348,14 @@ describe('SessionPrHeaderStatus in-app console entry', () => {
     await act(async () => {
       await new Promise((resolve) => window.setTimeout(resolve, 20));
     });
-    expect(onOpenPrConsole).toHaveBeenCalledTimes(1);
-    expect(onOpenPrConsole).toHaveBeenCalledWith(
-      expect.objectContaining({ number: 42, url: pr.url }),
-    );
+    expect(contextOpener).toHaveBeenCalledTimes(1);
+    expect(contextOpener).toHaveBeenCalledWith({
+      number: 42,
+      url: pr.url,
+      workspaceCwd: '/repo/demo',
+      gitCwd: undefined,
+      gitSessionId: undefined,
+    });
     expect(openerState.calls).toHaveLength(0);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(dialogFocusTarget);

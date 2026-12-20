@@ -47,6 +47,11 @@ import { rehypeFootnoteCards } from './rehype-footnote-cards';
 import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
 import { isSessionHref, useSessionLinkOpener } from './session-link';
 import {
+  parseGitHubPrUrl,
+  shouldInterceptPrLinkClick,
+  usePrLinkOpener,
+} from '../pr-panel/pr-link';
+import {
   DEFAULT_WEB_SHELL_MARKDOWN_CHART,
   WebShellMarkdownChartProvider,
   createWebShellMarkdownChartPre,
@@ -975,6 +980,7 @@ function MarkdownLink({
   const renderMode = useTranscriptRenderMode();
   const openExternalLink = useExternalLinkOpener();
   const openSessionHref = useSessionLinkOpener();
+  const openPrLink = usePrLinkOpener();
   const footnote =
     node?.properties.dataFootnoteRef !== undefined ||
     node?.properties.dataFootnoteBackref !== undefined;
@@ -1030,13 +1036,35 @@ function MarkdownLink({
     );
   }
   const safeHref = isSafeHref(href) ? href : undefined;
+  const parsedPr =
+    renderMode === 'interactive' && safeHref && openPrLink
+      ? parseGitHubPrUrl(safeHref)
+      : null;
   return (
     <a
       href={safeHref}
       target="_blank"
       rel="noopener noreferrer"
       className={styles.link}
-      onClick={(event) => openExternalLink(event, safeHref)}
+      onClick={(event) => {
+        if (
+          parsedPr &&
+          openPrLink &&
+          shouldInterceptPrLinkClick(event) &&
+          openPrLink({
+            prNumber: parsedPr.number,
+            prUrl: parsedPr.url,
+            repo: parsedPr.repoSlug,
+            section: parsedPr.section,
+            ...(parsedPr.fragment ? { fragment: parsedPr.fragment } : {}),
+          })
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        openExternalLink(event, safeHref);
+      }}
     >
       {children}
     </a>
