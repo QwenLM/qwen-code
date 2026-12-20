@@ -208,3 +208,180 @@ describe('SessionDetailsTooltip parent-child lineage', () => {
     expect(onOpenParent).toHaveBeenCalledOnce();
   });
 });
+
+describe('SessionDetailsTooltip stack chain', () => {
+  const stack = (onOpenUpstream: () => void, onOpenDownstream: () => void) => ({
+    position: 2,
+    size: 3,
+    entries: [
+      {
+        sessionId: 's-a',
+        label: '#101',
+        current: false,
+        onOpen: onOpenUpstream,
+      },
+      { sessionId: 's-b', label: '#102', current: true },
+      {
+        sessionId: 's-c',
+        label: '#103',
+        current: false,
+        onOpen: onOpenDownstream,
+      },
+    ],
+  });
+
+  it('shows the whole chain bottom to top and marks the current member', async () => {
+    vi.useFakeTimers();
+    act(() => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <SessionDetailsTooltip
+            session={{ sessionId: 's-b', workspaceCwd: '/work/qwen-code' }}
+            label="Stacked child"
+            time=""
+            completedUnread={false}
+            stack={stack(vi.fn(), vi.fn())}
+          >
+            <button type="button">Stacked child</button>
+          </SessionDetailsTooltip>
+        </I18nProvider>,
+      );
+    });
+
+    await openTooltip(container);
+    const details = document.querySelector('[role="dialog"]');
+    const row = details?.querySelector(
+      '[data-web-shell-session-details-stack]',
+    );
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain('Stack 2/3');
+    expect(row?.textContent).toContain('#101');
+    expect(row?.textContent).toContain('#102 (current)');
+    expect(row?.textContent).toContain('#103');
+
+    const members = [
+      ...(row?.querySelectorAll<HTMLButtonElement>(
+        'button[data-web-shell-session-details-stack-member]',
+      ) ?? []),
+    ];
+    expect(members.map((button) => button.textContent)).toEqual([
+      '#101',
+      '#103',
+    ]);
+    // A bare `#101` says nothing about navigating to another stacked session,
+    // and `title` only repeats the visible text.
+    expect(members.map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Open stacked session: #101',
+      'Open stacked session: #103',
+    ]);
+    expect(
+      row?.querySelector('[data-web-shell-session-details-stack-current]')
+        ?.textContent,
+    ).toContain('#102 (current)');
+  });
+
+  // Navigation dismisses the card, so each jump gets its own mount.
+  for (const [index, name] of [
+    [0, 'upstream'],
+    [1, 'downstream'],
+  ] as const) {
+    it(`jumps to the ${name} member and dismisses the card`, async () => {
+      vi.useFakeTimers();
+      const onOpenUpstream = vi.fn();
+      const onOpenDownstream = vi.fn();
+      act(() => {
+        root.render(
+          <I18nProvider initialLanguage="en">
+            <SessionDetailsTooltip
+              session={{ sessionId: 's-b', workspaceCwd: '/work/qwen-code' }}
+              label="Stacked child"
+              time=""
+              completedUnread={false}
+              stack={stack(onOpenUpstream, onOpenDownstream)}
+            >
+              <button type="button">Stacked child</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        );
+      });
+
+      await openTooltip(container);
+      const member = document
+        .querySelector('[role="dialog"]')
+        ?.querySelectorAll<HTMLButtonElement>(
+          'button[data-web-shell-session-details-stack-member]',
+        )[index];
+      expect(member).toBeDefined();
+      act(() => member?.click());
+      expect(
+        index === 0 ? onOpenUpstream : onOpenDownstream,
+      ).toHaveBeenCalledOnce();
+      expect(
+        index === 0 ? onOpenDownstream : onOpenUpstream,
+      ).not.toHaveBeenCalled();
+    });
+  }
+
+  it('renders the same chain in the mobile action sheet', () => {
+    const onOpenUpstream = vi.fn();
+    const session: DaemonSessionSummary = {
+      sessionId: 's-b',
+      workspaceCwd: '/work/qwen-code',
+      createdAt: '2026-12-10T09:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    };
+    act(() => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <SessionActionSheet
+              open
+              onOpenChange={vi.fn()}
+              session={session}
+              label="Mobile stacked child"
+              time="1m ago"
+              completedUnread={false}
+              showDetails
+              stack={stack(onOpenUpstream, vi.fn())}
+              actions={[]}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const row = portalRoot.querySelector(
+      '[data-web-shell-session-details-stack]',
+    );
+    expect(row?.textContent).toContain('Stack 2/3');
+    expect(row?.textContent).toContain('#102 (current)');
+    const member = portalRoot.querySelector<HTMLButtonElement>(
+      'button[data-web-shell-session-details-stack-member]',
+    );
+    act(() => member?.click());
+    expect(onOpenUpstream).toHaveBeenCalledOnce();
+  });
+
+  it('hides the chain for a session that is not stacked', async () => {
+    vi.useFakeTimers();
+    act(() => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <SessionDetailsTooltip
+            session={{ sessionId: 'solo', workspaceCwd: '/work/qwen-code' }}
+            label="Solo session"
+            time=""
+            completedUnread={false}
+          >
+            <button type="button">Solo session</button>
+          </SessionDetailsTooltip>
+        </I18nProvider>,
+      );
+    });
+
+    await openTooltip(container);
+    expect(
+      document.querySelector('[data-web-shell-session-details-stack]'),
+    ).toBeNull();
+  });
+});

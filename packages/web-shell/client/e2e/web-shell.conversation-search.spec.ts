@@ -1,9 +1,9 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import { setupConversationSearch as setup } from './utils/conversationSearchScenario';
 
 const searchButton = (page: Page) =>
   page.getByRole('button', {
-    name: /Search this conversation|搜索当前会话/,
+    name: /Search & outline|搜索与目录|Search this conversation|搜索当前会话/,
     exact: true,
   });
 
@@ -277,4 +277,69 @@ test('search stays reachable with the expanded rail and visible timeline', async
   ).toBeVisible();
   await button.click();
   await expect(page.locator('[data-conversation-search] input')).toBeFocused();
+});
+
+test('unified search and outline keeps one aligned rail trigger, opens on outline, filters on typing, and mounts once in mobile header @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setup(page, baseURL, { count: 24, history: true });
+
+  const timeline = page.getByRole('navigation', {
+    name: /Session timeline|会话时间线/,
+  });
+  await expect(timeline).toBeVisible();
+  const railButtons = timeline.locator('[data-turn-outline-trigger]');
+  await expect(railButtons).toHaveCount(1);
+  const triggerBox = await railButtons.boundingBox();
+  expect(triggerBox!.width).toBeLessThanOrEqual(20);
+  expect(triggerBox!.height).toBe(24);
+  const tickBox = await timeline
+    .locator('li button span')
+    .first()
+    .boundingBox();
+  expect(
+    Math.abs(
+      triggerBox!.x + triggerBox!.width / 2 - (tickBox!.x + tickBox!.width / 2),
+    ),
+  ).toBeLessThanOrEqual(1.5);
+
+  await railButtons.click();
+  const dialog = page.locator('[data-conversation-search]');
+  const outline = dialog.locator('[data-turn-outline]');
+  await expect(outline).toBeVisible();
+  await expect(outline.locator('[data-outline-ordinal]')).toHaveCount(12);
+
+  // Typing switches smoothly to search results without changing dialog height.
+  const shell = page.getByRole('dialog');
+  await shell.evaluate(async (element) => {
+    await Promise.all(
+      element.getAnimations().map((animation) => animation.finished),
+    );
+  });
+  const initialBox = await shell.boundingBox();
+  const input = dialog.getByRole('combobox');
+  await input.fill('unique-needle');
+  await expect(outline).toHaveCount(0);
+  await expect(
+    dialog.getByRole('option').filter({ hasText: 'Archived UNIQUE-NEEDLE' }),
+  ).toBeVisible();
+  expect((await shell.boundingBox())!.height).toBe(initialBox!.height);
+
+  // Clearing returns directly to the outline and selecting a turn jumps to it.
+  await input.fill('');
+  await expect(outline).toBeVisible();
+  await outline.locator('[data-outline-ordinal="0"]').click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.locator('[data-history-viewport="historical"]'),
+  ).toContainText('Synthetic message 0');
+
+  // Narrow mobile viewport puts the single unified trigger in the standard chat header.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(timeline).toBeHidden();
+  await expect(page.locator('[data-turn-outline-trigger]')).toHaveCount(1);
+  await page.locator('[data-turn-outline-trigger]').click();
+  await expect(page.locator('[data-turn-outline]')).toBeVisible();
 });

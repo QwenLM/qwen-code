@@ -201,7 +201,9 @@ closes them.
 `client/components/managed/generated/managed-agent-api.ts`. Before running
 `openapi-typescript` it:
 
-- keeps only `WebShell` operations that are not `planned`;
+- keeps `WebShell` operations that are not `planned`, plus explicitly consumed
+  Public operations (currently `getSessionHookCatalog`), including their
+  path-level parameters;
 - removes `planned` parameters and properties, and drops them from `required`;
 - keeps only the components those operations reach.
 

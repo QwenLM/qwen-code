@@ -8,9 +8,18 @@ import { commandMetadata } from './command-metadata.js';
 import { parseJoinLink } from '../serve/agent-host-join.js';
 import { listExplicitCandidates } from '../serve/local-control/lan-interfaces.js';
 import type { Argv, CommandModule } from 'yargs';
-import type { ServeChannelSelection } from '../serve/types.js';
+import type { ServeArgs, ServeChannelSelection } from '../serve/types.js';
 import type { RunHandle } from '../serve/run-qwen-serve.js';
 import { normalizeServeChannelSelection } from '../serve/channel-selection.js';
+import {
+  buildManagedLocalServeOptionsFromArgv,
+  validateManagedLocalFlags,
+} from '../serve/managed-local-frontdoor-options.js';
+import {
+  resolveServeRateLimitOptions,
+  validateServeMaxPendingPromptsPerSession,
+  validateServeMcpOptions,
+} from '../serve/serve-option-validation.js';
 // Type-only imports — no runtime cost. The serve module pulls in express +
 // body-parser + qs + the daemon transport stack; static-importing it from
 // here would tax every `qwen` invocation (interactive, mcp, channel, etc.)
@@ -29,7 +38,6 @@ import {
   JOURNAL_GROWTH_HARD_CAP_BYTES,
 } from '@qwen-code/acp-bridge/replayWindowLimits';
 import { EXTERNAL_TOOL_GUARD_TOKEN_ENV } from '@qwen-code/acp-bridge/externalToolGuard';
-import type { ChildHeapMode } from '@qwen-code/acp-bridge/childHeapPolicy';
 import {
   isValidMemoryBudgetMb,
   JOURNAL_GROWTH_POOL_FRACTION,
@@ -37,15 +45,18 @@ import {
   memoryBudgetRangeError,
   MIN_MEMORY_BUDGET_MB,
 } from '@qwen-code/acp-bridge/daemonMemoryBudget';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { MEMORY_PROJECT_SCOPES } from '@qwen-code/qwen-code-core/memory/scopes.js';
+import { MCP_BUDGET_WARN_FRACTION } from '@qwen-code/qwen-code-core/tools/mcp-client-manager.js';
 import {
-  ApprovalMode,
-  MCP_BUDGET_WARN_FRACTION,
-  MEMORY_PROJECT_SCOPES,
   openBrowserSecurely,
-  parsePositiveIntegerEnv,
   shouldLaunchBrowser,
-  type MemoryProjectScope,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
+import {
+  InvalidExecutionSandboxConfigError,
+  readOperatorSandboxSettings,
+  validateExecutionSandboxSelection,
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { loadSettings } from '../config/settings.js';
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
 
@@ -79,29 +90,7 @@ export function validateHostedHarnessPullFlags(args: readonly string[]): void {
   }
 }
 
-export function validateManagedLocalFlags(args: readonly string[]): void {
-  const supported = new Set([
-    '--managed',
-    '--managed-data-dir',
-    '--port',
-    '--hostname',
-    '--open',
-    '--no-open',
-    '--open-with-auth',
-    '--no-open-with-auth',
-    '--web',
-    '--require-auth',
-    '--http-bridge',
-  ]);
-  const unsupported = args.find(
-    (arg) => arg.startsWith('--') && !supported.has(arg.split('=')[0]!),
-  );
-  if (unsupported) {
-    throw new Error(
-      `${unsupported.split('=')[0]} is not supported with --managed. Use --port, --managed-data-dir, and --open.`,
-    );
-  }
-}
+export { validateManagedLocalFlags };
 
 export function validateManagedWebFlags(args: readonly string[]): void {
   const supported = new Set([
@@ -287,85 +276,6 @@ export async function maybeOpenWebShellBrowser(
   }
 }
 
-interface ServeArgs {
-  port: number;
-  hostname: string;
-  profile: 'default' | 'hosted-harness';
-  managed: boolean;
-  'managed-data-dir'?: string;
-  'managed-web-config'?: string;
-  'hosted-harness-capability-digest'?: string;
-  token?: string;
-  'max-sessions'?: number;
-  'max-total-sessions'?: number;
-  'load-admission': boolean;
-  'max-pending-prompts-per-session': number;
-  'max-connections': number;
-  'max-sse-connections'?: number;
-  'event-ring-size': number;
-  'event-ring-max-bytes': number;
-  'compacted-replay-max-bytes': number;
-  'max-journal-events'?: number;
-  'max-journal-bytes'?: number;
-  workspace?: string | string[];
-  'conversations-dir'?: string;
-  'memory-project-scope'?: MemoryProjectScope;
-  'require-auth': boolean;
-  'enable-session-shell': boolean;
-  'tls-cert'?: string;
-  'tls-key'?: string;
-  web: boolean;
-  open: boolean;
-  'open-with-auth': boolean;
-  'token-qr'?: boolean;
-  'local-control': boolean;
-  'local-control-address'?: string;
-  'agent-host-server'?: string;
-  'agent-host-workspace-id'?: string;
-  join?: string;
-  'agent-host-name'?: string;
-  'agent-host-allow-http'?: boolean;
-  // Read from the kebab-case key only — the camelCase mirror that yargs
-  // synthesizes is convenient for handlers but type-confusing here. The
-  // handler reads `argv['http-bridge']` directly.
-  'http-bridge': boolean;
-  'mcp-client-budget'?: number;
-  'memory-budget-mb'?: number;
-  'memory-pressure-mode'?: 'off' | 'observe';
-  'child-heap-mode'?: ChildHeapMode;
-  'mcp-budget-mode'?: 'enforce' | 'warn' | 'off';
-  'allow-origin'?: string[];
-  'allow-private-auth-base-url': boolean;
-  'prompt-deadline-ms'?: number;
-  'experimental-paired-engines': boolean;
-  'experimental-managed-agents': boolean;
-  'experimental-managed-runtime-worker': boolean;
-  'experimental-managed-runtime-auto-local': boolean;
-  'experimental-managed-runtime-url'?: string;
-  'experimental-managed-runtime-token'?: string;
-  'managed-runtime-broker-url'?: string;
-  'managed-runtime-broker-token'?: string;
-  'writer-idle-timeout-ms'?: number;
-  'channel-idle-timeout-ms'?: number;
-  'initialize-timeout-ms'?: number;
-  'session-restore-timeout-ms'?: number;
-  'session-reap-interval-ms'?: number;
-  'session-idle-timeout-ms'?: number;
-  'session-prompt-settled-close-grace-ms'?: number;
-  'permission-response-timeout-ms'?: number;
-  'external-tool-guard-mode': 'off' | 'required';
-  'external-tool-guard-endpoint'?: string;
-  'external-tool-guard-timeout-ms'?: number;
-  'rate-limit'?: boolean;
-  'rate-limit-prompt'?: number;
-  'rate-limit-mutation'?: number;
-  'rate-limit-read'?: number;
-  'rate-limit-window-ms'?: number;
-  experimentalLsp?: boolean;
-  restoreAskUserQuestion?: boolean;
-  channel?: string[];
-}
-
 function primaryWorkspaceArg(
   workspace: string | string[] | undefined,
 ): string | undefined {
@@ -411,6 +321,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Private persistent data directory for --managed; defaults to <Qwen home>/managed-local.',
       })
+      .option('managed-approval-mode', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'Deployment default approval mode for --managed Hosted Sessions: "default" (default) or "auto-edit". Hosted Workspace Shell disallows "yolo" as the deployment default; select Full Access per session in WebShell.',
+      })
       .option('managed-web-config', {
         type: 'string',
         requiresArg: true,
@@ -422,12 +338,17 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Bearer token required on every request. Falls back to the QWEN_SERVER_TOKEN env var; a non-loopback bind with neither generates an ephemeral token at startup, while loopback keeps the trusted tokenless mode unless --require-auth is set.',
       })
+      .option('openai-logging-dir', {
+        type: 'string',
+        description:
+          'Directory of OpenAI API logs managed by daemon background housekeeping. Defaults to model.openAILoggingDir or <workspace>/logs/openai.',
+      })
       .option('max-sessions', {
         type: 'number',
         description:
           'Cap on concurrent live sessions. New spawn requests beyond this return 503; ' +
           'attach to existing sessions still works. Set to 0 to disable. ' +
-          'Defaults to 32, or to the serve.maxSessions setting (user, system, and ' +
+          'Defaults to 128, or to the serve.maxSessions setting (user, system, and ' +
           'system-defaults scopes only); the flag wins when passed.',
       })
       .option('max-total-sessions', {
@@ -527,6 +448,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'string',
         description:
           'Path to a PEM private key file. Must be used together with --tls-cert.',
+      })
+      .option('oauth-config', {
+        type: 'string',
+        description:
+          'Path to a JSON config file for built-in remote OAuth login (GitHub / OIDC). Overrides QWEN_SERVE_OAUTH_CONFIG and operator serve.oauth settings.',
       })
       .option('experimental-lsp', {
         type: 'boolean',
@@ -812,6 +738,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Allow /workspace/auth/provider to install localhost/private-network baseUrl values. ' +
           'Use only for local development with trusted clients.',
       })
+      .option('strict-verifier', {
+        type: 'string',
+        description:
+          'Absolute path to a trusted local Strict PR verifier executable outside the checkout.',
+      })
       .option('prompt-deadline-ms', {
         type: 'number',
         description:
@@ -869,6 +800,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Private Broker credential for --profile hosted-harness; required together with URL for Workspace tool turns. Falls back to QWEN_MANAGED_RUNTIME_BROKER_TOKEN; prefer the variable, since this option puts the credential in the process list.',
       })
+      .option('managed-runtime-broker-require-tls', {
+        type: 'string',
+        choices: ['true', 'false'] as const,
+        default: 'true' as const,
+        requiresArg: true,
+        description:
+          'Require HTTPS for a non-loopback Hosted Harness Broker URL. Set to false to allow HTTP on a trusted network.',
+      })
       .option('writer-idle-timeout-ms', {
         type: 'number',
         description:
@@ -882,6 +821,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Compatibility auto-reap delay for an idle workspace ACP child. ' +
           '0 or unset = reap after work drains; keepalive windows may extend it (default).',
+      })
+      .option('idle-acp-reclaim-after-ms', {
+        type: 'number',
+        description:
+          'Minimum idle time (ms) of a zero-session ACP child before the ' +
+          'periodic idle sweep reclaims it. 0 = disabled. Default: 300000 ' +
+          '(5 min); an explicit positive channel-idle-timeout-ms raises the ' +
+          'threshold, and hard/critical tree memory pressure lowers it to 0.',
       })
       .option('initialize-timeout-ms', {
         type: 'number',
@@ -915,7 +862,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'unless released early by hard/critical memory pressure, ' +
           'maxSessions admission eviction, worktree reset, condemned-channel ' +
           'drain, or explicit teardown. 0 = disabled (immediate close). ' +
-          'Default: 90000.',
+          'Default: 300000.',
+      })
+      .option('max-sessions-per-child', {
+        type: 'number',
+        description:
+          'Maximum live sessions per ACP child process before sharding ' +
+          'to an additional child for the same workspace. ' +
+          '0 = disabled (single child per workspace). Default: 8.',
       })
       .option('permission-response-timeout-ms', {
         type: 'number',
@@ -972,6 +926,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Requires --rate-limit.',
       }) as unknown as Argv<ServeArgs>,
   handler: async (argv) => {
+    if (
+      (argv['managed-web-config'] !== undefined || argv.managed) &&
+      validateExecutionSandboxSelection(readOperatorSandboxSettings())
+    ) {
+      throw new InvalidExecutionSandboxConfigError(
+        'tools.executionSandbox does not support qwen serve with --managed or --managed-web-config.',
+      );
+    }
     if (argv['managed-web-config'] !== undefined) {
       try {
         const serveIndex = process.argv.indexOf('serve');
@@ -1012,41 +974,24 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         const serveIndex = process.argv.indexOf('serve');
         if (serveIndex >= 0)
           validateManagedLocalFlags(process.argv.slice(serveIndex + 1));
-        if (
-          argv.hostname !== DEFAULT_SERVE_HOSTNAME ||
-          argv.profile !== 'default' ||
-          !argv.web ||
-          argv.workspace !== undefined ||
-          argv['conversations-dir'] !== undefined ||
-          argv.token !== undefined ||
-          argv['tls-cert'] ||
-          argv['tls-key'] ||
-          argv['local-control'] ||
-          argv.join ||
-          argv['agent-host-server'] ||
-          argv.channel !== undefined ||
-          argv['experimental-paired-engines'] ||
-          argv['experimental-managed-agents'] ||
-          argv['experimental-managed-runtime-worker'] ||
-          argv['experimental-managed-runtime-auto-local'] ||
-          argv['experimental-managed-runtime-url'] !== undefined ||
-          argv['managed-runtime-broker-url'] !== undefined ||
-          argv['managed-runtime-broker-token'] !== undefined ||
-          argv['allow-origin']?.length ||
-          argv['enable-session-shell'] ||
-          !argv['http-bridge']
-        ) {
-          throw new Error(
-            '--managed uses its own loopback services, persistent credentials, and application-owned Workspaces. Use --port, --managed-data-dir, and --open; other deployment, workspace-import, or execution modes cannot be combined.',
+        const managedOptions = buildManagedLocalServeOptionsFromArgv(
+          argv,
+          process.env,
+        );
+        if (argv.token) {
+          writeStderrLine(
+            'qwen serve: --token is visible in the process command line; ' +
+              'prefer the QWEN_SERVER_TOKEN env var for any non-trivial ' +
+              'deployment.',
           );
         }
-        const { runManagedLocalServe } = await import(
-          '../serve/managed-local-serve.js'
-        );
-        const handle = await runManagedLocalServe({
-          port: argv.port,
-          dataDirectory: argv['managed-data-dir'],
-        });
+        const [{ installCliServeHost }, { runManagedLocalServe }] =
+          await Promise.all([
+            import('../serve-host.js'),
+            import('../serve/managed-local-serve.js'),
+          ]);
+        installCliServeHost();
+        const handle = await runManagedLocalServe(managedOptions);
         await maybeOpenWebShellBrowser(
           handle,
           argv.open || argv['open-with-auth'],
@@ -1062,6 +1007,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     }
     if (argv['managed-data-dir'] !== undefined) {
       writeStderrLine('qwen serve: --managed-data-dir requires --managed.');
+      process.exit(1);
+    }
+    if (argv['managed-approval-mode'] !== undefined) {
+      writeStderrLine(
+        'qwen serve: --managed-approval-mode requires --managed.',
+      );
       process.exit(1);
     }
     if (
@@ -1131,21 +1082,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     // and the `enforce` ⇒ budget invariant.
     const mcpClientBudget = argv['mcp-client-budget'];
     const mcpBudgetMode = argv['mcp-budget-mode'];
-    if (mcpClientBudget !== undefined) {
-      if (
-        !Number.isFinite(mcpClientBudget) ||
-        !Number.isInteger(mcpClientBudget) ||
-        mcpClientBudget <= 0
-      ) {
-        writeStderrLine(
-          'qwen serve: --mcp-client-budget must be a positive integer.',
-        );
-        process.exit(1);
-      }
-    }
-    if (mcpBudgetMode === 'enforce' && mcpClientBudget === undefined) {
+    try {
+      validateServeMcpOptions(mcpClientBudget, mcpBudgetMode);
+    } catch (err) {
       writeStderrLine(
-        'qwen serve: --mcp-budget-mode=enforce requires --mcp-client-budget=N.',
+        `qwen serve: ${err instanceof Error ? err.message : String(err)}`,
       );
       process.exit(1);
     }
@@ -1160,14 +1101,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       process.exit(1);
     }
     const maxPendingPromptsPerSession = argv['max-pending-prompts-per-session'];
-    if (
-      maxPendingPromptsPerSession !== Number.POSITIVE_INFINITY &&
-      (!Number.isFinite(maxPendingPromptsPerSession) ||
-        !Number.isInteger(maxPendingPromptsPerSession) ||
-        maxPendingPromptsPerSession < 0)
-    ) {
+    try {
+      validateServeMaxPendingPromptsPerSession(maxPendingPromptsPerSession);
+    } catch (err) {
       writeStderrLine(
-        'qwen serve: --max-pending-prompts-per-session must be a non-negative integer (0 / Infinity = unlimited).',
+        `qwen serve: ${err instanceof Error ? err.message : String(err)}`,
       );
       process.exit(1);
     }
@@ -1197,16 +1135,19 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     try {
       const loaded = loadSettings(
         primaryWorkspaceArg(argv.workspace) ?? process.cwd(),
+        { preserveInvalidWorkspaceSettings: true },
       );
       const merged = loaded.merged;
       const approvalMode = merged.tools?.approvalMode;
       const sandbox = merged.tools?.sandbox;
+      const executionSandbox = merged.tools?.executionSandbox;
       const sandboxEnv = process.env['SANDBOX'];
       const suppress = process.env['QWEN_CODE_SUPPRESS_YOLO_WARNING'];
       const suppressed = suppress === '1' || suppress === 'true';
       if (
         approvalMode === ApprovalMode.YOLO &&
         !sandbox &&
+        !executionSandbox &&
         !sandboxEnv &&
         !suppressed
       ) {
@@ -1220,54 +1161,30 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
 
     // Rate limit resolution: --rate-limit / --no-rate-limit override env var.
     // With no default, argv['rate-limit'] is undefined when neither flag is passed.
-    const rateLimit =
-      argv['rate-limit'] ??
-      (process.env['QWEN_SERVE_RATE_LIMIT'] === '1' ||
-        process.env['QWEN_SERVE_RATE_LIMIT'] === 'true');
+    let rateLimit: boolean;
     let rateLimitPrompt: number | undefined;
     let rateLimitMutation: number | undefined;
     let rateLimitRead: number | undefined;
     let rateLimitWindowMs: number | undefined;
-    if (rateLimit) {
-      const envInt = (key: string): number | undefined => {
-        const raw = process.env[key];
-        if (raw === undefined || raw === '') return undefined;
-        return parsePositiveIntegerEnv(raw, Number.NaN);
-      };
-      rateLimitPrompt =
-        argv['rate-limit-prompt'] ?? envInt('QWEN_SERVE_RATE_LIMIT_PROMPT');
-      rateLimitMutation =
-        argv['rate-limit-mutation'] ?? envInt('QWEN_SERVE_RATE_LIMIT_MUTATION');
-      rateLimitRead =
-        argv['rate-limit-read'] ?? envInt('QWEN_SERVE_RATE_LIMIT_READ');
-      rateLimitWindowMs =
-        argv['rate-limit-window-ms'] ??
-        envInt('QWEN_SERVE_RATE_LIMIT_WINDOW_MS');
-
-      for (const [name, value] of [
-        ['--rate-limit-prompt', rateLimitPrompt],
-        ['--rate-limit-mutation', rateLimitMutation],
-        ['--rate-limit-read', rateLimitRead],
-      ] as const) {
-        if (
-          value !== undefined &&
-          (!Number.isFinite(value) || !Number.isInteger(value) || value <= 0)
-        ) {
-          writeStderrLine(`qwen serve: ${name} must be a positive integer.`);
-          process.exit(1);
-        }
-      }
-      if (
-        rateLimitWindowMs !== undefined &&
-        (!Number.isFinite(rateLimitWindowMs) ||
-          !Number.isInteger(rateLimitWindowMs) ||
-          rateLimitWindowMs < 1000)
-      ) {
-        writeStderrLine(
-          'qwen serve: --rate-limit-window-ms must be an integer >= 1000.',
-        );
-        process.exit(1);
-      }
+    try {
+      const resolvedRateLimit = resolveServeRateLimitOptions({
+        rateLimit: argv['rate-limit'],
+        rateLimitPrompt: argv['rate-limit-prompt'],
+        rateLimitMutation: argv['rate-limit-mutation'],
+        rateLimitRead: argv['rate-limit-read'],
+        rateLimitWindowMs: argv['rate-limit-window-ms'],
+        env: process.env,
+      });
+      rateLimit = resolvedRateLimit.rateLimit;
+      rateLimitPrompt = resolvedRateLimit.rateLimitPrompt;
+      rateLimitMutation = resolvedRateLimit.rateLimitMutation;
+      rateLimitRead = resolvedRateLimit.rateLimitRead;
+      rateLimitWindowMs = resolvedRateLimit.rateLimitWindowMs;
+    } catch (err) {
+      writeStderrLine(
+        `qwen serve: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      process.exit(1);
     }
 
     const externalToolGuardToken =
@@ -1276,15 +1193,31 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     const openWithAuth = argv['open-with-auth'];
     const open = argv.open || openWithAuth;
 
+    const rawOpenAILoggingDir = argv['openai-logging-dir'];
+    const lastOpenAILoggingDir = Array.isArray(rawOpenAILoggingDir)
+      ? rawOpenAILoggingDir.at(-1)
+      : rawOpenAILoggingDir;
+
     // Lazy-load the slim serve runner so the yargs fallback path does not pull
     // the public serve barrel, which also exports REST/ACP runtime modules.
-    const { runQwenServe } = await import('../serve/run-qwen-serve.js');
+    const [{ installCliServeHost }, { runQwenServe }] = await Promise.all([
+      import('../serve-host.js'),
+      import('../serve/run-qwen-serve.js'),
+    ]);
+    installCliServeHost();
     try {
       const serveOptions = {
         port: argv.port,
         hostname: argv.hostname,
         profile: argv.profile,
+        managedRuntimeBrokerRequireTls:
+          argv['managed-runtime-broker-require-tls'] !== 'false',
         token: argv.token,
+        openaiLoggingDir:
+          typeof lastOpenAILoggingDir === 'string' &&
+          lastOpenAILoggingDir.length > 0
+            ? lastOpenAILoggingDir
+            : undefined,
         mode: 'http-bridge',
         maxSessions: argv['max-sessions'],
         ...(argv['max-total-sessions'] !== undefined
@@ -1322,6 +1255,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           ? { tlsCert: argv['tls-cert'] }
           : {}),
         ...(argv['tls-key'] !== undefined ? { tlsKey: argv['tls-key'] } : {}),
+        ...(argv['oauth-config'] !== undefined
+          ? { oauthConfig: argv['oauth-config'] }
+          : {}),
         allowPrivateAuthBaseUrl: argv['allow-private-auth-base-url'],
         mcpClientBudget,
         mcpBudgetMode: resolvedMcpMode,
@@ -1332,6 +1268,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         // LAN origin itself while a session is live.
         ...(argv['allow-origin'] && argv['allow-origin'].length > 0
           ? { allowOrigins: argv['allow-origin'] }
+          : {}),
+        ...(argv['strict-verifier']
+          ? { strictVerifier: argv['strict-verifier'] }
           : {}),
         ...(argv['prompt-deadline-ms'] !== undefined
           ? { promptDeadlineMs: argv['prompt-deadline-ms'] }
@@ -1382,6 +1321,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         ...(argv['channel-idle-timeout-ms'] !== undefined
           ? { channelIdleTimeoutMs: argv['channel-idle-timeout-ms'] }
           : {}),
+        ...(argv['idle-acp-reclaim-after-ms'] !== undefined
+          ? { idleAcpReclaimAfterMs: argv['idle-acp-reclaim-after-ms'] }
+          : {}),
         ...(argv['initialize-timeout-ms'] !== undefined
           ? { initializeTimeoutMs: argv['initialize-timeout-ms'] }
           : {}),
@@ -1401,6 +1343,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
               sessionPromptSettledCloseGraceMs:
                 argv['session-prompt-settled-close-grace-ms'],
             }
+          : {}),
+        ...(argv['max-sessions-per-child'] !== undefined
+          ? { maxSessionsPerChild: argv['max-sessions-per-child'] }
           : {}),
         ...(argv['permission-response-timeout-ms'] !== undefined
           ? {
@@ -1438,6 +1383,20 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           '../serve/open-with-auth.js'
         );
         applyOpenWithAuth(serveOptions);
+      }
+      if (
+        validateExecutionSandboxSelection(readOperatorSandboxSettings()) &&
+        (argv['local-control'] ||
+          argv['join'] ||
+          argv['agent-host-server'] ||
+          argv['experimental-managed-agents'] ||
+          argv['experimental-managed-runtime-worker'] ||
+          argv['experimental-managed-runtime-auto-local'] ||
+          argv['experimental-managed-runtime-url'] !== undefined)
+      ) {
+        throw new InvalidExecutionSandboxConfigError(
+          'tools.executionSandbox does not support qwen serve with local control, agent host join, or managed runtime flags.',
+        );
       }
       const handle = await runQwenServe(serveOptions, {
         updateRestartArgv: process.argv.slice(2),
@@ -1503,6 +1462,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       }
       await maybeOpenWebShellBrowser(handle, open, openWithAuth);
     } catch (err) {
+      if (err instanceof InvalidExecutionSandboxConfigError) throw err;
       writeStderrLine(
         `qwen serve: ${err instanceof Error ? err.message : String(err)}`,
       );

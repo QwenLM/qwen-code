@@ -6,7 +6,19 @@
 
 import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import {
+  FatalAuthenticationError,
+  FatalBudgetExceededError,
+  FatalCancellationError,
+  FatalConfigError,
+  FatalInputError,
+  FatalSandboxError,
+  FatalToolExecutionError,
+  FatalTurnLimitedError,
+} from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
   RELAUNCH_EXIT_CODE,
+  UPDATE_COMPLETE_EXIT_CODE,
+  UPDATE_COMPLETE_EXIT_CODE_ENV_VAR,
   UPDATE_ON_EXIT_MESSAGE,
   UPDATE_RELAUNCH_EXIT_CODE,
   exitCleanly,
@@ -14,6 +26,7 @@ import {
   relaunchApp,
   relaunchForUpdate,
   requestUpdateOnExit,
+  resolveUpdateCompleteExitCode,
   superviseInProcess,
 } from './processUtils.js';
 import * as cleanup from './cleanup.js';
@@ -90,9 +103,70 @@ describe('processUtils', () => {
     });
   });
 
+  describe('UPDATE_COMPLETE_EXIT_CODE', () => {
+    const originalManaged = process.env['QWEN_CODE_MANAGED_NPM_UPDATE'];
+    const originalLauncherCode = process.env[UPDATE_COMPLETE_EXIT_CODE_ENV_VAR];
+
+    afterEach(() => {
+      if (originalManaged === undefined) {
+        delete process.env['QWEN_CODE_MANAGED_NPM_UPDATE'];
+      } else {
+        process.env['QWEN_CODE_MANAGED_NPM_UPDATE'] = originalManaged;
+      }
+      if (originalLauncherCode === undefined) {
+        delete process.env[UPDATE_COMPLETE_EXIT_CODE_ENV_VAR];
+      } else {
+        process.env[UPDATE_COMPLETE_EXIT_CODE_ENV_VAR] = originalLauncherCode;
+      }
+    });
+
+    it('does not collide with any FatalError exit code', () => {
+      const fatalExitCodes = [
+        new FatalAuthenticationError('auth').exitCode,
+        new FatalInputError('input').exitCode,
+        new FatalSandboxError('sandbox').exitCode,
+        new FatalConfigError('config').exitCode,
+        new FatalTurnLimitedError('turns').exitCode,
+        new FatalToolExecutionError('tool').exitCode,
+        new FatalBudgetExceededError('budget').exitCode,
+        new FatalCancellationError('cancel').exitCode,
+      ];
+      expect(fatalExitCodes).not.toContain(UPDATE_COMPLETE_EXIT_CODE);
+    });
+
+    it('returns UPDATE_COMPLETE_EXIT_CODE and consumes the handshake env var', () => {
+      delete process.env['QWEN_CODE_MANAGED_NPM_UPDATE'];
+      process.env[UPDATE_COMPLETE_EXIT_CODE_ENV_VAR] = String(
+        UPDATE_COMPLETE_EXIT_CODE,
+      );
+
+      expect(resolveUpdateCompleteExitCode()).toBe(UPDATE_COMPLETE_EXIT_CODE);
+      expect(process.env[UPDATE_COMPLETE_EXIT_CODE_ENV_VAR]).toBeUndefined();
+    });
+
+    it('uses UPDATE_COMPLETE_EXIT_CODE when a new wrapper boots a managed npm bundle', () => {
+      process.env['QWEN_CODE_MANAGED_NPM_UPDATE'] = 'true';
+      process.env[UPDATE_COMPLETE_EXIT_CODE_ENV_VAR] = String(
+        UPDATE_COMPLETE_EXIT_CODE,
+      );
+
+      expect(resolveUpdateCompleteExitCode()).toBe(UPDATE_COMPLETE_EXIT_CODE);
+      expect(process.env[UPDATE_COMPLETE_EXIT_CODE_ENV_VAR]).toBeUndefined();
+    });
+
+    it('falls back to legacy exit code 44 for pre-fix wrappers booting a managed npm bundle', () => {
+      process.env['QWEN_CODE_MANAGED_NPM_UPDATE'] = 'true';
+      delete process.env[UPDATE_COMPLETE_EXIT_CODE_ENV_VAR];
+
+      expect(resolveUpdateCompleteExitCode()).toBe(44);
+    });
+  });
+
   // Last: superviseInProcess switches module state for the rest of the file.
   describe('without a supervising parent', () => {
-    const onUpdateRelaunch = vi.fn().mockResolvedValue(44);
+    const onUpdateRelaunch = vi
+      .fn()
+      .mockResolvedValue(UPDATE_COMPLETE_EXIT_CODE);
     const execve = vi.fn();
     const originalExecve = process.execve;
 
@@ -138,7 +212,7 @@ describe('processUtils', () => {
       await relaunchForUpdate();
       expect(runExitCleanup).toHaveBeenCalledTimes(1);
       expect(onUpdateRelaunch).toHaveBeenCalledWith(true);
-      expect(processExit).toHaveBeenCalledWith(44);
+      expect(processExit).toHaveBeenCalledWith(UPDATE_COMPLETE_EXIT_CODE);
     });
 
     it('exits without updating when no update was requested', async () => {
@@ -167,11 +241,11 @@ describe('processUtils', () => {
       expect(onUpdateRelaunch).toHaveBeenCalledWith(false);
       expect(processExit).not.toHaveBeenCalled();
 
-      finishInstall(44);
+      finishInstall(UPDATE_COMPLETE_EXIT_CODE);
       await firstExit;
       expect(onUpdateRelaunch).toHaveBeenCalledTimes(1);
       expect(processExit).toHaveBeenCalledTimes(1);
-      expect(processExit).toHaveBeenCalledWith(44);
+      expect(processExit).toHaveBeenCalledWith(UPDATE_COMPLETE_EXIT_CODE);
     });
   });
 });

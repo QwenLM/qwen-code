@@ -20,6 +20,7 @@ import type {
   HookOutput,
   PermissionRequestHookOutput,
   PostToolBatchHookOutput,
+  PostToolUseHookOutput,
   PreToolUseHookOutput,
   StopHookOutput,
 } from './types.js';
@@ -112,6 +113,31 @@ describe('HookAggregator', () => {
         expect(isBlockingHookOutput(event, combined ?? {})).toBe(false);
       },
     );
+
+    it('drops the updatedToolOutput of a failed PostToolUse command', () => {
+      const output = aggregateAll(
+        HookEventName.PostToolUse,
+        {
+          output: {
+            hookSpecificOutput: { updatedToolOutput: { llmContent: 'a' } },
+          },
+        },
+        {
+          success: false,
+          exitCode: 1,
+          output: {
+            hookSpecificOutput: {
+              additionalContext: 'kept',
+              updatedToolOutput: { llmContent: 'b' },
+            },
+          },
+        },
+      ).finalOutput;
+      expect(output?.hookSpecificOutput).toEqual({
+        additionalContext: 'kept',
+        updatedToolOutput: { llmContent: 'a' },
+      });
+    });
 
     it.each([
       HookEventName.PreToolUse,
@@ -256,13 +282,16 @@ describe('HookAggregator', () => {
     });
 
     it.each([HookEventName.SessionStart, HookEventName.FileChanged])(
-      'ignores watchPaths from a failed %s hook without mutating its other fields',
+      'ignores the session effects of a failed %s hook without mutating its other fields',
       (eventName) => {
         const failed: HookOutput = {
           reason: 'failed',
           hookSpecificOutput: {
             hookEventName: eventName,
             watchPaths: ['/failed'],
+            sessionTitle: 'failed',
+            reloadSkills: true,
+            initialUserMessage: 'failed',
             additionalContext: 'kept',
           },
         };
@@ -381,6 +410,20 @@ describe('HookAggregator', () => {
       expect(
         (result.finalOutput as PreToolUseHookOutput).getUpdatedInput(),
       ).toBeNull();
+    });
+
+    it('keeps the last valid updatedToolOutput, and an invalid one over it', () => {
+      const replaced = (outputs: unknown[]) =>
+        accessorsFor<PostToolUseHookOutput>(
+          HookEventName.PostToolUse,
+          outputs.map((updatedToolOutput) => ({
+            hookSpecificOutput: { updatedToolOutput },
+          })),
+        ).getUpdatedToolOutput();
+      expect(replaced([{ llmContent: 'a' }, undefined])).toBe('a');
+      expect(replaced([{ llmContent: 'a' }, { llmContent: 'b' }])).toBe('b');
+      expect(replaced([{ llmContent: 'a' }, 'b'])).toBeNull();
+      expect(replaced(['a', { llmContent: 'b' }])).toBeNull();
     });
 
     it('should concatenate additionalContext', () => {

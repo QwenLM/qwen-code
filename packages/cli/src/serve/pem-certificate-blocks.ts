@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { spawnSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -63,6 +64,19 @@ function scanCertificateBlocks(
   contents: string,
   sourcePath?: string,
 ): ScannedCertificateBlock[] {
+  // Resolved ahead of the catch-all below: a missing bundled interpreter
+  // carries an actionable reinstall message that the catch would otherwise
+  // flatten into a generic inspection failure. Still an
+  // ExtraCaInspectionError, so callers keep their warn-and-continue handling.
+  let interpreter: string;
+  try {
+    interpreter = getJsInterpreterCommand(import.meta.url).command;
+  } catch (error) {
+    throw new ExtraCaInspectionError(
+      error instanceof Error ? error.message : String(error),
+      { cause: error },
+    );
+  }
   // Production already has a source file. Reuse it so a SIGKILL cannot leave
   // a second copy of private-key material from a combined serving PEM behind.
   let dir: string | undefined;
@@ -80,7 +94,7 @@ function scanCertificateBlocks(
       if (key.toUpperCase() === 'NODE_OPTIONS') delete oracleEnv[key];
     }
     const result = spawnSync(
-      process.execPath,
+      interpreter,
       ['--no-deprecation', '--input-type=commonjs', '-e', ORACLE_SOURCE],
       {
         encoding: 'utf8',
