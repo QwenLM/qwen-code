@@ -282,7 +282,7 @@ test('opens PR right panel on mobile with 0px overflow and closes drawer on Add 
   ).toContainText('PR #21419 — @qwen-code-review-bot');
 });
 
-test('opens PR right panel from session header PR popover entry on desktop', async ({
+test('opens PR right panel from session header PR entry through the PR dialog', async ({
   page,
 }, testInfo) => {
   await setupPrPanelScenario(page, String(testInfo.project.use.baseURL), {
@@ -291,6 +291,8 @@ test('opens PR right panel from session header PR popover entry on desktop', asy
   });
   await page.locator('[data-web-shell-sidebar-collapse]').click();
   await page.locator('[data-web-shell-session-pr-summary]').click();
-  await page.locator('[data-web-shell-session-pr-open-panel="21419"]').click();
+  // The header PR entry opens the PR dialog; its detail view carries the
+  // "open in panel" action.
+  await page.getByTestId('pr-detail-open-in-panel').click();
   await expect(page.getByTestId('pr-panel-view')).toBeVisible();
 });
