@@ -77,7 +77,7 @@ test('stops only the selected child and retains its tab and sibling', async ({
   await expect(
     page
       .getByTestId('composer-task-chips')
-      .getByRole('button', { name: '1 other session', exact: true }),
+      .getByRole('button', { name: '1 sub-session (0/2)', exact: true }),
   ).toBeVisible();
   expect(
     daemon.requests
