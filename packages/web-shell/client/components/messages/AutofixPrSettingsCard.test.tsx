@@ -385,6 +385,57 @@ describe('AutofixPrSettingsCard', () => {
     expect(container.textContent).not.toContain('Skipped empty entries');
   });
 
+  it('defers a server snapshot update while dirty without resetting the editors', () => {
+    const onSaveSetting = vi.fn();
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '45',
+    );
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models'),
+      'pending-repair(p)',
+    );
+
+    update({
+      settings: makeSettings(
+        { repair: { fallbackModelServiceIds: ['server-model(p)'] } },
+        { maxPushes: 33 },
+      ),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    // Dirty local edits win until an explicit discard.
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes').value,
+    ).toBe('45');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('pending-repair(p)');
+    expect(container.textContent).not.toContain('server-model(p)');
+
+    const discardBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Discard'))!;
+    act(() => discardBtn.click());
+
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes').value,
+    ).toBe('33');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('');
+    expect(container.textContent).toContain('server-model(p)');
+  });
+
   it('clears the audit fallback editor pending input and notice on discard', () => {
     const container = renderCard(
       {
