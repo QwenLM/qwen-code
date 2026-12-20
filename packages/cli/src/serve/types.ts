@@ -55,6 +55,7 @@ export interface ServeArgs {
   hostname: string;
   profile: 'default' | 'hosted-harness';
   managed: boolean;
+  'managed-only'?: boolean;
   'managed-data-dir'?: string;
   'managed-approval-mode'?: string;
   'managed-db-url'?: string;

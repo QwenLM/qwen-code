@@ -325,6 +325,9 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
  * the write — read it beside `WORKSPACE_RESTRICTED_SETTINGS`.
  */
 export const WORKSPACE_RESTRICTED_ROOT_SETTINGS = [
+  // PR automation instructions and trusted-report markers decide what the
+  // operator's autofix loop does, so a cloned repository must not supply them.
+  'autofixPr',
   'advisorModel',
   'advisorMaxUses',
   'pluginConfigs',

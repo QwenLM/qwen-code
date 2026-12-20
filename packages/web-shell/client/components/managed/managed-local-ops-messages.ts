@@ -20,6 +20,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'Java control plane, Hosted Harness, H2 storage, and restart lease takeover',
   'managedLocalOps.subtitleMysql':
     'Java control plane, Hosted Harness, MySQL storage, and restart lease takeover',
+  'managedLocalOps.openDialogButton': 'Local service status',
+  'managedLocalOps.dialogDescription':
+    'Read-only status, storage, durable workers, and redacted logs for this Managed Local instance.',
   'managedLocalOps.refresh': 'Refresh',
   'managedLocalOps.refreshing': 'Refreshing…',
   'managedLocalOps.loading': 'Loading local Managed diagnostics…',
@@ -157,6 +160,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
     'Java 控制面、Hosted Harness、H2 存储与重启租约接管状态',
   'managedLocalOps.subtitleMysql':
     'Java 控制面、Hosted Harness、MySQL 存储与重启租约接管状态',
+  'managedLocalOps.openDialogButton': '本地服务状态',
+  'managedLocalOps.dialogDescription':
+    '查看当前本地托管实例的只读状态、存储占用、持久 Worker 与脱敏日志。',
   'managedLocalOps.refresh': '刷新',
   'managedLocalOps.refreshing': '刷新中…',
   'managedLocalOps.loading': '正在加载本地 Managed 诊断信息…',
@@ -292,6 +298,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     'Java 控制面、Hosted Harness、H2 儲存與重啟租約接管狀態',
   'managedLocalOps.subtitleMysql':
     'Java 控制面、Hosted Harness、MySQL 儲存與重啟租約接管狀態',
+  'managedLocalOps.openDialogButton': '本機服務狀態',
+  'managedLocalOps.dialogDescription':
+    '檢視目前本機託管執行個體的唯讀狀態、儲存空間、持久 Worker 與脫敏日誌。',
   'managedLocalOps.refresh': '重新整理',
   'managedLocalOps.refreshing': '重新整理中…',
   'managedLocalOps.loading': '正在載入本機 Managed 診斷資訊…',
@@ -428,6 +437,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Контрольная плоскость Java, Hosted Harness, хранилище H2 и перехват аренды при перезапуске',
   'managedLocalOps.subtitleMysql':
     'Контрольная плоскость Java, Hosted Harness, хранилище MySQL и перехват аренды при перезапуске',
+  'managedLocalOps.openDialogButton': 'Состояние локальной службы',
+  'managedLocalOps.dialogDescription':
+    'Статус только для чтения, хранилище, постоянные воркеры и очищенные журналы этого локального управляемого экземпляра.',
   'managedLocalOps.refresh': 'Обновить',
   'managedLocalOps.refreshing': 'Обновление…',
   'managedLocalOps.loading': 'Загрузка локальной диагностики Managed…',
@@ -568,6 +580,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     'مستوى تحكم Java وHosted Harness وتخزين H2 وتولي عقد الإيجار بعد إعادة التشغيل',
   'managedLocalOps.subtitleMysql':
     'مستوى تحكم Java وHosted Harness وتخزين MySQL وتولي عقد الإيجار بعد إعادة التشغيل',
+  'managedLocalOps.openDialogButton': 'حالة الخدمة المحلية',
+  'managedLocalOps.dialogDescription':
+    'حالة للقراءة فقط والتخزين والعمّال الدائمون والسجلات المنقّحة لهذا المثيل المحلي المُدار.',
   'managedLocalOps.refresh': 'تحديث',
   'managedLocalOps.refreshing': 'جارٍ التحديث…',
   'managedLocalOps.loading': 'جارٍ تحميل تشخيصات Managed المحلية…',

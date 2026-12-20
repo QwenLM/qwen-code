@@ -425,6 +425,25 @@ describe('ManagedLocalOpsCard', () => {
     expect(logPre).toContain('text-align: left');
   });
 
+  it('lets every ancestor of the log pane shrink so a long line scrolls inside the pane', () => {
+    const css = readFileSync(
+      resolve(__dirname, 'ManagedLocalOpsCard.module.css'),
+      'utf8',
+    );
+    const block = (selector: string) => {
+      const start = css.indexOf(selector);
+      expect(start).toBeGreaterThanOrEqual(0);
+      return css.slice(start, css.indexOf('}', start) + 1);
+    };
+    // `.logPre` is a scroll container, but a flex/grid item defaults to
+    // min-width:auto, so one long log line widens the dialog instead.
+    for (const selector of ['.panel {', '.logsSection {', '.subcard {']) {
+      expect(block(selector)).toContain('min-width: 0');
+    }
+    expect(block('.logPre {')).toContain('overflow: auto');
+    expect(block('.logPre {')).toContain('white-space: pre');
+  });
+
   it('hides cleanly when the daemon returns 404 for /managed/local/ops/status', async () => {
     const request = vi.fn(
       async () => new Response('not found', { status: 404 }),
@@ -568,5 +587,64 @@ describe('ManagedLocalOpsCard', () => {
     expect(container.textContent).not.toContain('H2 storage');
     expect(container.textContent).not.toContain('H2 backups');
     expect(container.textContent).not.toContain('Last H2 backup');
+  });
+
+  it('honors an externally supplied controller on both the injected-request and daemon paths', async () => {
+    const externalStatus = makeStatus({
+      dataDirectory: '/external/controller/managed-local',
+      java: { ...makeStatus().java, pid: 987654 },
+    });
+    const refresh = vi.fn();
+    const controller = {
+      status: externalStatus,
+      loadedAt: Date.parse('2026-12-15T00:00:20.000Z'),
+      loading: false,
+      error: null,
+      hidden: false,
+      refresh,
+    };
+
+    // Injected-request path (pure Managed gateway sidebar): the shared
+    // controller must win over an internal fetch of the injected requester.
+    const injected = vi.fn(
+      async () =>
+        new Response(JSON.stringify(makeStatus()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={injected} controller={controller} />
+        </I18nProvider>,
+      );
+    });
+    expect(injected).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('987654');
+    expect(container.textContent).toContain(
+      '/external/controller/managed-local',
+    );
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+
+    // Daemon path (embedded status dialog): the shared controller must also
+    // suppress the internal daemon REST fetch.
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard controller={controller} />
+        </I18nProvider>,
+      );
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('987654');
+    expect(container.textContent).toContain(
+      '/external/controller/managed-local',
+    );
   });
 });

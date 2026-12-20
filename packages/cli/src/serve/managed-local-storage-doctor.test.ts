@@ -587,7 +587,7 @@ describe.skipIf(process.platform === 'win32')(
           );
           expect(diag!.formattedMessage).toContain('previous CLI version');
           expect(diag!.formattedMessage).toContain(
-            `move ${path.join(directory, 'database')} into ${path.join(directory, 'backups')}`,
+            `move ${path.join(directory, 'database')} and ${path.join(directory, 'workspaces')} (stale workspace storage markers block a fresh start) into ${path.join(directory, 'backups')}`,
           );
           expect(diag!.formattedMessage).toContain(
             '(created 2026-12-15T01:00:00.000Z, target CLI 0.30.0)',

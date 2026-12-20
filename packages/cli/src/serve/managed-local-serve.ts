@@ -38,6 +38,7 @@ import {
   type ManagedLocalApprovalMode,
   type ManagedLocalServeOptions,
 } from './managed-local-frontdoor-options.js';
+import { startManagedLocalGateway } from './managed-local-gateway.js';
 import {
   readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
@@ -288,6 +289,8 @@ export function managedLocalJavaEnvironment(
   };
 }
 
+export const MANAGED_CHILD_STOP_GRACE_MS = 35_000;
+
 async function stopChild(
   child: ChildProcess,
   processGroup: boolean,
@@ -303,7 +306,7 @@ async function stopChild(
   child.kill('SIGTERM');
   const stopped = await Promise.race([
     exited.then(() => true),
-    delay(35_000, false, { ref: false }),
+    delay(MANAGED_CHILD_STOP_GRACE_MS, false, { ref: false }),
   ]);
   if (!stopped) {
     // The Harness owns its ACP children. Java workers retain SQL ownership
@@ -340,17 +343,20 @@ export async function runManagedLocalServe(
   if (options.allowOrigins && options.allowOrigins.length > 0) {
     parseAllowOriginPatterns(options.allowOrigins);
   }
-  loadServingTlsFiles(validated.tlsCert, validated.tlsKey);
+  const tlsFiles = loadServingTlsFiles(validated.tlsCert, validated.tlsKey);
   // Fail fast on relative, nonexistent, duplicate, or nested workspaces before
   // paying a full private stack boot (runtime resolution, state open,
-  // Java+Harness spawn, readiness).
-  const workspaceEntries = Array.isArray(validated.workspace)
-    ? validated.workspace
-    : [validated.workspace];
-  const canonicalWorkspaces = workspaceEntries.map((entry) =>
-    validateAndCanonicalizeWorkspaceInput(entry),
-  );
-  validateDistinctNonNestedWorkspaces(canonicalWorkspaces);
+  // Java+Harness spawn, readiness). Skipped in --managed-only mode because no
+  // legacy Local Daemon is started.
+  if (!options.managedOnly) {
+    const workspaceEntries = Array.isArray(validated.workspace)
+      ? validated.workspace
+      : [validated.workspace];
+    const canonicalWorkspaces = workspaceEntries.map((entry) =>
+      validateAndCanonicalizeWorkspaceInput(entry),
+    );
+    validateDistinctNonNestedWorkspaces(canonicalWorkspaces);
+  }
   const database = await resolveManagedLocalDatabaseConfig({
     databaseUrl: options.databaseUrl,
     databaseUsername: options.databaseUsername,
@@ -380,7 +386,7 @@ export async function runManagedLocalServe(
     group: boolean;
   }> = [];
   let harnessEntry: { process: ChildProcess; group: boolean } | undefined;
-  let frontDoor: RunHandle | undefined;
+  let frontDoor: Pick<RunHandle, 'url' | 'server' | 'close'> | undefined;
   let ready = false;
   let failure: Error | undefined;
   let closing: Promise<void> | undefined;
@@ -782,59 +788,85 @@ export async function runManagedLocalServe(
       state.publicToken,
     );
     const runtimeMetadata = await readManagedLocalRuntimeMetadata(runtime);
-    frontDoor = await runQwenServe(
-      buildFrontDoorRunQwenServeOptions(
-        options,
+    const redactedSecrets = [
+      ...new Set([
         frontDoorToken,
-        fallbackCwd,
-        validated,
-      ),
-      {
-        installSignalHandlers: false,
-        preheatBridge: false,
-        managedLocalWeb: {
-          javaUrl,
-          signingKey: state.signingKey,
-          tenantId,
-          actorId,
-          productScope: `local:${state.installationId}`,
-          agentId: 'qwen-code',
-          dataDirectory: directory,
-          modelPresets,
-          localOps: {
-            startedAt,
-            javaPid: serverChild.pid,
-            get harnessPid() {
-              return harnessEntry?.process.pid;
-            },
-            databaseEngine: database.engine,
-            ...(database.engine === 'mysql'
-              ? { databaseTarget: database.displayTarget }
-              : {}),
-            harnessToken: state.harnessToken,
-            redactedSecrets: [
-              state.publicToken,
-              state.signingKey,
-              state.harnessToken,
-              state.brokerToken,
-              state.writerBindingKey,
-              state.runtimeCredentialKey,
-              ...databaseSecrets,
-            ],
-            runtimeInfo: {
-              ...runtimeMetadata,
-              approvalMode,
-              modelCount: models.length,
-              ...(defaultModelId ? { defaultModelId } : {}),
-              ...readManagedLocalAssetManifestActivity(assetManifestPaths),
-            },
-          },
+        state.publicToken,
+        state.signingKey,
+        state.harnessToken,
+        state.brokerToken,
+        state.writerBindingKey,
+        state.runtimeCredentialKey,
+        ...databaseSecrets,
+      ]),
+    ];
+    const managedLocalWeb = {
+      javaUrl,
+      signingKey: state.signingKey,
+      tenantId,
+      actorId,
+      productScope: `local:${state.installationId}`,
+      agentId: 'qwen-code',
+      approvalMode,
+      dataDirectory: directory,
+      modelPresets,
+      localOps: {
+        startedAt,
+        javaPid: serverChild.pid,
+        get harnessPid() {
+          return harnessEntry?.process.pid;
+        },
+        databaseEngine: database.engine,
+        ...(database.engine === 'mysql'
+          ? { databaseTarget: database.displayTarget }
+          : {}),
+        harnessToken: state.harnessToken,
+        redactedSecrets,
+        runtimeInfo: {
+          ...runtimeMetadata,
+          approvalMode,
+          modelCount: models.length,
+          ...(defaultModelId ? { defaultModelId } : {}),
+          ...readManagedLocalAssetManifestActivity(assetManifestPaths),
         },
       },
-    );
+    };
+    frontDoor = options.managedOnly
+      ? await startManagedLocalGateway({
+          port: options.port,
+          hostname: validated.hostname,
+          token: frontDoorToken,
+          dataDirectory: directory,
+          managedLocalWeb,
+          ...(tlsFiles ? { tlsFiles } : {}),
+          ...(options.allowOrigins && options.allowOrigins.length > 0
+            ? { allowOrigins: options.allowOrigins }
+            : {}),
+          ...(options.tokenQr !== undefined
+            ? { tokenQr: options.tokenQr }
+            : {}),
+          webShellDir,
+        })
+      : await runQwenServe(
+          buildFrontDoorRunQwenServeOptions(
+            options,
+            frontDoorToken,
+            fallbackCwd,
+            validated,
+          ),
+          {
+            installSignalHandlers: false,
+            preheatBridge: false,
+            managedLocalWeb,
+          },
+        );
     frontDoor.server.once('close', () => {
       if (!closing) {
-        writeStderrLine('qwen serve --managed: daemon listener closed.');
+        writeStderrLine(
+          options.managedOnly
+            ? 'qwen serve --managed --managed-only: gateway listener closed.'
+            : 'qwen serve --managed: daemon listener closed.',
+        );
         void shutdown(1);
       }
     });
@@ -842,6 +874,9 @@ export async function runManagedLocalServe(
     if (failure || closing) {
       await frontDoor.close();
       throw failure ?? new Error('Managed startup interrupted.');
+    }
+    if (options.managedOnly) {
+      writeStdoutLine('Mode: managed-only (no legacy local daemon)');
     }
     writeStdoutLine(
       `Managed workspaces: ${path.join(directory, 'workspaces')}`,
