@@ -398,7 +398,13 @@ function ManagedLocalOpsCardBody({
               </span>
             )}
           </div>
-          <p className={styles.subtitle}>{t('managedLocalOps.subtitle')}</p>
+          <p className={styles.subtitle}>
+            {t(
+              status?.storage.databaseEngine === 'mysql'
+                ? 'managedLocalOps.subtitleMysql'
+                : 'managedLocalOps.subtitle',
+            )}
+          </p>
         </div>
         <div className={styles.headerActions}>
           {standalone && (
@@ -726,14 +732,27 @@ function ManagedLocalOpsCardBody({
                   </span>
                 </div>
               )}
-              <div className={styles.row}>
-                <span className={styles.rowLabel}>
-                  {t('managedLocalOps.storage.databaseSize')}
-                </span>
-                <span className={styles.rowValue}>
-                  {formatBytes(status.storage.databaseBytes)}
-                </span>
-              </div>
+              {status.storage.databaseEngine === 'mysql' ? (
+                <div className={styles.row}>
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.storage.databaseBackend')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {status.storage.databaseTarget
+                      ? `MySQL (${status.storage.databaseTarget})`
+                      : 'MySQL'}
+                  </span>
+                </div>
+              ) : (
+                <div className={styles.row}>
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.storage.databaseSize')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {formatBytes(status.storage.databaseBytes)}
+                  </span>
+                </div>
+              )}
               <div className={styles.row}>
                 <span className={styles.rowLabel}>
                   {t('managedLocalOps.storage.logsSize')}
@@ -752,16 +771,17 @@ function ManagedLocalOpsCardBody({
                   </span>
                 </div>
               )}
-              {typeof status.storage.backupsBytes === 'number' && (
-                <div className={styles.row}>
-                  <span className={styles.rowLabel}>
-                    {t('managedLocalOps.storage.backupsSize')}
-                  </span>
-                  <span className={styles.rowValue}>
-                    {formatBytes(status.storage.backupsBytes)}
-                  </span>
-                </div>
-              )}
+              {status.storage.databaseEngine !== 'mysql' &&
+                typeof status.storage.backupsBytes === 'number' && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.storage.backupsSize')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {formatBytes(status.storage.backupsBytes)}
+                    </span>
+                  </div>
+                )}
               {typeof status.storage.runtimeBytes === 'number' && (
                 <div className={styles.row}>
                   <span className={styles.rowLabel}>
@@ -772,7 +792,7 @@ function ManagedLocalOpsCardBody({
                   </span>
                 </div>
               )}
-              {backupMeta && (
+              {backupMeta && status.storage.databaseEngine !== 'mysql' && (
                 <div
                   className={styles.row}
                   data-managed-local-backup-meta="true"
