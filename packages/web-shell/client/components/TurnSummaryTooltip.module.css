@@ -1,0 +1,30 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.summaryTooltip {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+  text-align: start;
+}
+
+.summaryTooltipPrimary {
+  font-weight: 500;
+  color: var(--popover-foreground);
+  overflow-wrap: anywhere;
+}
+
+.summaryTooltipSecondary {
+  font-variant-numeric: tabular-nums;
+  color: color-mix(
+    in srgb,
+    var(--muted-foreground) 55%,
+    var(--popover-foreground)
+  );
+  overflow-wrap: anywhere;
+}

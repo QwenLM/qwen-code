@@ -21,7 +21,10 @@
  *  - theme selection (useThemeCommand parity).
  */
 
-import { buildModelIdContext } from '@qwen-code/qwen-code-core/utils/modelId.js';
+import {
+  buildModelIdContext,
+  resolveModelId,
+} from '@qwen-code/qwen-code-core/utils/modelId.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { subscriptionErrorMessage } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import {
@@ -34,29 +37,34 @@ import {
 } from '../../config/advisor-model.js';
 import process from 'node:process';
 import { EventEmitter } from 'node:events';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { checkForExtensionUpdate } from '@qwen-code/qwen-code-core/extension/github.js';
 import {
-  AuthType,
-  checkForExtensionUpdate,
   ExtensionUpdateState,
+  SettingScope as CoreSettingScope,
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import {
   getMCPServerStatus,
-  isGatedMcpScope,
-  isImageCapable,
-  isImageGenerationCapable,
-  logModelSlashCommand,
-  matchesAnyServerPattern,
-  MCPOAuthProvider,
-  MCPOAuthTokenStorage,
-  mcpServerRequiresOAuth,
   MCPServerStatus,
-  ModelSlashCommandEvent,
+  removeMCPServerStatus,
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import {
+  isGatedMcpScope,
+  matchesAnyServerPattern,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { isImageCapable } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
+import { logModelSlashCommand } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import {
+  MCPOAuthProvider,
   OAUTH_AUTH_URL_EVENT,
   OAUTH_DISPLAY_MESSAGE_EVENT,
-  parseVisionModelSetting,
-  redactUrlCredentials,
-  removeMCPServerStatus,
-  resolveModelId,
-  SettingScope as CoreSettingScope,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
+import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
+import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { ModelSlashCommandEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import { parseVisionModelSetting } from '@qwen-code/qwen-code-core/config/config.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import type {
   Config,
   ContentGeneratorConfig,
@@ -67,6 +75,7 @@ import type {
 import { SettingScope } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
+import { getDisplayMcpServerConfig } from '../../config/mcpServers.js';
 import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
 import { switchPrimaryModel } from '../models/primary-model-switch.js';
 import { t } from '../../i18n/index.js';
@@ -926,7 +935,8 @@ export function buildMcpServers(
   const resourceRegistry = config?.getResourceRegistry?.();
   const infos: McpServerInfo[] = [];
   for (const [name, serverConfig] of Object.entries(servers)) {
-    const typedConfig = serverConfig as {
+    const displayConfig = getDisplayMcpServerConfig(config, name, serverConfig);
+    const typedConfig = displayConfig as {
       extensionName?: string;
       scope?: string;
       command?: string;
@@ -1089,8 +1099,8 @@ export interface McpActionResult {
  * Real server actions for the OpenTUI MCP dialog (audit 01 G-6 / 05 G-13),
  * mirroring MCPManagementDialog's handlers: enable/disable via the
  * extension-scoped flag or the user/workspace `mcp.excluded` lists,
- * reconnect via re-discovery, clear-auth via the token storage + disconnect,
- * approve via the gated-approval store, and authenticate via the real
+ * reconnect via re-discovery, clear-auth via best-effort token revocation and
+ * disconnect, approve via the gated-approval store, and authenticate via the real
  * MCPOAuthProvider (auth URL surfaced through the returned message).
  */
 export async function applyMcpServerAction(
@@ -1110,8 +1120,15 @@ export async function applyMcpServerAction(
         return { message: `Reconnecting '${server.name}'…`, changed: true };
       }
       case 'clear-auth': {
-        const tokenStorage = new MCPOAuthTokenStorage();
-        await tokenStorage.deleteCredentials(server.name);
+        const rawConfig = (config.getMcpServers?.() ?? {})[server.name] as
+          | { oauth?: MCPServerConfig['oauth']; url?: string; httpUrl?: string }
+          | undefined;
+        const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+        await authProvider.revokeAndClearCredentials(
+          server.name,
+          rawConfig?.oauth,
+          rawConfig?.httpUrl || rawConfig?.url,
+        );
         if (toolRegistry) {
           await toolRegistry.disconnectServer(server.name);
         }
@@ -1451,7 +1468,9 @@ export async function applyExtensionUpdateCheck(
   state: ExtensionUpdateCheckState;
 }> {
   const manager = config?.getExtensionManager?.();
-  const extension = loadedExtension(config, name);
+  const extension =
+    manager?.getExtensionsForUpdate?.().find((e) => e.name === name) ??
+    loadedExtension(config, name);
   if (!manager || !extension)
     return {
       message: t('Extensions are not available in this environment.'),
@@ -1498,7 +1517,9 @@ export async function applyExtensionUpdate(
   name: string,
 ): Promise<ExtensionActionResult> {
   const manager = config?.getExtensionManager?.();
-  const extension = loadedExtension(config, name);
+  const extension =
+    manager?.getExtensionsForUpdate?.().find((e) => e.name === name) ??
+    loadedExtension(config, name);
   if (!manager || !extension) return extensionUnavailable();
   try {
     const result = await manager.updateExtension(

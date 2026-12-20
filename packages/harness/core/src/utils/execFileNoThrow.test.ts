@@ -28,7 +28,11 @@ describe('execFileNoThrow', () => {
       process.execPath,
       ['-e', 'process.stdout.write(process.env.CLI_EXEC_TEST ?? "")'],
       {
-        env: { ...process.env, CLI_EXEC_TEST: 'isolated' },
+        env: {
+          ...process.env,
+          NODE_OPTIONS: `${process.env['NODE_OPTIONS'] ?? ''} --disable-warning=UNDICI-EHPA`.trim(),
+          CLI_EXEC_TEST: 'isolated',
+        },
       },
     );
 
@@ -61,7 +65,13 @@ describe('execFileNoThrow', () => {
     const running = execFileNoThrow(
       process.execPath,
       ['-e', 'setTimeout(() => {}, 1000)'],
-      { signal: controller.signal },
+      {
+        signal: controller.signal,
+        env: {
+          ...process.env,
+          NODE_OPTIONS: `${process.env['NODE_OPTIONS'] ?? ''} --disable-warning=UNDICI-EHPA`.trim(),
+        },
+      },
     );
 
     controller.abort();

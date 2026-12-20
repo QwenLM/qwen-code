@@ -4,16 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  AutoSkillCuratorEntry,
+  AutoSkillCuratorRunResult,
+  AutoSkillCuratorStatus,
+  Config,
+} from '@qwen-code/qwen-code-core';
 import {
   getAutoSkillCuratorStatus,
   restoreArchivedAutoSkill,
   runAutoSkillCurator,
   setAutoSkillPinned,
-  type AutoSkillCuratorEntry,
-  type AutoSkillCuratorRunResult,
-  type AutoSkillCuratorStatus,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/skills/skill-curator.js';
 import { t } from '../../i18n/index.js';
 import type {
   CommandContext,

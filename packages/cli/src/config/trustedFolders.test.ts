@@ -5,11 +5,9 @@
  */
 
 import * as osActual from 'node:os';
-import {
-  atomicWriteFileSync,
-  FatalConfigError,
-  ideContextStore,
-} from '@qwen-code/qwen-code-core';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   describe,
   it,
@@ -23,7 +21,7 @@ import {
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
-import * as jsoncEditor from '../utils/jsonc-editor.js';
+import * as jsoncEditor from '@qwen-code/settings/utils/jsonc-editor.js';
 import {
   loadTrustedFolders,
   getTrustedFoldersPath,
@@ -58,25 +56,19 @@ vi.mock('fs', async (importOriginal) => {
     mkdirSync: vi.fn(),
   };
 });
-vi.mock('../utils/jsonc-editor.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/utils/jsonc-editor.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../utils/jsonc-editor.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/utils/jsonc-editor.js')
+    >();
   return {
     ...actual,
     updateJsoncContent: vi.fn(actual.updateJsoncContent),
   };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    atomicWriteFileSync: vi.fn(),
-  };
-});
-vi.mock('../utils/stdioHelpers.js', () => ({
-  writeStderrLine: vi.fn(),
+vi.mock('@qwen-code/qwen-code-core/utils/atomicFileWrite.js', () => ({
+  atomicWriteFileSync: vi.fn(),
 }));
 
 describe('Trusted Folders Loading', () => {

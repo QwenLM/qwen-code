@@ -34,6 +34,10 @@ public interface ManagedActionStore {
 
     public record ScopedAction(String sessionId, Action action) { }
 
+    record PackageChildGrant(String parentTurnId, String parentChildRunId, String childPromptId) { }
+
+    Optional<PackageChildGrant> packageChildGrant(String tenantId, String actorId, String parent, String child);
+
     public List<ScopedAction> listWithChildren(String tenant, String parent, Long before,
             String beforeSession, String beforeId, int limit);
 

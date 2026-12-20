@@ -23,6 +23,7 @@ import {
   MANAGED_PACKAGE_MAX_ARCHIVE_BYTES,
   ManagedPackageCompatibilityError,
   prepareManagedExtensionPackage,
+  type CompiledManagedPackage,
   type ManagedPackageManifest,
   type ManagedPackageSkill,
   type ManagedPackageTarget,
@@ -136,6 +137,10 @@ async function inspectDirectory(root: string, target: ManagedPackageTarget) {
     resolveRecipes: false,
   });
   const files = await listManagedPackageFiles(root);
+  return buildInspection(compiled, files);
+}
+
+function buildInspection(compiled: CompiledManagedPackage, files: string[]) {
   const { contributions } = compiled;
   const inspection: ManagedPackageInspection = {
     manifest: compiled.manifest,
@@ -375,14 +380,8 @@ export async function prepareManagedPackageImport(
           source = path.join(root, entries[0].name);
         }
         const skillFiles = await listManagedPackageFiles(source);
-        if (
-          skillFiles.filter(
-            (file) => file === 'SKILL.md' || file.endsWith('/SKILL.md'),
-          ).length !== 1
-        )
-          invalid(
-            'Standalone Skill archives must contain exactly one SKILL.md',
-          );
+        if (!skillFiles.includes('SKILL.md'))
+          invalid('Skill archive must contain one SKILL.md root');
         const skillFile = path.join(source, 'SKILL.md');
         if ((await fs.stat(skillFile)).size > 1024 * 1024)
           invalid('Skill manifest exceeds its size limit');
@@ -411,6 +410,9 @@ export async function prepareManagedPackageImport(
         source = wrapper;
       }
     }
+    let compiledSnapshot:
+      | { compiled: CompiledManagedPackage; files: string[] }
+      | undefined;
     const prepared = await prepareManagedExtensionPackage(
       {
         type: 'snapshot',
@@ -421,17 +423,22 @@ export async function prepareManagedPackageImport(
         target: metadata.target,
         destination: options.destination,
         signal: options.signal,
+        onCompiled(compiled, files) {
+          compiledSnapshot = { compiled, files: [...files] };
+        },
       },
     );
-    const { inspection, skills, subagentApprovalModes } = await inspectArchive(
-      prepared.archivePath,
-      {
-        ...metadata,
-        sourceKind: 'extension',
-        sourceDigest: prepared.packageDigest,
-      },
-      options.signal,
-    );
+    const { inspection, skills, subagentApprovalModes } = compiledSnapshot
+      ? buildInspection(compiledSnapshot.compiled, compiledSnapshot.files)
+      : await inspectArchive(
+          prepared.archivePath,
+          {
+            ...metadata,
+            sourceKind: 'extension',
+            sourceDigest: prepared.packageDigest,
+          },
+          options.signal,
+        );
     if (prepared.manifest.compilerVersion > metadata.compilerVersion)
       invalid('compiler version does not match package requirements');
     return {

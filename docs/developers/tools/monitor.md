@@ -116,6 +116,18 @@ commands without backgrounding instead.
 
 ## Important notes
 
+- **One-shot headless runs (`-p`):** Monitor is disabled by default, even in
+  YOLO mode. `--output-format stream-json` formats the output; it does not keep
+  the session open. If you explicitly allow Monitor, late events during final
+  cleanup are not sent back to the model, and any still-running monitors are
+  stopped before the final result. Run commands in the foreground with
+  `run_shell_command` when the agent needs their output before it can finish.
+  This restriction does not apply to persistent `--input-format stream-json`
+  sessions. The default-disable also does not apply to `--bare` one-shot runs
+  or ACP sessions. In `--bare` one-shot runs Monitor is outside the bare default
+  toolset, so it is unavailable there unless an operator
+  `tools.executionSandbox` policy registers the sandbox toolset (which includes
+  Monitor); ACP sessions keep the previous behaviour.
 - **Startup failures:** Rejected admission or a startup failure reported by the
   initial monitor call returns a tool error with the full failure message and
   any recovery guidance. In code mode, `await tools.monitor(...)` rejects so callers

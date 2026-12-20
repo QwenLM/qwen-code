@@ -14,9 +14,10 @@
 #
 # How both trigger shapes are attributed without cross-PR false cancels or
 # races against PR close / reopen:
-# 1. `pull_request_target` runs (same-repo PRs only): the primary key is the
-#    PR number pinned into the run's `display_title` by qwen-triage.yml's
-#    `run-name` (`Qwen Triage — PR/Issue #N`), which survives merge/close.
+# 1. `pull_request_target` runs (same-repo and maintainer personal-fork PRs):
+#    the primary key is the PR number pinned into the run's `display_title` by
+#    qwen-triage.yml's `run-name` (`Qwen Triage — PR/Issue #N`), which survives
+#    merge/close.
 #    GitHub clears `pull_requests` to `[]` on merge (observed on merged PR
 #    #18643 run 46254483868) and REDIRECTS it to another open PR sharing the
 #    head branch, so `pull_requests[].number == PR` alone misses the run.
@@ -71,7 +72,7 @@ jobs:
           GH_TOKEN: '${{ github.token }}'
           FINALIZE_IDS: '${{ runner.temp }}/verify-finalize-ids.txt'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
-          PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
+          SOURCE1_ELIGIBLE: '${{ github.event.pull_request.head.repo.full_name == github.repository || (github.event.pull_request.head.repo.owner.type == ''User'' && github.event.pull_request.head.repo.owner.login != '''' && github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login && contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association)) }}'
           PR_CLOSED_AT: '${{ github.event.pull_request.closed_at || github.event.pull_request.merged_at || github.event.pull_request.updated_at }}'
           VERIFY_BOT_LOGIN: "${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}"
         run: |-
@@ -152,7 +153,9 @@ jobs:
             candidate_ids+=("$rid")
           }
 
-          # Source 1: active `pull_request_target` runs for same-repo PRs.
+          # Source 1: active `pull_request_target` runs for this PR (both
+          # same-repo PRs and maintainer personal-fork PRs can start automatic
+          # verify rounds on `pull_request_target`).
           # Primary key is the exact PR number pinned into `display_title` by
           # qwen-triage.yml's `run-name` (`Qwen Triage — PR/Issue #N`), which
           # survives merge/close even when GitHub clears or redirects
@@ -169,7 +172,7 @@ jobs:
           # run ownership; both would let closing B cancel A's in-flight round.
           # A pre-run-name run therefore finishes naturally rather than risking
           # an irreversible cancel of another PR's verification.
-          if [ "${PR_HEAD_REPO:-}" = "$GITHUB_REPOSITORY" ]; then
+          if [ "${SOURCE1_ELIGIBLE:-false}" = 'true' ]; then
             source1_read_ok=true
             for status in in_progress queued waiting pending; do
               if raw_runs="$(
@@ -197,8 +200,9 @@ jobs:
               done <<< "$page_ids"
             done
           else
-            # Not applicable: a fork PR has no same-repo `pull_request_target`
-            # verify run to look for, so nothing was left unread.
+            # Not applicable: external contributor forks and non-personal forks
+            # cannot open the automatic `pull_request_target` verify lane, so
+            # nothing was left unread (Source 2 still cancels sponsored runs).
             source1_read_ok=true
           fi
 
@@ -639,6 +643,7 @@ jobs:
             {
               printf '%s\n' '<!-- qwen-triage:verify -->'
               printf '%s\n' "<!-- qwen-triage:verify-run=${rid} -->"
+              printf '%s\n' '<!-- qwen-triage:verify-verdict=incomplete:cancelled -->'
               printf '\n'
               printf '**Sandboxed verification: ⚠️ incomplete — round ended** - [workflow run](%s/%s)\n\n' "$RUN_URL_BASE" "$rid"
               printf 'The PR is closed and this round is no longer running. See the workflow run for the outcome and per-round logs.\n\n'

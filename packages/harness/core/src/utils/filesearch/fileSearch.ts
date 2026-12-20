@@ -172,6 +172,7 @@ class RecursiveFileSearch implements FileSearch {
   private trackedFiles: string[] = [];
   private untrackedFiles: string[] = [];
   private topLevelDirectories: string[] = [];
+  private projectRoot = '';
   private gitRoot: string | null = null;
   private gitDirectoryIgnore: GitIgnoreParser | null = null;
   private usingGit = false;
@@ -184,14 +185,17 @@ class RecursiveFileSearch implements FileSearch {
   constructor(private readonly options: FileSearchOptions) {}
 
   async initialize(): Promise<void> {
-    this.gitRoot = findGitRoot(this.options.projectRoot);
+    this.projectRoot = await canonicalizeWorkspaceRoot(
+      this.options.projectRoot,
+    );
+    this.gitRoot = findGitRoot(this.projectRoot);
     this.gitDirectoryIgnore =
       this.gitRoot && this.respectGitIgnore
         ? new GitIgnoreParser(this.gitRoot)
         : null;
     const standardIgnoreRoots = [
       ...new Set(
-        [this.gitRoot, path.resolve(this.options.projectRoot)].filter(
+        [this.gitRoot, this.projectRoot].filter(
           (root): root is string => root !== null,
         ),
       ),
@@ -203,7 +207,7 @@ class RecursiveFileSearch implements FileSearch {
       {
         includeGitIgnore: false,
         standardIgnoreRoots,
-        candidateRoot: this.options.projectRoot,
+        candidateRoot: this.projectRoot,
       },
     );
     this.fallbackIgnore = loadIgnoreRules(
@@ -212,7 +216,7 @@ class RecursiveFileSearch implements FileSearch {
       {
         includeGitIgnore: this.respectGitIgnore,
         standardIgnoreRoots,
-        candidateRoot: this.options.projectRoot,
+        candidateRoot: this.projectRoot,
       },
     );
 
@@ -221,7 +225,7 @@ class RecursiveFileSearch implements FileSearch {
     this.lastRefreshMs = Date.now();
     this.lastGitIndexMtime = getGitIndexMtime(this.gitRoot);
     runLogger.debug(
-      `[FileSearch] initialized ${this.options.projectRoot} from ${this.usingGit ? 'git' : 'ripgrep'} with ${this.trackedFiles.length} files in ${Date.now() - startedAt}ms`,
+      `[FileSearch] initialized ${this.projectRoot} from ${this.usingGit ? 'git' : 'ripgrep'} with ${this.trackedFiles.length} files in ${Date.now() - startedAt}ms`,
     );
   }
 
@@ -324,7 +328,7 @@ class RecursiveFileSearch implements FileSearch {
       const startedAt = Date.now();
       try {
         const tracked = await listGitFiles({
-          cwd: this.options.projectRoot,
+          cwd: this.projectRoot,
           args: ['--recurse-submodules'],
           timeoutMs: GIT_TRACKED_TIMEOUT_MS,
         });
@@ -366,7 +370,7 @@ class RecursiveFileSearch implements FileSearch {
     const startedAt = Date.now();
 
     this.untrackedFetchPromise = listGitFiles({
-      cwd: this.options.projectRoot,
+      cwd: this.projectRoot,
       args,
       timeoutMs: FILE_ENUMERATION_TIMEOUT_MS,
     })
@@ -413,7 +417,7 @@ class RecursiveFileSearch implements FileSearch {
         this.lastRefreshMs = Date.now();
         this.lastGitIndexMtime = getGitIndexMtime(this.gitRoot);
         runLogger.debug(
-          `[FileSearch] refreshed ${this.options.projectRoot} in ${Date.now() - startedAt}ms`,
+          `[FileSearch] refreshed ${this.projectRoot} in ${Date.now() - startedAt}ms`,
         );
       })
       .catch((error) => {
@@ -444,17 +448,14 @@ class RecursiveFileSearch implements FileSearch {
     try {
       await ripGrepStream(
         args,
-        path.resolve(this.options.projectRoot),
+        this.projectRoot,
         controller.signal,
         (lines) => {
           for (const line of lines) {
             const absolutePath = path.isAbsolute(line)
               ? line
               : path.resolve(line);
-            const relativePath = path.relative(
-              this.options.projectRoot,
-              absolutePath,
-            );
+            const relativePath = path.relative(this.projectRoot, absolutePath);
             const normalized = normalizeRelativePath(relativePath);
             if (normalized) files.push(normalized);
           }
@@ -535,7 +536,7 @@ class RecursiveFileSearch implements FileSearch {
     if (!this.fallbackIgnore) return [];
     try {
       const pathFilter = this.fallbackIgnore.getPathFilter();
-      const entries = await fs.readdir(this.options.projectRoot, {
+      const entries = await fs.readdir(this.projectRoot, {
         withFileTypes: true,
       });
       return entries
@@ -545,7 +546,7 @@ class RecursiveFileSearch implements FileSearch {
           (entry) =>
             !pathFilter(entry) &&
             !this.gitDirectoryIgnore?.isIgnored(
-              path.join(this.options.projectRoot, entry),
+              path.join(this.projectRoot, entry),
               true,
             ),
         )
@@ -571,6 +572,18 @@ class RecursiveFileSearch implements FileSearch {
       }
     }
     return results;
+  }
+}
+
+// Git reports physical paths, so ignore-root prefixes must use the canonical
+// workspace root even when the project is addressed through a symlink alias.
+async function canonicalizeWorkspaceRoot(
+  projectRoot: string,
+): Promise<string> {
+  try {
+    return await fs.realpath(projectRoot);
+  } catch {
+    return path.resolve(projectRoot);
   }
 }
 

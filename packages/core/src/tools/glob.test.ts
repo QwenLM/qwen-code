@@ -8,6 +8,7 @@ import type { GlobToolParams, GlobPath } from './glob.js';
 import { GlobTool, sortFileEntries } from './glob.js';
 import type { ToolResult } from './tools.js';
 import { partListUnionToString } from '../core/llm-request.js';
+import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -20,6 +21,7 @@ import { tildeifyPath } from '../utils/paths.js';
 import { ToolErrorType } from './tool-error.js';
 import * as glob from 'glob';
 import type { Path as GlobResultPath } from 'glob';
+import * as ripgrepUtils from '../utils/ripgrepUtils.js';
 
 vi.mock('glob', { spy: true });
 
@@ -52,6 +54,8 @@ describe('GlobTool', () => {
       getWorkspaceContext: () =>
         createMockWorkspaceContext(tempRootDir, extraDirs),
     });
+  const jsFallbackTool = (overrides: Record<string, unknown> = {}) =>
+    toolWith({ getUseRipgrep: () => false, ...overrides });
   const run = (params: GlobToolParams, tool: GlobTool = globTool) =>
     tool.build(params).execute(abortSignal);
   /** Runs on a tool built now, so it sees ignore files the test just wrote. */
@@ -290,7 +294,7 @@ describe('GlobTool', () => {
           },
         }),
       } as unknown as ReturnType<typeof glob.globStream>);
-      const result = await run({ pattern: '*.txt' });
+      const result = await run({ pattern: '*.txt' }, jsFallbackTool());
       expect(result.error?.type).toBe(ToolErrorType.GLOB_EXECUTION_ERROR);
       expect(result.llmContent).toContain(
         'Error during glob search operation: Glob failed',
@@ -444,7 +448,10 @@ describe('GlobTool', () => {
       const globStreamCallsBefore = vi.mocked(glob.globStream).mock.calls
         .length;
       const stream = mockGlobStreamResults('limit', 10_005);
-      const multiDirTool = workspaceTool([secondDir]);
+      const multiDirTool = jsFallbackTool({
+        getWorkspaceContext: () =>
+          createMockWorkspaceContext(tempRootDir, [secondDir]),
+      });
 
       try {
         const result = await run({ pattern: '*.streamlimit' }, multiDirTool);
@@ -614,7 +621,7 @@ describe('GlobTool', () => {
 
       vi.mocked(glob.globStream).mockClear();
 
-      await runFresh({ pattern: '**/*.keep' });
+      await run({ pattern: '**/*.keep' }, jsFallbackTool());
 
       const lastCall = vi.mocked(glob.globStream).mock.calls.at(-1);
       const globOptions = lastCall?.[1] as
@@ -680,7 +687,7 @@ describe('GlobTool', () => {
       const totalResults = 10_005;
       const stream = mockGlobStreamResults('limit', totalResults);
 
-      const result = await run({ pattern: '*.streamlimit' });
+      const result = await run({ pattern: '*.streamlimit' }, jsFallbackTool());
       const llmContent = partListUnionToString(result.llmContent);
 
       expect(stream.getYielded()).toBeLessThan(totalResults);
@@ -690,11 +697,53 @@ describe('GlobTool', () => {
       expect(result.returnDisplay).toContain('(truncated)');
     });
 
+    it('absorbs an ERR_STREAM_DESTROYED error emitted when stopping at the collection limit', async () => {
+      const emitter = new EventEmitter();
+      let yielded = 0;
+      const destroy = vi.fn(() => {
+        const err = Object.assign(
+          new Error('Cannot call write after a stream was destroyed'),
+          { code: 'ERR_STREAM_DESTROYED' },
+        );
+        emitter.emit('error', err);
+      });
+      const mockStream = Object.assign(emitter, {
+        destroy,
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            if (yielded >= 10_005) {
+              return { done: true as const, value: undefined };
+            }
+            yielded += 1;
+            return {
+              done: false as const,
+              value: {
+                fullpath: () =>
+                  path.join(tempRootDir, `burst${yielded}.streamlimit`),
+                mtimeMs: 1_700_000_000_000 + yielded,
+              } as GlobResultPath,
+            };
+          },
+        }),
+      });
+      vi.mocked(glob.globStream).mockReturnValueOnce(
+        mockStream as unknown as ReturnType<typeof glob.globStream>,
+      );
+
+      const result = await run({ pattern: '*.streamlimit' }, jsFallbackTool());
+
+      expect(destroy).toHaveBeenCalledOnce();
+      expect(result.error).toBeUndefined();
+      expect(partListUnionToString(result.llmContent)).toContain(
+        'Found at least',
+      );
+    });
+
     it('should truncate results when more than 100 files are found', async () => {
       mockTruncationGlobResults('file', 150);
 
       const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
-        run({ pattern: '*.trunctest' }),
+        run({ pattern: '*.trunctest' }, jsFallbackTool()),
       );
       const llmContent = partListUnionToString(result.llmContent);
 
@@ -719,7 +768,7 @@ describe('GlobTool', () => {
     it('should not truncate when exactly 100 files are found', async () => {
       mockTruncationGlobResults('exact', 100);
 
-      const result = await run({ pattern: '*.trunctest' });
+      const result = await run({ pattern: '*.trunctest' }, jsFallbackTool());
 
       expect(result.llmContent).toContain('Found 100 file(s)');
       expect(result.llmContent).not.toContain('truncated');
@@ -732,7 +781,7 @@ describe('GlobTool', () => {
     it('should not truncate when fewer than 100 files are found', async () => {
       mockTruncationGlobResults('small', 50);
 
-      const result = await run({ pattern: '*.trunctest' });
+      const result = await run({ pattern: '*.trunctest' }, jsFallbackTool());
 
       expect(result.llmContent).toContain('Found 50 file(s)');
       expect(result.llmContent).not.toContain('truncated');
@@ -742,7 +791,7 @@ describe('GlobTool', () => {
     it('should use correct singular/plural in truncation message for 1 file truncated', async () => {
       mockTruncationGlobResults('singular', 101);
 
-      const result = await run({ pattern: '*.trunctest' });
+      const result = await run({ pattern: '*.trunctest' }, jsFallbackTool());
 
       // Should use singular "file" for 1 truncated file
       expect(result.llmContent).toContain('[1 file truncated] ...');
@@ -752,10 +801,83 @@ describe('GlobTool', () => {
     it('should use correct plural in truncation message for multiple files truncated', async () => {
       mockTruncationGlobResults('plural', 105);
 
-      const result = await run({ pattern: '*.trunctest' });
+      const result = await run({ pattern: '*.trunctest' }, jsFallbackTool());
 
       // Should use plural "files" for multiple truncated files
       expect(result.llmContent).toContain('[5 files truncated] ...');
+    });
+  });
+
+  describe('native ripgrep fast path', () => {
+    it('uses native walking by default without invoking globStream', async () => {
+      vi.mocked(glob.globStream).mockClear();
+
+      const result = await run({ pattern: '**/*.log' });
+
+      expectFound(result, 1, 'sub/deep/fileE.log');
+      expect(vi.mocked(glob.globStream)).not.toHaveBeenCalled();
+    });
+
+    it('falls back to globStream when useRipgrep is disabled in config', async () => {
+      vi.mocked(glob.globStream).mockClear();
+
+      const result = await run({ pattern: '**/*.log' }, jsFallbackTool());
+
+      expectFound(result, 1, 'sub/deep/fileE.log');
+      expect(vi.mocked(glob.globStream)).toHaveBeenCalledOnce();
+    });
+
+    it('truncates native results when matching files exceed the output limit', async () => {
+      await mkdirp('many');
+      await Promise.all(
+        Array.from({ length: 12 }, (_, index) =>
+          put(`many/item-${index}.many`),
+        ),
+      );
+      vi.mocked(glob.globStream).mockClear();
+
+      const result = await run(
+        { pattern: 'many/*.many' },
+        toolWith({ getTruncateToolOutputLines: () => 5 }),
+      );
+
+      expect(vi.mocked(glob.globStream)).not.toHaveBeenCalled();
+      expect(result.llmContent).toContain('Found 12 file(s)');
+      expect(result.llmContent).toContain('[7 files truncated] ...');
+      expect(result.resultFilePaths).toHaveLength(5);
+      expect(result.collectedFilePaths).toHaveLength(12);
+    });
+
+    it('surfaces AbortSignal cancellation without falling back to globStream', async () => {
+      vi.mocked(glob.globStream).mockClear();
+      const controller = new AbortController();
+      controller.abort(new Error('native abort witness'));
+
+      const result = await globTool
+        .build({ pattern: '*.txt' })
+        .execute(controller.signal);
+
+      expect(vi.mocked(glob.globStream)).not.toHaveBeenCalled();
+      expect(result.error?.type).toBe(ToolErrorType.GLOB_EXECUTION_ERROR);
+      expect(result.llmContent).toContain('native abort witness');
+    });
+
+    it('forwards useBuiltinRipgrep=false to ripgrep resolution and falls back cleanly when system rg is absent', async () => {
+      const resolveSpy = vi
+        .spyOn(ripgrepUtils, 'resolveHealthyRipgrep')
+        .mockResolvedValueOnce(null);
+      vi.mocked(glob.globStream).mockClear();
+      try {
+        const result = await run(
+          { pattern: '**/*.log' },
+          toolWith({ getUseBuiltinRipgrep: () => false }),
+        );
+        expectFound(result, 1, 'sub/deep/fileE.log');
+        expect(resolveSpy).toHaveBeenCalledWith(false, abortSignal);
+        expect(vi.mocked(glob.globStream)).toHaveBeenCalledOnce();
+      } finally {
+        resolveSpy.mockRestore();
+      }
     });
   });
 

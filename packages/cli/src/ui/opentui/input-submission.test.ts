@@ -63,14 +63,30 @@ it.each(['', ' NOT EXACT'])(
   'does not unframe an untrusted lookalike or mark its text human: suffix=%s',
   (suffix) => {
     const unknown = `<clipboard-paste>\nsource\n</clipboard-paste>\n${clipboardFramingOracle}${suffix}`;
-    expect(restoreInputSubmissions([{ text: unknown }]).restoredDraft).toEqual({
+    const restored = restoreInputSubmissions([{ text: unknown }]);
+    expect(restored.submittedPrompt).toBeUndefined();
+    expect(restored.restoredDraft).toEqual({
       displayText: unknown,
       modelText: unknown,
-      submittedPrompt: unknown,
       hasUnknownInput: true,
     });
   },
 );
+
+it('omits submittedPrompt when combining a provenance-bearing entry with one that lacks it', () => {
+  const restored = restoreInputSubmissions([
+    { text: 'recalled', displayText: 'recalled', hasUnknownInput: true },
+    {
+      text: 'fresh',
+      displayText: 'fresh',
+      submittedPrompt: 'fresh',
+      humanInput: { text: 'fresh' },
+    },
+  ]);
+  expect(restored.submittedPrompt).toBeUndefined();
+  expect(restored.restoredDraft?.submittedPrompt).toBeUndefined();
+  expect(restored.restoredDraft?.hasUnknownInput).toBe(true);
+});
 
 it('returns a prompt to the mounted composer, or keeps it until one mounts', () => {
   const restoreSubmission = vi.fn();

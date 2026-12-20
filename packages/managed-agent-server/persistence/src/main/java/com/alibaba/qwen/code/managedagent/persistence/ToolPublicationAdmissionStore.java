@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -14,6 +15,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -40,6 +42,8 @@ public final class ToolPublicationAdmissionStore {
             JdbcManagedSessionStore sessions, ToolPublicationDataStore data) {
         this.jdbc = Objects.requireNonNull(jdbc);
         this.transactions = new TransactionTemplate(Objects.requireNonNull(manager));
+        // The journal commit joins this transaction and runs at its isolation, so keep commit's READ COMMITTED (#18793).
+        this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.sessions = Objects.requireNonNull(sessions);
         this.data = Objects.requireNonNull(data);
         this.transactionSource = manager instanceof DataSourceTransactionManager nativeManager
@@ -217,7 +221,7 @@ public final class ToolPublicationAdmissionStore {
         byte[] records = Base64.getDecoder().decode(request.recordBytesBase64());
         // A cleanup commit takes placement in JournalCommit, after this lane's
         // Session root when the lane skips placement; a receipt never carries one.
-        require(!HostedCleanupReferences.containsCleanup(records), "Receipt cannot carry hosted cleanup");
+        require(!HostedCleanupReferences.containsCleanup(ManagedExtensionRecordStore.parseRecords(records)), "Receipt cannot carry hosted cleanup");
         JsonNode receiptEvent = null;
         for (String line : new String(records, StandardCharsets.UTF_8).split("\n")) {
             JsonNode record = ToolPublicationContract.readJson(line.getBytes(StandardCharsets.UTF_8));

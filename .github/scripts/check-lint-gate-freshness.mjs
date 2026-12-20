@@ -589,8 +589,29 @@ async function narrowsToPrettierIgnore({
   return head.every((entry) => base.includes(entry));
 }
 
-// Gate files whose stale verdict a purely subtractive scope argument can
-// narrow. Everything else keeps whole-file containment.
+const REGULAR_MODES = new Set(['100644', '100755']);
+
+// Squash merging a PR can make its own still-running check see a new commit
+// for the same gate file. Only accept identical regular files with matching
+// mode (including executable scripts like scripts/lint.js).
+async function sameRegularBlob({ fetchJson, repo, file, baseSha, headSha }) {
+  const [base, head] = await Promise.all(
+    [baseSha, headSha].map(async (sha) => {
+      const tree = await fetchJson(
+        `/repos/${repo}/git/trees/${encodeURIComponent(sha)}?recursive=1`,
+      );
+      if (tree.truncated) throw new Error('the recursive tree is truncated');
+      return tree.tree.find((entry) => entry.path === file);
+    }),
+  );
+  return (
+    Boolean(base?.sha) &&
+    REGULAR_MODES.has(base.mode) &&
+    base.mode === head?.mode &&
+    base.sha === head?.sha
+  );
+}
+
 const NARROWINGS = {
   'eslint.config.js': narrowsToIgnoredScope,
   '.prettierignore': narrowsToPrettierIgnore,
@@ -656,19 +677,21 @@ export async function findStaleGateFiles({
   const stale = verdicts.filter((verdict) => !verdict.contained);
   const narrowed = await Promise.all(
     stale.map(async (verdict) => {
-      const narrow = NARROWINGS[verdict.file];
-      if (!narrow) return verdict;
+      const narrow = NARROWINGS[verdict.file] ?? sameRegularBlob;
+      const args = {
+        fetchJson,
+        fetchText,
+        repo,
+        file: verdict.file,
+        baseSha: verdict.sha,
+        baseRef,
+        headSha,
+        mergeBase: mergeBases.get(verdict.file),
+      };
       try {
-        const ignorable = await narrow({
-          fetchJson,
-          fetchText,
-          repo,
-          file: verdict.file,
-          baseSha: verdict.sha,
-          baseRef,
-          headSha,
-          mergeBase: mergeBases.get(verdict.file),
-        });
+        const ignorable =
+          (await narrow(args)) ||
+          (narrow !== sameRegularBlob && (await sameRegularBlob(args)));
         return ignorable ? null : verdict;
       } catch (error) {
         // Fail closed. Propagating would reach main()'s fail-open and discard

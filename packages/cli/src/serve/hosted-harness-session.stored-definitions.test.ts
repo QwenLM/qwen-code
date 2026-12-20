@@ -100,6 +100,49 @@ describe('Hosted Harness stored definitions', () => {
     expect(refused.status).toBe(409);
   });
 
+  it('pins external package-only admission across resident and cold loads', async () => {
+    const server = await app(true);
+    const request = {
+      managedSessionStore: store(),
+      toolProfile: 'hosted-workspace-shell/1',
+      publicChildAgentsVersion: 1,
+      agentDefinition: {
+        agentId: `agent_${'a'.repeat(32)}`,
+        revision: '1',
+        digest: 'b'.repeat(64),
+      },
+    };
+    const create = {
+      ...request,
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      externalPackageChildren: true,
+    };
+    await headers(supertest(server).post('/session'))
+      .send({ ...create, agentDefinition: undefined })
+      .expect(400);
+    const created = await headers(supertest(server).post('/session'))
+      .send(create)
+      .expect(200);
+    await headers(supertest(server).post(`/session/${SESSION_ID}/load`))
+      .send(request)
+      .expect(409);
+    await headers(supertest(server).post(`/session/${SESSION_ID}/detach`))
+      .set('X-Qwen-Client-Id', created.body.clientId)
+      .expect(204);
+    const replacement = await app(true);
+    await headers(supertest(replacement).post(`/session/${SESSION_ID}/load`))
+      .send(request)
+      .expect(409);
+    await headers(supertest(replacement).post(`/session/${SESSION_ID}/load`))
+      .send({
+        ...request,
+        externalPackageChildren: true,
+        passiveManagedRuntimeRecovery: true,
+      })
+      .expect(200);
+  });
+
   it('keeps the public custom Shell gate closed on the legacy extension contract', async () => {
     const server = await app(true, undefined, false);
     await headers(supertest(server).post('/session'))
@@ -251,6 +294,70 @@ describe('Hosted Harness stored definitions', () => {
       agentDefinition: definition,
       agentInstructions: 'D8_PINNED_INSTRUCTIONS',
     });
+    await vi.waitFor(
+      async () => {
+        const response = await headers(
+          supertest(server).delete(`/session/${SESSION_ID}`),
+        );
+        expect(response.status).toBe(204);
+      },
+      { timeout: settleTimeoutMs() },
+    );
+  });
+
+  it('pins the instruction layers at creation and hands them to every Turn after a cold load', async () => {
+    const server = await app();
+    const resources = LocalManagedSessionResourceStore.create({
+      runtimeBaseDir: state.root,
+      sessionKey: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        sessionId: SESSION_ID,
+      },
+    });
+    const workspaceInstructionsRef = await resources.publish(
+      'managed-workspace-instructions',
+      Buffer.from('PROJECT_RULES'),
+    );
+    const userInstructionsRef = await resources.publish(
+      'managed-user-instructions',
+      Buffer.from('BE_BRIEF'),
+    );
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+      workspaceInstructionsRef,
+      userInstructionsRef,
+    });
+    expect(created.status).toBe(200);
+    const load = (extra: Record<string, unknown> = {}) =>
+      headers(supertest(server).post(`/session/${SESSION_ID}/load`)).send({
+        managedSessionStore: store(),
+        driveRuntimeRecovery: true,
+        ...extra,
+      });
+    expect((await load({ userInstructionsRef })).body.error).toBe(
+      'invalid_hosted_agent_definition',
+    );
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).expect(
+      204,
+    );
+    const loaded = await load();
+    expect(loaded.status).toBe(200);
+    const prompt = [{ type: 'text', text: 'hello' }];
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', loaded.body.clientId)
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      })
+      .expect(202);
+    await vi.waitFor(() => expect(state.model).toHaveBeenCalled());
+    const turn = state.model.mock.calls.at(-1)?.[0];
+    expect(turn).toMatchObject({ userInstructions: 'BE_BRIEF' });
+    expect(turn?.workspaceContext?.read()).toBe('PROJECT_RULES');
     await vi.waitFor(
       async () => {
         const response = await headers(

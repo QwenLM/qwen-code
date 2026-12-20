@@ -208,6 +208,7 @@ Output (with the terminal result):
     "uuid": "...",
     "session_id": "...",
     "is_error": false,
+    "terminal_reason": "completed",
     "duration_ms": 1234,
     "result": "The capital of France is Paris.",
     "usage": {...}
@@ -228,8 +229,17 @@ Output (streaming as events occur):
 ```json
 {"type":"system","subtype":"session_start","uuid":"...","session_id":"..."}
 {"type":"assistant","uuid":"...","session_id":"...","message":{...}}
-{"type":"result","subtype":"success","uuid":"...","session_id":"..."}
+{"type":"result","subtype":"success","uuid":"...","session_id":"...","is_error":false,"terminal_reason":"completed"}
 ```
+
+#### Terminal Reasons (`terminal_reason`)
+
+JSON and stream-JSON `result` messages include an optional `terminal_reason` string identifying why the turn ended. It is absent on results from older CLIs and on exit paths that do not emit a `result` message; callers should tolerate missing or unfamiliar values.
+
+- **Non-error completions (`is_error: false`):** `completed`, `max_tokens`, `model_refusal`, `hook_stopped`, `tool_ended_turn`, `session_token_limit`, `user_prompt_blocked`
+- **Error terminations (`is_error: true`):** `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
+
+Note that `max_tokens` and `model_refusal` do not set `is_error: true` — inspect `terminal_reason` to distinguish a truncated or content-filtered response from a normal `completed` turn.
 
 When combined with `--include-partial-messages`, additional stream events are emitted in real-time (message_start, content_block_delta, etc.) for real-time UI updates.
 

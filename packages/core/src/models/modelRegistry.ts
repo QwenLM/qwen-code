@@ -382,7 +382,8 @@ export class ModelRegistry {
         authType: model.authType,
         isVision: model.capabilities?.vision ?? false,
         contextWindowSize:
-          model.generationConfig.contextWindowSize ?? tokenLimit(model.id),
+          model.generationConfig.contextWindowSize ??
+          tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
         // `modalities` is auto-filled in `resolveModelConfig`, so it is
         // always defined on `ResolvedModelConfig` — no fallback needed here.
         modalities: model.generationConfig.modalities,

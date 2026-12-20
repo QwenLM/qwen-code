@@ -79,8 +79,8 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
             requireCapability(cached.help(), upload);
             return;
         }
-        var help = HostCommandRunner.run(List.of(node, entry, "managed-runtime-bootstrap", "--help"),
-                new byte[]{'{', '}'}, Duration.ofSeconds(15));
+        var help = HostCommandRunner.probe(List.of(node, entry, "managed-runtime-bootstrap", "--help"),
+                Duration.ofSeconds(15));
         requireCapability(help, upload);
         if (identity != null && identity.equals(identity(node, entry))) {
             cachedCapability = new Capability(identity, help);

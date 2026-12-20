@@ -53,6 +53,8 @@ import type {
   DaemonMessageAuthor,
 } from '../../adapters/messageTypes';
 import { AuthorAvatar } from './AuthorAvatar';
+import { AutofixPrCommandMessage } from './AutofixPrCommandMessage';
+import { parseAutofixPrCommand } from './autofix-pr-command';
 import type { ImageTabSource } from '../artifacts/ArtifactPanel';
 import { useI18n } from '../../i18n';
 import {
@@ -85,6 +87,7 @@ interface UserMessageProps {
   files?: UserMessageFile[];
   inputAnnotations?: readonly DaemonInputAnnotation[];
   isLocateFlashing?: boolean;
+  expandOnSearch?: boolean;
   sendFailed?: boolean;
   sendFailedStatus?: 'failed' | 'uncertain';
   onRetrySend?: () => void;
@@ -115,7 +118,7 @@ interface ScheduledTaskRunContent {
   prompt: string;
 }
 
-// Mirrors `SCHEDULED_TASK_RUN_INSTRUCTION` in cli/src/runtime/scheduled-task-run.ts
+// Mirrors `SCHEDULED_TASK_RUN_INSTRUCTION` in serve/src/support/runtime/scheduled-task-run.ts
 // (the client cannot import that package): the header `buildScheduledTaskRunPrompt`
 // puts ahead of the task's own instructions. Change both together.
 const SCHEDULED_TASK_RUN_INSTRUCTION =
@@ -346,6 +349,7 @@ export const UserMessage = memo(function UserMessage({
   files,
   inputAnnotations,
   isLocateFlashing = false,
+  expandOnSearch = false,
   sendFailed = false,
   sendFailedStatus = 'failed',
   onRetrySend,
@@ -440,6 +444,19 @@ export const UserMessage = memo(function UserMessage({
       hasDetails: !isDetailFreeAutomaticEcho(content),
     };
   }, [automaticTriggerSource, content]);
+  const autofixPrCommand =
+    import.meta.env.MODE === 'transcript' ||
+    scheduledTaskRun ||
+    isAutomaticTriggerSource(source) ||
+    renderUserMessageContent ||
+    parseUserMessageContent ||
+    renderComposerTag ||
+    renderComposerTagTooltip ||
+    author ||
+    inputAnnotations?.length ||
+    !content.trimStart().startsWith('/autofix-pr')
+      ? null
+      : parseAutofixPrCommand(content);
   const expansionGeneration = {
     // Replay aliases do not change the automatic variant or hide its details.
     automatic: automaticTriggerSource !== undefined,
@@ -562,6 +579,15 @@ export const UserMessage = memo(function UserMessage({
       >
         {renderedContent}
       </AutomaticTriggerMessage>
+    ) : autofixPrCommand ? (
+      <AutofixPrCommandMessage
+        command={autofixPrCommand}
+        documentMode={documentMode}
+        expanded={documentMode ? documentExpanded : interactiveDetailsExpanded}
+        onToggle={() => setExpanded((value) => !value)}
+      >
+        {renderedContent}
+      </AutofixPrCommandMessage>
     ) : (
       renderedContent
     );
@@ -572,11 +598,12 @@ export const UserMessage = memo(function UserMessage({
     setHeightOverflowing(el.scrollHeight > 400);
   }, []);
 
+  const summarizedCommand = autofixPrCommand !== null;
   // The generation above handles variant changes without resetting aliases.
   useLayoutEffect(() => {
     if (!automaticTriggerSource) {
       setExpanded(false);
-      measureOverflow();
+      if (!summarizedCommand) measureOverflow();
     }
     // `editing` is a dep so leaving the editor re-measures the re-shown
     // content: it is `hidden` while editing, which reads as zero height.
@@ -586,14 +613,20 @@ export const UserMessage = memo(function UserMessage({
     files?.length,
     editing,
     automaticTriggerSource,
+    summarizedCommand,
     measureOverflow,
   ]);
+
+  useLayoutEffect(() => {
+    if (expandOnSearch && !automaticTriggerSource) setExpanded(true);
+  }, [expandOnSearch, automaticTriggerSource]);
 
   useEffect(() => {
     const el = contentRef.current;
     if (
       !el ||
       automaticTriggerSource ||
+      autofixPrCommand ||
       typeof ResizeObserver === 'undefined'
     ) {
       return;
@@ -606,6 +639,7 @@ export const UserMessage = memo(function UserMessage({
     files?.length,
     editing,
     automaticTriggerSource,
+    autofixPrCommand,
     measureOverflow,
   ]);
 
@@ -786,7 +820,8 @@ export const UserMessage = memo(function UserMessage({
                     heightOverflowing &&
                     !documentMode &&
                     !expanded &&
-                    !automaticTriggerSource
+                    !automaticTriggerSource &&
+                    !autofixPrCommand
                       ? styles.chatContentCollapsed
                       : ''
                   }`}
@@ -833,7 +868,8 @@ export const UserMessage = memo(function UserMessage({
                 {heightOverflowing &&
                   !documentMode &&
                   !editing &&
-                  !automaticTriggerSource && (
+                  !automaticTriggerSource &&
+                  !autofixPrCommand && (
                     <button
                       type="button"
                       className={styles.toggleButton}

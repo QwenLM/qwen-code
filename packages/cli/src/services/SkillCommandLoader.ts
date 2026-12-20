@@ -5,15 +5,17 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core';
+import { recordAutoSkillUsage } from '@qwen-code/qwen-code-core/skills/skill-curator.js';
 import {
   getTurnSkillSnapshot,
   getSkillSource,
-  createDebugLogger,
-  appendToLastTextPart,
+} from '@qwen-code/qwen-code-core/skills/turn-skill-snapshot.js';
+import {
   buildSkillLlmContent,
   applySkillSideEffects,
-  recordAutoSkillUsage,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/skill-utils.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { appendToLastTextPart } from '@qwen-code/qwen-code-core/utils/partUtils.js';
 import { dirname } from 'node:path';
 import type { ICommandLoader } from './types.js';
 import {
@@ -149,7 +151,6 @@ export class SkillCommandLoader implements ICommandLoader {
           skillDetail: {
             name: skill.name,
             description: skill.description,
-            body: skill.body,
             filePath: skill.filePath,
             level: skill.level,
             ...(isExtension && skill.extensionName
