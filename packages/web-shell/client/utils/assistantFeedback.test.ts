@@ -18,6 +18,7 @@ import {
   saveAssistantFeedbackRating,
   setAssistantFeedbackRating,
   shouldOfferAssistantFeedback,
+  watchAssistantFeedbackStorage,
   writeAssistantFeedbackStore,
   type AssistantFeedbackStore,
 } from './assistantFeedback';
@@ -212,6 +213,140 @@ describe('readAssistantFeedbackStore', () => {
     // Positive control: without this the assertion above passes on an empty
     // localStorage even if the spy never intercepts.
     expect(getItem).toHaveBeenCalled();
+  });
+});
+
+describe('feedback across tabs at capacity', () => {
+  const key = ASSISTANT_FEEDBACK_STORAGE_KEY;
+
+  beforeEach(() => {
+    writeAssistantFeedbackStore(
+      storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS)),
+    );
+    return watchAssistantFeedbackStorage();
+  });
+
+  function receiveWrite(oldValue: string | null) {
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key,
+        oldValue,
+        newValue: localStorage.getItem(key),
+        storageArea: localStorage,
+      }),
+    );
+  }
+
+  it.each([true, false])(
+    'does not restore a last mark cleared while filling the store (clear first: %s)',
+    (clearFirst) => {
+      const before = localStorage.getItem(key);
+      const clear = () =>
+        saveAssistantFeedbackRating('session-0', 'turn-1', null);
+      const add = () => saveAssistantFeedbackRating('new', 'turn', 'up');
+      failNextWrite();
+      expect(clearFirst ? clear() : add()).toBeUndefined();
+      expect(clearFirst ? add() : clear()).toBeDefined();
+      expect(readAssistantFeedbackStore()['new']).toEqual({ turn: 'up' });
+
+      // Deliver the actual write to a tab with no local history.
+      resetAssistantFeedbackCacheForTests();
+      receiveWrite(before);
+      saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
+      expect(readAssistantFeedbackStore()['session-0']).toEqual({
+        'turn-2': 'down',
+      });
+    },
+  );
+
+  it('restores a session evicted behind one that moved to the end', () => {
+    const before = localStorage.getItem(key);
+    failNextWrite();
+    saveAssistantFeedbackRating('new', 'turn', 'up');
+    saveAssistantFeedbackRating('session-0', 'other', 'down');
+    expect(readAssistantFeedbackStore()['session-1']).toBeUndefined();
+
+    resetAssistantFeedbackCacheForTests();
+    receiveWrite(before);
+    expect(readPrunedAssistantFeedbackSession('session-0')).toBeUndefined();
+    saveAssistantFeedbackRating('session-1', 'turn-2', 'down');
+    expect(readAssistantFeedbackStore()['session-1']).toEqual({
+      'turn-1': 'up',
+      'turn-2': 'down',
+    });
+  });
+
+  it('retries only local edits when another tab replaces an evicted session', () => {
+    const before = localStorage.getItem(key);
+    saveAssistantFeedbackRating('new', 'turn', 'up');
+    resetAssistantFeedbackCacheForTests();
+    receiveWrite(before);
+    expect(readPrunedAssistantFeedbackSession('session-0')).toEqual({
+      'turn-1': 'up',
+    });
+    failNextWrite();
+    saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
+    const evicted = localStorage.getItem(key);
+    localStorage.setItem(
+      key,
+      JSON.stringify({ v: 1, 'session-0': { replacement: 'up' } }),
+    );
+    receiveWrite(evicted);
+
+    saveAssistantFeedbackRating('session-0', 'turn-3', 'up');
+    expect(readAssistantFeedbackStore()['session-0']).toEqual({
+      replacement: 'up',
+      'turn-2': 'down',
+      'turn-3': 'up',
+    });
+  });
+
+  it.each([
+    ['turn-2', false],
+    ['turn-1', false],
+    ['turn-2', true],
+    ['turn-1', true],
+  ] as const)(
+    'retries a failed edit to %s after another tab evicts the session (refill: %s)',
+    (turn, refill) => {
+      const before = localStorage.getItem(key)!;
+      saveAssistantFeedbackRating('new', 'turn', 'up');
+      const evicted = localStorage.getItem(key)!;
+      resetAssistantFeedbackCacheForTests();
+      localStorage.setItem(key, before);
+
+      failNextWrite();
+      saveAssistantFeedbackRating('session-0', turn, 'down');
+      localStorage.setItem(key, evicted);
+      receiveWrite(before);
+      if (refill) {
+        localStorage.setItem(
+          key,
+          JSON.stringify({ v: 1, 'session-0': { replacement: 'up' } }),
+        );
+        receiveWrite(evicted);
+      }
+
+      saveAssistantFeedbackRating('session-8', 'other', 'up');
+      expect(readAssistantFeedbackStore()['session-0']).toEqual({
+        ...(refill ? { replacement: 'up' } : { 'turn-1': 'up' }),
+        [turn]: 'down',
+      });
+    },
+  );
+
+  it('keeps evicted marks through repeated failures', () => {
+    saveAssistantFeedbackRating('new', 'turn', 'up');
+    failNextWrite();
+    saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
+    failNextWrite();
+    saveAssistantFeedbackRating('session-0', 'turn-3', 'up');
+    saveAssistantFeedbackRating('other', 'turn', 'up');
+    expect(readAssistantFeedbackStore()['session-0']).toEqual({
+      'turn-1': 'up',
+      'turn-2': 'down',
+      'turn-3': 'up',
+    });
   });
 });
 

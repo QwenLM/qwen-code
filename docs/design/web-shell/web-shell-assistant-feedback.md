@@ -84,6 +84,10 @@ view.
 
 - Storage key: `qwen-web-shell-assistant-feedback`, one versioned JSON payload
   `{ v: 1, <sessionId>: { <promptId>: 'up' | 'down' } }`.
+  At capacity the empty key `""` lists the session IDs evicted by that write.
+  An empty list means no evictions, even if a retry filled a slot freed by a
+  clear. Older readers ignore the empty key. For older writes without that
+  key, tabs treat missing sessions between two full stores as evictions.
 - The mark is keyed by the turn's admitted prompt id, not by a transcript block
   id. See "Turn identity" below for why that is the only value that survives a
   reload, and what happens when a turn has none.
@@ -91,7 +95,8 @@ view.
   sessions. All panes on the page share a cache of up to ten sessions.
   - If storage evicts a session, editing it again can restore its marks.
     A replacement session in storage supersedes the whole eviction snapshot,
-    including marks omitted from the replacement.
+    including marks omitted from the replacement. A pending local edit
+    still retries whether the write failed before or after eviction.
   - If a write fails, the next edit retries only the changes whose stored
     values still match their original values. An edit in another tab retires
     the retry for that turn. A new local click takes precedence over a retry.
