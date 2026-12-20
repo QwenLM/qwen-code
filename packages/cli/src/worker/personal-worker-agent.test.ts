@@ -491,7 +491,7 @@ describe('Personal NAT Worker policy and agent', () => {
 
     try {
       const publisher = new RemoteShellResultPublisher({
-        publicBaseUrl: `http://127.0.0.1:${port}`,
+        publicBaseUrl: `http://127.0.0.1:${port}/managed`,
         bearerToken: 'qw_wrk_pub_device.secret',
       });
       const boot = {
@@ -517,60 +517,115 @@ describe('Personal NAT Worker policy and agent', () => {
         .digest('hex');
       const argsDigest = `sha256:${argsHex}`;
       const pubToken = 'A'.repeat(43);
-      publisher.install(
-        {
-          protocolVersion: 3,
+      const installPayload = {
+        protocolVersion: 3,
+        publication: 'managed-tool-publication/1',
+        publicationId: 'pub-1',
+        publicationToken: pubToken,
+        serviceBaseUrl: 'http://127.0.0.1:1',
+        binding: {
           publication: 'managed-tool-publication/1',
           publicationId: 'pub-1',
-          publicationToken: pubToken,
-          serviceBaseUrl: 'http://127.0.0.1:1',
-          binding: {
-            publication: 'managed-tool-publication/1',
-            publicationId: 'pub-1',
-            sessionKey: {
-              tenantId: 'tenant-pub',
-              workspaceId: 'ws-pub',
-              sessionId: 'sess-pub',
-            },
-            turnId: 'turn-1',
-            executionCallId: 'exec-1',
-            modelCallId: 'call-1',
-            runtimeBindingId: 'bind-pub-1',
-            captureId: 'cap-1',
-            captureScope: 'process_pipes',
-            capturePolicy: 'complete_required',
-            bindingGeneration: '1',
-            revision: 1,
-            argsRef: {
-              kind: 'managed-tool-input',
-              resourceId: 'res-args-1',
-              schemaVersion: 1,
-              digest: argsHex,
-              byteLength: 14,
-            },
-            requestDigest: argsDigest,
-            writerId: 'writer-1',
-            writerGeneration: 1,
-            activationId: 'act-1',
-            activationEpoch: 1,
-            intentSequence: 1,
-            checkpointRef: {
-              kind: 'managed-checkpoint',
-              resourceId: 'res-cp-1',
-              schemaVersion: 1,
-              digest: argsHex,
-              byteLength: 14,
-            },
-            reference: {
-              sessionId: 'sess-pub',
-              promptId: 'prompt-1',
-              callId: 'call-1',
-              argsDigest,
-            },
+          sessionKey: {
+            tenantId: 'tenant-pub',
+            workspaceId: 'ws-pub',
+            sessionId: 'sess-pub',
+          },
+          turnId: 'turn-1',
+          executionCallId: 'exec-1',
+          modelCallId: 'call-1',
+          runtimeBindingId: 'bind-pub-1',
+          captureId: 'cap-1',
+          captureScope: 'process_pipes',
+          capturePolicy: 'complete_required',
+          bindingGeneration: '1',
+          revision: 1,
+          argsRef: {
+            kind: 'managed-tool-input',
+            resourceId: 'res-args-1',
+            schemaVersion: 1,
+            digest: argsHex,
+            byteLength: 14,
+          },
+          requestDigest: argsDigest,
+          writerId: 'writer-1',
+          writerGeneration: 1,
+          activationId: 'act-1',
+          activationEpoch: 1,
+          intentSequence: 1,
+          checkpointRef: {
+            kind: 'managed-checkpoint',
+            resourceId: 'res-cp-1',
+            schemaVersion: 1,
+            digest: argsHex,
+            byteLength: 14,
+          },
+          reference: {
+            sessionId: 'sess-pub',
+            promptId: 'prompt-1',
+            callId: 'call-1',
+            argsDigest,
           },
         },
-        boot,
+      };
+
+      // Thread #4: failed client construction must not leave an orphaned grant
+      const badPublisher = new RemoteShellResultPublisher({
+        publicBaseUrl: 'http://evil.example.invalid/managed',
+        bearerToken: 'qw_wrk_pub_device.secret',
+      });
+      expect(() => badPublisher.install(installPayload, boot)).toThrow(
+        /Publication service URL is invalid/,
       );
+      expect(() =>
+        badPublisher.prepare({
+          reference: {
+            sessionId: 'sess-pub',
+            promptId: 'prompt-1',
+            callId: 'call-1',
+            argsDigest,
+          },
+          capture: {
+            tenantId: 'tenant-pub',
+            sessionId: 'sess-pub',
+            turnId: 'turn-1',
+            executionCallId: 'exec-1',
+            bindingGeneration: '1',
+            capturePolicy: 'complete_required',
+          },
+        }),
+      ).toThrow(/grant is missing/);
+
+      // Thread #1: outer HTTP route gate must admit /internal/managed-runtime/v3/publications:install
+      const { startManagedRuntimeAttestationWorker } = await import(
+        '../serve/managed-runtime-attestation-worker.js'
+      );
+      const gateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-gate-'));
+      const gateBoot = { ...boot, mountRoot: gateDir };
+      const workerHandle = await startManagedRuntimeAttestationWorker(
+        gateBoot,
+        publisher,
+      );
+      try {
+        const installRes = await fetch(
+          `${workerHandle.ready.url}/internal/managed-runtime/v3/publications:install`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+              Authorization: `Bearer ${gateBoot.token}`,
+              'X-Qwen-Managed-Lease-Id': gateBoot.leaseId,
+              'X-Qwen-Managed-Lease-Epoch': String(gateBoot.epoch),
+            },
+            body: JSON.stringify(installPayload),
+          },
+        );
+        expect(installRes.status).toBe(200);
+      } finally {
+        await workerHandle.close();
+        await fs.rm(gateDir, { recursive: true, force: true });
+      }
 
       const prepared = await publisher.prepare({
         reference: {
@@ -593,7 +648,7 @@ describe('Personal NAT Worker policy and agent', () => {
       await prepared.sink.finish('stdout', true);
       expect(seenRequests.length).toBeGreaterThanOrEqual(1);
       expect(seenRequests[0].url).toContain(
-        '/v1/worker/v1/sessions/sess-pub/publications/pub-1/segments/stdout/0?workspaceId=ws-pub',
+        '/managed/v1/worker/v1/sessions/sess-pub/publications/pub-1/segments/stdout/0?workspaceId=ws-pub',
       );
       expect(seenRequests[0].url).not.toContain('/internal/');
       expect(seenRequests[0].auth).toBe('Bearer qw_wrk_pub_device.secret');

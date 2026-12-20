@@ -437,10 +437,13 @@ export function registerManagedContextRoutes(
   const foregroundOnly = transport !== undefined && !extensionConfiguration;
   const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
   const activations = new WorkspaceActivations();
+  const installableCapturePublisher =
+    capturePublisher instanceof RemoteShellResultPublisher;
   const publisherMode = resolveManagedShellPublisherMode({
     capabilityDigest: boot.capabilityDigest,
     managedExtensions: extensionConfiguration !== undefined,
     capturePublisher: capturePublisher !== undefined,
+    installableCapturePublisher,
     remotePublishers: remotePublishers !== undefined,
   });
   const resident = publisherMode.resident;

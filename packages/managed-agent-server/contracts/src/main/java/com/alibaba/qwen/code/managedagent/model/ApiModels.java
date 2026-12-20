@@ -231,14 +231,25 @@ public final class ApiModels {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record SessionRecoveryActions(boolean recheck, boolean cancel,
-            boolean continueInNewSession) {
+            boolean continueInNewSession, Boolean confirmPersonalWorkerReattach) {
+        public SessionRecoveryActions(boolean recheck, boolean cancel,
+                boolean continueInNewSession) {
+            this(recheck, cancel, continueInNewSession, null);
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record SessionRecovery(String state, String reasonCode,
             String turnId, boolean nextTurnAllowed,
-            SessionRecoveryActions actions, Long nextRecheckAt) {
+            SessionRecoveryActions actions, Long nextRecheckAt,
+            String interruptedToolSummary) {
+        public SessionRecovery(String state, String reasonCode,
+                String turnId, boolean nextTurnAllowed,
+                SessionRecoveryActions actions, Long nextRecheckAt) {
+            this(state, reasonCode, turnId, nextTurnAllowed, actions, nextRecheckAt, null);
+        }
     }
 
     public record RecoveryRecheckRequest(@NotBlank @Size(max = 128)

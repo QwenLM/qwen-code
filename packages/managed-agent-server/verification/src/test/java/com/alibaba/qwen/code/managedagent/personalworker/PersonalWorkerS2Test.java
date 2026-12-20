@@ -7,10 +7,14 @@ import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorke
 import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorkerModels.WorkerPollCommand;
 import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerWorkspaceRepository;
 import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerWorkspaceRepository.RegisteredPersonalWorkspace;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.security.ProtectedSecret;
@@ -69,6 +73,7 @@ class PersonalWorkerS2Test {
     @Autowired private ObjectMapper objectMapper;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private SecretProtector secretProtector;
+    @Autowired private RuntimeBindingRepository bindingRepository;
     @Autowired private PersonalWorkerNodeService nodeService;
     @Autowired private PersonalWorkerWorkspaceRepository workspaceRepository;
 
@@ -175,6 +180,23 @@ class PersonalWorkerS2Test {
                         + " VALUES (?, ?, 'SESSION', '', 0, 0, 0, 1, 0, 1000)",
                 "tenant-s2",
                 sessionId);
+        RuntimeScope scope =
+                new RuntimeScope(
+                        "tenant-s2",
+                        ws.workspaceId(),
+                        "1",
+                        ws.canonicalRoot(),
+                        WorkspaceExecutionProfile.CAPABILITY_DIGEST,
+                        "session");
+        RuntimeProvisionRequest provRequest =
+                new RuntimeProvisionRequest(
+                        scope, "iso-1", RuntimeProviderKinds.PERSONAL_WORKER, ws.storageId());
+        byte[] reqIdBytes =
+                RuntimeRequestKeys.requestKey(provRequest)
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] scopeIdBytes =
+                RuntimeRequestKeys.scopeKey(scope)
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
         RuntimeProvisionSeed persistedSeed =
                 new RuntimeProvisionSeed(
                         "prov-real-" + UUID.randomUUID(),
@@ -195,6 +217,20 @@ class PersonalWorkerS2Test {
                                 "nodeId", aliceEnroll.nodeId(),
                                 "workspaceId", ws.workspaceId()));
         jdbc.update(
+                "INSERT INTO ma_runtime_slot (request_id, tenant_id, workspace_id,"
+                        + " workspace_generation, canonical_cwd, capability_digest,"
+                        + " isolation_class, isolation_key, provisioner_kind, storage_id,"
+                        + " last_generation, active_binding_id)"
+                        + " VALUES (?, ?, ?, '1', ?, ?, 'session', 'iso-1', ?, ?, 1, ?)",
+                reqIdBytes,
+                "tenant-s2",
+                ws.workspaceId(),
+                ws.canonicalRoot(),
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST,
+                RuntimeProviderKinds.PERSONAL_WORKER,
+                ws.storageId(),
+                bindingId);
+        jdbc.update(
                 "INSERT INTO ma_runtime_binding (binding_id, request_id, scope_id,"
                         + " tenant_id, workspace_id, workspace_generation, canonical_cwd,"
                         + " capability_digest, isolation_class, isolation_key,"
@@ -203,14 +239,15 @@ class PersonalWorkerS2Test {
                         + " resource_handle_version, resource_handle_json,"
                         + " attestation_generation, is_drain_requested, operation_generation,"
                         + " record_version, last_active_at)"
-                        + " VALUES (?, ?, ?, ?, ?, '1', ?, 'cap-1', 'session', 'iso-1',"
+                        + " VALUES (?, ?, ?, ?, ?, '1', ?, ?, 'session', 'iso-1',"
                         + " ?, ?, 1, 'RECOVERY_BLOCKED', ?, ?, ?, ?, ?, 1, 0, 0, 1, 1000)",
                 bindingId,
-                ("req-" + bindingId).getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                ("scope-" + bindingId).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                reqIdBytes,
+                scopeIdBytes,
                 "tenant-s2",
                 ws.workspaceId(),
                 ws.canonicalRoot(),
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST,
                 RuntimeProviderKinds.PERSONAL_WORKER,
                 ws.storageId(),
                 persistedSeed.getProvisionRequestId(),
@@ -224,14 +261,36 @@ class PersonalWorkerS2Test {
                         + " capability_digest, isolation_class, harness_session_id,"
                         + " turn_kind, binding_id, runtime_generation, session_state,"
                         + " record_version, last_active_at)"
-                        + " VALUES (?, 'rt-sess-1', ?, ?, '1', ?, 'cap-1', 'session', ?,"
+                        + " VALUES (?, 'rt-sess-1', ?, ?, '1', ?, ?, 'session', ?,"
                         + " 'interactive', ?, 1, 'READY', 1, 1000)",
-                ("scope-" + bindingId).getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                scopeIdBytes,
                 "tenant-s2",
                 ws.workspaceId(),
                 ws.canonicalRoot(),
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST,
                 sessionId,
                 bindingId);
+        String interruptedExecId = "exec-interrupted-" + UUID.randomUUID();
+        String argsDigest = "sha256:" + "0".repeat(64);
+        String refJson =
+                "{\"sessionId\":\"rt-sess-1\",\"promptId\":\"turn-1\","
+                        + "\"callId\":\"call-shell-1\",\"argsDigest\":\""
+                        + argsDigest
+                        + "\",\"toolName\":\"run_shell_command\"}";
+        jdbc.update(
+                "INSERT INTO ma_tool_execution (execution_call_id, idempotency_key, binding_id,"
+                        + " runtime_generation, harness_session_id, runtime_session_id,"
+                        + " turn_id, tool_call_id, request_digest, reference_json,"
+                        + " execution_state, last_sequence, is_cancel_requested,"
+                        + " dispatch_generation, record_version)"
+                        + " VALUES (?, ?, ?, 1, ?, 'rt-sess-1', 'turn-1', 'call-shell-1',"
+                        + " ?, ?, 'UNKNOWN', 1, 0, 1, 1)",
+                interruptedExecId,
+                "idem-" + interruptedExecId,
+                bindingId,
+                sessionId,
+                argsDigest,
+                refJson);
 
         // Seed a second independent RECOVERY_BLOCKED session & binding in the SAME Workspace
         // to prove confirming sessionId does NOT release sibling sessions (Thread #2).
@@ -294,11 +353,47 @@ class PersonalWorkerS2Test {
                 siblingSessionId,
                 siblingBindingId);
 
-        // 3. Bob cannot recover Alice's personal worker Session (404, binding remains RECOVERY_BLOCKED)
+        // 3a. Thread #8: SessionRecovery query projects user_action_required + confirmPersonalWorkerReattach=true
+        // for owner Alice with interrupted tool summary, and confirmPersonalWorkerReattach=false for other workspace members
+        mockMvc.perform(
+                        post("/api/agent/web-shell/v1/session-recovery/query")
+                                .header("X-Qwen-Tenant-Id", "tenant-s2")
+                                .header("X-Qwen-Actor-Id", "alice")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"sessionId\":\"" + sessionId + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("user_action_required"))
+                .andExpect(jsonPath("$.reasonCode").value("personal_worker_restarted_during_execution"))
+                .andExpect(jsonPath("$.nextTurnAllowed").value(false))
+                .andExpect(jsonPath("$.actions.confirmPersonalWorkerReattach").value(true))
+                .andExpect(jsonPath("$.interruptedToolSummary").value(org.hamcrest.Matchers.containsString("run_shell_command")));
+
+        jdbc.update(
+                "INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES ('tenant-s2', ?, 'carol', 'READER')",
+                ws.workspaceId());
+        mockMvc.perform(
+                        post("/api/agent/web-shell/v1/session-recovery/query")
+                                .header("X-Qwen-Tenant-Id", "tenant-s2")
+                                .header("X-Qwen-Actor-Id", "carol")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"sessionId\":\"" + sessionId + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("user_action_required"))
+                .andExpect(jsonPath("$.actions.confirmPersonalWorkerReattach").value(false));
+
+        // 3b. Bob/Carol cannot recover Alice's personal worker Session (404, binding remains RECOVERY_BLOCKED)
         mockMvc.perform(
                         post("/api/agent/web-shell/v1/sessions/recovery/confirm-personal-worker-reattach")
                                 .header("X-Qwen-Tenant-Id", "tenant-s2")
                                 .header("X-Qwen-Actor-Id", "bob")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"sessionId\":\"" + sessionId + "\"}"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(
+                        post("/api/agent/web-shell/v1/sessions/recovery/confirm-personal-worker-reattach")
+                                .header("X-Qwen-Tenant-Id", "tenant-s2")
+                                .header("X-Qwen-Actor-Id", "carol")
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{\"sessionId\":\"" + sessionId + "\"}"))
                 .andExpect(status().isNotFound());
@@ -309,7 +404,42 @@ class PersonalWorkerS2Test {
                                 bindingId))
                 .isEqualTo("RECOVERY_BLOCKED");
 
-        // 4. Alice confirms restart -> binding transitions RECOVERY_BLOCKED -> LOST with audited evidence
+        // 3c. Thread #3: transient seed decrypt failure aborts cleanly without mutating binding or session
+        jdbc.update(
+                "UPDATE ma_runtime_binding SET credential_key_id=? WHERE binding_id=?",
+                "wrong-key-id".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                bindingId);
+        mockMvc.perform(
+                        post("/v1/agents/sessions/" + sessionId + "/recovery:confirm-personal-worker-reattach")
+                                .header("X-Qwen-Tenant-Id", "tenant-s2")
+                                .header("X-Qwen-Actor-Id", "alice"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("personal_worker_recovery_unavailable"));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT binding_state FROM ma_runtime_binding WHERE binding_id=?",
+                                String.class,
+                                bindingId))
+                .isEqualTo("RECOVERY_BLOCKED");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT loss_evidence_json FROM ma_runtime_binding WHERE binding_id=?",
+                                String.class,
+                                bindingId))
+                .isNull();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT session_state FROM ma_runtime_session WHERE binding_id=?",
+                                String.class,
+                                bindingId))
+                .isEqualTo("READY");
+        jdbc.update(
+                "UPDATE ma_runtime_binding SET credential_key_id=? WHERE binding_id=?",
+                sealedSeed.getKeyId().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                bindingId);
+
+        // 4. Thread #2: Alice confirms restart -> binding transitions RECOVERY_BLOCKED -> LOST -> RELEASED,
+        // slot is cleared, interrupted UNKNOWN tool is ABANDONED (never replayed), and fresh generation can be allocated
         String body =
                 mockMvc.perform(
                                 post("/v1/agents/sessions/" + sessionId + "/recovery:confirm-personal-worker-reattach")
@@ -325,20 +455,32 @@ class PersonalWorkerS2Test {
         assertThat(objectMapper.readValue(body, MAP_TYPE).get("nodeId"))
                 .isEqualTo(aliceEnroll.nodeId());
 
-        Map<String, Object> bindingRow =
-                jdbc.queryForMap(
-                        "SELECT binding_state, loss_evidence_json FROM ma_runtime_binding WHERE binding_id=?",
-                        bindingId);
-        assertThat(bindingRow.get("binding_state")).isEqualTo("LOST");
-        String lossJson = String.valueOf(bindingRow.get("loss_evidence_json"));
-        RuntimeRecoveryEvidence parsedEvidence = RuntimeRecoveryEvidence.fromJson(lossJson);
-        assertThat(parsedEvidence).isNotNull();
-        assertThat(parsedEvidence.fact()).isEqualTo(RuntimeRecoveryEvidence.Fact.JOURNAL_LOST);
-        assertThat(parsedEvidence.source()).contains("user_confirmed_device_restart").contains("alice");
-        assertThat(parsedEvidence.hostDomain()).contains(aliceEnroll.nodeId());
-        assertThat(parsedEvidence.matches(persistedSeed, persistedHandle, null)).isTrue();
-        assertThat(parsedEvidence.runtimeIncarnation()).isEqualTo("inc-real-original-77");
-        assertThat(parsedEvidence.epoch()).isEqualTo(3L);
+        RuntimeBindingRecord loaded = bindingRepository.findById(bindingId);
+        assertThat(loaded).isNotNull();
+        assertThat(loaded.getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
+        assertThat(loaded.hasStoppedWriters()).isTrue();
+        assertThat(loaded.getLossEvidence()).isNotNull();
+        assertThat(loaded.getStopEvidence()).isNotNull();
+        assertThat(loaded.getLossEvidence().fact()).isEqualTo(RuntimeRecoveryEvidence.Fact.JOURNAL_LOST);
+        assertThat(loaded.getStopEvidence().fact()).isEqualTo(RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED);
+        assertThat(loaded.getLossEvidence().matches(persistedSeed, persistedHandle, null)).isTrue();
+        assertThat(loaded.getStopEvidence().matches(persistedSeed, persistedHandle, null)).isTrue();
+        assertThat(loaded.getLossEvidence().runtimeIncarnation()).isEqualTo("inc-real-original-77");
+        assertThat(loaded.getLossEvidence().epoch()).isEqualTo(3L);
+
+        // Slot active_binding_id is cleared and a brand-new generation can be allocated cleanly
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT active_binding_id FROM ma_runtime_slot WHERE request_id=?",
+                                String.class,
+                                reqIdBytes))
+                .isNull();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT execution_state FROM ma_tool_execution WHERE execution_call_id=?",
+                                String.class,
+                                interruptedExecId))
+                .isEqualTo("ABANDONED");
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT session_state FROM ma_runtime_session WHERE binding_id=?",
@@ -358,6 +500,16 @@ class PersonalWorkerS2Test {
                                 String.class,
                                 siblingBindingId))
                 .isEqualTo("READY");
+
+        // Once no sibling binding remains RECOVERY_BLOCKED on the same storage, the Broker allocates
+        // a brand-new generation on the cleared slot cleanly (no runtime_broker_runtime_lost wedge).
+        jdbc.update(
+                "UPDATE ma_runtime_binding SET binding_state='RELEASED' WHERE binding_id=?",
+                siblingBindingId);
+        RuntimeBindingRecord nextGen = bindingRepository.findOrCreate(provRequest);
+        assertThat(nextGen.getBindingId()).isNotEqualTo(bindingId);
+        assertThat(nextGen.getGeneration()).isGreaterThan(1L);
+        assertThat(nextGen.getState()).isEqualTo(RuntimeBindingRecord.State.PROVISIONING);
 
         // 5. Idempotent second call reports already_ready
         mockMvc.perform(

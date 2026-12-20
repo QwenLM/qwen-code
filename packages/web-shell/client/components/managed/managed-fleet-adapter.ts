@@ -452,7 +452,11 @@ export function deriveManagedFleetStatus(
   if (pendingApprovals.length > 0) return 'needsApproval';
   if (pendingQuestions.length > 0) return 'askUserQuestion';
   const recovery = session.recovery;
-  if (session.phase === 'failed' || recovery?.state === 'operator_required') {
+  if (
+    session.phase === 'failed' ||
+    recovery?.state === 'operator_required' ||
+    recovery?.state === 'user_action_required'
+  ) {
     return 'error';
   }
   if (

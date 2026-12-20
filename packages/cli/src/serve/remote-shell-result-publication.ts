@@ -158,6 +158,28 @@ function endpoint(value: string): URL {
   return url;
 }
 
+function publicEndpoint(value: string): string {
+  const url = new URL(value);
+  const pathSegments = url.pathname.split('/').filter(Boolean);
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    pathSegments.some((segment) => segment === '.' || segment === '..') ||
+    (url.protocol !== 'https:' &&
+      !(
+        url.protocol === 'http:' &&
+        ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+      ))
+  ) {
+    throw new Error('Publication service URL is invalid.');
+  }
+  const normalizedPath =
+    pathSegments.length > 0 ? `/${pathSegments.join('/')}` : '';
+  return `${url.origin}${normalizedPath}`;
+}
+
 async function boundedJson(
   response: globalThis.Response,
 ): Promise<Record<string, unknown>> {
@@ -219,9 +241,13 @@ class PublicationClient {
     private readonly traceHeaders: Record<string, string> = {},
     options?: RemoteShellResultPublisherOptions,
   ) {
-    this.publicBaseUrl = options?.publicBaseUrl?.replace(/\/+$/, '');
+    this.publicBaseUrl = options?.publicBaseUrl
+      ? publicEndpoint(options.publicBaseUrl)
+      : undefined;
     this.bearerToken = options?.bearerToken;
-    this.base = endpoint(this.publicBaseUrl ?? installed.serviceBaseUrl);
+    this.base = this.publicBaseUrl
+      ? new URL(`${this.publicBaseUrl}/`)
+      : endpoint(installed.serviceBaseUrl);
     this.key = record(installed.binding['sessionKey']);
   }
 
@@ -514,16 +540,15 @@ export class RemoteShellResultPublisher {
     const prior = this.grants.get(binding['executionCallId']);
     if (prior && !same(prior, grant))
       throw new Error('Original publication installation conflicts.');
-    this.grants.set(binding['executionCallId'], grant);
-    if (!prior)
-      this.clients.set(
-        binding['executionCallId'],
-        new PublicationClient(
-          grant,
-          extractWorkerTraceHeaders(traceHeaders),
-          this.options,
-        ),
+    if (!prior) {
+      const client = new PublicationClient(
+        grant,
+        extractWorkerTraceHeaders(traceHeaders),
+        this.options,
       );
+      this.grants.set(binding['executionCallId'], grant);
+      this.clients.set(binding['executionCallId'], client);
+    }
   }
 
   prepare(request: LocalShellCaptureRequest): Promise<{

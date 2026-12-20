@@ -165,7 +165,8 @@ export function useManagedRecovery(
     let reading = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const delay = () =>
-      currentValue.current?.state === 'operator_required'
+      currentValue.current?.state === 'operator_required' ||
+      currentValue.current?.state === 'user_action_required'
         ? Math.min(
             RECOVERY_POLL_MS * 2 ** Math.max(0, stableReads.current - 1),
             RECOVERY_POLL_MAX_MS,
@@ -217,5 +218,6 @@ export function useManagedRecovery(
         ? (trustedCanSend.current ?? trustedCanSendDefault)
         : undefined,
     error: snapshot.key === key ? snapshot.error : undefined,
+    refresh: read,
   };
 }

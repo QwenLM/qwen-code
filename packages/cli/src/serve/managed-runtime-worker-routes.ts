@@ -49,6 +49,7 @@ export interface ManagedRuntimeWorkerRouteInput {
   readonly csi: boolean;
   readonly sshRoute?: { readonly method: string; readonly path: string };
   readonly capturePublisher: boolean;
+  readonly installableCapturePublisher?: boolean;
   readonly remotePublishers: boolean;
   readonly publication: boolean;
 }
@@ -108,6 +109,7 @@ export function resolveManagedRuntimeWorkerRoutePlan(
     managedExtensions: input.managedExtensions,
     capturePublisher:
       input.capturePublisher || (input.publication && !input.managedExtensions),
+    installableCapturePublisher: input.installableCapturePublisher,
     remotePublishers: input.remotePublishers,
   });
   const toolV4 = isMeasuredWorkspaceCapability(input.capabilityDigest);

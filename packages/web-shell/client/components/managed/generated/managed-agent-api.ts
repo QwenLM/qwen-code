@@ -3511,11 +3511,12 @@ export interface components {
             recheck: boolean;
             cancel: boolean;
             continueInNewSession: boolean;
+            confirmPersonalWorkerReattach?: boolean;
         };
         /** @description Separate from Session lifecycle and Turn outcome. ready requires affirmative native input settlement and an admissible continuation boundary with no active Java Turn or blocking debt. Actions are authorization-scoped hints, checked again by their mutations. A new-Session action opens an editable text handoff and grants no additional Workspace permission. A cold or unreadable terminal Turn may advertise a proof-checked cleanup recheck while remaining operator_required with nextTurnAllowed=false; only affirmative native evidence after that mutation can establish readiness. */
         SessionRecovery: {
             /** @enum {string} */
-            state: "recovering" | "awaiting_evidence" | "cleanup_pending" | "ready" | "operator_required";
+            state: "recovering" | "awaiting_evidence" | "cleanup_pending" | "ready" | "operator_required" | "user_action_required";
             reasonCode: string;
             /** @description Public Turn identity; never an internal prompt, checkpoint or execution reference. */
             turnId?: string;
@@ -3526,6 +3527,8 @@ export interface components {
              * @description Known next reconciliation time in Unix epoch milliseconds.
              */
             nextRecheckAt?: number;
+            /** @description Human-readable summary of the interrupted Personal NAT Worker tool execution when user confirmation is required. */
+            interruptedToolSummary?: string;
         };
         WebShellRecoveryRecheckRequest: {
             sessionId: string;

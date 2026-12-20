@@ -7,6 +7,8 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
   'managed.recovery.state.ready': 'Ready to continue',
   'managed.recovery.state.operator_required':
     'This Session needs operator attention',
+  'managed.recovery.state.user_action_required':
+    'Confirm device restart to reconnect',
   'managed.recovery.explanation.recovering':
     'The original Turn is being reconciled. New input will be available after its outcome is confirmed.',
   'managed.recovery.explanation.awaiting_evidence':
@@ -17,6 +19,12 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
     'You can send the next message in this Session.',
   'managed.recovery.explanation.operator_required':
     'Ask an operator to inspect the original execution, Workspace identity and recovery evidence. You can prepare a new Session while the original records are retained.',
+  'managed.recovery.explanation.user_action_required':
+    'Your Personal NAT Worker restarted while a tool execution was in flight. The interrupted command will not be replayed automatically. Confirm the restart to release the old slot and reconnect.',
+  'managed.recovery.confirmReattach': 'Confirm device restart & reconnect',
+  'managed.recovery.confirmReattachBusy': 'Reconnecting…',
+  'managed.recovery.confirmReattachError':
+    'Could not confirm device restart. Check that your Personal NAT Worker is reachable and try again.',
   'managed.recovery.explanation.ended':
     'The original Session is closed. Review the retained records, or continue in a new Session.',
   'managed.recovery.recheck': 'Check again',
@@ -54,6 +62,7 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
   'managed.recovery.state.cleanup_pending': '本轮已结束，清理尚未完成',
   'managed.recovery.state.ready': '可以继续使用',
   'managed.recovery.state.operator_required': '原会话需要运维处理',
+  'managed.recovery.state.user_action_required': '需确认个人设备重启以重连',
   'managed.recovery.explanation.recovering':
     '正在核对原轮次；确认结果后才能接收下一条消息。',
   'managed.recovery.explanation.awaiting_evidence':
@@ -63,6 +72,12 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
   'managed.recovery.explanation.ready': '现在可以在原会话发送下一条消息。',
   'managed.recovery.explanation.operator_required':
     '请运维核对原执行、Workspace 身份和恢复凭证。原记录会保留，你可以先准备新会话的交接内容。',
+  'managed.recovery.explanation.user_action_required':
+    '你的个人 NAT Worker 在工具执行期间发生了重启。被中断的命令不会自动重放；确认设备已重启后，系统会释放旧执行槽位并重新连接。',
+  'managed.recovery.confirmReattach': '确认设备已重启并重连',
+  'managed.recovery.confirmReattachBusy': '正在重连…',
+  'managed.recovery.confirmReattachError':
+    '确认重启失败，请检查个人设备状态后重试。',
   'managed.recovery.explanation.ended':
     '原会话已关闭。可以查看保留的记录，或在新会话继续。',
   'managed.recovery.recheck': '重新检查',
@@ -97,6 +112,7 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
   'managed.recovery.state.cleanup_pending': '本輪已結束，清理尚未完成',
   'managed.recovery.state.ready': '可以繼續使用',
   'managed.recovery.state.operator_required': '原會話需要運維處理',
+  'managed.recovery.state.user_action_required': '需確認個人裝置重啟以重連',
   'managed.recovery.explanation.recovering':
     '正在核對原輪次；確認結果後才能接收下一條訊息。',
   'managed.recovery.explanation.awaiting_evidence':
@@ -106,6 +122,12 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
   'managed.recovery.explanation.ready': '現在可以在原會話傳送下一條訊息。',
   'managed.recovery.explanation.operator_required':
     '請運維核對原執行、Workspace 身份和恢復憑證。原記錄會保留，你可以先準備新會話的交接內容。',
+  'managed.recovery.explanation.user_action_required':
+    '你的個人 NAT Worker 在工具執行期間發生了重啟。被中斷的命令不會自動重放；確認裝置已重啟後，系統會釋放舊執行槽位並重新連線。',
+  'managed.recovery.confirmReattach': '確認裝置已重啟並重連',
+  'managed.recovery.confirmReattachBusy': '正在重連…',
+  'managed.recovery.confirmReattachError':
+    '確認重啟失敗，請檢查個人裝置狀態後重試。',
   'managed.recovery.explanation.ended':
     '原會話已關閉。可以檢視保留的記錄，或在新會話繼續。',
   'managed.recovery.recheck': '重新檢查',
@@ -142,6 +164,8 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
   'managed.recovery.state.ready': 'Готово к продолжению',
   'managed.recovery.state.operator_required':
     'Этой сессии требуется внимание оператора',
+  'managed.recovery.state.user_action_required':
+    'Подтвердите перезапуск устройства для переподключения',
   'managed.recovery.explanation.recovering':
     'Исходный ход сверяется. Новый ввод станет доступен после подтверждения результата.',
   'managed.recovery.explanation.awaiting_evidence':
@@ -152,6 +176,12 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
     'Вы можете отправить следующее сообщение в этой сессии.',
   'managed.recovery.explanation.operator_required':
     'Попросите оператора проверить исходное выполнение, идентичность рабочей области и данные восстановления. Вы можете подготовить новую сессию, пока исходные записи сохраняются.',
+  'managed.recovery.explanation.user_action_required':
+    'Ваш Personal NAT Worker перезапустился во время выполнения инструмента. Прерванная команда не будет запущена повторно автоматически. Подтвердите перезапуск, чтобы освободить слот и переподключиться.',
+  'managed.recovery.confirmReattach': 'Подтвердить перезапуск и переподключить',
+  'managed.recovery.confirmReattachBusy': 'Переподключение…',
+  'managed.recovery.confirmReattachError':
+    'Не удалось подтвердить перезапуск устройства. Попробуйте снова.',
   'managed.recovery.explanation.ended':
     'Исходная сессия закрыта. Просмотрите сохранённые записи или продолжите в новой сессии.',
   'managed.recovery.recheck': 'Проверить снова',
@@ -190,6 +220,8 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
   'managed.recovery.state.cleanup_pending': 'انتهى الدور؛ التنظيف قيد الانتظار',
   'managed.recovery.state.ready': 'جاهز للمتابعة',
   'managed.recovery.state.operator_required': 'تحتاج هذه الجلسة انتباه المشغّل',
+  'managed.recovery.state.user_action_required':
+    'أكّد إعادة تشغيل الجهاز لإعادة الاتصال',
   'managed.recovery.explanation.recovering':
     'يجري التوفيق بين الدور الأصلي والسجل. سيتاح الإدخال الجديد بعد تأكيد النتيجة.',
   'managed.recovery.explanation.awaiting_evidence':
@@ -200,6 +232,12 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
     'يمكنك إرسال الرسالة التالية في هذه الجلسة.',
   'managed.recovery.explanation.operator_required':
     'اطلب من المشغّل فحص التنفيذ الأصلي وهوية مساحة العمل وأدلة الاسترداد. يمكنك إعداد جلسة جديدة بينما تبقى السجلات الأصلية محفوظة.',
+  'managed.recovery.explanation.user_action_required':
+    'أعيد تشغيل عامل NAT الشخصي أثناء تنفيذ أداة. لن يُعاد تشغيل الأمر المتوقف تلقائياً. أكّد إعادة التشغيل لتحرير الخانة وإعادة الاتصال.',
+  'managed.recovery.confirmReattach': 'تأكيد إعادة تشغيل الجهاز وإعادة الاتصال',
+  'managed.recovery.confirmReattachBusy': 'جارٍ إعادة الاتصال…',
+  'managed.recovery.confirmReattachError':
+    'تعذر تأكيد إعادة تشغيل الجهاز. حاول مرة أخرى.',
   'managed.recovery.explanation.ended':
     'أُغلقت الجلسة الأصلية. راجع السجلات المحفوظة، أو تابع في جلسة جديدة.',
   'managed.recovery.recheck': 'إعادة الفحص',

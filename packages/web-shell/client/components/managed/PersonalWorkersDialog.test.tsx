@@ -16,7 +16,10 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { PersonalWorkersDialog } from './PersonalWorkersDialog';
-import { PersonalWorkersTrigger } from './PersonalWorkersTrigger';
+import {
+  PersonalWorkerReattachBanner,
+  PersonalWorkersTrigger,
+} from './PersonalWorkersTrigger';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import {
   createPersonalWorkerClient,
@@ -301,5 +304,87 @@ describe('PersonalWorkersDialog', () => {
         /qwen worker connect --server https:\/\/cloud\.example\.com\/managed/,
       ),
     ).toBeTruthy();
+  });
+
+  it('shows PersonalWorkerReattachBanner confirm button only to device owner and confirms restart (Thread #8)', async () => {
+    const confirmSessionReattach = vi.fn().mockResolvedValue({
+      sessionId: 'sess-pw-1',
+      workspaceId: 'ws-pw-1',
+      nodeId: 'pwn_alpha123',
+      recovered: true,
+      state: 'recovered',
+      releasedBindings: 1,
+    });
+    const client: PersonalWorkerClient = {
+      ...createMockClient(),
+      confirmSessionReattach,
+    };
+    const onConfirmed = vi.fn();
+
+    const { rerender } = render(
+      <I18nProvider>
+        <PersonalWorkerReattachBanner
+          sessionId="sess-pw-1"
+          recovery={{
+            state: 'user_action_required',
+            reasonCode: 'personal_worker_restarted_during_execution',
+            nextTurnAllowed: false,
+            actions: {
+              recheck: false,
+              cancel: false,
+              continueInNewSession: true,
+              confirmPersonalWorkerReattach: false,
+            },
+            interruptedToolSummary:
+              'Alice Mac restarted during tool execution (run_shell_command).',
+          }}
+          client={client}
+          onConfirmed={onConfirmed}
+        />
+      </I18nProvider>,
+    );
+
+    expect(
+      screen.getByText(
+        'Alice Mac restarted during tool execution (run_shell_command).',
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', {
+        name: 'Confirm device restart & reconnect',
+      }),
+    ).toBeNull();
+
+    rerender(
+      <I18nProvider>
+        <PersonalWorkerReattachBanner
+          sessionId="sess-pw-1"
+          recovery={{
+            state: 'user_action_required',
+            reasonCode: 'personal_worker_restarted_during_execution',
+            nextTurnAllowed: false,
+            actions: {
+              recheck: false,
+              cancel: false,
+              continueInNewSession: true,
+              confirmPersonalWorkerReattach: true,
+            },
+            interruptedToolSummary:
+              'Alice Mac restarted during tool execution (run_shell_command).',
+          }}
+          client={client}
+          onConfirmed={onConfirmed}
+        />
+      </I18nProvider>,
+    );
+
+    const confirmBtn = screen.getByRole('button', {
+      name: 'Confirm device restart & reconnect',
+    });
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(confirmSessionReattach).toHaveBeenCalledWith('sess-pw-1');
+    });
+    expect(onConfirmed).toHaveBeenCalledTimes(1);
   });
 });

@@ -152,7 +152,10 @@ import { getArtifactsByTurn } from '../artifacts/turnOutputSelectors';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import type { WebShellSessionArtifact } from '../artifacts/session-artifact-contract';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
-import { PersonalWorkersTrigger } from './PersonalWorkersTrigger';
+import {
+  PersonalWorkerReattachBanner,
+  PersonalWorkersTrigger,
+} from './PersonalWorkersTrigger';
 import { ManagedUpgrade } from './ManagedUpgrade';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
 import { useManagedTasks } from './use-managed-tasks';
@@ -3637,6 +3640,18 @@ function ManagedSessionsContent({
               </div>
             )}
 
+          {sessionId && recovery.value?.state === 'user_action_required' && (
+            <PersonalWorkerReattachBanner
+              sessionId={sessionId}
+              recovery={recovery.value}
+              client={provider.personalWorkers?.client}
+              disabled={!interactive}
+              onConfirmed={() => {
+                void recovery.refresh();
+                setListRevision((current) => current + 1);
+              }}
+            />
+          )}
           {turnCancel.status && (
             <div role="status" className="flex items-center gap-2 text-sm">
               <span>

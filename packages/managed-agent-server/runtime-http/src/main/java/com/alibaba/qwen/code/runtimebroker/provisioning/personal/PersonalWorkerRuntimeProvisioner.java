@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
@@ -167,7 +168,38 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
                     String status = String.valueOf(observed.getOrDefault("state", "unknown"));
                     if ("absent".equals(status)) {
                         unregisterRoute(origin);
-                        return RuntimeObservation.notFound();
+                        Instant observedAt = Instant.now();
+                        String rawDomain = "personal-worker:" + tenantId + ":" + nodeId;
+                        String hostDomain =
+                                rawDomain.length() > 128 ? rawDomain.substring(0, 128) : rawDomain;
+                        String source = "personal_worker_observe_absent";
+                        RuntimeRecoveryEvidence lossEvidence =
+                                new RuntimeRecoveryEvidence(
+                                        "pw-obs-loss-" + java.util.UUID.randomUUID(),
+                                        RuntimeRecoveryEvidence.Fact.JOURNAL_LOST,
+                                        source,
+                                        observedAt,
+                                        hostDomain,
+                                        seed.getProvisionRequestId(),
+                                        seed.getProvisionalRuntimeId(),
+                                        seed.getGatewayIncarnation(),
+                                        seed.getLeaseId(),
+                                        seed.getEpoch(),
+                                        handle);
+                        RuntimeRecoveryEvidence stopEvidence =
+                                new RuntimeRecoveryEvidence(
+                                        "pw-obs-stop-" + java.util.UUID.randomUUID(),
+                                        RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED,
+                                        source,
+                                        observedAt,
+                                        hostDomain,
+                                        seed.getProvisionRequestId(),
+                                        seed.getProvisionalRuntimeId(),
+                                        seed.getGatewayIncarnation(),
+                                        seed.getLeaseId(),
+                                        seed.getEpoch(),
+                                        handle);
+                        return RuntimeObservation.notFound(lossEvidence, stopEvidence);
                     }
                     if (!"alive".equals(status)) {
                         return RuntimeObservation.unknown(handle);
@@ -196,6 +228,14 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
                     }
                 },
                 executor);
+    }
+
+    @Override
+    public CompletionStage<Void> recoverResources(RuntimeBindingRecord binding) {
+        if (binding != null && binding.getLease() != null) {
+            unregisterRoute(binding.getLease().getEndpoint());
+        }
+        return CompletableFuture.completedFuture(null);
     }
 
     @Override

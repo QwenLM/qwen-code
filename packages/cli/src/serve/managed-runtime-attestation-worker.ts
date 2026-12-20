@@ -41,6 +41,7 @@ import {
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
 import { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
+import { RemoteShellResultPublisher } from './remote-shell-result-publication.js';
 import { runPrivateRootShell } from './managed-private-root.js';
 import { registerManagedTerminalRoutes } from './managed-terminal-routes.js';
 import {
@@ -584,6 +585,12 @@ export async function startManagedRuntimeAttestationWorker(
   } catch (error) {
     return closeCsiMountAfterError(csiMount, error);
   }
+  const effectiveCapturePublisher =
+    boot.version === 2
+      ? boot.managedExtensions
+        ? capturePublisher
+        : (publication ?? capturePublisher)
+      : undefined;
   const routePlan = resolveManagedRuntimeWorkerRoutePlan({
     bootVersion: boot.version === 2 ? 2 : 1,
     capabilityDigest: boot.capabilityDigest,
@@ -592,6 +599,8 @@ export async function startManagedRuntimeAttestationWorker(
     csi: csiBoot !== undefined,
     sshRoute: sshRuntime?.route,
     capturePublisher: capturePublisher !== undefined,
+    installableCapturePublisher:
+      effectiveCapturePublisher instanceof RemoteShellResultPublisher,
     remotePublishers: remotePublishers !== undefined,
     publication: publication !== undefined,
     confinementQualified,

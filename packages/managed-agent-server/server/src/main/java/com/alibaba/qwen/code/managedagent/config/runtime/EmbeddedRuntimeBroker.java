@@ -79,6 +79,7 @@ import java.util.concurrent.Executors;
 
 public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoveryGateway,
+        com.alibaba.qwen.code.runtimebroker.spi.PersonalWorkerLostBindingCleaner,
         AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(
             EmbeddedRuntimeBroker.class);
@@ -777,6 +778,17 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                     + " for non-durable provisioners");
         }
         return new RuntimeProviderRegistry().create(properties, transport, dependencies);
+    }
+
+    @Override
+    public CompletionStage<Boolean> releaseLostBinding(String bindingId, long generation) {
+        if (service == null) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return service.recoverBinding(bindingId, generation)
+                .thenApply(record -> record != null
+                        && record.getState()
+                                == com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord.State.RELEASED);
     }
 
     /** The workspace ID this Broker resolves, which the Session Store shares. */

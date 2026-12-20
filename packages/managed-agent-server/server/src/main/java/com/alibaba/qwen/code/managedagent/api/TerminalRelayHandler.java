@@ -347,21 +347,26 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) {
+        Relay relay = relay(session);
+        if (relay != null) {
+            relay.toWorkerText(message.getPayload());
+            return;
+        }
         String channelId = personalChannel(session);
         if (channelId != null && personalStreams != null) {
             if (!personalStreams.sendTerminalText(channelId, message.getPayload())) {
                 closeQuietly(session, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
             }
-            return;
-        }
-        Relay relay = relay(session);
-        if (relay != null) {
-            relay.toWorkerText(message.getPayload());
         }
     }
 
     @Override
     protected void handleBinaryMessage(WebSocketSession session, BinaryMessage message) {
+        Relay relay = relay(session);
+        if (relay != null) {
+            relay.toWorkerBinary(message.getPayload());
+            return;
+        }
         String channelId = personalChannel(session);
         if (channelId != null && personalStreams != null) {
             ByteBuffer payload = message.getPayload();
@@ -370,11 +375,6 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
             if (!personalStreams.sendTerminalBinary(channelId, copy)) {
                 closeQuietly(session, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
             }
-            return;
-        }
-        Relay relay = relay(session);
-        if (relay != null) {
-            relay.toWorkerBinary(message.getPayload());
         }
     }
 
@@ -469,6 +469,8 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
         // (hold admission + handshake). Frames sent in that window — the initial
         // resize and early keystrokes — must queue, not be silently dropped.
         private final List<PendingSend> preAttach = new ArrayList<>();
+        private String personalChannelId;
+        private PersonalWorkerStreamRegistry personalStreams;
         private volatile boolean failed;
 
         private record PendingSend(
@@ -501,8 +503,9 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                 }
                 preAttach.clear();
                 pendingBytes.set(0);
+                this.personalChannelId = channelId;
+                this.personalStreams = streams;
                 target.getAttributes().put(PERSONAL_CHANNEL_ATTRIBUTE, channelId);
-                failed = true;
                 return true;
             }
         }
@@ -646,11 +649,26 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                 CompletionStage<WebSocket>> op, int bytes,
                 String textPayload, byte[] binaryPayload) {
             boolean overflow = false;
+            boolean personalLost = false;
             synchronized (sendLock) {
                 if (failed) {
                     return;
                 }
-                if (pendingBytes.addAndGet(bytes) > MAX_PENDING_BYTES) {
+                if (personalChannelId != null && personalStreams != null) {
+                    boolean sent =
+                            textPayload != null
+                                    ? personalStreams.sendTerminalText(
+                                            personalChannelId, textPayload)
+                                    : personalStreams.sendTerminalBinary(
+                                            personalChannelId, binaryPayload);
+                    if (!sent) {
+                        failed = true;
+                        personalLost = true;
+                    }
+                    if (!personalLost) {
+                        return;
+                    }
+                } else if (pendingBytes.addAndGet(bytes) > MAX_PENDING_BYTES) {
                     pendingBytes.addAndGet(-bytes);
                     fail();
                     closeWorker();
@@ -659,7 +677,7 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                     WebSocket webSocket = worker.get();
                     if (webSocket == null) {
                         // The worker upgrade is still in flight; hold the frame
-                        // (already accounted) until onOpen flushes the queue.
+                        // (already accounted) until onOpen or handoff flushes it.
                         if (preAttach.size() >= MAX_PENDING_ENTRIES) {
                             pendingBytes.addAndGet(-bytes);
                             fail();
@@ -673,7 +691,9 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                     }
                 }
             }
-            if (overflow) {
+            if (personalLost) {
+                closeQuietly(browser, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
+            } else if (overflow) {
                 closeQuietly(browser, CloseStatus.TOO_BIG_TO_PROCESS);
             }
         }

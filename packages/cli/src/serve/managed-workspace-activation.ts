@@ -66,6 +66,8 @@ export interface ManagedShellPublisherModeInput {
   readonly managedExtensions: boolean;
   /** The effective capture flag: the worker passes publication ?? capturePublisher. */
   readonly capturePublisher: boolean;
+  /** True when the injected capturePublisher exposes the publication install route. */
+  readonly installableCapturePublisher?: boolean;
   readonly remotePublishers: boolean;
 }
 
@@ -99,7 +101,7 @@ export function resolveManagedShellPublisherMode(
     remotePublisher,
     publisher:
       input.capturePublisher || input.remotePublishers || remotePublisher,
-    installRoute: remotePublisher,
+    installRoute: remotePublisher || Boolean(input.installableCapturePublisher),
   };
 }
 

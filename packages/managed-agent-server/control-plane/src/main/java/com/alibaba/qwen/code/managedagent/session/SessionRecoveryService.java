@@ -13,11 +13,15 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerRecoveryRepository;
+import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerRecoveryRepository.BlockedPersonalWorker;
 import com.alibaba.qwen.code.managedagent.repository.SessionRecoveryRepository;
 import com.alibaba.qwen.code.managedagent.repository.SessionRecoveryRepository.HeadRecovery;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -29,22 +33,32 @@ public class SessionRecoveryService {
     private static final Set<String> ACTIVE = Set.of("ACCEPTED", "RUNNING", "CANCELLING");
     private static final Set<String> TERMINAL = Set.of("COMPLETED", "FAILED", "CANCELLED");
     private static final Set<String> STATES = Set.of("recovering", "awaiting_evidence",
-            "cleanup_pending", "ready", "operator_required");
+            "cleanup_pending", "ready", "operator_required", "user_action_required");
     private final ManagedAgentService sessions;
     private final SessionQueryStore store;
     private final HarnessCoordinator coordinator;
     private final HarnessConnector harness;
     private final SessionRecoveryRepository recovery;
     private final ManagedSessionStore journals;
+    private final ObjectProvider<PersonalWorkerRecoveryRepository> personalRecoveryProvider;
 
     public SessionRecoveryService(ManagedAgentService sessions, SessionQueryStore store,
             HarnessCoordinator coordinator, HarnessConnector harness, SessionRecoveryRepository recovery, ManagedSessionStore journals) {
+        this(sessions, store, coordinator, harness, recovery, journals, null);
+    }
+
+    @Autowired
+    public SessionRecoveryService(ManagedAgentService sessions, SessionQueryStore store,
+            HarnessCoordinator coordinator, HarnessConnector harness, SessionRecoveryRepository recovery,
+            ManagedSessionStore journals,
+            ObjectProvider<PersonalWorkerRecoveryRepository> personalRecoveryProvider) {
         this.sessions = sessions;
         this.store = store;
         this.coordinator = coordinator;
         this.harness = harness;
         this.recovery = recovery;
         this.journals = journals;
+        this.personalRecoveryProvider = personalRecoveryProvider;
     }
 
     public SessionRecovery query(String tenantId, String actorId, String sessionId) {
@@ -150,6 +164,27 @@ public class SessionRecoveryService {
         List<HeadRecovery> heads = recovery.heads(session.tenantId(), session.sessionId());
         if (!"ACTIVE".equals(session.status())) {
             return view("operator_required", "session_not_active", turn, false, false, false);
+        }
+        PersonalWorkerRecoveryRepository personalRecovery =
+                personalRecoveryProvider == null ? null : personalRecoveryProvider.getIfAvailable();
+        if (personalRecovery != null && session.workspace() != null) {
+            BlockedPersonalWorker blocked =
+                    personalRecovery.findBlockedPersonalWorker(
+                            session.tenantId(),
+                            session.workspace().getWorkspaceId(),
+                            session.sessionId());
+            if (blocked != null) {
+                boolean canConfirm =
+                        actorId != null && actorId.equals(blocked.ownerActorId());
+                return new SessionRecovery(
+                        "user_action_required",
+                        "personal_worker_restarted_during_execution",
+                        turn == null ? null : turn.turnId(),
+                        false,
+                        new SessionRecoveryActions(false, cancel, true, canConfirm),
+                        null,
+                        blocked.interruptedToolSummary());
+            }
         }
         if (heads.isEmpty() && (session.harnessBootId() != null || session.harnessEventEpoch() != null)) {
             return view("operator_required", "recovery_evidence_unavailable", turn, false, false, cancel);

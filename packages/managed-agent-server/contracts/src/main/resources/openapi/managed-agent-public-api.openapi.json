@@ -22158,6 +22158,9 @@
           },
           "continueInNewSession": {
             "type": "boolean"
+          },
+          "confirmPersonalWorkerReattach": {
+            "type": "boolean"
           }
         }
       },
@@ -22174,7 +22177,8 @@
               "awaiting_evidence",
               "cleanup_pending",
               "ready",
-              "operator_required"
+              "operator_required",
+              "user_action_required"
             ]
           },
           "reasonCode": {
@@ -22195,6 +22199,10 @@
             "format": "int64",
             "minimum": 0,
             "description": "Known next reconciliation time in Unix epoch milliseconds."
+          },
+          "interruptedToolSummary": {
+            "type": "string",
+            "description": "Human-readable summary of the interrupted Personal NAT Worker tool execution when user confirmation is required."
           }
         }
       },

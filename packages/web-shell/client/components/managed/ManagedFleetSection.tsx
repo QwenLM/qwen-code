@@ -83,13 +83,15 @@ function recoveryMessageKeys(state: RecoveryState): {
     | 'managed.recovery.state.awaiting_evidence'
     | 'managed.recovery.state.cleanup_pending'
     | 'managed.recovery.state.ready'
-    | 'managed.recovery.state.operator_required';
+    | 'managed.recovery.state.operator_required'
+    | 'managed.recovery.state.user_action_required';
   detail:
     | 'managed.recovery.explanation.recovering'
     | 'managed.recovery.explanation.awaiting_evidence'
     | 'managed.recovery.explanation.cleanup_pending'
     | 'managed.recovery.explanation.ready'
-    | 'managed.recovery.explanation.operator_required';
+    | 'managed.recovery.explanation.operator_required'
+    | 'managed.recovery.explanation.user_action_required';
 } {
   switch (state) {
     case 'recovering':
@@ -116,6 +118,11 @@ function recoveryMessageKeys(state: RecoveryState): {
       return {
         label: 'managed.recovery.state.operator_required',
         detail: 'managed.recovery.explanation.operator_required',
+      };
+    case 'user_action_required':
+      return {
+        label: 'managed.recovery.state.user_action_required',
+        detail: 'managed.recovery.explanation.user_action_required',
       };
   }
 }
