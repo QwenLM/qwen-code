@@ -73,6 +73,7 @@ function stubRoutes(options: {
   autoMergeEnabled?: boolean;
   allowedMergeMethods?: string[];
   mergeInfoResponse?: () => Promise<unknown>;
+  mergeInfoHead?: () => string;
   decisionResponse?: () => Promise<unknown>;
 }) {
   workspaceJsonRequest.mockImplementation(
@@ -82,7 +83,7 @@ function stubRoutes(options: {
         if (options.mergeInfoResponse) return options.mergeInfoResponse();
         return Promise.resolve(
           mergeInfo(
-            options.decisionHead(),
+            options.mergeInfoHead?.() ?? options.decisionHead(),
             options.autoMergeEnabled
               ? {
                   enabledAt: '2026-12-20T05:00:00Z',
@@ -330,6 +331,177 @@ describe('PrPanelView head mismatch keeps drafts', () => {
       portalByAttr<HTMLButtonElement>('data-web-shell-merge-pr-disable-auto')
         ?.disabled,
     ).toBe(false);
+  });
+
+  it('requires confirming A again when the branch resets after a draft was edited for B', async () => {
+    let decisionHead = SAMPLE_HEAD_SHA;
+    stubRoutes({ decisionHead: () => decisionHead });
+    const releaseFilesB = holdFilesAnsweringB();
+
+    mount();
+    await flush();
+    await clickId('pr-panel-tab-changes');
+    await clickId('pr-panel-tab-summary');
+    await clickId('pr-panel-merge-btn');
+    await releaseFilesB();
+
+    // Reload to B and confirm B, then edit the message for B.
+    decisionHead = HEAD_B;
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-head-reload')!.click(),
+    );
+    await flush();
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-head-confirm')!.click(),
+    );
+    await flush();
+    act(() =>
+      setControlValue(
+        portalByAttr<HTMLTextAreaElement>(
+          'data-web-shell-merge-commit-message',
+        )!,
+        'Message written for B',
+      ),
+    );
+
+    // The branch resets to A: files disagree again, then everything reports A.
+    workspaceGitHubPullRequestFiles.mockImplementation(() =>
+      Promise.resolve(makeSampleFilesPayload({ headSha: SAMPLE_HEAD_SHA })),
+    );
+    decisionHead = SAMPLE_HEAD_SHA;
+    await clickId('pr-panel-refresh');
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-head-reload')!.click(),
+    );
+    await flush();
+
+    expect(portalByAttr('data-web-shell-merge-pr-head-changed')).not.toBeNull();
+    expect(
+      portalByAttr<HTMLButtonElement>('data-web-shell-merge-pr-submit')
+        ?.disabled,
+    ).toBe(true);
+    expect(
+      workspaceJsonRequest.mock.calls.filter(
+        ([, path, , init]) =>
+          String(path).includes('/merge?') &&
+          (init as { method?: string } | undefined)?.method === 'POST',
+      ),
+    ).toHaveLength(0);
+
+    // Only an explicit Confirm A may retarget the B-edited draft.
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-head-confirm')!.click(),
+    );
+    await flush();
+    expect(
+      portalByAttr<HTMLButtonElement>('data-web-shell-merge-pr-submit')
+        ?.disabled,
+    ).toBe(false);
+    expect(
+      portalByAttr<HTMLTextAreaElement>('data-web-shell-merge-commit-message')
+        ?.value,
+    ).toBe('Message written for B');
+  });
+
+  it('blocks merge while a successful merge-info read disagrees with the panel head', async () => {
+    let decisionHead = SAMPLE_HEAD_SHA;
+    let mergeInfoHead = SAMPLE_HEAD_SHA;
+    stubRoutes({
+      decisionHead: () => decisionHead,
+      mergeInfoHead: () => mergeInfoHead,
+    });
+    const releaseFilesB = holdFilesAnsweringB();
+
+    mount();
+    await flush();
+    await clickId('pr-panel-tab-changes');
+    await clickId('pr-panel-tab-summary');
+    await clickId('pr-panel-merge-btn');
+    await releaseFilesB();
+
+    // Panel reaches B, but merge-info keeps answering A with HTTP 200.
+    decisionHead = HEAD_B;
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-head-reload')!.click(),
+    );
+    await flush();
+
+    expect(
+      portalByAttr('data-web-shell-merge-pr-head-mismatch'),
+    ).not.toBeNull();
+    expect(
+      portalByAttr<HTMLButtonElement>('data-web-shell-merge-pr-submit')
+        ?.disabled,
+    ).toBe(true);
+
+    // Once merge-info agrees with the panel, the draft can be confirmed on B.
+    mergeInfoHead = HEAD_B;
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-head-reload')!.click(),
+    );
+    await flush();
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-head-confirm')!.click(),
+    );
+    await flush();
+    expect(
+      portalByAttr<HTMLButtonElement>('data-web-shell-merge-pr-submit')
+        ?.disabled,
+    ).toBe(false);
+  });
+
+  it('recovers on Summary when a reload keeps the same decision head and files match again', async () => {
+    stubRoutes({ decisionHead: () => SAMPLE_HEAD_SHA });
+    const releaseFilesB = holdFilesAnsweringB();
+
+    mount();
+    await flush();
+    await clickId('pr-panel-tab-changes');
+    await clickId('pr-panel-tab-summary');
+    await clickId('pr-panel-review-btn');
+    await act(async () => portalById('pr-review-event-comment')!.click());
+    act(() =>
+      setControlValue(
+        portalById<HTMLTextAreaElement>('pr-review-body-input')!,
+        'Draft kept while the branch went back to A.',
+      ),
+    );
+    await releaseFilesB();
+    expect(portalById<HTMLButtonElement>('pr-review-submit')?.disabled).toBe(
+      true,
+    );
+
+    // Branch is back at A: the decision SHA never changes, so resolving the
+    // mismatch must revalidate files even on Summary.
+    workspaceGitHubPullRequestFiles.mockImplementation(() =>
+      Promise.resolve(makeSampleFilesPayload({ headSha: SAMPLE_HEAD_SHA })),
+    );
+    await act(async () => portalById('pr-review-head-reload')!.click());
+    await flush();
+
+    expect(portalById('pr-review-head-mismatch')).toBeNull();
+    expect(portalById<HTMLButtonElement>('pr-review-submit')?.disabled).toBe(
+      false,
+    );
+    expect(portalById<HTMLTextAreaElement>('pr-review-body-input')?.value).toBe(
+      'Draft kept while the branch went back to A.',
+    );
+
+    await act(async () => portalById('pr-review-submit')!.click());
+    await flush();
+    const reviewCall = workspaceJsonRequest.mock.calls.find(
+      ([, path, , init]) =>
+        String(path).includes('/review') &&
+        (init as { method?: string } | undefined)?.method === 'POST',
+    );
+    expect(reviewCall?.[3]).toMatchObject({
+      method: 'POST',
+      body: {
+        event: 'COMMENT',
+        expectedHeadSha: SAMPLE_HEAD_SHA,
+        body: 'Draft kept while the branch went back to A.',
+      },
+    });
   });
 
   it('preserves an explicitly selected merge method across reload and confirmation', async () => {

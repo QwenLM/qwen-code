@@ -34,6 +34,8 @@ export interface MergePrDialogProps {
   mergeActions: SessionPrMergeHandlers;
   /** The panel knows the loaded files belong to another head. */
   headMismatch?: boolean;
+  /** Head the panel's decision reports, to compare against merge info. */
+  panelHeadSha?: string;
   onReloadHead?: () => void;
   onActionCompleted: (outcome: {
     action: 'merged' | 'auto_merge_enabled' | 'auto_merge_disabled';
@@ -58,6 +60,7 @@ export function MergePrDialog({
   pr,
   mergeActions,
   headMismatch = false,
+  panelHeadSha,
   onReloadHead,
   onActionCompleted,
 }: MergePrDialogProps) {
@@ -178,16 +181,24 @@ export function MergePrDialog({
       data?.mergeStateStatus === 'behind' ||
       data?.mergeStateStatus === 'unstable');
 
+  // A successful merge-info read can still lag the refreshed panel, so compare
+  // the two known heads instead of trusting merge info alone.
+  const mergeInfoDisagreesWithPanel =
+    open &&
+    Boolean(headSha) &&
+    Boolean(panelHeadSha) &&
+    headSha !== panelHeadSha;
+  const effectiveHeadMismatch = headMismatch || mergeInfoDisagreesWithPanel;
   // A head change must never discard the draft or a pending submission: pause
   // the actions and let the user reload and confirm the new head explicitly.
   const needsHeadConfirmation =
     open &&
-    !headMismatch &&
+    !effectiveHeadMismatch &&
     Boolean(headSha) &&
     draftHeadShaRef.current !== undefined &&
     draftHeadShaRef.current !== headSha &&
     acknowledgedHeadSha !== headSha;
-  const headBlocked = headMismatch || needsHeadConfirmation;
+  const headBlocked = effectiveHeadMismatch || needsHeadConfirmation;
   // While merge info is loading or failed, `data` is the previous snapshot, so
   // head-dependent writes must not be offered against it.
   const staleMergeInfo = loading || Boolean(loadError);
@@ -596,7 +607,7 @@ export function MergePrDialog({
               </div>
             )}
 
-            {headMismatch && (
+            {effectiveHeadMismatch && (
               <div
                 role="status"
                 className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs"
@@ -642,7 +653,12 @@ export function MergePrDialog({
                   disabled={busyAction !== null}
                   className="self-start max-md:min-h-11"
                   data-web-shell-merge-pr-head-confirm=""
-                  onClick={() => setAcknowledgedHeadSha(headSha)}
+                  onClick={() => {
+                    // The draft now targets this head; a later move (including
+                    // a reset back to an earlier head) must ask again.
+                    draftHeadShaRef.current = headSha;
+                    setAcknowledgedHeadSha(headSha);
+                  }}
                 >
                   {t('prDecision.headChanged.confirm', {
                     newSha: headSha.slice(0, 7),

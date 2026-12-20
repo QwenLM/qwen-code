@@ -800,8 +800,12 @@ export function PrPanelView({
   const handleRefreshAll = useCallback(() => {
     void loadDecision(true);
     void loadDiscussion(true);
-    if (activeSection === 'changes') void loadFiles();
-    else if (filesState.kind !== 'idle') {
+    // Resolving a known mismatch must revalidate files even on Summary: when
+    // the branch returns to the same decision head, neither release condition
+    // can otherwise become true and submission would stay blocked forever.
+    if (activeSection === 'changes' || headMismatchLatchedRef.current) {
+      void loadFiles();
+    } else if (filesState.kind !== 'idle') {
       filesGenRef.current += 1;
       filesHeadShaRef.current = null;
       setFilesState({ kind: 'idle' });
@@ -1840,6 +1844,7 @@ export function PrPanelView({
           pr={dialogPr}
           mergeActions={mergeHandlers}
           headMismatch={effectiveHeadMismatch}
+          panelHeadSha={decisionHeadSha}
           onReloadHead={handleRefreshAll}
           onActionCompleted={(outcome) =>
             handleAfterMutation(
