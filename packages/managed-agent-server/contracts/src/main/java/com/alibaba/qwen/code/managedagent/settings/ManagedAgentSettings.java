@@ -7,6 +7,10 @@ import java.util.List;
 import java.util.Map;
 
 public interface ManagedAgentSettings {
+    public default boolean isSessionComponentTimingsEnabled() {
+        return false;
+    }
+
     public Harness getHarness();
     public boolean admitsPublicChildAgents();
     public boolean isExternalWorkspaceFilesConfigured();
@@ -46,6 +50,14 @@ public interface ManagedAgentSettings {
     public Automation getAutomation();
     public Channels getChannels();
     public EventTransport getEventTransport();
+
+    default Diagnostics getDiagnostics() {
+        return () -> true;
+    }
+
+    public interface Diagnostics {
+        boolean isExposeTraceId();
+    }
     public SessionStore getSessionStore();
     public ClientFiles getClientFiles();
     public ToolPublication getToolPublication();
@@ -261,6 +273,11 @@ public interface ManagedAgentSettings {
             public String root();
         }
         public boolean isDurableLocalProcess();
+        public static final int MAX_LOCAL_WARM_POOL_SIZE = 16;
+
+        public default int getLocalWarmPoolSize() {
+            return 0;
+        }
         public boolean isTrustedLocalRebootRecovery();
         public boolean isOperatorRecoveryEnabled();
         public boolean isVerifiedWorkspaceRecoveryEnabled();

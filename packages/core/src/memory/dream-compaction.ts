@@ -51,7 +51,7 @@ export interface DreamCompactionPlan {
   candidates: DreamPriorityCandidate[];
   totalCandidates: number;
   deferredCandidateCount: number;
-  capacity?: { fingerprint: string; paths: string[] };
+  capacity?: { fingerprint: string; paths: string[]; inputHashes: string[] };
 }
 
 export interface DreamCompactionReport {
@@ -127,7 +127,10 @@ function projectCapacityBatch(
   const fingerprint = createHash('sha256')
     .update(JSON.stringify(inputs))
     .digest('hex');
-  return { fingerprint, paths };
+  const inputHashes = inputs.map((input) =>
+    createHash('sha256').update(JSON.stringify(input)).digest('hex'),
+  );
+  return { fingerprint, paths, inputHashes };
 }
 
 export async function analyzeDreamCompaction(

@@ -9,12 +9,13 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import type { ShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import {
   configureRetention,
   makeRetainedSession,
   makeRetentionRepo,
 } from '../test-utils/worktree-session-retention-fixtures.js';
-import type { CliArgs } from '../config/config.js';
+import type { CliArgs } from '@qwen-code/serve/support/config/config.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import { createHash, X509Certificate } from 'node:crypto';
 import {
@@ -1509,6 +1510,24 @@ const mockNetworkInterfaces = vi.hoisted(() => ({
 const mockRemoteQuickstart = vi.hoisted(() => ({
   print: vi.fn(),
 }));
+const mockShellConfiguration = vi.hoisted(() => ({
+  value: undefined as ShellConfiguration | undefined,
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/shell-utils.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/shell-utils.js')
+      >();
+    return {
+      ...actual,
+      getShellConfiguration: () =>
+        mockShellConfiguration.value ?? actual.getShellConfiguration(),
+    };
+  },
+);
 
 vi.mock('./remote-quickstart.js', async (importOriginal) => {
   const actual =
@@ -8547,7 +8566,9 @@ describe('runQwenServe deployment profiles', () => {
       // The hosted harness's in-process turns and export label read the
       // live marker; a co-resident independent daemon must not clear it.
       expect(process.env[QWEN_CODE_MANAGED_RUNTIME_ENV]).toBe('1');
-      const { loadCliConfig } = await import('../config/config.js');
+      const { loadCliConfig } = await import(
+        '@qwen-code/serve/support/config/config.js'
+      );
       const turnConfig = await loadCliConfig({}, {
         acp: true,
         sessionId: 'co-resident-turn',
@@ -16384,14 +16405,19 @@ describe('runQwenServe runtime startup failures', () => {
     );
 
     try {
+      mockShellConfiguration.value = {
+        shell: 'cmd',
+        executable: 'cmd.exe',
+        argsPrefix: ['/d', '/s', '/c'],
+      };
       expect(gitSettled).toBe(false);
       expect(primeGitProbe).toHaveBeenCalledTimes(1);
 
       releaseGit(true);
-
       const bootstrapCapabilities = (await (
         await fetch(`${handle.url}/capabilities`)
-      ).json()) as { features: string[] };
+      ).json()) as { features: string[]; shell?: string };
+      expect(bootstrapCapabilities.shell).toBe('cmd');
       expect(bootstrapCapabilities.features).toEqual(
         expect.arrayContaining([
           'native_directory_picker',
@@ -16406,7 +16432,8 @@ describe('runQwenServe runtime startup failures', () => {
 
       const runtimeCapabilities = (await (
         await fetch(`${handle.url}/capabilities`)
-      ).json()) as { features: string[] };
+      ).json()) as { features: string[]; shell?: string };
+      expect(runtimeCapabilities.shell).toBe('cmd');
       expect(runtimeCapabilities.features).toEqual(
         expect.arrayContaining([
           'native_directory_picker',
@@ -16422,6 +16449,7 @@ describe('runQwenServe runtime startup failures', () => {
       expect(asyncGitProbe).toHaveBeenCalled();
       expect(syncGitProbe).not.toHaveBeenCalled();
     } finally {
+      mockShellConfiguration.value = undefined;
       releaseGit(true);
       await handle.close();
     }

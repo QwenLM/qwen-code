@@ -704,6 +704,63 @@ describe('workspace GitHub PR decision route', () => {
     expect(second.body.decision).toEqual(sampleDecision());
   });
 
+  it('returns structured verification and preserves cache and refresh behavior', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    const verification = {
+      status: 'passed' as const,
+      reason: 'merge_ready' as const,
+      headSha: 'a'.repeat(40),
+      assertionsPassed: 8,
+      assertionsFailed: 0,
+      assertionsTotal: 8,
+      updatedAt: '2026-12-17T10:00:00Z',
+      commentId: 'IC_verify',
+      isStale: false,
+      url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-1',
+      body: 'Merge Ready report body',
+    };
+    const staleVerification = {
+      ...verification,
+      status: 'failed' as const,
+      reason: 'findings' as const,
+      headSha: 'b'.repeat(40),
+      isStale: true,
+    };
+    const fetchWorkspaceDecision = vi
+      .fn()
+      .mockResolvedValueOnce(okResult(sampleDecision({ verification })))
+      .mockResolvedValueOnce(
+        okResult(sampleDecision({ verification: staleVerification })),
+      );
+    const { app } = createApp({
+      runtimes: [primary],
+      fetchWorkspaceDecision:
+        fetchWorkspaceDecision as unknown as WorkspaceGitHubPrDecisionRouteDeps['fetchWorkspaceDecision'],
+      now: () => 1000,
+    });
+
+    const first = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.decision.verification).toEqual(verification);
+    expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(1);
+
+    const cached = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(cached.status).toBe(200);
+    expect(cached.body.decision.verification).toEqual(verification);
+    expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(1);
+
+    const refreshed = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision?refresh=1',
+    );
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.body.decision.verification).toEqual(staleVerification);
+    expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2);
+  });
+
   it('enriches with automation reports and stays fail-open on report errors', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     const fetchAutomationReports = vi.fn(async () => [

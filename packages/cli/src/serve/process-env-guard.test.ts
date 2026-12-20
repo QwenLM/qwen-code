@@ -396,6 +396,16 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/managed-local-database.ts',
+    {
+      reason:
+        'The foreground Managed launcher resolves deployment-owned QWEN_MANAGED_LOCAL_DB_* overrides and operator-scoped managed.database.passwordEnv variables from its process environment at startup before any Workspace exists; callers may pass deps.env explicitly.',
+      accesses: {
+        whole: 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-local-runtime.ts',
     {
       reason:
@@ -421,12 +431,13 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, and derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children.',
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, and derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown.',
       accesses: {
+        'computed:name': 3,
         'key:OTEL_SERVICE_NAME': 2,
         'key:QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME': 1,
         'key:QWEN_SERVER_TOKEN': 1,
-        whole: 2,
+        whole: 3,
       },
     },
   ],
@@ -597,7 +608,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'embedded daemons restore the ambient value only at last close (delete when unset), and releases the same ' +
         'refcount on startup failure — four accesses: read, stamp, restore-delete, restore-write. The inherit-drop ' +
         'for other profiles applies to the per-daemon base env copy, not process.env. ' +
-        'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup.',
+        'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup. ' +
+        'The whole-object read passed to the reload result filter applies the Managed launcher child-env exclusions after env overrides reload.',
       accesses: {
         'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 1,
         'computed:HOSTED_HARNESS_CAPABILITY_DIGEST_ENV': 1,
@@ -615,7 +627,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_SERVE_NO_MCP_POOL': 1,
         'key:QWEN_SERVE_NO_PERSISTENT_REGISTRATION': 1,
         'key:VITEST_WORKER_ID': 1,
-        whole: 7,
+        whole: 8,
       },
     },
   ],
@@ -695,6 +707,18 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:no_proxy': 2,
         whole: 6,
       },
+    },
+  ],
+  [
+    'packages/cli/src/serve/execution-sandbox/guards.ts',
+    {
+      reason:
+        'The execution-sandbox startup gate and its runtime re-check resolve ' +
+        'LSP opt-in through the shared helper, passing the process ' +
+        'environment so a daemon cannot certify a sandbox boot that would ' +
+        'still start language servers; only the process-scoped opt-in and ' +
+        'kill-switch keys are read.',
+      accesses: { whole: 2 },
     },
   ],
   [

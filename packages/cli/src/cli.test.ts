@@ -899,6 +899,10 @@ describe('runCliEntry', () => {
     ],
     ['managed-runtime-worker', '--container-boot', '/boot.json', 'extra'],
     ['managed-runtime-worker', '/boot.json', '--container-boot'],
+    ['managed-runtime-worker', '--standby', '--standby'],
+    ['managed-runtime-worker', '--standby', '--container-boot', '/boot.json'],
+    ['managed-runtime-worker', '--standby', '--port', '4096'],
+    ['managed-runtime-worker', '--standby', 'extra'],
   ])('rejects invalid hidden Runtime worker arguments: %j', async (...argv) => {
     await runCliEntry(argv);
 
@@ -908,6 +912,16 @@ describe('runCliEntry', () => {
     );
     expect(mocks.main).not.toHaveBeenCalled();
     expect(mocks.runManagedRuntimeAttestationWorker).not.toHaveBeenCalled();
+  });
+
+  it('starts the Runtime worker in standby mode without starting the CLI', async () => {
+    await runCliEntry(['managed-runtime-worker', '--standby']);
+    expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
+      undefined,
+      undefined,
+      { standby: true },
+    );
+    expect(mocks.main).not.toHaveBeenCalled();
   });
 
   it('passes the boot file to the container worker without starting the CLI', async () => {

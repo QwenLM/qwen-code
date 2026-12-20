@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:child_process', () => ({
@@ -1043,6 +1044,103 @@ describe('loadPrAutomationReportRulesFromWorkspace', () => {
       rules: [],
       warnings: [],
     });
+  });
+
+  it('loads the checked-in repository rule and extracts a matching verify report', () => {
+    const repoRoot = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../..',
+    );
+    const loaded = loadPrAutomationReportRulesFromWorkspace(repoRoot);
+    expect(loaded.warnings).toEqual([]);
+    expect(loaded.rules.map((rule) => rule.id)).toContain('qwen-triage-verify');
+
+    const reports = extractPrAutomationReports(
+      {
+        currentHeadSha: FULL_SHA,
+        checkRuns: [],
+        comments: [
+          {
+            id: 42,
+            author: 'qwen-code-review-bot[bot]',
+            createdAt: '2026-12-17T10:00:00Z',
+            updatedAt: '2026-12-17T10:05:00Z',
+            url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-42',
+            body: [
+              '<!-- qwen-triage:verify -->',
+              '<!-- qwen-triage:verify-run=7 -->',
+              `<!-- qwen-triage:verify-head=${FULL_SHA} -->`,
+              '<!-- qwen-triage:verify-verdict=passed:merge_ready -->',
+              '',
+              '**Sandboxed verification: ✅ passed — merge-ready (agent verdict)**',
+            ].join('\n'),
+          },
+        ],
+      },
+      loaded.rules,
+    );
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      id: 'rule:qwen-triage-verify',
+      source: 'bot_comment',
+      status: 'passed',
+      verdict: 'passed',
+      headSha: FULL_SHA,
+      isStale: false,
+      sandboxedVerification: true,
+    });
+  });
+
+  it('propagates the sandboxedVerification declaration and rejects invalid ones', () => {
+    const base = {
+      id: 'declared-verify',
+      name: 'Declared verify',
+      source: 'bot_comment',
+      markerPattern: '<!-- declared:verify -->',
+    };
+    const declared = validatePrAutomationReportRule({
+      ...base,
+      sandboxedVerification: true,
+    });
+    expect(declared.ok).toBe(true);
+    if (!declared.ok) throw new Error(declared.error);
+    expect(declared.rule.sandboxedVerification).toBe(true);
+
+    const reports = extractPrAutomationReports(
+      {
+        currentHeadSha: FULL_SHA,
+        checkRuns: [],
+        comments: [
+          {
+            id: 7,
+            author: 'someone',
+            createdAt: '2026-12-17T10:00:00Z',
+            body: '<!-- declared:verify -->\nVerdict: passed',
+          },
+        ],
+      },
+      [declared.rule],
+    );
+    expect(reports[0]?.sandboxedVerification).toBe(true);
+
+    const undeclared = validatePrAutomationReportRule(base);
+    expect(undeclared.ok).toBe(true);
+    if (!undeclared.ok) throw new Error(undeclared.error);
+    expect(undeclared.rule.sandboxedVerification).toBeUndefined();
+
+    expect(
+      validatePrAutomationReportRule({ ...base, sandboxedVerification: 'yes' })
+        .ok,
+    ).toBe(false);
+    expect(
+      validatePrAutomationReportRule({
+        ...base,
+        source: 'check_run',
+        checkNamePattern: 'verify',
+        markerPattern: undefined,
+        sandboxedVerification: true,
+      }).ok,
+    ).toBe(false);
   });
 
   it('loads rules from an array, from { rules }, and merges extra rules by id', () => {

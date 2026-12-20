@@ -265,6 +265,8 @@ export interface SessionAttachFastPath<TEntry extends AttachFastPathEntry> {
   }>;
 }
 
+const instrumentedStatusCaches = new WeakSet<object>();
+
 export function createSessionAttachFastPath<
   TEntry extends AttachFastPathEntry,
 >(deps: {
@@ -300,8 +302,16 @@ export function createSessionAttachFastPath<
   // Instrument the bridge's single statusCache coordinator so every session
   // event, MCP/workspace/settings reload, prompt start, rewind, and teardown
   // eagerly invalidates attach caches without duplicating hooks across the
-  // control plane.
+  // control plane. Guard against double instrumentation so a second attach
+  // fast path over the same coordinator cannot stack wrappers and double-bump
+  // `contextSeq`.
   const { statusCache } = deps;
+  if (instrumentedStatusCaches.has(statusCache)) {
+    throw new Error(
+      'createSessionAttachFastPath cannot instrument the same statusCache twice',
+    );
+  }
+  instrumentedStatusCaches.add(statusCache);
   const origInvalidate = statusCache.invalidate.bind(statusCache);
   const origDelete = statusCache.delete.bind(statusCache);
   const origOnEvent = statusCache.onEvent.bind(statusCache);

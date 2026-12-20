@@ -545,8 +545,8 @@ export interface ToolBatchResult {
 
 /**
  * One tool batch of the loop: duplicates, selection, one executor run, the
- * results in request order, finalized and recorded. A surface that still
- * runs its own model loop calls it directly.
+ * results in request order, finalized and recorded. The kernel's Tool
+ * handler runs it for each batch the model asks for.
  */
 export async function runToolBatch(
   calls: ToolCallRequestInfo[],

@@ -15,6 +15,7 @@ import {
 } from './hosted-harness-health.js';
 import {
   collectManagedLocalOpsStatus,
+  parseControlPlaneOpsStatus,
   parseLinuxBootTimeSeconds,
   resolveWorkerStartedAt,
 } from './managed-local-diagnostics.js';
@@ -483,5 +484,287 @@ describe('managed-local diagnostics enrichment (Step 1)', () => {
       'code=E_FAIL_<redacted>, retries=3, healthy=false',
     );
     expect(status.java.componentDetails?.['onlySecrets']).toBeUndefined();
+  });
+
+  it('probes /internal/managed-ops/v1/status with harnessToken and surfaces controlPlane', async () => {
+    await writeFile(
+      path.join(dataDir, 'harness', HOSTED_HARNESS_HEALTH_FILENAME),
+      JSON.stringify({
+        format: HOSTED_HARNESS_HEALTH_FORMAT,
+        state: 'ACCEPTING',
+        pollStatus: 'ok',
+        pid: 41002,
+        updatedAt: '2026-12-19T10:00:00.000Z',
+      }),
+    );
+
+    const seenHeaders: Array<{ url: string; auth: string | null }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      seenHeaders.push({ url, auth: headers.get('authorization') });
+      if (url.endsWith('/actuator/health/readiness')) {
+        return new Response(JSON.stringify({ status: 'UP' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/internal/managed-ops/v1/status')) {
+        return new Response(
+          JSON.stringify({
+            capturedAt: '2026-12-19T10:00:01.000Z',
+            sessions: { active: 4, harnessPlaced: 2 },
+            turns: { active: 2, actionParked: 1, recoveryBlocked: 0 },
+            pendingActions: 1,
+            recoveryBlockedHeads: 0,
+            claimBacklog: { count: 1, oldestAgeMs: 4_000 },
+            jvm: {
+              uptimeMs: 600_000,
+              heapUsedBytes: 120_000_000,
+              heapCommittedBytes: 256_000_000,
+              heapMaxBytes: 1_073_741_824,
+              nonHeapUsedBytes: 64_000_000,
+              liveThreads: 45,
+              gcCount: 7,
+              gcTimeMs: 42,
+            },
+            dataSource: {
+              active: 1,
+              idle: 2,
+              maxActive: 20,
+              waitThreads: 0,
+              connectErrors: 0,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const status = await collectManagedLocalOpsStatus(
+      makeOptions({
+        localOps: {
+          startedAt: '2026-12-19T09:50:00.000Z',
+          javaPid: 41001,
+          harnessPid: 41002,
+          harnessToken: 'harness-secret-token-value',
+        },
+      }),
+      {
+        now: () => Date.parse('2026-12-19T10:00:02.000Z'),
+        fetchImpl,
+        processAlive: () => true,
+        readProcessRssBytes: async () => new Map(),
+      },
+    );
+
+    expect(seenHeaders).toContainEqual({
+      url: 'http://127.0.0.1:41999/internal/managed-ops/v1/status',
+      auth: 'Bearer harness-secret-token-value',
+    });
+    expect(status.overallStatus).toBe('ok');
+    expect(status.controlPlane).toEqual({
+      capturedAt: '2026-12-19T10:00:01.000Z',
+      sessions: { active: 4, harnessPlaced: 2 },
+      turns: { active: 2, actionParked: 1, recoveryBlocked: 0 },
+      pendingActions: 1,
+      recoveryBlockedHeads: 0,
+      claimBacklog: { count: 1, oldestAgeMs: 4_000 },
+      jvm: {
+        uptimeMs: 600_000,
+        heapUsedBytes: 120_000_000,
+        heapCommittedBytes: 256_000_000,
+        heapMaxBytes: 1_073_741_824,
+        nonHeapUsedBytes: 64_000_000,
+        liveThreads: 45,
+        gcCount: 7,
+        gcTimeMs: 42,
+      },
+      dataSource: {
+        active: 1,
+        idle: 2,
+        maxActive: 20,
+        waitThreads: 0,
+        connectErrors: 0,
+      },
+    });
+  });
+
+  it('falls back cleanly when /internal/managed-ops/v1/status returns 404 or harnessToken is omitted', async () => {
+    await writeFile(
+      path.join(dataDir, 'harness', HOSTED_HARNESS_HEALTH_FILENAME),
+      JSON.stringify({
+        format: HOSTED_HARNESS_HEALTH_FORMAT,
+        state: 'ACCEPTING',
+        pollStatus: 'ok',
+        pid: 41002,
+        updatedAt: '2026-12-19T10:00:00.000Z',
+      }),
+    );
+
+    const requestedUrls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/actuator/health/readiness')) {
+        return new Response(JSON.stringify({ status: 'UP' }), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const withoutToken = await collectManagedLocalOpsStatus(makeOptions(), {
+      now: () => Date.parse('2026-12-19T10:00:02.000Z'),
+      fetchImpl,
+      processAlive: () => true,
+      readProcessRssBytes: async () => new Map(),
+    });
+    expect(withoutToken.controlPlane).toBeUndefined();
+    expect(withoutToken.overallStatus).toBe('ok');
+    expect(requestedUrls).toEqual([
+      'http://127.0.0.1:41999/actuator/health/readiness',
+    ]);
+
+    const legacy404 = await collectManagedLocalOpsStatus(
+      makeOptions({
+        localOps: {
+          startedAt: '2026-12-19T09:50:00.000Z',
+          javaPid: 41001,
+          harnessPid: 41002,
+          harnessToken: 'harness-secret-token-value',
+        },
+      }),
+      {
+        now: () => Date.parse('2026-12-19T10:00:02.000Z'),
+        fetchImpl,
+        processAlive: () => true,
+        readProcessRssBytes: async () => new Map(),
+      },
+    );
+    expect(legacy404.controlPlane).toBeUndefined();
+    expect(legacy404.overallStatus).toBe('ok');
+  });
+
+  it('degrades overallStatus when controlPlane reports recovery blocks, stale claim backlog, pool pressure, or workload failure', async () => {
+    await writeFile(
+      path.join(dataDir, 'harness', HOSTED_HARNESS_HEALTH_FILENAME),
+      JSON.stringify({
+        format: HOSTED_HARNESS_HEALTH_FORMAT,
+        state: 'ACCEPTING',
+        pollStatus: 'ok',
+        pid: 41002,
+        updatedAt: '2026-12-19T10:00:00.000Z',
+      }),
+    );
+
+    const probe = async (payload: Record<string, unknown>) =>
+      collectManagedLocalOpsStatus(
+        makeOptions({
+          localOps: {
+            startedAt: '2026-12-19T09:50:00.000Z',
+            javaPid: 41001,
+            harnessPid: 41002,
+            harnessToken: 'harness-secret-token-value',
+          },
+        }),
+        {
+          now: () => Date.parse('2026-12-19T10:00:02.000Z'),
+          fetchImpl: async (input) => {
+            const url = String(input);
+            if (url.endsWith('/actuator/health/readiness')) {
+              return new Response(JSON.stringify({ status: 'UP' }), {
+                status: 200,
+              });
+            }
+            return new Response(JSON.stringify(payload), { status: 200 });
+          },
+          processAlive: () => true,
+          readProcessRssBytes: async () => new Map(),
+        },
+      );
+
+    expect(
+      (
+        await probe({
+          turns: { active: 1, actionParked: 0, recoveryBlocked: 1 },
+        })
+      ).overallStatus,
+    ).toBe('degraded');
+    expect((await probe({ recoveryBlockedHeads: 2 })).overallStatus).toBe(
+      'degraded',
+    );
+    expect(
+      (await probe({ claimBacklog: { count: 1, oldestAgeMs: 15_000 } }))
+        .overallStatus,
+    ).toBe('degraded');
+    expect(
+      (await probe({ claimBacklog: { count: 1, oldestAgeMs: 14_999 } }))
+        .overallStatus,
+    ).toBe('ok');
+    expect(
+      (
+        await probe({
+          dataSource: {
+            active: 20,
+            idle: 0,
+            maxActive: 20,
+            waitThreads: 2,
+            connectErrors: 0,
+          },
+        })
+      ).overallStatus,
+    ).toBe('degraded');
+    expect(
+      (
+        await probe({
+          dataSource: {
+            active: 1,
+            idle: 1,
+            maxActive: 20,
+            waitThreads: 0,
+            connectErrors: 1,
+          },
+        })
+      ).overallStatus,
+    ).toBe('degraded');
+    expect((await probe({ workloadUnavailable: true })).overallStatus).toBe(
+      'degraded',
+    );
+  });
+
+  it('validates parseControlPlaneOpsStatus inputs strictly and accepts null heapMaxBytes', () => {
+    expect(parseControlPlaneOpsStatus(null)).toBeUndefined();
+    expect(parseControlPlaneOpsStatus({})).toBeUndefined();
+    expect(
+      parseControlPlaneOpsStatus({
+        sessions: { active: -1, harnessPlaced: 0 },
+        pendingActions: 1.5,
+      }),
+    ).toBeUndefined();
+    expect(
+      parseControlPlaneOpsStatus({
+        jvm: {
+          uptimeMs: 10,
+          heapUsedBytes: 100,
+          heapCommittedBytes: 200,
+          heapMaxBytes: null,
+          nonHeapUsedBytes: 50,
+          liveThreads: 12,
+          gcCount: 0,
+          gcTimeMs: 0,
+        },
+      }),
+    ).toEqual({
+      jvm: {
+        uptimeMs: 10,
+        heapUsedBytes: 100,
+        heapCommittedBytes: 200,
+        heapMaxBytes: null,
+        nonHeapUsedBytes: 50,
+        liveThreads: 12,
+        gcCount: 0,
+        gcTimeMs: 0,
+      },
+    });
   });
 });

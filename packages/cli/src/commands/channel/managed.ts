@@ -5,6 +5,17 @@
  */
 
 import {
+  ManagedFeishuAdapter,
+  createManagedFeishuDeps,
+  feishuSettings,
+} from '@qwen-code/channel-feishu';
+import {
+  ManagedQqAdapter,
+  createManagedQqDeps,
+  qqSettings,
+} from '@qwen-code/channel-qqbot';
+import { loadSettings } from '../../config/settings.js';
+import {
   createManagedChannelDispatcherCommand,
   type ManagedChannelCommandSpec,
 } from './managed-channel-command.js';
@@ -12,6 +23,54 @@ import { managedDingtalkSpec } from './managed-dingtalk.js';
 import { managedEmailSpec } from './managed-email.js';
 import { managedGithubSpec } from './managed-github.js';
 import { managedWecomSpec } from './managed-wecom.js';
+import { resolveProxyUrl } from './proxy.js';
+
+const managedFeishuSpec: ManagedChannelCommandSpec = {
+  command: 'managed-feishu <name>',
+  adapterType: 'feishu',
+  label: 'Feishu',
+  nameDescribe: 'The configured Feishu channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane, cwd) => {
+    const settings = loadSettings(cwd);
+    const proxy = resolveProxyUrl(
+      undefined,
+      settings.merged.proxy as string | undefined,
+    );
+    const credentials = feishuSettings(channel.config);
+    return new ManagedFeishuAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      controlPlane,
+      deps: createManagedFeishuDeps(proxy, {
+        clientId: credentials.clientId,
+        clientSecret: credentials.clientSecret,
+      }),
+    });
+  },
+};
+
+const managedQqSpec: ManagedChannelCommandSpec = {
+  command: 'managed-qq <name>',
+  adapterType: 'qq',
+  label: 'QQ',
+  nameDescribe: 'The configured QQ channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane) => {
+    const resolved = qqSettings(channel.config, channel.name);
+    return new ManagedQqAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      settings: resolved,
+      controlPlane,
+      deps: createManagedQqDeps({ settings: resolved }),
+    });
+  },
+};
 
 // Adding a platform to the managed path is one entry here: the dispatcher resolves
 // the configured channel type against these specs, so no new per-platform command
@@ -21,6 +80,8 @@ const specs: readonly ManagedChannelCommandSpec[] = [
   managedDingtalkSpec,
   managedGithubSpec,
   managedWecomSpec,
+  managedFeishuSpec,
+  managedQqSpec,
 ];
 
 export const managedChannelCommand =
