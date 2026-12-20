@@ -225,6 +225,7 @@
                                         <argument>--spring.flyway.enabled=true</argument>
                                         <argument>--management.endpoints.access.default=unrestricted</argument>
                                         <argument>--management.endpoints.web.exposure.include=health,info</argument>
+                                        <argument>--management.endpoints.web.exposure.exclude=</argument>
                                         <argument>--management.endpoint.health.access=unrestricted</argument>
                                         <argument>--management.endpoint.health.probes.enabled=true</argument>
                                         <argument>--management.health.db.enabled=true</argument>

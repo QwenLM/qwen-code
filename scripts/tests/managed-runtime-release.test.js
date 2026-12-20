@@ -702,6 +702,9 @@ describe('Managed runtime publication gates', () => {
         '<argument>--management.endpoints.web.exposure.include=health,info</argument>',
       );
       expect(targetPom, pomRelPath).toContain(
+        '<argument>--management.endpoints.web.exposure.exclude=</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
         '<argument>--qwen.managed-agent.telemetry.enabled=false</argument>',
       );
       expect(targetPom, pomRelPath).toContain(

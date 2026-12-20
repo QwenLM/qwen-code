@@ -1405,7 +1405,10 @@ export async function runManagedLocalDev(
             !canonical.startsWith('SPRING') &&
             !canonical.startsWith('MANAGEMENT') &&
             !canonical.startsWith('SERVER') &&
-            !canonical.startsWith('OTEL')
+            !canonical.startsWith('OTEL') &&
+            canonical !== 'JAVATOOLOPTIONS' &&
+            canonical !== 'JDKJAVAOPTIONS' &&
+            canonical !== 'JAVAOPTIONS'
           );
         }),
       );

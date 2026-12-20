@@ -116,6 +116,7 @@ public class ManagedAgentServerApplication {
         public void onApplicationEvent(ApplicationEvent event) {
             var environment = ((ApplicationEnvironmentPreparedEvent) event).getEnvironment();
             environment.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+            environment.getPropertySources().remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
             ConfigurationPropertySources.attach(environment);
         }
     }
