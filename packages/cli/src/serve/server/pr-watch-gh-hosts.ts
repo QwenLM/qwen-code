@@ -11,7 +11,7 @@ import {
   fetchRemoteWebUrl,
   ghEnv,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
-import { readRegularFile } from '../../commands/autofix-pr/state.js';
+import { readRegularFile } from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
 import { normalizeWatchHost } from './pr-watch-observation.js';
 

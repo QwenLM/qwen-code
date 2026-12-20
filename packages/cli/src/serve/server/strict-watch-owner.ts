@@ -12,7 +12,7 @@ import {
   autofixPrPaths,
   readStateAsync,
   sameRepository,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import { expectedAutofixTask } from '../routes/pr-link-lifecycle.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PrWatchRecipient } from './pr-watch-drain.js';

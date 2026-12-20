@@ -26,7 +26,7 @@ import {
   autofixPrPaths,
   writeState,
   writeGateCursor,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
   changeLink,

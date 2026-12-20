@@ -58,19 +58,24 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ensureLocalAuth: () => {},
 }));
 
-vi.mock('./state.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./state.js')>()),
-  watchRoot: () => mocks.root,
-  resolveWatchRoot: () => mocks.root,
-  requireState: () => ({
-    host: 'github.com',
-    owner: 'o',
-    repo: 'r',
-    lastKnownHeadSha: 'a'.repeat(40),
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/state.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/autofix-pr/state.js')
+    >()),
+    watchRoot: () => mocks.root,
+    resolveWatchRoot: () => mocks.root,
+    requireState: () => ({
+      host: 'github.com',
+      owner: 'o',
+      repo: 'r',
+      lastKnownHeadSha: 'a'.repeat(40),
+    }),
+    assertOwnedBySession: () => {},
+    assertWatching: () => {},
   }),
-  assertOwnedBySession: () => {},
-  assertWatching: () => {},
-}));
+);
 
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,

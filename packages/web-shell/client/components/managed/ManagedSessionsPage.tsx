@@ -347,6 +347,7 @@ export function ManagedSessionsPage({
   onRightPanelOpen,
   sidebarHostFilters,
   onSidebarSnapshotChange,
+  buildTraceUrl,
 }: {
   sessionId?: string;
   workspaceCreationOpen?: boolean;
@@ -383,6 +384,7 @@ export function ManagedSessionsPage({
   onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
   sidebarHostFilters?: ManagedSidebarHostFilters;
   onSidebarSnapshotChange?: (snapshot: ManagedSidebarSnapshot) => void;
+  buildTraceUrl?: (traceId: string) => string | undefined;
 }) {
   const { t } = useI18n();
   if (managedAgentProvider) {
@@ -418,6 +420,7 @@ export function ManagedSessionsPage({
         onRightPanelOpen={onRightPanelOpen}
         sidebarHostFilters={sidebarHostFilters}
         onSidebarSnapshotChange={onSidebarSnapshotChange}
+        buildTraceUrl={buildTraceUrl}
       />
     );
   }
@@ -531,6 +534,7 @@ function ManagedSessionsContent({
   onRightPanelOpen,
   sidebarHostFilters,
   onSidebarSnapshotChange,
+  buildTraceUrl,
 }: {
   sessionId?: string;
   workspaceCreationOpen?: boolean;
@@ -566,6 +570,7 @@ function ManagedSessionsContent({
   onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
   sidebarHostFilters?: ManagedSidebarHostFilters;
   onSidebarSnapshotChange?: (snapshot: ManagedSidebarSnapshot) => void;
+  buildTraceUrl?: (traceId: string) => string | undefined;
 }) {
   const { t, language } = useI18n();
   // 宿主定制（欢迎头等）经 WebShellCustomizationProvider 已传入；此前 Managed 页未消费，
@@ -4667,6 +4672,7 @@ function ManagedSessionsContent({
               ensureTerminalId={ensureTerminalId}
               onTerminalReleased={clearTerminalId}
               restoreFocus={restoreOutputFocus}
+              buildTraceUrl={buildTraceUrl}
             />
           )}
         {provider.sideQueries && (

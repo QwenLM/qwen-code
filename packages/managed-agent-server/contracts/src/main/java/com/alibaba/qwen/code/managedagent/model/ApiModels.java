@@ -1093,6 +1093,17 @@ public final class ApiModels {
         }
     }
 
+    public record WebShellTurnTimingsQueryRequest(@NotBlank String sessionId,
+            @Size(max = 100) List<@NotBlank @Size(max = 128) String> turnIds,
+            @Size(max = 1024) String cursor,
+            @Min(1) @Max(100) Integer limit) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown turn timings request field: " + name);
+        }
+    }
+
     public record WebShellTaskGetRequest(@NotBlank String sessionId,
             @NotBlank String taskId) {
     }

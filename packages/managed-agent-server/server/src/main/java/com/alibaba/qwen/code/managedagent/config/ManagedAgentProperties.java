@@ -94,6 +94,7 @@ public class ManagedAgentProperties
     private final EventTransport eventTransport = new EventTransport();
     private final Schema schema = new Schema();
     private final Telemetry telemetry = new Telemetry();
+    private final Diagnostics diagnostics = new Diagnostics();
     private boolean enabled;
     private final ActionParking actionParking = new ActionParking();
     private String agentRevision = "1";
@@ -118,6 +119,13 @@ public class ManagedAgentProperties
     // Null on a plain `new`; the sweep then falls back to magnitude bands.
     @Getter(AccessLevel.NONE)
     private Environment environment;
+
+    @Getter
+    @Setter
+    public static class Diagnostics
+            implements ManagedAgentSettings.Diagnostics {
+        private boolean exposeTraceId = true;
+    }
 
     @Getter
     @Setter
