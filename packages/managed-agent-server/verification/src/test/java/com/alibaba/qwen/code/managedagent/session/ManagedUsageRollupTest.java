@@ -297,6 +297,49 @@ class ManagedUsageRollupTest {
     }
 
     @Test
+    void alignsHalfHourTimezoneTotalsDailySeriesAndHeatmapToBucketMidpointDay() {
+        ManagedUsageRollupService halfHourService = new ManagedUsageRollupService(
+                store, new JdbcManagedWorkspaceRegistry(jdbc),
+                Clock.fixed(Instant.parse("2026-12-19T18:40:00Z"), ZoneOffset.UTC),
+                Runnable::run);
+        halfHourService.recordSettledUsage(input(
+                "tenant-a", "ws-1", "main", "model-a",
+                Instant.parse("2026-12-19T18:40:00Z").toEpochMilli(),
+                1, 1, 0, 123, 0, 0, 123, 1,
+                10, 1, 20, 1, 0, 10, 20,
+                0, 0, 0, 0, 0, 0, 0, 0, 0));
+        halfHourService.recordSettledUsage(input(
+                "tenant-a", "ws-1", "main", "model-a",
+                Instant.parse("2026-12-18T18:40:00Z").toEpochMilli(),
+                1, 1, 0, 77, 0, 0, 77, 1,
+                10, 1, 20, 1, 0, 10, 20,
+                0, 0, 0, 0, 0, 0, 0, 0, 0));
+
+        UsageQueryResult today = halfHourService.queryUsage(
+                new TenantContext("tenant-a", "actor-1"),
+                new UsageQuery("ws-1", "today", null, null, 330, null, null, 1));
+        assertThat(today.totals().requestsTotal()).isEqualTo(1L);
+        assertThat(today.totals().promptTokens()).isEqualTo(123L);
+        assertThat(today.dailySeries())
+                .extracting(point -> point.date())
+                .containsExactly("2026-12-20");
+        assertThat(today.heatmap())
+                .extracting(point -> point.date())
+                .containsExactly("2026-12-20");
+        assertThat(today.heatmap().getFirst().promptTokens()).isEqualTo(123L);
+
+        UsageQueryResult twoDays = halfHourService.queryUsage(
+                new TenantContext("tenant-a", "actor-1"),
+                new UsageQuery("ws-1", "today", null, null, 330, null, null, 2));
+        assertThat(twoDays.heatmap())
+                .extracting(point -> point.date())
+                .containsExactly("2026-12-19", "2026-12-20");
+        assertThat(twoDays.heatmap())
+                .extracting(point -> point.promptTokens())
+                .containsExactly(77L, 123L);
+    }
+
+    @Test
     void enforcesCrossTenantIsolationAndWorkspaceAccessFailClosed() {
         service.recordSettledUsage(input(
                 "tenant-a", "ws-1", "main", "model-a", HOUR_12,

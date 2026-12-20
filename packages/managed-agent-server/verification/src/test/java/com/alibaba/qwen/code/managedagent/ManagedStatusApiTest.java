@@ -26,6 +26,10 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -71,7 +75,7 @@ class ManagedStatusApiTest {
     @Autowired
     private TenantQuotaStore quotaStore;
 
-    @Autowired
+    @MockitoSpyBean
     private StatusQueryStore statusQueryStore;
 
     @Autowired
@@ -713,6 +717,7 @@ class ManagedStatusApiTest {
                 channelA,
                 ManagedSchemaKeys.key("status-delivery-batch-item", key, blockedId),
                 "sha256:" + "f".repeat(64),
+                null,
                 now);
 
         mvc.perform(post(BASE + "/channel-deliveries/retry")
@@ -758,6 +763,177 @@ class ManagedStatusApiTest {
                 "SELECT transport_state FROM ma_delivery WHERE tenant_id = ? AND delivery_id = ?",
                 String.class, tenantA, laterId);
         assertThat(laterState).isEqualTo("rejected");
+    }
+
+    @Test
+    void singleRetryAfterReceiptCompletionFailureRecoversWithSameKeyAndOnePlannedDelivery()
+            throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String key = "idem-receipt-fail-" + suffix;
+        doThrow(new RuntimeException("receipt update failed"))
+                .doCallRealMethod()
+                .when(statusQueryStore).completeDeliveryRetryReceipt(
+                        eq(tenantA), eq(channelA), eq(key), anyString(), anyLong());
+
+        mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"deliveryId\":\"" + deliveryFailed
+                                + "\",\"idempotencyKey\":\"" + key + "\"}"))
+                .andExpect(status().isInternalServerError());
+        assertThat(statusQueryStore.findDeliveryRetryReceipt(tenantA, channelA, key))
+                .isPresent()
+                .get()
+                .extracting(StatusQueryStore.DeliveryRetryReceipt::state)
+                .isEqualTo("PENDING");
+
+        MvcResult recovered = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"deliveryId\":\"" + deliveryFailed
+                                + "\",\"idempotencyKey\":\"" + key + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode body = objectMapper.readTree(
+                recovered.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(body.path("resentDeliveryId").asText()).isNotBlank();
+        Integer planned = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_delivery WHERE tenant_id = ? AND source_scope_id = ?"
+                        + " AND transport_state = 'planned'",
+                Integer.class, tenantA, channelA);
+        assertThat(planned).isEqualTo(1);
+        assertThat(statusQueryStore.findDeliveryRetryReceipt(tenantA, channelA, key))
+                .get()
+                .extracting(StatusQueryStore.DeliveryRetryReceipt::state)
+                .isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void pendingSingleRetryTakesOverAndReusesExistingPlannedDelivery() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String key = "idem-single-takeover-" + suffix;
+        String resentDeliveryId = "retry-" + ManagedSchemaKeys.key(
+                "resent", tenantA, channelA, deliveryFailed, key).substring(0, 24);
+        StatusQueryStore.ChannelDeliveryRow original = statusQueryStore
+                .findChannelDelivery(tenantA, channelA, deliveryFailed).orElseThrow();
+        statusQueryStore.enqueuePlannedDeliveryRetry(
+                tenantA, original, resentDeliveryId, now);
+        assertThat(statusQueryStore.tryReserveDeliveryRetryReceipt(
+                tenantA, actorOperator, channelA, key,
+                ManagedSchemaKeys.key("status-delivery-retry", tenantA, channelA, deliveryFailed),
+                null, now)).isTrue();
+
+        MvcResult resumed = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"deliveryId\":\"" + deliveryFailed
+                                + "\",\"idempotencyKey\":\"" + key + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode body = objectMapper.readTree(
+                resumed.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(body.path("resentDeliveryId").asText()).isEqualTo(resentDeliveryId);
+        Integer planned = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_delivery WHERE tenant_id = ? AND source_scope_id = ?"
+                        + " AND transport_state = 'planned'",
+                Integer.class, tenantA, channelA);
+        assertThat(planned).isEqualTo(1);
+    }
+
+    @Test
+    void pendingSingleRetryWithoutDeliveryResumesAfterRestart() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String key = "idem-single-reserved-" + suffix;
+        assertThat(statusQueryStore.tryReserveDeliveryRetryReceipt(
+                tenantA, actorOperator, channelA, key,
+                ManagedSchemaKeys.key("status-delivery-retry", tenantA, channelA, deliveryFailed),
+                null, now)).isTrue();
+
+        MvcResult resumed = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"deliveryId\":\"" + deliveryFailed
+                                + "\",\"idempotencyKey\":\"" + key + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode body = objectMapper.readTree(
+                resumed.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(body.path("resentDeliveryId").asText()).isNotBlank();
+        Integer planned = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_delivery WHERE tenant_id = ? AND source_scope_id = ?"
+                        + " AND transport_state = 'planned'",
+                Integer.class, tenantA, channelA);
+        assertThat(planned).isEqualTo(1);
+    }
+
+    @Test
+    void pendingBatchPlanResumesAfterRestartAndSubItemPendingReceiptIsTakenOver()
+            throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String key = "idem-batch-restart-" + suffix;
+        String batchDigest = ManagedSchemaKeys.key(
+                "status-channel-batch-retry", tenantA, channelA, "auto");
+        String planJson = "{\"result\":null,\"targetDeliveryIds\":[\""
+                + deliveryFailed + "\"]}";
+        assertThat(statusQueryStore.tryReserveDeliveryRetryReceipt(
+                tenantA, actorOperator, channelA, key, batchDigest, planJson, now))
+                .isTrue();
+        String subKey = ManagedSchemaKeys.key(
+                "status-delivery-batch-item", key, deliveryFailed);
+        assertThat(statusQueryStore.tryReserveDeliveryRetryReceipt(
+                tenantA, actorOperator, channelA, subKey,
+                ManagedSchemaKeys.key("status-delivery-retry", tenantA, channelA, deliveryFailed),
+                null, now)).isTrue();
+
+        MvcResult resumed = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"idempotencyKey\":\"" + key + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode body = objectMapper.readTree(
+                resumed.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(body.path("acceptedCount").asInt()).isEqualTo(1);
+        assertThat(body.path("skippedCount").asInt()).isZero();
+        assertThat(body.path("replayed").asBoolean()).isFalse();
+        Integer planned = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_delivery WHERE tenant_id = ? AND source_scope_id = ?"
+                        + " AND transport_state = 'planned'",
+                Integer.class, tenantA, channelA);
+        assertThat(planned).isEqualTo(1);
+    }
+
+    @Test
+    void legacyPendingBatchReceiptWithoutPlanIsReplannedInsteadOfStuck() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String key = "idem-batch-legacy-" + suffix;
+        String batchDigest = ManagedSchemaKeys.key(
+                "status-channel-batch-retry", tenantA, channelA, "auto");
+        assertThat(statusQueryStore.tryReserveDeliveryRetryReceipt(
+                tenantA, actorOperator, channelA, key, batchDigest, null, now)).isTrue();
+
+        MvcResult resumed = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"idempotencyKey\":\"" + key + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode body = objectMapper.readTree(
+                resumed.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(body.path("acceptedCount").asInt()).isEqualTo(1);
+        assertThat(body.path("replayed").asBoolean()).isFalse();
     }
 
     @Test

@@ -198,16 +198,10 @@ public interface StatusQueryStore {
             String channelId,
             String idempotencyKey,
             String requestDigest,
-            long nowMs);
-
-    void completeDeliveryRetryReceipt(
-            String tenantId,
-            String channelId,
-            String idempotencyKey,
             String resultJson,
             long nowMs);
 
-    void updatePendingDeliveryRetryReceiptResult(
+    void completeDeliveryRetryReceipt(
             String tenantId,
             String channelId,
             String idempotencyKey,

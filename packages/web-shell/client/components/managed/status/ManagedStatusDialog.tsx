@@ -47,6 +47,7 @@ import {
   useManagedStatusSummary,
 } from './use-managed-status';
 import { ManagedStatusOverviewTab } from './ManagedStatusOverviewTab';
+import type { ManagedStatusRetryStore } from './managed-status-retry-store';
 import { ManagedStatusUsageTab } from './ManagedStatusUsageTab';
 import { ManagedStatusPerformanceTab } from './ManagedStatusPerformanceTab';
 import { ManagedStatusDiagnosticsTab } from './ManagedStatusDiagnosticsTab';
@@ -112,6 +113,7 @@ export const ManagedStatusDialog = forwardRef<
   const [knownWorkspaces, setKnownWorkspaces] = useState<
     ReadonlyArray<{ workspaceId: string; displayName: string }>
   >([]);
+  const [pendingRetries] = useState<ManagedStatusRetryStore>(() => new Map());
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -357,6 +359,7 @@ export const ManagedStatusDialog = forwardRef<
               provider={provider}
               clientId={clientId}
               summary={activeSummary}
+              pendingRetries={pendingRetries}
               loading={scopedSummary.loading}
               error={scopedSummary.error}
               onRefresh={() => void scopedSummary.refresh()}

@@ -178,10 +178,13 @@ public class ManagedUsageRollupService implements DisposableBean {
         List<DailyUsagePoint> heatmap = null;
         if (heatmapDays != null) {
             long offsetMs = window.utcOffsetMinutes() * 60_000L;
-            long localTodayStartMs = Math.floorDiv(clock.millis() + offsetMs, DAY_MS) * DAY_MS;
-            long heatmapStartMs = Math.max(0L,
-                    localTodayStartMs - (heatmapDays - 1L) * DAY_MS - offsetMs);
-            long heatmapEndMs = localTodayStartMs + DAY_MS - offsetMs;
+            long localTodayStartMs = Math.floorDiv(clock.millis() + offsetMs, DAY_MS) * DAY_MS
+                    - offsetMs;
+            long localStartMs = localTodayStartMs - (heatmapDays - 1L) * DAY_MS;
+            long heatmapStartMs = Math.max(0L, bucketStartForLocalDay(localStartMs));
+            long heatmapEndMs = Math.max(
+                    heatmapStartMs + HOUR_MS,
+                    bucketStartForLocalDay(localTodayStartMs + DAY_MS));
             List<RollupRow> heatmapRows = scope.workspaceIds().isEmpty()
                     ? List.of()
                     : rollupRepository.queryRange(
@@ -423,9 +426,14 @@ public class ManagedUsageRollupService implements DisposableBean {
                         .atStartOfDay()
                         .toInstant(offset)
                         .toEpochMilli();
-                long fromHour = ManagedUsageRollupRepository.floorToHour(Math.max(0L, localDayStartMs));
+                long fromHour = Math.max(0L, bucketStartForLocalDay(localDayStartMs));
+                long nextDayStartHour = Math.max(
+                        fromHour + HOUR_MS,
+                        bucketStartForLocalDay(localDayStartMs + DAY_MS));
+                long toHour = Math.max(
+                        fromHour + HOUR_MS, Math.min(currentHourEnd, nextDayStartHour));
                 yield new TimeWindow(
-                        "today", fromHour, Math.max(fromHour + HOUR_MS, currentHourEnd), offsetMinutes);
+                        "today", fromHour, toHour, offsetMinutes);
             }
             case "1h" -> new TimeWindow(
                     "1h", Math.max(0L, currentHourEnd - HOUR_MS), currentHourEnd, offsetMinutes);
@@ -452,6 +460,14 @@ public class ManagedUsageRollupService implements DisposableBean {
             }
             default -> throw invalidQuery("Unsupported range: " + rawRange);
         };
+    }
+
+    private static long bucketStartForLocalDay(long localDayStartMs) {
+        return ceilToHour(localDayStartMs - HOUR_MS / 2);
+    }
+
+    private static long ceilToHour(long timestampMs) {
+        return -Math.floorDiv(-timestampMs, HOUR_MS) * HOUR_MS;
     }
 
     private static Integer validateHeatmapDays(Integer heatmapDays) {

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useI18n } from '../../../i18n';
 import { Button } from '../../ui/button';
 import { managedRequestId } from '../managed-session-storage';
@@ -27,12 +27,19 @@ import type {
   ManagedStatusTab,
   ManagedStatusWorkspace,
 } from './managed-status-types';
+import {
+  managedStatusRetryKey,
+  managedStatusRetryScopePrefix,
+  pruneManagedStatusRetries,
+  type ManagedStatusRetryStore,
+} from './managed-status-retry-store';
 import styles from './ManagedStatus.module.css';
 
 interface ManagedStatusOverviewTabProps {
   provider: ManagedAgentProvider;
   clientId: string;
   summary: ManagedStatusSummary | undefined;
+  pendingRetries: ManagedStatusRetryStore;
   loading: boolean;
   error: Error | null;
   onRefresh: () => void;
@@ -57,6 +64,7 @@ export function ManagedStatusOverviewTab({
   provider,
   clientId,
   summary,
+  pendingRetries,
   loading,
   error,
   onRefresh,
@@ -72,27 +80,20 @@ export function ManagedStatusOverviewTab({
   );
   const [feedback, setFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const pendingRetriesRef = useRef<
-    Map<
-      string,
-      {
-        idempotencyKey: string;
-        request: { channelId: string; deliveryIds?: string[] };
-      }
-    >
-  >(new Map());
+  const retryScopePrefix = managedStatusRetryScopePrefix(
+    clientId,
+    summary?.tenantId ?? '',
+    summary?.actorId ?? '',
+  );
 
   useEffect(() => {
     if (!summary) return;
-    for (const channelId of Array.from(pendingRetriesRef.current.keys())) {
-      const channel = summary.channels.find(
-        (candidate) => candidate.channelId === channelId,
-      );
-      if (!channel || channel.failedDeliveries === 0) {
-        pendingRetriesRef.current.delete(channelId);
-      }
-    }
-  }, [summary]);
+    pruneManagedStatusRetries(
+      pendingRetries,
+      retryScopePrefix,
+      summary.channels,
+    );
+  }, [pendingRetries, retryScopePrefix, summary]);
 
   if (!summary && loading) {
     return <div className={styles.stateText}>{msg.loading}</div>;
@@ -154,7 +155,8 @@ export function ManagedStatusOverviewTab({
     setRetryingChannelId(ch.channelId);
     setActionError(null);
     setFeedback(null);
-    const pending = pendingRetriesRef.current.get(ch.channelId);
+    const retryKey = managedStatusRetryKey(retryScopePrefix, ch.channelId);
+    const pending = pendingRetries.get(retryKey);
     const retryRequest = pending?.request ?? {
       channelId: ch.channelId,
       ...(ch.failedDeliveryIds?.length
@@ -163,7 +165,7 @@ export function ManagedStatusOverviewTab({
     };
     const idempotencyKey = pending?.idempotencyKey ?? managedRequestId();
     if (!pending) {
-      pendingRetriesRef.current.set(ch.channelId, {
+      pendingRetries.set(retryKey, {
         idempotencyKey,
         request: retryRequest,
       });
@@ -176,7 +178,7 @@ export function ManagedStatusOverviewTab({
           idempotencyKey,
         },
       );
-      pendingRetriesRef.current.delete(ch.channelId);
+      pendingRetries.delete(retryKey);
       setFeedback(
         `${ch.displayName}: ${interpolateStatusMessage(msg.overviewRetryDone, {
           accepted: result.acceptedCount,

@@ -1,0 +1,282 @@
+// @vitest-environment jsdom
+import { useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { I18nProvider } from '../../../i18n';
+import { WebShellPortalRootContext } from '../../../portalRoot';
+import type { ManagedAgentProvider } from '../managed-agent-provider';
+import type {
+  ManagedStatusProvider,
+  ManagedStatusSummary,
+  ManagedStatusUsageResponse,
+} from './managed-status-types';
+import { ManagedStatusDialog } from './ManagedStatusDialog';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+vi.mock('../../../utils/clipboard', () => ({
+  writeClipboardText: vi.fn(async () => undefined),
+  warnClipboardWriteFailure: vi.fn(),
+}));
+
+let host: HTMLDivElement | null = null;
+let root: Root | null = null;
+
+function makeSummary(): ManagedStatusSummary {
+  return {
+    overallLevel: 'warning',
+    tenantId: 'tenant-acme',
+    actorId: 'alice',
+    serverVersion: '0.30.8',
+    contractGeneration: 2,
+    capturedAt: 1_766_100_000_000,
+    connectivity: {
+      status: 'connected',
+      activeSseStreams: 1,
+      activeAcpStreams: 0,
+      activeClientFilesBindings: 0,
+    },
+    quotas: {
+      activeTurns: { used: 0, limit: 10 },
+      activeRuntimes: { used: 0, limit: 4 },
+      outputCaptureBytes: { used: 0, held: 0, limit: 1000 },
+      extensionPackageBytes: { used: 0, limit: null },
+      activeWorktrees: { used: 0, limit: 5 },
+      rateLimitRejections1h: 0,
+    },
+    workspaces: [
+      {
+        workspaceId: 'ws-owner',
+        displayName: 'Core Repo',
+        role: 'OWNER',
+        runtimeState: 'READY',
+        storageState: 'REGISTERED',
+        isolationLevel: 'CONTAINER',
+        activeSessions: 0,
+        runningTurns: 0,
+        queuedMessages: 0,
+      },
+    ],
+    channels: [
+      {
+        channelId: 'ch-gh',
+        displayName: 'GitHub Bot',
+        kind: 'github',
+        workspaceId: 'ws-owner',
+        role: 'OPERATOR',
+        connected: true,
+        state: 'degraded',
+        pendingDeliveries: 0,
+        failedDeliveries: 2,
+        failedDeliveryIds: ['del-1', 'del-2'],
+        canRetryDeliveries: true,
+      },
+    ],
+    schedulesSummary: {
+      enabledCount: 0,
+      blockedCount: 0,
+      succeeded24h: 0,
+      failed24h: 0,
+      missed24h: 0,
+      gateFailures24h: 0,
+    },
+    prWatchSummary: { activeBindings: 0 },
+    attentionCounts: {
+      pendingApprovals: 0,
+      recoveryBlocked: 0,
+      failedDeliveries: 2,
+      quotaPressured: 0,
+      scheduleGateFailures: 0,
+    },
+  };
+}
+
+function makeUsage(): ManagedStatusUsageResponse {
+  return {
+    range: 'today',
+    capturedAt: 1_766_100_000_000,
+    totals: {
+      totalTokens: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      requests: 0,
+      sessions: 0,
+    },
+    cacheCoverage: {
+      knownRequests: 0,
+      totalRequests: 0,
+      knownPromptTokens: 0,
+      totalPromptTokens: 0,
+      cacheReadRate: null,
+      cacheHitUnknown: true,
+    },
+    heatmap: [],
+    heatmapDays: 365,
+    byModel: [],
+    byWorkspace: [],
+    bySource: [],
+    dailySeries: [],
+  };
+}
+
+function createProvider() {
+  const status = {
+    getSummary: vi.fn(async () => makeSummary()),
+    queryUsage: vi.fn(async () => makeUsage()),
+    queryPerformance: vi.fn(async () => ({
+      window: '1h',
+      capturedAt: 1_766_100_000_000,
+      kpis: {
+        queueAndProvisionAvgMs: 0,
+        ttftAvgMs: 0,
+        effectiveOutputTokPerSec: 0,
+        retryRate: 0,
+      },
+      latencySeries: [],
+      failureBreakdown: {
+        rateLimited429: 0,
+        server5xx: 0,
+        timeout: 0,
+        transport: 0,
+      },
+      asyncWorkloadCounts: {
+        activeSideQueries: 0,
+        activeWorktrees: 0,
+        activeOutputCaptures: 0,
+      },
+      primaryAttributionCode: 'unknown',
+    })),
+    querySessions: vi.fn(async () => ({ items: [] })),
+    queryIncidents: vi.fn(async () => ({ items: [] })),
+    retryChannelDeliveries: vi.fn(async () => ({
+      acceptedCount: 1,
+      skippedCount: 0,
+      replayed: false,
+    })),
+  };
+  const provider = {
+    storageKey: 'retry-persistence',
+    canCancel: true,
+    status: status as unknown as ManagedStatusProvider,
+    cancel: vi.fn(),
+    recovery: { query: vi.fn(), recheck: vi.fn() },
+    userMessages: { query: vi.fn(), command: vi.fn() },
+  } as unknown as ManagedAgentProvider;
+  return { provider, status };
+}
+
+async function mount(node: React.ReactNode) {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => {
+    root!.render(
+      <WebShellPortalRootContext.Provider value={host}>
+        <I18nProvider language="en">{node}</I18nProvider>
+      </WebShellPortalRootContext.Provider>,
+    );
+  });
+}
+
+async function clickRetry() {
+  const row = host!.querySelector('[data-managed-status-channel="ch-gh"]')!;
+  const button = Array.from(row.querySelectorAll('button')).find(
+    (candidate) => candidate.textContent === 'Retry failed',
+  );
+  expect(button).toBeDefined();
+  await act(async () => {
+    button!.click();
+  });
+}
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  host?.remove();
+  host = null;
+  root = null;
+});
+
+describe('ManagedStatus retry idempotency across unmounts', () => {
+  it('keeps the same pending key and payload after switching tabs and back', async () => {
+    const { provider, status } = createProvider();
+    status.retryChannelDeliveries.mockRejectedValueOnce(
+      new Error('request timed out'),
+    );
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-tabs"
+      />,
+    );
+
+    await clickRetry();
+    const firstOptions = status.retryChannelDeliveries.mock.calls[0]![1];
+
+    const usageTab = host!.querySelector(
+      '[data-managed-status-tab="usage"]',
+    ) as HTMLButtonElement;
+    await act(async () => usageTab.click());
+    const overviewTab = host!.querySelector(
+      '[data-managed-status-tab="overview"]',
+    ) as HTMLButtonElement;
+    await act(async () => overviewTab.click());
+
+    await clickRetry();
+    expect(status.retryChannelDeliveries).toHaveBeenCalledTimes(2);
+    expect(status.retryChannelDeliveries.mock.calls[1]![0]).toEqual(
+      status.retryChannelDeliveries.mock.calls[0]![0],
+    );
+    expect(status.retryChannelDeliveries.mock.calls[1]![1].idempotencyKey).toBe(
+      firstOptions.idempotencyKey,
+    );
+  });
+
+  it('keeps the same pending key and payload after closing and reopening the dialog', async () => {
+    const { provider, status } = createProvider();
+    status.retryChannelDeliveries.mockRejectedValueOnce(
+      new Error('request timed out'),
+    );
+
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <button type="button" data-toggle-open onClick={() => setOpen(!open)}>
+            toggle
+          </button>
+          <ManagedStatusDialog
+            open={open}
+            onOpenChange={setOpen}
+            provider={provider}
+            clientId="client-reopen"
+          />
+        </>
+      );
+    }
+
+    await mount(<Harness />);
+    await clickRetry();
+    const firstOptions = status.retryChannelDeliveries.mock.calls[0]![1];
+
+    const toggle = host!.querySelector(
+      '[data-toggle-open]',
+    ) as HTMLButtonElement;
+    await act(async () => toggle.click());
+    expect(host!.querySelector('[data-managed-status-dialog]')).toBeNull();
+    await act(async () => toggle.click());
+    expect(host!.querySelector('[data-managed-status-dialog]')).not.toBeNull();
+
+    await clickRetry();
+    expect(status.retryChannelDeliveries).toHaveBeenCalledTimes(2);
+    expect(status.retryChannelDeliveries.mock.calls[1]![0]).toEqual(
+      status.retryChannelDeliveries.mock.calls[0]![0],
+    );
+    expect(status.retryChannelDeliveries.mock.calls[1]![1].idempotencyKey).toBe(
+      firstOptions.idempotencyKey,
+    );
+  });
+});

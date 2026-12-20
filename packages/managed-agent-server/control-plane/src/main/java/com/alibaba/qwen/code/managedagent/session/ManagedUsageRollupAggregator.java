@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.AsyncWorkloadSnapshot;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.PhaseTimingSample;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.RollupRow;
@@ -61,10 +62,7 @@ final class ManagedUsageRollupAggregator {
             bySource.computeIfAbsent(row.sourceKind(), ignored -> new Accumulator()).add(row);
             byWorkspace.computeIfAbsent(row.workspaceId(), ignored -> new Accumulator()).add(row);
             byHour.computeIfAbsent(row.bucketHourMs(), ignored -> new Accumulator()).add(row);
-            String localDay = Instant.ofEpochMilli(row.bucketHourMs())
-                    .atOffset(offset)
-                    .toLocalDate()
-                    .format(ISO_DAY);
+            String localDay = localDayKey(row.bucketHourMs(), offset);
             byDay.computeIfAbsent(localDay, ignored -> new Accumulator()).add(row);
         }
 
@@ -124,16 +122,20 @@ final class ManagedUsageRollupAggregator {
         Map<String, Accumulator> byDay = new LinkedHashMap<>();
         ZoneOffset offset = ZoneOffset.ofTotalSeconds(utcOffsetMinutes * 60);
         for (RollupRow row : rows) {
-            String localDay = Instant.ofEpochMilli(row.bucketHourMs())
-                    .atOffset(offset)
-                    .toLocalDate()
-                    .format(ISO_DAY);
+            String localDay = localDayKey(row.bucketHourMs(), offset);
             byDay.computeIfAbsent(localDay, ignored -> new Accumulator()).add(row);
         }
         return byDay.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())
                 .map(e -> toDailyUsagePoint(e.getKey(), e.getValue()))
                 .toList();
+    }
+
+    private static String localDayKey(long bucketHourMs, ZoneOffset offset) {
+        return Instant.ofEpochMilli(bucketHourMs + ManagedUsageRollupRepository.HOUR_MS / 2)
+                .atOffset(offset)
+                .toLocalDate()
+                .format(ISO_DAY);
     }
 
     static PerformanceQueryResult buildPerformanceResult(

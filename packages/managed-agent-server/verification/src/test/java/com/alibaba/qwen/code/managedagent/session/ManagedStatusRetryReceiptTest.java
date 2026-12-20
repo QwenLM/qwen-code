@@ -5,12 +5,14 @@ import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels
 import com.alibaba.qwen.code.managedagent.contracts.status.StatusQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.status.StatusQueryStore.ChannelDeliveryRow;
 import com.alibaba.qwen.code.managedagent.contracts.status.StatusQueryStore.ChannelTargetRow;
+import com.alibaba.qwen.code.managedagent.contracts.status.StatusQueryStore.DeliveryRetryReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.status.StatusQueryStore.ReadableWorkspaceRow;
 import com.alibaba.qwen.code.managedagent.contracts.status.TenantQuotaStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -24,8 +26,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -53,11 +57,16 @@ class ManagedStatusRetryReceiptTest {
                         "rejected", "{}", 123L)));
         when(store.isSessionHiddenByOwnerOnly(tenantId, "sess-retry", actorId))
                 .thenReturn(false);
+        String requestDigest = ManagedSchemaKeys.key(
+                "status-delivery-retry", tenantId, channelId, deliveryId);
         when(store.findDeliveryRetryReceipt(tenantId, channelId, idempotencyKey))
-                .thenReturn(Optional.empty());
+                .thenReturn(
+                        Optional.empty(),
+                        Optional.of(new DeliveryRetryReceipt(
+                                requestDigest, null, "PENDING", actorId)));
         when(store.tryReserveDeliveryRetryReceipt(
                 eq(tenantId), eq(actorId), eq(channelId), eq(idempotencyKey),
-                anyString(), anyLong())).thenReturn(true);
+                anyString(), isNull(), anyLong())).thenReturn(true);
         doThrow(new RuntimeException("receipt update failed"))
                 .doNothing()
                 .when(store).completeDeliveryRetryReceipt(
@@ -102,5 +111,10 @@ class ManagedStatusRetryReceiptTest {
         assertThat(resendKeys.getAllValues()).containsExactly(idempotencyKey, idempotencyKey);
         verify(store, times(2)).completeDeliveryRetryReceipt(
                 eq(tenantId), eq(channelId), eq(idempotencyKey), anyString(), anyLong());
+        verify(store, times(1)).tryReserveDeliveryRetryReceipt(
+                eq(tenantId), eq(actorId), eq(channelId), eq(idempotencyKey),
+                anyString(), isNull(), anyLong());
+        verify(store, never()).deletePendingDeliveryRetryReceipt(
+                anyString(), anyString(), anyString());
     }
 }

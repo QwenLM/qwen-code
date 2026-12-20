@@ -118,7 +118,7 @@
 | `POST /api/agent/web-shell/v1/status/incidents/query`          | 近 24h 受控租户异常事件流                | `{ workspaceId?: string, cursor?: string, limit?: number }`                                                                    | `items[]`（`kind`、`workspaceId`、`errorCode`、`remediationKey`、`requestId`、`traceparent`、`occurredAt`）、`nextCursor`                                                                                                     |
 | `POST /api/agent/web-shell/v1/status/channel-deliveries/retry` | 受 `OPERATOR`/`OWNER` 门控的幂等渠道重试 | `{ channelId, deliveryIds?: string[], idempotencyKey }`                                                                        | `{ acceptedCount, skippedCount, replayed }`                                                                                                                                                                                   |
 
-`/status/usage/query` 支持可选 `utcOffsetMinutes`（调用方本地时区偏移，默认 `0`）与 `heatmapDays`（1–366）；`heatmap[]` 按该时区以调用方本地“今天”为终点回溯 `heatmapDays` 个自然日独立于所选 `range` 计算，`dailySeries[]` 仍只覆盖所选 `range`。渠道投递重试端到端幂等：Web Shell 在结果未确定时复用原请求载荷与幂等键，并把稳定重试键透传给 Harness 的 `resend_delivery`，使重试收敛到同一条重发链而不是重新分配序号。
+`/status/usage/query` 支持可选 `utcOffsetMinutes`（调用方本地时区偏移，默认 `0`）与 `heatmapDays`（1–366）；`heatmap[]` 按该时区以调用方本地“今天”为终点回溯 `heatmapDays` 个自然日独立于所选 `range` 计算，`dailySeries[]` 仍只覆盖所选 `range`。小时桶按其中点对应的本地日期归档，使半小时/刻钟时区下 `totals`、`dailySeries[]` 与 `heatmap[]` 使用同一自然日边界。渠道投递重试端到端幂等：Web Shell 在结果未确定时把原请求载荷与幂等键保存在跨页签、跨弹窗开合的上层，并按 client、tenant、actor、channel 分键；批次计划与回执原子落库；失去执行者的 PENDING 回执可被安全接管，接管时先复用稳定的本地计划投递或 Harness `resend_delivery` 链，不再产生重复投递。
 
 直接复用、不重复建设的既有端点：
 

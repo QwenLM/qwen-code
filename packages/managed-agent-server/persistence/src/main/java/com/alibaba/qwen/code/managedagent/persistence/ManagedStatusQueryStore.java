@@ -565,6 +565,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
             String channelId,
             String idempotencyKey,
             String requestDigest,
+            String resultJson,
             long nowMs) {
         String scopedKey = scopedRetryKey(idempotencyKey);
         String receiptKey = receiptKey(tenantId, channelId, idempotencyKey);
@@ -576,9 +577,9 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
             jdbc.update(
                     "INSERT INTO ma_request_receipt (receipt_key, namespace, tenant_id,"
                             + " scope_kind, scope_ref, scope_id, idempotency_key,"
-                            + " idempotency_digest, request_digest, actor_id, operation,"
-                            + " state, channel_id, gmt_create, gmt_modified)"
-                            + " VALUES (?, 'CHANNEL_INGRESS', ?, 'CHANNEL', ?, ?, ?, ?, ?, ?,"
+                            + " idempotency_digest, request_digest, result_json, actor_id,"
+                            + " operation, state, channel_id, gmt_create, gmt_modified)"
+                            + " VALUES (?, 'CHANNEL_INGRESS', ?, 'CHANNEL', ?, ?, ?, ?, ?, ?, ?,"
                             + " ?, 'PENDING', ?, ?, ?)",
                     receiptKey,
                     tenantId,
@@ -587,6 +588,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                     scopedKey,
                     idempotencyDigest,
                     requestDigest,
+                    resultJson,
                     actorId,
                     RETRY_OPERATION,
                     channelId,
@@ -615,22 +617,6 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
     }
 
     @Override
-    public void updatePendingDeliveryRetryReceiptResult(
-            String tenantId,
-            String channelId,
-            String idempotencyKey,
-            String resultJson,
-            long nowMs) {
-        String receiptKey = receiptKey(tenantId, channelId, idempotencyKey);
-        jdbc.update(
-                "UPDATE ma_request_receipt SET result_json = ?, gmt_modified = ?"
-                        + " WHERE receipt_key = ? AND state = 'PENDING'",
-                resultJson,
-                nowMs,
-                receiptKey);
-    }
-
-    @Override
     public void deletePendingDeliveryRetryReceipt(
             String tenantId,
             String channelId,
@@ -651,26 +637,36 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                 ? "{}" : original.payloadJson();
         String segmentId = original.segmentId() == null || original.segmentId().isBlank()
                 ? original.deliveryId() : original.segmentId();
-        jdbc.update(
-                "INSERT INTO ma_delivery (delivery_kind, tenant_id, channel_id, delivery_id,"
-                        + " source_session_id, source_scope_id, segment_id, segment_ordinal,"
-                        + " segment_count, payload_json, transport_state, reception_state,"
-                        + " consumption_state, claim_generation, attempt_count, available_at,"
-                        + " gmt_create, gmt_modified)"
-                        + " VALUES ('CHANNEL', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned',"
-                        + " 'NOT_APPLICABLE', 'NOT_APPLICABLE', 0, 0, ?, ?, ?)",
-                tenantId,
-                original.channelId(),
-                resentDeliveryId,
-                original.sourceSessionId(),
-                original.channelId(),
-                segmentId,
-                original.segmentOrdinal(),
-                Math.max(1, original.segmentCount()),
-                payload,
-                nowMs,
-                nowMs,
-                nowMs);
+        try {
+            jdbc.update(
+                    "INSERT INTO ma_delivery (delivery_kind, tenant_id, channel_id, delivery_id,"
+                            + " source_session_id, source_scope_id, segment_id, segment_ordinal,"
+                            + " segment_count, payload_json, transport_state, reception_state,"
+                            + " consumption_state, claim_generation, attempt_count, available_at,"
+                            + " gmt_create, gmt_modified)"
+                            + " VALUES ('CHANNEL', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned',"
+                            + " 'NOT_APPLICABLE', 'NOT_APPLICABLE', 0, 0, ?, ?, ?)",
+                    tenantId,
+                    original.channelId(),
+                    resentDeliveryId,
+                    original.sourceSessionId(),
+                    original.channelId(),
+                    segmentId,
+                    original.segmentOrdinal(),
+                    Math.max(1, original.segmentCount()),
+                    payload,
+                    nowMs,
+                    nowMs,
+                    nowMs);
+        } catch (DuplicateKeyException duplicate) {
+            Integer existing = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_delivery WHERE delivery_kind = 'CHANNEL'"
+                            + " AND tenant_id = ? AND source_scope_id = ? AND delivery_id = ?",
+                    Integer.class, tenantId, original.channelId(), resentDeliveryId);
+            if (existing == null || existing == 0) {
+                throw duplicate;
+            }
+        }
         return resentDeliveryId;
     }
 
