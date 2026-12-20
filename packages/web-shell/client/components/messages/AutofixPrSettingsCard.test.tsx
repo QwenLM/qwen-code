@@ -491,6 +491,53 @@ describe('AutofixPrSettingsCard', () => {
     ).toBe('');
   });
 
+  it('keeps saved values when the in-flight snapshot predates the save', async () => {
+    let resolveSave!: (res: { requiresRestart: boolean }) => void;
+    const onSaveSetting = vi.fn(
+      () =>
+        new Promise<{ requiresRestart: boolean }>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '45',
+    );
+    const saveBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Save changes'))!;
+    act(() => saveBtn.click());
+
+    // The snapshot carries another client's serve change but still the old
+    // round value; the Save's round write must win after it resolves.
+    update({
+      settings: makeSettings({ centralDriver: true }, { maxPushes: 20 }),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    await act(async () => {
+      resolveSave({ requiresRestart: false });
+    });
+
+    expect(onSaveSetting).toHaveBeenCalledTimes(1);
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes').value,
+    ).toBe('45');
+    expect(
+      findControlByLabel<HTMLButtonElement>(
+        container,
+        'Central Autofix Driver',
+      ).getAttribute('aria-checked'),
+    ).toBe('true');
+  });
+
   it('clears the audit fallback editor pending input and notice on discard', () => {
     const container = renderCard(
       {

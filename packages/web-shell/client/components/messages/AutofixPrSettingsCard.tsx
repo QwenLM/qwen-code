@@ -490,12 +490,17 @@ export function AutofixPrSettingsCard({
       deferredServerDraftRef.current = null;
       if (deferredSnapshot) {
         // A snapshot that arrived while the save was in flight is now the
-        // saved server state; reconcile it and drop editor-local leftovers so
-        // the card matches the same clean-reload outcome as a later snapshot.
+        // saved server state; keep the sections this Save just wrote and adopt
+        // the rest from the snapshot, then drop editor-local leftovers so the
+        // card matches the same clean-reload outcome as a later snapshot.
+        const reconciled: AutofixPrSettingsDraft = {
+          serve: savePlan.serveChanged ? draft.serve : deferredSnapshot.serve,
+          round: savePlan.roundChanged ? draft.round : deferredSnapshot.round,
+        };
         lastServerDraftRef.current = deferredSnapshot;
-        setBaseline(deferredSnapshot);
-        setDraft(deferredSnapshot);
-        setNumericStrings(numericStringsFromDraft(deferredSnapshot));
+        setBaseline(reconciled);
+        setDraft(reconciled);
+        setNumericStrings(numericStringsFromDraft(reconciled));
         setEditorResetKey((key) => key + 1);
       }
       setSavedStatus(needsRestart ? 'restart' : 'hot');
