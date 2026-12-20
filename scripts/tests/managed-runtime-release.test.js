@@ -372,7 +372,10 @@ describe('Managed runtime publication gates', () => {
       'Verify the executable JAR and publication profile',
     ).run;
     expect(verification).toContain(
-      'qwen-managed-agent-server-${CLI_VERSION}-exec.jar',
+      'runtime_jar="packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-${CLI_VERSION}-exec.jar"',
+    );
+    expect(verification).toContain(
+      'if [[ ! -f "${runtime_jar}" ]]; then runtime_jar="packages/managed-agent-server/server/target/qwen-managed-agent-server-${CLI_VERSION}-exec.jar"; fi',
     );
     expect(verification).toContain(
       'Main-Class: org.springframework.boot.loader.launch.JarLauncher',
@@ -619,6 +622,35 @@ describe('Managed runtime publication gates', () => {
       /-D(?:maven\.javadoc\.(?:skip|failOnError|failOnWarnings)|doclint=|additionalJOption=)/,
     );
     expect(javadocStep['continue-on-error']).toBeUndefined();
+  });
+
+  it('runs ManagedSurfaceCaptureTest in the PR fast tier (sdk-java.yml) on both self-hosted and GitHub-hosted runners', () => {
+    expect(
+      fs.existsSync(
+        path.join(
+          root,
+          'packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/api/ManagedSurfaceCaptureTest.java',
+        ),
+      ),
+    ).toBe(true);
+    const sdkWorkflow = parse(
+      fs.readFileSync(
+        path.join(root, '.github/workflows/sdk-java.yml'),
+        'utf8',
+      ),
+    );
+    for (const stepName of [
+      'Run Java SDK tests (self-hosted)',
+      'Run Runtime Broker state tests',
+    ]) {
+      const testStep = sdkWorkflow.jobs.test.steps.find(
+        (s) => s.name === stepName,
+      );
+      expect(testStep, stepName).toBeDefined();
+      expect(testStep.run).toMatch(
+        /if \[ "\$\{TIER\}" = "fast" \]; then[\s\S]*?-pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire\.failIfNoSpecifiedTests=false clean test[\s\S]*?else/,
+      );
+    }
   });
 
   it('ships a single executable JAR and keeps the Central release plugins', () => {

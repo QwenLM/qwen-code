@@ -134,6 +134,11 @@ import type {
   SessionArtifactSnapshotRecordPayload,
 } from './session-artifact-persistence.js';
 import {
+  assertLegacyHistoryCurrent,
+  replaceTranscriptAfterDeletion,
+  type LegacyArchiveGeneration,
+} from './chat-recording-deletion-fence.js';
+import {
   acquireSessionArchiveWriteLock,
   assertSessionArchiveGeneration,
   readSessionArchiveGeneration,
@@ -1355,11 +1360,7 @@ export class ChatRecordingService {
   private prefixExpectedMtimeMs: number | undefined;
   private prefixBloomNeedsResize = false;
   private rejectedSidecarSignature: string | undefined;
-  private legacyArchiveGeneration?: {
-    filePath: string;
-    value?: string;
-    readIdentity?: SessionArchiveReadIdentity;
-  };
+  private legacyArchiveGeneration?: LegacyArchiveGeneration;
   private pendingPromptTitleProjections = 0;
   /** Session identity pinned by `pinSessionIdentity` at rotation time. */
   private pinnedSessionId: string | undefined;
@@ -2921,10 +2922,13 @@ export class ChatRecordingService {
           );
           try {
             lock.assertHeld();
-            assertSessionArchiveGeneration(
+            // A different recorder may have promoted since we opened. The
+            // promotion validates its transcript under this same archive lock.
+            await assertLegacyHistoryCurrent(
+              this.config.storage.getRuntimeBaseDir(),
+              record.sessionId,
               legacyConversationFile,
-              generation?.value,
-              generation?.readIdentity,
+              generation,
             );
             const prep = this.preparePrefixStateBeforeWrite(
               record,
@@ -3479,10 +3483,7 @@ export class ChatRecordingService {
             deletionAnchor.deletedTelemetryAgentLaunchIds = legacyIds;
         }
         const updated = `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
-        await lease.replaceTranscript(
-          updated,
-          createHash('sha256').update(text).digest('hex'),
-        );
+        await replaceTranscriptAfterDeletion(lease, text, updated);
         for (const id of [
           ...result.removedApiPromptIds,
           ...result.deletedPromptIds,
@@ -3582,6 +3583,19 @@ export class ChatRecordingService {
     return pending;
   }
 
+  // Reject a known stale turn before model or tool execution. A concurrent
+  // mutation after admission is still checked under the append lock.
+  async assertLegacyTurnCurrent(): Promise<void> {
+    const generation = this.legacyArchiveGeneration;
+    if (this.writerLeaseRequired || this.binding || !generation) return;
+    await assertLegacyHistoryCurrent(
+      this.config.storage.getRuntimeBaseDir(),
+      this.getSessionId(),
+      generation.filePath,
+      generation,
+    );
+  }
+
   async assertCanStartTurn(): Promise<void> {
     try {
       await this.runWithWriteBarrier(async () => undefined);
@@ -3667,9 +3681,11 @@ export class ChatRecordingService {
           stopFailure = error;
         }
         await lease?.sealForHandoff(managedSink.commitProof());
-      } else if (this.handoffRequested) {
+      } else if (this.handoffRequested && this.writerLeaseRequired) {
         await lease?.sealForHandoff();
       } else {
+        // A legacy recorder borrows ownership for deletion. Its default
+        // successor starts without a lease, so finish with an ordinary release.
         await lease?.release();
       }
       this.binding = undefined;
@@ -5405,6 +5421,7 @@ export class ChatRecordingService {
     customTitle: string,
     titleSource: TitleSource,
     sessionId: string,
+    explicitRename?: boolean,
   ) => void;
 
   setTitleRecordedCallback(
@@ -5413,6 +5430,7 @@ export class ChatRecordingService {
           customTitle: string,
           titleSource: TitleSource,
           sessionId: string,
+          explicitRename?: boolean,
         ) => void)
       | undefined,
   ): void {
@@ -5429,6 +5447,7 @@ export class ChatRecordingService {
         customTitle: string,
         titleSource: TitleSource,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void)
     | undefined {
     return this.titleRecordedCallback;
@@ -5441,13 +5460,22 @@ export class ChatRecordingService {
    * @param customTitle The title text.
    * @param titleSource Where the title came from — defaults to `'manual'`
    *   so existing `/rename` call sites keep their behavior unchanged.
+   * @param options.explicitRename Whether a user action drove this write (so an
+   *   `'auto'` source still outranks a manual name on the wire). Defaults to
+   *   true; background agent titles pass false.
    * @returns true once the record is written, false on any I/O failure.
    */
   async recordCustomTitle(
     customTitle: string,
     titleSource: TitleSource = 'manual',
+    options?: { explicitRename?: boolean },
   ): Promise<boolean> {
-    return this.persistExplicitTitle(customTitle, titleSource);
+    return this.persistExplicitTitle(
+      customTitle,
+      titleSource,
+      true,
+      options?.explicitRename ?? true,
+    );
   }
 
   async recordInitialTitle(customTitle: string): Promise<boolean> {
@@ -5457,18 +5485,24 @@ export class ChatRecordingService {
       .getSessionTitleInfo(this.getSessionId());
     if (onDisk.title) return false;
     // The daemon publishes after checking for a concurrent manual rename.
-    return this.persistExplicitTitle(customTitle, 'auto', false);
+    return this.persistExplicitTitle(customTitle, 'auto', false, false);
   }
 
   private async persistExplicitTitle(
     customTitle: string,
     titleSource: TitleSource,
     notify = true,
+    explicitRename = true,
   ): Promise<boolean> {
     this.pendingExplicitTitleWrites++;
     this.autoTitleController?.abort();
     try {
-      return await this.persistCustomTitle(customTitle, titleSource, notify);
+      return await this.persistCustomTitle(
+        customTitle,
+        titleSource,
+        notify,
+        explicitRename,
+      );
     } finally {
       this.pendingExplicitTitleWrites--;
     }
@@ -5478,6 +5512,7 @@ export class ChatRecordingService {
     customTitle: string,
     titleSource: TitleSource,
     notify = true,
+    explicitRename = false,
   ): Promise<boolean> {
     this.pendingTitleWrites++;
     let persisted = false;
@@ -5500,11 +5535,20 @@ export class ChatRecordingService {
       this.currentTitleSource = titleSource;
       if (notify) {
         try {
-          this.titleRecordedCallback?.(
-            customTitle,
-            titleSource,
-            record.sessionId,
-          );
+          if (explicitRename && titleSource === 'auto') {
+            this.titleRecordedCallback?.(
+              customTitle,
+              titleSource,
+              record.sessionId,
+              true,
+            );
+          } else {
+            this.titleRecordedCallback?.(
+              customTitle,
+              titleSource,
+              record.sessionId,
+            );
+          }
         } catch {
           // Observer errors must never break title recording.
         }

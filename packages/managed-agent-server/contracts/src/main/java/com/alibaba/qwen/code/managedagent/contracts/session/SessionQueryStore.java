@@ -11,9 +11,11 @@ import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Session and Turn reads: pages, summaries, worktree descriptors and
@@ -25,6 +27,17 @@ public interface SessionQueryStore {
     /** Whether the creation receipt pinned the external process-package child protocol. */
     default boolean hasExternalPackageChildAdmission(String tenantId, String sessionId) {
         return false;
+    }
+
+    /** Sessions whose creation receipt pinned the external process-package child protocol. */
+    default Set<String> externalPackageChildAdmissions(String tenantId, List<String> sessionIds) {
+        Set<String> admitted = new HashSet<>();
+        for (String sessionId : sessionIds) {
+            if (hasExternalPackageChildAdmission(tenantId, sessionId)) {
+                admitted.add(sessionId);
+            }
+        }
+        return Set.copyOf(admitted);
     }
 
     /** An admitted root returns empty. An admitted child returns exactly its pinned package's server names. */
