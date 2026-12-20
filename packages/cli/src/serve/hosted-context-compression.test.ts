@@ -22,7 +22,7 @@ import {
   ChatCompressionService,
   type ChatCompressionCandidate,
 } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
-import { loadCliConfig } from '../config/config.js';
+import { loadCliConfig } from '@qwen-code/serve/support/config/config.js';
 import { HostedContextCompression } from './hosted-context-compression.js';
 import { readManagedMessageBody } from '@qwen-code/qwen-code-core/managed-runtime/managed-message-chunks.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
@@ -37,7 +37,9 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
     getProjectHooks: () => undefined,
   }),
 }));
-vi.mock('../config/config.js', () => ({ loadCliConfig: vi.fn() }));
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
+  loadCliConfig: vi.fn(),
+}));
 
 const chat = {
   setHistory:

@@ -547,6 +547,8 @@ export default {
     'لا يمكن الإرجاع إلى جولة تم ضغطها. جرّب جولة أحدث.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'لا يمكن إرجاع المحادثة إلى هذه الجولة: لم تعد تطابق سجل النموذج (مثلاً بعد إعادة محاولة). جرّب جولة أحدث.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'لا يمكن استعادة {{files}} بأمان. تغيّرت الملفات أو أن سجلها غير مكتمل.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'استعادة الملفات غير متاحة لهذه الجولة (لا توجد تغييرات ملفات مسجلة، أو أن هذه الجولة تسبق الجلسة الحالية).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
