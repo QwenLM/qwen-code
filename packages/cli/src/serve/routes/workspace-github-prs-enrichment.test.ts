@@ -96,13 +96,11 @@ function makeState(
   };
 }
 
-function failedVerification(
+const failedVerification = (
   updatedAt: string,
   reason: 'findings' | 'blocked',
   headSha = HEAD_A.slice(0, 7),
-) {
-  return { status: 'failed' as const, reason, headSha, updatedAt };
-}
+) => ({ status: 'failed' as const, reason, headSha, updatedAt });
 
 function makeRuntime(workspaceCwd: string) {
   return {
@@ -110,11 +108,7 @@ function makeRuntime(workspaceCwd: string) {
     workspaceCwd,
     primary: true,
     trusted: true,
-    env: {
-      mode: 'parent-process' as const,
-      overlayKeys: [],
-      effectiveEnv: {},
-    },
+    env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
     bridge: { publishWorkspaceEvent: () => {} },
   };
 }
@@ -125,6 +119,15 @@ const routeBridge = {
   },
   mutate: () => (_req: unknown, _res: unknown, next: () => void) => next(),
 };
+
+async function requestPrs(
+  register: (app: express.Express, deps: never) => unknown,
+  deps: Record<string, unknown>,
+) {
+  const app = express();
+  register(app, deps as never);
+  return request(app).get('/workspaces/primary/github/prs');
+}
 
 describe('workspace-github-prs PR watch state enrichment', () => {
   it('enriches unbound open PRs with current-head verification, unresolvedReviewThreads, and fallback mergeable while rejecting stale-head state', async () => {
@@ -210,16 +213,13 @@ describe('workspace-github-prs PR watch state enrichment', () => {
       pullRequests: [makePr()],
     });
 
-    const app = express();
-    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+    const res = await requestPrs(registerWorkspaceQualifiedGitHubPrsRoutes, {
       workspaceRegistry: createWorkspaceRegistry([
         makeRuntime('/repo') as never,
       ]),
       ...routeBridge,
       prWatchDir: watchDir,
     });
-
-    const res = await request(app).get('/workspaces/primary/github/prs');
     expect(res.status).toBe(200);
     expect(res.body.pullRequests[0]).toMatchObject({
       number: 503,
@@ -270,16 +270,13 @@ describe('workspace-github-prs PR watch state enrichment', () => {
       ],
     });
 
-    const app = express();
-    registerWorkspaceGitHubPrRoutesBundle(app, {
+    const res = await requestPrs(registerWorkspaceGitHubPrRoutesBundle, {
       workspaceRegistry: createWorkspaceRegistry([
         makeRuntime(repoCwd) as never,
       ]),
       ...routeBridge,
       prWatchUiDirOptions: uiWatchDirOptions,
     });
-
-    const res = await request(app).get('/workspaces/primary/github/prs');
     expect(res.status).toBe(200);
     expect(res.body.pullRequests[0]).toMatchObject({
       number: 503,

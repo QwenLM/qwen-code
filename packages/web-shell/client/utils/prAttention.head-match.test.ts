@@ -1,0 +1,104 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
+import {
+  hasFailingVerificationForHead,
+  matchesHexShaPrefix,
+  mergeSameHeadPrActivity,
+} from './prAttention';
+
+const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+const HEAD_B = 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5';
+const T0 = '2026-12-19T10:00:00Z';
+const T1 = '2026-12-19T10:05:00Z';
+const activity = (
+  overrides: Partial<DaemonSessionPrActivity> = {},
+): DaemonSessionPrActivity => ({
+  observedAt: T0,
+  headSha: HEAD_A,
+  ...overrides,
+});
+const failedVerification = {
+  status: 'failed' as const,
+  headSha: 'A1B2C3D',
+  updatedAt: T0,
+};
+
+describe('matchesHexShaPrefix', () => {
+  it('matches 7-64 hex prefixes case-insensitively and rejects invalid SHAs', () => {
+    expect(matchesHexShaPrefix('A1B2C3D', HEAD_A)).toBe(true);
+    expect(matchesHexShaPrefix(` ${HEAD_A.toUpperCase()} `, 'a1b2c3d')).toBe(
+      true,
+    );
+    for (const value of ['a1b2c3', 'a'.repeat(65), 'zzzzzzz', '', undefined]) {
+      expect(matchesHexShaPrefix(value, HEAD_A)).toBe(false);
+    }
+    expect(matchesHexShaPrefix(HEAD_B, HEAD_A)).toBe(false);
+  });
+});
+
+describe('hasFailingVerificationForHead', () => {
+  it('requires failed status and a current-head match, preferring the activity head', () => {
+    const failed = (overrides: Partial<DaemonSessionPrActivity> = {}) =>
+      activity({ verification: failedVerification, ...overrides });
+    expect(hasFailingVerificationForHead(failed())).toBe(true);
+    expect(
+      hasFailingVerificationForHead(failed({ headSha: undefined }), HEAD_A),
+    ).toBe(true);
+    expect(hasFailingVerificationForHead(failed(), HEAD_B)).toBe(true);
+    expect(
+      hasFailingVerificationForHead(
+        failed({
+          verification: { ...failedVerification, headSha: HEAD_B.slice(0, 7) },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      hasFailingVerificationForHead(
+        failed({ verification: { ...failedVerification, status: 'running' } }),
+      ),
+    ).toBe(false);
+    expect(hasFailingVerificationForHead(undefined, HEAD_A)).toBe(false);
+  });
+});
+
+describe('mergeSameHeadPrActivity', () => {
+  it('fills missing fields from the older same-head snapshot and prefers newer defined fields', () => {
+    const merged = mergeSameHeadPrActivity(
+      activity({ verification: failedVerification }),
+      activity({
+        observedAt: T1,
+        checks: 'passing',
+        unresolvedReviewThreads: 0,
+      }),
+    );
+    expect(merged).toMatchObject({
+      observedAt: T1,
+      checks: 'passing',
+      unresolvedReviewThreads: 0,
+      verification: { status: 'failed' },
+    });
+    const tie = mergeSameHeadPrActivity(
+      activity({ checks: 'passing', unresolvedReviewThreads: 0 }),
+      activity({ checks: 'failing', verification: failedVerification }),
+    );
+    expect(tie).toMatchObject({
+      checks: 'passing',
+      headSha: HEAD_A,
+      verification: { status: 'failed' },
+    });
+  });
+
+  it('keeps the primary snapshot when heads differ and returns the defined side when one is missing', () => {
+    const primary = activity({ headSha: HEAD_A });
+    const fallback = activity({ headSha: HEAD_B });
+    expect(mergeSameHeadPrActivity(primary, fallback)).toBe(primary);
+    expect(mergeSameHeadPrActivity(undefined, fallback)).toBe(fallback);
+    expect(mergeSameHeadPrActivity(primary, undefined)).toBe(primary);
+  });
+});

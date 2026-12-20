@@ -214,15 +214,13 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
       );
 
     // Badges render directly on affected rows (wire conflict, equal-timestamp session verification, and unbound server-enriched verification).
-    expect(
-      query('[data-testid="github-pr-conflict-badge-502"]'),
-    ).not.toBeNull();
-    expect(
-      query('[data-testid="github-pr-verification-failed-badge-503"]'),
-    ).not.toBeNull();
-    expect(
-      query('[data-testid="github-pr-verification-failed-badge-504"]'),
-    ).not.toBeNull();
+    for (const id of [
+      'github-pr-conflict-badge-502',
+      'github-pr-verification-failed-badge-503',
+      'github-pr-verification-failed-badge-504',
+    ]) {
+      expect(query(`[data-testid="${id}"]`)).not.toBeNull();
+    }
     expect(query('[data-testid="github-pr-conflict-badge-501"]')).toBeNull();
 
     // Ready to merge isolates only PR #501 (count = 1).

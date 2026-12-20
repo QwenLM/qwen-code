@@ -737,31 +737,32 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     return flush();
   }
 
+  const HEAD = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const readyPrLink = (pr: number) => ({
+    url: `https://github.com/acme/widgets/pull/${pr}`,
+    sessionId: `sess-${pr}`,
+    kind: 'binding' as const,
+    role: 'fix' as const,
+    cwd: '/repo',
+    activity: {
+      observedAt: '2026-12-19T00:00:00Z',
+      headSha: HEAD,
+      isDraft: false,
+      reviewDecision: 'approved' as const,
+      checks: 'passing' as const,
+      unresolvedReviewThreads: 0,
+      mergeable: 'mergeable' as const,
+    },
+  });
+
   it('opens confirmation dialog for Ready to Merge single-row merge and batch merge, then refreshes on close', async () => {
-    const HEAD = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
     const lists = new Map([
       ['', { available: true, root: '/repo', watches: [] }],
     ]);
     actions.listScheduledTasks.mockResolvedValue([]);
-    const prLink = (pr: number) => ({
-      url: `https://github.com/acme/widgets/pull/${pr}`,
-      sessionId: `sess-${pr}`,
-      kind: 'binding' as const,
-      role: 'fix' as const,
-      cwd: '/repo',
-      activity: {
-        observedAt: '2026-12-19T00:00:00Z',
-        headSha: HEAD,
-        isDraft: false,
-        reviewDecision: 'approved' as const,
-        checks: 'passing' as const,
-        unresolvedReviewThreads: 0,
-        mergeable: 'mergeable' as const,
-      },
-    });
     actions.listPrLinks.mockResolvedValue({
       partial: false,
-      links: [prLink(801), prLink(802)],
+      links: [readyPrLink(801), readyPrLink(802)],
     });
     workspaceClient.workspaceJsonRequest.mockImplementation(
       async (_ws: string, route: string) => {
@@ -864,7 +865,6 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
   });
 
   it('clears Ready to Merge batch targets when unchecking the last actively-watched (non-watch-selectable) ready row', async () => {
-    const HEAD = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
     const makeReadyWatch = (pr: number) => ({
       pr,
       repo: 'acme/widgets',
@@ -890,22 +890,7 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     actions.listScheduledTasks.mockResolvedValue([]);
     actions.listPrLinks.mockResolvedValue({
       partial: false,
-      links: [901, 902].map((pr) => ({
-        url: `https://github.com/acme/widgets/pull/${pr}`,
-        sessionId: `sess-${pr}`,
-        kind: 'binding' as const,
-        role: 'fix' as const,
-        cwd: '/repo',
-        activity: {
-          observedAt: '2026-12-19T00:00:00Z',
-          headSha: HEAD,
-          isDraft: false,
-          reviewDecision: 'approved' as const,
-          checks: 'passing' as const,
-          unresolvedReviewThreads: 0,
-          mergeable: 'mergeable' as const,
-        },
-      })),
+      links: [901, 902].map(readyPrLink),
     });
 
     await mountDialog(buildCtx(lists, makeFleet()));
