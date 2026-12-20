@@ -39,6 +39,10 @@ export interface ServeCapabilityDescriptor {
 export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
 export const SESSION_PR_ACTIONS_CAPABILITY = 'session_pr_actions' as const;
 export const SESSION_PR_MERGE_CAPABILITY = 'session_pr_merge' as const;
+export const WORKSPACE_GITHUB_PR_DECISION_CAPABILITY =
+  'workspace_github_pr_decision' as const;
+export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
+  'workspace_github_pr_actions' as const;
 
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
@@ -63,6 +67,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_list: { since: 'v1' },
   session_last_user_prompt_sort: { since: 'v1' },
   session_recency_sort: { since: 'v1' },
+  session_parent_activity_sort: { since: 'v1' },
   session_created_at_sort: { since: 'v1' },
   session_archived_at_sort: { since: 'v1' },
   session_catalog_batch: { since: 'v1' },
@@ -373,6 +378,15 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // the workspace or session worktree repository (read-only), enabling Web
   // Shell's `/pr` command to bind immediately without queueing behind a turn.
   workspace_github_pr_resolve: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/decision` returns one PR's
+  // full maintainer decision snapshot (viewer permission, merge gate,
+  // deduplicated check runs with rerun metadata, blocking reviews, comments,
+  // and generic automation reports) via a single bounded GraphQL lookup.
+  workspace_github_pr_decision: { since: 'v1' },
+  // Workspace-scoped, session-independent PR maintainer mutation routes
+  // (`review`, `state`, `labels`, `rerun-failed-checks`, `merge-info`,
+  // `merge`, `auto-merge`, `update-branch`, `blocking-reviews`, `dismiss`).
+  workspace_github_pr_actions: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag
@@ -708,6 +722,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // enable auto-merge (`POST .../prs/:number/auto-merge`), and disable
   // auto-merge (`POST .../prs/:number/auto-merge/disable`).
   session_pr_merge: { since: 'v1' },
+  // Explicit removal of a bound pull request via `unbindPr` on the session
+  // metadata PATCH routes and ACP `_qwen/session/update_metadata`. Clients
+  // gate unbind UI and `/pr` unbind commands on this tag so older daemons
+  // never receive a silent no-op request.
+  session_pr_unbind: { since: 'v1' },
   // Worktree-backed session create/load responses are durably persisted and
   // carry per-response `persisted-v1` attestation.
   session_worktree_persistence_v1: { since: 'v1' },

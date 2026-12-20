@@ -57,9 +57,9 @@ function mediaText(query: RegExp): string {
  * `[\s\S]*?` — keeps an assertion from matching a later, unrelated rule once the
  * declaration it names is deleted.
  */
-function declsOf(selector: string): Map<string, string> {
+function declsOf(selector: string, css = sidebarCss): Map<string, string> {
   const decls = new Map<string, string>();
-  parseOnce().walkRules((rule) => {
+  postcss.parse(css).walkRules((rule) => {
     if (!rule.selectors.some((s) => s.replace(/\s+/g, ' ').trim() === selector))
       return;
     rule.walkDecls((decl) => {
@@ -201,36 +201,73 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('0');
   });
 
-  it('uses the background color for both the slow dot and the concurrent ring', () => {
+  it('styles status shapes with 14px / 1.7 stroke, a halo-free unread dot, and calm running-only motion', () => {
     expect(sidebarCss).toMatch(
-      /\.sessionBackgroundRunning\s*\{[^}]*color: var\(--session-background-color\);\s*animation-duration: 3s;/,
+      /\.sessionBackgroundRunning\s*\{[^}]*color: var\(--session-background-color\);/,
     );
-    expect(sidebarCss).toMatch(
-      /\.sessionConcurrentBackground\s*\{[^}]*outline: 1px solid var\(--session-background-color\)/,
-    );
+    expect(sidebarCss).not.toMatch(/sidebarStatusBreathe/);
+    expect(sidebarCss).not.toMatch(/\.sessionStatusDotRetrying\s+svg\s*\{/);
+    expect(sidebarCss).not.toMatch(/\.sessionConcurrentBackground\b/);
+    expect(declsOf('.sessionStatusDot').get('box-shadow')).toBe('none');
+    expect(declsOf('.sessionStatusDot').get('animation')).toBe('none');
+    const shapeSvg = declsOf('.sessionStatusShape.sessionStatusShape svg');
+    expect(shapeSvg.get('width')).toBe('14px');
+    expect(shapeSvg.get('height')).toBe('14px');
+    expect(shapeSvg.get('stroke-width')).toBe('1.7');
+    expect(shapeSvg.get('color')).toBe('inherit');
   });
 
-  it('adapts background and attention colors to the theme foreground', () => {
-    for (const selector of [
-      '.sessionStatusDot',
-      '.sessionApprovalDot',
-      '.sessionQuestionDot',
+  it('declares explicit per-theme session status tokens for dark and light themes without muddy foreground mixes', () => {
+    const appCss = readFileSync(
+      new URL('../../App.module.css', import.meta.url),
+      'utf8',
+    );
+    const darkTokens = declsOf('.themeDark', appCss);
+    const lightTokens = declsOf('.themeLight', appCss);
+    for (const state of [
+      'approval',
+      'question',
+      'retrying',
+      'error',
+      'running',
+      'background',
     ]) {
-      const property =
-        selector === '.sessionStatusDot'
-          ? '--session-background-color'
-          : 'color';
-      let value: string | undefined;
-      parseOnce().walkRules(selector, (rule) => {
-        rule.walkDecls(property, (decl) => {
-          value = decl.value;
-        });
-      });
-      expect(value).toContain('var(--foreground)');
+      const token = `--session-${state}-color`;
+      const darkVal = darkTokens.get(token);
+      const lightVal = lightTokens.get(token);
+      expect(darkVal, `.themeDark ${token}`).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(lightVal, `.themeLight ${token}`).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(lightVal, `${token} differs by theme`).not.toBe(darkVal);
     }
+    expect(darkTokens.get('--session-continuation-color')).toBe(
+      'var(--muted-foreground)',
+    );
+    expect(lightTokens.get('--session-continuation-color')).toBe(
+      'var(--muted-foreground)',
+    );
+    for (const [state, chip] of [
+      ['Approval', '.sessionAttention'],
+      ['Question', '.sessionAttentionUserInput'],
+    ]) {
+      for (const selector of [
+        `.session${state}Dot`,
+        chip,
+        `.collapsedSessionStatus${state}`,
+      ]) {
+        expect(declsOf(selector).get('color')).toBe(
+          `var(--session-${state.toLowerCase()}-color)`,
+        );
+      }
+    }
+    expect(declsOf('.sessionAttention').get('background')).toContain(
+      'currentColor',
+    );
+    expect(declsOf('.sessionStatusDot').has('--session-background-color')).toBe(
+      false,
+    );
   });
 
-  it('keeps the running and active-work status dot on the success token', () => {
+  it('aligns running icons and collapsed parent running badges on the session running blue token and softens Recent badges', () => {
     let baseColor: string | undefined;
     let runningColor: string | undefined;
     let baseOrder = -1;
@@ -252,9 +289,43 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       }
     });
 
-    expect(baseColor).toMatch(/^var\(\s*--agent-blue-500(?:\s*,|\s*\))/);
-    expect(runningColor).toMatch(/^var\(\s*--success-color(?:\s*,|\s*\))/);
+    expect(baseColor).toMatch(/^var\(\s*--session-running-color(?:\s*,|\s*\))/);
+    expect(runningColor).toMatch(
+      /^var\(\s*--session-running-color(?:\s*,|\s*\))/,
+    );
     expect(runningOrder).toBeGreaterThan(baseOrder);
+
+    const treeRunning = declsOf(
+      ".sessionTreeToggle[data-child-status='running']",
+    );
+    expect(treeRunning.get('color')).toContain('--session-running-color');
+    expect(treeRunning.get('color')).not.toContain('--success-color');
+    expect(sidebarCss).toMatch(
+      /\.sessionTreeToggle\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s+svg\s*\{[^}]*stroke-width:\s*2\.2;[^}]*animation:\s*sidebarSpin/,
+    );
+    expect(mediaText(/prefers-reduced-motion: reduce/)).toMatch(
+      /\.sessionTreeToggle\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s+svg\s*\{[^}]*animation:\s*none;/,
+    );
+
+    for (const badge of [
+      'sessionAttention',
+      'sessionContinuation',
+      'sessionRetryingBadge',
+      'sessionErrorBadge',
+      'sessionBackgroundBadge',
+    ]) {
+      expect(
+        declsOf(`.sessionSecondaryMeta .${badge}`).get('min-height'),
+        `.sessionSecondaryMeta .${badge} aligns to secondary-meta height`,
+      ).toBe('var(--session-secondary-meta-height)');
+    }
+
+    expect(sidebarCss).toMatch(
+      /\.sidebar\s+\[data-testid='recent-sessions'\]\s+:is\([^)]*\.sessionAttention[^)]*\.sessionContinuation[^)]*\.sessionRetryingBadge[^)]*\.sessionErrorBadge[^)]*\)\s*\{[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\s+\[data-testid='recent-sessions'\]\s+\.sessionRow:not\(\.detailedRow\)\s+:is\([^)]*\.sessionAttention[^)]*\)\s*\{[^}]*padding-inline:\s*2px;/,
+    );
   });
 
   it('hides the trailing markers whenever the overlay is revealed', () => {
@@ -262,6 +333,8 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       'sessionGitIcon',
       'sessionLoading',
       'sessionAttention',
+      'sessionRetryingBadge',
+      'sessionErrorBadge',
       'sessionSourceIcon',
     ]) {
       expect(sidebarCss).toMatch(
@@ -399,8 +472,12 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       /\.sessionRow\s+\.sessionStatusSlot\s*\{[^}]*pointer-events:\s*none;/,
     );
     const toggle = declsOf(`${WIDE} ${ROW} .sessionTreeToggle`);
-    expect(toggle.get('min-height')).toBe('28px');
-    expect(toggle.get('min-width')).toBe('38px');
+    expect(toggle.get('min-height')).toBe('var(--sidebar-touch-target)');
+    expect(toggle.get('min-width')).toBe('var(--sidebar-touch-target)');
+    const more = declsOf('.sidebar.mobileOpen .showAllSessions');
+    expect(more.get('width')).toBe('calc(100% - 30px)');
+    expect(more.get('padding')).toBe('8px 0');
+    expect(more.has('margin')).toBe(false);
     expect(
       declsOf(`${ACTION_SHEET} ${ROW} .sessionMetaSlot`).get(
         'padding-inline-end',
@@ -520,6 +597,17 @@ describe('WebShellSidebar more-menu stylesheet', () => {
       /\.moreMenu \.footerButtonLabel,\s*\.moreMenu \.collapseButton > span\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;[^}]*text-align:\s*start;/,
     );
   });
+
+  it('highlights active built-in view rows, hides empty portal slots, and keeps desktop meta as a compact row', () => {
+    expect(sidebarCss).toContain(
+      ".moreMenu .collapseButton[aria-current='page']",
+    );
+    expect(sidebarCss).toContain('.moreMenu .footerVersion > div:empty');
+    expect(sidebarCss).toContain('.moreMenu .moreBridgeSection > div:empty');
+    expect(sidebarCss).toMatch(
+      /\.moreMenu:not\(\.navigationSheet\)\s*\.footerVersion\s*\{[^}]*flex-direction:\s*row;[^}]*justify-content:\s*space-between;/,
+    );
+  });
 });
 
 it('scopes custom active styles and excludes disabled rail buttons from hover', () => {
@@ -626,7 +714,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 430px drawer',
@@ -637,7 +725,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 390px drawer (narrow, not ultra-narrow)',
@@ -648,7 +736,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 320px drawer (narrow, not ultra-narrow)',
@@ -659,7 +747,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'fine-pointer 1280px docked',
@@ -681,7 +769,7 @@ describe('session tree toggle cascade', () => {
         ultraNarrow: false,
         actionSheet: true,
       },
-      '28px',
+      'var(--sidebar-touch-target)',
     ],
     [
       'coarse 260px ultra-narrow drawer',
@@ -726,7 +814,7 @@ describe('session tree toggle cascade', () => {
     );
     // Both bands must actually be exercised, or the table proves nothing.
     expect(Object.values(resolved)).toContain('24px');
-    expect(Object.values(resolved)).toContain('28px');
+    expect(Object.values(resolved)).toContain('var(--sidebar-touch-target)');
   });
 });
 
@@ -823,5 +911,64 @@ describe('detailed row branch badge truncation', () => {
         ' ',
       ),
     ).not.toContain(prHoverSelector);
+  });
+  it('R12-2: the detailed action-sheet row track grows with the touch toggle', () => {
+    // The toggle is grown to the touch target under this exact scope; a fixed
+    // 28px first track would let the 40px pill overflow onto the row divider
+    // and the secondary line. Pin the track to the same token, not a literal.
+    const scope = `${ACTION_SHEET}:not([data-ultra-narrow])`;
+    const toggle = declsOf(
+      `${scope} .sessionRow:not(.archivedRow) .sessionTreeToggle`,
+    );
+    expect(toggle.get('min-height')).toBe('var(--sidebar-touch-target)');
+    const row = declsOf(`${scope} .detailedRow:has(.sessionTreeToggle)`);
+    expect(row.get('grid-template-rows')).toBe(
+      'var(--sidebar-touch-target) 28px',
+    );
+    const badgeRow = declsOf(
+      `${scope} .detailedRow:has(.sessionTreeToggle):has([data-web-shell-pr-badge])`,
+    );
+    expect(badgeRow.get('grid-template-rows')).toBe(
+      'var(--sidebar-touch-target) 36px',
+    );
+    expect(
+      declsOf(
+        `${scope} .detailedRow:has(.sessionTreeToggle) .sessionStatusSlot`,
+      ).get('top'),
+    ).toBe('calc(var(--sidebar-touch-target) / 2)');
+  });
+});
+
+describe('background status tag stylesheet contract', () => {
+  it('pins the trailing grid column rules for :has(.sessionBackgroundTag)', () => {
+    expect(
+      declsOf('.sessionRow.detailedRow:has(.sessionBackgroundTag)').get(
+        'grid-template-columns',
+      ),
+    ).toBe('minmax(0, 1fr) auto auto auto');
+    expect(
+      declsOf('.detailedRow:has(.sessionBackgroundTag) .sessionMetaSlot').get(
+        'grid-column',
+      ),
+    ).toBe('4');
+  });
+
+  it('scales the tag box and typography with --web-shell-font-scale', () => {
+    const tag = declsOf('.sessionBackgroundTag');
+    expect(tag.get('font-size')).toBe('var(--web-shell-text-3xs, 10px)');
+    expect(tag.get('height')).toBe(
+      'calc(16px * var(--web-shell-font-scale, 1))',
+    );
+  });
+
+  it('derives the warning pill text and tint from one bare token', () => {
+    // Two different fallbacks for the same token let the text and its tint
+    // diverge once a host omits --warning-color. The sibling card pill uses the
+    // bare token, so this rule follows it rather than a second convention.
+    const tag = declsOf('.sessionBackgroundTag');
+    expect(tag.get('color')).toBe('var(--warning-color)');
+    expect(tag.get('background')).toBe(
+      'color-mix(in srgb, var(--warning-color) 15%, transparent)',
+    );
   });
 });

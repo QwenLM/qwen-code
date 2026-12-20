@@ -118,13 +118,16 @@ bundles; the aliases of `packages/cli/vitest.config.ts`; and the loader that
 the CLI tests nor a dev run need a build of the package. The scripts tests alias
 it to its source as well: the CI lane for a Java-only change runs a scripts
 suite that loads serve modules and builds no package. Its own `tsconfig.json`
-copies the core and `acp-bridge` entries of `packages/cli/tsconfig.json`, so a
-core or bridge module resolves to the same file from either package and the
-bundle holds one copy of it; when those entries change, both files change
-together. `scripts/tests/core-subpath-exports-resolution.test.js` bundles the
-core subpaths from the package as it does from the CLI, and fails when one
-resolves to core's build output. The package's own tests read core and the
-bridge from source, so they need no build either.
+copies the core, `acp-bridge` and SDK entries of `packages/cli/tsconfig.json`,
+so a core, bridge or SDK module resolves to the same file from either package
+and the bundle holds one copy of it; when those entries change, both files
+change together. `scripts/tests/core-subpath-exports-resolution.test.js`
+bundles the core subpaths from the package as it does from the CLI, and fails
+when one resolves to core's build output. The package's own tests read core,
+the bridge and the SDK from source. The ones that load the SDK's daemon
+modules or the HTML templates also need the builds of the SDK's protocol
+package and the web templates, as they did in the CLI; the others need no
+build either.
 
 `packages/settings` (`@qwen-code/settings`) holds the settings layer and is set
 up the same way: private, bundled into the CLI, no root entry, and read from
@@ -173,6 +176,10 @@ cut along that line:
   the re-export: an open pull request's edit to the module conflicts there
   instead of following the move, and its author carries the edit to the new
   path.
+- A module that only tests import outside serve, and that open pull requests
+  edit, leaves no re-export: the move points those tests at the new path, and
+  git carries the pull requests' edits along the rename. On 2026-12-17 eight
+  open pull requests edited `i18n/mustTranslateKeys.ts`, which moved this way.
 - A `vi.mock` names the module's real location. A mock of a re-export file does
   not reach code that imports the real module: that code runs the real
   implementation, and a test that mocked it only to keep side effects out still
@@ -187,7 +194,14 @@ cut along that line:
   moves unchanged: from there it finds the Mem0 runtime through a marker at the
   repository root, and its interpreter is `process.execPath` from both places.
   A module that reads the nearest `package.json`, as `utils/package.ts` does,
-  would read the new package's manifest, so it does not move unchanged.
+  would read the new package's manifest, so it does not move unchanged. The
+  modules that move take what they read there from the host instead: the host
+  interface supplies the version and the default container image, the CLI
+  installs its host at its entry points, and the bundle defines both values at
+  build time for serve's default host.
+  `i18n/index.ts` finds its built-in locales beside itself and moves unchanged
+  with them: the package build copies them beside serve's compiled module, and
+  the bundle and the npm package take them from the new path.
 - No collecting entry point under `packages/serve/src/support`, so the static
   closure of the serve fast path does not grow.
 - Moved code and its tests import core from the module that defines a symbol,

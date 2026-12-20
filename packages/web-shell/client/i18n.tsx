@@ -3,9 +3,11 @@ import { MANAGED_LIFECYCLE_MESSAGES_EN } from './components/managed/managed-life
 import { plural } from './utils/plural.js';
 import { ACTIVITY_MESSAGES_EN } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_EN } from './components/message-deletion-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_EN } from './components/turn-bookmarks-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
+import { COMPOSER_COMPRESSION_STRIP_MESSAGES_EN } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_EN } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_EN } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_EN } from './trajectory/filter-messages.js';
@@ -21,9 +23,12 @@ import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
+import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compression-ux-messages.js';
+import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { BACKGROUND_STATUS_MESSAGES_EN } from './components/background-status-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
@@ -40,13 +45,16 @@ import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN } from './components/managed
 import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
+import { WORKSPACE_PRS_S4_MESSAGES_EN } from './components/dialogs/workspace-prs-s4-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
+import { WATCH_FIX_CHECK_MESSAGES_EN } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
+import { CHANNELS_HUB_MESSAGES_EN } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import { OAUTH_SESSION_MESSAGES_EN } from './components/oauth-session-messages.js';
@@ -205,6 +213,12 @@ const EN: Messages = {
     'HTTP is unencrypted. Use this address on a trusted network; HTTPS pages require an HTTPS endpoint.',
   'remoteAccess.encrypted':
     'This endpoint uses HTTPS. The client must trust its certificate.',
+  'remoteAccess.certificateSubject': 'Subject',
+  'remoteAccess.certificateIssuer': 'Issuer',
+  'remoteAccess.certificateFingerprint': 'SHA-256 fingerprint',
+  'remoteAccess.certificateValidTo': 'Valid until',
+  'remoteAccess.certificateTrust':
+    'For a private CA certificate, trust its issuing root CA on the browser machine (for example mkcert’s rootCA.pem), accept the certificate once when opening this address, or front the daemon with a trusted HTTPS proxy.',
   'remoteAccess.advanced': 'Advanced connection settings',
   'remoteAccess.port': 'Port (blank uses the current server port)',
   'remoteAccess.origins': 'Additional page origins (one per line)',
@@ -214,6 +228,12 @@ const EN: Messages = {
   'remoteAccess.copied': 'Copied.',
   'remoteAccess.copyFailed':
     'Could not copy. Reveal and select the value to copy it manually.',
+  'remoteAccess.rejectedOrigins': 'Blocked page origins',
+  'remoteAccess.rejectedOriginsHint':
+    'Allowing an origin applies the new origin allowlist and disconnects existing remote connections.',
+  'remoteAccess.rejectedOriginCount': (v) =>
+    `Blocked attempts: ${v?.count ?? 0}`,
+  'remoteAccess.allowOrigin': 'Allow',
 
   'capacityChoice.persistenceUnconfirmed':
     'Saving the last interrupted turn could not be confirmed.',
@@ -737,6 +757,15 @@ const EN: Messages = {
   'gitMode.worktreeDesc':
     'Creates an isolated copy when you send your first message',
   'gitMode.confirmBranch': 'Create branch',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'gitMode.worktreeBaseRefLabel': 'Base ref',
+        'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+        'gitMode.worktreeHint':
+          'Optional — empty base uses current HEAD; empty branch stays detached',
+        'gitMode.confirmWorktree': 'Create worktree',
+      }),
   'gitMode.resetToCurrent': 'Reset to current branch',
   'gitLog.title': 'History',
   'gitLog.subtitle': (v) => `${v?.count ?? 0} commits`,
@@ -843,6 +872,14 @@ const EN: Messages = {
   'sessionsOverview.bindPrFailed': 'Bind PR failed',
   'sessionsOverview.bindPrUnavailable':
     'This workspace is not a git repository, so PR numbers cannot be looked up. Paste the full PR URL instead.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sessionsOverview.boundPrsLabel': 'Bound PRs',
+        'sessionsOverview.unbindPrAction': (v) =>
+          `Remove PR #${v?.number ?? ''}`,
+        'sessionsOverview.unbindPrFailed': 'Unbind PR failed',
+      } satisfies Messages)),
   'workspace.paneLabel': (v) => `Workspace: ${v?.['name'] ?? ''}`,
   'about.auth': 'Auth',
   'about.baseUrl': 'Base URL',
@@ -1837,6 +1874,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'The server or proxy refused the request (HTTP 403). Check its access rules, Host policy, and allowed page origins.',
   'daemon.connection.mixedContent':
     'This HTTPS page cannot connect to a remote HTTP daemon. Use an HTTPS address for the remote service.',
+  'daemon.connection.copyOrigin': 'Copy page origin',
+  'daemon.connection.copyOriginCopied': 'Copied',
+  'daemon.connection.copyOriginFailed': 'Copy failed. Copy it manually.',
   'daemon.connection.setup': 'Remote connection setup',
   'daemon.connection.pageOrigin': "This page's origin",
   'daemon.connection.setupCommand':
@@ -2506,6 +2546,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'A background fix was left behind — the next round redoes it',
   'autofixPrWatches.phase.watching': 'Watching',
   'autofixPrWatches.phase.idle': 'Not checked recently',
+  'autofixPrWatches.health.initializing': 'First round',
+  'autofixPrWatches.health.watching': 'Watching',
+  'autofixPrWatches.health.fixing': 'Fixing',
+  'autofixPrWatches.health.stalled': 'Interrupted',
+  'autofixPrWatches.health.degraded': 'Degraded',
+  'autofixPrWatches.health.needs_human': 'Needs your decision',
+  'autofixPrWatches.health.paused': 'Paused',
+  'autofixPrWatches.health.completed': 'Completed',
+  'autofixPrWatches.manualRecovery':
+    'Cannot resume here. Check this PR and its schedule in the original session before resuming.',
   'autofixPrWatches.pushes': (v) => `Pushes ${v?.count ?? 0}/${v?.max ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `Last check ${v?.when ?? ''}`,
   'autofixPrWatches.neverChecked': 'Not checked yet',
@@ -2539,6 +2589,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to stop this watch`,
   'autofixPrWatches.resumeFailed': 'Could not resume the watch',
   'autofixPrWatches.startFailed': 'Could not start /autofix-pr',
+  'autofixPrWatches.fleetPaused': 'All PR watches are paused.',
   'autofixPr.action.resume': 'Resume',
   'autofixPr.action.resumeHint': (v) =>
     `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,
@@ -2681,6 +2732,29 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Live page. Opening a link from an earlier message shows its current content, not a saved version.',
   'webPreview.invalidUrl':
     'Use a separate HTTP/HTTPS development address with a hostname or IPv4 address, without login credentials. Web Shell and daemon addresses cannot be previewed.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'webPreview.inspect': 'Inspect',
+        'webPreview.inspectHint':
+          'Click any element in the preview to send its selector and HTML to chat',
+        'webPreview.inspectLoopbackOnly':
+          'Inspect is available for local loopback development servers (localhost / 127.0.0.1)',
+        'webPreview.inspectActive':
+          'Inspect mode active — click an element to send it to chat (Shift+click to pick multiple, Esc to cancel).',
+        'webPreview.diagnostics': 'Console',
+        'webPreview.diagnosticsHint':
+          'Capture console errors and runtime exceptions from this preview',
+        'webPreview.diagnosticsEmpty':
+          'No console warnings or runtime errors captured yet.',
+        'webPreview.sendDiagnostics': 'Send to chat',
+        'webPreview.clearDiagnostics': 'Clear captured diagnostics',
+        'webPreview.bridgeFailed':
+          'Could not start the local preview inspector bridge.',
+        'webPreview.stopCapture': 'Stop capture',
+        'webPreview.stopCaptureHint':
+          'Revoke the inspector bridge session and return to the direct preview',
+      } satisfies Messages)),
   'terminal.title': 'Terminal',
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>
@@ -2815,7 +2889,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.more': 'More',
   'sidebar.navigation': 'Main navigation',
   'sidebar.toggleMenu': 'Toggle menu',
-  'sidebar.newChat': 'New chat',
   'sidebar.newTask': 'New session',
   'sidebar.overloadPaused': 'System overloaded — new tasks paused',
   'sidebar.overloadDetail': (v) =>
@@ -3152,6 +3225,18 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.renameAiSuggestEmpty': 'Not enough conversation to generate a title',
   'sidebar.renameAiSuggestTooLarge':
     'Conversation is too large to generate a title',
+  'sidebar.renameAiSuggestNoModel':
+    'No fast model is available. Configure one in model settings, then try again.',
+  'sidebar.renameAiSuggestRateLimited':
+    'The fast model is rate limited or out of quota. Try again later or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestAuthError':
+    'The fast model rejected authentication. Check its API key or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestNetworkError':
+    'Could not reach the fast model endpoint. Check the network or endpoint and try again.',
+  'sidebar.renameAiSuggestTimeout':
+    'The fast model timed out. Try again or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestInvalidResponse':
+    'The fast model returned an unusable response. Try again or choose another fast model in model settings.',
   'sidebar.renameAiSuggestFailed': 'Failed to generate title',
   'sidebar.deleteFailed': 'Failed to delete session',
   'sidebar.newSessionFailed': 'Failed to create a new session',
@@ -3162,8 +3247,18 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Open another chat first to delete the current no-workspace session',
   'sidebar.deleteConfirmDescription': (v) =>
     `Delete "${v?.['name'] ?? ''}"? This cannot be undone.`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.deleteConfirmWorktreeHint':
+          'Managed worktrees are removed automatically when clean; worktrees with uncommitted changes stay on disk.',
+      }),
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `Retrying (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': 'Active work',
   'sidebar.activityUnknown': 'Background activity unknown',
   'sidebar.waitingForApproval': 'Waiting for approval',
@@ -3171,6 +3266,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.sessionPr': (v) => `Pull Request #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `Pull Request #${v?.number ?? ''} (${v?.count ?? 0} total)`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `Open pull request #${v?.number ?? ''} on GitHub`,
   'sidebar.sessionGoal': (v) =>
     `Goal: ${v?.status ?? ''} — ${v?.objective ?? ''}`,
   'sidebar.sessionPrStateMerged': 'Merged',
@@ -3251,6 +3348,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.cleared': 'Queue cleared.',
   'queue.deleteTip': 'Remove from queue',
   'queue.editTip': 'Remove from queue and edit again',
+  'queue.shellEdit': 'Edit shell command',
+  'queue.shellEditTip': 'Remove from queue and fill into the input',
+  'queue.shellDelete': 'Remove shell command',
+  'queue.shellDeleteTip': 'Remove this queued shell command',
+  'shellHistory.quickLabel': 'Recent shell commands',
+  'shellHistory.quickHint': 'Click to fill into the input for editing',
   'queue.submitting': 'Submitting...',
   'queue.midTurnQueued': 'Queued...',
   'queue.serverQueued': 'Queued on server...',
@@ -3338,6 +3441,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.peerProcess': (v) => `Process (${v?.who ?? ''})`,
   'background.source': 'Source',
   'background.pending': 'Awaiting processing',
+  'background.pendingCompact': 'Pending',
   'background.rounds.shell': (v) => `${v?.count ?? 0} background shell rounds`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} monitor rounds`,
   'background.rounds.agent': (v) => `${v?.count ?? 0} background agent rounds`,
@@ -3522,10 +3626,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'No workspace is available yet to show pull requests for.',
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
-  'prCommand.usage': 'Usage: /pr <number | url>',
+  'prCommand.usage':
+    'Usage: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.noneBound': 'No PRs bound to this session.',
   'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
-  'prCommand.invalidRef': 'Invalid PR reference. Usage: /pr <number | url>',
+  'prCommand.invalidRef':
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.resolveFailed': (v) =>
     `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
   'prCommand.ghUnavailable':
@@ -3537,6 +3643,22 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'prCommand.bindFailed': (v) => `Failed to bind PR #${v?.number ?? ''}.`,
   'prCommand.bindFailedWithMessage': (v) =>
     `Failed to bind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'prCommand.unbound': (v) =>
+          `Unbound PR #${v?.number ?? ''} from this session: ${v?.url ?? ''}`,
+        'prCommand.notBound': (v) =>
+          `PR #${v?.number ?? ''} is not bound to this session.`,
+        'prCommand.urlMismatch': (v) =>
+          `PR #${v?.number ?? ''} is bound to a different URL on this session: ${v?.url ?? ''}`,
+        'prCommand.unbindFailed': (v) =>
+          `Failed to unbind PR #${v?.number ?? ''}.`,
+        'prCommand.unbindFailedWithMessage': (v) =>
+          `Failed to unbind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+        'prCommand.unbindUnsupported':
+          'This daemon does not support unbinding pull requests.',
+      } satisfies Messages)),
   'prCommand.readFailed': 'Could not read the PR bindings for this session.',
   'prCommand.attachmentsUnsupported': 'Remove attachments before /pr.',
   'local.agents': 'Manage subagents',
@@ -4571,6 +4693,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.unknown':
     'Context usage has not been observed for this session yet.',
   ...TOKEN_USAGE_MESSAGES_EN,
+  ...COMPOSER_COMPRESSION_STRIP_MESSAGES_EN,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_EN,
   ...CHANNEL_EVENTS_MESSAGES_EN,
   'trajectory.title': 'Trajectory',
@@ -4695,6 +4818,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.disconnected': 'Disconnected',
   'stream.cancel': 'esc to cancel',
   'stream.cancelArmed': 'Press Esc again to stop',
+  'stream.retryNow': 'Retry now',
+  'stream.retryStatus': (v) =>
+    `Retrying ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `Retrying attempt ${v?.attempt ?? 0} of ${v?.maxRetries ?? 0} in ${v?.remaining ?? '0s'}`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);
@@ -4932,6 +5060,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'userMessage.edit': 'Edit message',
   'message.moreActions': 'More message actions',
   ...MESSAGE_DELETION_MESSAGES_EN,
+  ...TURN_BOOKMARKS_MESSAGES_EN,
   'userMessage.editSubmit': 'Send',
   'userMessage.editSending': 'Sending…',
   'userMessage.editBusy': 'Wait for the current turn to finish before editing.',
@@ -5984,6 +6113,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_REGISTRATION_MESSAGES_EN,
   ...ARTIFACT_LIBRARY_MESSAGES_EN,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
+  ...CONTEXT_COMPRESSION_UX_MESSAGES_EN,
+  ...MANAGED_DELIVERABLES_MESSAGES_EN,
   ...MANAGED_MCP_MESSAGES_EN,
   ...MANAGED_EXTENSION_MESSAGES_EN,
   ...TRAJECTORY_EXECUTION_MESSAGES_EN,
@@ -5992,6 +6123,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
   ...SESSION_STACK_MESSAGES_EN,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : BACKGROUND_STATUS_MESSAGES_EN),
   ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...OAUTH_SESSION_MESSAGES_EN,
@@ -6009,13 +6143,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_PRS_S1_MESSAGES_EN,
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
+  ...WORKSPACE_PRS_S4_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,
+  ...WATCH_FIX_CHECK_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
   ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
+  ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
 };
 

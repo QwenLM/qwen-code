@@ -48,12 +48,33 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/inbox/conversation-model.ts',
+    {
+      reason:
+        'Anthropic proxy compatibility sends the build-injected CLI version in the claude-cli User-Agent, mirroring the Anthropic content generator client identity; the value is a read-only process-scoped version string.',
+      accesses: {
+        'key:CLI_VERSION': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/memory-import.ts',
     {
       reason:
         'Import refuses process-global legacy memory path overrides because native memory readers still consume them, even if a runtime overlay clears them.',
       accesses: {
         'computed:key': 1,
+      },
+    },
+  ],
+  [
+    'packages/cli/src/serve/hosted-deliverable-publisher.ts',
+    {
+      reason:
+        'Session deliverables are a deployment-owned capability: the record_artifact opt-in and the per-deliverable content byte cap are process-scoped defaults, each read only as the fallback when the Workspace supplies no explicit value, and the cap is clamped to MANAGED_DELIVERABLE_MAX_TOTAL_BYTES.',
+      accesses: {
+        'key:QWEN_MANAGED_AGENT_DELIVERABLE_MAX_CONTENT_BYTES': 1,
+        'key:QWEN_MANAGED_AGENT_RECORD_ARTIFACT_ENABLED': 1,
       },
     },
   ],
@@ -139,6 +160,20 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'The packaged finished-before-commit fault arm sets QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT=<sessionId> on the Harness generation that must crash, so the turn holds after its stream Finished marker is durable but before the assistant output commits. Test-only, read once and fires once.',
       accesses: {
         'key:QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT': 1,
+      },
+    },
+  ],
+  [
+    'packages/cli/src/serve/hosted-settings-cache.ts',
+    {
+      reason:
+        'Hosted Harness settings caching validates the process-scoped settings root overrides (QWEN_HOME, QWEN_RUNTIME_DIR, QWEN_CODE_SYSTEM_SETTINGS_PATH, QWEN_CODE_SYSTEM_DEFAULTS_PATH) and snapshots any $VAR/${VAR} placeholders referenced in the loaded system/user settings, mirroring loadSettings() which resolves placeholders against the daemon process environment.',
+      accesses: {
+        'computed:name': 2,
+        'key:QWEN_CODE_SYSTEM_DEFAULTS_PATH': 1,
+        'key:QWEN_CODE_SYSTEM_SETTINGS_PATH': 1,
+        'key:QWEN_HOME': 1,
+        'key:QWEN_RUNTIME_DIR': 1,
       },
     },
   ],
@@ -373,6 +408,16 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/managed-local-state.ts',
+    {
+      reason:
+        'Opening the launcher-owned Managed local state directory locates git via host PATH with an otherwise scrubbed environment to verify that an ambient $HOME/.git or ~/.qwen/.git repository does not track the private data directory.',
+      accesses: {
+        'key:PATH': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-local-serve.ts',
     {
       reason:
@@ -476,6 +521,26 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         'The fixture launches a real Runtime worker CLI child and builds its environment from a snapshot of the test process environment minus VITEST_*; unlike the *.test.ts cases it was extracted from, this file is inside the scanned roots.',
       accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/__tests__/server-session-fixture.ts',
+    {
+      reason:
+        'Session list and transcript tests isolate QWEN_RUNTIME_DIR per test and restore or delete it during teardown.',
+      accesses: { 'key:QWEN_RUNTIME_DIR': 4 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/__tests__/server-test-fixture.ts',
+    {
+      reason:
+        'The serve fixture saves and overrides QWEN_HOME and QWEN_RUNTIME_DIR for suite isolation, then restores or deletes each key during teardown.',
+      accesses: {
+        'key:QWEN_HOME': 2,
+        'key:QWEN_RUNTIME_DIR': 2,
+        'computed:key': 2,
+      },
     },
   ],
   [
@@ -630,6 +695,18 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:no_proxy': 2,
         whole: 6,
       },
+    },
+  ],
+  [
+    'packages/cli/src/serve/execution-sandbox/guards.ts',
+    {
+      reason:
+        'The execution-sandbox startup gate and its runtime re-check resolve ' +
+        'LSP opt-in through the shared helper, passing the process ' +
+        'environment so a daemon cannot certify a sandbox boot that would ' +
+        'still start language servers; only the process-scoped opt-in and ' +
+        'kill-switch keys are read.',
+      accesses: { whole: 2 },
     },
   ],
   [

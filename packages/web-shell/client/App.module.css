@@ -19,6 +19,15 @@
   --accent-orange: #ff8a2a;
   --accent-yellow: #f6c431;
   --accent-green: #69c987;
+  /* Session status defaults (dark-tuned fallback when mounted without an
+     explicit theme class; `.themeDark` and `.themeLight` override below). */
+  --session-approval-color: #fb923c;
+  --session-question-color: #fbbf24;
+  --session-retrying-color: #f59e0b;
+  --session-error-color: #f87171;
+  --session-running-color: #60a5fa;
+  --session-background-color: #2dd4bf;
+  --session-continuation-color: var(--muted-foreground);
   /* Execution-status palette — one mapping shared by the plan graph, the
      workflow inspector, and the cockpit header so a status reads the same
      colour wherever it appears. Derived from the per-theme tokens above, so a
@@ -537,6 +546,13 @@
   --success-color: #48bb78;
   --warning-color: #ecc94b;
   --error-color: #fc8181;
+  --session-approval-color: #fb923c;
+  --session-question-color: #fbbf24;
+  --session-retrying-color: #f59e0b;
+  --session-error-color: #f87171;
+  --session-running-color: #60a5fa;
+  --session-background-color: #2dd4bf;
+  --session-continuation-color: var(--muted-foreground);
   --streaming-label-color: #b794f4;
   --agent-logo-gradient: linear-gradient(
     90deg,
@@ -619,6 +635,13 @@
   --success-color: #1f7a3a;
   --warning-color: #8a5a00;
   --error-color: #c0362c;
+  --session-approval-color: #c2410c;
+  --session-question-color: #b45309;
+  --session-retrying-color: #b45309;
+  --session-error-color: #dc2626;
+  --session-running-color: #2563eb;
+  --session-background-color: #0d9488;
+  --session-continuation-color: var(--muted-foreground);
   --streaming-label-color: #7b4ab8;
   --agent-logo-gradient: linear-gradient(
     90deg,
@@ -880,12 +903,33 @@
   position: relative;
 }
 
+@media (max-width: 600px) {
+  .chatViewWrap {
+    --chat-gutter: 12px;
+    --chat-shell-width: calc(
+      var(--chat-responsive-content-width) + 2 * var(--chat-gutter)
+    );
+    --chat-regular-shell-width: var(--chat-shell-width);
+  }
+}
+
+.themeLight
+  .compactCodeHeaders
+  [data-assistant-body]
+  [data-selection-code-language]:not([data-selection-code-language='mermaid']) {
+  border-color: color-mix(in srgb, var(--border) 40%, transparent);
+
+  & > [data-selection-copy-ignore] {
+    min-height: 24px;
+    padding-block: 2px;
+  }
+}
+
 .footer {
   position: relative;
   width: min(100%, var(--chat-shell-width));
   margin: 0 auto;
-  padding-right: 20px;
-  padding-left: 20px;
+  padding-inline: var(--chat-gutter, 20px);
   flex-shrink: 0;
   transition: width 320ms ease;
 }
@@ -1162,7 +1206,8 @@
   flex-shrink: 0;
   margin: 0 auto;
   width: min(100%, var(--chat-regular-shell-width, 1040px));
-  padding: 4px 20px calc(4px + var(--web-shell-collapsed-composer-inset, 0px));
+  padding: 4px var(--chat-gutter, 20px)
+    calc(4px + var(--web-shell-collapsed-composer-inset, 0px));
 }
 
 @media (max-width: 280px) {
@@ -1416,8 +1461,7 @@
   order: 2;
   width: min(100%, var(--chat-shell-width));
   margin: 0 auto;
-  padding-right: 20px;
-  padding-left: 20px;
+  padding-inline: var(--chat-gutter, 20px);
 }
 
 .appChatEmpty[data-compact-sidebar]
@@ -1429,8 +1473,7 @@
   justify-content: center;
   width: min(100%, var(--chat-shell-width));
   margin: 0 auto;
-  padding-right: 20px;
-  padding-left: 20px;
+  padding-inline: var(--chat-gutter, 20px);
 }
 
 .appChatEmpty[data-compact-sidebar] .chatViewWithWelcomeMiddle .customFooter {
@@ -1441,8 +1484,7 @@
   justify-content: center;
   width: min(100%, var(--chat-shell-width));
   margin: 0 auto;
-  padding-right: 20px;
-  padding-left: 20px;
+  padding-inline: var(--chat-gutter, 20px);
 }
 .appChatEmpty[data-compact-sidebar] .desktopWelcomeFooter {
   display: none;
@@ -1589,6 +1631,48 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.queuedShellBadge {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
+  font-family: var(--font-mono);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 700;
+  line-height: 1;
+}
+
+.queuedShellCommandEdit {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.queuedShellCommandEdit:hover .queuedPromptText,
+.queuedShellCommandEdit:focus-visible .queuedPromptText {
+  text-decoration: underline;
+}
+
+.queuedShellCommandEdit:disabled {
+  cursor: default;
 }
 
 .queuedPromptImages {

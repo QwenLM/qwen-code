@@ -27,6 +27,8 @@ import type {
 } from './extension-status-types.js';
 import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonHostMemorySnapshot } from './host-memory-types.js';
+import type { DaemonHostResourceLimitsSnapshot } from './host-resource-limits-types.js';
+import type { DaemonTreeMemoryPressure } from './memory-pressure-types.js';
 import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
 
 export type {
@@ -44,6 +46,12 @@ import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
 import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
+import type { DaemonSessionRetryStatus } from './retry-status-types.js';
+export type {
+  DaemonSessionRetryStatus,
+  DaemonRetryStatusEventData,
+  DaemonRetryStatusEvent,
+} from './retry-status-types.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
 import type { DaemonSessionTurnIndexPageOptions } from './session-turn-chapter-types.js';
 import type {
@@ -51,8 +59,11 @@ import type {
   DaemonSessionShellTaskStatus,
 } from './task-runtime-types.js';
 import type { DaemonWorktreeInfo } from './worktree-types.js';
+import type { DaemonFollowupSuggestionData } from './events.js';
 
 export type {
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
@@ -580,10 +591,22 @@ export interface DaemonGitBranchesResult {
 
 export type {
   DaemonGitWorktree,
+  DaemonGitWorktreeArtifacts,
   DaemonGitWorktreeRemoveResult,
+  DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeTerminalPrState,
   DaemonGitWorktreesResult,
 } from './git-worktree-types.js';
+
+export type {
+  DaemonGitWorktreeStatusBatchAvailable,
+  DaemonGitWorktreeStatusBatchError,
+  DaemonGitWorktreeStatusBatchItem,
+  DaemonGitWorktreeStatusBatchRequest,
+  DaemonGitWorktreeStatusBatchUnavailable,
+  DaemonGitWorktreeStatusesResult,
+} from './git-worktree-status-types.js';
 
 /** Response from `POST /workspaces/:workspace/git/checkout` (2xx body). */
 export interface DaemonGitCheckoutResult {
@@ -777,6 +800,12 @@ export interface DaemonCapabilities {
    * additive to v=1; older v=1 daemons omit it.
    */
   qwenCodeVersion?: string;
+  /**
+   * Shell chosen by the daemon host for direct `!` command execution.
+   * Clients use it for shell-specific argument quoting; older daemons omit it
+   * and clients must not assume a shell quoting contract when it is absent.
+   */
+  shell?: 'bash' | 'powershell' | 'cmd';
   /**
    * Process-wide live-state polling interval in milliseconds. Older daemons
    * omit it; polling consumers should default to 5000 ms.
@@ -1217,7 +1246,7 @@ export interface DaemonStatusReport {
     loading?: boolean;
     /** Present when the daemon runtime failed to start. */
     error?: string;
-    sessions: { active: number };
+    sessions: { active: number; admissionInFlight?: number };
     permissions: { pending: number; policy: string };
     /**
      * Load-based fresh-session admission state. Additive — older daemons
@@ -1247,6 +1276,7 @@ export interface DaemonStatusReport {
     };
     diskSpace?: DaemonDiskSpaceSnapshot;
     hostMemory?: DaemonHostMemorySnapshot;
+    hostResources?: DaemonHostResourceLimitsSnapshot;
     channel: DaemonStatusChannelSnapshot;
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
     // widened to string to avoid coupling the wire type to the daemon's unions.
@@ -1416,6 +1446,12 @@ export interface DaemonStatusReport {
         heapRatio: number;
         heapLimitBytes: number;
       };
+      /**
+       * Additive process-tree pressure (root plus sampled ACP children).
+       * Present only when at least one child contributed a reading; absent on
+       * daemons predating #21008.
+       */
+      treePressure?: DaemonTreeMemoryPressure;
     };
     cleanup?: DaemonCleanupSnapshot;
     /** Optional daemon-process performance counters. */
@@ -1471,6 +1507,16 @@ export interface DaemonStatusReport {
   /** Present only when requested with `detail=full`. */
   full?: {
     sessions: DaemonStatusReportSession[];
+    /**
+     * Which workspace `full.workspace` diagnostics describe. Present only when
+     * requested with `?workspace=`; absent for the default primary read.
+     */
+    workspaceTarget?: {
+      id: string;
+      cwd: string;
+      displayName?: string;
+      primary: boolean;
+    };
     /** Additive; absent when reading full status from an older daemon. */
     acpMounts?: Array<{
       workspaceId: string | null;
@@ -1664,6 +1710,14 @@ export interface DaemonRestoredSession extends DaemonSession {
    * `GET /session/:id/artifacts`.
    */
   artifacts?: DaemonSessionArtifact[];
+  /**
+   * Persisted follow-up suggestion for the session's latest completed turn,
+   * embedded by newer daemons on idle `POST /session/:id/load` responses so
+   * returning, cold-loaded, and cross-tab clients can restore suggestions
+   * without re-running the model. Absent on older daemons, active turns, or
+   * sessions with no fresh persisted suggestion.
+   */
+  followupSuggestion?: DaemonFollowupSuggestionData;
   /** True when persisted replay could only be reconstructed partially. */
   partial?: true;
   /** Diagnostic for a partial persisted replay. */
@@ -1811,6 +1865,8 @@ export interface DaemonSessionSummary {
   lastUserPromptAt?: string;
   /** Persisted start time of the latest logical turn, independent of maintenance writes. */
   recencyAt?: string;
+  /** Derived ISO sort time for parents promoted by descendant activity. */
+  groupSortAt?: string;
   displayName?: string;
   titleSource?: 'manual' | 'auto';
   /** Id of the session that spawned this one (via `create_sub_session`), or
@@ -1850,6 +1906,8 @@ export interface DaemonSessionSummary {
     code?: string;
     errorKind?: string;
   };
+  /** Live model-retry backoff state; absent outside an active retry wait. */
+  retryStatus?: DaemonSessionRetryStatus;
   /** Present for live sessions in status and workspace-list responses. */
   pendingInteractions?: DaemonPendingInteraction[];
   isArchived?: boolean;
@@ -2056,6 +2114,8 @@ export type DaemonSessionGroupFilter =
   | (string & {});
 
 export interface DaemonSessionListPageOptions {
+  /** Rank active parents by descendant activity before paging. Requires session_parent_activity_sort. */
+  groupByParent?: boolean;
   /**
    * Ordering key. Archive time (`archivedAt`) and alphabetical (`alphabetical`)
    * require `session_archived_at_sort`, creation time requires
@@ -2131,6 +2191,7 @@ export interface DaemonSessionLiveState {
   /** Absent when talking to an older daemon. */
   activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
   backgroundTurn?: DaemonBackgroundTurn;
+  retryStatus?: DaemonSessionRetryStatus;
   hasRunningBackgroundTasks?: boolean;
   isWaitingForPermission: boolean;
   isWaitingForUserQuestion: boolean;
@@ -2231,6 +2292,8 @@ export interface DaemonUnarchiveSessionsResult {
 export interface SessionMetadataResult {
   displayName?: string;
   prs?: DaemonSessionPrInfo[];
+  /** Present when an `unbindPr` request removed a binding; omitted when nothing matched. */
+  unboundPr?: DaemonSessionPrInfo;
 }
 
 type OpenStringUnion<T extends string> = T | (string & {});
@@ -4545,6 +4608,8 @@ export interface DaemonSkillMutationResult {
 
 export type {
   DaemonSettingDescriptor,
+  DaemonFastModelDiagnostic,
+  DaemonFastModelIssue,
   DaemonWorkspaceSettingsStatus,
   DaemonWorkspaceSettingWriteOptions,
   DaemonSettingUpdateResult,
@@ -6507,7 +6572,13 @@ export type {
 
 export type {
   ManagedLocalLogSource,
+  ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsControlPlane,
+  ManagedLocalOpsControlPlaneDataSource,
+  ManagedLocalOpsControlPlaneJvm,
+  ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsRuntimeConfig,
   ManagedLocalOpsStatusResponse,
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';

@@ -463,11 +463,12 @@ class WorkspaceSessionRetentionMySqlIT {
     private ManagedAgentStore observingCompletion(CountDownLatch reachedPublicLock) {
         var observedJdbc = new ManagedSchemaJdbcTemplate(source) {
             @Override
-            public int update(String sql, org.springframework.jdbc.core.PreparedStatementSetter arguments) {
-                if (sql.startsWith("INSERT INTO ma_session")) {
+            public <T> List<T> query(String sql, org.springframework.jdbc.core.PreparedStatementSetter arguments,
+                    org.springframework.jdbc.core.RowMapper<T> rowMapper) {
+                if (sql.startsWith("SELECT is_publication_retention_registered FROM ma_session")) {
                     reachedPublicLock.countDown();
                 }
-                return super.update(sql, arguments);
+                return super.query(sql, arguments, rowMapper);
             }
         };
         return com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(observedJdbc, mapper, Clock.systemUTC(), ignored -> {},

@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -20,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Com
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Snapshot;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.session.UserMessageDispatcher;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,8 +50,11 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties = {
@@ -76,13 +81,15 @@ class ManagedUserMessageStoreTest {
     private RequestDigests digests;
     @Autowired
     private ManagedAgentStore store;
+    @Autowired
+    private UserMessageDispatcher dispatcher;
 
     private JdbcManagedUserMessageStore messages;
     private String session;
 
     @BeforeEach
     void setUp() {
-        session = agents.createSession(TENANT, "create-" + UUID.randomUUID(),
+        session = agents.createSession(TENANT, ACTOR, "create-" + UUID.randomUUID(),
                 "qwen-code", null, "queue", Map.of(), List.of()).sessionId();
         ManagedAgentService queueAgents = mock(ManagedAgentService.class);
         when(queueAgents.supportsUserMessageQueue()).thenReturn(true);
@@ -240,9 +247,9 @@ class ManagedUserMessageStoreTest {
             holder.setAutoCommit(false);
             com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository.lockPlacementDomain(holder, TENANT);
             try {
-                messages.startNext(TENANT, session, (tenant, actor, key, target, input) -> {
-                    var admission = store.insertTurnCommand(tenant, "queue-test", key, "digest", target,
-                            first.input(), "sha256:" + "0".repeat(64), actor);
+                messages.startNext(TENANT, session, (actorTenant, actorId, key, target, input) -> {
+                    var admission = store.insertTurnCommand(actorTenant, "queue-test", key, "digest", target,
+                            first.input(), "sha256:" + "0".repeat(64), actorId);
                     return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
                             target, admission.turnId(), "ACCEPTED", false);
                 });
@@ -254,6 +261,27 @@ class ManagedUserMessageStoreTest {
             assertThat(message.state()).isEqualTo("claimed");
             assertThat(message.turnId()).isNotBlank();
         });
+    }
+
+    @Test
+    void dispatchesQueuedMessagesOfALegacySessionWithoutAnOwnershipRow() {
+        String legacy = agents.createSession(TENANT, null,
+                "legacy-" + UUID.randomUUID(), "qwen-code", null, "legacy",
+                Map.of(), List.of()).sessionId();
+        Message first = messages.command(TENANT, ACTOR, legacy, "legacy-first",
+                submit("legacy")).messages().getFirst();
+        messages.startNext(TENANT, legacy, (actorTenant, actorId, key, target, input) -> {
+            var admission = store.insertTurnCommand(actorTenant,
+                    "queue-test", key, "digest", target, first.input(),
+                    "sha256:" + "0".repeat(64), actorId);
+            return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
+                    target, admission.turnId(), "ACCEPTED", false);
+        });
+        assertThat(messages.queryMessages(TENANT, ACTOR, legacy).messages())
+                .singleElement().satisfies(message -> {
+                    assertThat(message.state()).isEqualTo("claimed");
+                    assertThat(message.turnId()).isNotBlank();
+                });
     }
 
     @Test
@@ -510,7 +538,7 @@ class ManagedUserMessageStoreTest {
         store.beginOperation(TENANT, session, OperationKind.ARCHIVE, ACTOR, "archive", "digest");
         jdbc.update("UPDATE ma_user_message SET state = 'queued' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
         long beforeUnarchive = queueRevision(session);
-        store.beginSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", "digest", session, SessionMutationKind.UNARCHIVE);
+        store.beginSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", "digest", session, SessionMutationKind.UNARCHIVE, ACTOR);
         store.completeSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", session, SessionMutationKind.UNARCHIVE, null, null);
         assertThat(store.requireSession(TENANT, session).status()).isEqualTo("CLOSED");
         assertThat(state(queued)).isEqualTo("withdrawn");
@@ -612,6 +640,47 @@ class ManagedUserMessageStoreTest {
     }
 
     @Test
+    void disabledDispatcherLeavesQueueForAnotherReplicaToRepair() {
+        Message queued = command("queued", submit("queued")).messages().getFirst();
+        dispatcher.dispatch();
+        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isZero();
+
+        // A legacy close left a queued message in a session with no further lifecycle command.
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        dispatcher.dispatch();
+        assertThat(state(queued)).isEqualTo("queued");
+
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        UserMessageDispatcher repairing = new UserMessageDispatcher(messages, agents, harness);
+        repairing.dispatch();
+        assertThat(state(queued)).isEqualTo("withdrawn");
+
+        // retireClosed() alone produces the withdrawn row above; also pin the dispatch loop the
+        // repair replica exists to run: an ACTIVE session's queued message must reach
+        // submitTurn, not just collect the attempted() stamp from the dispatcher's finally.
+        session = agents.createSession(TENANT, ACTOR, "repair-dispatch-" + UUID.randomUUID(),
+                "qwen-code", null, "queue", Map.of(), List.of()).sessionId();
+        Message dispatchable = command("dispatchable", submit("dispatchable")).messages().getFirst();
+        ManagedAgentService dispatchAgents = mock(ManagedAgentService.class);
+        when(dispatchAgents.submitTurn(any(), any(), any(), any(), anyList())).thenAnswer(call -> {
+            String target = call.getArgument(3);
+            var admission = store.insertTurnCommand(TENANT, "queue-test", call.getArgument(2), "digest",
+                    target, dispatchable.input(), "sha256:" + "0".repeat(64), ACTOR);
+            return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
+                    target, admission.turnId(), "ACCEPTED", false);
+        });
+        new UserMessageDispatcher(messages, dispatchAgents, harness).dispatch();
+        assertThat(state(dispatchable)).isEqualTo("claimed");
+        verify(dispatchAgents).submitTurn(any(), any(), any(), eq(session), anyList());
+        // Pin attempted()'s fairness stamp too: readySessions() orders by last_dispatch_at, so
+        // dropping it would re-serve the first 32 queues every tick and starve the rest.
+        assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, session)).isNotZero();
+    }
+
+    @Test
     void compatibilitySweepBoundsSourceQueuesAdvancesAcrossEmptyAndMissingSessionsAndWraps() {
         Message active = command("active", submit("active")).messages().getFirst();
         for (int index = 0; index < 64; index++) {
@@ -656,25 +725,28 @@ class ManagedUserMessageStoreTest {
         };
         var sweep = new JdbcManagedUserMessageStore(observed, json, digests, mock(ManagedAgentService.class));
         sweep.retireClosed();
-        assertThat(stateReads).hasSize(32);
+        // Only the one Session in page 1 that actually has queued input locks ma_session; empty queues stay lock-free.
+        assertThat(stateReads).containsExactly(session);
         assertThat(queueRevision("legacy-closed")).isZero();
         jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
         sweep.retireClosed();
-        assertThat(stateReads).hasSize(64);
+        assertThat(stateReads).containsExactly(session);
         assertThat(queueRevision("legacy-closed")).isZero();
         sweep.retireClosed();
-        assertThat(stateReads).hasSize(66);
+        assertThat(stateReads).containsExactly(session, "legacy-closed");
         assertThat(queueRevision("legacy-closed")).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT state FROM ma_user_message WHERE tenant_id = ? AND session_id = ?",
                 String.class, TENANT, "legacy-closed")).containsExactly("withdrawn", "withdrawn");
         assertThat(state(active)).isEqualTo("queued");
         sweep.retireClosed();
+        assertThat(stateReads).containsExactly(session, "legacy-closed", session);
         assertThat(state(active)).isEqualTo("withdrawn");
         assertThat(cursors).containsExactly(0L, ids.get(31), ids.get(63), 0L);
         assertThat(jdbc.queryForList("SELECT queue_revision FROM ma_user_message_queue WHERE tenant_id = ?"
                 + " AND session_id NOT IN (?, ?)", Long.class, TENANT, session, "legacy-closed")).hasSize(64).containsOnly(0L);
         sweep.retireClosed();
         sweep.retireClosed();
+        assertThat(stateReads).containsExactly(session, "legacy-closed", session);
         assertThat(queueRevision("legacy-closed")).isEqualTo(1);
         assertThat(queueRevision(session)).isEqualTo(2);
         assertThat(maxima).containsExactly(ids.getLast(), ids.getLast());
@@ -756,6 +828,35 @@ class ManagedUserMessageStoreTest {
                 String.class, TENANT, "repair-0")).isEqualTo("withdrawn");
         assertThat(jdbc.queryForObject("SELECT revision FROM ma_user_message WHERE tenant_id = ? AND session_id = ?",
                 Long.class, TENANT, "repair-0")).isEqualTo(1);
+    }
+
+    @Test
+    void compatibilitySweepSkipsPageReadWhenQueueTableIsEmpty() {
+        List<String> scalarQueries = new ArrayList<>();
+        List<String> queries = new ArrayList<>();
+        var observed = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public <T> T queryForObject(String sql, Class<T> type) {
+                scalarQueries.add(sql);
+                return super.queryForObject(sql, type);
+            }
+
+            @Override
+            public <T> List<T> query(String sql, RowMapper<T> mapper, Object... arguments) {
+                queries.add(sql);
+                return super.query(sql, mapper, arguments);
+            }
+
+            @Override
+            public void query(String sql, org.springframework.jdbc.core.RowCallbackHandler rch, Object... arguments) {
+                queries.add(sql);
+                super.query(sql, rch, arguments);
+            }
+        };
+        var sweep = new JdbcManagedUserMessageStore(observed, json, digests, mock(ManagedAgentService.class));
+        sweep.retireClosed();
+        assertThat(scalarQueries).containsExactly("SELECT MAX(id) FROM ma_user_message_queue");
+        assertThat(queries).isEmpty();
     }
 
     private long queueRevision(String target) {

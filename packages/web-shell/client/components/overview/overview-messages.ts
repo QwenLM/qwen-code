@@ -37,6 +37,7 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.model.applied': 'Applied',
   'sessionsOverview.model.changed': 'Skipped: session busy or changed',
   'sessionsOverview.status.error': 'Error',
+  'sessionsOverview.status.retrying': 'Retrying',
   'sessionsOverview.filter.error': 'Errors',
   'sessionsOverview.filter.background': 'Background',
   'sessionsOverview.filter.prAttention': 'PR needs action',
@@ -44,6 +45,68 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.filter.waiting': 'Waiting for input',
   'sessionsOverview.view.sessions': 'Sessions',
   'sessionsOverview.view.subSessions': 'SubSessions',
+  'sessionsOverview.view.supervisor': 'AI triage',
+  'supervisor.workspace': 'Choose a trusted workspace',
+  'supervisor.unavailable':
+    'No trusted sessions available. Check filters or refresh.',
+  'supervisor.model': 'Choose a model',
+  'supervisor.modelUnavailable': 'Saved model unavailable. Choose again.',
+  'supervisor.noModels':
+    'No models available. Check the workspace and try again.',
+  'supervisor.loading': 'Loading…',
+  'supervisor.notice':
+    'Select up to 100 sessions in batches of 24. Triage sends identifiers, PR signals and bounded excerpts of goals and last replies to the selected model. Triage cannot use tools.',
+  'supervisor.coverage':
+    'Eligible sessions in loaded results only (other pages excluded)',
+  'supervisor.recent': 'Last 24 hours',
+  'supervisor.idle': 'Idle',
+  'supervisor.openPr': 'Open PR',
+  'supervisor.clear': 'Clear selection',
+  'supervisor.progress': 'Processed successfully',
+  'supervisor.cancelled': 'Cancelled · Unfinished',
+  'supervisor.cancel': 'Cancel triage',
+  'supervisor.retry': 'Retry failed only',
+  'supervisor.incompatible':
+    'Round mismatch. Update the SDK and daemon or select up to 24 sessions.',
+  'supervisor.run': 'Run triage',
+  'supervisor.failure':
+    'Triage failed. Check model and daemon support, then retry.',
+  'supervisor.decision': 'Needs your decision',
+  'supervisor.followup': 'Suggested follow-up',
+  'supervisor.waiting': 'Waiting',
+  'supervisor.running': 'Running',
+  'supervisor.completed': 'Completed',
+  'supervisor.unknown': 'Unknown',
+  'supervisor.excerpted': 'Based on excerpts · View original session',
+  'supervisor.diagnostic.insufficient': 'Insufficient evidence',
+  'supervisor.diagnostic.uncertain': 'Model uncertain',
+  'supervisor.diagnostic.rateLimited': 'Rate limited. Retry later.',
+  'supervisor.diagnostic.timeout': 'Request timed out',
+  'supervisor.diagnostic.unavailable': 'Service unavailable',
+  'supervisor.diagnostic.invalid': 'Invalid model response',
+  'supervisor.stale': 'Stale evidence',
+  'supervisor.uncovered': 'Not covered',
+  'supervisor.identityId': 'ID',
+  'supervisor.followUp.pending': 'Checking…',
+  'supervisor.followUp.sent': 'Sent',
+  'supervisor.followUp.stale': 'Out of date',
+  'supervisor.followUp.busy': 'Busy',
+  'supervisor.followUp.watched': 'Already watched',
+  'supervisor.followUp.unavailable': 'Recheck unavailable',
+  'supervisor.followUp.failed': 'Failed',
+  'supervisor.followUp.unknown': 'Delivery unknown',
+  'supervisor.followUp.blocker':
+    'Describe the current blocker and what input you need. Do not make changes.',
+  'supervisor.followUp.delivery':
+    'List what was delivered and what remains against the original goal. Do not make changes.',
+  'supervisor.followUp.warning':
+    'Follow-up uses the original session’s tool permissions and is not read-only.',
+  'supervisor.followUp.suggestion': 'Suggestion: ',
+  'supervisor.followUp.useSuggestion': 'Use suggestion',
+  'supervisor.followUp.instruction': 'Instruction for the sessions above',
+  'supervisor.followUp.cancel': 'Cancel',
+  'supervisor.followUp.confirm': 'Confirm recheck and follow-up',
+  'supervisor.followUp.preview': 'Preview follow-up for selected sessions',
   'sessionsOverview.view.switchLabel': 'Session view',
   'sessionsOverview.subSessions.listLabel':
     'Sub-sessions grouped by workspace and parent',
@@ -147,10 +210,33 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.groupByParent': 'Group sub-sessions',
   'sessionsOverview.groupByParentHint':
     'Fold sub-sessions under their parent session within each workspace',
+  'sessionsOverview.groupByStack': 'Group by stack',
+  'sessionsOverview.groupByStackHint':
+    'Fold the sessions of each stack under its bottom session within each workspace',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} merged`,
+  'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} ready`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} blocked`,
+  'sessionsOverview.waitingUpstream': 'Waiting upstream',
+  'sessionsOverview.downstreamImpactCount': (v) =>
+    `${v?.['count'] ?? 0} downstream`,
+  'sessionsOverview.stackOnly': 'Stack only',
+  'sessionsOverview.stackOnlyHint': 'Show only sessions in a stack',
+  'sessionsOverview.stackPosition': (v) =>
+    `Stack ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sessionsOverview.stackMember': (v) =>
+    `Open stacked session: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackCurrent': 'current',
   'sessionsOverview.expandGroup': (v) =>
     `Expand sub-sessions for ${v?.['name'] ?? ''}`,
   'sessionsOverview.collapseGroup': (v) =>
     `Collapse sub-sessions for ${v?.['name'] ?? ''}`,
+  'sessionsOverview.expandStackGroup': (v) =>
+    `Expand stacked sessions for ${v?.['name'] ?? ''}`,
+  'sessionsOverview.collapseStackGroup': (v) =>
+    `Collapse stacked sessions for ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackGroupCount': (v) =>
+    plural(v?.['count'], 'stacked session'),
   'sessionsOverview.childCount': (v) => plural(v?.['count'], 'sub-session'),
   'sessionsOverview.childAttentionCount': (v) => `${v?.['count'] ?? 0} waiting`,
   'sessionsOverview.childErrorCount': (v) => plural(v?.['count'], 'error'),
@@ -217,16 +303,25 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'Side panel',
   'sessionsOverview.sidePanelToggleHint':
     'Open clicked sessions in a side panel without leaving the overview',
+  'sessionsOverview.viewMode': 'Session view mode',
+  'sessionsOverview.viewList': 'List',
+  'sessionsOverview.viewCards': 'Monitor cards',
+  'sessionsOverview.viewCardsManagedHint':
+    'Monitor cards show local sessions only and are unavailable in Managed-only view.',
   'sessionsOverview.sidePaneRegion': 'Session side panel',
   'sessionsOverview.sidePaneBack': 'Back to overview',
   'sessionsOverview.sidePaneClose': 'Close side panel',
   'sessionsOverview.sidePaneOpenFull': 'Open full screen',
   'sessionsOverview.sidePaneOpenNewTab': 'Open in new tab',
+  'sessionsOverview.sidePaneMoreActions': 'More actions',
   'sessionsOverview.sidePanePrevious': 'Previous session (Alt+↑)',
   'sessionsOverview.sidePaneNext': 'Next session (Alt+↓)',
   'sessionsOverview.sidePaneResize': 'Resize session overview and side panel',
   'sessionsOverview.sidePaneError': 'Failed to render session',
   'sessionsOverview.sidePaneArchivedNotice': 'This session was archived.',
+  'sessionsOverview.sidePaneQueueDone': 'Current queue is clear.',
+  'sessionsOverview.staleRetainedNotice':
+    'Showing last loaded sessions; data may be out of date.',
   'sessionsOverview.fleet.providerFilterLabel': 'Filter by session source',
   'sessionsOverview.fleet.provider.all': 'All',
   'sessionsOverview.fleet.provider.local': 'Local',
@@ -302,6 +397,45 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': 'shared local git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `Showing the first ${v?.['count'] ?? 0} active Managed sessions.`,
+  'sessionsOverview.mobile.filters': 'Filters',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `Filters (${v?.['count'] ?? 0} active)`,
+  'sessionsOverview.mobile.clearSearch': 'Clear search',
+  'sessionsOverview.mobile.moreStatuses': 'More',
+  'sessionsOverview.mobile.resetFilters': 'Reset',
+  'sessionsOverview.mobile.sectionStatus': 'Status',
+  'sessionsOverview.mobile.sectionModel': 'Model & channel',
+  'sessionsOverview.mobile.sectionGrouping': 'Grouping',
+  'sessionsOverview.mobile.groupFlat': 'Flat',
+  'sessionsOverview.mobile.groupParent': 'Parent & sub-sessions',
+  'sessionsOverview.mobile.sectionSorting': 'Sort',
+  'sessionsOverview.mobile.sortPriority': 'Priority (default)',
+  'sessionsOverview.mobile.sortNewest': 'Recently updated',
+  'sessionsOverview.mobile.sortOldest': 'Oldest updated',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `Show ${plural(v?.['count'], 'session')}`,
+  'sessionsOverview.triage.label': 'Session triage',
+  'sessionsOverview.triage.actionable': (v) =>
+    `Actionable ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': 'Questions',
+  'sessionsOverview.triage.approval': 'Approvals',
+  'sessionsOverview.triage.error': 'Errors',
+  'sessionsOverview.triage.prAttention': 'PR needs action',
+  'sessionsOverview.mobile.selectMode': 'Select sessions',
+  'sessionsOverview.mobile.cancelSelection': 'Cancel selection',
+  'sessionsOverview.mobile.selectedCount': (v) =>
+    `Selected ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `${v?.['count'] ?? 0} collapsed`,
+  'sessionsOverview.mobile.selectAll': 'Select all',
+  'sessionsOverview.mobile.clearSelection': 'Clear selection',
+  'sessionsOverview.mobile.moreBatchActions': 'More batch actions',
+  'sessionsOverview.mobile.selectionBar': 'Batch selection',
+  'sessionsOverview.mobile.sectionPageSize': 'Per page',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `Load more (${v?.['count'] ?? 0} remaining)`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `Showing ${v?.['count'] ?? 0} of ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -331,6 +465,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.model.applied': '已应用',
   'sessionsOverview.model.changed': '已跳过：会话忙或已变更',
   'sessionsOverview.status.error': '报错',
+  'sessionsOverview.status.retrying': '重试中',
   'sessionsOverview.filter.error': '报错',
   'sessionsOverview.filter.background': '后台任务',
   'sessionsOverview.filter.prAttention': 'PR 需处理',
@@ -338,6 +473,63 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.filter.waiting': '待交互',
   'sessionsOverview.view.sessions': '会话',
   'sessionsOverview.view.subSessions': '子会话',
+  'sessionsOverview.view.supervisor': 'AI 分诊',
+  'supervisor.workspace': '选择可信工作区',
+  'supervisor.unavailable': '没有可用的可信会话，请检查筛选条件或刷新。',
+  'supervisor.model': '选择模型',
+  'supervisor.modelUnavailable': '已保存的模型不可用，请重新选择。',
+  'supervisor.noModels': '没有可用模型，请检查工作区后重试。',
+  'supervisor.loading': '加载中…',
+  'supervisor.coverage': '仅限已加载结果中的可选会话（不含未加载分页）',
+  'supervisor.recent': '最近 24 小时',
+  'supervisor.idle': '空闲',
+  'supervisor.openPr': '绑定开放的 PR',
+  'supervisor.clear': '清空选择',
+  'supervisor.progress': '已成功处理',
+  'supervisor.cancelled': '已取消 · 未完成',
+  'supervisor.cancel': '取消分诊',
+  'supervisor.retry': '仅重试失败项',
+  'supervisor.incompatible':
+    '轮次不匹配，请升级 SDK 和 daemon，或选择不超过 24 个会话。',
+  'supervisor.notice':
+    '最多选择 100 个会话，每批最多 24 个。分诊会将标识、PR 状态、目标和末次答复的限长摘录发给所选模型。分诊不能使用工具。',
+  'supervisor.run': '开始分诊',
+  'supervisor.failure': '分诊失败，请检查模型和 daemon 是否支持后重试。',
+  'supervisor.decision': '需你决策',
+  'supervisor.followup': '建议跟进',
+  'supervisor.waiting': '等待中',
+  'supervisor.running': '进行中',
+  'supervisor.completed': '已完成',
+  'supervisor.unknown': '未知',
+  'supervisor.excerpted': '基于摘录 · 查看原会话',
+  'supervisor.diagnostic.insufficient': '证据不足',
+  'supervisor.diagnostic.uncertain': '模型无法确定',
+  'supervisor.diagnostic.rateLimited': '请求受限，请稍后重试',
+  'supervisor.diagnostic.timeout': '请求超时',
+  'supervisor.diagnostic.unavailable': '服务不可用',
+  'supervisor.diagnostic.invalid': '模型回答无效',
+  'supervisor.stale': '证据已过期',
+  'supervisor.uncovered': '未覆盖',
+  'supervisor.identityId': '标识',
+  'supervisor.followUp.pending': '复核中…',
+  'supervisor.followUp.sent': '已发送',
+  'supervisor.followUp.stale': '已过期',
+  'supervisor.followUp.busy': '忙碌中',
+  'supervisor.followUp.watched': '已看守',
+  'supervisor.followUp.unavailable': '无法复核',
+  'supervisor.followUp.failed': '失败',
+  'supervisor.followUp.unknown': '投递结果未知',
+  'supervisor.followUp.blocker':
+    '请说明当前阻碍和需要我补充的信息，不要做任何更改。',
+  'supervisor.followUp.delivery':
+    '请对照原目标列出已交付和未完成的事项，不要做任何更改。',
+  'supervisor.followUp.warning': '跟进使用原会话的工具权限，并非只读。',
+  'supervisor.followUp.suggestion': '建议：',
+  'supervisor.followUp.useSuggestion': '采用建议',
+  'supervisor.followUp.instruction': '发送给以上会话的指令',
+  'supervisor.followUp.cancel': '取消',
+  'supervisor.followUp.confirm': '确认复核并跟进',
+  'supervisor.followUp.preview': '预览勾选会话的跟进指令',
   'sessionsOverview.view.switchLabel': '会话视图',
   'sessionsOverview.subSessions.listLabel': '按工作区和父会话分组的子会话',
   'sessionsOverview.subSessions.parentUnknown': '未知父会话',
@@ -430,9 +622,30 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.groupByParent': '父子归组',
   'sessionsOverview.groupByParentHint':
     '在同一工作区内将子会话折叠归组到父会话下',
+  'sessionsOverview.groupByStack': 'Stack 归组',
+  'sessionsOverview.groupByStackHint':
+    '在同一工作区内将每个 Stack 的会话折叠到最底层会话下',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合并`,
+  'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合并`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.waitingUpstream': '等待上游',
+  'sessionsOverview.downstreamImpactCount': (v) =>
+    `影响 ${v?.['count'] ?? 0} 下游`,
+  'sessionsOverview.stackOnly': '仅堆叠',
+  'sessionsOverview.stackOnlyHint': '仅显示属于堆叠的会话',
+  'sessionsOverview.stackPosition': (v) =>
+    `堆叠 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sessionsOverview.stackMember': (v) => `打开堆叠会话：${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackCurrent': '当前',
   'sessionsOverview.expandGroup': (v) => `展开「${v?.['name'] ?? ''}」的子会话`,
   'sessionsOverview.collapseGroup': (v) =>
     `折叠「${v?.['name'] ?? ''}」的子会话`,
+  'sessionsOverview.expandStackGroup': (v) =>
+    `展开「${v?.['name'] ?? ''}」的堆叠会话`,
+  'sessionsOverview.collapseStackGroup': (v) =>
+    `折叠「${v?.['name'] ?? ''}」的堆叠会话`,
+  'sessionsOverview.stackGroupCount': (v) => `${v?.['count'] ?? 0} 个堆叠会话`,
   'sessionsOverview.childCount': (v) => `${v?.['count'] ?? 0} 个子会话`,
   'sessionsOverview.childAttentionCount': (v) => `${v?.['count'] ?? 0} 待处理`,
   'sessionsOverview.childErrorCount': (v) => `${v?.['count'] ?? 0} 报错`,
@@ -496,16 +709,25 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': '右侧打开',
   'sessionsOverview.sidePanelToggleHint':
     '点击会话时在右侧分栏直接打开，不离开总览',
+  'sessionsOverview.viewMode': '视图模式',
+  'sessionsOverview.viewList': '列表',
+  'sessionsOverview.viewCards': '监控卡片',
+  'sessionsOverview.viewCardsManagedHint':
+    '监控卡片仅显示本地会话，在仅托管视图下不可用。',
   'sessionsOverview.sidePaneRegion': '右侧会话面板',
   'sessionsOverview.sidePaneBack': '返回总览',
   'sessionsOverview.sidePaneClose': '关闭右侧会话',
   'sessionsOverview.sidePaneOpenFull': '全屏打开',
   'sessionsOverview.sidePaneOpenNewTab': '新标签页打开',
+  'sessionsOverview.sidePaneMoreActions': '更多操作',
   'sessionsOverview.sidePanePrevious': '上一条会话 (Alt+↑)',
   'sessionsOverview.sidePaneNext': '下一条会话 (Alt+↓)',
   'sessionsOverview.sidePaneResize': '调整总览与右侧会话宽度比例',
   'sessionsOverview.sidePaneError': '会话渲染失败',
   'sessionsOverview.sidePaneArchivedNotice': '该会话已归档。',
+  'sessionsOverview.sidePaneQueueDone': '当前队列已处理完',
+  'sessionsOverview.staleRetainedNotice':
+    '当前显示的是上次加载的会话，数据可能已过期。',
   'sessionsOverview.fleet.providerFilterLabel': '按会话来源筛选',
   'sessionsOverview.fleet.provider.all': '全部',
   'sessionsOverview.fleet.provider.local': '本地',
@@ -576,6 +798,43 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': '共享本地 Git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `仅显示前 ${v?.['count'] ?? 0} 个活跃托管会话。`,
+  'sessionsOverview.mobile.filters': '筛选',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `筛选（已启用 ${v?.['count'] ?? 0} 项）`,
+  'sessionsOverview.mobile.clearSearch': '清除搜索',
+  'sessionsOverview.mobile.moreStatuses': '更多状态',
+  'sessionsOverview.mobile.resetFilters': '重置',
+  'sessionsOverview.mobile.sectionStatus': '状态',
+  'sessionsOverview.mobile.sectionModel': '模型与渠道',
+  'sessionsOverview.mobile.sectionGrouping': '分组',
+  'sessionsOverview.mobile.groupFlat': '平铺',
+  'sessionsOverview.mobile.groupParent': '父子会话',
+  'sessionsOverview.mobile.sectionSorting': '排序',
+  'sessionsOverview.mobile.sortPriority': '优先级（默认）',
+  'sessionsOverview.mobile.sortNewest': '最近更新',
+  'sessionsOverview.mobile.sortOldest': '最久未更新',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `显示 ${v?.['count'] ?? 0} 个会话`,
+  'sessionsOverview.triage.label': '待处理汇总',
+  'sessionsOverview.triage.actionable': (v) => `待处理 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': '待回答',
+  'sessionsOverview.triage.approval': '待审批',
+  'sessionsOverview.triage.error': '报错',
+  'sessionsOverview.triage.prAttention': 'PR 需处理',
+  'sessionsOverview.mobile.selectMode': '选择会话',
+  'sessionsOverview.mobile.cancelSelection': '取消选择',
+  'sessionsOverview.mobile.selectedCount': (v) => `已选 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `含 ${v?.['count'] ?? 0} 个折叠项`,
+  'sessionsOverview.mobile.selectAll': '全选',
+  'sessionsOverview.mobile.clearSelection': '清空',
+  'sessionsOverview.mobile.moreBatchActions': '更多批量操作',
+  'sessionsOverview.mobile.selectionBar': '批量选择',
+  'sessionsOverview.mobile.sectionPageSize': '每页数量',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `加载更多（剩余 ${v?.['count'] ?? 0}）`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `已显示 ${v?.['count'] ?? 0} / ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -605,6 +864,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.model.applied': '已套用',
   'sessionsOverview.model.changed': '已略過：工作階段忙碌或已變更',
   'sessionsOverview.status.error': '錯誤',
+  'sessionsOverview.status.retrying': '重試中',
   'sessionsOverview.filter.error': '錯誤',
   'sessionsOverview.filter.background': '背景工作',
   'sessionsOverview.filter.prAttention': 'PR 待處理',
@@ -612,6 +872,64 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.filter.waiting': '待互動',
   'sessionsOverview.view.sessions': '工作階段',
   'sessionsOverview.view.subSessions': '子工作階段',
+  'sessionsOverview.view.supervisor': 'AI 分診',
+  'supervisor.workspace': '選擇信任的工作區',
+  'supervisor.unavailable':
+    '沒有可用的信任工作階段，請檢查篩選條件或重新整理。',
+  'supervisor.model': '選擇模型',
+  'supervisor.modelUnavailable': '已儲存的模型無法使用，請重新選擇。',
+  'supervisor.noModels': '沒有可用模型，請檢查工作區後重試。',
+  'supervisor.loading': '載入中…',
+  'supervisor.coverage': '僅限已載入結果中的可選工作階段（不含未載入分頁）',
+  'supervisor.recent': '最近 24 小時',
+  'supervisor.idle': '閒置',
+  'supervisor.openPr': '繫結開放的 PR',
+  'supervisor.clear': '清除選取',
+  'supervisor.progress': '已成功處理',
+  'supervisor.cancelled': '已取消 · 未完成',
+  'supervisor.cancel': '取消分診',
+  'supervisor.retry': '僅重試失敗項目',
+  'supervisor.incompatible':
+    '輪次不符，請升級 SDK 和 daemon，或選擇不超過 24 個工作階段。',
+  'supervisor.notice':
+    '最多選擇 100 個工作階段，每批最多 24 個。分診會將識別碼、PR 狀態、目標與最後回覆的限長摘錄傳送給所選模型。分診不能使用工具。',
+  'supervisor.run': '開始分診',
+  'supervisor.failure': '分診失敗，請檢查模型和 daemon 是否支援後重試。',
+  'supervisor.decision': '需要您決策',
+  'supervisor.followup': '建議跟進',
+  'supervisor.waiting': '等待中',
+  'supervisor.running': '進行中',
+  'supervisor.completed': '已完成',
+  'supervisor.unknown': '未知',
+  'supervisor.excerpted': '基於摘錄 · 查看原工作階段',
+  'supervisor.diagnostic.insufficient': '證據不足',
+  'supervisor.diagnostic.uncertain': '模型無法確定',
+  'supervisor.diagnostic.rateLimited': '請求受限，請稍後重試',
+  'supervisor.diagnostic.timeout': '請求逾時',
+  'supervisor.diagnostic.unavailable': '服務無法使用',
+  'supervisor.diagnostic.invalid': '模型回答無效',
+  'supervisor.stale': '證據已過期',
+  'supervisor.uncovered': '未涵蓋',
+  'supervisor.identityId': '識別碼',
+  'supervisor.followUp.pending': '複核中…',
+  'supervisor.followUp.sent': '已傳送',
+  'supervisor.followUp.stale': '已過期',
+  'supervisor.followUp.busy': '忙碌中',
+  'supervisor.followUp.watched': '已看守',
+  'supervisor.followUp.unavailable': '無法複核',
+  'supervisor.followUp.failed': '失敗',
+  'supervisor.followUp.unknown': '投遞結果未知',
+  'supervisor.followUp.blocker':
+    '請說明目前阻礙和需要我補充的資訊，不要做任何變更。',
+  'supervisor.followUp.delivery':
+    '請對照原目標列出已交付和未完成的事項，不要做任何變更。',
+  'supervisor.followUp.warning': '跟進使用原工作階段的工具權限，並非唯讀。',
+  'supervisor.followUp.suggestion': '建議：',
+  'supervisor.followUp.useSuggestion': '採用建議',
+  'supervisor.followUp.instruction': '傳送給以上工作階段的指令',
+  'supervisor.followUp.cancel': '取消',
+  'supervisor.followUp.confirm': '確認複核並跟進',
+  'supervisor.followUp.preview': '預覽勾選工作階段的跟進指令',
   'sessionsOverview.view.switchLabel': '工作階段檢視',
   'sessionsOverview.subSessions.listLabel':
     '依工作區與父工作階段分組的子工作階段',
@@ -706,10 +1024,33 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.groupByParent': '父子分組',
   'sessionsOverview.groupByParentHint':
     '在同一工作區內將子工作階段摺疊分組到父工作階段下',
+  'sessionsOverview.groupByStack': 'Stack 分組',
+  'sessionsOverview.groupByStackHint':
+    '在同一工作區內將每個 Stack 的工作階段摺疊到最底層工作階段下',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} 已合併`,
+  'sessionsOverview.groupMergeReadyCount': (v) => `${v?.['count'] ?? 0} 可合併`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} 阻塞`,
+  'sessionsOverview.waitingUpstream': '等待上游',
+  'sessionsOverview.downstreamImpactCount': (v) =>
+    `影響 ${v?.['count'] ?? 0} 下游`,
+  'sessionsOverview.stackOnly': '僅堆疊',
+  'sessionsOverview.stackOnlyHint': '僅顯示屬於堆疊的工作階段',
+  'sessionsOverview.stackPosition': (v) =>
+    `堆疊 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sessionsOverview.stackMember': (v) =>
+    `開啟堆疊工作階段：${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackCurrent': '目前',
   'sessionsOverview.expandGroup': (v) =>
     `展開「${v?.['name'] ?? ''}」的子工作階段`,
   'sessionsOverview.collapseGroup': (v) =>
     `摺疊「${v?.['name'] ?? ''}」的子工作階段`,
+  'sessionsOverview.expandStackGroup': (v) =>
+    `展開「${v?.['name'] ?? ''}」的堆疊工作階段`,
+  'sessionsOverview.collapseStackGroup': (v) =>
+    `摺疊「${v?.['name'] ?? ''}」的堆疊工作階段`,
+  'sessionsOverview.stackGroupCount': (v) =>
+    `${v?.['count'] ?? 0} 個堆疊工作階段`,
   'sessionsOverview.childCount': (v) => `${v?.['count'] ?? 0} 個子工作階段`,
   'sessionsOverview.childAttentionCount': (v) => `${v?.['count'] ?? 0} 待處理`,
   'sessionsOverview.childErrorCount': (v) => `${v?.['count'] ?? 0} 錯誤`,
@@ -773,16 +1114,25 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': '右側開啟',
   'sessionsOverview.sidePanelToggleHint':
     '點擊工作階段時於右側分欄直接開啟，無需離開總覽',
+  'sessionsOverview.viewMode': '檢視模式',
+  'sessionsOverview.viewList': '清單',
+  'sessionsOverview.viewCards': '監控卡片',
+  'sessionsOverview.viewCardsManagedHint':
+    '監控卡片僅顯示本機工作階段，在僅託管檢視下無法使用。',
   'sessionsOverview.sidePaneRegion': '右側工作階段面板',
   'sessionsOverview.sidePaneBack': '返回總覽',
   'sessionsOverview.sidePaneClose': '關閉右側工作階段',
   'sessionsOverview.sidePaneOpenFull': '全螢幕開啟',
   'sessionsOverview.sidePaneOpenNewTab': '在新分頁開啟',
+  'sessionsOverview.sidePaneMoreActions': '更多操作',
   'sessionsOverview.sidePanePrevious': '上一筆工作階段 (Alt+↑)',
   'sessionsOverview.sidePaneNext': '下一筆工作階段 (Alt+↓)',
   'sessionsOverview.sidePaneResize': '調整總覽與右側工作階段寬度比例',
   'sessionsOverview.sidePaneError': '工作階段算繪失敗',
   'sessionsOverview.sidePaneArchivedNotice': '此工作階段已封存。',
+  'sessionsOverview.sidePaneQueueDone': '目前佇列已處理完成',
+  'sessionsOverview.staleRetainedNotice':
+    '目前顯示的是上次載入的工作階段，資料可能已過期。',
   'sessionsOverview.fleet.providerFilterLabel': '依工作階段來源篩選',
   'sessionsOverview.fleet.provider.all': '全部',
   'sessionsOverview.fleet.provider.local': '本機',
@@ -853,6 +1203,43 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': '共用本機 Git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `僅顯示前 ${v?.['count'] ?? 0} 個活躍託管工作階段。`,
+  'sessionsOverview.mobile.filters': '篩選',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `篩選（已啟用 ${v?.['count'] ?? 0} 項）`,
+  'sessionsOverview.mobile.clearSearch': '清除搜尋',
+  'sessionsOverview.mobile.moreStatuses': '更多狀態',
+  'sessionsOverview.mobile.resetFilters': '重設',
+  'sessionsOverview.mobile.sectionStatus': '狀態',
+  'sessionsOverview.mobile.sectionModel': '模型與通道',
+  'sessionsOverview.mobile.sectionGrouping': '分組',
+  'sessionsOverview.mobile.groupFlat': '平鋪',
+  'sessionsOverview.mobile.groupParent': '父子工作階段',
+  'sessionsOverview.mobile.sectionSorting': '排序',
+  'sessionsOverview.mobile.sortPriority': '優先順序（預設）',
+  'sessionsOverview.mobile.sortNewest': '最近更新',
+  'sessionsOverview.mobile.sortOldest': '最久未更新',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `顯示 ${v?.['count'] ?? 0} 個工作階段`,
+  'sessionsOverview.triage.label': '待處理總覽',
+  'sessionsOverview.triage.actionable': (v) => `待處理 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': '待回答',
+  'sessionsOverview.triage.approval': '待審批',
+  'sessionsOverview.triage.error': '錯誤',
+  'sessionsOverview.triage.prAttention': 'PR 待處理',
+  'sessionsOverview.mobile.selectMode': '選取工作階段',
+  'sessionsOverview.mobile.cancelSelection': '取消選取',
+  'sessionsOverview.mobile.selectedCount': (v) => `已選取 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `含 ${v?.['count'] ?? 0} 個摺疊項`,
+  'sessionsOverview.mobile.selectAll': '全選',
+  'sessionsOverview.mobile.clearSelection': '清除選取',
+  'sessionsOverview.mobile.moreBatchActions': '更多批次操作',
+  'sessionsOverview.mobile.selectionBar': '批次選取',
+  'sessionsOverview.mobile.sectionPageSize': '每頁數量',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `載入更多（剩餘 ${v?.['count'] ?? 0}）`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `已顯示 ${v?.['count'] ?? 0} / ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -882,6 +1269,7 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.model.applied': 'Применено',
   'sessionsOverview.model.changed': 'Пропущено: сеанс занят или изменился',
   'sessionsOverview.status.error': 'Ошибка',
+  'sessionsOverview.status.retrying': 'Повтор',
   'sessionsOverview.filter.error': 'Ошибки',
   'sessionsOverview.filter.background': 'Фоновые',
   'sessionsOverview.filter.prAttention': 'PR требует действий',
@@ -889,6 +1277,69 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.filter.waiting': 'Ожидают ввода',
   'sessionsOverview.view.sessions': 'Сеансы',
   'sessionsOverview.view.subSessions': 'Подсессии',
+  'sessionsOverview.view.supervisor': 'ИИ-разбор',
+  'supervisor.workspace': 'Выберите доверенную рабочую область',
+  'supervisor.unavailable':
+    'Нет доступных доверенных сессий. Проверьте фильтры или обновите список.',
+  'supervisor.model': 'Выберите модель',
+  'supervisor.modelUnavailable':
+    'Сохранённая модель недоступна. Выберите другую.',
+  'supervisor.noModels':
+    'Нет доступных моделей. Проверьте рабочую область и повторите попытку.',
+  'supervisor.loading': 'Загрузка…',
+  'supervisor.coverage': 'Доступные сессии только на загруженных страницах',
+  'supervisor.recent': 'За 24 часа',
+  'supervisor.idle': 'Без активности',
+  'supervisor.openPr': 'Открытый PR',
+  'supervisor.clear': 'Снять выбор',
+  'supervisor.progress': 'Обработано успешно',
+  'supervisor.cancelled': 'Отменено · Не завершено',
+  'supervisor.cancel': 'Отменить разбор',
+  'supervisor.retry': 'Повторить только ошибки',
+  'supervisor.incompatible':
+    'Раунд не совпадает. Обновите SDK и демон или выберите до 24 сессий.',
+  'supervisor.notice':
+    'Выберите до 100 сессий, по 24 за раз. Разбор отправит выбранной модели идентификаторы, статусы PR и короткие фрагменты целей и последних ответов. Инструменты недоступны при разборе.',
+  'supervisor.run': 'Начать разбор',
+  'supervisor.failure':
+    'Ошибка разбора. Проверьте поддержку модели и демона и повторите попытку.',
+  'supervisor.decision': 'Нужно ваше решение',
+  'supervisor.followup': 'Рекомендуется продолжить',
+  'supervisor.waiting': 'Ожидание',
+  'supervisor.running': 'В работе',
+  'supervisor.completed': 'Завершено',
+  'supervisor.unknown': 'Неизвестно',
+  'supervisor.excerpted': 'По фрагментам · Открыть исходный сеанс',
+  'supervisor.diagnostic.insufficient': 'Недостаточно данных',
+  'supervisor.diagnostic.uncertain': 'Модель не уверена',
+  'supervisor.diagnostic.rateLimited': 'Лимит запросов. Повторите позже.',
+  'supervisor.diagnostic.timeout': 'Время ожидания истекло',
+  'supervisor.diagnostic.unavailable': 'Сервис недоступен',
+  'supervisor.diagnostic.invalid': 'Некорректный ответ модели',
+  'supervisor.stale': 'Данные устарели',
+  'supervisor.uncovered': 'Без результата',
+  'supervisor.identityId': 'Идентификатор',
+  'supervisor.followUp.pending': 'Проверка…',
+  'supervisor.followUp.sent': 'Отправлено',
+  'supervisor.followUp.stale': 'Устарело',
+  'supervisor.followUp.busy': 'Занято',
+  'supervisor.followUp.watched': 'Уже отслеживается',
+  'supervisor.followUp.unavailable': 'Проверка недоступна',
+  'supervisor.followUp.failed': 'Ошибка',
+  'supervisor.followUp.unknown': 'Результат доставки неизвестен',
+  'supervisor.followUp.blocker':
+    'Опишите текущую проблему и какие данные вам нужны. Не вносите изменений.',
+  'supervisor.followUp.delivery':
+    'Перечислите, что выполнено и что осталось по исходной цели. Не вносите изменений.',
+  'supervisor.followUp.warning':
+    'Продолжение использует разрешения инструментов исходной сессии и не является только чтением.',
+  'supervisor.followUp.suggestion': 'Предложение: ',
+  'supervisor.followUp.useSuggestion': 'Использовать предложение',
+  'supervisor.followUp.instruction': 'Инструкция для сессий выше',
+  'supervisor.followUp.cancel': 'Отмена',
+  'supervisor.followUp.confirm': 'Подтвердить проверку и продолжение',
+  'supervisor.followUp.preview':
+    'Предпросмотр продолжения для выбранных сессий',
   'sessionsOverview.view.switchLabel': 'Режим сеансов',
   'sessionsOverview.subSessions.listLabel':
     'Подсессии по рабочим областям и родительским сеансам',
@@ -995,10 +1446,33 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.groupByParent': 'Группировать подсессии',
   'sessionsOverview.groupByParentHint':
     'Сворачивать дочерние сессии под родительской в пределах рабочей области',
+  'sessionsOverview.groupByStack': 'Группировать по стеку',
+  'sessionsOverview.groupByStackHint':
+    'Сворачивать сессии каждого стека под его нижней сессией в пределах рабочей области',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} влито`,
+  'sessionsOverview.groupMergeReadyCount': (v) =>
+    `${v?.['count'] ?? 0} готово к слиянию`,
+  'sessionsOverview.groupBlockedCount': (v) =>
+    `${v?.['count'] ?? 0} заблокировано`,
+  'sessionsOverview.waitingUpstream': 'Ждёт вышестоящую',
+  'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} ниже`,
+  'sessionsOverview.stackOnly': 'Только стек',
+  'sessionsOverview.stackOnlyHint': 'Показывать только сессии в стеке',
+  'sessionsOverview.stackPosition': (v) =>
+    `Стек ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sessionsOverview.stackMember': (v) =>
+    `Открыть сессию стека: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackCurrent': 'текущая',
   'sessionsOverview.expandGroup': (v) =>
     `Развернуть подсессии для ${v?.['name'] ?? ''}`,
   'sessionsOverview.collapseGroup': (v) =>
     `Свернуть подсессии для ${v?.['name'] ?? ''}`,
+  'sessionsOverview.expandStackGroup': (v) =>
+    `Развернуть сессии стека для ${v?.['name'] ?? ''}`,
+  'sessionsOverview.collapseStackGroup': (v) =>
+    `Свернуть сессии стека для ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackGroupCount': (v) => `${v?.['count'] ?? 0} в стеке`,
   'sessionsOverview.childCount': (v) =>
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'подсессия', 'подсессии', 'подсессий')}`,
   'sessionsOverview.childAttentionCount': (v) => `${v?.['count'] ?? 0} ожидают`,
@@ -1064,16 +1538,25 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'Боковая панель',
   'sessionsOverview.sidePanelToggleHint':
     'Открывать выбранные сессии в боковой панели, не покидая обзор',
+  'sessionsOverview.viewMode': 'Режим отображения сессий',
+  'sessionsOverview.viewList': 'Список',
+  'sessionsOverview.viewCards': 'Карточки монитора',
+  'sessionsOverview.viewCardsManagedHint':
+    'Карточки монитора показывают только локальные сессии и недоступны в режиме только управляемых.',
   'sessionsOverview.sidePaneRegion': 'Боковая панель сессии',
   'sessionsOverview.sidePaneBack': 'Назад к обзору',
   'sessionsOverview.sidePaneClose': 'Закрыть боковую панель',
   'sessionsOverview.sidePaneOpenFull': 'Открыть на весь экран',
   'sessionsOverview.sidePaneOpenNewTab': 'Открыть в новой вкладке',
+  'sessionsOverview.sidePaneMoreActions': 'Ещё действия',
   'sessionsOverview.sidePanePrevious': 'Предыдущая сессия (Alt+↑)',
   'sessionsOverview.sidePaneNext': 'Следующая сессия (Alt+↓)',
   'sessionsOverview.sidePaneResize': 'Изменить ширину обзора и боковой панели',
   'sessionsOverview.sidePaneError': 'Не удалось отобразить сессию',
   'sessionsOverview.sidePaneArchivedNotice': 'Эта сессия архивирована.',
+  'sessionsOverview.sidePaneQueueDone': 'Текущая очередь обработана.',
+  'sessionsOverview.staleRetainedNotice':
+    'Показаны последние загруженные сессии; данные могут быть устаревшими.',
   'sessionsOverview.fleet.providerFilterLabel': 'Фильтр по источнику сессий',
   'sessionsOverview.fleet.provider.all': 'Все',
   'sessionsOverview.fleet.provider.local': 'Локальные',
@@ -1154,6 +1637,45 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.partialSignal.localGit': 'общий локальный Git',
   'sessionsOverview.fleet.truncatedNotice': (v) =>
     `Показаны первые ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'активная управляемая сессия', 'активные управляемые сессии', 'активных управляемых сессий')}.`,
+  'sessionsOverview.mobile.filters': 'Фильтры',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `Фильтры (активно: ${v?.['count'] ?? 0})`,
+  'sessionsOverview.mobile.clearSearch': 'Очистить поиск',
+  'sessionsOverview.mobile.moreStatuses': 'Ещё',
+  'sessionsOverview.mobile.resetFilters': 'Сбросить',
+  'sessionsOverview.mobile.sectionStatus': 'Статус',
+  'sessionsOverview.mobile.sectionModel': 'Модель и канал',
+  'sessionsOverview.mobile.sectionGrouping': 'Группировка',
+  'sessionsOverview.mobile.groupFlat': 'Списком',
+  'sessionsOverview.mobile.groupParent': 'Родитель и подсессии',
+  'sessionsOverview.mobile.sectionSorting': 'Сортировка',
+  'sessionsOverview.mobile.sortPriority': 'Приоритет (по умолчанию)',
+  'sessionsOverview.mobile.sortNewest': 'Недавно обновлённые',
+  'sessionsOverview.mobile.sortOldest': 'Давно не обновлялись',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `Показать ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'сессию', 'сессии', 'сессий')}`,
+  'sessionsOverview.triage.label': 'Требующие внимания',
+  'sessionsOverview.triage.actionable': (v) =>
+    `Требуют действия: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': 'Вопросы',
+  'sessionsOverview.triage.approval': 'Одобрения',
+  'sessionsOverview.triage.error': 'Ошибки',
+  'sessionsOverview.triage.prAttention': 'PR требует действий',
+  'sessionsOverview.mobile.selectMode': 'Выбрать сеансы',
+  'sessionsOverview.mobile.cancelSelection': 'Отмена выбора',
+  'sessionsOverview.mobile.selectedCount': (v) =>
+    `Выбрано: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `В свёрнутых: ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectAll': 'Выбрать все',
+  'sessionsOverview.mobile.clearSelection': 'Очистить выбор',
+  'sessionsOverview.mobile.moreBatchActions': 'Другие массовые действия',
+  'sessionsOverview.mobile.selectionBar': 'Массовый выбор',
+  'sessionsOverview.mobile.sectionPageSize': 'На странице',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `Показать ещё (осталось ${v?.['count'] ?? 0})`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `Показано ${v?.['count'] ?? 0} из ${v?.['total'] ?? 0}`,
 };
 
 export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -1183,6 +1705,7 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.model.applied': 'تم التطبيق',
   'sessionsOverview.model.changed': 'تم التخطي: الجلسة مشغولة أو تغيرت',
   'sessionsOverview.status.error': 'خطأ',
+  'sessionsOverview.status.retrying': 'إعادة المحاولة',
   'sessionsOverview.filter.error': 'الأخطاء',
   'sessionsOverview.filter.background': 'في الخلفية',
   'sessionsOverview.filter.prAttention': 'طلبات سحب تحتاج إجراء',
@@ -1190,6 +1713,66 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.filter.waiting': 'بانتظار الإدخال',
   'sessionsOverview.view.sessions': 'الجلسات',
   'sessionsOverview.view.subSessions': 'الجلسات الفرعية',
+  'sessionsOverview.view.supervisor': 'فرز ذكي',
+  'supervisor.workspace': 'اختر مساحة عمل موثوقة',
+  'supervisor.unavailable':
+    'لا توجد جلسات موثوقة متاحة. تحقق من عوامل التصفية أو حدّث القائمة.',
+  'supervisor.model': 'اختر نموذجًا',
+  'supervisor.modelUnavailable': 'النموذج المحفوظ غير متاح. اختر من جديد.',
+  'supervisor.noModels':
+    'لا توجد نماذج متاحة. تحقق من مساحة العمل وأعد المحاولة.',
+  'supervisor.loading': 'جارٍ التحميل…',
+  'supervisor.coverage': 'الجلسات المتاحة في الصفحات المحمّلة فقط',
+  'supervisor.recent': 'آخر 24 ساعة',
+  'supervisor.idle': 'خاملة',
+  'supervisor.openPr': 'طلب سحب مفتوح',
+  'supervisor.clear': 'مسح التحديد',
+  'supervisor.progress': 'تمت المعالجة بنجاح',
+  'supervisor.cancelled': 'ألغي · غير مكتمل',
+  'supervisor.cancel': 'إلغاء الفرز',
+  'supervisor.retry': 'إعادة محاولة الفاشلة فقط',
+  'supervisor.incompatible':
+    'الجولة غير متطابقة. حدّث SDK والخدمة أو اختر حتى 24 جلسة.',
+  'supervisor.notice':
+    'اختر حتى 100 جلسة، بحد أقصى 24 لكل دفعة. يرسل الفرز المعرّفات وحالات طلبات السحب ومقتطفات قصيرة من الأهداف وآخر الردود إلى النموذج المختار. لا يمكن للفرز استخدام الأدوات.',
+  'supervisor.run': 'بدء الفرز',
+  'supervisor.failure': 'فشل الفرز. تحقق من دعم النموذج والخدمة وأعد المحاولة.',
+  'supervisor.decision': 'تحتاج إلى قرارك',
+  'supervisor.followup': 'متابعة مقترحة',
+  'supervisor.waiting': 'قيد الانتظار',
+  'supervisor.running': 'قيد التنفيذ',
+  'supervisor.completed': 'مكتملة',
+  'supervisor.unknown': 'غير معروفة',
+  'supervisor.excerpted': 'استنادًا إلى مقتطفات · عرض الجلسة الأصلية',
+  'supervisor.diagnostic.insufficient': 'أدلة غير كافية',
+  'supervisor.diagnostic.uncertain': 'النموذج غير متأكد',
+  'supervisor.diagnostic.rateLimited': 'تجاوز حد الطلبات. أعد المحاولة لاحقًا.',
+  'supervisor.diagnostic.timeout': 'انتهت مهلة الطلب',
+  'supervisor.diagnostic.unavailable': 'الخدمة غير متاحة',
+  'supervisor.diagnostic.invalid': 'استجابة النموذج غير صالحة',
+  'supervisor.stale': 'الأدلة قديمة',
+  'supervisor.uncovered': 'غير مشمولة',
+  'supervisor.identityId': 'المعرّف',
+  'supervisor.followUp.pending': 'جارٍ التحقق…',
+  'supervisor.followUp.sent': 'تم الإرسال',
+  'supervisor.followUp.stale': 'منتهي الصلاحية',
+  'supervisor.followUp.busy': 'مشغول',
+  'supervisor.followUp.watched': 'تتم مراقبته بالفعل',
+  'supervisor.followUp.unavailable': 'إعادة التحقق غير متاحة',
+  'supervisor.followUp.failed': 'فشل',
+  'supervisor.followUp.unknown': 'حالة التسليم غير معروفة',
+  'supervisor.followUp.blocker':
+    'صف العائق الحالي وما تحتاجه من معلومات. لا تُجرِ أي تغييرات.',
+  'supervisor.followUp.delivery':
+    'اذكر ما تم تسليمه وما تبقى مقابل الهدف الأصلي. لا تُجرِ أي تغييرات.',
+  'supervisor.followUp.warning':
+    'تستخدم المتابعة أذونات أدوات الجلسة الأصلية وليست للقراءة فقط.',
+  'supervisor.followUp.suggestion': 'اقتراح: ',
+  'supervisor.followUp.useSuggestion': 'استخدام الاقتراح',
+  'supervisor.followUp.instruction': 'التعليمات للجلسات أعلاه',
+  'supervisor.followUp.cancel': 'إلغاء',
+  'supervisor.followUp.confirm': 'تأكيد إعادة التحقق والمتابعة',
+  'supervisor.followUp.preview': 'معاينة المتابعة للجلسات المحددة',
   'sessionsOverview.view.switchLabel': 'عرض الجلسات',
   'sessionsOverview.subSessions.listLabel':
     'الجلسات الفرعية مجمعة حسب مساحة العمل والجلسة الأصلية',
@@ -1293,10 +1876,32 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.groupByParent': 'تجميع الجلسات الفرعية',
   'sessionsOverview.groupByParentHint':
     'طيّ الجلسات الفرعية تحت الجلسة الأصلية داخل كل مساحة عمل',
+  'sessionsOverview.groupByStack': 'تجميع حسب المكدس',
+  'sessionsOverview.groupByStackHint':
+    'طيّ جلسات كل مكدس تحت جلسته السفلية داخل كل مساحة عمل',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} مدمج`,
+  'sessionsOverview.groupMergeReadyCount': (v) =>
+    `${v?.['count'] ?? 0} جاهز للدمج`,
+  'sessionsOverview.groupBlockedCount': (v) => `${v?.['count'] ?? 0} محظور`,
+  'sessionsOverview.waitingUpstream': 'بانتظار الأعلى',
+  'sessionsOverview.downstreamImpactCount': (v) => `${v?.['count'] ?? 0} لاحق`,
+  'sessionsOverview.stackOnly': 'المكدس فقط',
+  'sessionsOverview.stackOnlyHint': 'إظهار جلسات المكدس فقط',
+  'sessionsOverview.stackPosition': (v) =>
+    `المكدس ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sessionsOverview.stackMember': (v) =>
+    `فتح جلسة المكدس: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackCurrent': 'الحالية',
   'sessionsOverview.expandGroup': (v) =>
     `توسيع الجلسات الفرعية لـ ${v?.['name'] ?? ''}`,
   'sessionsOverview.collapseGroup': (v) =>
     `طيّ الجلسات الفرعية لـ ${v?.['name'] ?? ''}`,
+  'sessionsOverview.expandStackGroup': (v) =>
+    `توسيع جلسات المكدس لـ ${v?.['name'] ?? ''}`,
+  'sessionsOverview.collapseStackGroup': (v) =>
+    `طيّ جلسات المكدس لـ ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackGroupCount': (v) => `${v?.['count'] ?? 0} في المكدس`,
   'sessionsOverview.childCount': (v) =>
     arPlural(
       v?.['count'],
@@ -1382,16 +1987,25 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'لوحة جانبية',
   'sessionsOverview.sidePanelToggleHint':
     'فتح الجلسات المحددة في لوحة جانبية دون مغادرة النظرة العامة',
+  'sessionsOverview.viewMode': 'وضع عرض الجلسات',
+  'sessionsOverview.viewList': 'قائمة',
+  'sessionsOverview.viewCards': 'بطاقات المراقبة',
+  'sessionsOverview.viewCardsManagedHint':
+    'تعرض بطاقات المراقبة الجلسات المحلية فقط وهي غير متاحة في عرض الجلسات المُدارة فقط.',
   'sessionsOverview.sidePaneRegion': 'لوحة الجلسة الجانبية',
   'sessionsOverview.sidePaneBack': 'العودة إلى النظرة العامة',
   'sessionsOverview.sidePaneClose': 'إغلاق اللوحة الجانبية',
   'sessionsOverview.sidePaneOpenFull': 'فتح بملء الشاشة',
   'sessionsOverview.sidePaneOpenNewTab': 'فتح في علامة تبويب جديدة',
+  'sessionsOverview.sidePaneMoreActions': 'المزيد من الإجراءات',
   'sessionsOverview.sidePanePrevious': 'الجلسة السابقة (Alt+↑)',
   'sessionsOverview.sidePaneNext': 'الجلسة التالية (Alt+↓)',
   'sessionsOverview.sidePaneResize': 'تغيير حجم النظرة العامة واللوحة الجانبية',
   'sessionsOverview.sidePaneError': 'تعذر عرض الجلسة',
   'sessionsOverview.sidePaneArchivedNotice': 'تمت أرشفة هذه الجلسة.',
+  'sessionsOverview.sidePaneQueueDone': 'تمت معالجة القائمة الحالية بالكامل.',
+  'sessionsOverview.staleRetainedNotice':
+    'تُعرض الجلسات المحمّلة آخر مرة؛ قد تكون البيانات قديمة.',
   'sessionsOverview.fleet.providerFilterLabel': 'تصفية حسب مصدر الجلسة',
   'sessionsOverview.fleet.provider.all': 'الكل',
   'sessionsOverview.fleet.provider.local': 'محلي',
@@ -1590,4 +2204,51 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
       `عرض أول ${v?.['count'] ?? 0} جلسة مُدارة نشطة.`,
       `عرض أول ${v?.['count'] ?? 0} جلسة مُدارة نشطة.`,
     ),
+  'sessionsOverview.mobile.filters': 'التصفية',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `التصفية (${v?.['count'] ?? 0} نشطة)`,
+  'sessionsOverview.mobile.clearSearch': 'مسح البحث',
+  'sessionsOverview.mobile.moreStatuses': 'المزيد',
+  'sessionsOverview.mobile.resetFilters': 'إعادة تعيين',
+  'sessionsOverview.mobile.sectionStatus': 'الحالة',
+  'sessionsOverview.mobile.sectionModel': 'النموذج والقناة',
+  'sessionsOverview.mobile.sectionGrouping': 'التجميع',
+  'sessionsOverview.mobile.groupFlat': 'مسطح',
+  'sessionsOverview.mobile.groupParent': 'الأصل والجلسات الفرعية',
+  'sessionsOverview.mobile.sectionSorting': 'الترتيب',
+  'sessionsOverview.mobile.sortPriority': 'الأولوية (افتراضي)',
+  'sessionsOverview.mobile.sortNewest': 'الأحدث تحديثًا',
+  'sessionsOverview.mobile.sortOldest': 'الأقدم تحديثًا',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    arPlural(
+      v?.['count'],
+      'عرض 0 جلسات',
+      'عرض جلسة واحدة',
+      'عرض جلستين',
+      `عرض ${v?.['count'] ?? 0} جلسات`,
+      `عرض ${v?.['count'] ?? 0} جلسة`,
+      `عرض ${v?.['count'] ?? 0} جلسة`,
+    ),
+  'sessionsOverview.triage.label': 'الجلسات التي تحتاج إلى إجراء',
+  'sessionsOverview.triage.actionable': (v) =>
+    `بحاجة إلى إجراء ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': 'أسئلة',
+  'sessionsOverview.triage.approval': 'موافقات',
+  'sessionsOverview.triage.error': 'أخطاء',
+  'sessionsOverview.triage.prAttention': 'PR يحتاج إلى إجراء',
+  'sessionsOverview.mobile.selectMode': 'تحديد الجلسات',
+  'sessionsOverview.mobile.cancelSelection': 'إلغاء التحديد',
+  'sessionsOverview.mobile.selectedCount': (v) =>
+    `تم تحديد ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `يتضمن ${v?.['count'] ?? 0} مطوية`,
+  'sessionsOverview.mobile.selectAll': 'تحديد الكل',
+  'sessionsOverview.mobile.clearSelection': 'مسح التحديد',
+  'sessionsOverview.mobile.moreBatchActions': 'المزيد من الإجراءات الجماعية',
+  'sessionsOverview.mobile.selectionBar': 'شريط التحديد الجماعي',
+  'sessionsOverview.mobile.sectionPageSize': 'في كل صفحة',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `تحميل المزيد (المتبقي ${v?.['count'] ?? 0})`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `عرض ${v?.['count'] ?? 0} من ${v?.['total'] ?? 0}`,
 };

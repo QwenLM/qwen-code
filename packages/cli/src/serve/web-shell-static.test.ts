@@ -442,6 +442,7 @@ describe('public PWA HTTP routes', () => {
     '/live',
     '/scheduled-tasks',
     '/pr-watches',
+    '/event-inbox',
     '/goals',
     '/artifacts',
     '/settings',
@@ -470,6 +471,11 @@ describe('public PWA HTTP routes', () => {
   );
 
   it('retains authentication for API requests and writes', async () => {
+    await request(app)
+      .get('/index.html')
+      .expect(200)
+      .expect(/<title>Shell/);
+    await request(app).post('/index.html').expect(401);
     await request(app).get('/capabilities').expect(401);
     await request(app).post('/sw.js').expect(401);
     await request(app).post('/manifest.webmanifest').expect(401);

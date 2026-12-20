@@ -54,6 +54,142 @@ function makeWatchEntry(
   return [...indexed.values()][0]!;
 }
 
+describe('watch health', () => {
+  it.each([
+    'initializing',
+    'watching',
+    'fixing',
+    'degraded',
+    'stalled',
+    'needs_human',
+    'paused',
+    'completed',
+    undefined,
+  ] as const)('does not batch restart a scheduled watch (%s)', (health) => {
+    const watchEntry = makeWatchEntry({ health, checkedRecently: false });
+    const items = classifyOpenPrFleet(
+      [
+        {
+          prUrl: watchEntry.watch.url,
+          prNumber: 42,
+          watchEntry,
+          prState: 'open',
+        },
+      ],
+      true,
+    );
+    expect(items).toHaveLength(1);
+    expect(selectBatchWatchTargets(items)).toEqual([]);
+    if (health && items.length) expect(items[0]?.isAutonomous).toBe(false);
+  });
+
+  it('prefers the derived fixing phase when paused health reports a fresh fix', () => {
+    const watchEntry = makeWatchEntry({
+      health: 'paused',
+      fix: { attempt: 'a1', startedAt: '2026-12-15T00:00:00Z', fresh: true },
+    });
+    expect(watchEntry.phase).toBe('fixing');
+    const [item] = classifyOpenPrFleet([
+      {
+        prUrl: watchEntry.watch.url,
+        prNumber: 42,
+        watchEntry,
+        prState: 'open',
+      },
+    ]);
+    expect(item?.bucket).toBe('fixing');
+    expect(item?.isActivelyWatched).toBe(true);
+  });
+});
+
+describe('Strict watch readiness', () => {
+  const watchEntry = makeWatchEntry({ strict: true });
+  const activity = {
+    reviewDecision: 'approved',
+    checks: 'passing',
+    mergeable: 'mergeable',
+    unresolvedReviewThreads: 0,
+  };
+  const clean = {
+    phase: 'clean',
+    sessionId: 'sess-1',
+    strict: true,
+    auditedHeadSha: watchEntry.watch.headSha,
+    realEnv: { status: 'passed', evidence: 'Chromium 12/12' },
+  };
+  const snapshot = (entry: unknown) =>
+    parseAutofixPrFleetSnapshot({
+      v: 1,
+      items: [],
+      auditStates: { 'github.com/acme/widgets#42': entry },
+    })?.auditStates?.['github.com/acme/widgets#42'];
+  const classify = (entry: unknown, changes = {}) =>
+    classifyPrDecisionBucket({
+      watchEntry,
+      activity: { ...activity, ...changes },
+      auditEntry: snapshot(entry),
+    });
+  it('requires strict proof for this HEAD and retains conflicting clone heads', () => {
+    const strictWatch = makeWatchEntry({
+      strict: true,
+      headSha: 'b'.repeat(40),
+    }).watch;
+    const lists = new Map([
+      ['a', { available: true, watches: [makeWatchEntry().watch] }],
+      ['b', { available: true, watches: [strictWatch] }],
+    ]);
+    const cloneDirs = new Map([
+      ['a', '/a'],
+      ['b', '/b'],
+    ]);
+    const [entry] = indexAutofixPrWatches(lists, cloneDirs).values();
+    expect(entry).toMatchObject({
+      strictInOtherClone: true,
+      cloneHeadMismatch: true,
+    });
+    expect(
+      classifyPrDecisionBucket({
+        watchEntry: entry,
+        activity,
+        auditEntry: snapshot(clean),
+      }),
+    ).not.toBe('ready_to_merge');
+
+    expect(
+      classify({
+        ...clean,
+        realEnv: { status: 'not_applicable', evidence: 'Documentation only' },
+      }),
+    ).toBe('ready_to_merge');
+    expect(classify(clean)).toBe('ready_to_merge');
+    expect(
+      classify({ ...clean, auditedHeadSha: 'old' }, { headSha: 'old' }),
+    ).not.toBe('ready_to_merge');
+    expect(classify(clean, { headSha: '' })).not.toBe('ready_to_merge');
+    expect(classify({ ...clean, phase: 'real_verification' })).toBe('auditing');
+    for (const entry of [
+      undefined,
+      { ...clean, strict: false },
+      { ...clean, phase: 'error' },
+      {
+        ...clean,
+        auditedHeadSha: undefined,
+        targetHeadSha: watchEntry.watch.headSha,
+      },
+      { ...clean, auditedHeadSha: 'stale' },
+      { ...clean, realEnv: undefined },
+      { ...clean, realEnv: { status: 'passed', evidence: '  ' } },
+      ...['failed', 'blocked', 'inconclusive', 'invalid'].map((status) => ({
+        ...clean,
+        realEnv: { status, evidence: 'note' },
+      })),
+    ])
+      expect(classify(entry)).not.toBe('ready_to_merge');
+    for (const change of [{ headSha: 'new' }, { checks: 'failing' }])
+      expect(classify(clean, change)).not.toBe('ready_to_merge');
+  });
+});
+
 describe('watch-fleet-model preferences persistence', () => {
   it('defaults to auto mode without auditOnStart and round-trips through storage', () => {
     const store = new Map<string, string>();
@@ -576,6 +712,70 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
     // Batch targets exclude watched (#13), queued (#14), and non-startable (#16).
     const targets = selectBatchWatchTargets(fleet);
     expect(targets.map((item) => item.prNumber)).toEqual([15, 12, 11]);
+  });
+
+  it('maps non-active health watches to attention without marking them unwatched and preserves ready_to_merge', () => {
+    const pausedReady = makeWatchEntry({
+      health: 'paused',
+      checkedRecently: false,
+    });
+    const stalled = makeWatchEntry({
+      health: 'stalled',
+      checkedRecently: false,
+      pr: 43,
+      url: 'https://github.com/acme/widgets/pull/43',
+    });
+    const fleet = classifyOpenPrFleet(
+      [
+        {
+          prNumber: 42,
+          prUrl: pausedReady.watch.url,
+          prState: 'open',
+          watchEntry: pausedReady,
+          fleetItem: {
+            prKey: 'github.com/acme/widgets#42',
+            prNumber: 42,
+            state: 'paused',
+            autonomous: true,
+          },
+          activity: {
+            reviewDecision: 'approved',
+            checks: 'passing',
+            mergeable: 'mergeable',
+            unresolvedReviewThreads: 0,
+            isDraft: false,
+          },
+        },
+        {
+          prNumber: 43,
+          prUrl: stalled.watch.url,
+          prState: 'open',
+          watchEntry: stalled,
+          fleetItem: {
+            prKey: 'github.com/acme/widgets#43',
+            prNumber: 43,
+            state: 'watching',
+          },
+        },
+      ],
+      true,
+    );
+    expect(fleet.find((i) => i.prNumber === 42)).toMatchObject({
+      bucket: 'ready_to_merge',
+      isActivelyWatched: false,
+    });
+    expect(fleet.find((i) => i.prNumber === 43)).toMatchObject({
+      bucket: 'needs_human',
+      isActivelyWatched: false,
+    });
+    expect(summarizeWatchFleetBuckets(fleet)).toMatchObject({
+      all: 2,
+      readyToMerge: 1,
+      needsHuman: 1,
+      unwatched: 0,
+    });
+    expect(matchesWatchFleetFilter('needs_human', 'needs_human')).toBe(true);
+    expect(matchesWatchFleetFilter('needs_human', 'unwatched')).toBe(false);
   });
 
   it('parses optional Slice 7 audit extensions backward-compatibly and guards ready_to_merge by headSha', () => {

@@ -96,11 +96,12 @@ CLI 在所有从源码读 core 的地方，也从源码读这个包：`packages/
 都不需要先构建这个包。scripts 的测试也用别名把它指到源码：只改 Java 的变更走的 CI
 线路会跑一个加载 serve 模块的 scripts 测试，而且不构建任何包。包自己的 `tsconfig.json`
 照抄 `packages/cli/tsconfig.json` 里
-core 和 `acp-bridge` 的条目，所以同一个 core 或 bridge 模块从两个包解析到同一个文件，
-bundle 里只有一份；这些条目要改时，两个文件一起改。
+core、`acp-bridge` 和 SDK 的条目，所以同一个 core、bridge 或 SDK 模块从两个包解析到
+同一个文件，bundle 里只有一份；这些条目要改时，两个文件一起改。
 `scripts/tests/core-subpath-exports-resolution.test.js` 像从 CLI 那样从这个包打包 core
-的子路径，只要有一个解析到 core 的构建产物就失败。包自己的测试也从源码读 core 和
-bridge，同样不需要先构建。
+的子路径，只要有一个解析到 core 的构建产物就失败。包自己的测试从源码读 core、bridge
+和 SDK。其中加载 SDK daemon 模块或 HTML 模板的测试，还需要 SDK 协议包和 web templates
+的构建产物，在 CLI 里时也是这样；其余测试同样不需要先构建。
 
 `packages/settings`（`@qwen-code/settings`）放配置层，接入方式相同：private 包，打进
 CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。模块保持原路径，不设
@@ -139,6 +140,9 @@ settings：serve 的 `tsconfig.json` 照抄 CLI 的 settings 条目，serve 的�
 - 搬走的模块在旧路径留一个 re-export，引用它的文件不用改。新代码引用新路径。旧路径上只有
   这一个 re-export：未合 PR 对这个模块的改动会在旧路径上冲突，而不会跟着搬过去，由 PR
   作者把改动移到新路径。
+- 在 serve 以外只有测试引用、又有未合 PR 正在修改的模块，不留 re-export：搬迁时把这些
+  测试改成引用新路径，PR 的改动由 git 沿着重命名带到新路径。2026-12-17 有 8 个未合 PR
+  修改 `i18n/mustTranslateKeys.ts`，它就是这样搬的。
 - `vi.mock` 写模块的真实位置。对 re-export 文件做的 mock 打不到直接引用真实模块的代码：
   那段代码跑的是真实实现，而只是为了隔离副作用才 mock 的测试照样通过。搬模块的 PR 同步
   改它的 mock。
@@ -148,7 +152,11 @@ settings：serve 的 `tsconfig.json` 照抄 CLI 的 settings 条目，serve 的�
   或编译后的 workspace 运行时，它返回模块自己所在的目录，搬了就会变。
   `config/mem0-settings.ts` 可以原样搬：在这两种方式下它经由仓库根的标记文件找到 Mem0
   运行时，解释器在新旧两处都是 `process.execPath`。读最近的 `package.json` 的模块，例如
-  `utils/package.ts`，会读到新包的 manifest，所以不能原样搬。
+  `utils/package.ts`，会读到新包的 manifest，所以不能原样搬。要搬的模块原先从那里读的值改由
+  宿主提供：宿主接口提供版本号和默认容器镜像，CLI 在入口处装上自己的宿主，bundle 在构建时
+  为 serve 的默认宿主定义这两个值。`i18n/index.ts` 在自己旁边
+  找内置语言包，它和语言包一起原样搬：包构建把语言包拷到 serve 编译产物旁边，bundle 和
+  npm 包从新路径取。
 - `packages/serve/src/support` 下不设汇总入口，这样 serve 快速启动路径的静态闭包不会变大。
 - 搬走的代码和它的测试从定义符号的模块引用 core，不从包根引用。禁止从包根引用的 lint 规则
   （#10908）也覆盖这个包，而它的例外名单只能列 CLI 的文件；从包根加载还需要 core 依赖的

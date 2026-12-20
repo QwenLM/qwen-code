@@ -6,14 +6,16 @@
 
 import type { CommandModule } from 'yargs';
 
+import type { ExtensionScope } from '@qwen-code/qwen-code-core';
 import {
   ExtensionManager,
   isExtensionCommittedWithWarningsError,
-  parseInstallSource,
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
+import {
   resolveExtensionTelemetryProxy,
   resolveUsageStatisticsEnabled,
-  type ExtensionScope,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/config.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';

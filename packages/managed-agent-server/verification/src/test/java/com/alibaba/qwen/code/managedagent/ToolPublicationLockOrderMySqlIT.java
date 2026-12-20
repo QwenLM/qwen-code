@@ -78,13 +78,13 @@ class ToolPublicationLockOrderMySqlIT {
                     + " WHERE operation_kind = 'TOOL_RESULT_PROJECTION'");
             var claim = fixture.results().claim().orElseThrow();
             jdbc.update("INSERT INTO ma_tenant_guard (tenant_id, guard_domain)"
-                            + " VALUES (?, 'output_publication') ON DUPLICATE KEY UPDATE tenant_id = tenant_id",
+                            + " VALUES (?, 'publication') ON DUPLICATE KEY UPDATE tenant_id = tenant_id",
                     "tenant-1");
             var pool = Executors.newSingleThreadExecutor();
             var hold = fixture.manager().getTransaction(new DefaultTransactionDefinition());
             try {
                 assertThat(jdbc.queryForObject("SELECT tenant_id FROM ma_tenant_guard"
-                                + " WHERE guard_domain = 'output_publication' AND tenant_id = ? FOR UPDATE",
+                                + " WHERE guard_domain = 'publication' AND tenant_id = ? FOR UPDATE",
                         String.class, "tenant-1"))
                         .isEqualTo("tenant-1");
                 long before = System.nanoTime();
@@ -300,13 +300,16 @@ class ToolPublicationLockOrderMySqlIT {
             Flyway.configure().dataSource(source).locations("classpath:db/managed-schema").load().migrate();
             var journal = PublicationJournalFixture.create(source);
             JsonNode reserved = journal.reserve();
+            // An existing guard row: the owner's first lock is then its locking read.
+            journal.jdbc.update("INSERT INTO ma_tenant_guard (tenant_id, guard_domain)"
+                    + " VALUES (?, 'publication') ON DUPLICATE KEY UPDATE tenant_id = tenant_id", "tenant-1");
             var transaction = new TransactionTemplate(journal.manager);
             long deadlocksBefore = MySqlLockProbe.innodbDeadlocks(admin);
             var owners = Executors.newSingleThreadExecutor(task -> new Thread(task, "owner"));
             var subjects = Executors.newSingleThreadExecutor(task -> new Thread(task, "subject"));
             try {
                 source.enabled = true;
-                source.pauseOwnerOnFirstInsert = true;
+                source.pauseOwnerOnGuard = true;
                 var owner = owners.submit(() -> transaction.executeWithoutResult(
                         status -> lockSessionHead(journal.jdbc, "tenant-1", "session-1")));
                 assertThat(source.ownerFirstLock.await(10, TimeUnit.SECONDS))
@@ -397,7 +400,7 @@ class ToolPublicationLockOrderMySqlIT {
         private final AtomicBoolean snapshotRead = new AtomicBoolean();
         private final AtomicReference<List<String>> subjectPlacementLocks = new AtomicReference<>();
         private volatile boolean enabled;
-        private volatile boolean pauseOwnerOnFirstInsert;
+        private volatile boolean pauseOwnerOnGuard;
         private volatile Runnable afterSnapshot;
 
         private OwnerPauseDataSource(DataSource source) {
@@ -430,12 +433,12 @@ class ToolPublicationLockOrderMySqlIT {
                                         try {
                                             if (enabled && call.getName().startsWith("execute")
                                                     && "subject".equals(Thread.currentThread().getName())) {
-                                                if (sql.startsWith("INSERT INTO ma_session") && sql.contains("ON DUPLICATE KEY UPDATE")) {
+                                                if (sql.startsWith("SELECT is_publication_retention_registered FROM ma_session")) {
                                                     requestedLocks.add("root");
-                                                } else if (sql.startsWith("INSERT INTO ma_tenant_guard") && sql.contains("'runtime_placement'")) {
+                                                } else if (sql.startsWith("SELECT tenant_id FROM ma_tenant_guard") && sql.contains("'placement'")) {
                                                     requestedLocks.add("placement");
                                                     subjectPlacementLocks.set(List.copyOf(requestedLocks));
-                                                } else if (sql.startsWith("INSERT INTO ma_tenant_guard") && sql.contains("'output_publication'")) {
+                                                } else if (sql.startsWith("SELECT tenant_id FROM ma_tenant_guard") && sql.contains("'publication'")) {
                                                     requestedLocks.add("retention");
                                                 }
                                             }
@@ -447,16 +450,16 @@ class ToolPublicationLockOrderMySqlIT {
                                             }
                                             if (enabled && call.getName().startsWith("execute")
                                                     && "owner".equals(Thread.currentThread().getName())
-                                                    && sql.startsWith("SELECT tenant_id FROM ma_tenant_guard") && sql.contains("'runtime_placement'")
+                                                    && sql.startsWith("SELECT tenant_id FROM ma_tenant_guard") && sql.contains("'placement'")
                                                     && paused.compareAndSet(false, true)) {
                                                 ownerPlacement.countDown();
                                                 if (!releaseOwner.await(30, TimeUnit.SECONDS)) {
                                                     throw new AssertionError("Owner hold timed out");
                                                 }
                                             }
-                                            if (enabled && pauseOwnerOnFirstInsert && call.getName().startsWith("execute")
+                                            if (enabled && pauseOwnerOnGuard && call.getName().startsWith("execute")
                                                     && "owner".equals(Thread.currentThread().getName())
-                                                    && sql.startsWith("INSERT INTO")
+                                                    && sql.startsWith("SELECT tenant_id FROM ma_tenant_guard")
                                                     && paused.compareAndSet(false, true)) {
                                                 ownerFirstLock.countDown();
                                                 if (!releaseOwner.await(30, TimeUnit.SECONDS)) {

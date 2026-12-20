@@ -9,11 +9,10 @@ import {
   loadSettings,
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
-import { getCurrentLanguage, setLanguageAsync } from '../../i18n/index.js';
 import {
   resolveOutputLanguageOrPreserveAuto,
   updateOutputLanguageFile,
-} from '../../i18n/languageUtils.js';
+} from '@qwen-code/serve/support/i18n/languageUtils.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
@@ -22,6 +21,7 @@ import {
   sendGenerationClosedError,
 } from '../workspace-route-runtime.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
+import { syncUserLanguage } from './language-sync.js';
 
 export interface UserLanguageRouteDeps {
   /**
@@ -253,73 +253,19 @@ export function registerUserLanguageRoutes(
       return;
     }
 
-    // The daemon's own i18n drives server-generated strings; runtimes
-    // switch theirs during the fan-out. Best-effort either way.
-    try {
-      await setLanguageAsync(language);
-    } catch (err) {
-      writeStderrLine(
-        `qwen serve: POST /language daemon i18n switch failed: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-    const resolvedLanguage = getCurrentLanguage();
-
-    // Refresh trusted runtimes. A runtime without a live ACP channel is
-    // skipped rather than failed: it has no sessions to refresh and reads
-    // the persisted files when its channel next spawns.
-    const sync = syncOutputLanguage === true;
-    const runtimes = deps.workspaceRegistry.list().filter((r) => r.trusted);
-    const results = await Promise.allSettled(
-      runtimes.map((runtime) =>
-        runtime.bridge.setUserLanguage({
-          language,
-          syncOutputLanguage: sync,
-        }),
-      ),
-    );
-    let refreshedRuntimes = 0;
-    let sessions = 0;
-    let failed = 0;
-    results.forEach((result, index) => {
-      if (result.status === 'fulfilled') {
-        refreshedRuntimes += 1;
-        sessions += result.value.sessions;
-        failed += result.value.failed;
-        return;
-      }
-      if (result.reason instanceof SessionNotFoundError) return;
-      failed += 1;
-      writeStderrLine(
-        `qwen serve: POST /language fan-out failed for workspace ${runtimes[index]?.workspaceCwd}: ${
-          result.reason instanceof Error
-            ? result.reason.message
-            : String(result.reason)
-        }`,
-      );
+    const { language: resolvedLanguage, refresh } = await syncUserLanguage({
+      workspaceRegistry: deps.workspaceRegistry,
+      language,
+      syncOutputLanguage: syncOutputLanguage === true,
+      outputLanguage,
+      clientId,
+      logLabel: 'POST /language',
     });
-
-    for (const runtime of deps.workspaceRegistry.list()) {
-      try {
-        runtime.bridge.publishWorkspaceEvent({
-          type: 'language_changed',
-          data: { language: resolvedLanguage, outputLanguage, userLevel: true },
-          ...(clientId ? { originatorClientId: clientId } : {}),
-        });
-      } catch (err) {
-        writeStderrLine(
-          `qwen serve: POST /language event publish failed for workspace ${runtime.workspaceCwd}: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    }
 
     res.status(200).json({
       language: resolvedLanguage,
       outputLanguage,
-      refresh: { runtimes: refreshedRuntimes, sessions, failed },
+      refresh,
     });
   });
 }

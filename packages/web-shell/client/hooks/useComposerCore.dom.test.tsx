@@ -880,6 +880,7 @@ describe('useComposerCore history and drafts', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -1845,6 +1846,7 @@ describe('useComposerCore paste', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -2035,6 +2037,7 @@ describe('useComposerCore paste', () => {
       ],
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -2078,6 +2081,7 @@ describe('useComposerCore paste', () => {
       ],
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -2724,6 +2728,7 @@ describe('useComposerCore paste', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -2769,6 +2774,7 @@ describe('useComposerCore paste', () => {
       ],
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -3075,10 +3081,10 @@ describe('useComposerCore paste', () => {
 
       readAsDataURL() {
         CompletingFileReader.calls += 1;
-        setTimeout(() => {
+        queueMicrotask(() => {
           this.result = 'data:image/png;base64,AAAA';
           this.onload?.({} as ProgressEvent<FileReader>);
-        }, 0);
+        });
       }
     }
     vi.stubGlobal('FileReader', CompletingFileReader);
@@ -3091,7 +3097,6 @@ describe('useComposerCore paste', () => {
 
     await act(async () => {
       expect(latest!.ingestFiles(files)).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 20));
     });
 
     expect(CompletingFileReader.calls).toBe(10);
@@ -3207,6 +3212,7 @@ describe('useComposerCore tags', () => {
       expect.any(Function),
       {
         inputAnnotations,
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -3246,6 +3252,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -3282,6 +3289,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -3321,6 +3329,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -3696,6 +3705,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -3759,6 +3769,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -4162,6 +4173,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -4225,6 +4237,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -4265,6 +4278,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -4313,6 +4327,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -4352,6 +4367,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -4384,6 +4400,35 @@ it('invalidates a pending capacity continuation when the composer draft changes'
   expect(metadata.isCurrentDraft()).toBe(false);
   act(() => latest!.setText('original'));
   expect(metadata.isCurrentDraft()).toBe(false);
+});
+
+it('treats a committed and cleared draft as current until new input is typed', async () => {
+  const onSubmit = vi.fn(() => false);
+  const mounted = await mount({ onSubmit });
+  act(() => {
+    latest!.setText('hello');
+    latest!.submitText();
+  });
+  const call = onSubmit.mock.calls[0] as unknown as [
+    string,
+    unknown,
+    unknown,
+    () => void,
+    import('./useComposerCore').ComposerSubmitMetadata,
+  ];
+  act(() => call[3]());
+  expect(latest!.getText()).toBe('');
+  expect(call[4].isCurrentDraft!({ allowSessionAssignment: true })).toBe(true);
+  await call[4].retainDraftDuringSessionCreation!(async (allocated) => {
+    allocated('created-session');
+    mounted.switchSession('created-session', '/work/b');
+    await act(async () => {});
+    expect(call[4].isCurrentDraft!({ allowSessionAssignment: true })).toBe(
+      true,
+    );
+  });
+  act(() => latest!.setText('new draft'));
+  expect(call[4].isCurrentDraft!({ allowSessionAssignment: true })).toBe(false);
 });
 
 it('retains the guarded retry draft across its initial session allocation and clears it only on acceptance', async () => {

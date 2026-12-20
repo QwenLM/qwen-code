@@ -45,13 +45,18 @@ import {
   memoryBudgetRangeError,
   MIN_MEMORY_BUDGET_MB,
 } from '@qwen-code/acp-bridge/daemonMemoryBudget';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { MEMORY_PROJECT_SCOPES } from '@qwen-code/qwen-code-core/memory/scopes.js';
+import { MCP_BUDGET_WARN_FRACTION } from '@qwen-code/qwen-code-core/tools/mcp-client-manager.js';
 import {
-  ApprovalMode,
-  MCP_BUDGET_WARN_FRACTION,
-  MEMORY_PROJECT_SCOPES,
   openBrowserSecurely,
   shouldLaunchBrowser,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
+import {
+  InvalidExecutionSandboxConfigError,
+  readOperatorSandboxSettings,
+  validateExecutionSandboxSelection,
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { loadSettings } from '../config/settings.js';
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
 
@@ -310,6 +315,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Start the daemon and Managed Agent with shared WebShell and embedded storage; downloads the server on first use and requires Java 21.',
       })
+      .option('managed-only', {
+        type: 'boolean',
+        default: false,
+        description:
+          'Run Managed Local mode without starting the legacy Node Local Daemon (requires --managed). Exposes only the lightweight Managed Web gateway, WebShell, and local diagnostics.',
+      })
       .option('managed-data-dir', {
         type: 'string',
         requiresArg: true,
@@ -447,7 +458,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       .option('oauth-config', {
         type: 'string',
         description:
-          'Path to a JSON config file for built-in remote OAuth login (GitHub / OIDC). Overrides QWEN_SERVE_OAUTH_CONFIG and operator serve.oauth settings.',
+          'Path to a JSON config file for built-in remote OAuth login (GitHub / OIDC / DingTalk). Overrides QWEN_SERVE_OAUTH_CONFIG and operator serve.oauth settings.',
       })
       .option('experimental-lsp', {
         type: 'boolean',
@@ -733,6 +744,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Allow /workspace/auth/provider to install localhost/private-network baseUrl values. ' +
           'Use only for local development with trusted clients.',
       })
+      .option('strict-verifier', {
+        type: 'string',
+        description:
+          'Absolute path to a trusted local Strict PR verifier executable outside the checkout.',
+      })
       .option('prompt-deadline-ms', {
         type: 'number',
         description:
@@ -790,6 +806,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Private Broker credential for --profile hosted-harness; required together with URL for Workspace tool turns. Falls back to QWEN_MANAGED_RUNTIME_BROKER_TOKEN; prefer the variable, since this option puts the credential in the process list.',
       })
+      .option('managed-runtime-broker-require-tls', {
+        type: 'string',
+        choices: ['true', 'false'] as const,
+        default: 'true' as const,
+        requiresArg: true,
+        description:
+          'Require HTTPS for a non-loopback Hosted Harness Broker URL. Set to false to allow HTTP on a trusted network.',
+      })
       .option('writer-idle-timeout-ms', {
         type: 'number',
         description:
@@ -803,6 +827,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Compatibility auto-reap delay for an idle workspace ACP child. ' +
           '0 or unset = reap after work drains; keepalive windows may extend it (default).',
+      })
+      .option('idle-acp-reclaim-after-ms', {
+        type: 'number',
+        description:
+          'Minimum idle time (ms) of a zero-session ACP child before the ' +
+          'periodic idle sweep reclaims it. 0 = disabled. Default: 300000 ' +
+          '(5 min); an explicit positive channel-idle-timeout-ms raises the ' +
+          'threshold, and hard/critical tree memory pressure lowers it to 0.',
       })
       .option('initialize-timeout-ms', {
         type: 'number',
@@ -836,7 +868,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'unless released early by hard/critical memory pressure, ' +
           'maxSessions admission eviction, worktree reset, condemned-channel ' +
           'drain, or explicit teardown. 0 = disabled (immediate close). ' +
-          'Default: 90000.',
+          'Default: 300000.',
       })
       .option('max-sessions-per-child', {
         type: 'number',
@@ -900,6 +932,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           'Requires --rate-limit.',
       }) as unknown as Argv<ServeArgs>,
   handler: async (argv) => {
+    if (
+      (argv['managed-web-config'] !== undefined || argv.managed) &&
+      validateExecutionSandboxSelection(readOperatorSandboxSettings())
+    ) {
+      throw new InvalidExecutionSandboxConfigError(
+        'tools.executionSandbox does not support qwen serve with --managed or --managed-web-config.',
+      );
+    }
     if (argv['managed-web-config'] !== undefined) {
       try {
         const serveIndex = process.argv.indexOf('serve');
@@ -907,6 +947,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           validateManagedWebFlags(process.argv.slice(serveIndex + 1));
         if (
           argv.managed ||
+          argv['managed-only'] ||
           argv.profile !== 'default' ||
           !argv.web ||
           argv.workspace !== undefined ||
@@ -970,6 +1011,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         );
         process.exit(1);
       }
+    }
+    if (argv['managed-only']) {
+      writeStderrLine('qwen serve: --managed-only requires --managed.');
+      process.exit(1);
     }
     if (argv['managed-data-dir'] !== undefined) {
       writeStderrLine('qwen serve: --managed-data-dir requires --managed.');
@@ -1106,12 +1151,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       const merged = loaded.merged;
       const approvalMode = merged.tools?.approvalMode;
       const sandbox = merged.tools?.sandbox;
+      const executionSandbox = merged.tools?.executionSandbox;
       const sandboxEnv = process.env['SANDBOX'];
       const suppress = process.env['QWEN_CODE_SUPPRESS_YOLO_WARNING'];
       const suppressed = suppress === '1' || suppress === 'true';
       if (
         approvalMode === ApprovalMode.YOLO &&
         !sandbox &&
+        !executionSandbox &&
         !sandboxEnv &&
         !suppressed
       ) {
@@ -1174,6 +1221,8 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         port: argv.port,
         hostname: argv.hostname,
         profile: argv.profile,
+        managedRuntimeBrokerRequireTls:
+          argv['managed-runtime-broker-require-tls'] !== 'false',
         token: argv.token,
         openaiLoggingDir:
           typeof lastOpenAILoggingDir === 'string' &&
@@ -1231,6 +1280,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         ...(argv['allow-origin'] && argv['allow-origin'].length > 0
           ? { allowOrigins: argv['allow-origin'] }
           : {}),
+        ...(argv['strict-verifier']
+          ? { strictVerifier: argv['strict-verifier'] }
+          : {}),
         ...(argv['prompt-deadline-ms'] !== undefined
           ? { promptDeadlineMs: argv['prompt-deadline-ms'] }
           : {}),
@@ -1279,6 +1331,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           : {}),
         ...(argv['channel-idle-timeout-ms'] !== undefined
           ? { channelIdleTimeoutMs: argv['channel-idle-timeout-ms'] }
+          : {}),
+        ...(argv['idle-acp-reclaim-after-ms'] !== undefined
+          ? { idleAcpReclaimAfterMs: argv['idle-acp-reclaim-after-ms'] }
           : {}),
         ...(argv['initialize-timeout-ms'] !== undefined
           ? { initializeTimeoutMs: argv['initialize-timeout-ms'] }
@@ -1339,6 +1394,20 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           '../serve/open-with-auth.js'
         );
         applyOpenWithAuth(serveOptions);
+      }
+      if (
+        validateExecutionSandboxSelection(readOperatorSandboxSettings()) &&
+        (argv['local-control'] ||
+          argv['join'] ||
+          argv['agent-host-server'] ||
+          argv['experimental-managed-agents'] ||
+          argv['experimental-managed-runtime-worker'] ||
+          argv['experimental-managed-runtime-auto-local'] ||
+          argv['experimental-managed-runtime-url'] !== undefined)
+      ) {
+        throw new InvalidExecutionSandboxConfigError(
+          'tools.executionSandbox does not support qwen serve with local control, agent host join, or managed runtime flags.',
+        );
       }
       const handle = await runQwenServe(serveOptions, {
         updateRestartArgv: process.argv.slice(2),
@@ -1404,6 +1473,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       }
       await maybeOpenWebShellBrowser(handle, open, openWithAuth);
     } catch (err) {
+      if (err instanceof InvalidExecutionSandboxConfigError) throw err;
       writeStderrLine(
         `qwen serve: ${err instanceof Error ? err.message : String(err)}`,
       );

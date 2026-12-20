@@ -644,6 +644,16 @@ export interface BridgeRestoreSessionRequest {
   /** Hold cold-restored automatic work until the route reconciles cwd. */
   deferAutomaticWorkUntilCwdRestore?: boolean;
   /**
+   * Optional initial working directory when a restored session starts directly
+   * in a validated directory other than `workspaceCwd` (e.g. a persisted
+   * worktree). Older ACP children ignore it and fall back to post-restore
+   * `changeSessionCwd`.
+   */
+  initialCwd?: {
+    path: string;
+    allowedRoots?: string[];
+  };
+  /**
    * Daemon-internal: session-level MCP servers for ACP `session/load` /
    * `session/resume` (see `BridgeSpawnRequest.mcpServers`). Absent means
    * none.
@@ -654,7 +664,7 @@ export interface BridgeRestoreSessionRequest {
 /** Internal daemon-only restore surface for a managed standalone session. */
 export type BridgeStandaloneRestoreSessionRequest = Omit<
   BridgeRestoreSessionRequest,
-  'sourceType' | 'sourceId' | 'mcpServers'
+  'sourceType' | 'sourceId' | 'mcpServers' | 'initialCwd'
 >;
 
 export const LOAD_REPLAY_MODE_META_KEY = 'qwen.session.loadReplayMode';
@@ -687,6 +697,8 @@ export const CHANNEL_LIVENESS_META_KEY = 'qwen.daemon.channelLiveness';
 export const CHANNEL_LIVENESS_VERSION = 1 as const;
 export const ACTIVE_WORK_HEARTBEAT_META_KEY = 'qwen.daemon.activeWorkHeartbeat';
 export const ACTIVE_WORK_HEARTBEAT_VERSION = 1 as const;
+/** Advertises that the daemon bridge ingests route-health notifications. */
+export const MODEL_ROUTE_HEALTH_META_KEY = 'qwen.daemon.modelRouteHealth';
 /** Reporting cadence the daemon asks for; the child may choose another value
  *  inside [MIN, MAX] and the daemon clamps whatever comes back. */
 export const ACTIVE_WORK_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -1328,6 +1340,16 @@ export type BridgePendingInteraction =
   | BridgePendingUserQuestionInteraction;
 
 /** Wire-format mirror of the SDK's `DaemonSessionSummary`; keep fields synchronized. */
+export interface SessionRetryStatus {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  retryAt: number;
+  statusCode?: number;
+  phase?: 'http' | 'rate_limit';
+  errorMessage?: string;
+}
+
 export interface BridgeSessionSummary {
   sessionId: string;
   workspaceCwd: string;
@@ -1381,6 +1403,8 @@ export interface BridgeSessionSummary {
     code?: string;
     errorKind?: string;
   };
+  /** Live model-retry backoff state; absent outside an active retry wait. */
+  retryStatus?: SessionRetryStatus;
   /**
    * Pending approvals/questions that can be resolved through the vote API.
    * Present for live sessions in status and workspace-list responses.
@@ -1500,6 +1524,39 @@ export interface SessionPrCommentActivityInfo {
   id: string;
   createdAt: string;
   author?: string;
+  excerpt?: string;
+}
+
+export type SessionPrVerificationStatusInfo =
+  | 'running'
+  | 'passed'
+  | 'passed_with_findings'
+  | 'failed'
+  | 'inconclusive'
+  | 'incomplete';
+
+export type SessionPrVerificationReasonInfo =
+  | 'merge_ready'
+  | 'findings'
+  | 'blocked'
+  | 'flaky'
+  | 'build_failed'
+  | 'cancelled'
+  | 'timeout'
+  | 'infra_error'
+  | 'skipped'
+  | 'unavailable'
+  | 'inconclusive';
+
+export interface SessionPrVerificationInfo {
+  status: SessionPrVerificationStatusInfo;
+  reason?: SessionPrVerificationReasonInfo;
+  headSha?: string;
+  assertionsPassed?: number;
+  assertionsFailed?: number;
+  assertionsTotal?: number;
+  updatedAt: string;
+  commentId?: string;
 }
 
 export type SessionPrReviewDecisionInfo =
@@ -1533,6 +1590,7 @@ export interface SessionPrActivityInfo {
   approvedBy?: string[];
   approvedByTotal?: number;
   latestComment?: SessionPrCommentActivityInfo;
+  verification?: SessionPrVerificationInfo;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
 }
@@ -1570,13 +1628,28 @@ export interface SessionPrIssueInfo {
   state?: 'open' | 'completed' | 'not_planned';
 }
 
+export interface SessionPrUnbindTarget {
+  number: number;
+  url?: string;
+}
+
 export interface SessionMetadataUpdate {
   displayName?: string;
   titleSource?: 'manual' | 'auto';
+  /**
+   * Persist a folded first auto title through the initial-title path
+   * (recordInitialTitle, notify=false) so it does not re-broadcast a second
+   * metadata event after the synchronous update.
+   */
+  initialTitle?: boolean;
   /** Observations are daemon-derived, never client-bound — input omits them. */
   pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
+  /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
+  unbindPr?: SessionPrUnbindTarget;
   /** Full binding list after the update (return value only; ignored on input). */
   prs?: SessionPrInfo[];
+  /** Removed PR binding when `unbindPr` matched a live entry (return value only). */
+  unboundPr?: SessionPrInfo;
 }
 
 export type {
@@ -2100,6 +2173,11 @@ export type BridgeSessionTitleSuggestionReason =
   | 'no_client'
   | 'empty_result'
   | 'aborted'
+  | 'rate_limited'
+  | 'auth_error'
+  | 'network_error'
+  | 'timeout'
+  | 'invalid_response'
   | 'model_error'
   | 'transcript_too_large';
 
@@ -2352,6 +2430,7 @@ export type RuntimeMcpServerAddResult =
       transport: string;
       replaced: boolean;
       shadowedSettings: boolean;
+      shadowedLiveSettings?: boolean;
       toolCount: number;
       originatorClientId: string;
     }
@@ -2695,6 +2774,17 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   ): Promise<void>;
 
   /**
+   * Skip the active model-retry backoff wait for the session. Idempotent:
+   * returns `{ skipped: false }` when no wait is active or the child runtime
+   * does not support the extension. Throws `SessionNotFoundError` when the
+   * id is unknown.
+   */
+  skipRetryDelay(
+    sessionId: string,
+    context?: BridgeClientRequestContext,
+  ): Promise<{ skipped: boolean }>;
+
+  /**
    * Subscribe to the session's event stream. Throws
    * `SessionNotFoundError` when the id is unknown.
    */
@@ -2802,7 +2892,21 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * unknown (session not live). Callers own sidecar I/O; the bridge stays
    * storage-agnostic. Optional so lightweight fakes may omit it.
    */
-  setSessionPrs?(sessionId: string, prs: SessionPrInfo[]): void;
+  setSessionPrs?(
+    sessionId: string,
+    prs: SessionPrInfo[],
+    options?: { forceNotify?: boolean },
+  ): void;
+
+  /**
+   * Reconcile the in-memory PR bindings of a live session with a freshly read
+   * sidecar list on read paths (`GET /session/:id/status`), adopting fresher
+   * activity snapshots, terminal states, and explicit empty tombstones without
+   * regressing newer in-memory snapshots or clobbering unpersisted metadata
+   * writes. No-op when the session is not live. Optional so lightweight fakes
+   * may omit it.
+   */
+  reconcileSessionPrs?(sessionId: string, prs: SessionPrInfo[]): void;
 
   getSessionSources(
     sessionId: string,
@@ -3338,6 +3442,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     syncOutputLanguage: boolean;
     /** Reload workspace settings too after a workspace-owned UI language write. */
     scope?: 'workspace';
+    /**
+     * The call clears a removed workspace override rather than recording a
+     * remembered `scope: 'workspace'` language for later Managed channels.
+     */
+    workspaceOverrideRemoved?: boolean;
   }): Promise<{
     language: string;
     sessions: number;
@@ -3742,6 +3851,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     name: string,
     config: Record<string, unknown>,
     originatorClientId?: string,
+    options?: { firstParty?: boolean },
   ): Promise<RuntimeMcpServerAddResult>;
 
   /** Remove a runtime MCP server from one live session only. */
@@ -3749,6 +3859,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     name: string,
     originatorClientId?: string,
+    options?: { firstParty?: boolean },
   ): Promise<RuntimeMcpServerRemoveResult>;
 
   manageMcpServer(
