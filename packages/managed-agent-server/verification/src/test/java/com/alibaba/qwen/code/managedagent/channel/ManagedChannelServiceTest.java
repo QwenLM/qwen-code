@@ -171,7 +171,16 @@ class ManagedChannelServiceTest {
                         List.of("octocat"), "followup"),
                 new ChannelCredential("ghp_channel_token", "github.com")));
         verify(credentials).setChannelCredential(TENANT, WORKSPACE, ghChannel,
-                "ghp_channel_token", "github.com");
+                1L, "ghp_channel_token", "github.com");
+
+        service.disconnect(TENANT, ghChannel);
+        service.register(TENANT, ghChannel, new RegisterChannelRequest(
+                "github", "octocat", 2, ACTOR, WORKSPACE, ".",
+                new ChannelPolicy("github", "allowlist",
+                        List.of("octocat"), "followup"),
+                null));
+        verify(credentials).setChannelCredential(TENANT, WORKSPACE, ghChannel,
+                2L, null, null);
     }
 
     @Test

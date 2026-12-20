@@ -49,5 +49,5 @@ public interface WorkspaceGitHubCredentialStore {
             boolean localGithubAuthEnabled);
 
     void setChannelCredential(String tenantId, String workspaceId, String channelId,
-            String token, String host);
+            long accountGeneration, String token, String host);
 }

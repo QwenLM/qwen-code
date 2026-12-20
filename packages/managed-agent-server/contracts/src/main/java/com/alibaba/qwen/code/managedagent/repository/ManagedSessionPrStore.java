@@ -16,9 +16,12 @@ public interface ManagedSessionPrStore {
     List<WebShellSessionPr> upsertPrs(String tenantId, String sessionId, String workspaceId,
             List<WebShellSessionPr> additions);
 
+    List<WebShellSessionPr> upsertPrsAuthorized(String tenantId, String sessionId, String workspaceId,
+            List<WebShellSessionPr> additions, Runnable authorizeInTransaction);
+
     List<WebShellSessionPr> unbindPr(String tenantId, String sessionId, String workspaceId,
             int number, String url);
 
-    List<WebShellSessionPr> replacePrs(String tenantId, String sessionId, String workspaceId,
-            List<WebShellSessionPr> prs);
+    List<WebShellSessionPr> applyRefreshUpdates(String tenantId, String sessionId, String workspaceId,
+            Map<String, WebShellSessionPr> updatesByRequestedUrl);
 }

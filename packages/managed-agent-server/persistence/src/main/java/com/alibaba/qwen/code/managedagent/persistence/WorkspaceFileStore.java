@@ -196,7 +196,8 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     }
 
     public Map<String, Object> github(String tenant, String actor, Locator locator, Map<String, Object> github) {
-        Scope before = readScope(tenant, actor, locator);
+        boolean allowWorkspaceReader = locator.sessionId() == null;
+        Scope before = readScope(tenant, actor, locator, allowWorkspaceReader);
         if (!reads.tryAcquire()) {
             throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
         }
@@ -214,7 +215,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
                 throw new ManagedAgentException(409, "workspace_github_unsupported",
                         "This Workspace storage does not support GitHub PR access.");
             }
-            Scope after = readScope(tenant, actor, locator);
+            Scope after = readScope(tenant, actor, locator, allowWorkspaceReader);
             if (!before.revision().equals(after.revision())) {
                 throw changed();
             }
@@ -315,17 +316,24 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     }
 
     Scope scope(String tenant, String actor, Locator locator) {
-        return Objects.requireNonNull(transaction.execute(status -> resolveScope(tenant, actor, locator, true)));
+        return Objects.requireNonNull(
+                transaction.execute(status -> resolveScope(tenant, actor, locator, true, false)));
     }
 
     Scope readScope(String tenant, String actor, Locator locator) {
-        WorkspaceStorageKindGuard.requireFreshTransaction();
-        return Objects.requireNonNull(readTransaction.execute(status -> resolveScope(tenant, actor, locator, false)));
+        return readScope(tenant, actor, locator, false);
     }
 
-    private Scope resolveScope(String tenant, String actor, Locator locator, boolean lock) {
+    Scope readScope(String tenant, String actor, Locator locator, boolean allowWorkspaceReader) {
+        WorkspaceStorageKindGuard.requireFreshTransaction();
+        return Objects.requireNonNull(
+                readTransaction.execute(status -> resolveScope(tenant, actor, locator, false, allowWorkspaceReader)));
+    }
+
+    private Scope resolveScope(String tenant, String actor, Locator locator, boolean lock,
+            boolean allowWorkspaceReader) {
         ContextBinding binding = locator.sessionId() == null
-                ? workspaceBinding(tenant, actor, locator, lock)
+                ? workspaceBinding(tenant, actor, locator, lock, allowWorkspaceReader)
                 : sessionBinding(tenant, actor, locator.sessionId(), lock);
         if (!properties.getHarness().isWorkspaceFilesEnabled()) {
             throw new ManagedAgentException(409, "workspace_files_disabled", "Workspace file access is disabled.");
@@ -375,9 +383,14 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
         }
     }
 
-    private ContextBinding workspaceBinding(String tenant, String actor, Locator locator, boolean lock) {
+    private ContextBinding workspaceBinding(String tenant, String actor, Locator locator, boolean lock,
+            boolean allowWorkspaceReader) {
         var selection = new WorkspaceSelection(locator.workspaceId(), locator.cwdRelative());
-        return (lock ? registry.resolveForCreation(tenant, actor, selection)
+        if (lock) {
+            return registry.resolveForCreation(tenant, actor, selection).binding();
+        }
+        return (allowWorkspaceReader
+                ? registry.resolveForReader(tenant, actor, selection)
                 : registry.resolveForRead(tenant, actor, selection)).binding();
     }
 

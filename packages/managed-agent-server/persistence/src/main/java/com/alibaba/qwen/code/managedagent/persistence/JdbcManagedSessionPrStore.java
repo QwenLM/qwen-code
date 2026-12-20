@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -104,40 +105,57 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
         }
         return transaction.execute(status -> {
             lockSession(tenantId, sessionId);
-            List<WebShellSessionPr> current = new ArrayList<>(findSessionPrs(tenantId, sessionId));
-            for (WebShellSessionPr incoming : additions) {
-                if (incoming == null || incoming.number() <= 0
-                        || incoming.url() == null || incoming.url().isBlank()) {
-                    continue;
-                }
-                int matchIndex = findIndex(current, incoming.number(), incoming.url());
-                String createdAt = incoming.createdAt() != null && !incoming.createdAt().isBlank()
-                        ? incoming.createdAt()
-                        : Instant.now().toString();
-                if (matchIndex >= 0) {
-                    WebShellSessionPr existing = current.get(matchIndex);
-                    current.set(matchIndex, merge(existing, incoming));
-                } else {
-                    if (current.size() >= MAX_SESSION_PRS) {
-                        current.removeFirst();
-                    }
-                    current.add(new WebShellSessionPr(
-                            incoming.number(),
-                            incoming.url(),
-                            createdAt,
-                            incoming.state(),
-                            incoming.headRefName(),
-                            incoming.baseRefName(),
-                            incoming.isDraft(),
-                            incoming.mergeStateStatus(),
-                            incoming.source(),
-                            incoming.role(),
-                            incoming.activity()));
-                }
-            }
-            writeRecord(tenantId, sessionId, resolveWorkspaceId(tenantId, sessionId, workspaceId), current);
-            return List.copyOf(current);
+            return upsertLocked(tenantId, sessionId, workspaceId, additions);
         });
+    }
+
+    @Override
+    public List<WebShellSessionPr> upsertPrsAuthorized(String tenantId, String sessionId, String workspaceId,
+            List<WebShellSessionPr> additions, Runnable authorizeInTransaction) {
+        return transaction.execute(status -> {
+            authorizeInTransaction.run();
+            if (additions == null || additions.isEmpty()) {
+                return findSessionPrs(tenantId, sessionId);
+            }
+            return upsertLocked(tenantId, sessionId, workspaceId, additions);
+        });
+    }
+
+    private List<WebShellSessionPr> upsertLocked(String tenantId, String sessionId, String workspaceId,
+            List<WebShellSessionPr> additions) {
+        List<WebShellSessionPr> current = new ArrayList<>(findSessionPrs(tenantId, sessionId));
+        for (WebShellSessionPr incoming : additions) {
+            if (incoming == null || incoming.number() <= 0
+                    || incoming.url() == null || incoming.url().isBlank()) {
+                continue;
+            }
+            int matchIndex = findIndex(current, incoming.number(), incoming.url());
+            String createdAt = incoming.createdAt() != null && !incoming.createdAt().isBlank()
+                    ? incoming.createdAt()
+                    : Instant.now().toString();
+            if (matchIndex >= 0) {
+                WebShellSessionPr existing = current.get(matchIndex);
+                current.set(matchIndex, merge(existing, incoming));
+            } else {
+                if (current.size() >= MAX_SESSION_PRS) {
+                    current.removeFirst();
+                }
+                current.add(new WebShellSessionPr(
+                        incoming.number(),
+                        incoming.url(),
+                        createdAt,
+                        incoming.state(),
+                        incoming.headRefName(),
+                        incoming.baseRefName(),
+                        incoming.isDraft(),
+                        incoming.mergeStateStatus(),
+                        incoming.source(),
+                        incoming.role(),
+                        incoming.activity()));
+            }
+        }
+        writeRecord(tenantId, sessionId, resolveWorkspaceId(tenantId, sessionId, workspaceId), current);
+        return List.copyOf(current);
     }
 
     @Override
@@ -155,14 +173,45 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
     }
 
     @Override
-    public List<WebShellSessionPr> replacePrs(String tenantId, String sessionId, String workspaceId,
-            List<WebShellSessionPr> prs) {
+    public List<WebShellSessionPr> applyRefreshUpdates(String tenantId, String sessionId, String workspaceId,
+            Map<String, WebShellSessionPr> updatesByRequestedUrl) {
+        if (updatesByRequestedUrl == null || updatesByRequestedUrl.isEmpty()) {
+            return findSessionPrs(tenantId, sessionId);
+        }
+        Map<String, WebShellSessionPr> normalizedUpdates = new LinkedHashMap<>();
+        for (Map.Entry<String, WebShellSessionPr> entry : updatesByRequestedUrl.entrySet()) {
+            String key = canonicalUrlKey(entry.getKey());
+            if (key != null && entry.getValue() != null) {
+                normalizedUpdates.put(key, entry.getValue());
+            }
+        }
+        if (normalizedUpdates.isEmpty()) {
+            return findSessionPrs(tenantId, sessionId);
+        }
         return transaction.execute(status -> {
             lockSession(tenantId, sessionId);
-            List<WebShellSessionPr> normalized = prs == null ? List.of()
-                    : prs.stream().limit(MAX_SESSION_PRS).toList();
-            writeRecord(tenantId, sessionId, resolveWorkspaceId(tenantId, sessionId, workspaceId), normalized);
-            return List.copyOf(normalized);
+            List<WebShellSessionPr> current = new ArrayList<>(findSessionPrs(tenantId, sessionId));
+            boolean changed = false;
+            for (int i = 0; i < current.size(); i++) {
+                WebShellSessionPr existing = current.get(i);
+                String key = canonicalUrlKey(existing.url());
+                if (key == null) {
+                    continue;
+                }
+                WebShellSessionPr update = normalizedUpdates.get(key);
+                if (update == null || (update.number() > 0 && update.number() != existing.number())) {
+                    continue;
+                }
+                WebShellSessionPr merged = mergeRefresh(existing, update);
+                if (!merged.equals(existing)) {
+                    current.set(i, merged);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                writeRecord(tenantId, sessionId, resolveWorkspaceId(tenantId, sessionId, workspaceId), current);
+            }
+            return List.copyOf(current);
         });
     }
 
@@ -288,22 +337,51 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
     }
 
     private static boolean matches(WebShellSessionPr pr, int number, String url) {
-        if (url != null && !url.isBlank() && url.equalsIgnoreCase(pr.url())) {
-            return true;
-        }
-        return pr.number() == number && (url == null || url.isBlank() || sameHostAndRepo(pr.url(), url));
-    }
-
-    private static boolean sameHostAndRepo(String left, String right) {
-        if (left == null || right == null) {
+        if (pr.number() != number) {
             return false;
         }
-        int leftIdx = left.toLowerCase().indexOf("/pull/");
-        int rightIdx = right.toLowerCase().indexOf("/pull/");
-        if (leftIdx < 0 || rightIdx < 0) {
-            return left.equalsIgnoreCase(right);
+        if (url == null || url.isBlank()) {
+            return true;
         }
-        return left.substring(0, leftIdx).equalsIgnoreCase(right.substring(0, rightIdx));
+        String targetKey = canonicalUrlKey(url);
+        String prKey = canonicalUrlKey(pr.url());
+        return targetKey != null && targetKey.equals(prKey);
+    }
+
+    private static String canonicalUrlKey(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return null;
+        }
+        String trimmed = rawUrl.trim();
+        int cut = trimmed.length();
+        int query = trimmed.indexOf('?');
+        if (query >= 0 && query < cut) {
+            cut = query;
+        }
+        int hash = trimmed.indexOf('#');
+        if (hash >= 0 && hash < cut) {
+            cut = hash;
+        }
+        String base = trimmed.substring(0, cut);
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return base.isEmpty() ? null : base.toLowerCase(Locale.ROOT);
+    }
+
+    private static WebShellSessionPr mergeRefresh(WebShellSessionPr existing, WebShellSessionPr update) {
+        return new WebShellSessionPr(
+                existing.number(),
+                update.url() != null && !update.url().isBlank() ? update.url() : existing.url(),
+                existing.createdAt(),
+                update.state() != null ? update.state() : existing.state(),
+                update.headRefName() != null ? update.headRefName() : existing.headRefName(),
+                update.baseRefName() != null ? update.baseRefName() : existing.baseRefName(),
+                update.isDraft() != null ? update.isDraft() : existing.isDraft(),
+                update.mergeStateStatus() != null ? update.mergeStateStatus() : existing.mergeStateStatus(),
+                existing.source(),
+                existing.role(),
+                update.activity() != null ? update.activity() : existing.activity());
     }
 
     private static WebShellSessionPr merge(WebShellSessionPr existing, WebShellSessionPr incoming) {

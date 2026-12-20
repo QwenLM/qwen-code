@@ -194,10 +194,19 @@ public class ManagedGitHubPrService {
         if (isBlank(sessionId) || number <= 0) {
             throw new ManagedAgentException(400, "invalid_request", "sessionId and positive number are required.");
         }
+        String canonicalUrl = null;
+        if (!isBlank(url)) {
+            ParsedPrUrl parsed = parseCanonicalPrUrl(url);
+            if (parsed == null || parsed.number() != number) {
+                throw new ManagedAgentException(400, "invalid_pr_reference",
+                        "Pull request URL and number do not match.");
+            }
+            canonicalUrl = parsed.canonicalUrl();
+        }
         SessionRecord session = requireMutableSession(tenantId, actorId, sessionId);
         String workspaceId = session.workspace() == null ? "" : session.workspace().getWorkspaceId();
         List<WebShellSessionPr> updated = prStore.unbindPr(
-                tenantId, session.sessionId(), workspaceId, number, trimToNull(url));
+                tenantId, session.sessionId(), workspaceId, number, canonicalUrl);
         return new SessionPrsResponse(session.sessionId(), updated);
     }
 
@@ -224,22 +233,29 @@ public class ManagedGitHubPrService {
 
         Map<String, Object> response = executeWorker(tenantId, actorId, null, workspaceId, null, request);
         if (!"ok".equals(response.get("kind")) || !(response.get("results") instanceof List<?> rawResults)) {
-            return new SessionPrsResponse(session.sessionId(), current);
+            return new SessionPrsResponse(session.sessionId(), prStore.findSessionPrs(tenantId, session.sessionId()));
         }
         Map<String, Map<?, ?>> byRequestedUrl = new LinkedHashMap<>();
         for (Object item : rawResults) {
             if (item instanceof Map<?, ?> map && "ok".equals(map.get("kind"))) {
                 Object requestedUrl = map.get("requestedUrl");
                 if (requestedUrl instanceof String key) {
-                    byRequestedUrl.put(key, map);
+                    ParsedPrUrl parsedKey = parseCanonicalPrUrl(key);
+                    String lookup = parsedKey != null
+                            ? parsedKey.canonicalUrl().toLowerCase(Locale.ROOT)
+                            : key.trim().toLowerCase(Locale.ROOT);
+                    byRequestedUrl.put(lookup, map);
                 }
             }
         }
-        List<WebShellSessionPr> refreshed = new ArrayList<>(current.size());
+        Map<String, WebShellSessionPr> updatesByRequestedUrl = new LinkedHashMap<>();
         for (WebShellSessionPr pr : current) {
-            Map<?, ?> update = byRequestedUrl.get(pr.url());
+            ParsedPrUrl parsedPr = parseCanonicalPrUrl(pr.url());
+            String lookup = parsedPr != null
+                    ? parsedPr.canonicalUrl().toLowerCase(Locale.ROOT)
+                    : pr.url().trim().toLowerCase(Locale.ROOT);
+            Map<?, ?> update = byRequestedUrl.get(lookup);
             if (update == null) {
-                refreshed.add(pr);
                 continue;
             }
             String updatedUrl = update.get("url") instanceof String s && !s.isBlank() ? s : pr.url();
@@ -251,7 +267,7 @@ public class ManagedGitHubPrService {
                     ? s : pr.mergeStateStatus();
             JsonNode activity = update.get("activity") != null
                     ? json.valueToTree(update.get("activity")) : pr.activity();
-            refreshed.add(new WebShellSessionPr(
+            updatesByRequestedUrl.put(pr.url(), new WebShellSessionPr(
                     pr.number(),
                     updatedUrl,
                     pr.createdAt(),
@@ -264,8 +280,8 @@ public class ManagedGitHubPrService {
                     pr.role(),
                     activity));
         }
-        List<WebShellSessionPr> persisted = prStore.replacePrs(
-                tenantId, session.sessionId(), workspaceId, refreshed);
+        List<WebShellSessionPr> persisted = prStore.applyRefreshUpdates(
+                tenantId, session.sessionId(), workspaceId, updatesByRequestedUrl);
         return new SessionPrsResponse(session.sessionId(), persisted);
     }
 
@@ -276,36 +292,39 @@ public class ManagedGitHubPrService {
             throw new ManagedAgentException(503, "session_store_unavailable",
                     "Internal session store is not available.");
         }
-        internalSessions.authorizeOrdinaryReadOnly(tenantId, sessionId, writerToken,
-                new AuthorizeLifecycleRequest(workspaceId, writerId, writerGeneration));
-        if (prs == null || prs.isEmpty()) {
-            return new SessionPrsResponse(sessionId, prStore.findSessionPrs(tenantId, sessionId));
-        }
-        List<WebShellSessionPr> additions = new ArrayList<>(prs.size());
-        String now = Instant.now().toString();
-        for (InternalCreatedPr item : prs) {
-            if (item == null || item.number() <= 0 || isBlank(item.url())) {
-                continue;
+        AuthorizeLifecycleRequest authRequest =
+                new AuthorizeLifecycleRequest(workspaceId, writerId, writerGeneration);
+        List<WebShellSessionPr> additions = new ArrayList<>();
+        if (prs != null && !prs.isEmpty()) {
+            String now = Instant.now().toString();
+            for (InternalCreatedPr item : prs) {
+                if (item == null || item.number() <= 0 || isBlank(item.url())) {
+                    continue;
+                }
+                ParsedPrUrl parsed = parseCanonicalPrUrl(item.url());
+                if (parsed == null || parsed.number() != item.number()) {
+                    continue;
+                }
+                additions.add(new WebShellSessionPr(
+                        parsed.number(),
+                        parsed.canonicalUrl(),
+                        now,
+                        normalizeState(item.state()),
+                        trimToNull(item.headRefName()),
+                        null,
+                        null,
+                        null,
+                        "create",
+                        null,
+                        null));
             }
-            ParsedPrUrl parsed = parseCanonicalPrUrl(item.url());
-            if (parsed == null || parsed.number() != item.number()) {
-                continue;
-            }
-            additions.add(new WebShellSessionPr(
-                    parsed.number(),
-                    parsed.canonicalUrl(),
-                    now,
-                    normalizeState(item.state()),
-                    trimToNull(item.headRefName()),
-                    null,
-                    null,
-                    null,
-                    "create",
-                    null,
-                    null));
         }
-        List<WebShellSessionPr> updated = prStore.upsertPrs(
-                tenantId, sessionId, workspaceId == null ? "" : workspaceId, additions);
+        List<WebShellSessionPr> updated = prStore.upsertPrsAuthorized(
+                tenantId,
+                sessionId,
+                workspaceId == null ? "" : workspaceId,
+                additions,
+                () -> internalSessions.authorizeOrdinary(tenantId, sessionId, writerToken, authRequest));
         return new SessionPrsResponse(sessionId, updated);
     }
 
@@ -478,10 +497,14 @@ public class ManagedGitHubPrService {
                 return null;
             }
             int number = Integer.parseInt(matcher.group(3));
-            String authority = uri.getPort() > 0
-                    ? host.toLowerCase(Locale.ROOT) + ":" + uri.getPort()
+            String lowerScheme = scheme.toLowerCase(Locale.ROOT);
+            int port = uri.getPort();
+            boolean defaultPort = ("https".equals(lowerScheme) && port == 443)
+                    || ("http".equals(lowerScheme) && port == 80);
+            String authority = port > 0 && !defaultPort
+                    ? host.toLowerCase(Locale.ROOT) + ":" + port
                     : host.toLowerCase(Locale.ROOT);
-            String canonical = scheme.toLowerCase(Locale.ROOT) + "://" + authority
+            String canonical = lowerScheme + "://" + authority
                     + "/" + matcher.group(1) + "/" + matcher.group(2) + "/pull/" + number;
             return new ParsedPrUrl(number, canonical);
         } catch (IllegalArgumentException ignored) {

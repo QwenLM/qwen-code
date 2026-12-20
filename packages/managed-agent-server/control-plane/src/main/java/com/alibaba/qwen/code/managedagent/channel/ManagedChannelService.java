@@ -200,21 +200,33 @@ public class ManagedChannelService {
                     "The channel registration conflicts with the stored"
                             + " connection.");
         }
-        syncGitHubCredential(tenantId, channelId, request);
+        syncGitHubCredential(tenantId, channelId, stored, request);
         return view(stored);
     }
 
     private void syncGitHubCredential(String tenantId, String channelId,
-            RegisterChannelRequest request) {
-        ChannelCredential credential = request.credential();
+            ChannelInstance stored, RegisterChannelRequest request) {
         WorkspaceGitHubCredentialStore store = githubCredentials;
-        if (credential == null || store == null
-                || !"github".equalsIgnoreCase(request.platform())) {
+        if (store == null || !"github".equalsIgnoreCase(request.platform())) {
             return;
         }
+        ChannelCredential credential = request.credential();
         try {
-            store.setChannelCredential(tenantId, request.workspaceId(),
-                    channelId, credential.token(), credential.host());
+            store.setChannelCredential(tenantId, stored.workspaceId(),
+                    channelId, stored.accountGeneration(),
+                    credential == null ? null : credential.token(),
+                    credential == null ? null : credential.host());
+        } catch (ManagedAgentException error) {
+            if ("github_credentials_unavailable".equals(error.getCode())) {
+                LOG.warn("GitHub channel credential storage is unavailable for channel {}: {}",
+                        channelId, error.getMessage());
+                return;
+            }
+            if (credential != null && error.getStatus() == 400) {
+                throw error;
+            }
+            LOG.warn("GitHub channel credential was not stored for channel {}: {}",
+                    channelId, error.getMessage());
         } catch (RuntimeException error) {
             LOG.warn("GitHub channel credential was not stored for channel {}: {}",
                     channelId, error.getMessage());

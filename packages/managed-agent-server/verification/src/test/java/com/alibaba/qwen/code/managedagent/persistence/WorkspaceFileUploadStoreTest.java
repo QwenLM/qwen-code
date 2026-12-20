@@ -713,6 +713,47 @@ class WorkspaceFileUploadStoreTest {
         assertSharedMembers(0);
     }
 
+    @Test
+    void readerCanBrowseWorkspaceGitHubPrsWhileWorkspaceFileReadsRemainForbidden() {
+        jdbc.update(
+                "INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES ('tenant', ?, 'reader-actor', 'READER')",
+                workspace);
+        var locator = new WorkspaceFileStore.Locator(null, workspace, ".");
+
+        // Regular workspace file reads still require Operator access (canCreate)
+        assertThatThrownBy(() -> files.read("tenant", "reader-actor", locator, "src", null))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(403);
+                    assertThat(ex.getCode()).isEqualTo("workspace_forbidden");
+                });
+
+        // Non-members remain 404 on workspace GitHub queries
+        assertThatThrownBy(() -> files.execute("tenant", "outsider", null, workspace, ".",
+                Map.of("protocolVersion", 1, "operation", "list", "auth", Map.of("mode", "local_gh"))))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(404);
+                    assertThat(ex.getCode()).isEqualTo("workspace_not_found");
+                });
+
+        // READER can execute read-only workspace GitHub queries against the verified workspace root
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            process.when(() -> WorkspaceFileProcess.github(anyString(), anyString(), any()))
+                    .thenReturn(Map.of("github", Map.of(
+                            "protocolVersion", 1,
+                            "kind", "ok",
+                            "pullRequests", List.of(),
+                            "truncated", false)));
+            Map<String, Object> result = files.execute("tenant", "reader-actor", null, workspace, ".",
+                    Map.of("protocolVersion", 1, "operation", "list", "auth", Map.of("mode", "local_gh")));
+            assertThat(result.get("kind")).isEqualTo("ok");
+        }
+    }
+
     private RuntimeSessionRecord runtime() {
         var source = jdbc.getDataSource();
         var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));

@@ -17,7 +17,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -27,9 +29,11 @@ import java.util.regex.Pattern;
  */
 public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCredentialStore {
     public static final String WORKSPACE_EXTENSION_ID = "__qwen_workspace_github__";
-    public static final String CHANNEL_EXTENSION_PREFIX = "__qwen_channel_github__:";
-    private static final Pattern HOST_PATTERN =
-            Pattern.compile("^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$", Pattern.CASE_INSENSITIVE);
+    public static final String CHANNEL_EXTENSION_PREFIX = "__qwen_ch_gh__:";
+    private static final String KEY_ACCOUNT_GENERATION = "accountGeneration";
+    private static final Pattern HOST_PATTERN = Pattern.compile(
+            "^([a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?)(?::([1-9]\\d{0,4}))?$",
+            Pattern.CASE_INSENSITIVE);
     private static final TypeReference<Map<String, String>> MAP_TYPE = new TypeReference<>() { };
 
     private final JdbcTemplate jdbc;
@@ -71,17 +75,22 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
             return new ResolvedCredential(Source.WORKSPACE, workspaceToken, trimToNull(workspaceValues.get("host")));
         }
 
-        List<String> activeChannels = jdbc.queryForList(
-                "SELECT channel_id FROM ma_channel_instance"
+        List<ActiveChannelRow> activeChannels = jdbc.query(
+                "SELECT channel_id, account_generation FROM ma_channel_instance"
                         + " WHERE tenant_id = ? AND workspace_id = ? AND platform = 'github'"
                         + " AND state <> 'disconnected' ORDER BY gmt_modified DESC, channel_id ASC",
-                String.class, tenantId, workspaceId);
-        for (String channelId : activeChannels) {
-            if (channelId == null || channelId.isBlank()) {
+                (rs, index) -> new ActiveChannelRow(rs.getString(1), rs.getLong(2)),
+                tenantId, workspaceId);
+        for (ActiveChannelRow channel : activeChannels) {
+            if (channel.channelId() == null || channel.channelId().isBlank()) {
                 continue;
             }
             Map<String, String> channelValues =
-                    readLatestValues(tenantId, workspaceId, CHANNEL_EXTENSION_PREFIX + channelId);
+                    readLatestValues(tenantId, workspaceId, channelExtensionId(channel.channelId()));
+            Long storedGeneration = parseGeneration(channelValues.get(KEY_ACCOUNT_GENERATION));
+            if (storedGeneration == null || storedGeneration.longValue() != channel.accountGeneration()) {
+                continue;
+            }
             String channelToken = trimToNull(channelValues.get("token"));
             if (channelToken != null) {
                 return new ResolvedCredential(Source.CHANNEL, channelToken, trimToNull(channelValues.get("host")));
@@ -117,12 +126,16 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
 
     @Override
     public void setChannelCredential(String tenantId, String workspaceId, String channelId,
-            String token, String host) {
-        if (channelId == null || channelId.isBlank()) {
-            throw new ManagedAgentException(400, "invalid_request", "channelId is required.");
+            long accountGeneration, String token, String host) {
+        if (channelId == null || channelId.isBlank() || accountGeneration < 1) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    "channelId and positive accountGeneration are required.");
         }
+        String trimmedChannelId = channelId.trim();
         String normalizedToken = trimToNull(token);
         Map<String, String> values = new LinkedHashMap<>();
+        values.put(KEY_ACCOUNT_GENERATION, Long.toString(accountGeneration));
+        values.put("channelId", trimmedChannelId);
         if (normalizedToken != null) {
             values.put("token", validateToken(normalizedToken));
             String normalizedHost = validateHost(host);
@@ -130,7 +143,31 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
                 values.put("host", normalizedHost);
             }
         }
-        writeValues(tenantId, workspaceId, CHANNEL_EXTENSION_PREFIX + channelId.trim(), values);
+        writeChannelValues(tenantId, workspaceId, channelExtensionId(trimmedChannelId), accountGeneration, values);
+    }
+
+    static String channelExtensionId(String channelId) {
+        return CHANNEL_EXTENSION_PREFIX + DigestUtils.sha256Hex(channelId.trim());
+    }
+
+    private void writeChannelValues(String tenantId, String workspaceId, String extensionId,
+            long accountGeneration, Map<String, String> values) {
+        if (secrets == null) {
+            throw new ManagedAgentException(409, "github_credentials_unavailable",
+                    "Encrypted credential storage requires an enabled Runtime credential key.");
+        }
+        transaction.executeWithoutResult(status -> {
+            jdbc.queryForList(
+                    "SELECT workspace_id FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ? FOR UPDATE",
+                    String.class, tenantId, workspaceId);
+            Map<String, String> existing = readLatestValues(tenantId, workspaceId, extensionId);
+            Long storedGeneration = parseGeneration(existing.get(KEY_ACCOUNT_GENERATION));
+            if (storedGeneration != null && accountGeneration < storedGeneration.longValue()) {
+                throw new ManagedAgentException(409, "stale_channel_generation",
+                        "Cannot overwrite a newer GitHub channel credential generation.");
+            }
+            insertRevisionLocked(tenantId, workspaceId, extensionId, values);
+        });
     }
 
     private void writeValues(String tenantId, String workspaceId, String extensionId, Map<String, String> values) {
@@ -142,29 +179,34 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
             jdbc.queryForList(
                     "SELECT workspace_id FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ? FOR UPDATE",
                     String.class, tenantId, workspaceId);
-            Long latest = jdbc.queryForObject(
-                    "SELECT MAX(settings_revision) FROM ma_extension_settings"
-                            + " WHERE tenant_id = ? AND workspace_id = ? AND extension_id = ?",
-                    Long.class, tenantId, workspaceId, extensionId);
-            long nextRevision = (latest == null ? 0L : latest) + 1L;
-            byte[] plaintext;
-            String keysJson;
-            try {
-                plaintext = json.writeValueAsBytes(values);
-                keysJson = json.writeValueAsString(new ArrayList<>(values.keySet()));
-            } catch (IOException error) {
-                throw new IllegalStateException("Failed to encode GitHub credential payload", error);
-            }
-            ProtectedSecret encrypted = secrets.protect(
-                    context(tenantId, workspaceId, extensionId, nextRevision), plaintext);
-            jdbc.update(
-                    "INSERT INTO ma_extension_settings (tenant_id, workspace_id, extension_id,"
-                            + " settings_revision, encryption_key_id, encrypted_values, configured_keys_json, gmt_create)"
-                            + " VALUES (?, ?, ?, ?, ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ")",
-                    tenantId, workspaceId, extensionId, nextRevision,
-                    encrypted.getKeyId().getBytes(StandardCharsets.UTF_8),
-                    encrypted.getCiphertext(), keysJson);
+            insertRevisionLocked(tenantId, workspaceId, extensionId, values);
         });
+    }
+
+    private void insertRevisionLocked(String tenantId, String workspaceId, String extensionId,
+            Map<String, String> values) {
+        Long latest = jdbc.queryForObject(
+                "SELECT MAX(settings_revision) FROM ma_extension_settings"
+                        + " WHERE tenant_id = ? AND workspace_id = ? AND extension_id = ?",
+                Long.class, tenantId, workspaceId, extensionId);
+        long nextRevision = (latest == null ? 0L : latest) + 1L;
+        byte[] plaintext;
+        String keysJson;
+        try {
+            plaintext = json.writeValueAsBytes(values);
+            keysJson = json.writeValueAsString(new ArrayList<>(values.keySet()));
+        } catch (IOException error) {
+            throw new IllegalStateException("Failed to encode GitHub credential payload", error);
+        }
+        ProtectedSecret encrypted = secrets.protect(
+                context(tenantId, workspaceId, extensionId, nextRevision), plaintext);
+        jdbc.update(
+                "INSERT INTO ma_extension_settings (tenant_id, workspace_id, extension_id,"
+                        + " settings_revision, encryption_key_id, encrypted_values, configured_keys_json, gmt_create)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ")",
+                tenantId, workspaceId, extensionId, nextRevision,
+                encrypted.getKeyId().getBytes(StandardCharsets.UTF_8),
+                encrypted.getCiphertext(), keysJson);
     }
 
     private Map<String, String> readLatestValues(String tenantId, String workspaceId, String extensionId) {
@@ -214,11 +256,43 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
         if (trimmed == null) {
             return null;
         }
-        String normalized = trimmed.toLowerCase();
-        if (!HOST_PATTERN.matcher(normalized).matches()) {
+        String normalized = trimmed.toLowerCase(Locale.ROOT);
+        Matcher matcher = HOST_PATTERN.matcher(normalized);
+        if (!matcher.matches()) {
             throw new ManagedAgentException(400, "invalid_request", "GitHub host is invalid.");
         }
+        String hostname = matcher.group(1);
+        String portRaw = matcher.group(2);
+        if (portRaw != null) {
+            int port;
+            try {
+                port = Integer.parseInt(portRaw);
+            } catch (NumberFormatException error) {
+                throw new ManagedAgentException(400, "invalid_request", "GitHub host port is invalid.");
+            }
+            if (port < 1 || port > 65535) {
+                throw new ManagedAgentException(400, "invalid_request", "GitHub host port is invalid.");
+            }
+            if (port == 443) {
+                normalized = hostname;
+            }
+        }
+        if ("www.github.com".equals(normalized)) {
+            return "github.com";
+        }
         return normalized;
+    }
+
+    private static Long parseGeneration(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            long value = Long.parseLong(raw.trim());
+            return value >= 1 ? value : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private static String trimToNull(String value) {
@@ -228,6 +302,8 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
     }
+
+    private record ActiveChannelRow(String channelId, long accountGeneration) { }
 
     private record EncryptedRow(long revision, ProtectedSecret secret) { }
 }
