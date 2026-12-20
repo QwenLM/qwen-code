@@ -29,7 +29,8 @@ form support or the RPC fails without an abort, use the permission fallback.
 Omit raw question data from these fallback requests so older form handlers
 do not intercept them. Keep the interaction marker so approval-only hosts
 (Qwen Live and the external subagent host) can decline questions without
-picking the first answer.
+picking the first answer. Qwen Live leaves questions in adopted daemon
+sessions and turns from other clients for their original UI to answer.
 
 ## Interaction
 
