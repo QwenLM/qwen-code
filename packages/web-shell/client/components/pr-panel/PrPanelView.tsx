@@ -1041,12 +1041,6 @@ export function PrPanelView({
       Boolean(filesState.data.headSha) &&
       filesState.data.headSha !== decisionHeadSha);
 
-  useEffect(() => {
-    if (!knownFilesHeadMismatch) return;
-    setReviewDialogOpen(false);
-    setMergeDialogOpen(false);
-  }, [knownFilesHeadMismatch]);
-
   const perms = computeActionFlags(
     decision,
     actionsSupported,
@@ -1790,6 +1784,8 @@ export function PrPanelView({
           onOpenChange={setReviewDialogOpen}
           prNumber={prNumber}
           headSha={decision.headSha}
+          headMismatch={knownFilesHeadMismatch}
+          onReloadHead={handleRefreshAll}
           onSubmitReview={(req) =>
             submitWorkspaceGitHubPrReview(
               client,
@@ -1811,6 +1807,8 @@ export function PrPanelView({
           onOpenChange={setMergeDialogOpen}
           pr={dialogPr}
           mergeActions={mergeHandlers}
+          headMismatch={knownFilesHeadMismatch}
+          onReloadHead={handleRefreshAll}
           onActionCompleted={(outcome) =>
             handleAfterMutation(
               t(

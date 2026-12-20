@@ -150,6 +150,12 @@ export const WORKSPACE_PRS_S4_MESSAGES_EN: Record<string, MessageEntry> = {
     'A comment is required when requesting changes or commenting.',
   'prDecision.reviewDialog.submit': 'Submit review',
   'prDecision.reviewDialog.submitting': 'Submitting…',
+  'prDecision.headMismatch.warning':
+    'The PR head changed while this was open. Reload the head before submitting; your draft is kept.',
+  'prDecision.headMismatch.reload': 'Reload head',
+  'prDecision.headChanged.warning': (v) =>
+    `This draft targets ${v?.['draftSha'] ?? ''}, but the PR head is now ${v?.['newSha'] ?? ''}. Confirm the new head to submit.`,
+  'prDecision.headChanged.confirm': (v) => `Confirm ${v?.['newSha'] ?? ''}`,
 };
 
 export const WORKSPACE_PRS_S4_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -285,6 +291,12 @@ export const WORKSPACE_PRS_S4_MESSAGES_ZH: Record<string, MessageEntry> = {
     '选择「要求修改」或「仅评论」时必须填写意见。',
   'prDecision.reviewDialog.submit': '提交评审',
   'prDecision.reviewDialog.submitting': '提交中…',
+  'prDecision.headMismatch.warning':
+    '打开期间 PR head 已变化。请先重新加载 head 再提交，草稿会保留。',
+  'prDecision.headMismatch.reload': '重新加载 head',
+  'prDecision.headChanged.warning': (v) =>
+    `草稿针对 ${v?.['draftSha'] ?? ''}，但 PR head 现在是 ${v?.['newSha'] ?? ''}。确认新 head 后才能提交。`,
+  'prDecision.headChanged.confirm': (v) => `确认 ${v?.['newSha'] ?? ''}`,
 };
 
 export const WORKSPACE_PRS_S4_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -420,6 +432,12 @@ export const WORKSPACE_PRS_S4_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     '選擇「要求修改」或「僅評論」時必須填寫意見。',
   'prDecision.reviewDialog.submit': '提交審閱',
   'prDecision.reviewDialog.submitting': '提交中…',
+  'prDecision.headMismatch.warning':
+    '開啟期間 PR head 已變更。請先重新載入 head 再提交，草稿會保留。',
+  'prDecision.headMismatch.reload': '重新載入 head',
+  'prDecision.headChanged.warning': (v) =>
+    `草稿針對 ${v?.['draftSha'] ?? ''}，但 PR head 現在是 ${v?.['newSha'] ?? ''}。確認新 head 後才能提交。`,
+  'prDecision.headChanged.confirm': (v) => `確認 ${v?.['newSha'] ?? ''}`,
 };
 
 export const WORKSPACE_PRS_S4_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -565,6 +583,12 @@ export const WORKSPACE_PRS_S4_MESSAGES_RU: Record<string, MessageEntry> = {
     'Комментарий обязателен для запроса изменений или комментария.',
   'prDecision.reviewDialog.submit': 'Отправить ревью',
   'prDecision.reviewDialog.submitting': 'Отправка…',
+  'prDecision.headMismatch.warning':
+    'Пока окно было открыто, head PR изменился. Обновите head перед отправкой — черновик сохранён.',
+  'prDecision.headMismatch.reload': 'Обновить head',
+  'prDecision.headChanged.warning': (v) =>
+    `Черновик относится к ${v?.['draftSha'] ?? ''}, а head PR теперь ${v?.['newSha'] ?? ''}. Подтвердите новый head для отправки.`,
+  'prDecision.headChanged.confirm': (v) => `Подтвердить ${v?.['newSha'] ?? ''}`,
 };
 
 export const WORKSPACE_PRS_S4_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -707,4 +731,10 @@ export const WORKSPACE_PRS_S4_MESSAGES_AR: Record<string, MessageEntry> = {
     'التعليق مطلوب عند طلب التغييرات أو التعليق.',
   'prDecision.reviewDialog.submit': 'إرسال المراجعة',
   'prDecision.reviewDialog.submitting': 'جارٍ الإرسال…',
+  'prDecision.headMismatch.warning':
+    'تغيّر head الطلب أثناء فتح هذه النافذة. أعد تحميل head قبل الإرسال؛ المسودة محفوظة.',
+  'prDecision.headMismatch.reload': 'إعادة تحميل head',
+  'prDecision.headChanged.warning': (v) =>
+    `المسودة تخص ${v?.['draftSha'] ?? ''}، لكن head الطلب الآن ${v?.['newSha'] ?? ''}. أكّد head الجديد للإرسال.`,
+  'prDecision.headChanged.confirm': (v) => `تأكيد ${v?.['newSha'] ?? ''}`,
 };

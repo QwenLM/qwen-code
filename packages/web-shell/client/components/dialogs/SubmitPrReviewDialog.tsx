@@ -15,6 +15,7 @@ import {
   AlertCircleIcon,
   CheckCircle2Icon,
   MessageSquareIcon,
+  RefreshCwIcon,
   XCircleIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -37,6 +38,9 @@ export interface SubmitPrReviewDialogProps {
   onOpenChange: (open: boolean) => void;
   prNumber: number;
   headSha: string;
+  /** The panel knows the loaded files belong to another head. */
+  headMismatch?: boolean;
+  onReloadHead?: () => void;
   onSubmitReview: (
     request: DaemonWorkspacePrReviewRequest,
   ) => Promise<DaemonWorkspacePrReviewResult>;
@@ -70,6 +74,8 @@ export function SubmitPrReviewDialog({
   onOpenChange,
   prNumber,
   headSha,
+  headMismatch = false,
+  onReloadHead,
   onSubmitReview,
   onCompleted,
 }: SubmitPrReviewDialogProps) {
@@ -79,6 +85,9 @@ export function SubmitPrReviewDialog({
   const [body, setBody] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const [acknowledgedHeadSha, setAcknowledgedHeadSha] = useState<
+    string | undefined
+  >();
   const submittingRef = useRef(false);
   const pinnedHeadShaRef = useRef(headSha);
   const wasOpenRef = useRef(open);
@@ -95,13 +104,23 @@ export function SubmitPrReviewDialog({
     setBody('');
     setError(undefined);
     setSubmitting(false);
+    setAcknowledgedHeadSha(undefined);
     submittingRef.current = false;
   }, [open, prNumber]);
 
   const activeHeadSha = open ? pinnedHeadShaRef.current : headSha;
   const trimmedBody = body.trim();
   const bodyRequired = event !== 'APPROVE';
-  const canSubmit = !submitting && (!bodyRequired || trimmedBody.length > 0);
+  // A head change must never discard the draft or a pending submission: pause
+  // submission and let the user reload and confirm the new head explicitly.
+  const headChanged = open && activeHeadSha !== headSha;
+  const needsHeadConfirmation =
+    headChanged && acknowledgedHeadSha !== headSha && !headMismatch;
+  const canSubmit =
+    !submitting &&
+    !headMismatch &&
+    !needsHeadConfirmation &&
+    (!bodyRequired || trimmedBody.length > 0);
   const shortSha = activeHeadSha.slice(0, 7);
 
   const handleEventKeyDown = (
@@ -141,7 +160,7 @@ export function SubmitPrReviewDialog({
   };
 
   const handleSubmit = async () => {
-    if (submittingRef.current) return;
+    if (submittingRef.current || headMismatch || needsHeadConfirmation) return;
     if (bodyRequired && trimmedBody.length === 0) {
       setError(t('prDecision.reviewDialog.bodyRequired'));
       return;
@@ -246,6 +265,61 @@ export function SubmitPrReviewDialog({
               data-testid="pr-review-body-input"
             />
           </div>
+
+          {open && headMismatch && (
+            <div
+              role="status"
+              className="flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+              data-testid="pr-review-head-mismatch"
+            >
+              <span>{t('prDecision.headMismatch.warning')}</span>
+              {onReloadHead && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={submitting}
+                  className="min-h-[44px] self-start"
+                  data-testid="pr-review-head-reload"
+                  onClick={onReloadHead}
+                >
+                  <RefreshCwIcon size={13} aria-hidden="true" />
+                  <span>{t('prDecision.headMismatch.reload')}</span>
+                </Button>
+              )}
+            </div>
+          )}
+
+          {needsHeadConfirmation && (
+            <div
+              role="status"
+              className="flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+              data-testid="pr-review-head-changed"
+            >
+              <span>
+                {t('prDecision.headChanged.warning', {
+                  draftSha: shortSha,
+                  newSha: headSha.slice(0, 7),
+                })}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={submitting}
+                className="min-h-[44px] self-start"
+                data-testid="pr-review-head-confirm"
+                onClick={() => {
+                  pinnedHeadShaRef.current = headSha;
+                  setAcknowledgedHeadSha(headSha);
+                }}
+              >
+                {t('prDecision.headChanged.confirm', {
+                  newSha: headSha.slice(0, 7),
+                })}
+              </Button>
+            </div>
+          )}
 
           {error && (
             <div

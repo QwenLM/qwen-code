@@ -89,7 +89,7 @@ describe('SubmitPrReviewDialog', () => {
     expect(onCompleted).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the form and pinned head when the parent headSha changes while open', async () => {
+  it('keeps the form, blocks submission, and retargets only after confirming a head change', async () => {
     const onSubmitReview = vi.fn().mockResolvedValue({
       reviewed: true,
       reviewId: '99',
@@ -142,8 +142,13 @@ describe('SubmitPrReviewDialog', () => {
     const dialog = document.body.querySelector(
       '[data-web-shell-submit-pr-review-dialog="42"]',
     );
+    // The draft still targets the pinned head, and the new head is surfaced
+    // explicitly instead of silently retargeting the submission.
     expect(dialog?.textContent).toContain('1234567');
-    expect(dialog?.textContent).not.toContain('fedcba9');
+    expect(
+      document.body.querySelector('[data-testid="pr-review-head-changed"]')
+        ?.textContent,
+    ).toContain('fedcba9');
     expect(
       document.body.querySelector<HTMLTextAreaElement>(
         '[data-testid="pr-review-body-input"]',
@@ -156,7 +161,28 @@ describe('SubmitPrReviewDialog', () => {
         )
         ?.getAttribute('aria-checked'),
     ).toBe('true');
+    expect(
+      document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="pr-review-submit"]',
+      )?.disabled,
+    ).toBe(true);
 
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="pr-review-submit"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(onSubmitReview).not.toHaveBeenCalled();
+
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pr-review-head-confirm"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
     await act(async () => {
       document.body
         .querySelector<HTMLButtonElement>('[data-testid="pr-review-submit"]')!
@@ -165,7 +191,7 @@ describe('SubmitPrReviewDialog', () => {
     });
     expect(onSubmitReview).toHaveBeenCalledWith({
       event: 'REQUEST_CHANGES',
-      expectedHeadSha: HEAD_SHA,
+      expectedHeadSha: 'fedcba9876543210fedcba9876543210fedcba98',
       body: 'Keep this review text.',
     });
   });
