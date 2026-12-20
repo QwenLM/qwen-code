@@ -262,11 +262,12 @@ const REMOTE_FAILURE_CASES = [
     },
     expected: {
       en: (origin: string) =>
-        `The target daemon refused this page’s origin: ${origin} (CORS). Add this origin under “Settings → Connections → Advanced connection settings → Additional page origins” on the target daemon, then retry.`,
+        `The target daemon refused this page’s origin: ${origin} (CORS). Open “Settings → Connections” on the target daemon and click Allow under blocked page origins (or add it under “Advanced connection settings → Additional page origins”), then retry.`,
       'zh-CN': (origin: string) =>
-        `目标 daemon 拒绝了当前页面来源：${origin}（CORS）。请在目标 daemon 的「设置 → 连接 → 高级连接设置 → 额外页面来源」加入这一行后重试。`,
+        `目标 daemon 拒绝了当前页面来源：${origin}（CORS）。请打开目标 daemon 的「设置 → 连接」，在被拒绝的页面来源中点击「允许」（或在「高级连接设置 → 额外页面来源」加入这一行）后重试。`,
     },
     helpEntries: ['setupOrigins'],
+    deepLinkConnections: true,
   },
   {
     name: 'cross-origin-blocked',
@@ -276,11 +277,12 @@ const REMOTE_FAILURE_CASES = [
     },
     expected: {
       en: (origin: string) =>
-        `The target daemon is reachable, but the cross-origin request was blocked (CORS/preflight). This usually means the target daemon does not allow this page’s origin ${origin}, or the target is an older version. Add the origin under “Settings → Connections → Advanced connection settings → Additional page origins” on the target; if it is already added and still fails, upgrade the target daemon.`,
+        `The target daemon is reachable, but the cross-origin request was blocked (CORS/preflight). This usually means the target daemon does not allow this page’s origin ${origin}, or the target is an older version. Open “Settings → Connections” on the target daemon and allow this origin; if it is already allowed and still fails, upgrade the target daemon.`,
       'zh-CN': (origin: string) =>
-        `目标 daemon 可达，但跨源请求被拒（CORS/预检）。通常是目标 daemon 未允许当前页面来源 ${origin}，或目标版本较旧。请在目标「设置 → 连接 → 高级连接设置 → 额外页面来源」加入该来源；若已加入仍失败，请升级目标 daemon。`,
+        `目标 daemon 可达，但跨源请求被拒（CORS/预检）。通常是目标 daemon 未允许当前页面来源 ${origin}，或目标版本较旧。请打开目标「设置 → 连接」允许该来源；若已允许仍失败，请升级目标 daemon。`,
     },
     helpEntries: ['setupOrigins'],
+    deepLinkConnections: true,
   },
   {
     name: 'network-or-cert',
@@ -295,6 +297,7 @@ const REMOTE_FAILURE_CASES = [
         '无法建立连接：网络不可达，或目标证书不被本浏览器信任。可在新标签页打开目标地址确认证书提示，并检查网络后重试。',
     },
     helpEntries: ['setupHttps'],
+    deepLinkConnections: false,
   },
   {
     name: 'allowed-probe-failed',
@@ -308,6 +311,7 @@ const REMOTE_FAILURE_CASES = [
         '目标 daemon 可达且页面来源已被允许，但连接探测未通过。请检查代理设置或目标 daemon 版本后重试。',
     },
     helpEntries: [],
+    deepLinkConnections: false,
   },
 ] as const;
 
@@ -1316,7 +1320,13 @@ it.each(
   ),
 )(
   'renders $name cross-origin guidance in $language with actions',
-  async ({ handlers, expected, language, helpEntries }) => {
+  async ({
+    handlers,
+    expected,
+    language,
+    helpEntries,
+    deepLinkConnections,
+  }) => {
     vi.stubGlobal('fetch', diagnosisFetch(handlers));
     await mount(undefined, language);
 
@@ -1346,8 +1356,13 @@ it.each(
     }
 
     const copyLabel = language === 'en' ? 'Copy page origin' : '复制页面来源';
-    const openLabel =
-      language === 'en' ? 'Open target in new tab' : '在新标签页打开目标地址';
+    const openLabel = deepLinkConnections
+      ? language === 'en'
+        ? 'Open target connection settings'
+        : '打开目标连接设置'
+      : language === 'en'
+        ? 'Open target in new tab'
+        : '在新标签页打开目标地址';
     expect(
       Array.from(container.querySelectorAll('button')).filter(
         (button) => button.textContent === copyLabel,
@@ -1356,7 +1371,11 @@ it.each(
     const link = Array.from(container.querySelectorAll('a')).find(
       (anchor) => anchor.textContent === openLabel,
     );
-    expect(link?.getAttribute('href')).toBe('http://daemon.test');
+    expect(link?.getAttribute('href')).toBe(
+      deepLinkConnections
+        ? 'http://daemon.test/settings?category=Connections'
+        : 'http://daemon.test',
+    );
     expect(link?.getAttribute('target')).toBe('_blank');
     expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
   },
@@ -1397,7 +1416,7 @@ it('classifies a readable 403 cors_origin_denied probe response without a prefli
   vi.stubGlobal('fetch', fetch);
   await mount();
   const origin = window.location.origin;
-  const message = `The target daemon refused this page’s origin: ${origin} (CORS). Add this origin under “Settings → Connections → Advanced connection settings → Additional page origins” on the target daemon, then retry.`;
+  const message = `The target daemon refused this page’s origin: ${origin} (CORS). Open “Settings → Connections” on the target daemon and click Allow under blocked page origins (or add it under “Advanced connection settings → Additional page origins”), then retry.`;
   expect(container.querySelector('[role="status"]')?.textContent).toBe(message);
   const details = container.querySelector('details');
   expect(details?.open).toBe(true);
@@ -1409,9 +1428,11 @@ it('classifies a readable 403 cors_origin_denied probe response without a prefli
     ),
   ).toHaveLength(1);
   const link = Array.from(container.querySelectorAll('a')).find(
-    (anchor) => anchor.textContent === 'Open target in new tab',
+    (anchor) => anchor.textContent === 'Open target connection settings',
   );
-  expect(link?.getAttribute('href')).toBe('http://daemon.test');
+  expect(link?.getAttribute('href')).toBe(
+    'http://daemon.test/settings?category=Connections',
+  );
   expect(link?.getAttribute('target')).toBe('_blank');
   expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
   expect(probeCallCount(fetch)).toBe(1);

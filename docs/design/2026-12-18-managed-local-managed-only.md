@@ -107,10 +107,13 @@ Every route mounted by `managed-local-gateway.ts` is **`process-global`** (there
 
 - `ManagedStandaloneApp.tsx`:
   - Strictly validates optional `localOpsAvailable` in `/managed/boot` (if present, must be boolean).
-  - When `boot.managedOnly && boot.localOpsAvailable`, provides `ManagedLocalOpsContext` around `<ManagedGatewaySurface />` with a render callback for `<ManagedLocalOpsCard request={localOpsRequest} />`, where `localOpsRequest` issues same-origin `fetch(..., { cache: 'no-store', redirect: 'error' })` with the active standalone bearer token.
+  - When `boot.managedOnly && boot.localOpsAvailable`, provides `ManagedLocalOpsContext` around `<ManagedGatewaySurface />` with a render callback for `<ManagedLocalOpsCard request={localOpsRequest} standalone />`, where `localOpsRequest` issues same-origin `fetch(..., { cache: 'no-store', redirect: 'error' })` with the active standalone bearer token.
   - When `localOpsAvailable` is absent or `false` (`--managed-web-config`), passes `undefined` so external gateway UI is unchanged.
 - `ManagedLocalOpsCard.tsx`:
   - Separates the daemon-context wrapper (`useWorkspace`) from the pure request-driven view so passing an explicit `request` prop never calls `useWorkspace()` and works cleanly outside `DaemonWorkspaceProvider`, while keeping `<ManagedLocalOpsCard refreshKey={...} />` in `DaemonStatusDialog` unchanged.
+  - When `standalone` is enabled (pure Managed modal), provides feature parity with the fused `DaemonStatusDialog`: 5-second live auto-refresh with Pause/Resume and `document.hidden` suppression, a top-level derived Issues summary reusing `deriveManagedLocalOpsIssues`, and a `Copy diagnostics` button reusing `formatManagedLocalOpsExportLines` + `redactDiagnosticText`.
+- CLI parity (`qwen daemon status --detail` / `--detail --json`):
+  - For running instances with `managedLocal.enabled === true`, concurrently queries `GET /managed/local/ops/status` under the same verified-listener bearer-token gate and 128 KiB response cap, printing a concise sanitized Managed runtime summary line (control-plane workload, JVM heap, DB pool pressure, stack RSS, durable workers, takeover phase) and exposing `managedOps` in `--json` output (404 degrades silently on older runtimes).
 - `ManagedStandaloneSidebar.tsx`:
   - Consumes `ManagedLocalOpsContext` without importing `ManagedLocalOpsCard` or any daemon module, preserving the `managed-host.tsx` zero-daemon-dependency boundary verified by `chat-core/boundary.test.ts`.
   - Renders a compact icon button (`ActivityIcon`, ghost icon button) in the sidebar action row (and folded rail footer) only when a slot is provided, opening a shared `Dialog` (`packages/web-shell/client/components/ui/dialog.tsx`, using `useWebShellPortalRoot()` and `React.forwardRef` for React 18/19).

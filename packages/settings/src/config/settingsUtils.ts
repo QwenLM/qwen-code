@@ -294,6 +294,7 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   { section: 'goals', key: 'modelProposed' },
   { section: 'outboundCorrelation', key: 'allowDynamicHeaderValues' },
   { section: 'serve', key: 'tokenQr' },
+  { section: 'serve', key: 'allowedOrigins' },
   { section: 'serve', key: 'maxSessions' },
   { section: 'serve', key: 'maxSubSessionDepth' },
   // A repository must not spend daemon-wide gh budget or inject prompts into
