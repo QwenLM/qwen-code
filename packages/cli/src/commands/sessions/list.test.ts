@@ -305,6 +305,24 @@ describe('sessions list command', () => {
     expect(dataLine).not.toContain(longCjk);
   });
 
+  it.each(['👩‍💻', '1️⃣'])(
+    'keeps %s intact at the title cutoff and aligns the branch',
+    async (emoji) => {
+      // Leave two display cells for the emoji before the three dots.
+      const title = 'a'.repeat(TITLE_COL - 5) + emoji;
+      mockListSessions.mockResolvedValue({
+        items: [{ ...sampleSession, customTitle: title + ' more' }],
+        hasMore: false,
+      });
+
+      await handleList({});
+
+      expect(mockWriteStdoutLine.mock.calls[1][0]).toContain(
+        `${title}... ${sampleSession.gitBranch}`,
+      );
+    },
+  );
+
   // --- sanitize() tests ---
 
   it('should strip CR, LF, and TAB from prompt in human output', async () => {
