@@ -8,6 +8,7 @@ import {
   isSummaryReplayEvent,
   summarizeReplayEvent,
 } from './replay-summary.js';
+import { parseBackgroundNotificationTurn } from './bridgeTypes.js';
 import {
   EVENT_SCHEMA_VERSION,
   logEventSizingFailed,
@@ -100,6 +101,7 @@ interface LiveJournalTextSegment {
   chunks: string[];
   sourceRecordIds?: readonly string[];
   parentToolCallId?: string;
+  backgroundTurnIdentity?: string;
   promptId?: string;
   originatorClientId?: string;
   sessionId?: string;
@@ -114,6 +116,7 @@ interface LiveJournalState {
   totalBytes: number;
   totalEvents: number;
   truncatedEvents: number;
+  preservedOpeningUserCount: number;
   textSegment?: LiveJournalTextSegment;
 }
 
@@ -125,6 +128,7 @@ function createLiveJournalState(): LiveJournalState {
     totalBytes: 0,
     totalEvents: 0,
     truncatedEvents: 0,
+    preservedOpeningUserCount: 0,
   };
 }
 
@@ -396,7 +400,7 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
       // frame to an unknown/debug event), so the journal marker reuses it
       // and carries `scope: 'live_journal'` as the discriminator — extra
       // fields pass both validators untouched.
-      liveJournal.unshift({
+      const marker: BridgeEvent = {
         v: EVENT_SCHEMA_VERSION,
         type: 'history_truncated',
         data: {
@@ -412,7 +416,15 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
             : {}),
           fullTranscriptAvailable: true,
         },
-      });
+      };
+      if (
+        journal.preservedOpeningUserCount > 0 &&
+        journal.preservedOpeningUserCount <= liveJournal.length
+      ) {
+        liveJournal.splice(journal.preservedOpeningUserCount, 0, marker);
+      } else {
+        liveJournal.unshift(marker);
+      }
     }
     return liveJournal;
   }
@@ -512,6 +524,7 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
       journal.entryBytes[currentIndex]! + bytes <= this.maxJournalBytes &&
       current.sessionUpdate === textChunk.sessionUpdate &&
       current.parentToolCallId === textChunk.parentToolCallId &&
+      current.backgroundTurnIdentity === textChunk.backgroundTurnIdentity &&
       stringArraysEqual(current.sourceRecordIds, textChunk.sourceRecordIds) &&
       current.promptId === event.promptId &&
       current.originatorClientId === event.originatorClientId &&
@@ -533,6 +546,7 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
           chunks: [textChunk.text],
           sourceRecordIds: textChunk.sourceRecordIds,
           parentToolCallId: textChunk.parentToolCallId,
+          backgroundTurnIdentity: textChunk.backgroundTurnIdentity,
           promptId: event.promptId,
           originatorClientId: event.originatorClientId,
           sessionId: captureSessionId(event),
@@ -569,11 +583,17 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
       journal.entries.length > this.maxJournalEvents ||
       (journal.totalBytes > this.maxJournalBytes && journal.entries.length > 1)
     ) {
-      const dropped = journal.entries.shift();
-      journal.totalBytes -= journal.entryBytes.shift() ?? 0;
-      const droppedEvents = journal.entryEvents.shift() ?? 0;
+      const dropIndex = preservedOpeningUserPrefixLength(
+        journal.entries,
+        0,
+        this.maxJournalEvents,
+      );
+      const [dropped] = journal.entries.splice(dropIndex, 1);
+      journal.totalBytes -= journal.entryBytes.splice(dropIndex, 1)[0] ?? 0;
+      const droppedEvents = journal.entryEvents.splice(dropIndex, 1)[0] ?? 0;
       journal.totalEvents -= droppedEvents;
       journal.truncatedEvents += droppedEvents;
+      journal.preservedOpeningUserCount = dropIndex;
       if (dropped === journal.textSegment) {
         journal.textSegment = undefined;
       }
@@ -650,22 +670,49 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
     this.journalGrowthDeniedAt = now;
   }
 
-  /** Entries of the newest-first tail the eviction loop would retain. */
+  /** Entries the eviction loop would retain under the given caps. */
   private retainedTailCount(
     journal: LiveJournalState,
     maxEvents: number,
     maxBytes: number,
   ): number {
-    let count = 0;
-    let bytes = 0;
-    for (let i = journal.entries.length - 1; i >= 0; i--) {
-      const entryBytes = journal.entryBytes[i] ?? 0;
-      if (count + 1 > maxEvents) break;
-      // Mirror the eviction loop: a single entry is always kept, even one
-      // that alone exceeds the byte cap.
-      if (count >= 1 && bytes + entryBytes > maxBytes) break;
-      count += 1;
-      bytes += entryBytes;
+    let head = 0;
+    let preserved = 0;
+    let tailStart = 0;
+    let count = journal.entries.length;
+    let bytes = journal.totalBytes;
+    while (count > maxEvents || (bytes > maxBytes && count > 1)) {
+      if (preserved === 0) {
+        const candidate = preservedOpeningUserPrefixLength(
+          journal.entries,
+          head,
+          maxEvents,
+        );
+        if (candidate > 0) {
+          preserved = candidate;
+          tailStart = head + candidate;
+        }
+      }
+      if (
+        preserved > 0 &&
+        count > preserved + 1 &&
+        !isOpeningUserMessageEntry(journal.entries[tailStart])
+      ) {
+        bytes -= journal.entryBytes[tailStart] ?? 0;
+        tailStart += 1;
+        count -= 1;
+        continue;
+      }
+      bytes -= journal.entryBytes[head] ?? 0;
+      if (preserved > 0) {
+        head += 1;
+        preserved -= 1;
+        if (preserved === 0) head = tailStart;
+      } else {
+        head += 1;
+        tailStart = head;
+      }
+      count -= 1;
     }
     return count;
   }
@@ -816,13 +863,16 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
     } else {
       // Top-level path: merge only consecutive same-kind chunks that
       // also have no parentToolCallId. Preserves text segmentation
-      // around tool calls (text before / text after stay separate).
+      // around tool calls and between slash-command output and model replies.
       const lastSlot = this.slots[this.slots.length - 1];
       if (
         lastSlot &&
         lastSlot.kind === kind &&
         lastSlot.parentToolCallId == null &&
-        stringArraysEqual(lastSlot.sourceRecordIds, sourceRecordIds)
+        stringArraysEqual(lastSlot.sourceRecordIds, sourceRecordIds) &&
+        (kind !== 'text' ||
+          hasSlashCommandSource(lastSlot.lastMeta) ===
+            hasSlashCommandSource(meta))
       ) {
         lastSlot.chunks.push(text);
         if (event.id !== undefined) lastSlot.lastEventId = event.id;
@@ -1101,12 +1151,66 @@ function isLiveJournalTextSegment(
   return 'firstEvent' in entry;
 }
 
+function isOpeningUserMessageEntry(
+  entry: BridgeEvent | LiveJournalTextSegment | undefined,
+): entry is BridgeEvent {
+  if (
+    !entry ||
+    isLiveJournalTextSegment(entry) ||
+    entry.type !== 'session_update'
+  ) {
+    return false;
+  }
+  const update = (entry.data as SessionUpdateData | undefined)?.update;
+  if (update?.sessionUpdate !== 'user_message_chunk') return false;
+  const meta = update._meta as Record<string, unknown> | undefined;
+  const source = meta?.['source'];
+  return (
+    source !== 'background_notification' &&
+    source !== 'mid_turn_message_injected'
+  );
+}
+
+// Keep the in-flight turn's opening user prompt prefix ahead of evicted
+// middle tool/assistant events so reattaching to a long-running turn never
+// hides the user message that started it. Only triggers when non-user
+// entries follow the prefix and keeping prefix + newest tail fits maxEvents.
+function preservedOpeningUserPrefixLength(
+  entries: ReadonlyArray<BridgeEvent | LiveJournalTextSegment>,
+  startIndex: number,
+  maxEvents: number,
+): number {
+  const remaining = entries.length - startIndex;
+  const first = entries[startIndex];
+  if (!isOpeningUserMessageEntry(first)) return 0;
+  const firstPromptId = first.promptId;
+  let prefix = 1;
+  if (firstPromptId !== undefined) {
+    while (
+      prefix < remaining &&
+      isOpeningUserMessageEntry(entries[startIndex + prefix]) &&
+      (entries[startIndex + prefix] as BridgeEvent).promptId === firstPromptId
+    ) {
+      prefix += 1;
+    }
+  }
+  if (
+    prefix >= remaining - 1 ||
+    prefix + 1 > maxEvents ||
+    isOpeningUserMessageEntry(entries[startIndex + prefix])
+  ) {
+    return 0;
+  }
+  return prefix;
+}
+
 function liveJournalTextChunk(event: BridgeEvent):
   | {
       sessionUpdate: 'agent_message_chunk' | 'agent_thought_chunk';
       text: string;
       sourceRecordIds?: readonly string[];
       parentToolCallId?: string;
+      backgroundTurnIdentity?: string;
     }
   | undefined {
   if (event.type !== 'session_update') return undefined;
@@ -1136,6 +1240,9 @@ function liveJournalTextChunk(event: BridgeEvent):
     text: content.text,
     sourceRecordIds: extractSourceRecordIdsFromMeta(data?.update?._meta),
     parentToolCallId: extractParentToolCallIdFromMeta(data?.update?._meta),
+    backgroundTurnIdentity: extractBackgroundTurnIdentityFromMeta(
+      data?.update?._meta,
+    ),
   };
 }
 
@@ -1266,6 +1373,16 @@ function extractParentToolCallIdFromMeta(meta: unknown): string | undefined {
   return undefined;
 }
 
+function extractBackgroundTurnIdentityFromMeta(
+  meta: unknown,
+): string | undefined {
+  if (typeof meta !== 'object' || meta === null) return undefined;
+  const backgroundTurn = parseBackgroundNotificationTurn(
+    (meta as Record<string, unknown>)['backgroundTurn'],
+  );
+  return backgroundTurn ? JSON.stringify(backgroundTurn) : undefined;
+}
+
 function extractSourceRecordIdsFromMeta(
   meta: unknown,
 ): readonly string[] | undefined {
@@ -1294,6 +1411,14 @@ function hasDiscreteMessageMeta(meta: unknown): boolean {
     typeof meta === 'object' &&
     meta !== null &&
     (meta as Record<string, unknown>)['qwenDiscreteMessage'] === true
+  );
+}
+
+function hasSlashCommandSource(meta: unknown): boolean {
+  return (
+    typeof meta === 'object' &&
+    meta !== null &&
+    (meta as Record<string, unknown>)['source'] === 'slash_command'
   );
 }
 
@@ -1332,6 +1457,17 @@ function hasUnmodeledTextMeta(meta: unknown): boolean {
       // never reads it, so an unenrolled key would split every streamed
       // subagent delta in the live view only.
       if (typeof value !== 'object' || value === null) return true;
+      continue;
+    }
+    if (key === 'backgroundTurn') {
+      const backgroundTurn = parseBackgroundNotificationTurn(value);
+      if (
+        backgroundTurn === undefined ||
+        Object.keys(value as Record<string, unknown>).some(
+          (key) => !Object.hasOwn(backgroundTurn, key),
+        )
+      )
+        return true;
       continue;
     }
     if (key === 'qwenTranscript') {

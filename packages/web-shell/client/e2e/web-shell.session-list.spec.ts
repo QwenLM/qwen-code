@@ -1,0 +1,229 @@
+import { expect, test } from './utils/test';
+import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
+import {
+  createSessionListDensityScenario,
+  LONG_SESSION_TITLE,
+} from './utils/sessionListDensityFixture';
+import { createWebShellDaemonScenario } from './utils/mockDaemon';
+import {
+  gotoSession,
+  installScenario,
+  resolveBaseURL,
+} from './visuals/harness';
+
+test('Desktop double-click on a plain session title starts Rename @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createSessionListDensityScenario();
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  const title = sidebar
+    .locator('[data-web-shell-session-title]')
+    .filter({ hasText: LONG_SESSION_TITLE });
+  await expect(title).toHaveCount(1);
+  await expect(title).toHaveCSS('flex-shrink', '1');
+  const titleBox = await title.boundingBox();
+  if (!titleBox) throw new Error('The desktop session title is not laid out.');
+  expect(titleBox.width).toBeGreaterThan(120);
+  const actionLayer = title
+    .locator('..')
+    .locator('div[class*="sessionActions"]');
+  await expect(actionLayer).toHaveCSS('opacity', '0');
+  await expect(actionLayer).toHaveCSS('pointer-events', 'none');
+  await title.hover();
+  await expect(actionLayer).toHaveCSS('opacity', '1');
+  await expect(actionLayer).toHaveCSS('pointer-events', 'auto');
+  const rename = sidebar.getByRole('textbox', { name: /^Rename:/ });
+  await expect(rename).toHaveCount(0);
+  await title.dblclick();
+  await expect(rename).toBeVisible();
+  await expect(rename).toHaveValue(LONG_SESSION_TITLE);
+});
+
+test('Narrow drawers preserve fine-pointer width and use 85 percent only for touch @smoke', async ({
+  page,
+  context,
+}, testInfo) => {
+  const scenario = createSessionListDensityScenario();
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await page.setViewportSize({ width: 400, height: 700 });
+  await gotoSession(page, scenario, daemon, 'dark');
+  const client = await context.newCDPSession(page);
+  const media = async (coarse: boolean) => {
+    await client.send('Emulation.setTouchEmulationEnabled', {
+      enabled: coarse,
+      ...(coarse ? { maxTouchPoints: 1 } : {}),
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (query) => matchMedia(query).matches,
+          TOUCH_COMPOSER_QUERY,
+        ),
+      )
+      .toBe(coarse);
+  };
+  await media(false);
+  await page.getByRole('button', { name: 'Toggle menu' }).click();
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  await expect(sidebar).toBeVisible();
+  const measure = () =>
+    sidebar.evaluate((element) => ({
+      sidebar: element.getBoundingClientRect().width,
+      drawer: element.parentElement!.getBoundingClientRect().width,
+    }));
+  const fine = await measure();
+  expect(fine.sidebar).toBeCloseTo(
+    Math.min(Math.max(fine.drawer * 0.7, 220), 420),
+    0,
+  );
+  await media(true);
+  await expect
+    .poll(async () => Math.round((await measure()).sidebar))
+    .toBe(340);
+  await media(false);
+  await expect.poll(async () => (await measure()).sidebar).toBe(fine.sidebar);
+});
+
+function createDetailedBackgroundScenario() {
+  const workspaceCwd = '/tmp/qwen-web-shell-bg-row-layout';
+  const now = '2026-12-14T00:00:00.000Z';
+  const parent = {
+    sessionId: 'bg-layout-parent',
+    workspaceCwd,
+    createdAt: now,
+    updatedAt: now,
+    recencyAt: now,
+    displayName: 'Background parent',
+    clientCount: 1,
+    hasActivePrompt: false,
+    hasRunningBackgroundTasks: true,
+    activeWorkState: 'active' as const,
+  };
+  const child = {
+    sessionId: 'bg-layout-child',
+    workspaceCwd,
+    createdAt: now,
+    updatedAt: now,
+    recencyAt: now,
+    displayName: 'Child session',
+    clientCount: 0,
+    hasActivePrompt: false,
+    parentSessionId: 'bg-layout-parent',
+  };
+  return createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: parent.sessionId,
+    displayName: parent.displayName,
+    sessions: [parent, child],
+  });
+}
+
+async function expectDetailedBackgroundRowLayout(
+  page: import('@playwright/test').Page,
+  minHeight: number,
+  maxHeight: number,
+) {
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  const parentRow = sidebar.locator('[role="button"]').filter({
+    has: page.locator('[data-web-shell-session-title]', {
+      hasText: 'Background parent',
+    }),
+  });
+  await expect(parentRow).toHaveCount(1);
+  await expect(
+    parentRow.locator('[data-web-shell-session-tree-count]'),
+  ).toBeVisible();
+  const bgTag = parentRow.locator(
+    '[data-web-shell-session-background-tag="background-only"]',
+  );
+  await expect(bgTag).toBeVisible();
+  const rowBox = await parentRow.boundingBox();
+  const metaBox = await parentRow
+    .locator('[class*="sessionMetaSlot"]')
+    .first()
+    .boundingBox();
+  const bgTagBox = await bgTag.boundingBox();
+  const secondaryBox = await parentRow
+    .locator('[class*="sessionSecondaryMeta"]')
+    .first()
+    .boundingBox();
+  if (!rowBox || !metaBox || !bgTagBox || !secondaryBox) {
+    throw new Error('Detailed background row is not laid out.');
+  }
+  // The background tag must share the existing two tracks instead of pushing
+  // the meta slot into an implicit third row.
+  const gridTracks = await parentRow.evaluate((element) =>
+    getComputedStyle(element)
+      .gridTemplateRows.split(' ')
+      .filter((track) => track.length > 0),
+  );
+  expect(gridTracks).toHaveLength(2);
+  expect(rowBox.height).toBeGreaterThan(minHeight);
+  expect(rowBox.height).toBeLessThan(maxHeight);
+  // The meta slot may span both tracks and center vertically (action sheet),
+  // but it must start inside the first track rather than being demoted below
+  // the background tag's row.
+  expect(metaBox.y - rowBox.y).toBeLessThan(parseFloat(gridTracks[0]!));
+  expect(secondaryBox.x + secondaryBox.width).toBeGreaterThanOrEqual(
+    bgTagBox.x + bgTagBox.width - 1,
+  );
+}
+
+test('Detailed background-only row keeps its two-line height when a tree toggle shares the title line @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createDetailedBackgroundScenario();
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await page.addInitScript(() => {
+    window.localStorage.setItem('web-shell:session-layout', 'detailed');
+  });
+  await gotoSession(page, scenario, daemon, 'dark');
+  await expectDetailedBackgroundRowLayout(page, 44, 52);
+});
+
+test('Action-sheet detailed background-only row keeps its two-line height with a tree toggle @smoke', async ({
+  browser,
+}, testInfo) => {
+  const scenario = createDetailedBackgroundScenario();
+  const baseURL = resolveBaseURL(testInfo);
+  const context = await browser.newContext({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  const page = await context.newPage();
+  try {
+    const daemon = await installScenario(page, scenario, baseURL);
+    await page.addInitScript(() => {
+      window.localStorage.setItem('web-shell:session-layout', 'detailed');
+    });
+    await gotoSession(page, scenario, daemon, 'dark');
+    await page.getByRole('button', { name: 'Toggle menu' }).click();
+    // main grows the first track to --sidebar-touch-target (40px) plus the
+    // 28px secondary line, so the two-line row measures 68px here.
+    await expectDetailedBackgroundRowLayout(page, 60, 76);
+  } finally {
+    await context.close();
+  }
+});

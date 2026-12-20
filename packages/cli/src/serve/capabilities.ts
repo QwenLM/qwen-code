@@ -11,7 +11,7 @@ import {
   type ServeFeature,
   type ServeProtocolVersion,
   type ServeProtocolVersions,
-} from '@qwen-code/sdk/daemon';
+} from '@qwen-code/sdk/daemon/capabilities';
 
 export {
   SERVE_CAPABILITY_REGISTRY,
@@ -21,7 +21,7 @@ export {
   type ServeFeature,
   type ServeProtocolVersion,
   type ServeProtocolVersions,
-} from '@qwen-code/sdk/daemon';
+} from '@qwen-code/sdk/daemon/capabilities';
 
 /**
  * Per-deployment feature toggles surfaced through `/capabilities`.
@@ -31,6 +31,9 @@ export {
 export interface AdvertiseFeatureToggles {
   hostedHarness?: boolean;
   requireAuth?: boolean;
+  turnSkillFileSnapshotAvailable?: boolean;
+  turnExtensionStoreLeaseAvailable?: boolean;
+  sessionRetireIfIdleAvailable?: boolean;
   /**
    * Whether the daemon is serving the workspace-agent collaboration routes
    * (`agent_collaboration_v1`) for this response. Resolved from
@@ -47,6 +50,7 @@ export interface AdvertiseFeatureToggles {
   promptDeadlineMs?: number;
   writerIdleTimeoutMs?: number;
   persistSettingAvailable?: boolean;
+  modelPreferencesAvailable?: boolean;
   userSkillActivationAvailable?: boolean;
   voiceTranscriptionAvailable?: boolean;
   sessionShellCommandEnabled?: boolean;
@@ -55,6 +59,7 @@ export interface AdvertiseFeatureToggles {
   sessionBtwStreamAvailable?: boolean;
   currentSessionSchedulingAvailable?: boolean;
   workspaceGenerationAvailable?: boolean;
+  workspaceGenerationOptionsAvailable?: boolean;
   rateLimit?: boolean;
   reloadAvailable?: boolean;
   /**
@@ -97,10 +102,20 @@ export interface AdvertiseFeatureToggles {
    * QWEN_SERVE_ACP_HTTP=0). Workspace-qualified ACP is only advertised when on.
    */
   acpHttpEnabled?: boolean;
+  webTerminalAvailable?: boolean;
   realtimeVoiceEnabled?: boolean;
   realtimeVoiceWebEnabled?: boolean;
   workspaceTrustHotReloadAvailable?: boolean;
   standaloneSessionsAvailable?: boolean;
+  sessionPrRefreshAvailable?: boolean;
+  executionSandboxEnabled?: boolean;
+}
+
+export function isSessionPrRefreshEnabledByEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const raw = env['QWEN_SESSION_PR_REFRESH_MINUTES'];
+  return !(raw !== undefined && raw.trim() !== '' && Number(raw) === 0);
 }
 
 /**
@@ -146,7 +161,23 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     'managed_session_journal_delta_v1',
     (toggles) => toggles.hostedHarness === true,
   ],
+  [
+    'session_retire_if_idle',
+    (toggles) => toggles.sessionRetireIfIdleAvailable === true,
+  ],
   ['require_auth', (toggles) => toggles.requireAuth === true],
+  [
+    'turn_skill_file_snapshot',
+    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
+  ],
+  [
+    'turn_skill_session_effects_check',
+    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
+  ],
+  [
+    'turn_extension_store_lease',
+    (toggles) => toggles.turnExtensionStoreLeaseAvailable === true,
+  ],
   [
     'agent_collaboration_v1',
     (toggles) => toggles.agentCollaborationEnabled === true,
@@ -159,6 +190,12 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     'standalone_session_options_v1',
     (toggles) => toggles.standaloneSessionsAvailable === true,
   ],
+  [
+    'session_pr_refresh',
+    (toggles) => toggles.sessionPrRefreshAvailable === true,
+  ],
+  ['session_pr_actions', (toggles) => toggles.hostedHarness !== true],
+  ['session_pr_merge', (toggles) => toggles.hostedHarness !== true],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
   [
@@ -179,6 +216,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
       toggles.writerIdleTimeoutMs > 0,
   ],
   ['workspace_settings', (toggles) => toggles.persistSettingAvailable === true],
+  [
+    'workspace_model_preferences',
+    (toggles) => toggles.modelPreferencesAvailable === true,
+  ],
   [
     'user_skill_activation',
     (toggles) => toggles.userSkillActivationAvailable === true,
@@ -232,6 +273,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'workspace_generation',
     (toggles) => toggles.workspaceGenerationAvailable === true,
+  ],
+  [
+    'workspace_generation_options',
+    (toggles) => toggles.workspaceGenerationOptionsAvailable === true,
   ],
   ['rate_limit', (toggles) => toggles.rateLimit === true],
   ['workspace_reload', (toggles) => toggles.reloadAvailable === true],
@@ -343,7 +388,8 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     // but only becomes useful once the daemon has a secondary runtime.
     (toggles) =>
       toggles.acpHttpEnabled === true &&
-      toggles.multiWorkspaceSessionsEnabled === true,
+      toggles.multiWorkspaceSessionsEnabled === true &&
+      toggles.voiceWsAvailable !== false,
   ],
   [
     'workspace_qualified_memory',
@@ -377,7 +423,11 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
       toggles.acpHttpEnabled === true &&
       toggles.realtimeVoiceWebEnabled === true,
   ],
-  ['web_terminal', (toggles) => toggles.acpHttpEnabled === true],
+  [
+    'web_terminal',
+    (toggles) =>
+      toggles.acpHttpEnabled === true && toggles.webTerminalAvailable !== false,
+  ],
 ]);
 
 export const SERVE_FEATURES = Object.freeze(
@@ -418,19 +468,87 @@ export function hostedPersonaServeFeatures(): ServeFeature[] {
   });
 }
 
+/**
+ * Tags the sandbox rejects whose predicates read a toggle shared with tags that
+ * stay available (`hostedHarness`, `multiWorkspaceSessionsEnabled`,
+ * `workspaceRuntimeAvailable`). Clearing those toggles would also hide routes
+ * the sandbox does allow, so these tags are dropped by name instead.
+ */
+const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
+  new Set<ServeFeature>([
+    'session_pr_actions',
+    'session_pr_merge',
+    'multi_workspace_session_rewind',
+    'workspace_qualified_memory',
+    'workspace_skills_config_runtime',
+    'skill_archive_install',
+    'skill_zip_file_source',
+  ]);
+
+function applyExecutionSandboxFeatureToggles(
+  toggles: AdvertiseFeatureToggles,
+): AdvertiseFeatureToggles {
+  if (toggles.executionSandboxEnabled !== true) return toggles;
+  return {
+    ...toggles,
+    turnSkillFileSnapshotAvailable: false,
+    turnExtensionStoreLeaseAvailable: false,
+    mcpPoolActive: false,
+    externalToolGuardActive: false,
+    persistSettingAvailable: false,
+    modelPreferencesAvailable: false,
+    userSkillActivationAvailable: false,
+    sessionShellCommandEnabled: false,
+    sessionArtifactsPersistenceAvailable: false,
+    sessionGenerationAvailable: false,
+    currentSessionSchedulingAvailable: false,
+    workspaceGenerationAvailable: false,
+    workspaceGenerationOptionsAvailable: false,
+    reloadAvailable: false,
+    channelReloadAvailable: false,
+    channelControlAvailable: false,
+    channelManagementAvailable: false,
+    agentCollaborationEnabled: false,
+    dynamicWorkspaceRegistrationAvailable: false,
+    persistentWorkspaceRegistrationAvailable: false,
+    scratchWorkspaceRegistrationAvailable: false,
+    gitWorkspaceCloneAvailable: false,
+    workspaceRuntimeRemovalAvailable: false,
+    workspaceDirectoriesAvailable: false,
+    nativeDirectoryPickerAvailable: false,
+    localPathOpenAvailable: false,
+    localTerminalOpenAvailable: false,
+    workspaceTrustHotReloadAvailable: false,
+    webTerminalAvailable: false,
+    realtimeVoiceEnabled: false,
+    realtimeVoiceWebEnabled: false,
+    sessionPrRefreshAvailable: false,
+    standaloneSessionsAvailable: false,
+    clientMcpOverWsEnabled: false,
+    cdpTunnelOverWsEnabled: false,
+    browserAutomationMcpAvailable: false,
+    voiceTranscriptionAvailable: false,
+    voiceWsAvailable: false,
+  };
+}
+
 export function getAdvertisedServeFeatures(
   protocolVersion: ServeProtocolVersion = SERVE_PROTOCOL_VERSION,
   toggles: AdvertiseFeatureToggles = {},
 ): ServeFeature[] {
+  const sandboxed = toggles.executionSandboxEnabled === true;
+  const effectiveToggles = applyExecutionSandboxFeatureToggles(toggles);
   return SERVE_FEATURES.filter((feature) => {
     if (!isFeatureAvailableInProtocol(feature, protocolVersion)) return false;
+    if (sandboxed && EXECUTION_SANDBOX_SUPPRESSED_FEATURES.has(feature))
+      return false;
     // Conditional tags route through the per-feature toggle predicate;
     // baseline tags (no Map entry) advertise unconditionally. Without
     // this gate every daemon would advertise the conditional tags
     // regardless of operator opt-in, breaking the "tag presence =
     // behavior is on" contract clients depend on.
     const predicate = CONDITIONAL_SERVE_FEATURES.get(feature);
-    if (predicate !== undefined) return predicate(toggles);
+    if (predicate !== undefined) return predicate(effectiveToggles);
     return true;
   });
 }

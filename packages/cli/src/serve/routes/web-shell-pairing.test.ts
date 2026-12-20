@@ -102,6 +102,7 @@ describe('Web Shell pairing', () => {
       warn: vi.fn(),
       error: vi.fn(),
       raw: vi.fn(),
+      setPort: vi.fn(),
       getLogPath: () => '',
       getDaemonId: () => 'pairing-test',
       getStatus: () => ({
@@ -134,6 +135,7 @@ describe('Web Shell pairing', () => {
     expect(logger.info).toHaveBeenCalledWith(
       'request completed',
       expect.objectContaining({ route: 'GET /probe', status: 204 }),
+      { accessLog: true },
     );
   });
 

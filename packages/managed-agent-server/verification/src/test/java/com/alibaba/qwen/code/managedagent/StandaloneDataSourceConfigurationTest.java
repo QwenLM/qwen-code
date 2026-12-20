@@ -55,7 +55,11 @@ class StandaloneDataSourceConfigurationTest {
             assertThat(mysql.getMaxActive()).isEqualTo(3);
             assertThat(mysql.getUrl()).isEqualTo("jdbc:mysql://db/qwen?prepStmtCacheSqlLimit=4096");
             assertThat(Map.copyOf(mysql.getConnectProperties())).isEqualTo(Map.of(
-                    "prepStmtCacheSize", "64", "connectTimeout", "5000", "cachePrepStmts", "true"));
+                    "prepStmtCacheSize", "64", "connectTimeout", "5000", "cachePrepStmts", "true",
+                    "rewriteBatchedStatements", "true"));
+            assertThat(mysql.getConnectionInitSqls()).containsExactly(
+                    "SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_TRANS_TABLES')",
+                    "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
             assertThat(mysql.isInited()).isFalse();
         }
         assertThat(source.getConnectProperties()).doesNotContainKey("cachePrepStmts");

@@ -43,8 +43,33 @@ Then enter:
 /mcp
 ```
 
-3. If Qwen Code was already running before you added the server, restart it in
-   the same project. Then ask the model to use tools from that server.
+3. Once `/mcp` shows the server is connected, ask the model to use its tools.
+   Interactive sessions that load servers from `settings.json` pick up
+   `mcpServers` changes without a restart (hot reload). If you edit the
+   project's `.mcp.json`, restart Qwen Code in the same project to load the
+   changes.
+
+### Server approval and session restrictions
+
+- In an [untrusted folder](../configuration/trusted-folders.md), the session
+  skips MCP connections, including servers configured at user scope.
+- If a server from the project's `.mcp.json` or `.qwen/settings.json` is
+  pending approval in the interactive session, use the approval prompt to
+  connect it. To approve it from a shell, run
+  `qwen mcp approve <name>` in that project and start a new interactive session,
+  or use `qwen mcp reject <name>` to deny it.
+- With `--bare` or `--safe-mode`, Qwen Code ignores servers from `settings.json`
+  and the project's `.mcp.json`. Pass servers at startup with `--mcp-config`.
+- The [Linux tool execution sandbox](./sandbox.md#linux-tool-execution-sandbox)
+  rejects startup if the session configuration includes an MCP server. To start
+  in this sandbox, remove the server entries from the settings and project
+  configuration used by the session and omit `--mcp-config`. If configured,
+  also unset `mcp.serverCommand` and remove `memory.mem0`, which registers
+  the bundled Mem0 server.
+
+If the session supports settings-based servers and an eligible server still
+does not appear in `/mcp` after a settings change, restart Qwen Code in the
+same project.
 
 ## Where configuration is stored (scopes)
 
@@ -283,6 +308,16 @@ starting the session process and can use up to five seconds of the discovery
 budget. Keep the default legacy policy for servers with non-idempotent startup
 side effects, single-owner locks or PID files, or slow initialize handshakes.
 
+### When a server changes its tools
+
+A server can add or remove tools while it runs, for example after you sign in
+through one of its tools. When it sends `notifications/tools/list_changed`,
+Qwen Code lists its tools again and updates them without reconnecting; the
+server's `trust` and tool filters apply as they do at startup. The model can
+find a new tool with tool search in the same turn, and in the interactive UI
+the next prompt also tells the model which MCP tools were added or removed. If
+listing the tools again fails, the previous tools stay in place.
+
 ### Rolling back progressive MCP
 
 If you need the old synchronous behavior (cli waits for every MCP server
@@ -293,7 +328,7 @@ environment. This is kept as an escape hatch for at least one release.
 
 ### Trust (skip confirmations)
 
-- **Server trust** (`trust: true`): bypasses confirmation prompts for that server only in a trusted workspace (use sparingly).
+- **Server trust** (`trust: true`): bypasses confirmation prompts for that server only in a trusted workspace (use sparingly). In [Auto Mode](./auto-mode.md) its calls still go through the classifier, because the trust also covers tools the server adds later.
 
 ### Connection-loss replay
 
@@ -421,6 +456,8 @@ The `mcp` object in your `settings.json` defines global rules for all MCP server
 
 Both lists support glob patterns: `*` matches any sequence of characters and `?` matches a single character (for example, `"*puppeteer*"` matches every server whose name contains `puppeteer`). Entries without glob characters are matched exactly. When a server matches both lists, `mcp.excluded` takes precedence.
 
+Outside safe and bare modes, the built-in first-party `channel_loop` runtime server is exempt from `mcp.excluded` glob wildcards. Add the exact `"channel_loop"` entry to `mcp.excluded` to disable it. Safe and bare modes skip `mcp.excluded` from settings. Use `--disable-mcp-server channel_loop` in those modes. The `mcp.allowed` list still filters configured servers normally.
+
 Example:
 
 ```json
@@ -434,7 +471,7 @@ Example:
 
 ## Troubleshooting
 
-- **Server shows “Disconnected” in `qwen mcp list`**: verify the URL/command is correct, then increase `timeout`.
+- **Server shows “Disconnected” in `qwen mcp list`**: verify the URL or command. The standalone probe has a fixed 10-second connection deadline, regardless of `timeout` or `discoveryTimeoutMs`. If the server takes longer to start, preinstall its dependencies or check its status with `/mcp` in a running session. If session discovery also times out, increase [`discoveryTimeoutMs`](#per-server-discoverytimeoutms).
 - **Stdio server fails to start**: use an absolute `command` path, and double-check `cwd`/`env`.
 - **Environment variables in JSON don’t resolve**: ensure they exist in the environment where Qwen Code runs (shell vs GUI app environments can differ).
 

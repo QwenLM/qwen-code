@@ -3,20 +3,27 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.api.TerminalRelayHandler;
 import com.alibaba.qwen.code.managedagent.api.TerminalRelayHandshakeInterceptor;
 import com.alibaba.qwen.code.managedagent.api.TerminalTicketStore;
+import com.alibaba.qwen.code.managedagent.security.PublicSurface;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.socket.config.annotation.EnableWebSocket;
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
 import org.springframework.web.socket.server.standard.ServletServerContainerFactoryBean;
 
-import java.time.Clock;
+import java.net.http.HttpClient;
+import java.util.concurrent.ExecutorService;
 
 /**
  * The Managed Web Terminal endpoint. Registered only when the Runtime Broker
@@ -31,24 +38,44 @@ import java.time.Clock;
         name = "enabled", havingValue = "true")
 public class TerminalWebSocketConfig implements WebSocketConfigurer {
     private final RuntimeBrokerService broker;
-    private final Clock clock;
+    private final ManagedAgentService sessions;
+    private final ManagedAgentSettings settings;
+    private final JdbcTemplate jdbc;
 
     public TerminalWebSocketConfig(RuntimeBrokerService broker,
-            @Qualifier("managedAgentClock") Clock clock) {
+            ManagedAgentService sessions, ManagedAgentSettings settings,
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
         this.broker = broker;
-        this.clock = clock;
+        this.sessions = sessions;
+        this.settings = settings;
+        this.jdbc = jdbc;
     }
 
     @Bean
     public TerminalTicketStore terminalTicketStore() {
-        return new TerminalTicketStore(clock);
+        return new TerminalTicketStore(jdbc);
     }
 
     @Bean
-    public WorkspaceTerminalRelayService workspaceTerminalRelayService(
-            ManagedAgentService sessions, RuntimeBrokerService broker,
-            ManagedAgentSettings settings) {
+    public WorkspaceTerminalRelayService workspaceTerminalRelayService() {
         return new WorkspaceTerminalRelayService(sessions, broker, settings);
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean(WorkspaceUserShellService.class)
+    public WorkspaceUserShellService workspaceUserShellService(
+            WorkspaceTerminalRelayService terminal,
+            @Qualifier("managedAgentObjectMapper") ObjectProvider<ObjectMapper> json,
+            ObjectProvider<HttpClient> httpClient,
+            @Qualifier("managedAgentExecutor") ObjectProvider<ExecutorService> executor) {
+        return new WorkspaceUserShellService(sessions, broker, terminal,
+                json.getIfAvailable(ObjectMapper::new), httpClient.getIfAvailable(),
+                executor.getIfAvailable());
+    }
+
+    @Bean(destroyMethod = "close")
+    public TerminalRelayHandler terminalRelayHandler() {
+        return new TerminalRelayHandler(broker);
     }
 
     /**
@@ -70,12 +97,12 @@ public class TerminalWebSocketConfig implements WebSocketConfigurer {
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
-        // The intercepted @Bean call returns the singleton the ticket
+        // The intercepted @Bean calls return the singletons the ticket
         // controller also injects; mint and consume must share one store.
-        registry.addHandler(new TerminalRelayHandler(broker),
-                        com.alibaba.qwen.code.managedagent.security.PublicSurface
+        registry.addHandler(terminalRelayHandler(),
+                        PublicSurface
                                 .TERMINAL_UPGRADE_PATH)
-                .addInterceptors(
-                        new TerminalRelayHandshakeInterceptor(terminalTicketStore()));
+                .addInterceptors(new TerminalRelayHandshakeInterceptor(
+                        terminalTicketStore(), workspaceTerminalRelayService()));
     }
 }

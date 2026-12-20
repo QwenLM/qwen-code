@@ -11,10 +11,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { valid } from 'semver';
 import { isMainModule, parseArgs, sha256File } from './release-script-utils.js';
 
 export async function stageManagedRuntimeRelease({ jar, version, outDir }) {
+  // `semver` is only needed on the staging path, which runs in the build job
+  // with dependencies installed. The publish job runs the check paths from a
+  // sparse checkout with no install, so the dependency is loaded lazily here.
+  const { valid } = await import('semver');
   if (valid(version) !== version)
     throw new Error('An exact CLI release version is required.');
   const input = fs.openSync(jar, 'r');

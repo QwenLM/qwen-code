@@ -16,7 +16,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import type { Readable } from 'node:stream';
-import { MAX_STATUS_BYTES, parseBwrapStatus } from './bwrap-status.js';
+import {
+  BWRAP_RECORD_NAMESPACE_INIT,
+  MAX_STATUS_BYTES,
+  parseBwrapStatus,
+} from './bwrap-status.js';
 
 const [parentPid, statusPath, payloadEnvPath, inputBridge, bwrap, ...args] =
   process.argv.slice(2);
@@ -76,15 +80,41 @@ if (!shareInput && !inputBridge) {
 // mode; lazy initialization after spawn would race and re-enable O_NONBLOCK.
 void process.stdout;
 void process.stderr;
-const backendArgs = ['--json-status-fd', '3', ...args];
+// The private-root launch runs the payload as namespace init. Bubblewrap
+// writes its parent-visible PID before releasing the child, and closes the
+// info descriptor in the child before exec.
+const namespaceInitFd =
+  shareInput && process.env[BWRAP_RECORD_NAMESPACE_INIT] === '1'
+    ? openSync(
+        `${statusPath}.namespace-init`,
+        constants.O_WRONLY |
+          constants.O_CREAT |
+          constants.O_EXCL |
+          constants.O_NOFOLLOW,
+        0o600,
+      )
+    : undefined;
+const backendArgs = [
+  '--json-status-fd',
+  '3',
+  ...(namespaceInitFd === undefined ? [] : ['--info-fd', '4']),
+  ...args,
+];
 const child = spawn(
   shareInput ? bwrap : inputBridge,
   shareInput ? backendArgs : ['--relay-stdin', bwrap, ...backendArgs],
   {
-    stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
+    stdio: [
+      'inherit',
+      'inherit',
+      'inherit',
+      'pipe',
+      ...(namespaceInitFd === undefined ? [] : [namespaceInitFd]),
+    ],
     env,
   },
 );
+if (namespaceInitFd !== undefined) closeSync(namespaceInitFd);
 let wire = '';
 let bytes = 0;
 let failed = false;

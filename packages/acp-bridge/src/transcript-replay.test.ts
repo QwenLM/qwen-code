@@ -87,6 +87,29 @@ function goalCardRecord(
 }
 
 describe('createTranscriptReplayMachine', () => {
+  it.each(['user', undefined, 'unknown'])(
+    'replays only explicit user cancellation from turn_result (%s)',
+    (cancelReason) => {
+      const item = record('cancelled', 'system', {
+        subtype: 'turn_result',
+        systemPayload: {
+          state: 'cancelled',
+          promptId: 'p1',
+          startedAt: 100,
+          cancelledAt: 125,
+          cancelReason,
+        },
+      });
+      const [update] = updates(createTranscriptReplayMachine(), item);
+      expect(update?._meta?.['promptCancelled']).toEqual({
+        promptId: 'p1',
+        cancelledAt: 125,
+        elapsedMs: 25,
+        ...(cancelReason === 'user' ? { reason: 'user' } : {}),
+      });
+    },
+  );
+
   it('replays exported artifact descriptors with the slash command result', () => {
     const sessionArtifacts = [
       {
@@ -2817,6 +2840,8 @@ describe('createTranscriptReplayMachine', () => {
       'agent_message_chunk',
       'agent_message_chunk',
     ]);
+    expect(assistant[0]?._meta?.['source']).toBe('history_gap');
+    expect(assistant[1]?._meta?.['source']).toBeUndefined();
     expect(
       assistant
         .slice(0, 2)
@@ -2997,6 +3022,23 @@ describe('ui_telemetry timing frames', () => {
     expect(withTelemetry.snapshot()).toEqual(withoutTelemetry.snapshot());
   });
 
+  it.each([EVENT_API_RESPONSE, EVENT_API_ERROR])(
+    'keeps classifier stats out of request timing frames for %s',
+    (eventName) => {
+      expect(
+        updates(
+          timingMachine(),
+          telemetry('classifier-timing', {
+            ...API_RESPONSE_EVENT,
+            'event.name': eventName,
+            call_id: 'tool-call',
+            permission_classifier: true,
+          }),
+        ),
+      ).toEqual([]);
+    },
+  );
+
   it('projects a model request as an inert empty-text frame', () => {
     const projected = updates(
       timingMachine(),
@@ -3025,6 +3067,18 @@ describe('ui_telemetry timing frames', () => {
       promptId: 'session-1########0',
       model: 'qwen3.8-max',
     });
+  });
+
+  it('keeps the first visible offset separate from dispatch-based TTFT', () => {
+    expect(
+      timings(
+        timingMachine(),
+        telemetry('tel-1', {
+          ...API_RESPONSE_EVENT,
+          first_visible_offset_ms: 2544,
+        }),
+      ),
+    ).toMatchObject([{ ttftMs: 2344, firstVisibleOffsetMs: 2544 }]);
   });
 
   it('carries the telemetry record as the emission source', () => {

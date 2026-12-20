@@ -4,24 +4,42 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { setTimeout as delay } from 'node:timers/promises';
 import {
   fitInboundText,
-  MANAGED_OUTBOUND_LIMIT,
+  isManagedRegistrationRefusal,
+  isManagedSenderAllowed,
+  isValidManagedCredential,
+  ManagedChannelDriver,
+  managedPersistErrorText,
   resolvePrivatePolicy,
+  sanitizePromptText,
 } from '@qwen-code/channel-base';
 import type {
   ManagedChannelPolicy,
   ManagedInboundEvent,
-  ManagedClaimedDelivery,
   ManagedChannelControlPlane,
 } from '@qwen-code/channel-base';
 import {
   DISPATCHED_COMMENTS_LIMIT,
   MANAGED_GITHUB_PENDING_LIMIT,
+  MANAGED_GITHUB_PR_TRANSITIONS,
+  MANAGED_GITHUB_PR_WATCH_EPISODE_LIMIT,
+  MANAGED_GITHUB_PR_WATCH_FIRED_LIMIT,
+  MANAGED_GITHUB_PR_WATCH_PENDING_LIMIT,
   ManagedGithubStateStore,
 } from './managed-state.js';
-import type { ManagedGithubState, ManagedReceipt } from './managed-state.js';
+import type {
+  ManagedGithubCiAggregate,
+  ManagedGithubOutboundSegment,
+  ManagedGithubPendingEvent,
+  ManagedGithubPrTransition,
+  ManagedGithubPrWatchEntry,
+  ManagedGithubState,
+} from './managed-state.js';
+import {
+  isWatchPassAbortError,
+  REPOSITORY_FULL_NAME_RE,
+} from './github-protocol.js';
 import { isDefinitiveGithubReadFailure } from './managed-github-deps.js';
 import { testBotMention } from './mention.js';
 
@@ -83,6 +101,75 @@ export interface GithubSendFailure extends Error {
   definitive?: boolean;
 }
 
+/** One PR observation as the watch reads it (the pulls.get fields it needs). */
+export interface GithubPullObservation {
+  headSha?: string;
+  /**
+   * undefined while GitHub reports mergeable null (the daemon's UNKNOWN
+   * mapping). This is the field the watch compares and persists, and it never
+   * overwrites the baseline: an undefined value carries the previous
+   * mergeableState forward.
+   */
+  mergeableState?: string;
+  state: string;
+}
+
+/** One CI rollup observation, the daemon's aggregateChecks vocabulary. */
+export interface GithubCiObservation {
+  aggregate: ManagedGithubCiAggregate;
+  /** Names of failed checks (capped), for the event's evidence line. */
+  failedChecks: string[];
+  /** True when the failed-check list is partial (early page stop / name cap). */
+  namesIncomplete?: boolean;
+}
+
+/**
+ * One PR-watch binding as this watch consumes it: the pull request to observe
+ * and the transitions it subscribes to. The route's answer also names the
+ * binding's Session, which is deliberately absent here — the control plane
+ * forces the target Session from its own binding on every inject, so the
+ * adapter never chooses (or even sees) one.
+ */
+export interface GithubPrWatchBinding {
+  owner: string;
+  repo: string;
+  prNumber: number;
+  /** The enabled transition set; unknown/deferred members are ignored. */
+  events: string[];
+}
+
+/**
+ * The PR-watch control-plane surface (pr-watch:list / pr-watch:inject /
+ * pr-watch:retire). Kept github-local and deps-injected so the shared
+ * ManagedChannelControlPlane contract stays untouched; the HTTP implementation
+ * is wired separately. Injection is private-only: the route submits a pr_event
+ * input + wake to the binding's Session, and the watch never posts a public
+ * comment.
+ */
+export interface GithubPrWatchControlPlane {
+  listPrWatchBindings(): Promise<GithubPrWatchBinding[]>;
+  injectPrEvent(event: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    transition: ManagedGithubPrTransition;
+    headSha: string;
+    evidence: string;
+    /** Durable per-PR occurrence number; part of the idempotent input id. */
+    episode: number;
+  }): Promise<void>;
+  /**
+   * Retire this channel's binding for a PR so it stops consuming an
+   * observation slot and the PR can be bound to another Session. Idempotent:
+   * retiring an already-gone binding is a tolerated no-op.
+   */
+  retirePrWatchBinding(pr: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+  }): Promise<void>;
+}
+
 /** The GitHub API surface the adapter reads and writes through. */
 export interface ManagedGithubClient {
   /** The authenticated bot login. */
@@ -101,6 +188,18 @@ export interface ManagedGithubClient {
     issueNumber: number,
     body: string,
   ): Promise<{ id: number }>;
+  /** The PR-watch baseline read: head, mergeability and state. */
+  getPullRequest(
+    owner: string,
+    repo: string,
+    prNumber: number,
+  ): Promise<GithubPullObservation>;
+  /** The PR-watch CI read: checks + combined status for one head SHA. */
+  getCiStatus(
+    owner: string,
+    repo: string,
+    headSha: string,
+  ): Promise<GithubCiObservation>;
   /** The poll floor GitHub's answers ask for (X-Poll-Interval, rate limits). */
   pollIntervalFloorMs(): number;
   disconnect(): void;
@@ -116,6 +215,8 @@ export interface ManagedGithubAdapterDeps {
   ) => Promise<() => Promise<void>>;
   readonly now?: () => number;
   readonly log?: (line: string) => void;
+  /** Absent leaves the PR-watch pass inert (no bindings, no injection). */
+  readonly prWatchControlPlane?: GithubPrWatchControlPlane;
 }
 
 export interface ManagedGithubAdapterOptions {
@@ -135,19 +236,13 @@ export interface ManagedGithubAdapterOptions {
   readonly pollLoop?: boolean;
 }
 
-const CLAIM_BATCH = 16;
+// The retired channel watch's per-pass cap (prWatchLimit default) and the
+// daemon's per-sweep view cap: both bound the pulls.get fan-out at 30.
+const PR_WATCH_LIMIT = 30;
 const DEFAULT_POLL_INTERVAL = 60_000;
 const MIN_POLL_INTERVAL = 1_000;
 const MAX_POLL_INTERVAL = 86_400_000;
 const GITHUB_EVENT_PREFIX = 'github:';
-const INSTANCE_SCOPED_REFUSALS = new Set([
-  'workspace_not_found',
-  'workspace_forbidden',
-  'actor_scope_mismatch',
-  'workspace_unavailable',
-]);
-const INSTANCE_REFUSAL_DROP_LIMIT = 1;
-const CHANNEL_NOT_FOUND = 'channel_not_found';
 // The wire's subject bound (InboundEventRequest.subject @Size(max = 200)).
 const MAX_SUBJECT_CHARS = 200;
 
@@ -162,7 +257,7 @@ export function githubSettings(
     );
   }
   const token = config['token'];
-  if (!validCredential(token))
+  if (!isValidManagedCredential(token))
     throw new Error('GitHub channel requires a token.');
   const rawBaseUrl = config['baseUrl'];
   const baseUrlRaw =
@@ -253,17 +348,6 @@ export function githubSettings(
   };
 }
 
-// Mirror the email/DingTalk credential rule: a copy-paste trailing newline or
-// an embedded CR/LF/NUL must be rejected, not passed through to the API where
-// it surfaces as an auth error pointing at the credential.
-function validCredential(value: unknown): value is string {
-  return typeof value === 'string' && !!value.trim() && !/[\r\n\0]/.test(value);
-}
-
-// The Legacy repository full-name shape (GithubAdapter.ts
-// REPOSITORY_FULL_NAME_RE): owner/repo, no whitespace or path separators.
-const REPOSITORY_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-
 interface SubjectTarget {
   chatId: string;
   threadId: string;
@@ -298,6 +382,10 @@ export class ManagedGithubAdapter {
   private readonly deps: ManagedGithubAdapterDeps;
   private readonly log: (line: string) => void;
   private readonly pollLoop: boolean;
+  private readonly driver: ManagedChannelDriver<
+    ManagedGithubPendingEvent,
+    ManagedGithubOutboundSegment
+  >;
   private state?: ManagedGithubState;
   private client?: ManagedGithubClient;
   private accountId?: string;
@@ -307,10 +395,7 @@ export class ManagedGithubAdapter {
   private ownershipLost = false;
   private loop?: Promise<void>;
   private abort?: AbortController;
-  private registeredGeneration?: number;
-  private instanceStalled = false;
   private loggedNoClaimSlot = false;
-  private loggedSettleFailure = false;
 
   constructor(options: ManagedGithubAdapterOptions) {
     this.settings = githubSettings(options.config);
@@ -389,6 +474,7 @@ export class ManagedGithubAdapter {
       options.name,
       options.cwd,
       this.settings.baseUrl,
+      options.controlPlane.destinationKey ?? '',
     );
     this.controlPlane = options.controlPlane;
     this.deps = options.deps;
@@ -400,6 +486,30 @@ export class ManagedGithubAdapter {
       );
     }
     this.pollLoop = options.pollLoop ?? true;
+    this.driver = new ManagedChannelDriver({
+      label: 'GitHub',
+      controlPlane: this.controlPlane,
+      policy: this.policy,
+      log: this.log,
+      isRunning: () => this.running,
+      persist: () => this.persist(),
+      itemNoun: 'comment',
+      // Re-check both the sender policy and the repository allowlist before
+      // re-driving a persisted claim: a claim staged under a wider filter must
+      // not post into a repo the operator has since excluded.
+      isPendingAllowed: (event) =>
+        isManagedSenderAllowed(this.policy, event.senderId) &&
+        this.repoAllowed(event.chatId),
+      policyDropReason: 'the current sender policy or repo allowlist',
+      recordSettledEvent: (eventId) => {
+        const state = this.state!;
+        const previousDispatched = state.cursor.dispatchedComments;
+        this.recordDispatched(eventId.slice(GITHUB_EVENT_PREFIX.length));
+        return () => {
+          state.cursor.dispatchedComments = previousDispatched;
+        };
+      },
+    });
   }
 
   get stateFile(): string {
@@ -408,6 +518,18 @@ export class ManagedGithubAdapter {
 
   get generation(): number | undefined {
     return this.state?.generation;
+  }
+
+  private get registeredGeneration(): number | undefined {
+    return this.driver.registeredGeneration;
+  }
+
+  private set registeredGeneration(value: number | undefined) {
+    this.driver.registeredGeneration = value;
+  }
+
+  private get instanceStalled(): boolean {
+    return this.driver.instanceStalled;
   }
 
   async connect(): Promise<void> {
@@ -430,25 +552,157 @@ export class ManagedGithubAdapter {
       );
     }
     try {
-      this.state = this.store.load() ?? {
+      const loaded = this.store.load();
+      // The upgrade to per-registration ledgers strands the legacy
+      // managed-state.json: make the drop explicit, never silent. Detect it
+      // even when a keyed ledger already exists — a rollback to the
+      // pre-upgrade build can stage fresh legacy claims after the upgrade. The
+      // legacy ledger is not adopted — that would replay one registration's
+      // pending into another. It is archived only once the start succeeds
+      // (below), so a failed first start leaves the file for a rollback to
+      // recover.
+      const legacy = this.store.strandedLegacyLedger();
+      if (legacy) {
+        // An unreadable legacy is not an empty one: its counts are unknown and
+        // any claims it held are stranded. Name the inbound and outbound
+        // consequences separately so an outbound-only strand does not report
+        // lost inbound comments, and a quiescent 0/0 legacy reports no loss.
+        // The pending count folds in the legacy watch.prs queues (R3-1): those
+        // detected-but-undelivered transitions are stranded work too, so a
+        // legacy holding only a queued PR-watch event must not render as a
+        // quiescent "0 pending".
+        const pendingLabel = legacy.readable
+          ? legacy.pending + legacy.watchPending
+          : 'unknown';
+        const outboundLabel = legacy.readable ? legacy.outbound : 'unknown';
+        // The "fresh window" loss claims only hold when the loaded ledger has no
+        // watermark of its own. On a roll-forward after a rollback the keyed
+        // ledger already has a cursor, so the poll re-lists from it and the
+        // legacy watermark's window is NOT skipped — claiming a loss there would
+        // page the operator about a loss that does not exist (R1-4 fix-induced).
+        const freshWindow = !loaded || loaded.cursor.lastProcessedAt === null;
+        let consequence = '';
+        if (!legacy.readable) {
+          consequence =
+            ' Its contents could not be read as a ledger, so any staged-but-unadmitted claims it held are stranded.';
+        } else {
+          if (legacy.pending > 0 && freshWindow)
+            consequence +=
+              ' Its staged-but-unadmitted claims are stranded; the fresh notification window does not re-list them.';
+          // The queued PR-watch transitions are not adopted (R3-1); name that
+          // even when the legacy staged no inbound pending/outbound. Whether
+          // one can be re-derived depends on the LOADED BASELINES, not the
+          // window alone (R5): a roll-forward re-detects the edge only if the
+          // loaded ledger holds a watch.prs baseline for the stranded PR. A
+          // ledger can have a cursor yet no baseline for it (the PR was bound
+          // only during the rollback window, or the earlier run never finished
+          // a watch pass) — there the first observation detects nothing and
+          // only records a baseline. Decide PER PR (deferred item 11): a mixed
+          // queue must not read as wholly lost when a baselined subset can
+          // re-derive, and re-detection is conditional on the edge RECURRING —
+          // a baseline already past the edge does not re-fire it, so presence
+          // alone must not promise re-derivation.
+          if (legacy.watchPending > 0) {
+            const loadedPrs: Record<string, unknown> = loaded?.watch?.prs ?? {};
+            const baselined = legacy.watchPendingKeys.filter(
+              (key) => loadedPrs[key] !== undefined,
+            ).length;
+            const unbaselined = legacy.watchPendingKeys.length - baselined;
+            if (baselined === 0) {
+              consequence +=
+                ' Its queued PR-watch transitions were dropped; there is no baseline to re-detect them against, so they are neither replayed nor re-derived.';
+            } else if (unbaselined === 0) {
+              consequence += ` Its queued PR-watch transitions were not adopted; this ledger holds their baselines, so ${baselined} may be re-derived if the edge recurs.`;
+            } else {
+              consequence += ` Its queued PR-watch transitions were not adopted; ${baselined} may be re-derived against a loaded baseline if their edge recurs, and ${unbaselined} are dropped with no baseline to re-detect against.`;
+            }
+          }
+          if (legacy.outbound > 0)
+            consequence +=
+              ' Its outbound segments with an unknown delivery status were dropped.';
+          // Even a legacy with no pending/outbound drops the offline backlog:
+          // the fresh null cursor restarts the window at connect time, so
+          // mentions received after the legacy watermark while the bot was down
+          // are never listed. Name that skipped window separately (R1-4).
+          if (freshWindow && legacy.watermark !== null)
+            consequence += ` Unread notifications updated after ${legacy.watermark} and before this start were never listed, so mentions received since then were not admitted.`;
+        }
+        this.log(
+          `Managed GitHub upgraded to per-registration ledgers; the legacy ledger ${legacy.path} (${pendingLabel} pending, ${outboundLabel} outbound) is stranded and not replayed.${consequence}`,
+        );
+      }
+      this.state = loaded ?? {
         version: 1,
         generation: 1,
         cursor: { lastProcessedAt: null, dispatchedComments: [] },
         pending: [],
         outbound: [],
       };
-      if (this.state.pending.some((entry) => entry.held)) {
-        this.instanceStalled = true;
-        this.state.instanceRefusals = Math.max(
-          this.state.instanceRefusals ?? 0,
-          INSTANCE_REFUSAL_DROP_LIMIT + 1,
+      // Carry the durable episode counters into WHATEVER state was loaded
+      // (R3-1), not only a fresh object: the admission ledger is permanent, so
+      // restarting the counter would re-derive an already-admitted input id and
+      // dedupe a genuine post-upgrade recurrence. The counters are entry-scoped
+      // — merged Math.max per key from every ledger in the entry directory
+      // (live legacy, keyed ledgers, and the .stranded-* archives) — so they
+      // survive the first start's archive of the legacy and a roll-forward over
+      // an existing keyed ledger. watch.prs re-baselines silently; the queued
+      // transitions are NOT adopted (cross-ownership replay).
+      const { episodes: entryEpisodes, skipped } =
+        this.store.entryWatchEpisodes();
+      // A counter source that could not be read is skipped, not silently
+      // dropped: name it so the operator knows the carry may be incomplete
+      // (deferred item 8).
+      for (const filePath of skipped) {
+        this.log(
+          `Managed GitHub could not read the episode-counter source ${filePath}; its counters are not carried this start.`,
         );
       }
+      if (entryEpisodes) {
+        const watch = this.state.watch ?? { prs: {} };
+        const episodes: Record<string, number> = { ...(watch.episodes ?? {}) };
+        // R7-1: the carry is NON-DESTRUCTIVE — persist() writes this map back
+        // over the loaded ledger, so evicting the loaded registration's own
+        // counters would lose them permanently. Keep every own counter; raise
+        // existing ones and add carried ones only while there is room, each
+        // floored at the prs baseline so a stale archive can never lower the
+        // effective seed (R7-2: the seed `episodes ?? prs.episode ?? 0` lets a
+        // watermark shadow the baseline; entryWatchEpisodes already carries the
+        // loaded prs baselines, so flooring here is the single guard needed).
+        // Iterate sorted so the result is independent of the directory
+        // enumeration order. At the hard bound, overflow carried counters are
+        // bounded-and-accepted (the same tradeoff as the live watermark
+        // eviction): their source files persist and are re-read next start, but
+        // they are NOT promised a slot this start — and the overflow is logged,
+        // never silent.
+        let overflow = 0;
+        for (const key of Object.keys(entryEpisodes).sort()) {
+          const baseline = watch.prs[key]?.episode;
+          const carried = entryEpisodes[key]!;
+          const value =
+            baseline !== undefined ? Math.max(carried, baseline) : carried;
+          if (episodes[key] !== undefined) {
+            episodes[key] = Math.max(episodes[key]!, value);
+          } else if (
+            Object.keys(episodes).length < MANAGED_GITHUB_PR_WATCH_EPISODE_LIMIT
+          ) {
+            episodes[key] = value;
+          } else {
+            overflow += 1;
+          }
+        }
+        if (overflow > 0) {
+          this.log(
+            `Managed GitHub episode carry: ${overflow} counter(s) not carried this start (the loaded ledger holds the ${MANAGED_GITHUB_PR_WATCH_EPISODE_LIMIT}-counter cap); their sources persist and are re-read next start.`,
+          );
+        }
+        this.state.watch = { ...watch, episodes };
+      }
+      this.driver.rearmStallIfHeld(this.state);
       this.persist();
       this.abort = new AbortController();
       this.running = true;
       this.loggedNoClaimSlot = false;
-      this.registeredGeneration = undefined;
+      this.driver.resetSessionState();
       this.client = await this.deps.createClient(this.settings);
       // The first identity failure must surface: a bad token creates no
       // usable client, and swallowing it would report a healthy start that
@@ -456,16 +710,53 @@ export class ManagedGithubAdapter {
       this.accountId = await this.client.resolveIdentity();
       if (!this.running)
         throw new Error('Managed GitHub adapter stopped during connection.');
-      await this.ensureRegistered(this.state);
-      await this.reportOrphanedOutbound();
+      await this.driver.ensureRegistered(
+        'github',
+        this.accountId,
+        this.state.generation,
+      );
+      await this.driver.reportOrphanedOutbound(this.state);
       // A lock compromise can land during the awaits above. Re-check so
       // connect() rejects rather than resolving a healthy-looking start for
       // a stopped, deaf adapter the CLI would then park on.
       if (!this.running || this.ownershipLost)
         throw new Error('Managed GitHub adapter stopped during connection.');
+      // The start succeeded, so archive the reported legacy: a static legacy is
+      // not re-announced on every later start, and a second registration of the
+      // entry is not told the first registration's claims were its own. A
+      // failed start above leaves it untouched for a rollback to recover; the
+      // notice then simply repeats on the retry.
+      if (legacy) {
+        const archived = this.store.archiveStrandedLegacy();
+        // The notice above names the legacy path, which this rename moves; name
+        // the archived path too so an operator following the notice can still
+        // find the preserved claims instead of hitting ENOENT.
+        if (archived) {
+          this.log(
+            `Managed GitHub archived the legacy ledger to ${archived}; the claims it held are preserved there for inspection.`,
+          );
+        } else {
+          // A failed rename leaves the legacy in place; say so rather than
+          // letting the notice name a path with no archive outcome (R7).
+          this.log(
+            `Managed GitHub could not archive the legacy ledger ${legacy.path}; it remains in place and will be reported again on the next start.`,
+          );
+        }
+      }
       // The first window starts at connect time: no historical backlog.
       this.startedAt = new Date((this.deps.now ?? Date.now)()).toISOString();
-      if (this.pollLoop) this.loop = this.runLoop();
+      if (this.pollLoop) {
+        this.loop = this.driver.runPollLoop({
+          tick: () => this.tick(),
+          getIntervalMs: () =>
+            Math.max(
+              this.settings.pollInterval,
+              this.client?.pollIntervalFloorMs() ?? 0,
+            ),
+          signal: this.abort.signal,
+          onFinally: () => this.stop(),
+        });
+      }
     } catch (error) {
       this.stop();
       await this.release();
@@ -480,44 +771,21 @@ export class ManagedGithubAdapter {
     await this.release();
   }
 
-  /** One admission re-drive, one inbound poll and one outbound pull. */
+  /** One admission re-drive, one inbound poll, one outbox pull, one PR watch. */
   async tick(): Promise<void> {
-    await this.ensureRegistered(this.state!);
-    await this.resubmitPending();
+    await this.driver.ensureRegistered(
+      'github',
+      this.accountId!,
+      this.state!.generation,
+    );
+    await this.driver.resubmitPending(this.state);
     await this.pollInbound();
-    await this.reportOrphanedOutbound();
+    // The user-visible reply lane runs before the watch pass: the watch is not
+    // admission-critical and can spend dozens of sequential GitHub round-trips,
+    // which must not delay claiming deliveries and posting comment replies.
+    await this.driver.reportOrphanedOutbound(this.state);
     await this.pullOutbox();
-  }
-
-  private async runLoop(): Promise<void> {
-    try {
-      while (this.running) {
-        try {
-          await this.tick();
-        } catch (error) {
-          this.log(`Managed GitHub tick failed: ${String(error)}`);
-        }
-        if (this.running) {
-          const floor = this.client?.pollIntervalFloorMs() ?? 0;
-          await delay(Math.max(this.settings.pollInterval, floor), undefined, {
-            signal: this.abort!.signal,
-          }).catch(() => {});
-        }
-      }
-    } finally {
-      this.stop();
-    }
-  }
-
-  private senderAllowed(sender: string): boolean {
-    switch (this.policy.senderPolicy) {
-      case 'disabled':
-        return false;
-      case 'open':
-        return true;
-      default:
-        return this.policy.allowedSenders.includes(sender);
-    }
+    await this.watchPrs();
   }
 
   private repoAllowed(chatId: string): boolean {
@@ -622,7 +890,7 @@ export class ManagedGithubAdapter {
           continue;
         }
         const senderId = login.toLowerCase();
-        if (!this.senderAllowed(senderId)) {
+        if (!isManagedSenderAllowed(this.policy, senderId)) {
           this.log(
             `Managed GitHub sender ${senderId} is not allowed; comment ${key} skipped.`,
           );
@@ -634,7 +902,7 @@ export class ManagedGithubAdapter {
             // restart re-lists the comment and skips it again. Never abort the
             // poll over the failed write.
             this.log(
-              `Managed GitHub could not persist the sender skip of ${key}: ${persistErrorText(error)}; a restart re-lists and skips it again.`,
+              `Managed GitHub could not persist the sender skip of ${key}: ${managedPersistErrorText(error)}; a restart re-lists and skips it again.`,
             );
           }
           continue;
@@ -681,7 +949,7 @@ export class ManagedGithubAdapter {
       // read would consume notifications whose mentions were never staged.
       if (!capped) processedThreads.add(notification.id);
     }
-    await this.resubmitPending();
+    await this.driver.resubmitPending(this.state);
     // Mark a thread read only after every event it produced has left pending
     // (admitted, replayed or visibly dropped). A thread still holding a claim
     // keeps the window frozen so the next poll re-drives it.
@@ -740,6 +1008,563 @@ export class ManagedGithubAdapter {
     }
   }
 
+  /**
+   * PR-watch pass (D3 of the bound-session design): observe the bound PRs,
+   * derive transitions with the daemon's semantics, and inject them privately
+   * into the binding's Session through the control plane. Never posts
+   * publicly. Every failure is contained here so the outbound lane keeps
+   * moving. See docs/design/2026-11-17-managed-github-pr-watch-bound-session.md.
+   */
+  private async watchPrs(): Promise<void> {
+    const state = this.state;
+    const plane = this.deps.prWatchControlPlane;
+    if (
+      !this.running ||
+      this.instanceStalled ||
+      !state ||
+      !this.client ||
+      !plane
+    )
+      return;
+    const watch = (state.watch ??= { prs: {} });
+    // Durable pending re-drives before new detection: a restart replays the
+    // same events into the control plane's idempotent injection.
+    await this.drainPrWatchPending();
+    if (!this.running) return;
+    let bindings: GithubPrWatchBinding[];
+    try {
+      bindings = await plane.listPrWatchBindings();
+    } catch (error) {
+      if (isManagedRegistrationRefusal(error)) {
+        this.registeredGeneration = 0;
+        return;
+      }
+      this.log(`Managed GitHub PR watch binding list failed: ${String(error)}`);
+      return;
+    }
+    const byKey = new Map<string, GithubPrWatchBinding>();
+    let folded = 0;
+    let excluded = 0;
+    for (const binding of bindings) {
+      if (
+        typeof binding.owner !== 'string' ||
+        !binding.owner ||
+        typeof binding.repo !== 'string' ||
+        !binding.repo ||
+        !Number.isSafeInteger(binding.prNumber) ||
+        binding.prNumber < 1 ||
+        !Array.isArray(binding.events)
+      )
+        continue;
+      const events = binding.events.filter(
+        (event): event is ManagedGithubPrTransition =>
+          (MANAGED_GITHUB_PR_TRANSITIONS as readonly string[]).includes(event),
+      );
+      // A binding with no recognized event costs no observation (the retired
+      // watch skipped pulls.get for a comment-only channel for the same reason).
+      if (events.length === 0) continue;
+      const key = prWatchKey(binding.owner, binding.repo, binding.prNumber);
+      // The allowlist gates the watch lane exactly like the inbound lane: a
+      // binding created while the filter was wider must not observe or drive a
+      // Session for a repository the operator has since excluded (the
+      // resubmitPending rule). Nothing prunes bindings when the config
+      // narrows, so without this gate every rotation window would spend
+      // GitHub/wake budget on the excluded PR and inject a pr_event into its
+      // bound Session. Compare on the lowercased owner/repo chat-id form, the
+      // same normalization repoAllowed and the folded key use.
+      if (!this.repoAllowed(`${binding.owner}/${binding.repo}`.toLowerCase())) {
+        excluded += 1;
+        continue;
+      }
+      // This key lowercases owner/repo, so case-variant spellings of one PR
+      // fold onto one observation. The control plane's binding identity hashes
+      // the raw owner/repo, so those variants are two accepted rows and only
+      // the first listed one is served here; any other difference (whitespace,
+      // punctuation) names a different PR to both.
+      if (!byKey.has(key)) byKey.set(key, { ...binding, events });
+      else folded += 1;
+    }
+    if (excluded > 0) {
+      this.log(
+        `Managed GitHub PR watch skipped ${excluded} listed binding(s) excluded by repoFilter; they are not observed and their Sessions receive no events.`,
+      );
+    }
+    if (folded > 0) {
+      // The folded rows are inert: their Session never receives an event and
+      // the binding keeps consuming a slot. Name the fold instead of leaving
+      // the operator to discover a silently deaf binding.
+      this.log(
+        `Managed GitHub PR watch skipped ${folded} listed binding(s) whose PR an earlier row already binds; they receive no events until retired.`,
+      );
+    }
+    // Prune unbound entries only once their pending drained: an in-flight
+    // transition keeps its baseline so a rebind does not re-fire it.
+    let pruned = false;
+    for (const key of Object.keys(watch.prs)) {
+      if (!byKey.has(key) && !watch.prs[key]!.pending?.length) {
+        delete watch.prs[key];
+        pruned = true;
+      }
+    }
+    if (pruned) {
+      try {
+        this.persist();
+      } catch (error) {
+        this.log(
+          `Managed GitHub could not persist the PR watch prune: ${managedPersistErrorText(error)}; it retries on the next tick.`,
+        );
+      }
+    }
+    // Rotate the observation window across the stably-ordered binding list:
+    // each tick observes a capped window starting at the durable sweep offset
+    // and advances it, so every binding is observed across successive ticks
+    // rather than only the first cap (the daemon watch's sweepStart). A plain
+    // break would starve every binding past the cap for the life of the list.
+    const entries = [...byKey.entries()];
+    const start =
+      entries.length > 0 ? (watch.sweepStart ?? 0) % entries.length : 0;
+    let observed = 0;
+    for (let i = 0; i < entries.length && observed < PR_WATCH_LIMIT; i++) {
+      if (!this.running) return;
+      const [key, binding] = entries[(start + i) % entries.length]!;
+      observed += 1;
+      try {
+        await this.observePr(key, binding);
+      } catch (error) {
+        if (isManagedRegistrationRefusal(error)) {
+          this.registeredGeneration = 0;
+          return;
+        }
+        if (isWatchPassAbortError(error)) {
+          // A shared credential/rate-limit failure condemns the whole pass:
+          // walking the rest would issue one doomed request per watched PR.
+          this.log(
+            `Managed GitHub PR watch pass aborted at ${key} (credential/rate limit): ${String(error)}`,
+          );
+          break;
+        }
+        if (isDefinitiveGithubReadFailure(error)) {
+          // Per-PR permanent failure: a deleted or inaccessible PR answers
+          // the same refusal forever; isolate it, keep watching the rest.
+          this.log(
+            `Managed GitHub PR watch skips unreadable PR ${key}: ${String(error)}`,
+          );
+          continue;
+        }
+        this.log(`Managed GitHub PR watch failed for ${key}: ${String(error)}`);
+      }
+    }
+    if (entries.length > PR_WATCH_LIMIT) {
+      this.log(
+        `Managed GitHub PR watch cap: observed ${observed}/${entries.length} bound PRs this tick; the window rotates so the rest are observed on later ticks.`,
+      );
+    }
+    const nextSweepStart =
+      entries.length > 0 ? (start + observed) % entries.length : 0;
+    if (watch.sweepStart !== nextSweepStart) {
+      watch.sweepStart = nextSweepStart;
+      try {
+        this.persist();
+      } catch (error) {
+        this.log(
+          `Managed GitHub could not persist the PR watch sweep offset: ${managedPersistErrorText(error)}; it retries on the next tick.`,
+        );
+      }
+    }
+    await this.drainPrWatchPending();
+  }
+
+  /**
+   * One PR observation: compare against the persisted baseline, queue the
+   * detected transitions, and commit baseline + pending in one write BEFORE
+   * any injection side effect (the retired watch's atomicity discipline).
+   */
+  private async observePr(
+    key: string,
+    binding: GithubPrWatchBinding,
+  ): Promise<void> {
+    const watch = this.state!.watch!;
+    const client = this.client!;
+    const previous = watch.prs[key];
+    const pr = await client.getPullRequest(
+      binding.owner,
+      binding.repo,
+      binding.prNumber,
+    );
+    const firstObservation = previous === undefined;
+    // The baseline tick is deliberately silent, even for a PR that is already
+    // failing or conflicted when bound: only an edge observed after the
+    // binding fires, so a bind never replays pre-existing state into the
+    // Session. The baseline is still stored, and a head already red at bind
+    // time is pinned below so the CI read gate closes.
+    // A missing head never overwrites the last known one (the daemon's
+    // UNKNOWN no-overwrite rule).
+    const headSha = pr.headSha ?? previous?.headSha;
+    const headChanged =
+      pr.headSha !== undefined &&
+      previous?.headSha !== undefined &&
+      pr.headSha !== previous.headSha;
+    // A merged/closed PR is terminal (the daemon's "merged is terminal" rule):
+    // it must not drive a CI-failure turn for a check that concludes after the
+    // merge, and its binding is retired below so it stops consuming a slot.
+    const terminal = pr.state === 'closed';
+    const detected: Array<{
+      transition: ManagedGithubPrTransition;
+      evidence: string;
+    }> = [];
+    if (
+      !firstObservation &&
+      !terminal &&
+      headChanged &&
+      binding.events.includes('head_change')
+    ) {
+      detected.push({
+        transition: 'head_change',
+        evidence: `New commits pushed: head moved from ${previous!.headSha} to ${pr.headSha}.`,
+      });
+    }
+    // The CI read is gated on the ci_failure subscription and skipped once
+    // this head already fired: no ci_failure can result, so the request would
+    // be pure budget. A head change resets the pin and re-checks.
+    let ci: GithubCiObservation | undefined;
+    if (
+      !terminal &&
+      pr.headSha &&
+      binding.events.includes('ci_failure') &&
+      previous?.ciFiredSha !== pr.headSha
+    ) {
+      try {
+        ci = await client.getCiStatus(binding.owner, binding.repo, pr.headSha);
+      } catch (error) {
+        if (isWatchPassAbortError(error)) throw error;
+        // CI is a refinement of the pulls.get baseline, not a dependency: a
+        // persistent Checks-endpoint failure must not suppress head_change /
+        // merge_conflict, whose data already arrived. Keep the stored ci.
+        this.log(
+          `Managed GitHub CI read failed for ${key}; continuing without CI this tick: ${String(error)}`,
+        );
+      }
+    }
+    const prevCiForThisHead = headChanged ? undefined : previous?.ci;
+    if (
+      !firstObservation &&
+      ci?.aggregate === 'failing' &&
+      prevCiForThisHead !== 'failing' &&
+      binding.events.includes('ci_failure')
+    ) {
+      const names =
+        ci.failedChecks.length > 0
+          ? ` Failed checks: ${ci.failedChecks.join(', ')}.`
+          : '';
+      const incomplete = ci.namesIncomplete
+        ? ' The failed-check list may be incomplete.'
+        : '';
+      detected.push({
+        transition: 'ci_failure',
+        evidence: `CI failed on head ${pr.headSha}.${names}${incomplete}`,
+      });
+    }
+    if (
+      !firstObservation &&
+      !terminal &&
+      pr.mergeableState === 'dirty' &&
+      previous?.mergeableState !== 'dirty' &&
+      binding.events.includes('merge_conflict')
+    ) {
+      detected.push({
+        transition: 'merge_conflict',
+        evidence: 'Merge conflicts detected (mergeable_state: dirty).',
+      });
+    }
+    const next: ManagedGithubPrWatchEntry = {
+      ...(headSha !== undefined ? { headSha } : {}),
+      ...(ci !== undefined
+        ? { ci: ci.aggregate }
+        : headChanged
+          ? {}
+          : previous?.ci !== undefined
+            ? { ci: previous.ci }
+            : {}),
+      ...(pr.mergeableState !== undefined
+        ? { mergeableState: pr.mergeableState }
+        : previous?.mergeableState !== undefined
+          ? { mergeableState: previous.mergeableState }
+          : {}),
+      ...(previous?.seq !== undefined ? { seq: previous.seq } : {}),
+      ...(previous?.episode !== undefined ? { episode: previous.episode } : {}),
+      ...(previous?.fired !== undefined ? { fired: previous.fired } : {}),
+      // Copy the queue: the rollback below must restore an untouched array.
+      ...(previous?.pending !== undefined
+        ? { pending: [...previous.pending] }
+        : {}),
+      // The pin drops on a head change: the new head's ci_failure is fresh.
+      ...(!headChanged && previous?.ciFiredSha !== undefined
+        ? { ciFiredSha: previous.ciFiredSha }
+        : {}),
+    };
+    // An observation with no head identity cannot produce a deliverable event
+    // (the inject identity needs one). Do not let it advance the mergeability
+    // baseline: a dirty value would swallow the merge_conflict edge, and the
+    // next headed observation would compare against 'dirty' and never fire for
+    // that episode. The first observation is exempt — it detects nothing by
+    // design, so the value it records is the baseline itself.
+    if (!firstObservation && headSha === undefined) {
+      if (previous?.mergeableState !== undefined)
+        next.mergeableState = previous.mergeableState;
+      else delete next.mergeableState;
+    }
+    // A head already failing when the PR was bound derives no event, but it is
+    // pinned exactly like a fired one: the CI read gate stops on the
+    // once-per-head pin, so without this pin a PR bound while red re-reads its
+    // checks on every tick until the head moves. Pinning injects nothing — the
+    // baseline tick stays silent.
+    if (firstObservation && ci?.aggregate === 'failing' && pr.headSha) {
+      next.ciFiredSha = pr.headSha;
+    }
+    const detectedAt = (this.deps.now ?? Date.now)();
+    const prId = `${binding.owner}/${binding.repo}#${binding.prNumber}`;
+    // The occurrence watermark is durable per PR and outlives prune/rebind:
+    // the admission ledger is permanent and keyed without a binding
+    // discriminant, so a rebind must resume the counter, not restart it and
+    // re-derive an already-admitted input id. Seed from the watermark (which
+    // survives the baseline prune), falling back to the entry for old state.
+    let episode = watch.episodes?.[key] ?? previous?.episode ?? 0;
+    for (const event of detected) {
+      // The inject identity needs a head; an observation without one cannot
+      // produce a deliverable event.
+      if (headSha === undefined) continue;
+      let dedupeKey: string;
+      if (event.transition === 'ci_failure') {
+        dedupeKey = `prw:ci_failure:${prId}:${headSha}:${detectedAt}`;
+      } else {
+        next.seq = (next.seq ?? 0) + 1;
+        dedupeKey = `prw:${event.transition}:${prId}:${next.seq}:${detectedAt}`;
+      }
+      // ci_failure matches by PR+SHA prefix: once per head across flaps and
+      // pending episodes; the other transitions match their exact episode key.
+      const ciPrefix =
+        event.transition === 'ci_failure'
+          ? `prw:ci_failure:${prId}:${headSha}:`
+          : undefined;
+      const recorded = (k: string): boolean =>
+        ciPrefix !== undefined ? k.startsWith(ciPrefix) : k === dedupeKey;
+      // The carried pin from a prior tick: this head already fired ci_failure.
+      if (event.transition === 'ci_failure' && next.ciFiredSha === headSha)
+        continue;
+      // Pin any failing head we evaluated even when the ring/pending suppress
+      // the event (a force-push back to a fired head), so the CI read gate
+      // stops re-issuing checks on a head that can never fire again.
+      if (event.transition === 'ci_failure') next.ciFiredSha = headSha;
+      if (next.fired?.some(recorded)) continue;
+      if (next.pending?.some((p) => recorded(p.key))) continue;
+      // A new occurrence gets a fresh durable episode; it is persisted with the
+      // pending entry so a crash-replay derives the same control-plane input id.
+      episode += 1;
+      next.episode = episode;
+      (watch.episodes ??= {})[key] = episode;
+      (next.pending ??= []).push({
+        key: dedupeKey,
+        episode,
+        owner: binding.owner,
+        repo: binding.repo,
+        prNumber: binding.prNumber,
+        transition: event.transition,
+        headSha,
+        evidence: sanitizePromptText(event.evidence),
+        detectedAt: new Date(detectedAt).toISOString(),
+      });
+      if (next.pending.length > MANAGED_GITHUB_PR_WATCH_PENDING_LIMIT) {
+        const dropped = next.pending.shift()!;
+        this.log(
+          `Managed GitHub PR watch pending overflow for ${key}: dropped ${dropped.key} undelivered (cap ${MANAGED_GITHUB_PR_WATCH_PENDING_LIMIT}).`,
+        );
+      }
+    }
+    // Bound the watermark map separately from the prunable baselines; evict the
+    // oldest watermarks past the cap (a rebind of an evicted PR restarts its
+    // counter, the bounded-state tradeoff for a permanent admission ledger).
+    const episodes = watch.episodes;
+    if (episodes) {
+      const keys = Object.keys(episodes);
+      for (
+        let i = 0;
+        i < keys.length - MANAGED_GITHUB_PR_WATCH_EPISODE_LIMIT;
+        i++
+      ) {
+        delete episodes[keys[i]!];
+      }
+    }
+    // Persist only when the observation actually changed the entry: an
+    // all-quiet tick must not pay one full-state write + fsync per binding.
+    const entryChanged =
+      previous === undefined ||
+      JSON.stringify(next) !== JSON.stringify(previous);
+    watch.prs[key] = next;
+    if (entryChanged) {
+      try {
+        this.persist();
+      } catch (error) {
+        // A failed save must not leave the detection in memory: roll back so
+        // the next tick re-observes and re-derives it (the pollInbound discipline).
+        if (previous === undefined) delete watch.prs[key];
+        else watch.prs[key] = previous;
+        throw error;
+      }
+    }
+    // A terminal (merged/closed) PR's binding is retired so it stops consuming
+    // an observation slot and the PR can be bound to another Session.
+    // Best-effort and idempotent: while the PR stays terminal the next tick
+    // re-drives the retire; the episode watermark survives the later prune.
+    if (terminal) {
+      // Same post-await side-effect discipline as the rest of the pass: a
+      // process that lost the state-file lock or was stopped must not delete
+      // a binding another owner now serves.
+      if (!this.running || this.ownershipLost) return;
+      const plane = this.deps.prWatchControlPlane;
+      if (plane) {
+        try {
+          await plane.retirePrWatchBinding({
+            owner: binding.owner,
+            repo: binding.repo,
+            prNumber: binding.prNumber,
+          });
+        } catch (error) {
+          if (isManagedRegistrationRefusal(error)) {
+            this.registeredGeneration = 0;
+            return;
+          }
+          this.log(
+            `Managed GitHub could not retire the terminal PR binding ${key}: ${String(error)}; it retries on the next tick.`,
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Drain the durable pending queue oldest-first. Injection is the only side
+   * effect: success records the fired key and removes the entry in one write;
+   * a transient failure keeps the entry for the next tick; a deterministic
+   * refusal drops it visibly. Never posts a public comment.
+   */
+  private async drainPrWatchPending(): Promise<void> {
+    const watch = this.state!.watch;
+    const plane = this.deps.prWatchControlPlane;
+    if (!watch || !plane) return;
+    for (const [key, entry] of Object.entries(watch.prs)) {
+      // A pending event staged while the filter was wider must not drive a
+      // Session for a repository the operator has since excluded (the
+      // resubmitPending rule). Drop it visibly so the watch prune removes the
+      // baseline instead of re-injecting it every tick. The key is the
+      // lowercased owner/repo#prNumber; strip the PR suffix to the chat-id
+      // form repoAllowed compares.
+      if (!this.repoAllowed(key.slice(0, key.lastIndexOf('#')))) {
+        if (entry.pending && entry.pending.length > 0) {
+          this.log(
+            `Managed GitHub PR watch dropped ${entry.pending.length} pending event(s) for ${key}: the repository is excluded by repoFilter.`,
+          );
+          entry.pending = [];
+        }
+        continue;
+      }
+      while (entry.pending && entry.pending.length > 0) {
+        if (!this.running) return;
+        const pending = entry.pending[0]!;
+        try {
+          await plane.injectPrEvent({
+            owner: pending.owner,
+            repo: pending.repo,
+            prNumber: pending.prNumber,
+            transition: pending.transition,
+            headSha: pending.headSha,
+            evidence: pending.evidence,
+            episode: pending.episode,
+          });
+        } catch (error) {
+          if (isManagedRegistrationRefusal(error)) {
+            this.registeredGeneration = 0;
+            return;
+          }
+          const status = (error as { status?: unknown }).status;
+          if (
+            status === 400 ||
+            status === 403 ||
+            status === 404 ||
+            status === 409
+          ) {
+            // A deterministic refusal never converges on re-drive (the
+            // binding or its Session is gone, or the request is refused):
+            // drop visibly, the submit() refusal discipline.
+            this.log(
+              `Managed GitHub PR event ${pending.key} injection was refused (${status}); the event drops.`,
+            );
+            // A pump-less bound Session can never run a pr_event turn: retire
+            // the binding rather than leave it listed to drop every future
+            // transition (the Harness refusal itself stays — R1-4).
+            if (
+              (error as { code?: unknown }).code === 'pr_event_wake_unavailable'
+            ) {
+              if (!this.running || this.ownershipLost) return;
+              try {
+                await plane.retirePrWatchBinding({
+                  owner: pending.owner,
+                  repo: pending.repo,
+                  prNumber: pending.prNumber,
+                });
+              } catch (retireError) {
+                if (isManagedRegistrationRefusal(retireError)) {
+                  this.registeredGeneration = 0;
+                  return;
+                }
+                this.log(
+                  `Managed GitHub could not retire the pump-less PR binding ${pending.key}: ${String(retireError)}.`,
+                );
+              }
+            }
+            entry.pending = entry.pending.slice(1);
+            try {
+              this.persist();
+            } catch (persistError) {
+              this.log(
+                `Managed GitHub could not persist the refused PR event drop of ${pending.key}: ${managedPersistErrorText(persistError)}; a restart re-drives it into the same refusal.`,
+              );
+            }
+            continue;
+          }
+          // A lost answer or transient refusal: the entry stays pending so
+          // the next tick re-drives the identical event into the control
+          // plane's derived-id idempotency. Isolate the failure to this PR's
+          // queue (break) and keep draining the other bindings — a single
+          // unhealthy Session (e.g. history maintenance answering 503) must
+          // not starve every other bound PR in the channel.
+          this.log(
+            `Managed GitHub PR event ${pending.key} injection failed (${String(error)}); it stays pending for the next tick.`,
+          );
+          break;
+        }
+        // Success: record fired and remove pending in one durable write. A
+        // failed write rolls both back so the next tick re-drives the same
+        // event into the idempotent replay — never a half-settled memory.
+        const previousPending = entry.pending;
+        const previousFired = entry.fired;
+        entry.pending = entry.pending.slice(1);
+        entry.fired = [...(entry.fired ?? []), pending.key].slice(
+          -MANAGED_GITHUB_PR_WATCH_FIRED_LIMIT,
+        );
+        try {
+          this.persist();
+        } catch (error) {
+          entry.pending = previousPending;
+          entry.fired = previousFired;
+          this.log(
+            `Managed GitHub could not persist the fired PR event ${pending.key}: ${managedPersistErrorText(error)}; it re-drives on the next tick.`,
+          );
+          return;
+        }
+      }
+    }
+  }
+
   private recordDispatched(key: string): void {
     const state = this.state!;
     if (!state.cursor.dispatchedComments.includes(key)) {
@@ -750,417 +1575,66 @@ export class ManagedGithubAdapter {
     }
   }
 
-  private async submit(
-    eventId: string,
-    event: ManagedInboundEvent,
-  ): Promise<void> {
-    const state = this.state!;
-    try {
-      const admitted = await this.controlPlane.submitInbound(event);
-      const wasHeld = state.pending.some(
-        (entry) => entry.eventId === eventId && entry.held === true,
-      );
-      const previousPending = state.pending;
-      const previousDispatched = state.cursor.dispatchedComments;
-      const previousRefusals = state.instanceRefusals;
-      const previousStalled = this.instanceStalled;
-      state.pending = state.pending.filter(
-        (entry) => entry.eventId !== eventId,
-      );
-      this.recordDispatched(eventId.slice(GITHUB_EVENT_PREFIX.length));
-      if (!admitted.replayed && wasHeld) {
-        state.instanceRefusals = 0;
-        this.instanceStalled = false;
-      } else {
-        this.liftStallWhenNothingHeld();
-      }
-      try {
-        this.persist();
-        this.loggedSettleFailure = false;
-      } catch (error) {
-        // The admission answer arrived but the settle never reached disk.
-        // Roll back everything the settle touched so the next tick re-drives
-        // the identical event into the idempotent replayed answer; a
-        // half-settled memory state would drop the claim from this process's
-        // re-drive while disk still holds it (the DingTalk discipline).
-        state.pending = previousPending;
-        state.cursor.dispatchedComments = previousDispatched;
-        state.instanceRefusals = previousRefusals;
-        this.instanceStalled = previousStalled;
-        // Latched: the rollback keeps the claim pending, so every tick
-        // re-drives it and an unlatched line would re-log per claim per tick.
-        if (!this.loggedSettleFailure) {
-          this.loggedSettleFailure = true;
-          this.log(
-            `Managed GitHub could not persist the admission of ${eventId}: ${persistErrorText(error)}; it re-drives on the next tick.`,
-          );
-        }
-        return;
-      }
-    } catch (error) {
-      const status = (error as { status?: unknown }).status;
-      const code = (error as { code?: unknown }).code;
-      if (this.isRegistrationRefusal(error)) {
-        this.registeredGeneration = 0;
-        return;
-      }
-      if (
-        typeof status === 'number' &&
-        (status === 400 ||
-          status === 403 ||
-          status === 409 ||
-          (status === 404 && INSTANCE_SCOPED_REFUSALS.has(String(code))))
-      ) {
-        if (INSTANCE_SCOPED_REFUSALS.has(String(code))) {
-          state.instanceRefusals = (state.instanceRefusals ?? 0) + 1;
-          const entry = state.pending.find((p) => p.eventId === eventId);
-          if (
-            entry?.held ||
-            state.instanceRefusals > INSTANCE_REFUSAL_DROP_LIMIT
-          ) {
-            if (!entry?.held) {
-              state.pending = state.pending.map((p) =>
-                p.eventId === eventId ? { ...p, held: true } : p,
-              );
-              try {
-                this.persist();
-              } catch (error) {
-                // The hold stays armed in memory for this process; a restart
-                // before the write lands re-arms it after one refusal, which
-                // is the bounded first-occurrence tradeoff, never a loss.
-                this.log(
-                  `Managed GitHub could not persist the held claim ${eventId}: ${persistErrorText(error)}; the stall stays armed in memory.`,
-                );
-              }
-            }
-            if (!this.instanceStalled) {
-              this.instanceStalled = true;
-              this.log(
-                `Managed GitHub stopped admitting: every comment is refused with ${status} ${String(code)}; check the instance's --workspace and --actor flags.`,
-              );
-            }
-            return;
-          }
-        }
-        this.log(
-          `Managed GitHub admission of ${eventId} was refused (${status}); the comment is skipped.`,
-        );
-        state.pending = state.pending.filter((p) => p.eventId !== eventId);
-        this.recordDispatched(eventId.slice(GITHUB_EVENT_PREFIX.length));
-        this.liftStallWhenNothingHeld();
-        try {
-          this.persist();
-        } catch (error) {
-          // The drop is already applied in memory; disk keeps the claim, so a
-          // restart re-drives it into the same deterministic refusal and drops
-          // it again. Never abort the batch over the failed write.
-          this.log(
-            `Managed GitHub could not persist the refused admission of ${eventId}: ${persistErrorText(error)}; a restart re-drives it into the same refusal.`,
-          );
-        }
-        return;
-      }
-      // A lost answer or a transient refusal: the claim, with its persisted
-      // event, stays in pending so the next tick re-drives the identical
-      // event, never a rebuilt one.
-    }
-  }
-
-  /**
-   * The stall exists to be lifted by the held claim's probe: when the last
-   * held claim leaves without proving the binding, no probe remains, and a
-   * flag kept armed would gate every later tick. The refusal streak is NOT
-   * reset here: only the held claim's fresh admission proves the binding.
-   */
-  private liftStallWhenNothingHeld(): void {
-    if (
-      this.instanceStalled &&
-      !this.state!.pending.some((entry) => entry.held === true)
-    ) {
-      this.instanceStalled = false;
-      this.log(
-        'Managed GitHub admission resumed; no claim remains held, and the refusal streak still stands for the next instance-scoped refusal.',
-      );
-    }
-  }
-
-  private async resubmitPending(): Promise<void> {
-    const state = this.state;
-    if (!state) return;
-    // Probe held claims first: the stall lifts only on a held claim's fresh
-    // admission, and push order lets an earlier claim whose answer never
-    // comes shadow the one probe per tick. The sort is stable.
-    const ordered = [...state.pending].sort(
-      (a, b) => Number(b.held === true) - Number(a.held === true),
-    );
-    for (const entry of ordered) {
-      if (!this.running) return;
-      if (
-        !this.senderAllowed(entry.event.senderId) ||
-        !this.repoAllowed(entry.event.chatId)
-      ) {
-        // The policy moved on since the claim: the persisted event drops
-        // visibly rather than drive a Session the current policy forbids.
-        // The repo allowlist gets the same re-check as the sender policy —
-        // a claim staged under a wider filter must not post into a repo the
-        // operator has since excluded.
-        this.log(
-          `Managed GitHub event ${entry.eventId} is refused by the current sender policy or repo allowlist; its claim drops.`,
-        );
-        state.pending = state.pending.filter(
-          (p) => p.eventId !== entry.eventId,
-        );
-        this.recordDispatched(entry.eventId.slice(GITHUB_EVENT_PREFIX.length));
-        this.liftStallWhenNothingHeld();
-        try {
-          this.persist();
-        } catch (error) {
-          // Same shape as the refusal drop: memory applied, disk keeps the
-          // claim, a restart re-drives it into the same policy refusal.
-          this.log(
-            `Managed GitHub could not persist the policy drop of ${entry.eventId}: ${persistErrorText(error)}; a restart re-drives it into the same refusal.`,
-          );
-        }
-        continue;
-      }
-      await this.submit(entry.eventId, entry.event);
-      if (this.registeredGeneration === 0 || this.instanceStalled) return;
-    }
-  }
-
-  private isRegistrationRefusal(error: unknown): boolean {
-    const status = (error as { status?: unknown }).status;
-    const code = (error as { code?: unknown }).code;
-    return (
-      (status === 404 && String(code) === CHANNEL_NOT_FOUND) ||
-      (status === 409 &&
-        (code === 'channel_generation_unregistered' ||
-          code === 'channel_disconnected'))
-    );
-  }
-
-  private async ensureRegistered(state: ManagedGithubState): Promise<void> {
-    if (this.registeredGeneration === state.generation) return;
-    try {
-      await this.controlPlane.register({
-        platform: 'github',
-        accountId: this.accountId!,
-        accountGeneration: state.generation,
-        policy: this.policy,
-      });
-      this.registeredGeneration = state.generation;
-    } catch (error) {
-      this.registeredGeneration = 0;
-      throw error;
-    }
-  }
-
   private async pullOutbox(): Promise<void> {
-    // Guard before the claim, not in the per-delivery loop: the claim itself
-    // moves up to CLAIM_BATCH deliveries to sending server-side, so a stop
-    // that lands mid-tick must not claim a batch it would then abandon.
-    if (!this.running || !this.state) return;
-    let claimed: ManagedClaimedDelivery[];
-    try {
-      claimed = await this.controlPlane.claimDeliveries(CLAIM_BATCH);
-    } catch (error) {
-      if (this.isRegistrationRefusal(error)) {
-        this.registeredGeneration = 0;
-        return;
-      }
-      throw error;
-    }
-    for (const delivery of claimed) {
-      if (!this.running) return;
-      await this.send(delivery);
-    }
-  }
-
-  private async send(delivery: ManagedClaimedDelivery): Promise<void> {
-    const state = this.state!;
-    const context = delivery.replyContext as Partial<GithubReplyContext> | null;
-    const owner = context?.owner;
-    const repo = context?.repo;
-    const issueNumber = context?.issueNumber;
-    const chatId =
-      typeof owner === 'string' && typeof repo === 'string'
-        ? `${owner}/${repo}`.toLowerCase()
-        : '';
-    if (
-      typeof owner !== 'string' ||
-      !owner ||
-      typeof repo !== 'string' ||
-      !repo ||
-      !Number.isSafeInteger(issueNumber) ||
-      (issueNumber as number) < 1 ||
-      // Re-check the current policy before posting, mirroring the DingTalk /
-      // email send-time re-check: a sender or repo the operator has since
-      // excluded must not receive the reply even though it was admitted.
-      !this.senderAllowed(context?.senderId ?? '') ||
-      !this.repoAllowed(chatId)
-    ) {
-      // One delivery's unreportable rejection receipt must never abort the
-      // claimed batch: the deliveries behind it were already moved to sending
-      // server-side and would settle unknown (lost) if the tick escaped here.
-      try {
-        await this.controlPlane.receipt(delivery.deliveryId, {
-          outcome: 'rejected',
-        });
-      } catch (error) {
-        if (this.isRegistrationRefusal(error)) {
-          this.registeredGeneration = 0;
-          return;
-        }
-        this.log(
-          `Managed GitHub rejection receipt for ${delivery.deliveryId} could not be reported (${String(error)}); the rest of the batch still sends.`,
-        );
-      }
-      return;
-    }
-    for (const segment of delivery.segments) {
-      if (!this.running) return;
-      const previousOutbound = state.outbound;
-      state.outbound = [
-        ...state.outbound,
-        { deliveryId: delivery.deliveryId, ordinal: segment.ordinal },
-      ].slice(-MANAGED_OUTBOUND_LIMIT);
-      try {
-        this.persist();
-      } catch (error) {
-        // The ledger entry is the double-send guard: without it on disk, a
-        // crash after the comment post would re-send on restart. Roll back
-        // and abandon this delivery before the side effect; the lease
-        // reconciler settles it unknown (the DingTalk discipline).
-        state.outbound = previousOutbound;
-        this.log(
-          `Managed GitHub could not persist the outbound ledger for ${delivery.deliveryId}: ${persistErrorText(error)}; the send is abandoned and the lease reconciler settles it.`,
-        );
-        return;
-      }
-      let outcome: ManagedReceipt;
-      try {
-        // One ledger segment is one comment: the producer's 48 KiB UTF-8
-        // segment cap is below GitHub's 65,536-character body cap, so no
-        // provider-side chunking exists here.
-        const posted = await this.client!.postComment(
-          owner,
-          repo,
-          issueNumber as number,
-          segment.text,
-        );
-        outcome = {
-          outcome: 'accepted',
-          ordinal: segment.ordinal,
-          providerMessageId: String(posted.id),
-          acceptedAt: (this.deps.now ?? Date.now)(),
-        };
-      } catch (error) {
-        const definitive = (error as GithubSendFailure).definitive;
-        outcome = definitive ? { outcome: 'rejected' } : { outcome: 'unknown' };
-      }
-      const entry = state.outbound.find(
-        (candidate) =>
-          candidate.deliveryId === delivery.deliveryId &&
-          candidate.ordinal === segment.ordinal,
-      );
-      if (entry) entry.receipt = outcome;
-      try {
-        this.persist();
-      } catch (error) {
-        // The send already happened: report the outcome to the control plane
-        // even if the local write failed — the server-side settle is the
-        // durable record, and the orphan re-drive replays the in-memory
-        // receipt until the local write lands (the DingTalk discipline).
-        this.log(
-          `Managed GitHub could not persist the receipt for ${delivery.deliveryId}: ${persistErrorText(error)}; it is still reported and re-driven locally.`,
-        );
-      }
-      try {
-        await this.controlPlane.receipt(delivery.deliveryId, outcome);
-      } catch (error) {
-        // One delivery's unreportable receipt never aborts the claimed
-        // batch: the entry stays outbound with the outcome persisted, so
-        // every later tick re-drives exactly this receipt — never the send.
-        this.log(
-          `Managed GitHub receipt for ${delivery.deliveryId} could not be reported (${String(error)}); it re-drives on the next tick.`,
-        );
-        return;
-      }
-      state.outbound = state.outbound.filter(
-        (candidate) =>
-          !(
-            candidate.deliveryId === delivery.deliveryId &&
-            candidate.ordinal === segment.ordinal
-          ),
-      );
-      try {
-        this.persist();
-      } catch (error) {
-        // The receipt is already reported; disk keeps the entry, so the next
-        // tick's orphan re-drive replays the receipt and removes it again.
-        this.log(
-          `Managed GitHub could not persist the settled segment of ${delivery.deliveryId}: ${persistErrorText(error)}; the orphan re-drive removes it on the next tick.`,
-        );
-      }
-      if (outcome.outcome !== 'accepted') return;
-    }
-  }
-
-  private async reportOrphanedOutbound(): Promise<void> {
-    const state = this.state;
-    if (!state) return;
-    for (const entry of [...state.outbound]) {
-      if (!this.running) return;
-      // A segment whose send produced a persisted receipt replays that
-      // receipt — the control plane may already hold it (its answer was
-      // lost) and settles idempotently. Only a segment whose send never
-      // produced an outcome settles unknown.
-      try {
-        await this.controlPlane.receipt(
-          entry.deliveryId,
-          entry.receipt ?? { outcome: 'unknown' },
-        );
-      } catch (error) {
-        const status = (error as { status?: unknown }).status;
-        const code = (error as { code?: unknown }).code;
-        if (this.isRegistrationRefusal(error)) {
-          this.registeredGeneration = 0;
-          this.log(
-            `Managed GitHub receipt for ${entry.deliveryId} was refused as not registered (${String(status)} ${String(code)}); it re-drives after the next tick re-registers.`,
-          );
-          return;
-        }
-        // A deterministic refusal never converges on re-drive, and a held
-        // entry runs before every outbox pull: it would stall every later
-        // delivery. Drop it visibly; the lease reconciler records the
-        // delivery unknown.
+    await this.driver.pullOutbox<{
+      readonly owner: string;
+      readonly repo: string;
+      readonly issueNumber: number;
+    }>(this.state, {
+      resolveTarget: (delivery) => {
+        const context =
+          delivery.replyContext as Partial<GithubReplyContext> | null;
+        const owner = context?.owner;
+        const repo = context?.repo;
+        const issueNumber = context?.issueNumber;
+        const chatId =
+          typeof owner === 'string' && typeof repo === 'string'
+            ? `${owner}/${repo}`.toLowerCase()
+            : '';
         if (
-          !(
-            status === 400 ||
-            status === 403 ||
-            status === 409 ||
-            (status === 404 && code === 'delivery_not_found')
-          )
+          typeof owner !== 'string' ||
+          !owner ||
+          typeof repo !== 'string' ||
+          !repo ||
+          !Number.isSafeInteger(issueNumber) ||
+          (issueNumber as number) < 1 ||
+          // Re-check the current policy before posting, mirroring the DingTalk /
+          // email send-time re-check: a sender or repo the operator has since
+          // excluded must not receive the reply even though it was admitted.
+          !isManagedSenderAllowed(this.policy, context?.senderId ?? '') ||
+          !this.repoAllowed(chatId)
         ) {
-          throw error;
+          return { ok: false };
         }
-        this.log(
-          `Managed GitHub receipt for ${entry.deliveryId} was refused (${String(status)}); it is dropped.`,
-        );
-      }
-      state.outbound = state.outbound.filter(
-        (candidate) => candidate !== entry,
-      );
-      try {
-        this.persist();
-      } catch (error) {
-        // Disk keeps the entry; the next tick replays the same idempotent
-        // receipt and retries the removal. Never abort the remaining orphans.
-        this.log(
-          `Managed GitHub could not persist the orphan removal of ${entry.deliveryId}: ${persistErrorText(error)}; it re-drives on the next tick.`,
-        );
-      }
-    }
+        return {
+          ok: true,
+          target: { owner, repo, issueNumber: issueNumber as number },
+        };
+      },
+      prepareSegment: () => ({}),
+      sendSegment: async (_delivery, segment, target) => {
+        try {
+          // One ledger segment is one comment: the producer's 48 KiB UTF-8
+          // segment cap is below GitHub's 65,536-character body cap, so no
+          // provider-side chunking exists here.
+          const posted = await this.client!.postComment(
+            target.owner,
+            target.repo,
+            target.issueNumber,
+            segment.text,
+          );
+          return {
+            outcome: 'accepted',
+            ordinal: segment.ordinal,
+            providerMessageId: String(posted.id),
+            acceptedAt: (this.deps.now ?? Date.now)(),
+          };
+        } catch (error) {
+          const definitive = (error as GithubSendFailure).definitive;
+          return definitive ? { outcome: 'rejected' } : { outcome: 'unknown' };
+        }
+      },
+    });
   }
 
   private persist(): void {
@@ -1187,12 +1661,10 @@ export class ManagedGithubAdapter {
   }
 }
 
-// The store rethrows a fixed sentence (the state file may hold platform data)
-// but preserves the fs error on `cause`. Log the cause so ENOSPC, EACCES and a
-// read-only directory are diagnosable instead of hidden behind the sentence.
-// Mirrors the DingTalk adapter's persistErrorText.
-function persistErrorText(error: unknown): string {
-  return String((error as Error).cause ?? error);
+// One baseline per PR, lowercased like the Legacy group id so two spellings
+// of one repository share one watch.
+function prWatchKey(owner: string, repo: string, prNumber: number): string {
+  return `${owner}/${repo}#${prNumber}`.toLowerCase();
 }
 
 function fitSubject(title: string | undefined): string | null {

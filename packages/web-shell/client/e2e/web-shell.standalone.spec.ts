@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -268,8 +268,11 @@ for (const entry of ['composer', 'sidebar'] as const) {
       (request) => request.path === `/session/${sessionId}/prompt`,
     );
     await expect(
-      page.getByRole('button', { name: 'esc to cancel' }),
+      page.locator('[data-web-shell-composer-submit]'),
     ).toBeVisible();
+    await expect(
+      page.locator('[data-web-shell-composer-submit]'),
+    ).toHaveAccessibleName('esc to cancel');
     await expect(
       group.locator('[data-web-shell-session-title]', {
         hasText: 'Standalone 2',
@@ -371,9 +374,10 @@ test('the sidebar New session keeps the primary workspace route on a capable dae
     daemon,
     (request) => request.path === `/session/${sessionId}/prompt`,
   );
+  await expect(page.locator('[data-web-shell-composer-submit]')).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'esc to cancel' }),
-  ).toBeVisible();
+    page.locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('esc to cancel');
   expect(
     daemon.requests.filter(
       (request) =>
@@ -534,6 +538,10 @@ for (const isArchived of [false, true]) {
 test('no-workspace sessions remain visible beside collapsed Workspaces and persist independently @smoke', async ({
   page,
 }, testInfo) => {
+  // Four full app boots against the Vite dev server (initial load plus three
+  // reloads) can exceed the default 60s timeout on a loaded CI host even when
+  // every assertion passes.
+  test.setTimeout(120_000);
   const sessionId = '33333333-3333-4333-8333-333333333333';
   const scenario = createWebShellDaemonScenario({
     capabilities: {
@@ -571,11 +579,13 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await expect(row).toBeVisible();
 
   await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(row).toHaveCount(0);
   await projects.click();
+  await expect(projects).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'true');
@@ -747,7 +757,6 @@ test('standalone Recents keeps lifecycle actions on exact standalone routes @smo
   await expect(
     page.getByText('Renamed conversation', { exact: true }),
   ).toHaveCount(0);
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page
     .getByRole('navigation', { name: 'Settings' })

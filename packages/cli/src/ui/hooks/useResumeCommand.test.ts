@@ -39,6 +39,7 @@ function makeSwapSlotConfig(llmClient: SwapSlotClient) {
     getTargetDir: () => '/tmp',
     getLlmClient: () => llmClient,
     startNewSession: vi.fn(),
+    dropSessionWatchTasks: vi.fn(),
     getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
     getBackgroundTaskRegistry: () => ({
       hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -80,6 +81,7 @@ const resumeMocks = vi.hoisted(() => {
     | undefined;
 
   return {
+    sessionTitle: undefined as string | undefined,
     makeConversation(messages: Content[]) {
       return {
         sessionId: 'session-1',
@@ -118,6 +120,7 @@ const resumeMocks = vi.hoisted(() => {
       resolveLoadSession = undefined;
       rejectLoadSession = undefined;
       pendingLoadSession = undefined;
+      this.sessionTitle = undefined;
     },
   };
 });
@@ -133,32 +136,37 @@ vi.mock('../utils/resumeHistoryUtils.js', async (importOriginal) => {
   };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  class SessionService {
-    constructor(_cwd: string) {}
-    assertLegacySessionExecution = vi.fn();
-    async loadSession(_sessionId: string) {
-      return (
-        resumeMocks.getPendingLoadSession() ??
-        Promise.resolve({
-          conversation: resumeMocks.makeConversation([
-            { role: 'user', parts: [{ text: 'hello' }] },
-          ]),
-        })
-      );
+vi.mock(
+  '@qwen-code/qwen-code-core/services/sessionService.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/sessionService.js')
+      >();
+    class SessionService {
+      constructor(_cwd: string) {}
+      assertLegacySessionExecution = vi.fn();
+      async loadSession(_sessionId: string) {
+        return (
+          resumeMocks.getPendingLoadSession() ??
+          Promise.resolve({
+            conversation: resumeMocks.makeConversation([
+              { role: 'user', parts: [{ text: 'hello' }] },
+            ]),
+          })
+        );
+      }
+      getSessionTitle(_sessionId: string) {
+        return resumeMocks.sessionTitle;
+      }
     }
-    getSessionTitle(_sessionId: string) {
-      return undefined;
-    }
-  }
 
-  return {
-    ...original,
-    SessionService,
-  };
-});
+    return {
+      ...original,
+      SessionService,
+    };
+  },
+);
 
 describe('useResumeCommand', () => {
   it('waits for the mode snapshot under the swap latch before loading', async () => {
@@ -295,6 +303,33 @@ describe('useResumeCommand', () => {
     }
   });
 
+  it('shows the title a SessionStart hook gave the resumed session', async () => {
+    resumeMocks.reset();
+    const client = makeSwapSlotClient();
+    client.initialize.mockImplementationOnce(async () => {
+      resumeMocks.sessionTitle = 'Hooked';
+    });
+    const setSessionName = vi.fn();
+    const { result } = renderHook(() =>
+      useResumeCommand({
+        config: makeSwapSlotConfig(client),
+        settings: mockSettings,
+        historyManager: {
+          addItem: vi.fn(),
+          clearItems: vi.fn(),
+          loadHistory: vi.fn(),
+        },
+        startNewSession: vi.fn(),
+        seedPromptCount: vi.fn(),
+        setSessionName,
+      }),
+    );
+    await act(async () => {
+      await result.current.handleResume('session-1');
+    });
+    expect(setSessionName).toHaveBeenCalledWith('Hooked');
+  });
+
   it('should initialize with dialog closed', () => {
     const { result } = renderHook(() =>
       useResumeCommand({
@@ -311,28 +346,6 @@ describe('useResumeCommand', () => {
     );
 
     expect(result.current.isResumeDialogOpen).toBe(false);
-  });
-
-  it('should open the dialog when openResumeDialog is called', () => {
-    const { result } = renderHook(() =>
-      useResumeCommand({
-        settings: mockSettings,
-        config: null,
-        historyManager: {
-          addItem: vi.fn(),
-          clearItems: vi.fn(),
-          loadHistory: vi.fn(),
-        },
-        startNewSession: vi.fn(),
-        seedPromptCount: vi.fn(),
-      }),
-    );
-
-    act(() => {
-      result.current.openResumeDialog();
-    });
-
-    expect(result.current.isResumeDialogOpen).toBe(true);
   });
 
   it('should close the dialog when closeResumeDialog is called', () => {
@@ -446,6 +459,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -531,7 +545,9 @@ describe('useResumeCommand', () => {
       }),
     );
     expect(startNewSession).toHaveBeenCalledWith('session-2');
-    expect(seedPromptCount).toHaveBeenCalledWith(3);
+    // Mint seed 3 (highest claimed id + 1); the visible Prompts statistic seeds
+    // from the user-turn count (1), not the mint seed (S1).
+    expect(seedPromptCount).toHaveBeenCalledWith(3, 1);
     expect(startNewSession.mock.invocationCallOrder[0]).toBeLessThan(
       seedPromptCount.mock.invocationCallOrder[0]!,
     );
@@ -565,6 +581,7 @@ describe('useResumeCommand', () => {
         initialize: vi.fn().mockResolvedValue(undefined),
       }),
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -648,6 +665,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -736,6 +754,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -835,6 +854,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockResolvedValue({}),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),
@@ -1061,6 +1081,7 @@ describe('useResumeCommand', () => {
       getTargetDir: () => '/tmp',
       getLlmClient: () => llmClient,
       startNewSession: vi.fn(),
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady: vi.fn().mockRejectedValue(goalFailure),
       getBackgroundTaskRegistry: () => ({
         hasRunningTasks: vi.fn().mockReturnValue(false),

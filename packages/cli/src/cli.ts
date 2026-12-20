@@ -15,6 +15,7 @@ import {
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import semver from 'semver';
 import type { ArgumentsCamelCase, Argv, Options } from 'yargs';
+import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   DEFAULT_COMMAND,
@@ -27,8 +28,10 @@ import {
 import { clearInheritedPeerMessagingEnv } from './peerMessaging/env.js';
 import { normalizeServeFastPathArgv } from './utils/serve-fast-path-argv.js';
 import { initStartupProfiler } from './utils/startupProfiler.js';
+import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { installCliServeHost } from './serve-host.js';
 import {
   handleUncaughtException,
   isExpectedPtyRaceError,
@@ -67,7 +70,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['board <command>', 'Share work with other agents through a board'],
   ['channel <command>', 'Manage messaging channels (Telegram, Discord, etc.)'],
   ['extensions <command>', 'Manage Qwen Code extensions.'],
-  ['hooks', 'Manage Qwen Code hooks (use /hooks in interactive mode).'],
+  ['hooks <command>', 'List, diagnose, disable, enable and remove hooks.'],
   ['mcp', 'Manage MCP servers'],
   ['memory', 'Preview and import external memories'],
   [
@@ -122,9 +125,10 @@ const VALUE_FLAGS = new Set(
   ),
 );
 // Value-taking options registered outside TOP_LEVEL_HELP_OPTIONS: hidden options
-// are inline-registered in config.ts and never appear in the help-display
-// list. The scanner must still consume their values, otherwise the value
-// becomes the first positional and defeats a later --help/--version fast path.
+// are inline-registered in parse-arguments.ts and never appear in the
+// help-display list. The scanner must still consume their values, otherwise the
+// value becomes the first positional and defeats a later --help/--version fast
+// path.
 VALUE_FLAGS.add('--sandbox-session-id');
 
 // The exact value-taking-flag spellings the pre-PR hasFlag scan hardcoded.
@@ -153,8 +157,8 @@ const BASE_VALUE_FLAGS = new Set([
 // full option/alias surface from the shared top-level definitions (same
 // derivation pattern as VALUE_FLAGS) plus the help/version flags registered
 // inline in the parser builder and the hidden options registered inline in
-// config.ts. Anything outside this set can carry flag state the scanner
-// cannot model.
+// parse-arguments.ts. Anything outside this set can carry flag state the
+// scanner cannot model.
 const KNOWN_FAST_PATH_FLAGS = new Set(
   TOP_LEVEL_HELP_OPTIONS.flatMap(([option, config]) =>
     optionFlagNames(option, config),
@@ -164,8 +168,8 @@ for (const flag of ['--help', '-h', '--version', '-v']) {
   KNOWN_FAST_PATH_FLAGS.add(flag);
 }
 KNOWN_FAST_PATH_FLAGS.add('--sandbox-session-id');
-// Hidden boolean options registered inline in config.ts; like the sandbox
-// option above they are valid top-level flags the scanner should admit
+// Hidden boolean options registered inline in parse-arguments.ts; like the
+// sandbox option above they are valid top-level flags the scanner should admit
 // instead of demoting (e.g. `qwen --experimental-acp --help`).
 KNOWN_FAST_PATH_FLAGS.add('--experimental-acp');
 KNOWN_FAST_PATH_FLAGS.add('--experimental-skills');
@@ -316,8 +320,8 @@ async function buildTopLevelHelpParser() {
     parser.command(command, description);
   }
 
-  // Mirror config.ts, which wraps the rendered help at the terminal width;
-  // without it yargs falls back to 80 columns.
+  // Mirror parse-arguments.ts, which wraps the rendered help at the terminal
+  // width; without it yargs falls back to 80 columns.
   parser.wrap(parser.terminalWidth());
 
   return parser;
@@ -590,6 +594,17 @@ export async function runCliEntry(
   rawArgv: readonly string[] = process.argv.slice(2),
 ): Promise<void> {
   if (
+    rawArgv.length === 1 &&
+    rawArgv[0] === '--internal-icu-probe' &&
+    isCompiledBun()
+  ) {
+    const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
+    if ([...segmenter.segment('q')].length !== 1) {
+      throw new Error('Intl.Segmenter failed to segment text.');
+    }
+    return;
+  }
+  if (
     rawArgv[0] === 'managed-runtime-bootstrap' &&
     (rawArgv.length === 1 ||
       (rawArgv.length === 2 &&
@@ -661,7 +676,43 @@ export async function runCliEntry(
     return;
   }
 
+  // Publish this process's managed-version lease. Only `qwen serve` acquired one
+  // before, so a live interactive session running an older version had no lease
+  // and the daemon pruner could delete the tree its next lazy import() reads.
+  // The npm wrapper re-stamps the pin before this entry runs; a null version
+  // (plain npm install) must not pay for loading the update module.
+  const managedNpmPin = process.env['QWEN_CODE_MANAGED_NPM_PIN'];
+  if (managedNpmPin) {
+    let pinnedVersion: unknown;
+    try {
+      pinnedVersion = JSON.parse(managedNpmPin).version;
+    } catch {
+      pinnedVersion = undefined;
+    }
+    if (typeof pinnedVersion === 'string' && pinnedVersion.length > 0) {
+      void import('./utils/managed-npm-update.js')
+        .then((m) => m.ensureProcessManagedNpmVersionLease())
+        .catch(() => {});
+    }
+  }
+
+  if (route === 'serve' || route === 'default') {
+    // The bin launcher only enables the cache for its in-process fast paths;
+    // direct `node dist/cli.js serve` and default CLI launches pay for
+    // compiling every loaded chunk on each start without it. Publishing the
+    // directory also lets the ACP/tool children they spawn reuse the cache.
+    const { default: nodeModule } = await import('node:module');
+    const { publishEntryCompileCache } = await import(
+      './config/compile-cache.js'
+    );
+    publishEntryCompileCache(
+      nodeModule.enableCompileCache?.(),
+      nodeModule.constants?.compileCacheStatus?.ENABLED,
+    );
+  }
+
   if (route === 'serve') {
+    installBundledChunkResolver(import.meta.url);
     const { tryRunServeFastPath } = await import('./serve/fast-path.js');
     if (await tryRunServeFastPath(argv)) {
       return;
@@ -673,9 +724,11 @@ export async function runCliEntry(
     await runMcpFastPath(argv);
     return;
   } else if (route === 'managed-runtime-worker') {
-    const containerBoot =
-      argv.length === 3 && argv[1] === '--container-boot' ? argv[2] : undefined;
-    if (argv.length !== 1 && !containerBoot) {
+    const { parseManagedRuntimeWorkerOptions } = await import(
+      './serve/managed-runtime-worker-options.js'
+    );
+    const options = parseManagedRuntimeWorkerOptions(argv.slice(1));
+    if (!options) {
       writeStderrLine('Managed Runtime worker arguments are invalid.');
       process.exitCode = 1;
       return;
@@ -683,7 +736,16 @@ export async function runCliEntry(
     const { runManagedRuntimeAttestationWorker } = await import(
       './serve/managed-runtime-attestation-worker.js'
     );
-    await runManagedRuntimeAttestationWorker(containerBoot);
+    if (options.standby) {
+      await runManagedRuntimeAttestationWorker(undefined, undefined, {
+        standby: true,
+      });
+    } else {
+      await runManagedRuntimeAttestationWorker(
+        options.bootPath,
+        options.containerPort,
+      );
+    }
     return;
   } else if (route === 'session-send-mcp') {
     // Nothing on this path may write to stdout (the MCP stream) or read
@@ -707,17 +769,17 @@ export async function runCliEntry(
     return;
   }
 
-  const acpStartupProfiler = rawArgv.some(
+  const isAcpStartup = rawArgv.some(
     (arg) => arg === '--acp' || arg === '--experimental-acp',
-  )
+  );
+  if (isAcpStartup && route !== 'serve') {
+    installBundledChunkResolver(import.meta.url);
+  }
+  const acpStartupProfiler = isAcpStartup
     ? await import('./utils/acp-startup-profiler.js')
     : undefined;
   acpStartupProfiler?.initializeAcpStartupProfiler();
   acpStartupProfiler?.markAcpStartup('geminiImportStart');
-  // The bin launcher only enables the cache for its in-process fast paths;
-  // this route pays for compiling the whole CLI on every launch without it.
-  const { default: nodeModule } = await import('node:module');
-  nodeModule.enableCompileCache?.();
   const { main } = await import('./llm.js');
   acpStartupProfiler?.markAcpStartup('geminiImportEnd');
   await main();
@@ -843,6 +905,7 @@ export async function runCliEntryPoint(
   handleError: (error: unknown) => Promise<void> = handleCriticalError,
 ): Promise<void> {
   stampCliEntryEnv();
+  installCliServeHost();
 
   // Consume the relaunch marker so later tool subprocesses get their own check.
   const checkedNodeVersion = process.env[CHECKED_NODE_VERSION_ENV];

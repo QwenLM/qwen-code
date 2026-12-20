@@ -373,6 +373,7 @@ function invokeAllowOrigin(
   req: {
     method?: string;
     headers?: Record<string, string | undefined>;
+    socket?: { server?: unknown };
   } = {},
 ): AllowOriginResult {
   let status: number | undefined;
@@ -404,6 +405,7 @@ function invokeAllowOrigin(
     {
       method: req.method ?? 'GET',
       headers: req.headers ?? {},
+      socket: req.socket,
     } as unknown as Request,
     response,
     next,
@@ -699,9 +701,18 @@ describe('allowOriginCors (T2.4 #4514)', () => {
     expect(res.headers.get('access-control-allow-headers')).toMatch(
       /X-Qwen-Event-Epoch/,
     );
+    expect(res.headers.get('access-control-allow-headers')).toMatch(
+      /Cache-Control/,
+    );
+    expect(res.headers.get('access-control-allow-headers')).toMatch(
+      /X-Qwen-Mux-Stream-Token/,
+    );
+    expect(res.headers.get('access-control-allow-headers')).toMatch(
+      /If-None-Match/,
+    );
     expect(res.headers.get('access-control-max-age')).toBe('86400');
     expect(res.headers.get('access-control-expose-headers')).toBe(
-      'Retry-After, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id',
+      'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token, X-Request-Id, X-Trace-Id',
     );
   });
 
@@ -748,21 +759,21 @@ describe('allowOriginCors (T2.4 #4514)', () => {
     );
   });
 
-  it('rejects unmatched origins with the same 403 envelope as denyBrowserOriginCors', () => {
+  it('lets a simple GET from an unmatched origin read the 403 and denial code', () => {
     const res = invokeAllowOrigin(middleware, {
-      method: 'POST',
+      method: 'GET',
       headers: { origin: 'https://evil.example.com' },
     });
     expect(res.nextCalled).toBe(false);
     expect(res.status).toBe(403);
-    expect((res.body as { error?: string }).error).toBe(
-      'Request denied by CORS policy',
+    expect(res.headers.get('access-control-allow-origin')).toBe(
+      'https://evil.example.com',
     );
-    // No CORS response headers leak on the reject path — the browser
-    // would have nothing to do with them anyway (it's about to block
-    // the response), but emitting them would advertise the allowlist
-    // size indirectly through header presence.
-    expect(res.headers.has('access-control-allow-origin')).toBe(false);
+    expect(res.headers.get('vary')).toBe('Origin');
+    expect(res.body).toEqual({
+      error: 'Request denied by CORS policy',
+      code: 'cors_origin_denied',
+    });
   });
 
   it('`*` admits any origin and echoes the request value', () => {
@@ -788,9 +799,7 @@ describe('allowOriginCors (T2.4 #4514)', () => {
     });
     expect(res.nextCalled).toBe(false);
     expect(res.status).toBe(403);
-    expect((res.body as { error?: string }).error).toBe(
-      'Request denied by CORS policy',
-    );
+    expect(res.body).toEqual({ error: 'Request denied by CORS policy' });
     expect(res.headers.has('access-control-allow-origin')).toBe(false);
   });
 
@@ -801,5 +810,53 @@ describe('allowOriginCors (T2.4 #4514)', () => {
     });
     expect(res.status).toBe(403);
     expect(res.headers.get('vary')).toBe('Origin');
+  });
+
+  it('reports rejected origins only from the remote-access listener, never for null or other listeners', () => {
+    const rejected: string[] = [];
+    const onRejectedOrigin = (origin: string) => rejected.push(origin);
+    const remoteMatcher = new MutableOriginAllowlist(
+      parseAllowOriginPatterns(['http://localhost:3000']),
+    );
+    const remoteServer = createServer();
+    tagListener(remoteServer, {
+      kind: 'remote-access',
+      allowedOrigins: remoteMatcher,
+      onRejectedOrigin,
+    });
+    const remoteMiddleware = allowOriginCors(remoteMatcher);
+
+    const denied = invokeAllowOrigin(remoteMiddleware, {
+      headers: { origin: 'https://evil.example.com' },
+      socket: { server: remoteServer },
+    });
+    expect(denied.status).toBe(403);
+    expect(rejected).toEqual(['https://evil.example.com']);
+
+    rejected.length = 0;
+    const allowed = invokeAllowOrigin(remoteMiddleware, {
+      headers: { origin: 'http://localhost:3000' },
+      socket: { server: remoteServer },
+    });
+    expect(allowed.nextCalled).toBe(true);
+    expect(rejected).toEqual([]);
+
+    const nullOrigin = invokeAllowOrigin(remoteMiddleware, {
+      headers: { origin: 'null' },
+      socket: { server: remoteServer },
+    });
+    expect(nullOrigin.status).toBe(403);
+    expect(rejected).toEqual([]);
+
+    for (const kind of ['primary', 'local-control'] as const) {
+      const server = createServer();
+      tagListener(server, { kind, onRejectedOrigin });
+      const res = invokeAllowOrigin(middleware, {
+        headers: { origin: 'https://evil.example.com' },
+        socket: { server },
+      });
+      expect(res.status).toBe(403);
+      expect(rejected).toEqual([]);
+    }
   });
 });

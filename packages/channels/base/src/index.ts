@@ -29,6 +29,9 @@ export {
   CHANNEL_TASK_RESULT_PARTIAL_META_KEY,
   CHANNEL_TURN_NOTICE_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
+  MID_TURN_DRAIN_BATCH,
+  MID_TURN_QUEUE_MAX_CHARS,
+  MID_TURN_QUEUE_MAX_MESSAGES,
   parseChannelWorkflowOrigin,
 } from './ChannelAgentBridge.js';
 export type {
@@ -107,7 +110,10 @@ export type {
   ChannelLoopController,
 } from './ChannelBase.js';
 export { ChannelLoopScheduler } from './ChannelLoopScheduler.js';
-export { CHANNEL_LOOP_MCP_SERVER_NAME } from './ChannelLoopTools.js';
+export {
+  CHANNEL_LOOP_MCP_SERVER_NAME,
+  CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
+} from './ChannelLoopTools.js';
 export type {
   ChannelLoopSchedulerOptions,
   ChannelLoopRunner,
@@ -131,6 +137,10 @@ export type {
   ChannelLoopStatus,
   ChannelLoopStoreOptions,
 } from './ChannelLoopStore.js';
+export {
+  formatChannelRecommendedLabel,
+  stripTrailingRecommendedMarkers,
+} from './recommended-label.js';
 export { resolvePrivatePolicy } from './private-policy.js';
 export { PairingStore } from './PairingStore.js';
 export type {
@@ -240,6 +250,7 @@ export { matchMessageRoute } from './message-routes.js';
 export type { MatchedMessageRoute } from './message-routes.js';
 export type {
   ManagedChannelAdapter,
+  ManagedChannelCapabilities,
   ManagedChannelPolicy,
   ManagedInboundEvent,
   ManagedClaimedDelivery,
@@ -252,3 +263,30 @@ export {
   CHANNEL_INBOUND_TRUNCATION_NOTICE,
   fitInboundText,
 } from './managed-channel.js';
+// Only the surface the provider packages actually consume is re-exported here; the
+// driver's internal classifiers, batch/drop bounds and structural record types stay
+// module-local so the barrel does not carry API no caller reads.
+export {
+  ManagedLedgerStore,
+  acquireManagedChannelLock,
+  countUnsettledManagedOutbound,
+  isManagedLegacyLedgerShape,
+  managedChannelEntryDir,
+} from './managed-ledger-store.js';
+export {
+  MANAGED_INSTANCE_REFUSAL_DROP_LIMIT,
+  MANAGED_INSTANCE_SCOPED_REFUSALS,
+  MANAGED_MAX_POLL_INTERVAL,
+  MANAGED_MIN_POLL_INTERVAL,
+  MANAGED_PENDING_LIMIT,
+  MANAGED_RECENT_LIMIT,
+  ManagedChannelDriver,
+  isManagedDeterministicInboundRefusal,
+  isManagedRegistrationRefusal,
+  isManagedSenderAllowed,
+  isValidManagedCredential,
+  managedPersistErrorText,
+  managedSettledDeliveryState,
+  resolveManagedPollInterval,
+  resolveManagedPrivatePolicy,
+} from './managed-channel-driver.js';

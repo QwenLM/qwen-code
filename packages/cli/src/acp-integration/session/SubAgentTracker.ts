@@ -18,12 +18,10 @@ import type {
   AnyToolInvocation,
 } from '@qwen-code/qwen-code-core';
 
-import {
-  TOOL_LIFECYCLE_DRAIN_MS,
-  AgentEventType,
-  ToolConfirmationOutcome,
-  createDebugLogger,
-} from '@qwen-code/qwen-code-core';
+import { TOOL_LIFECYCLE_DRAIN_MS } from '@qwen-code/qwen-code-core/telemetry/tool-lifecycle.js';
+import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 import type { AgentIdentity, SessionContext, SubagentMeta } from './types.js';
 import { ROOT_AGENT_IDENTITY, deriveSubagentIdentity } from './types.js';
@@ -42,6 +40,12 @@ import {
   resolvePermissionOutcome,
   toPermissionOptions,
 } from './permissionUtils.js';
+import {
+  createElicitationWithAbort,
+  type ElicitationRequester,
+  shouldUseFormElicitationForAskUser,
+  tryAskUserQuestionViaElicitation,
+} from './ask-user-elicitation.js';
 
 const debugLogger = createDebugLogger('ACP_SUBAGENT_TRACKER');
 
@@ -86,9 +90,21 @@ export class SubAgentTracker {
     ) => requestPermissionWithAbort(this.client, params, signal),
     private readonly permissionPersistencePolicy?: PermissionPersistencePolicy,
     private readonly parentAgent: AgentIdentity = ROOT_AGENT_IDENTITY,
+    private readonly elicitationRequester: ElicitationRequester = (
+      params,
+      signal,
+    ) => createElicitationWithAbort(this.client, params, signal),
   ) {
     this.toolCallEmitter = new ToolCallEmitter(ctx);
-    this.messageEmitter = new MessageEmitter(ctx);
+    // Subagent text is sent per-chunk (coalesce: false). Each chunk still goes
+    // through `ctx.sendUpdate` (the session ordering barrier), which keeps it
+    // ordered against tool cards but resets the parent's coalescing segment, so
+    // parent text interleaved with a streaming subagent degenerates to one frame
+    // per chunk. Coalescing subagent text behind that barrier is left as a
+    // deliberate tradeoff rather than done here.
+    this.messageEmitter = new MessageEmitter(ctx, undefined, {
+      coalesce: false,
+    });
     this.subagentMeta = {
       parentToolCallId,
       subagentType,
@@ -345,7 +361,7 @@ export class SubAgentTracker {
         },
       } as unknown as ToolCallConfirmationDetails;
 
-      const { title, locations, kind } =
+      const { title, titleIsMachine, locations, kind } =
         this.toolCallEmitter.resolveToolMetadata(event.name, state?.args);
 
       const permissionOptions = toPermissionOptions(
@@ -374,25 +390,42 @@ export class SubAgentTracker {
           // path.
           _meta: {
             toolName: event.name,
+            ...(titleIsMachine !== undefined ? { titleIsMachine } : {}),
             ...interactionMetaFields(fullConfirmationDetails),
           },
         },
       };
 
       try {
-        // Request permission from client
-        const output = await this.permissionRequester(params, abortSignal);
-        const outcome = resolvePermissionOutcome(
-          output,
-          offeredPermissionOptions,
-        );
-        // Respond to subagent with the outcome
-        await event.respond(outcome, {
-          answers:
+        const elicitationResult =
+          fullConfirmationDetails.type === 'ask_user_question' &&
+          shouldUseFormElicitationForAskUser(this.ctx.clientCapabilities)
+            ? await tryAskUserQuestionViaElicitation({
+                sessionId: this.ctx.sessionId,
+                toolCallId: event.callId,
+                details: fullConfirmationDetails,
+                signal: abortSignal,
+                requestElicitation: this.elicitationRequester,
+                logWarn: (message, error) => debugLogger.warn(message, error),
+              })
+            : undefined;
+
+        let outcome: ToolConfirmationOutcome;
+        let answers: Record<string, string> | undefined;
+        if (elicitationResult) {
+          outcome = elicitationResult.outcome;
+          answers = elicitationResult.answers;
+        } else {
+          // Request permission from client
+          const output = await this.permissionRequester(params, abortSignal);
+          outcome = resolvePermissionOutcome(output, offeredPermissionOptions);
+          answers =
             'answers' in output
               ? (output.answers as Record<string, string> | undefined)
-              : undefined,
-        });
+              : undefined;
+        }
+        // Respond to subagent with the outcome
+        await event.respond(outcome, { answers });
         if (
           outcome === ToolConfirmationOutcome.Cancel &&
           !abortSignal.aborted

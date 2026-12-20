@@ -22,7 +22,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     sessionId={params.get('sessionId')!}
     theme={theme}
     language={params.get('language') === 'zh-CN' ? 'zh-CN' : 'en'}
-    shellRef={(value) => {
+    shellRef={(value: WebShellApi | null) => {
       api = value;
     }}
   />,

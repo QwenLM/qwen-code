@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
+import { assert } from 'vitest';
+import { TaskCreateTool } from './task-create.js';
+import { TaskListTool } from './task-list.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -140,6 +144,40 @@ describe('TaskUpdateTool', () => {
     const result = await run({ taskId: task.id, status: 'completed' });
     expect(result.error).toBeUndefined();
     expect(result.llmContent).toContain('completed');
+  });
+
+  it('uses a created task handle to complete and list the task', async () => {
+    const config = makeConfig();
+    const signal = new AbortController().signal;
+    const created = await runWithCodeModeFields(() =>
+      new TaskCreateTool(config)
+        .build({
+          subject: 'public subject',
+          description: 'not part of the listing',
+        })
+        .execute(signal),
+    );
+    const data = created.codeModeData;
+    assert(
+      data && 'fields' in data && typeof data.fields['task_id'] === 'string',
+    );
+    const taskId = data.fields['task_id'];
+    const updated = await runWithCodeModeFields(() =>
+      run({ taskId, status: 'completed' }),
+    );
+    expect(updated.codeModeData).toEqual({
+      fields: { task_id: taskId, task_status: 'completed' },
+    });
+    const listing = new TaskListTool(config).build({});
+    const direct = await listing.execute(signal);
+    expect(direct.codeModeData).toBeUndefined();
+    const listed = await runWithCodeModeFields(() => listing.execute(signal));
+    expect(listed.llmContent).toEqual(direct.llmContent);
+    expect(listed.codeModeData).toEqual({
+      fields: {
+        tasks: [{ id: taskId, subject: 'public subject', status: 'completed' }],
+      },
+    });
   });
 
   it('deletes a task with status "deleted"', async () => {

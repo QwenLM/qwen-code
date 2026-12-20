@@ -205,6 +205,37 @@ describe('PreToolUse updatedInput', () => {
     });
   });
 
+  it.each([false, true])(
+    'headless: echoes only a changed shell command (rewritten=%s)',
+    async (rewritten) => {
+      const original = 'echo ORIGINAL';
+      const executed = rewritten ? 'echo REPLACEMENT' : original;
+      const server = await setup(
+        `shell command echo ${rewritten}`,
+        'run_shell_command',
+        'call_echo',
+        () => ({ command: original }),
+        () => ({ run_shell_command: { updatedInput: { command: executed } } }),
+      );
+      await rig.run('run the command', ...fakeModelLaunchArgs(server));
+
+      expect(hookHits()).toHaveLength(1);
+      expect(modelArgsFor(server, 'call_echo')).toMatchObject({
+        command: original,
+      });
+      const result = toolResultFor(server, 'call_echo');
+      expect(result).not.toContain(original);
+      expect(result).toContain(
+        `Output (stdout and stderr combined): ${rewritten ? 'REPLACEMENT' : 'ORIGINAL'}`,
+      );
+      if (rewritten) {
+        expect(result).toContain(`Executed Command: \\"${executed}\\"`);
+      } else {
+        expect(result).not.toContain('Executed Command:');
+      }
+    },
+  );
+
   it('headless: checks deny rules against the replacement command', async () => {
     const server = await setup(
       'updated input headless deny',
@@ -320,21 +351,7 @@ describe('PreToolUse updatedInput', () => {
     expect(file('ask-b.txt')).toBe('REWRITTEN');
   }, 360_000); // CI: 5 waits at the 60s default + 60s setup slack.
 
-  it('ACP: asks for and writes the replacement once', async () => {
-    const server = await setup(
-      'updated input acp write',
-      'write_file',
-      'call_acp',
-      (dir) => ({ file_path: join(dir, 'acp-a.txt'), content: 'ORIGINAL' }),
-      (dir) => ({
-        write_file: {
-          updatedInput: {
-            file_path: join(dir, 'acp-b.txt'),
-            content: 'REWRITTEN',
-          },
-        },
-      }),
-    );
+  async function runAcpTool(server: FakeOpenAIServer) {
     const permissionRequests: Array<{
       toolCall?: { rawInput?: Record<string, unknown> };
     }> = [];
@@ -455,7 +472,7 @@ describe('PreToolUse updatedInput', () => {
       });
       await request('session/prompt', {
         sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'write the file' }],
+        prompt: [{ type: 'text', text: 'run the tool' }],
       });
     } finally {
       disposed = true;
@@ -463,7 +480,25 @@ describe('PreToolUse updatedInput', () => {
       await closed;
       await removeScratchDir(qwenHome);
     }
+    return permissionRequests;
+  }
 
+  it('ACP: asks for and writes the replacement once', async () => {
+    const server = await setup(
+      'updated input acp write',
+      'write_file',
+      'call_acp',
+      (dir) => ({ file_path: join(dir, 'acp-a.txt'), content: 'ORIGINAL' }),
+      (dir) => ({
+        write_file: {
+          updatedInput: {
+            file_path: join(dir, 'acp-b.txt'),
+            content: 'REWRITTEN',
+          },
+        },
+      }),
+    );
+    const permissionRequests = await runAcpTool(server);
     expect(hookHits()).toHaveLength(1);
     expect(permissionRequests).toHaveLength(1);
     expect(permissionRequests[0]?.toolCall?.rawInput).toEqual({
@@ -476,5 +511,38 @@ describe('PreToolUse updatedInput', () => {
       file_path: join(rig.testDir!, 'acp-a.txt'),
       content: 'ORIGINAL',
     });
+  });
+
+  it('ACP: identifies the rewritten shell execution in the model result', async () => {
+    const original = 'echo ORIGINAL';
+    const executed = 'echo REPLACEMENT';
+    const server = await setup(
+      'updated input acp shell',
+      'run_shell_command',
+      'call_acp_shell',
+      () => ({ command: original }),
+      () => ({
+        run_shell_command: {
+          permissionDecision: 'ask',
+          updatedInput: { command: executed },
+        },
+      }),
+    );
+    const permissions = await runAcpTool(server);
+
+    expect(hookHits()).toHaveLength(1);
+    expect(permissions).toHaveLength(1);
+    expect(permissions[0]?.toolCall?.rawInput).toMatchObject({
+      command: executed,
+    });
+    expect(modelArgsFor(server, 'call_acp_shell')).toMatchObject({
+      command: original,
+    });
+    const result = toolResultFor(server, 'call_acp_shell');
+    expect(result).toContain(`Executed Command: \\"${executed}\\"`);
+    expect(result).toContain(
+      'Output (stdout and stderr combined): REPLACEMENT',
+    );
+    expect(result).not.toContain(original);
   });
 });

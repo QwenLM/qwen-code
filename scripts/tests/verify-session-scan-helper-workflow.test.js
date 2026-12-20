@@ -1,0 +1,92 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { existsSync, readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+
+const WORKFLOW = '.github/workflows/verify-session-scan-helper.yml';
+const BATTERY = '.github/scripts/verify-session-scan-helper-parity.cjs';
+
+const workflow = readFileSync(WORKFLOW, 'utf8');
+const parsed = parse(workflow);
+const on = parsed.on ?? parsed[true];
+
+// A commented-out invocation still matches a raw-text search, so read the
+// parsed run bodies and drop comment lines before looking for the command.
+const commandLines = Object.values(parsed.jobs)
+  .flatMap((job) => job.steps ?? [])
+  .map((step) => step.run)
+  .filter((run) => typeof run === 'string')
+  .flatMap((run) => run.split('\n'))
+  .map((line) => line.trim())
+  .filter((line) => line !== '' && !line.startsWith('#'));
+
+describe('verify-session-scan-helper triggers on its own parity battery', () => {
+  // The assertion battery lives in a script, not inline in the workflow. If the
+  // script is absent from a trigger path list, a PR that weakens an assertion
+  // runs no lane at all and merges with every required check green.
+  it('lists the battery script in the pull_request paths', () => {
+    expect(on.pull_request.paths).toContain(BATTERY);
+  });
+
+  it('lists the battery script in the push paths', () => {
+    expect(on.push.paths).toContain(BATTERY);
+  });
+
+  it('still lists the workflow file itself in both path lists', () => {
+    expect(on.pull_request.paths).toContain(WORKFLOW);
+    expect(on.push.paths).toContain(WORKFLOW);
+  });
+
+  // The two path lists are duplicated by hand; pinning the battery in each
+  // still lets every other entry drift apart unseen.
+  it('keeps the pull_request and push path lists identical', () => {
+    expect([...on.push.paths].sort()).toEqual(
+      [...on.pull_request.paths].sort(),
+    );
+  });
+
+  it('invokes the battery script from a live run step', () => {
+    expect(
+      commandLines.filter((line) => line.startsWith(`node ${BATTERY} `)),
+    ).toHaveLength(1);
+  });
+
+  // Reading run text alone cannot see a step made advisory: continue-on-error
+  // or a disabling `if` leaves every text assertion green while the battery
+  // stops gating anything.
+  it('runs the battery step as a blocking, unconditional step', () => {
+    const jobs = Object.values(parsed.jobs);
+    const batterySteps = jobs
+      .flatMap((job) => job.steps ?? [])
+      .filter(
+        (step) =>
+          typeof step.run === 'string' && step.run.includes(`node ${BATTERY} `),
+      );
+    expect(batterySteps).toHaveLength(1);
+    const [step] = batterySteps;
+    // Require the keys to be absent rather than testing for a falsy value:
+    // Actions evaluates `${{ true }}` and any real condition, and a job-level
+    // key makes the whole lane advisory just as a step-level one does.
+    expect(step['continue-on-error']).toBeUndefined();
+    expect(step.if).toBeUndefined();
+    const job = jobs.find((j) => (j.steps ?? []).includes(step));
+    expect(job['continue-on-error']).toBeUndefined();
+    expect(job.if).toBeUndefined();
+  });
+
+  it('carries no inline node -e payload in any run step', () => {
+    expect(commandLines.length).toBeGreaterThan(0);
+    expect(
+      commandLines.filter((line) => /\bnode (-e|--eval)\b/.test(line)),
+    ).toEqual([]);
+  });
+
+  it('has the battery script present in the tree', () => {
+    expect(existsSync(BATTERY)).toBe(true);
+  });
+});

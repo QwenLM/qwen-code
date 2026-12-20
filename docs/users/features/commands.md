@@ -18,27 +18,27 @@ Slash commands are used to manage Qwen Code sessions, interface, and basic behav
 
 These commands help you save, restore, and summarize work progress.
 
-| Command          | Description                                                              | Usage Examples                                                |
-| ---------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------- |
-| `/init`          | Analyze current directory and create initial context file                | `/init`                                                       |
-| `/summary`       | Generate project summary based on conversation history                   | `/summary` or `/summary docs/my-summary.md`                   |
-| `/compress`      | Replace chat history with summary to save Tokens                         | `/compress` or `/summarize`                                   |
-| `/compress-fast` | Fast compression without AI — strips old tool outputs and thinking parts | `/compress-fast`                                              |
-| `/resume`        | Resume a previous conversation session                                   | `/resume` or `/continue`                                      |
-| `/recap`         | Generate a one-line session recap now                                    | `/recap`                                                      |
-| `/restore`       | Revert project files to the checkpoint before a tool call ran            | `/restore` (list) or `/restore <ID>`                          |
-| `/delete`        | Delete a previous session                                                | `/delete`                                                     |
-| `/branch`        | Fork the current conversation into a new session                         | `/branch`                                                     |
-| `/fork`          | Spawn a background agent that inherits the full conversation             | `/fork <directive>`                                           |
-| `/rewind`        | Rewind conversation to a previous turn                                   | `/rewind` or `/rollback`                                      |
-| `/export`        | Export session history to file                                           | `/export html`, `/export md`, `/export json`, `/export jsonl` |
-| `/rename`        | Rename or tag the current session                                        | `/rename My Feature` or `/tag`                                |
-| `/commit`        | Create a git commit with an AI-drafted message                           | `/commit` or `/commit only stage the parser changes`          |
-| `/pr`            | Bind a GitHub pull request to this session                               | `/pr 123`, `/pr #123`, or `/pr <PR URL>`                      |
+| Command          | Description                                                              | Usage Examples                                                                                                   |
+| ---------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `/init`          | Analyze current directory and create initial context file                | `/init`                                                                                                          |
+| `/summary`       | Generate project summary based on conversation history                   | `/summary` or `/summary docs/my-summary.md`                                                                      |
+| `/compress`      | Replace chat history with summary to save Tokens                         | `/compress` or `/summarize`                                                                                      |
+| `/compress-fast` | Fast compression without AI — strips old tool outputs and thinking parts | `/compress-fast`                                                                                                 |
+| `/resume`        | Resume a previous conversation session                                   | `/resume` or `/continue`                                                                                         |
+| `/recap`         | Generate a one-line session recap now                                    | `/recap`                                                                                                         |
+| `/restore`       | Revert project files to the checkpoint before a tool call ran            | `/restore` (list) or `/restore <ID>`                                                                             |
+| `/delete`        | Delete a previous session                                                | `/delete`                                                                                                        |
+| `/branch`        | Fork the current conversation into a new session                         | `/branch`                                                                                                        |
+| `/fork`          | Spawn a background agent that inherits the full conversation             | `/fork <directive>`                                                                                              |
+| `/rewind`        | Rewind conversation to a previous turn                                   | `/rewind` or `/rollback`                                                                                         |
+| `/export`        | Export session history to file                                           | `/export html`, `/export md`, `/export json`, `/export jsonl`                                                    |
+| `/rename`        | Rename or tag the current session                                        | `/rename My Feature` or `/tag`                                                                                   |
+| `/commit`        | Create a git commit with an AI-drafted message                           | `/commit` or `/commit only stage the parser changes`                                                             |
+| `/pr`            | Bind or unbind a GitHub pull request on this session                     | `/pr 123`, `/pr #123`, `/pr <PR URL>`, `/pr ~123`, `/pr unbind <number \| url>`, or `/pr remove <number \| url>` |
 
 > [!note]
 >
-> `/pr` with a bare number resolves the PR in the session's target-directory repository, which may not be where your work happened — the success message prints the resolved URL so you can check it. A full PR URL names its own repository. There is no unbind command. To fix a bare-number bind, re-run `/pr` with the full URL of the PR you meant — when the intended PR carries the same number, that replaces the wrong entry in place; otherwise the wrong entry stays until you bind enough further PRs to push it past the session's 10-binding cap, or edit the session's PR sidecar file.
+> `/pr` with a bare number resolves the PR in the session's target-directory repository, which may not be where your work happened — the success message prints the resolved URL so you can check it. A full PR URL names its own repository. To remove a mistaken binding, run `/pr ~123`, `/pr ~#123`, `/pr ~<PR URL>`, `/pr unbind <number | url>`, or `/pr remove <number | url>` (or remove it from the Bind PR dialog in Web Shell). Unbinding matches against the session's bound pull requests without calling `gh`, so offline sessions and already-merged or closed pull requests can be unbound directly.
 
 > [!note]
 >
@@ -84,7 +84,7 @@ Commands specifically for controlling interface and output language.
 | → `ui [language]`     | Set UI interface language        | `/language ui zh-CN`       |
 | → `output [language]` | Set LLM output language          | `/language output Chinese` |
 
-- Available built-in UI languages: `zh-CN` (Simplified Chinese), `en-US` (English), `ru-RU` (Russian), `de-DE` (German), `ja-JP` (Japanese), `pt-BR` (Portuguese - Brazil), `fr-FR` (French), `ca-ES` (Catalan)
+- Available built-in UI languages: `zh-CN` (Simplified Chinese), `en-US` (English), `ru-RU` (Russian), `de-DE` (German), `ja-JP` (Japanese), `pt-BR` (Portuguese - Brazil), `fr-FR` (French), `ca-ES` (Catalan), `ar-SA` (Arabic)
 - Output language examples: `Chinese`, `English`, `Japanese`, etc.
 
 ### 1.4 Tool and Model Management
@@ -110,7 +110,7 @@ Commands for managing AI tools and models.
 | `/model`              | Switch model used in current session                                                             | `/model`, `/model <model-id>` (switch immediately)                                                        |
 | `/model --fast`       | Set a lighter model for prompt suggestions                                                       | `/model --fast qwen3-coder-flash`                                                                         |
 | `/model --voice`      | Set the model used for voice transcription                                                       | `/model --voice <model-id>`                                                                               |
-| `/model --vision`     | Set the vision-bridge model used to transcribe images for a text-only main model                 | `/model --vision <model-id>`                                                                              |
+| `/model --vision`     | Set the vision-bridge model used to transcribe images for a text-only main model, or its timeout | `/model --vision <model-id>`, `/model --vision --timeout 60` (seconds; also `60s`, `90000ms`)             |
 | `/model --compaction` | Set the model used for chat compression                                                          | `/model --compaction <model-id>`, `/model --compaction clear`                                             |
 | `/model --image`      | Set an image-generation-capable model for the built-in image generation tool                     | `/model --image <model-id>`                                                                               |
 | `/effort`             | Set reasoning effort for thinking-capable models                                                 | `/effort` (opens picker), `/effort high` (low/medium/high/xhigh/max; mapped & clamped per provider)       |
@@ -171,10 +171,10 @@ See [Code Review](./code-review.md) for full `/review` documentation, and [Autof
 
 The `/btw` command allows you to ask quick side questions without interrupting or affecting the main conversation flow.
 
-| Command                | Description                           |
-| ---------------------- | ------------------------------------- |
-| `/btw <your question>` | Ask a quick side question             |
-| `?btw <your question>` | Alternative syntax for side questions |
+| Command                | Description                                                                                    |
+| ---------------------- | ---------------------------------------------------------------------------------------------- |
+| `/btw <your question>` | Ask a side question.                                                                           |
+| `?btw <your question>` | Ask a side question in OpenTUI. In Ink, this sends a regular message to the main conversation. |
 
 **How It Works:**
 

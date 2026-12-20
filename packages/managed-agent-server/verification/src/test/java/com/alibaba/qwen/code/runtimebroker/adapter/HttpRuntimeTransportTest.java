@@ -44,6 +44,8 @@ import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -108,6 +110,13 @@ class HttpRuntimeTransportTest {
                 .toFile());
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
+            String method = exchange.getRequestMethod();
+            if (!"POST".equals(method) && !"PUT".equals(method)) {
+                exchange.getResponseHeaders().set("Allow", "POST, PUT");
+                exchange.sendResponseHeaders(405, -1);
+                exchange.close();
+                return;
+            }
             requested.countDown();
             captured.set(exchange.getRequestBody().readAllBytes());
             capturedAuthorization.set(exchange.getRequestHeaders()
@@ -146,7 +155,8 @@ class HttpRuntimeTransportTest {
     private void externalAttestation(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         server.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
             captured.set(exchange.getRequestBody().readAllBytes());
-            byte[] body = JsonCodec.encode(ManagedContextProtocol.attestationResponse(ManagedContextProtocol.boot(request, seed)));
+            byte[] body = JsonCodec.encode(ManagedContextProtocol.attestationResponse(
+                    ManagedContextProtocol.boot(request, seed).toWire()));
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
@@ -178,6 +188,32 @@ class HttpRuntimeTransportTest {
         assertEquals(Long.toString(seed.getEpoch()), capturedHeaders.get().getFirst("X-Qwen-Managed-Lease-Epoch"));
         assertEquals("3", capturedHeaders.get().getFirst("X-Qwen-Managed-Storage-Revision"));
         assertEquals(seed.getGatewayIncarnation(), capturedHeaders.get().getFirst("X-Qwen-Managed-Runtime-Incarnation"));
+    }
+
+    @Test
+    void sharedRetirementKeepsCaptureAndOtherWorkspaceCapabilitiesClosed() {
+        var seed = ManagedContextProtocolTest.seed();
+        var lease = contextLease(seed);
+        String channel = "d349deae-7931-48c2-9f22-39c340bbaaf9";
+        Map<String, Object> reference = Map.of("sessionId", "runtime", "promptId", "turn", "callId", "call",
+                "argsDigest", "sha256:" + "b".repeat(64));
+        Map<String, Object> capture = Map.of("tenantId", "tenant-a", "sessionId", "harness", "turnId", "turn",
+                "executionCallId", "execution", "bindingGeneration", "1", "capturePolicy", "complete_required");
+        for (String digest : List.of(WorkspaceExecutionProfile.CAPABILITY_DIGEST,
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST)) {
+            var shared = new RuntimeProvisionRequest(new RuntimeScope("tenant-a", "workspace-a", "1",
+                    "/workspace/storage", digest, "workspace"), null, "external-workspace", "workspace-a");
+            long expires = System.currentTimeMillis() + 30_000;
+            assertThrows(IllegalArgumentException.class, () ->
+                    transport.externalPublicationBegin(lease, shared, seed, 3, reference, capture, expires, "capture"));
+            assertThrows(IllegalArgumentException.class, () ->
+                    transport.externalPublicationRead(lease, shared, seed, 3, channel, "stdout", 0, -1));
+            assertThrows(IllegalArgumentException.class, () -> transport.externalPublicationRenew(lease, shared, seed, 3, channel, expires));
+            if (WorkspaceExecutionProfile.isExternalShell(digest)) {
+                assertThrows(IllegalArgumentException.class, () -> transport.stopExternalWorkspaceDrained(lease, shared, seed, 3));
+            }
+        }
+        assertNull(capturedPath.get());
     }
 
     @Test
@@ -360,6 +396,24 @@ class HttpRuntimeTransportTest {
     }
 
     @Test
+    void mcpReclamationNamesOnlyTheRuntimeSessionAndSurfacesARefusal() throws Exception {
+        var lease = toolLease(server.getAddress().getPort());
+        var session = toolSession();
+        reply.set(json(200, JsonCodec.encode(Map.of("protocolVersion", 1,
+                "runtimeSessionId", session.getRuntimeSessionId(), "reclaimed", true))));
+        transport.reclaimMcp(lease, session).toCompletableFuture().get(2, TimeUnit.SECONDS);
+        assertEquals(ManagedMcpProtocol.RECLAIM_PATH, capturedPath.get());
+        JsonNode wire = JSON.readTree(captured.get());
+        assertEquals(2, wire.size());
+        assertEquals(1, wire.required("protocolVersion").intValue());
+        assertEquals(session.getRuntimeSessionId(), wire.required("runtimeSessionId").textValue());
+        assertEquals("Bearer " + lease.getToken(), capturedAuthorization.get());
+        reply.set(json(409, JsonCodec.encode(Map.of("code", "managed_mcp_drain_unknown"))));
+        assertThrows(ExecutionException.class,
+                () -> transport.reclaimMcp(lease, session).toCompletableFuture().get(2, TimeUnit.SECONDS));
+    }
+
+    @Test
     void inventoryUsesTheAttestedLeaseAndRejectsPrivateRecipeFields() throws Exception {
         var request = ManagedContextProtocolTest.request();
         var seed = ManagedContextProtocolTest.seed();
@@ -447,7 +501,7 @@ class HttpRuntimeTransportTest {
         var remoteLease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:2"),
                 seed.getToken(), seed.getLeaseId(), seed.getEpoch());
         reply.set(json(200, JsonCodec.encode(ManagedContextProtocol.attestationResponse(
-                ManagedContextProtocol.boot(request, seed)))));
+                ManagedContextProtocol.boot(request, seed).toWire()))));
         routed.attest(remoteLease, request, seed).toCompletableFuture().get(2, TimeUnit.SECONDS);
         assertEquals(ManagedContextProtocol.ATTEST_PATH, capturedPath.get());
         assertEquals(URI.create("http://127.0.0.1:2/"), remoteLease.getEndpoint());
@@ -458,12 +512,12 @@ class HttpRuntimeTransportTest {
         var request = ManagedContextProtocolTest.request();
         var seed = ManagedContextProtocolTest.seed();
         var boot = ManagedContextProtocol.boot(request, seed);
-        reply.set(json(200, JsonCodec.encode(ManagedContextProtocol.attestationResponse(boot))));
+        reply.set(json(200, JsonCodec.encode(ManagedContextProtocol.attestationResponse(boot.toWire()))));
         droppedResponses.set(1);
         assertEquals(request.getStorageId(), transport.attest(contextLease(seed), request, seed)
                 .toCompletableFuture().get(2, TimeUnit.SECONDS).getStorageId());
         assertEquals(2, requestCount.get());
-        assertEquals(JSON.valueToTree(ManagedContextProtocol.attestationRequest(boot)),
+        assertEquals(JSON.valueToTree(ManagedContextProtocol.attestationRequest(boot.toWire())),
                 JSON.readTree(captured.get()));
         assertEquals("Bearer " + seed.getToken(), capturedAuthorization.get());
         assertEquals(seed.getLeaseId(), capturedHeaders.get().getFirst("X-Qwen-Managed-Lease-Id"));
@@ -538,7 +592,7 @@ class HttpRuntimeTransportTest {
         RuntimeProvisionRequest request = ManagedContextProtocolTest.request();
         RuntimeProvisionSeed seed = ManagedContextProtocolTest.seed();
         RuntimeLease lease = contextLease(seed);
-        Map<String, Object> boot = ManagedContextProtocol.boot(request, seed);
+        Map<String, Object> boot = ManagedContextProtocol.boot(request, seed).toWire();
         Map<String, Object> proof = ManagedContextProtocol.attestationResponse(boot);
         reply.set(json(200, JsonCodec.encode(proof)));
         assertEquals(request.getStorageId(), transport.attest(lease, request, seed)
@@ -594,12 +648,22 @@ class HttpRuntimeTransportTest {
             assertFalse(failure.isRetryable());
             assertFalse(failure.getMessage().contains("private detail"));
         }
+        var livenessProbe = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                + server.getAddress().getPort() + "/actuator/health/liveness"))
+                .timeout(Duration.ofSeconds(2))
+                .GET()
+                .build();
+        var probeClient = HttpClient.newHttpClient();
         for (int status : List.of(404, 405)) {
             reply.set(json(status, "{}".getBytes(StandardCharsets.UTF_8)));
             ExecutionException error = assertThrows(ExecutionException.class, () -> transport
                     .attest(lease, request, seed).toCompletableFuture().get(2, TimeUnit.SECONDS));
             assertEquals("managed_runtime_incompatible", ((RuntimeBrokerException) error.getCause()).getCode());
+            int attestRequests = requestCount.get();
+            var probeResponse = probeClient.send(livenessProbe, HttpResponse.BodyHandlers.discarding());
             assertEquals(ManagedContextProtocol.ATTEST_PATH, capturedPath.get());
+            assertEquals(405, probeResponse.statusCode());
+            assertEquals(attestRequests, requestCount.get());
         }
         reply.set(json(200, new byte[HttpRuntimeTransport.BODY_LIMIT_BYTES + 1]));
         ExecutionException error = assertThrows(ExecutionException.class, () -> transport.installContext(
@@ -1114,20 +1178,39 @@ class HttpRuntimeTransportTest {
         Map<String, Object> receipt = Map.of("protocolVersion", 3, "toolResult", "managed-tool-result/1",
                 "sessionId", session.getRuntimeSessionId(), "installed", true);
         reply.set(json(200, JsonCodec.encode(receipt)));
-        transport.installPublisherV3(lease, session, publisher).toCompletableFuture().get(2, TimeUnit.SECONDS);
+        transport.installPublisherV3(lease, session, publisher, null).toCompletableFuture().get(2, TimeUnit.SECONDS);
         assertEquals("/internal/managed-runtime/v3/publisher", capturedPath.get());
         assertEquals(JSON.valueToTree(publisher), JSON.readTree(captured.get()).required("publisher"));
         for (String url : List.of("http://localhost:1234/internal/hosted-shell-publisher/v1",
                 "http://127.0.0.1:65536/internal/hosted-shell-publisher/v1",
                 "http://127.0.0.1:1234/internal/hosted-shell-publisher/v1?redirect=evil")) {
             assertThrows(IllegalArgumentException.class, () -> transport.installPublisherV3(lease, session,
-                    Map.of("url", url, "token", "a".repeat(43))));
+                    Map.of("url", url, "token", "a".repeat(43)), null));
         }
         Map<String, Object> foreign = new LinkedHashMap<>(receipt);
         foreign.put("sessionId", "another-session");
         reply.set(json(200, JsonCodec.encode(foreign)));
         assertThrows(ExecutionException.class,
-                () -> transport.installPublisherV3(lease, session, publisher).toCompletableFuture().get(2, TimeUnit.SECONDS));
+                () -> transport.installPublisherV3(lease, session, publisher, null).toCompletableFuture().get(2, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void forwardsWriterGenerationAndReturnsObservationOwnership() throws Exception {
+        RuntimeLease lease = toolLease(server.getAddress().getPort());
+        RuntimeSession session = toolSession();
+        Map<String, Object> publisher = Map.of("url", "http://127.0.0.1:1234/internal/hosted-shell-publisher/v1",
+                "token", "a".repeat(43));
+        Map<String, Object> receipt = new LinkedHashMap<>();
+        receipt.put("protocolVersion", 3);
+        receipt.put("toolResult", "managed-tool-result/1");
+        receipt.put("sessionId", session.getRuntimeSessionId());
+        receipt.put("installed", true);
+        receipt.put("observation", true);
+        reply.set(json(200, JsonCodec.encode(receipt)));
+        Map<String, Object> result = transport.installPublisherV3(lease, session, publisher, 7L)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS);
+        assertEquals(7, JSON.readTree(captured.get()).required("writerGeneration").asInt());
+        assertEquals(Boolean.TRUE, result.get("observation"));
     }
 
     @Test
@@ -2598,6 +2681,62 @@ class HttpRuntimeTransportTest {
         }
         assertTrue(cause instanceof RuntimeBrokerException, label);
         return (RuntimeBrokerException) cause;
+    }
+
+    @Test
+    void acceptsBoundedResultArtifactsAndRejectsMalformedOrOversizedLists() throws Exception {
+        RuntimeLease lease = toolLease(server.getAddress().getPort());
+        RuntimeSession session = toolSession();
+        Map<String, Object> reference = toolReference();
+        reference.put("toolName", "write_file");
+        reference.put("input", Map.of("file_path", "report.md", "content", "# ok"));
+
+        Map<String, Object> validResult = Map.of(
+                "executionStatus", "success",
+                "responseParts", List.of(Map.of("type", "text", "text", "ok")),
+                "artifacts", List.of(Map.of(
+                        "title", "report.md",
+                        "kind", "file",
+                        "storage", "workspace",
+                        "workspacePath", "report.md",
+                        "sizeBytes", 4,
+                        "metadata", Map.of("derived", true))));
+        reply.set(json(200, JSON.writeValueAsBytes(Map.of(
+                "protocolVersion", 2,
+                "state", "settled",
+                "result", validResult))));
+        Map<String, Object> resultMap = transport.execute(lease, session, reference)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS);
+        assertEquals("success", resultMap.get("executionStatus"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> artifacts = (List<Map<String, Object>>) resultMap.get("artifacts");
+        assertEquals(1, artifacts.size());
+        assertEquals("report.md", artifacts.getFirst().get("workspacePath"));
+
+        // Unknown key on an artifact item is rejected.
+        reply.set(json(200, JSON.writeValueAsBytes(Map.of(
+                "protocolVersion", 2,
+                "state", "settled",
+                "result", Map.of(
+                        "executionStatus", "success",
+                        "responseParts", List.of(),
+                        "artifacts", List.of(Map.of("title", "bad", "extraKey", "nope")))))));
+        assertThrows(ExecutionException.class, () -> transport.execute(lease, session, reference)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+
+        // More than 20 artifacts on a single result is rejected.
+        List<Map<String, Object>> tooMany = java.util.stream.IntStream.range(0, 21)
+                .mapToObj(i -> Map.<String, Object>of("title", "item-" + i))
+                .toList();
+        reply.set(json(200, JSON.writeValueAsBytes(Map.of(
+                "protocolVersion", 2,
+                "state", "settled",
+                "result", Map.of(
+                        "executionStatus", "success",
+                        "responseParts", List.of(),
+                        "artifacts", tooMany)))));
+        assertThrows(ExecutionException.class, () -> transport.execute(lease, session, reference)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
     }
 
     private ObjectNode successBody() {

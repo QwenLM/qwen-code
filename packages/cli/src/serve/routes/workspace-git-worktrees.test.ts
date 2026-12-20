@@ -254,14 +254,39 @@ describe('workspace git worktree routes', () => {
     );
     expect(response.status).toBe(200);
     expect(listMock).toHaveBeenCalledWith(ROOT, {});
+    const emptySummary = {
+      totalCount: 0,
+      activeCount: 0,
+      archivedCount: 0,
+      runningCount: 0,
+    };
     expect(response.body).toEqual({
       v: 1,
       workspaceCwd: ROOT,
       available: true,
       worktrees: [
-        { ...MAIN, isWorkspace: true },
-        { ...LINKED, isWorkspace: false, slug: 'swift-fox' },
-        { ...OUTSIDE, isWorkspace: false },
+        {
+          ...MAIN,
+          isWorkspace: true,
+          ownerWorkspaceCwd: ROOT,
+          sessionSummary: emptySummary,
+        },
+        {
+          ...LINKED,
+          isWorkspace: false,
+          ownerWorkspaceCwd: ROOT,
+          sessionSummary: emptySummary,
+          slug: 'swift-fox',
+          hasNodeModules: false,
+          hasDist: false,
+        },
+        {
+          ...OUTSIDE,
+          isWorkspace: false,
+          sessionSummary: emptySummary,
+          hasNodeModules: false,
+          hasDist: false,
+        },
       ],
     });
   });
@@ -480,34 +505,6 @@ describe('workspace git worktree routes', () => {
     );
   });
 
-  it('refuses a worktree with live sessions until force is given', async () => {
-    const app = mount([
-      runtime('primary', ROOT, true, [
-        { sessionId: 's1', worktree: { path: LINKED.path } },
-        {
-          sessionId: 's2',
-          worktree: { path: '/work/main/.qwen/worktrees/other' },
-        },
-        { sessionId: 's3' },
-      ]),
-    ]);
-    const refused = await request(app)
-      .post('/workspaces/primary/git/worktrees/remove')
-      .send({ path: LINKED.path });
-    expect(refused.status).toBe(409);
-    expect(refused.body).toMatchObject({
-      code: 'worktree_in_use',
-      sessions: 1,
-    });
-    // Clean, so there is nothing else to warn about.
-    expect(refused.body.changes).toBeUndefined();
-
-    const forced = await request(app)
-      .post('/workspaces/primary/git/worktrees/remove')
-      .send({ path: LINKED.path, force: true });
-    expect(forced.status).toBe(200);
-  });
-
   it('counts a session that belongs to another registered workspace', async () => {
     // The worktree is not itself a registered workspace, so the
     // `worktree_is_workspace` refusal does not fire; only the cross-runtime
@@ -621,6 +618,40 @@ describe('workspace git worktree routes', () => {
     expect(refused.body.code).not.toBe('worktree_remove_refused');
     expect(refused.body.code).not.toBe('worktree_dirty');
     expect(statusMock).not.toHaveBeenCalled();
+  });
+
+  it('re-probes readability at the locked-worktree gate when the gitfile vanishes mid-request', async () => {
+    listMock.mockResolvedValue([MAIN, { ...LINKED, locked: '' }]);
+    const app = mount([runtime('primary', ROOT, true)]);
+    statusMock.mockImplementationOnce(async () => {
+      // Simulate another actor deleting `<worktree>/.git` while probes run.
+      fs.rmSync(path.join(LINKED_PATH, '.git'));
+      return {
+        branch: 'feat',
+        detached: false,
+        hasHead: true,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicted: 0,
+        ahead: 0,
+        behind: 0,
+        hasUpstream: false,
+        stashCount: 0,
+      };
+    });
+    removeMock.mockRejectedValue(
+      new Error(
+        "fatal: validation failed, cannot remove working tree: '.git' does not exist",
+      ),
+    );
+    const refused = await request(app)
+      .post('/workspaces/primary/git/worktrees/remove')
+      .send({ path: LINKED_PATH });
+
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(refused.body.code).not.toBe('worktree_locked');
+    expect(removeMock).toHaveBeenCalledTimes(1);
   });
 
   it('removes a stale registration by path, without a working-tree probe', async () => {

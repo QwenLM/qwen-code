@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ReceiptRequest;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.RegisterChannelRequest;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ResendResponse;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelDeliveryRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelDeliveryRepository.ChannelDelivery;
@@ -20,6 +21,8 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelRouteRepo
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelSegmentRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelSegmentRepository.SegmentLedger;
 import com.alibaba.qwen.code.managedagent.contracts.session.HarnessConflictCodes;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessFailure;
@@ -40,12 +43,14 @@ import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore.Pendin
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -93,9 +98,16 @@ public class ManagedChannelService {
     private final HarnessConnector harness;
     private final ObjectMapper mapper;
     private final Duration claimLease;
+    private final boolean enabled;
     private final Supplier<Long> clock;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    @Autowired
     public ManagedChannelService(ChannelInstanceStore instances,
             ChannelRouteRepository routes, ChannelDeliveryRepository deliveries,
             ChannelSegmentRepository segments, ManagedAgentService sessions,
@@ -103,7 +115,7 @@ public class ManagedChannelService {
             @Qualifier("managedAgentObjectMapper") ObjectMapper mapper, ManagedAgentSettings properties) {
         this(instances, routes, deliveries, segments, sessions, workspaces,
                 harness, mapper, properties.getChannels().getClaimLease(),
-                System::currentTimeMillis);
+                properties.getChannels().isEnabled(), System::currentTimeMillis);
     }
 
     ManagedChannelService(ChannelInstanceStore instances,
@@ -112,6 +124,16 @@ public class ManagedChannelService {
             ManagedAgentService sessions,
             ManagedWorkspaceRegistry workspaces, HarnessConnector harness,
             ObjectMapper mapper, Duration claimLease, Supplier<Long> clock) {
+        this(instances, routes, deliveries, segments, sessions, workspaces,
+                harness, mapper, claimLease, true, clock);
+    }
+
+    private ManagedChannelService(ChannelInstanceStore instances,
+            ChannelRouteRepository routes,
+            ChannelDeliveryRepository deliveries, ChannelSegmentRepository segments,
+            ManagedAgentService sessions,
+            ManagedWorkspaceRegistry workspaces, HarnessConnector harness,
+            ObjectMapper mapper, Duration claimLease, boolean enabled, Supplier<Long> clock) {
         this.instances = instances;
         this.routes = routes;
         this.deliveries = deliveries;
@@ -121,6 +143,7 @@ public class ManagedChannelService {
         this.harness = harness;
         this.mapper = mapper;
         this.claimLease = claimLease;
+        this.enabled = enabled;
         this.clock = clock;
     }
 
@@ -129,10 +152,21 @@ public class ManagedChannelService {
     public ChannelInstanceView register(String tenantId, String channelId,
             RegisterChannelRequest request) {
         requireChannelId(channelId);
+        // The actor column is VARCHAR under a PAD SPACE collation: a
+        // trailing-space variant would fold onto another actor's identity.
+        String actorId = request.actorId();
+        if (actorId == null || actorId.isBlank()
+                || Character.isWhitespace(
+                        actorId.codePointBefore(actorId.length()))) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    "The channel actor must be non-blank text without"
+                            + " trailing spaces.");
+        }
+        requireNoTrailingSpace(request.accountId(), "The channel account");
         String policyJson;
         try {
             policyJson = mapper.writeValueAsString(request.policy());
-        } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+        } catch (JsonProcessingException error) {
             throw new ManagedAgentException(400, "invalid_request",
                     "The channel policy is not serializable.");
         }
@@ -170,6 +204,19 @@ public class ManagedChannelService {
 
     public InboundAdmission submitInbound(String tenantId, String channelId,
             InboundEventRequest event) {
+        return tracer.spanBuilder("managed_agent.channel.ingress")
+                .attribute("managed_agent.tenant_id", tenantId)
+                .attribute("managed_agent.channel_id", channelId)
+                .call(span -> {
+                    InboundAdmission admission = admitInbound(tenantId,
+                            channelId, event);
+                    span.setAttribute("session.id", admission.sessionId());
+                    return admission;
+                });
+    }
+
+    private InboundAdmission admitInbound(String tenantId, String channelId,
+            InboundEventRequest event) {
         ChannelInstance instance = requireInstance(tenantId, channelId);
         if (!"connected".equals(instance.state())) {
             throw new ManagedAgentException(409,
@@ -189,6 +236,9 @@ public class ManagedChannelService {
         String senderId = event.scope().senderId();
         String chatId = event.scope().chatId();
         String threadId = event.scope().threadId();
+        requireNoTrailingSpace(senderId, "The channel sender");
+        requireNoTrailingSpace(chatId, "The channel chat");
+        requireNoTrailingSpace(threadId, "The channel thread");
         String routeId = routeId(channelId, instance.accountId(), kind,
                 senderId, chatId, threadId);
         String routeKey = ChannelRouteRepository.routeKey(tenantId, channelId,
@@ -209,10 +259,10 @@ public class ManagedChannelService {
             // nothing new in the journal. The Harness answers the committed
             // revision when it can; the row alone answers when it cannot.
             try {
-                Map<String, Object> replay = harness.runChannelOperation(
+                Map<String, Object> replay = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(
                         tenantId, binding.sessionId(), submitBody(instance,
                                 event, inputId, kind, senderId, chatId,
-                                threadId));
+                                threadId)));
                 return admission(replay, inputId, binding.sessionId(),
                         routeId);
             } catch (RuntimeException error) {
@@ -222,10 +272,10 @@ public class ManagedChannelService {
         }
         Map<String, Object> result;
         try {
-            result = harness.runChannelOperation(tenantId,
+            result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId,
                     binding.sessionId(), submitBody(instance, event, inputId,
-                            kind, senderId, chatId, threadId));
-        } catch (HarnessFailure error) {
+                            kind, senderId, chatId, threadId)));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
         if (routes.admit(tenantId, routeKey, inputId) == null) {
@@ -255,7 +305,12 @@ public class ManagedChannelService {
             for (PendingDelivery pending : instances.findPendingDeliveries(
                     tenantId, sessionId, limit - claimed.size())) {
                 try {
-                    claimed.add(claimOne(tenantId, channelId, pending));
+                    claimed.add(deliverSpan("claim", tenantId, channelId,
+                            pending.deliveryId(), pending.sessionId())
+                            .link(previousClaim(tenantId, channelId,
+                                    pending.deliveryId()))
+                            .call(span -> claimOne(tenantId, channelId,
+                                    pending)));
                 } catch (RuntimeException error) {
                     LOG.warn("channel claim failed tenant={} channel={}"
                             + " delivery={} failure={}", tenantId,
@@ -271,6 +326,15 @@ public class ManagedChannelService {
             String deliveryId, ReceiptRequest request) {
         requireInstance(tenantId, channelId);
         ChannelClaim claim = requireClaim(tenantId, channelId, deliveryId);
+        return deliverSpan("receipt", tenantId, channelId, deliveryId,
+                claim.sessionId()).link(claim.traceContext())
+                .call(span -> receipt(claim, request));
+    }
+
+    private DeliveryView receipt(ChannelClaim claim, ReceiptRequest request) {
+        String tenantId = claim.tenantId();
+        String channelId = claim.channelId();
+        String deliveryId = claim.deliveryId();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("operationId", UUID.randomUUID().toString());
         body.put("deliveryId", deliveryId);
@@ -296,9 +360,9 @@ public class ManagedChannelService {
         }
         Map<String, Object> result;
         try {
-            result = harness.runChannelOperation(tenantId, claim.sessionId(),
-                    body);
-        } catch (HarnessFailure error) {
+            result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, claim.sessionId(),
+                    body));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
         String state = deliveryState(result);
@@ -338,15 +402,24 @@ public class ManagedChannelService {
             String deliveryId) {
         requireInstance(tenantId, channelId);
         ChannelClaim claim = requireClaim(tenantId, channelId, deliveryId);
+        return deliverSpan("resend", tenantId, channelId, deliveryId,
+                claim.sessionId()).link(claim.traceContext())
+                .call(span -> resend(claim));
+    }
+
+    private ResendResponse resend(ChannelClaim claim) {
+        String tenantId = claim.tenantId();
+        String channelId = claim.channelId();
+        String deliveryId = claim.deliveryId();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("operationId", UUID.randomUUID().toString());
         body.put("kind", "resend_delivery");
         body.put("deliveryId", deliveryId);
         Map<String, Object> result;
         try {
-            result = harness.runChannelOperation(tenantId, claim.sessionId(),
-                    body);
-        } catch (HarnessFailure error) {
+            result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, claim.sessionId(),
+                    body));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
         Map<?, ?> delivery = (Map<?, ?>) result.get("delivery");
@@ -387,8 +460,8 @@ public class ManagedChannelService {
         }
         // The first-segment guard above only proves the chain's head matches.
         // A stored chain that shares segment 0 but diverges later would slip
-        // through it, and INSERT IGNORE (unique on (delivery_key, segment_id),
-        // not on ordinal) would splice the divergent segment in beside the old
+        // through it, and INSERT IGNORE (unique on (tenant_id, channel_id,
+        // delivery_id, segment_id), not on ordinal) would splice the divergent segment in beside the old
         // one — a mixed chain with two rows at one ordinal. Compare the full
         // (segmentId, ordinal) chain before planning so any divergence is
         // refused rather than spliced (review 5853133846). A stored chain that
@@ -463,11 +536,19 @@ public class ManagedChannelService {
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelayString =
             "${qwen.managed-agent.channels.scan-delay:30s}")
     public void reconcile() {
+        if (!enabled) {
+            return;
+        }
         long before = clock.get() - claimLease.toMillis();
         for (ChannelClaim claim : instances.findExpiredClaims(before,
                 RECONCILE_LIMIT)) {
             try {
-                reconcileClaim(claim);
+                deliverSpan("reconcile", claim.tenantId(), claim.channelId(),
+                        claim.deliveryId(), claim.sessionId()).root()
+                        .link(claim.traceContext()).call(span -> {
+                            reconcileClaim(claim);
+                            return null;
+                        });
             } catch (RuntimeException error) {
                 LOG.warn("channel claim reconcile failed tenant={} channel={}"
                         + " delivery={} failure={}", claim.tenantId(),
@@ -728,6 +809,23 @@ public class ManagedChannelService {
                 senderId, chatId, threadId, 0));
     }
 
+    private ManagedTracer.SpanBuilder deliverSpan(String step, String tenantId,
+            String channelId, String deliveryId, String sessionId) {
+        return tracer.spanBuilder("managed_agent.channel.deliver")
+                .attribute("managed_agent.tenant_id", tenantId)
+                .attribute("managed_agent.channel_id", channelId)
+                .attribute("managed_agent.delivery_id", deliveryId)
+                .attribute("managed_agent.delivery_step", step)
+                .attribute("session.id", sessionId);
+    }
+
+    /** The trace that first recorded the delivery; null on a first claim. */
+    private TraceContext previousClaim(String tenantId, String channelId,
+            String deliveryId) {
+        return tracer.isEnabled() ? instances.findClaim(tenantId, channelId,
+                deliveryId).map(ChannelClaim::traceContext).orElse(null) : null;
+    }
+
     private ClaimedDelivery claimOne(String tenantId, String channelId,
             PendingDelivery pending) {
         JsonNode record = readJson(instances.readResource(tenantId, pending.sessionId(),
@@ -765,7 +863,8 @@ public class ManagedChannelService {
         }
         // The head check only proves the chain's head matches. A stored chain
         // that diverges at a later segment would be spliced by planSegments
-        // (INSERT IGNORE, unique on segment_id, not ordinal). Guard the full
+        // (INSERT IGNORE, unique on (tenant_id, channel_id, delivery_id,
+        // segment_id), not ordinal). Guard the full
         // chain at the import site too: a resend refusal alone is not durable,
         // because the funnel already committed this record as planned and the
         // sweep discovers pending work from the journal, not from claim rows.
@@ -798,8 +897,8 @@ public class ManagedChannelService {
         body.put("operationId", UUID.randomUUID().toString());
         body.put("kind", "claim_delivery");
         body.put("deliveryId", pending.deliveryId());
-        Map<String, Object> result = harness.runChannelOperation(tenantId,
-                pending.sessionId(), body);
+        Map<String, Object> result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId,
+                pending.sessionId(), body));
         stepLedger(tenantId, channelId, pending.deliveryId(), "sending",
                 null, observed.claimGeneration());
         Map<?, ?> delivery = (Map<?, ?>) result.get("delivery");
@@ -861,8 +960,8 @@ public class ManagedChannelService {
             body.put("kind", "cancel_delivery");
         }
         try {
-            harness.runChannelOperation(tenantId, pending.sessionId(), body);
-        } catch (HarnessFailure error) {
+            HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, pending.sessionId(), body));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
     }
@@ -1044,7 +1143,22 @@ public class ManagedChannelService {
         }
     }
 
-    private static ManagedAgentException translate(HarnessFailure error) {
+    /**
+     * A platform or repository identity stored in a VARCHAR column under a
+     * PAD SPACE collation: a trailing-space variant would fold onto another
+     * identity. Null/empty pass (nullable route fields); required fields are
+     * separately bounded non-blank by the adapter contract.
+     */
+    static void requireNoTrailingSpace(String value, String name) {
+        if (value != null && !value.isEmpty()
+                && Character.isWhitespace(
+                        value.codePointBefore(value.length()))) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    name + " must be text without trailing spaces.");
+        }
+    }
+
+    static ManagedAgentException translate(RuntimeException error) {
         if (!(error instanceof HarnessHttpFailure http)) {
             // A generation clash or dropped connection is transient for the
             // adapter: the same retryable envelope an HTTP refusal takes.
@@ -1081,7 +1195,7 @@ public class ManagedChannelService {
         }
         try {
             return mapper.readTree(text);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+        } catch (JsonProcessingException error) {
             throw new IllegalStateException(context + " is not JSON", error);
         }
     }
