@@ -1514,7 +1514,9 @@ export async function tryReadRestoreProjectionWithRustSelect(
 
   const dispatchRecord = (record: ChatRecord): void => {
     const mask = roleMaskByUuid.get(record.uuid) ?? 0;
-    if ((mask & ROLE_MODEL) !== 0) apiHistory.add(record);
+    if ((mask & ROLE_MODEL) !== 0 || record.uuid === sessionSourceUuid) {
+      apiHistory.add(record);
+    }
     if (record.uuid === tokenUuid) resumeTokenCounts.add(record);
     if ((mask & ROLE_UI_TELEMETRY) !== 0) {
       const uiEvent = (

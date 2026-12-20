@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { installSidebarDomShims } from '../test/sidebarHarness';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
+import { buildEventInboxNavEntry } from '../components/event-inbox/event-inbox-nav-entry';
+import { EVENT_INBOX_MESSAGES_EN } from '../components/event-inbox/event-inbox-messages';
 import {
   SidebarNavigationSheet,
   SidebarRail,
@@ -469,6 +471,32 @@ describe('SidebarNavigationSheet', () => {
       'Goals',
       'Artifacts',
     ]);
+  });
+
+  it('shows the short Event Inbox label with its attention pill in the sheet', () => {
+    const t = (key: string, vars?: Record<string, string | number>) => {
+      const message = EVENT_INBOX_MESSAGES_EN[key];
+      return typeof message === 'function' ? message(vars) : message!;
+    };
+    const entries = fullEntries.map((entry) =>
+      entry.key === 'event-inbox'
+        ? buildEventInboxNavEntry({
+            t,
+            active: false,
+            attentionCount: 3,
+            onClick: () => {},
+          })
+        : entry,
+    );
+    const { labels } = mountSheet({ entries });
+    expect(labels).toContain('Event Inbox · 3 needing attention');
+    const button = document.body.querySelector(
+      '[data-web-shell-sidebar-more] nav button[aria-label="Event Inbox · 3 needing attention"]',
+    )!;
+    expect(button.textContent).toBe('Event Inbox3');
+    expect(
+      button.querySelector('[data-event-inbox-attention-badge]')?.textContent,
+    ).toBe('3');
   });
 
   it('pairs Channels cleanly in the tools group when legacy channel-events is absent', () => {

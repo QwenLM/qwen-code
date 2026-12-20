@@ -5946,6 +5946,7 @@ class QwenAgent implements Agent {
         }
       }
     }
+    sandboxGuards.assertBootstrapExecutionSandboxMatchesParent(this.config);
     this.clientCapabilities = args.clientCapabilities;
     const authMethods = pickAuthMethodsForAuthRequired(
       this.config.getCurrentAuthType?.() ?? this.config.getAuthType?.(),
@@ -14296,6 +14297,18 @@ class QwenAgent implements Agent {
         }
 
         const resolvedLanguage = getCurrentLanguage();
+        // The sandbox allows a live UI switch, but not host settings or
+        // output-language files, including those of other live sessions.
+        if (
+          this.config.getShellExecutionSandbox?.() ||
+          session.getConfig().getShellExecutionSandbox?.()
+        ) {
+          return {
+            language: resolvedLanguage,
+            outputLanguage: null,
+            refreshed: false,
+          };
+        }
 
         try {
           this.settings.setValue(

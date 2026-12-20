@@ -1124,6 +1124,10 @@ const {
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
       latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
+      latestTaskChipsMainPromptIdle: null as boolean | null,
+      latestTaskChipsOnCancelTask: null as
+        | ((task: DaemonSessionTaskWithWorkflowStatus) => Promise<void> | void)
+        | null,
       latestTaskChipsListContainerRef: null as {
         current: HTMLElement | null;
       } | null,
@@ -1344,6 +1348,7 @@ const {
         typeof ArtifactPanel
       > | null,
       latestSplitViewProps: null as {
+        onRightPanelOpen?: (request: unknown) => void;
         registerContextUsageControls?: RegisterContextUsageControls;
         onBeforeContextCompress?: (sessionId: string) => void;
         onOpenContextUsage?: (
@@ -1942,6 +1947,8 @@ const overloadPauseStub = vi.hoisted(() => ({
   refusalMessage: undefined as string | undefined,
   healthStatus: undefined as 'ok' | 'warning' | 'error' | undefined,
   issueCount: 0,
+  issues:
+    [] as readonly import('@qwen-code/sdk/daemon').DaemonStatusReportIssue[],
   lastSuspended: undefined as boolean | undefined,
   suspendedHistory: [] as Array<boolean | undefined>,
   syncSummary: vi.fn(),
@@ -1968,6 +1975,7 @@ vi.mock('../daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
       refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
       healthStatus: enabled ? overloadPauseStub.healthStatus : undefined,
       issueCount: enabled ? overloadPauseStub.issueCount : 0,
+      issues: enabled ? overloadPauseStub.issues : [],
       syncSummary: overloadPauseStub.syncSummary,
     };
   },
@@ -2616,6 +2624,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onInspectDiskSpace?: () => void;
       daemonHealthStatus?: 'ok' | 'warning' | 'error';
       daemonIssueCount?: number;
+      daemonIssues?: readonly import('@qwen-code/sdk/daemon').DaemonStatusReportIssue[];
       onOpenScheduledTasks?: () => void;
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
@@ -2950,6 +2959,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
             'data-testid': 'open-daemon-status',
             'data-daemon-health': props.daemonHealthStatus ?? '',
             'data-daemon-issue-count': String(props.daemonIssueCount ?? 0),
+            'data-daemon-issues': JSON.stringify(props.daemonIssues ?? []),
             type: 'button',
             onClick: props.onOpenDaemonStatus,
           },
@@ -3152,7 +3162,11 @@ function mockComponent(path: string, exportName: string): void {
 
 vi.doMock('../components/ComposerTaskChips', async () => {
   const React = await import('react');
+  const actual = await vi.importActual<
+    typeof import('../components/ComposerTaskChips')
+  >('../components/ComposerTaskChips');
   return {
+    ...actual,
     ComposerTaskChips: React.forwardRef(function ComposerTaskChips(props: {
       tasks: readonly DaemonSessionTaskWithWorkflowStatus[];
       includeAgents: boolean;
@@ -3162,6 +3176,10 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       ) => void;
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
+      onCancelTask?: (
+        task: DaemonSessionTaskWithWorkflowStatus,
+      ) => Promise<void> | void;
+      mainPromptIdle?: boolean;
       onReturnToInput?: (text?: string) => void;
       sessionKey?: string;
       subSessionFleet?: Record<string, unknown>;
@@ -3174,6 +3192,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
+      testState.latestTaskChipsOnCancelTask = props.onCancelTask ?? null;
+      testState.latestTaskChipsMainPromptIdle = props.mainPromptIdle ?? null;
       testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
       testState.latestTaskChipsSessionKey = props.sessionKey ?? null;
       testState.latestTaskChipsSubSessionFleet = props.subSessionFleet ?? null;
@@ -4790,6 +4810,8 @@ beforeEach(() => {
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
+  testState.latestTaskChipsMainPromptIdle = null;
+  testState.latestTaskChipsOnCancelTask = null;
   testState.latestTaskChipsListContainerRef = null;
   testState.latestTaskChipsSessionKey = null;
   testState.latestTaskChipsSubSessionFleet = null;
@@ -4861,6 +4883,7 @@ beforeEach(() => {
   overloadPauseStub.refusalMessage = undefined;
   overloadPauseStub.healthStatus = undefined;
   overloadPauseStub.issueCount = 0;
+  overloadPauseStub.issues = [];
   overloadPauseStub.lastSuspended = undefined;
   overloadPauseStub.suspendedHistory = [];
   overloadPauseStub.syncSummary.mockReset();
