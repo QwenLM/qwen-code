@@ -38,7 +38,7 @@ type SleepLaunch = {
   id: string;
   path: string;
   command: string;
-  description: unknown;
+  description?: string;
 };
 type WaitStatus =
   | { pattern: 'wait'; output: string; name?: string; args?: object }
@@ -164,13 +164,17 @@ export class StalledToolGuard {
         this.waitStarted = now;
         const id = /^id: ([^\r\n]+)/m.exec(output)?.[1];
         const path = /^status file: ([^\r\n]+)/m.exec(output)?.[1];
+        const description = args['description'];
         this.sleep =
           name === ToolNames.SHELL && id && path
             ? {
                 id,
                 path,
                 command: String(args['command']).trim(),
-                description: args['description'],
+                description:
+                  typeof description === 'string'
+                    ? description.trim()
+                    : undefined,
               }
             : undefined;
         return;

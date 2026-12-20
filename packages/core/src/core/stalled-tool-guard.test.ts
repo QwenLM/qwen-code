@@ -160,7 +160,7 @@ it('counts only rapid reads of the running sleep announced by each launch', () =
     const description = `Background launch check ${serial}`;
     send(
       'run_shell_command',
-      { command, is_background: true, description },
+      { command, is_background: true, description: `  ${description}  ` },
       `Background shell started.\nid: ${id}\noutput file: /tmp/shell-${id}.output\nstatus file: ${path}\n`,
     );
     elapse(delay);
