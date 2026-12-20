@@ -4312,6 +4312,7 @@ export function createServeApp(
     conversationRuntimeActivity,
   });
   registerWorkspaceLifecycleRoutes(app, {
+    workspaceRegistry,
     boundWorkspace: primaryBoundWorkspace,
     workspace: primaryWorkspace,
     mutate,

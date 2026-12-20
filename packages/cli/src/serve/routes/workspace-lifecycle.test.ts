@@ -7,12 +7,23 @@
 import { describe, expect, it, vi } from 'vitest';
 import express, { type Request, type Response } from 'express';
 import request from 'supertest';
-import { registerWorkspaceQualifiedLifecycleRoutes } from './workspace-lifecycle.js';
+import {
+  registerWorkspaceLifecycleRoutes,
+  registerWorkspaceQualifiedLifecycleRoutes,
+} from './workspace-lifecycle.js';
 import {
   createSingleWorkspaceRegistry,
   createWorkspaceGenerationGuard,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 function createTestRuntime(overrides?: {
   initWorkspace?: ReturnType<typeof vi.fn>;
@@ -38,20 +49,111 @@ function createTestRuntime(overrides?: {
   };
 }
 
-function createTestApp(runtime: WorkspaceRuntime) {
+function createTestApp(
+  runtime: WorkspaceRuntime,
+  workspaceRegistry = createSingleWorkspaceRegistry(runtime),
+  invalidateServeFeaturesCache = vi.fn(),
+) {
   const app = express();
   app.use(express.json());
   registerWorkspaceQualifiedLifecycleRoutes(app, {
-    workspaceRegistry: createSingleWorkspaceRegistry(runtime),
+    workspaceRegistry,
     mutate: () => (_req: Request, _res: Response, next: () => void) => next(),
     safeBody: (req) => (req.body ?? {}) as Record<string, unknown>,
     sendBridgeError: (res, error) => {
       res.status(500).json({ error: String(error) });
     },
-    invalidateServeFeaturesCache: vi.fn(),
+    invalidateServeFeaturesCache,
+  });
+  registerWorkspaceLifecycleRoutes(app, {
+    workspaceRegistry,
+    workspace: runtime.workspaceService,
+    boundWorkspace: runtime.workspaceCwd,
+    mutate: () => (_req, _res, next) => next(),
+    safeBody: () => ({}),
+    sendBridgeError: (res, error) =>
+      res.status(500).json({ error: String(error) }),
+    parseAndValidateClientId: () => undefined,
+    invalidateServeFeaturesCache,
   });
   return app;
 }
+
+describe.each(['/workspace/reload', '/workspaces/workspace-id/reload'])(
+  '%s',
+  (route) => {
+    it('waits for a same-revision rebuild and reloads the replacement once', async () => {
+      const original = createTestRuntime();
+      const replacement = createTestRuntime();
+      const registry = createSingleWorkspaceRegistry(original.runtime);
+      const entry = registry.primaryEntry;
+      registry.blockReplacement(entry, 'runtime_rebuild_failed');
+      const invalidate = vi.fn();
+      const app = createTestApp(original.runtime, registry, invalidate);
+      app.locals['requestTrustReconcile'] = async () => {
+        await Promise.resolve();
+        registry.beginReplacement(entry, entry.configuredRevision);
+        registry.activateReplacement(
+          entry,
+          replacement.runtime,
+          entry.configuredRevision,
+        );
+      };
+      const response = await request(app).post(route).send({});
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ reloaded: true });
+      expect(original.reload).not.toHaveBeenCalled();
+      expect(replacement.reload).toHaveBeenCalledOnce();
+      expect(invalidate).toHaveBeenCalledOnce();
+    });
+
+    it('checks trust on the replacement before calling its service', async () => {
+      const { runtime, reload } = createTestRuntime();
+      const registry = createSingleWorkspaceRegistry(runtime);
+      const app = createTestApp(runtime, registry);
+      app.locals['requestTrustReconcile'] = async () => {
+        await Promise.resolve();
+        registry.beginReplacement(registry.primaryEntry, 'revoked');
+        registry.activateReplacement(
+          registry.primaryEntry,
+          { ...runtime, trusted: false },
+          'revoked',
+        );
+      };
+      const response = await request(app).post(route).send({});
+      expect(response.status).toBe(403);
+      expect(reload).not.toHaveBeenCalled();
+    });
+
+    it('bounds the wait and never dispatches a late reload', async () => {
+      const { runtime, reload } = createTestRuntime();
+      const app = createTestApp(runtime);
+      const started = deferred();
+      const pending = deferred();
+      app.locals['requestTrustReconcile'] = () => {
+        started.resolve();
+        return pending.promise;
+      };
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const response = request(app)
+          .post(route)
+          .send({})
+          .then((r) => r);
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(5_000);
+        const result = await response;
+        expect(result.status).toBe(503);
+        expect(result.headers['retry-after']).toBe('1');
+        pending.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(reload).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  },
+);
 
 describe('workspace-qualified lifecycle routes', () => {
   it('reconciles trust on reload but not on init', async () => {
