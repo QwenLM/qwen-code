@@ -192,8 +192,8 @@ describe('registerSessionForegroundRecovery', () => {
     }
   });
 
-  it('rebuilds a live stream after an offline -> online transition even within the 20s window', () => {
-    setNavigatorOnLine(true);
+  it('rebuilds a live stream after an offline -> online transition even within the 20s window, but does not misclassify navigator.onLine=false without an offline event', () => {
+    setNavigatorOnLine(false);
     setVisibilityState('visible');
     let clock = 10_000;
     const parentCtrl = new AbortController();
@@ -218,7 +218,14 @@ describe('registerSessionForegroundRecovery', () => {
     });
 
     try {
-      setNavigatorOnLine(false);
+      // No `offline` event occurred despite navigator.onLine=false (e.g. loopback netns);
+      // a spurious `online` within 20s must leave the healthy stream untouched.
+      clock += 3_000;
+      window.dispatchEvent(new Event('online'));
+      expect(eventStream.restartRequested).toBe(false);
+      expect(eventStream.controller.signal.aborted).toBe(false);
+
+      // A genuine `offline` -> `online` transition rebuilds immediately even within 20s.
       window.dispatchEvent(new Event('offline'));
       clock += 3_000;
       setNavigatorOnLine(true);

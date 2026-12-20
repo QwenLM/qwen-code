@@ -646,10 +646,10 @@ export function registerSessionForegroundRecovery(
   const staleThresholdMs =
     opts.staleThresholdMs ?? DEFAULT_FOREGROUND_SSE_STALE_THRESHOLD_MS;
   const now = opts.now ?? Date.now;
-  let sawOffline =
-    typeof navigator !== 'undefined' &&
-    typeof navigator.onLine === 'boolean' &&
-    navigator.onLine === false;
+  // Driven solely by real browser `offline` events so loopback-only netns
+  // (where `navigator.onLine === false`) does not falsely mark healthy streams
+  // as having gone offline.
+  let sawOffline = false;
 
   const handleResume = (source: 'foreground' | 'online') => {
     if (opts.teardownRef?.current.pageHidden) return;

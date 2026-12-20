@@ -57,20 +57,26 @@ afterEach(() => {
 });
 
 describe('DaemonAvailability browser online/offline awareness', () => {
-  it('starts unavailable with offline reason when navigator.onLine is false and does not poll', async () => {
+  it('stays available and probes normally when navigator.onLine is false without an offline event (loopback netns regression)', async () => {
     vi.useFakeTimers();
     setNavigatorOnLine(false);
-    const native = vi.fn<typeof fetch>();
+    const native = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(health())
+      .mockResolvedValueOnce(capabilities(['loopback-ok']));
     const connection = connectionWith(native);
 
-    expect(connection.getSnapshot()).toBe('unavailable');
-    expect(connection.getReason()).toBe('offline');
+    expect(connection.getSnapshot()).toBe('available');
+    expect(connection.getReason()).toBeUndefined();
 
     await connection.check();
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(native).not.toHaveBeenCalled();
-    expect(connection.getSnapshot()).toBe('unavailable');
-    expect(connection.getReason()).toBe('offline');
+    expect(native.mock.calls.map(([u]) => u)).toEqual([
+      'https://daemon/health',
+      'https://daemon/capabilities',
+    ]);
+    expect(connection.getSnapshot()).toBe('available');
+    expect(connection.getReason()).toBeUndefined();
+    expect(connection.recoveredCapabilities?.features).toEqual(['loopback-ok']);
   });
 
   it('transitions to offline immediately, halts retry polling, aborts in-flight probes, and recovers immediately on online', async () => {
@@ -283,21 +289,47 @@ describe('DaemonAvailability anti-avalanche jitter protection', () => {
     expect(connection.getGeneration()).toBe(0);
   });
 
-  it('trips offline immediately when fetch TypeError happens while navigator.onLine is false', async () => {
-    setNavigatorOnLine(true);
-    const native = vi.fn<typeof fetch>();
+  it('trips offline without probing only after a real offline event, not from navigator.onLine alone', async () => {
+    setNavigatorOnLine(false);
+    const native = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(health())
+      .mockResolvedValueOnce(capabilities(['netns-healthy']));
     const connection = connectionWith(native);
     const wrapped = connection.wrapFetch(async () => {
-      setNavigatorOnLine(false);
       throw new TypeError('Failed to fetch');
     });
 
+    // Without an `offline` event, navigator.onLine=false must still probe and stay available.
     await expect(wrapped('https://daemon/goals')).rejects.toThrow(
       'Failed to fetch',
     );
+    await connection.check();
+    expect(connection.getSnapshot()).toBe('available');
+    expect(connection.getReason()).toBeUndefined();
+    expect(native).toHaveBeenCalledTimes(2);
+
+    // Once a real browser `offline` event fires, it transitions immediately to offline and stops probing.
+    native.mockClear();
+    window.dispatchEvent(new Event('offline'));
+    connection.reportFailure(new TypeError('Failed to fetch'));
+    await connection.check();
     expect(connection.getSnapshot()).toBe('unavailable');
     expect(connection.getReason()).toBe('offline');
     expect(native).not.toHaveBeenCalled();
+
+    // A manual check(true) that succeeds clears the latched offline state so subsequent checks work normally.
+    native
+      .mockResolvedValueOnce(health())
+      .mockResolvedValueOnce(capabilities(['manual-retry-ok']));
+    await connection.check(true);
+    expect(connection.getSnapshot()).toBe('available');
+    expect(connection.getReason()).toBeUndefined();
+    native.mockClear();
+    native.mockResolvedValueOnce(health());
+    await connection.check();
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(connection.getSnapshot()).toBe('available');
   });
 });
 

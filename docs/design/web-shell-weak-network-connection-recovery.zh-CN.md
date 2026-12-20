@@ -64,7 +64,7 @@
 
 - **`packages/web-shell/client/daemon/availability.ts` 与 `availability-context.tsx`**：
   - 保持 `DaemonAvailabilityState = ServiceAvailabilityState` 不变；新增 `export type DaemonUnavailableReason = 'offline' | 'unreachable' | 'auth-required'`、只读 `getReason(): DaemonUnavailableReason | undefined` 以及 `useDaemonAvailabilityReason()`（使用可选链 `controller?.getReason?.()` 保持对旧单测 mock 的 100% 兼容）。
-  - 做好浏览器全局对象（`navigator.onLine`、`window.addEventListener`）的 SSR/非浏览器守卫；构造时若 `navigator.onLine === false`，直接以 `'unavailable'` + `'offline'` 初始化且不启轮询。支持 `{ autoAttachNetworkListeners: false }` 与幂等 `attachNetworkListeners()`，使 React 提供者（`DaemonWorkspaceProvider`）在同一个已提交的 `useEffect` 内完成监听注册与解绑，被 StrictMode 丢弃的渲染实例不会残留监听器或向旧地址发送凭据。
+  - 做好浏览器全局对象（`window.addEventListener`）的 SSR/非浏览器守卫；仅通过真实 `window` `'offline'`/`'online'` 事件维护 `private browserOffline = false`，不以实时 `navigator.onLine === false` 作为门控（在仅有 loopback 的隔离网络命名空间如 CI `bwrap --unshare-net` 或无默认公网路由的内网下 `navigator.onLine` 会报假阴性，尽管 `127.0.0.1` 完全可达）。支持 `{ autoAttachNetworkListeners: false }` 与幂等 `attachNetworkListeners()`，使 React 提供者（`DaemonWorkspaceProvider`）在同一个已提交的 `useEffect` 内完成监听注册与解绑，被 StrictMode 丢弃的渲染实例不会残留监听器或向旧地址发送凭据。
   - 收到 `window` `'offline'` 时：清理重试定时器、中止飞行探针（通过 `runProbeLeg` 同时覆盖响应头与完整 JSON 响应体读取）、切换为 `'unavailable'`（`'offline'`）并通知订阅者（即便之前已是 `'unavailable'` / `'unreachable'` 也会刷新横幅文案）；离线期间非手动 `check(false)` 直接返回，不发网络请求。
   - 收到 `window` `'online'` 时：清理重试定时器、重置 `attempt = 0`；若当前 `state !== 'available'` 则立刻执行 `check(true)`（若旧网卡上的慢探针仍在飞——包括卡在部分响应体读取——中止旧探针并置 `reprobeImmediate = true` 让 `finally` 立即发起新探针；若原探针已先成功恢复则清零 `reprobeImmediate` 避免多余探针）。
   - 在 `dispose()` 与 `attachNetworkListeners()` 返回的清理函数中均解绑两个 `window` 监听器。
@@ -73,7 +73,7 @@
 
 ### 4.3 弱网防误杀、阶梯探针超时与单跳 `/health`
 
-- **在线瞬态失败先探测再熔断**：在 `reportFailure()` 中，若 `isBrowserOffline()` 为真则直接进入 `'unavailable'`（`'offline'`）；否则对 `TypeError`、`TimeoutError`、`DaemonSseIdleTimeoutError`、`': network request failed'` 以及 HTTP `401/502/503/504` 均仅发起一次去重健康探针（`runCheck(false, failure?.status === 401)`），探针确认期间保持全局 `'available'`，仅在探针失败后转入 `'unavailable'`（`'unreachable'`）。显式 `DaemonTransportClosedError` 仍保持同步熔断语义。
+- **在线瞬态失败先探测再熔断**：在 `reportFailure()` 中，若 `this.browserOffline` 为真（由真实浏览器 `'offline'` 事件置位）则直接进入 `'unavailable'`（`'offline'`）；否则对 `TypeError`、`TimeoutError`、`DaemonSseIdleTimeoutError`、`': network request failed'` 以及 HTTP `401/502/503/504` 均仅发起一次去重健康探针（`runCheck(false, failure?.status === 401)`），探针确认期间保持全局 `'available'`，仅在探针失败后转入 `'unavailable'`（`'unreachable'`）。显式 `DaemonTransportClosedError` 仍保持同步熔断语义。
 - **阶梯探针超时**：将硬编码 `5_000ms` 替换为 `DEFAULT_PROBE_TIMEOUTS_MS = [6_000, 10_000, 15_000] as const`（支持可选构造参数 `options?: DaemonAvailabilityOptions` 覆盖），按失败轮次 `this.attempt` 递增，恢复成功或收到 `online` 后回落首档。
 - **单跳 `GET /health` 确认**：当 `state === 'available'`、此前已持有有效 `recoveredCapabilities`、且本次既非 `immediate` 也非 `requireCapabilities`（HTTP 401）时，`runProbe()` 仅执行单跳 `GET /health`、跳过 `GET /capabilities`（状态与原因均未变化时不无谓触发订阅者通知）。首次探针、从 `'unavailable'`/`'auth-required'` 恢复、显式 `check(true)` 以及 HTTP 401 诊断（含单跳飞行期间并发收到 401 时经 `pendingFullProbe` 就地升级）均执行完整两跳（并保留 `If-None-Match` ETag 304 复用），确保 `DaemonWorkspaceProvider` 始终拿到最新 `recoveredCapabilities`。
 
@@ -113,7 +113,7 @@
   - 单跳 `/health` 飞行期间若并发收到 401，置 `pendingFullProbe = true` 在同一探针完成 `/health` 后继续执行 `/capabilities`，防止免认证的 `/health` 200 吞掉认证失效。
   - 恢复回调 `publish('available')` 执行期间若监听者同步触发新失败，通过 `probeSettling` 置 `recheckRequested = true`，在 `finally` 中立即补发复检。
   - `online` 事件恰在探针已成功恢复时到达会清零 `reprobeImmediate = false`，避免多发一次冗余 `check(true)`。
-- **`navigator.onLine` 假阴性逃生口**：部分 WebView 或 VPN 切换下 `navigator.onLine` 可能误报 `false`；横幅保留「重试连接」按钮（`check(true)`），允许用户主动绕过离线短路执行一次真实探活。
+- **仅回环网络命名空间与 `navigator.onLine` 假阴性**：在仅含 `lo` 的隔离网络命名空间（如 CI `bwrap --unshare-net`）、部分 WebView 或无默认路由内网中，`navigator.onLine` 会恒报 `false` 而 `127.0.0.1` 完全可达。因此可用性状态机与前台恢复均忽略实时 `navigator.onLine`，仅信赖真实 `offline`/`online` 事件；横幅仍保留「重试连接」按钮（`check(true)`）允许用户在 `offline` 事件后主动发起一次真实探活。
 - **大文件与测试行数门禁**：`DaemonSessionProvider.tsx` 与 `DaemonClient.ts` 均超过 5,000 行超大文件门槛（硬限制净增 ≤ 30 行）。新增会话恢复逻辑全部抽入 `session-event-stream.ts`，将 `DaemonSessionProvider.tsx` 控制在 +20/-2 行、`DaemonClient.ts` 控制在 +6 行；新增单测拆分至独立兄弟文件（均 < 850 行）。
 
 ## 7. 验证计划与验收标准

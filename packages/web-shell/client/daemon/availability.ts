@@ -91,14 +91,6 @@ export function registerDaemonAvailability(
 // operator patience is worse than re-probing a little early.
 const MAX_RETRY_AFTER_MS = 30_000;
 
-function isBrowserOffline(): boolean {
-  return (
-    typeof navigator !== 'undefined' &&
-    typeof navigator.onLine === 'boolean' &&
-    navigator.onLine === false
-  );
-}
-
 function retryAfterMsFrom(response: Response): number | undefined {
   const header = response.headers.get('retry-after');
   if (!header) return undefined;
@@ -130,6 +122,11 @@ export class DaemonAvailability implements ServiceAvailabilityController {
   private readonly probeTimeoutsMs: readonly number[];
   private removeNetworkListeners: () => void = () => {};
   private networkListenersAttached = false;
+  // Driven exclusively by browser `offline`/`online` events. Live
+  // `navigator.onLine` reports `false` inside loopback-only netns (such as
+  // `bwrap --unshare-net`) and LANs without a default route even while
+  // 127.0.0.1 is reachable, so it must never gate availability or probes.
+  private browserOffline = false;
   recoveredCapabilities?: DaemonCapabilities;
 
   constructor(
@@ -144,10 +141,6 @@ export class DaemonAvailability implements ServiceAvailabilityController {
     this.probeTimeoutsMs = options?.probeTimeoutsMs?.length
       ? options.probeTimeoutsMs
       : DEFAULT_PROBE_TIMEOUTS_MS;
-    if (isBrowserOffline()) {
-      this.state = 'unavailable';
-      this.reason = 'offline';
-    }
     if (options?.autoAttachNetworkListeners !== false) {
       this.attachNetworkListeners();
     }
@@ -174,12 +167,6 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         window.removeEventListener('online', this.handleBrowserOnline);
         this.removeNetworkListeners = () => {};
       };
-      // Reconcile any offline/online transition between render and commit.
-      if (isBrowserOffline()) {
-        this.handleBrowserOffline();
-      } else if (this.state === 'unavailable' && this.reason === 'offline') {
-        this.handleBrowserOnline();
-      }
     }
     return () => {
       this.removeNetworkListeners();
@@ -197,6 +184,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
 
   private handleBrowserOffline = (): void => {
     if (this.disposed) return;
+    this.browserOffline = true;
     clearTimeout(this.timer);
     this.timer = undefined;
     this.reprobeImmediate = false;
@@ -207,7 +195,8 @@ export class DaemonAvailability implements ServiceAvailabilityController {
   };
 
   private handleBrowserOnline = (): void => {
-    if (this.disposed || isBrowserOffline()) return;
+    if (this.disposed) return;
+    this.browserOffline = false;
     clearTimeout(this.timer);
     this.timer = undefined;
     this.attempt = 0;
@@ -300,7 +289,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
     }
     if (failure?.name === 'DaemonTransportClosedError') {
       if (this.state === 'available') {
-        if (isBrowserOffline()) {
+        if (this.browserOffline) {
           this.publish('unavailable', 'offline');
         } else {
           this.publish('unavailable', 'unreachable');
@@ -316,7 +305,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
       failure?.message?.endsWith(': network request failed') ||
       [401, 502, 503, 504].includes(failure?.status ?? 0);
     if (!isTransientFailure || this.state !== 'available') return;
-    if (isBrowserOffline()) {
+    if (this.browserOffline) {
       this.publish('unavailable', 'offline');
       return;
     }
@@ -428,7 +417,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
     requireCapabilities: boolean,
   ): Promise<void> {
     if (this.disposed) return Promise.resolve();
-    if (!immediate && isBrowserOffline()) {
+    if (!immediate && this.browserOffline) {
       clearTimeout(this.timer);
       this.timer = undefined;
       this.publish('unavailable', 'offline');
@@ -546,6 +535,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         this.recoveredCapabilities === undefined;
       this.pendingFullProbe = false;
       if (!needsCapabilities) {
+        this.browserOffline = false;
         this.attempt = 0;
         this.reprobeImmediate = false;
         this.probeSettling = true;
@@ -622,6 +612,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
       );
       if (!capabilities || !isCurrent()) return;
       this.recoveredCapabilities = capabilities;
+      this.browserOffline = false;
       this.attempt = 0;
       this.reprobeImmediate = false;
       this.probeSettling = true;
@@ -632,7 +623,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
       if (!isCurrent()) return;
       if (!authenticated) {
         this.publish('auth-required', 'auth-required');
-      } else if (isBrowserOffline()) {
+      } else if (this.browserOffline) {
         this.publish('unavailable', 'offline');
       } else {
         this.publish('unavailable', 'unreachable');
@@ -652,7 +643,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
       this.recheckRequested = false;
       const pendingFull = this.pendingFullProbe;
       this.pendingFullProbe = false;
-      if (!this.disposed && !isBrowserOffline()) {
+      if (!this.disposed && !this.browserOffline) {
         if (reprobeImmediate) {
           void this.check(true);
         } else if (superseded || recheck) {
@@ -667,6 +658,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
   dispose() {
     this.disposed = true;
     this.removeNetworkListeners();
+    this.browserOffline = false;
     this.state = 'unavailable';
     this.reason = undefined;
     this.capabilitiesEtag = undefined;
