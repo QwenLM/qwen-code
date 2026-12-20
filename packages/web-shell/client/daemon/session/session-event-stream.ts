@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import type { DaemonSessionClient } from '@qwen-code/sdk/daemon';
 import { findDaemonAvailability } from '../availability.js';
 import { delay, getReconnectDelayMs } from '../timing.js';
@@ -19,6 +27,7 @@ export interface SessionEventStreamHandle {
   sessionId: string;
   controller: AbortController;
   restartRequested: boolean;
+  suspended?: boolean;
 }
 
 export function isSessionEventStreamLive(
@@ -134,6 +143,7 @@ export function abortSessionEventStream(opts: {
 export interface SessionEndpoint {
   baseUrl: string | undefined;
   token: string | undefined;
+  fetch?: typeof globalThis.fetch;
 }
 
 export interface SessionPageHideState {
@@ -146,11 +156,13 @@ export interface SessionPageHideState {
   pageHidden: boolean;
   baseUrl: string | undefined;
   token: string | undefined;
+  fetch: typeof globalThis.fetch | undefined;
 }
 
 export function createSessionPageHideState(
   baseUrl: string | undefined,
   token: string | undefined,
+  fetch?: typeof globalThis.fetch,
 ): SessionPageHideState {
   return {
     effectAbort: undefined,
@@ -159,6 +171,7 @@ export function createSessionPageHideState(
     pageHidden: false,
     baseUrl,
     token,
+    fetch,
   };
 }
 
@@ -181,6 +194,7 @@ function resolveSessionEndpoint(
     state.sessionEndpoints.get(session) ?? {
       baseUrl: state.baseUrl,
       token: state.token,
+      fetch: state.fetch,
     }
   );
 }
@@ -240,7 +254,11 @@ export function createSessionEventStreamControls(opts: {
     // by that POST belongs to the endpoint that issued it.
     beginSessionCreate: () => {
       const state = opts.teardownRef.current;
-      const endpoint = { baseUrl: state.baseUrl, token: state.token };
+      const endpoint = {
+        baseUrl: state.baseUrl,
+        token: state.token,
+        fetch: state.fetch,
+      };
       return (session: DetachableDaemonSession) => {
         rememberSessionEndpoint(state, session, endpoint);
       };
@@ -265,6 +283,7 @@ export function detachDaemonSessionBestEffort(opts: {
   adapterOwnedSessions: WeakSet<DaemonSessionClient>;
   baseUrl: string | undefined;
   token: string | undefined;
+  fetch?: typeof globalThis.fetch;
   warnOnFailure?: boolean;
   keepalive?: boolean;
 }): void {
@@ -273,6 +292,7 @@ export function detachDaemonSessionBestEffort(opts: {
     adapterOwnedSessions,
     baseUrl,
     token,
+    fetch,
     warnOnFailure,
     keepalive,
   } = opts;
@@ -298,6 +318,7 @@ export function detachDaemonSessionBestEffort(opts: {
     sessionId: session.sessionId,
     clientId: session.clientId,
     keepalive,
+    fetch,
   }).catch((err) => {
     if (!warnOnFailure) return;
     const state = findDaemonAvailability(baseUrl, token)?.getSnapshot();
@@ -333,6 +354,7 @@ export function createInFlightSessionGuard(
   endpoint: SessionEndpoint = {
     baseUrl: teardown.baseUrl,
     token: teardown.token,
+    fetch: teardown.fetch,
   },
 ) {
   let owned: DaemonSessionClient | undefined;
@@ -357,6 +379,7 @@ export function createInFlightSessionGuard(
         adapterOwnedSessions,
         baseUrl: (recordedEndpoint ?? endpoint).baseUrl,
         token: (recordedEndpoint ?? endpoint).token,
+        fetch: (recordedEndpoint ?? endpoint).fetch,
         warnOnFailure: true,
         keepalive: teardown.pageHidden,
       });
@@ -429,6 +452,7 @@ export function registerSessionPageHideRelease(opts: {
         adapterOwnedSessions: opts.adapterOwnedSessions,
         baseUrl: endpoint.baseUrl,
         token: endpoint.token,
+        fetch: endpoint.fetch,
         keepalive: true,
       });
     }
@@ -461,7 +485,13 @@ export function useSessionPageHideRelease(opts: {
   useEffect(() => {
     opts.teardownRef.current.baseUrl = opts.endpoint.baseUrl;
     opts.teardownRef.current.token = opts.endpoint.token;
-  }, [opts.teardownRef, opts.endpoint.baseUrl, opts.endpoint.token]);
+    opts.teardownRef.current.fetch = opts.endpoint.fetch;
+  }, [
+    opts.teardownRef,
+    opts.endpoint.baseUrl,
+    opts.endpoint.token,
+    opts.endpoint.fetch,
+  ]);
   useEffect(() => registerSessionPageHideRelease(optsRef.current), []);
 }
 
@@ -537,8 +567,125 @@ export function useSessionPageHideTeardown(
   opts: Omit<Parameters<typeof useSessionPageHideRelease>[0], 'teardownRef'>,
 ): { current: SessionPageHideState } {
   const teardownRef = useRef<SessionPageHideState>(
-    createSessionPageHideState(opts.endpoint.baseUrl, opts.endpoint.token),
+    createSessionPageHideState(
+      opts.endpoint.baseUrl,
+      opts.endpoint.token,
+      opts.endpoint.fetch,
+    ),
   );
   useSessionPageHideRelease({ ...opts, teardownRef });
   return teardownRef;
+}
+
+export interface SessionEventStreamSuspension {
+  isSuspended(): boolean;
+  setContextSuspended(suspended: boolean): void;
+  waitWhileSuspended(signal: AbortSignal): Promise<void>;
+}
+
+const DaemonSessionEventStreamSuspensionContext = createContext<
+  ((suspended: boolean) => void) | undefined
+>(undefined);
+
+export const DaemonSessionEventStreamSuspensionProvider =
+  DaemonSessionEventStreamSuspensionContext.Provider;
+
+/**
+ * Ask the enclosing `DaemonSessionProvider` to pause its SSE stream while
+ * preserving the attached session handle, transcript store, and `Last-Event-ID`
+ * cursor. Safe no-op when rendered outside a `DaemonSessionProvider`.
+ */
+export function useSuspendDaemonSessionEventStream(suspended: boolean): void {
+  const setSuspended = useContext(DaemonSessionEventStreamSuspensionContext);
+  useEffect(() => {
+    setSuspended?.(suspended);
+  }, [setSuspended, suspended]);
+  useEffect(
+    () => () => {
+      setSuspended?.(false);
+    },
+    [setSuspended],
+  );
+}
+
+export function createSessionEventStreamSuspension(eventStreamRef: {
+  current: SessionEventStreamHandle | undefined;
+}): SessionEventStreamSuspension {
+  let contextSuspended = false;
+  const waiters = new Set<() => void>();
+
+  return {
+    isSuspended() {
+      return contextSuspended;
+    },
+    setContextSuspended(next: boolean) {
+      if (next === contextSuspended) return;
+      contextSuspended = next;
+      if (next) {
+        const active = eventStreamRef.current;
+        if (active) {
+          active.suspended = true;
+          active.controller.abort();
+        }
+        return;
+      }
+      for (const wake of waiters) {
+        wake();
+      }
+      waiters.clear();
+    },
+    waitWhileSuspended(signal: AbortSignal): Promise<void> {
+      if (!contextSuspended || signal.aborted) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        const done = () => {
+          waiters.delete(done);
+          signal.removeEventListener('abort', done);
+          resolve();
+        };
+        waiters.add(done);
+        signal.addEventListener('abort', done, { once: true });
+      });
+    },
+  };
+}
+
+export function useSessionEventStreamSuspension(
+  eventStreamRef: { current: SessionEventStreamHandle | undefined },
+  suspensionRef: { current: SessionEventStreamSuspension | undefined },
+): (suspended: boolean) => void {
+  if (!suspensionRef.current) {
+    suspensionRef.current = createSessionEventStreamSuspension(eventStreamRef);
+  }
+  return useCallback(
+    (next: boolean) => {
+      suspensionRef.current?.setContextSuspended(next);
+    },
+    [suspensionRef],
+  );
+}
+
+export function bindSessionEventStream(
+  sessionId: string,
+  parentSignal: AbortSignal,
+  eventStreamRef: { current: SessionEventStreamHandle | undefined },
+): {
+  eventStream: SessionEventStreamHandle;
+  removeProviderAbortListener: () => void;
+} {
+  const controller = new AbortController();
+  const eventStream: SessionEventStreamHandle = {
+    sessionId,
+    controller,
+    restartRequested: false,
+  };
+  eventStreamRef.current = eventStream;
+  const abortEventStream = () => controller.abort(parentSignal.reason);
+  parentSignal.addEventListener('abort', abortEventStream, { once: true });
+  return {
+    eventStream,
+    removeProviderAbortListener: () =>
+      parentSignal.removeEventListener('abort', abortEventStream),
+  };
 }

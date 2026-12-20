@@ -26,7 +26,9 @@ import {
 const { writeStderrLine } = vi.hoisted(() => ({
   writeStderrLine: vi.fn(),
 }));
-vi.mock('../utils/stdioHelpers.js', () => ({ writeStderrLine }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine,
+}));
 
 /** Synthetic request whose socket resolves to the tagged listener. */
 function reqOn(kind: 'primary' | 'local-control' | 'remote-access'): Request {

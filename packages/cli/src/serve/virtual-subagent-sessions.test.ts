@@ -8,11 +8,10 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  getSubagentSessionDir,
-  Storage,
-  type ChatRecord,
-} from '@qwen-code/qwen-code-core';
+import type { ChatRecord } from '@qwen-code/qwen-code-core';
+import { getSubagentSessionDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { slimToolResultDisplay } from '@qwen-code/qwen-code-core/utils/tool-result-display-envelope.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 import {
@@ -776,17 +775,24 @@ describe('VirtualSubagentSessions', () => {
         ...record('result', null, 'user', ''),
         sessionId: parentSessionId,
         type: 'tool_result',
-        toolCallResult: {
+        toolCallResult: slimToolResultDisplay({
           callId: toolCallId,
           status: 'success',
           resultDisplay: {
             type: 'task_execution',
             status: 'running',
+            result: 'r'.repeat(10_000),
             executionSummary: { totalTokens: 999 },
           },
-        },
+        }),
       })}\n`,
     );
+    expect(
+      await fs.readFile(
+        path.join(projectDir, 'chats', `${parentSessionId}.jsonl`),
+        'utf8',
+      ),
+    ).toContain('$qwenDisplayEnvelope');
     await fs.writeFile(
       outputFile,
       `${JSON.stringify(record('child', null, 'user', 'task'))}\n`,

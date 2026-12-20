@@ -17,11 +17,12 @@ import * as nodeConstants from 'node:constants';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { execFileSync } from 'node:child_process';
 import { Storage } from '../config/storage.js';
 import * as debugLogger from './debugLogger.js';
 import {
+  JsonlTooLargeError,
   _getFileLockCountForTest,
   _recoverObjectsFromLine,
   _resetEnsuredDirsCacheForTest,
@@ -2185,5 +2186,49 @@ describe('writeLine / writeLineSync / write', () => {
     const nested = path.join(tmpRoot, 'a', 'b', 'c', 'file.jsonl');
     write(nested, [{ x: 1 }]);
     expect(fs.readFileSync(nested, 'utf-8')).toBe('{"x":1}\n');
+  });
+
+  it('read() enforces maxBytes boundaries via streaming without buffering', async () => {
+    const file = tmpPath('bounded-cap');
+    const payload = '{"v":1}\n{"v":2}\n{"v":3}\n';
+    fs.writeFileSync(file, payload, 'utf8');
+    const exactBytes = Buffer.byteLength(payload, 'utf8');
+    const fromSpy = vi.spyOn(Readable, 'from');
+    const concatSpy = vi.spyOn(Buffer, 'concat');
+    try {
+      await expect(read(file, { maxBytes: exactBytes })).resolves.toEqual([
+        { v: 1 },
+        { v: 2 },
+        { v: 3 },
+      ]);
+      // Must throw JsonlTooLargeError even when throwOnNonEnoentError is false.
+      await expect(
+        read(file, {
+          maxBytes: exactBytes - 1,
+          throwOnNonEnoentError: false,
+        }),
+      ).rejects.toBeInstanceOf(JsonlTooLargeError);
+
+      // Multi-chunk (> 64 KiB) oversize rejects without aggregating chunks.
+      const largeFile = tmpPath('bounded-multichunk');
+      const chunkLine = `${JSON.stringify({ pad: 'a'.repeat(4000) })}\n`;
+      fs.writeFileSync(largeFile, chunkLine.repeat(25), 'utf8');
+      await expect(
+        read(largeFile, {
+          maxBytes: 70 * 1024,
+          throwOnNonEnoentError: false,
+        }),
+      ).rejects.toBeInstanceOf(JsonlTooLargeError);
+
+      // Missing file with maxBytes still resolves empty cleanly.
+      await expect(
+        read(tmpPath('bounded-missing'), { maxBytes: 1024 }),
+      ).resolves.toEqual([]);
+      expect(fromSpy).not.toHaveBeenCalled();
+      expect(concatSpy).not.toHaveBeenCalled();
+    } finally {
+      fromSpy.mockRestore();
+      concatSpy.mockRestore();
+    }
   });
 });

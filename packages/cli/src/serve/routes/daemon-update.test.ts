@@ -28,23 +28,8 @@ const mocks = vi.hoisted(() => ({
   cleanupNpm: vi.fn(),
   restart: vi.fn(),
 }));
-vi.mock('../../ui/utils/updateCheck.js', () => ({
-  checkForUpdatesDetailed: mocks.check,
-  describeUpdateCheckFailure: () => 'registry unreachable',
-}));
-vi.mock('../../config/settings.js', () => ({ loadSettings: mocks.settings }));
-vi.mock('../../utils/installationInfo.js', () => ({
-  getInstallationInfo: mocks.installation,
-  PackageManager: { NPM: 'npm', PNPM: 'pnpm', YARN: 'yarn', BUN: 'bun' },
-  formatUpdateInstructions: () => ['npm install -g @qwen-code/qwen-code@2.0.0'],
-}));
-vi.mock('../../ui/standalone-update.js', () => ({
-  prepareStandaloneUpdate: mocks.standalone,
-}));
-vi.mock('../../utils/managed-npm-update.js', () => ({
-  stageManagedNpmUpdate: mocks.npm,
-  activateManagedNpmUpdate: mocks.activateNpm,
-  cleanupManagedNpmUpdate: mocks.cleanupNpm,
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
+  loadSettings: mocks.settings,
 }));
 
 const available = {
@@ -92,6 +77,26 @@ async function makeApp(
     onRequest?: (req: express.Request) => void;
   } = {},
 ) {
+  const { setServeHost } = await import('@qwen-code/serve/host.js');
+  setServeHost({
+    getVersion: async () => '1.0.0',
+    selfUpdate: {
+      checkForUpdatesDetailed: mocks.check,
+      describeUpdateCheckFailure: () => 'registry unreachable',
+      getInstallationInfo: (...args) => mocks.installation(...args),
+      formatUpdateInstructions: () => [
+        'npm install -g @qwen-code/qwen-code@2.0.0',
+      ],
+      prepareStandaloneUpdate: mocks.standalone,
+      stageManagedNpmUpdate: async (latestVersion, launcher) => {
+        const staged = await mocks.npm(latestVersion, launcher);
+        return {
+          activate: () => mocks.activateNpm(staged, latestVersion, launcher),
+          cleanup: () => mocks.cleanupNpm(staged),
+        };
+      },
+    },
+  });
   const { registerDaemonUpdateRoutes } = await import('./daemon-update.js');
   const app = express();
   const credentials = new CredentialStore(options.token);

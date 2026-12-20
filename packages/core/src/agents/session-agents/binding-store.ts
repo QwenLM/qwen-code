@@ -63,6 +63,7 @@ const TERMINAL_RUN_STATUSES: ReadonlySet<SessionAgentRunStatus> = new Set([
   'failed',
   'cancelled',
   'offline',
+  'indeterminate',
 ]);
 
 /** Statuses in which a native session is being driven for this run. */
