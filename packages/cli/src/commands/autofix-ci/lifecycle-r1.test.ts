@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCleanup, runPrepare, runPublish } from './lifecycle.js';
 import type { CiGuardProvider } from './provider.js';
 import { autofixCiPaths, readCiState } from './state.js';
+import type { CiGuardConfig } from './types.js';
 
 function gitIn(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -114,6 +115,41 @@ function makeProvider(
   };
 }
 
+async function prepareFix(
+  repo: ReturnType<typeof setupRepo>,
+  provider: CiGuardProvider,
+) {
+  const prepared = await runPrepare({
+    cwd: repo.cloneDir,
+    repo: 'acme/demo',
+    branch: 'main',
+    provider,
+  });
+  writeFileSync(
+    join(prepared.worktreePath, 'calc.js'),
+    'export const add = (a, b) => a + b;\n',
+  );
+  gitIn(prepared.worktreePath, 'add', 'calc.js');
+  gitIn(prepared.worktreePath, 'commit', '-m', 'fix add');
+  return prepared;
+}
+
+function publishFix(
+  repo: ReturnType<typeof setupRepo>,
+  provider: CiGuardProvider,
+  configOverrides?: Partial<CiGuardConfig>,
+) {
+  return runPublish({
+    cwd: repo.cloneDir,
+    repo: 'acme/demo',
+    branch: 'main',
+    reproCommand: 'node -e "process.exit(0)"',
+    verifyCommand: 'node -e "process.exit(0)"',
+    provider,
+    configOverrides,
+  });
+}
+
 const tempRoots: string[] = [];
 afterEach(() => {
   for (const dir of tempRoots.splice(0)) {
@@ -149,33 +185,9 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     const repo = setupRepo();
     tempRoots.push(repo.root);
     const provider = makeProvider(repo.brokenSha);
-    const prepared = await runPrepare({
-      cwd: repo.cloneDir,
-      repo: 'acme/demo',
-      branch: 'main',
-      provider,
-    });
-    writeFileSync(
-      join(prepared.worktreePath, 'calc.js'),
-      'export const add = (a, b) => a + b;\n',
-    );
-    writeFileSync(
-      join(prepared.worktreePath, 'calc.test.js'),
-      'export const noop = true;\n',
-    );
-    gitIn(prepared.worktreePath, 'add', 'calc.js', 'calc.test.js');
-    gitIn(prepared.worktreePath, 'commit', '-m', 'fix add');
-
+    await prepareFix(repo, provider);
     await expect(
-      runPublish({
-        cwd: repo.cloneDir,
-        repo: 'acme/demo',
-        branch: 'main',
-        reproCommand: 'node -e "process.exit(0)"',
-        verifyCommand: 'node -e "process.exit(0)"',
-        configOverrides: { enabled: false },
-        provider,
-      }),
+      publishFix(repo, provider, { enabled: false }),
     ).rejects.toMatchObject({ code: 'invalid_config' });
   });
 
@@ -246,19 +258,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       `url.${forkBare}.insteadOf`,
       'https://github.com/alice/demo.git',
     );
-    const provider = makeProvider(repo.brokenSha);
-    const prepared = await runPrepare({
-      cwd: repo.cloneDir,
-      repo: 'acme/demo',
-      branch: 'main',
-      provider,
-    });
-    writeFileSync(
-      join(prepared.worktreePath, 'calc.js'),
-      'export const add = (a, b) => a + b;\n',
-    );
-    gitIn(prepared.worktreePath, 'add', 'calc.js');
-    gitIn(prepared.worktreePath, 'commit', '-m', 'fix add');
+    await prepareFix(repo, makeProvider(repo.brokenSha));
     const createDraftPr = vi.fn(
       async (_input: {
         headRef: string;
@@ -268,14 +268,10 @@ describe('autofix-ci R1 lifecycle regressions', () => {
         url: 'https://github.com/acme/demo/pull/90',
       }),
     );
-    const published = await runPublish({
-      cwd: repo.cloneDir,
-      repo: 'acme/demo',
-      branch: 'main',
-      reproCommand: 'node -e "process.exit(0)"',
-      verifyCommand: 'node -e "process.exit(0)"',
-      provider: makeProvider(repo.brokenSha, { createDraftPr }),
-    });
+    const published = await publishFix(
+      repo,
+      makeProvider(repo.brokenSha, { createDraftPr }),
+    );
     expect(published.pushRemote).toBe('origin');
     expect(createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
       `alice:${published.branchName}`,
@@ -313,18 +309,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       `url.${mirrorBare}.insteadOf`,
       'https://github.com/acme/mirror.git',
     );
-    const prepared = await runPrepare({
-      cwd: repo.cloneDir,
-      repo: 'acme/demo',
-      branch: 'main',
-      provider: makeProvider(repo.brokenSha),
-    });
-    writeFileSync(
-      join(prepared.worktreePath, 'calc.js'),
-      'export const add = (a, b) => a + b;\n',
-    );
-    gitIn(prepared.worktreePath, 'add', 'calc.js');
-    gitIn(prepared.worktreePath, 'commit', '-m', 'fix add');
+    await prepareFix(repo, makeProvider(repo.brokenSha));
     const createDraftPr = vi.fn(
       async (_input: {
         headRef: string;
@@ -334,19 +319,51 @@ describe('autofix-ci R1 lifecycle regressions', () => {
         url: 'https://github.com/acme/demo/pull/91',
       }),
     );
-    const published = await runPublish({
-      cwd: repo.cloneDir,
-      repo: 'acme/demo',
-      branch: 'main',
-      reproCommand: 'node -e "process.exit(0)"',
-      verifyCommand: 'node -e "process.exit(0)"',
-      provider: makeProvider(repo.brokenSha, { createDraftPr }),
-    });
+    const published = await publishFix(
+      repo,
+      makeProvider(repo.brokenSha, { createDraftPr }),
+    );
     expect(published.pushRemote).toBe('origin');
     expect(gitIn(mirrorBare, 'for-each-ref', 'refs/heads')).toBe('');
     expect(createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
       published.branchName,
     );
+  });
+
+  it('refuses publish on duplicate remote PR or max_open_prs_reached', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    const paths = autofixCiPaths(repo.cloneDir, 'main');
+    const sig12 = readCiState(paths.statePath)!.activeWorktree!.sig12;
+    const openPr = (number: number, sig: string) => ({
+      number,
+      title: 'x',
+      url: `https://github.com/acme/demo/pull/${number}`,
+      isDraft: true,
+      headRefName: `autofix-ci/main-${sig.slice(0, 8)}-1111111`,
+      baseRefName: 'main',
+      headRefOid: 'abc',
+      body: `body\n<!-- qwen-autofix-ci:v1 branch=main sig=${sig} run=501 -->`,
+    });
+    await expect(
+      publishFix(
+        repo,
+        makeProvider(repo.brokenSha, {
+          listOpenPrs: async () => [openPr(88, sig12)],
+        }),
+        { maxOpenFixPrs: 3 },
+      ),
+    ).rejects.toMatchObject({ code: 'duplicate_remote_pr' });
+    await expect(
+      publishFix(
+        repo,
+        makeProvider(repo.brokenSha, {
+          listOpenPrs: async () => [openPr(89, '000000000000')],
+        }),
+        { maxOpenFixPrs: 1 },
+      ),
+    ).rejects.toMatchObject({ code: 'max_open_prs_reached' });
   });
 
   it('prunes missing registered worktrees during cleanup', async () => {
