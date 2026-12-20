@@ -49,6 +49,43 @@ function pickDefaultMethod(
   return allowed[0];
 }
 
+function getDefaultCommitFields(
+  info: DaemonSessionPrMergeInfo | undefined,
+  method: DaemonSessionPrMergeMethod | undefined,
+): {
+  title: string;
+  message: string;
+  hasDefault: boolean;
+  messageTruncated: boolean;
+} {
+  if (!info?.defaultCommitMessages || !method || method === 'rebase') {
+    return {
+      title: '',
+      message: '',
+      hasDefault: false,
+      messageTruncated: false,
+    };
+  }
+  const entry =
+    method === 'squash'
+      ? info.defaultCommitMessages.squash
+      : info.defaultCommitMessages.merge;
+  if (!entry) {
+    return {
+      title: '',
+      message: '',
+      hasDefault: false,
+      messageTruncated: false,
+    };
+  }
+  return {
+    title: entry.title ?? '',
+    message: entry.message ?? '',
+    hasDefault: entry.title !== undefined || entry.message !== undefined,
+    messageTruncated: entry.messageTruncated === true,
+  };
+}
+
 export function MergePrDialog({
   open,
   onOpenChange,
@@ -65,6 +102,8 @@ export function MergePrDialog({
   >();
   const [commitTitle, setCommitTitle] = useState('');
   const [commitMessage, setCommitMessage] = useState('');
+  const [titleEdited, setTitleEdited] = useState(false);
+  const [messageEdited, setMessageEdited] = useState(false);
   const [busyAction, setBusyAction] = useState<
     'merge' | 'enable_auto_merge' | 'disable_auto_merge' | null
   >(null);
@@ -100,6 +139,11 @@ export function MergePrDialog({
           ? info.autoMergeRequest.mergeMethod
           : pickDefaultMethod(info.allowedMergeMethods);
       setSelectedMethod(preferred);
+      const defaults = getDefaultCommitFields(info, preferred);
+      setCommitTitle(defaults.title);
+      setCommitMessage(defaults.message);
+      setTitleEdited(false);
+      setMessageEdited(false);
     } catch (error) {
       if (!mountedRef.current || loadGenRef.current !== gen) return;
       setLoadError(extractPrActionErrorMessage(error));
@@ -124,6 +168,8 @@ export function MergePrDialog({
     setSelectedMethod(undefined);
     setCommitTitle('');
     setCommitMessage('');
+    setTitleEdited(false);
+    setMessageEdited(false);
     setSubmitError(undefined);
     void loadMergeInfo();
   }, [open, pr.url, loadMergeInfo]);
@@ -178,14 +224,50 @@ export function MergePrDialog({
   const canDisableAutoMerge =
     isOpenPr && data?.autoMergeRequest !== null && busyAction === null;
 
+  const handleSelectMethod = (method: DaemonSessionPrMergeMethod) => {
+    setSelectedMethod(method);
+    if (method === 'rebase') return;
+    const nextDefaults = getDefaultCommitFields(data, method);
+    if (!titleEdited) {
+      setCommitTitle(nextDefaults.title);
+    }
+    if (!messageEdited) {
+      setCommitMessage(nextDefaults.message);
+    }
+  };
+
+  const activeDefaults = getDefaultCommitFields(data, activeMethod);
   const trimmedTitle = commitTitle.trim();
   const trimmedMessage = commitMessage.trim();
+  const defaultTitleTrimmed = activeDefaults.title.trim();
+  const defaultMessageTrimmed = activeDefaults.message.trim();
+
+  const includeCommitTitle =
+    titleEdited &&
+    trimmedTitle.length > 0 &&
+    (!activeDefaults.hasDefault || trimmedTitle !== defaultTitleTrimmed);
+
+  let commitMessageOverride: string | undefined;
+  if (messageEdited) {
+    if (
+      activeDefaults.hasDefault &&
+      !activeDefaults.messageTruncated &&
+      trimmedMessage === defaultMessageTrimmed
+    ) {
+      commitMessageOverride = undefined;
+    } else if (trimmedMessage.length > 0) {
+      commitMessageOverride = trimmedMessage;
+    } else if (defaultMessageTrimmed.length > 0) {
+      commitMessageOverride = '';
+    }
+  }
+
   const commitOverrides =
     activeMethod && activeMethod !== 'rebase'
       ? {
-          ...(trimmedTitle.length > 0 ? { commitTitle: trimmedTitle } : {}),
-          ...(trimmedMessage.length > 0
-            ? { commitMessage: trimmedMessage }
+          ...(includeCommitTitle ? { commitTitle: trimmedTitle } : {}),
+          ...(commitMessageOverride !== undefined
+            ? { commitMessage: commitMessageOverride }
             : {}),
         }
       : {};
@@ -491,7 +573,7 @@ export function MergePrDialog({
                         disabled={busyAction !== null}
                         className="h-8 gap-1.5 px-2.5 text-xs max-md:min-h-11"
                         data-web-shell-merge-method={method}
-                        onClick={() => setSelectedMethod(method)}
+                        onClick={() => handleSelectMethod(method)}
                       >
                         {selected && (
                           <CheckCircle2Icon
@@ -523,7 +605,14 @@ export function MergePrDialog({
                     )}
                     className="h-9 rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     data-web-shell-merge-commit-title=""
-                    onChange={(event) => setCommitTitle(event.target.value)}
+                    onChange={(event) => {
+                      const nextValue = event.target.value;
+                      setCommitTitle(nextValue);
+                      setTitleEdited(
+                        !activeDefaults.hasDefault ||
+                          nextValue.trim() !== defaultTitleTrimmed,
+                      );
+                    }}
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-xs">
@@ -531,7 +620,7 @@ export function MergePrDialog({
                     {t('sidebar.sessionPrMergeCommitMessageLabel')}
                   </span>
                   <textarea
-                    rows={2}
+                    rows={commitMessage.includes('\n') ? 4 : 2}
                     value={commitMessage}
                     maxLength={COMMIT_MESSAGE_MAX}
                     disabled={busyAction !== null}
@@ -540,8 +629,24 @@ export function MergePrDialog({
                     )}
                     className="rounded-md border border-input bg-background p-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     data-web-shell-merge-commit-message=""
-                    onChange={(event) => setCommitMessage(event.target.value)}
+                    onChange={(event) => {
+                      const nextValue = event.target.value;
+                      setCommitMessage(nextValue);
+                      setMessageEdited(
+                        !activeDefaults.hasDefault ||
+                          activeDefaults.messageTruncated ||
+                          nextValue.trim() !== defaultMessageTrimmed,
+                      );
+                    }}
                   />
+                  {activeDefaults.messageTruncated && !messageEdited && (
+                    <span
+                      className="text-[11px] text-muted-foreground"
+                      data-web-shell-merge-commit-message-truncated=""
+                    >
+                      {t('sidebar.sessionPrMergeCommitMessageTruncatedHint')}
+                    </span>
+                  )}
                 </label>
               </div>
             )}

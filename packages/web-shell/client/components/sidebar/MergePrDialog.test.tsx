@@ -287,6 +287,191 @@ describe('MergePrDialog', () => {
     );
   });
 
+  it('pre-fills GitHub default commit title and description, switches on method change until edited, omits untouched defaults, and sends empty commitMessage when cleared', async () => {
+    const defaultCommitMessages = {
+      squash: {
+        title: 'feat(web-shell): add PR merge dialog (#42)',
+        message:
+          '* feat: initial commit\n\nCo-authored-by: Qwen-Coder <qwen@example.com>',
+      },
+      merge: {
+        title: 'Merge pull request #42 from wenshao/feat/pr-merge',
+        message: 'feat(web-shell): add PR merge dialog',
+      },
+    };
+
+    // 1) Pre-filled on load; switching methods updates unedited fields; untouched submit omits overrides.
+    const untouched = renderDialog({
+      mergeInfo: makeMergeInfo({ defaultCommitMessages }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const titleEl = untouched.portalRoot.querySelector<HTMLInputElement>(
+      '[data-web-shell-merge-commit-title]',
+    )!;
+    const msgEl = untouched.portalRoot.querySelector<HTMLTextAreaElement>(
+      '[data-web-shell-merge-commit-message]',
+    )!;
+    expect(titleEl.value).toBe('feat(web-shell): add PR merge dialog (#42)');
+    expect(msgEl.value).toBe(
+      '* feat: initial commit\n\nCo-authored-by: Qwen-Coder <qwen@example.com>',
+    );
+    expect(msgEl.rows).toBe(4);
+
+    // Editing title and reverting back to the default restores auto-sync on method switch.
+    act(() => {
+      setInputValue(titleEl, 'Temporary edit');
+      setInputValue(titleEl, 'feat(web-shell): add PR merge dialog (#42)');
+    });
+
+    // Switch to merge commit -> defaults switch automatically.
+    const mergeMethodBtn =
+      untouched.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-method="merge"]',
+      )!;
+    act(() => {
+      mergeMethodBtn.click();
+    });
+    expect(titleEl.value).toBe(
+      'Merge pull request #42 from wenshao/feat/pr-merge',
+    );
+    expect(msgEl.value).toBe('feat(web-shell): add PR merge dialog');
+    expect(msgEl.rows).toBe(2);
+
+    // Submitting without edits omits commitTitle and commitMessage.
+    const submitBtn = untouched.portalRoot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-merge-pr-submit]',
+    )!;
+    await act(async () => {
+      submitBtn.click();
+      await Promise.resolve();
+    });
+    expect(untouched.handlers.merge).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 42 }),
+      { method: 'merge', expectedHeadSha: headSha },
+    );
+
+    // 2) Manual title edit is preserved across method switch while untouched message updates;
+    //    clearing a non-empty pre-filled description explicitly sends commitMessage: ''.
+    const edited = renderDialog({
+      mergeInfo: makeMergeInfo({ defaultCommitMessages }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const editedTitle = edited.portalRoot.querySelector<HTMLInputElement>(
+      '[data-web-shell-merge-commit-title]',
+    )!;
+    const editedMsg = edited.portalRoot.querySelector<HTMLTextAreaElement>(
+      '[data-web-shell-merge-commit-message]',
+    )!;
+    act(() => {
+      setInputValue(editedTitle, 'Custom headline');
+    });
+    act(() => {
+      edited.portalRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-merge-method="merge"]',
+        )!
+        .click();
+    });
+    expect(editedTitle.value).toBe('Custom headline');
+    expect(editedMsg.value).toBe('feat(web-shell): add PR merge dialog');
+
+    act(() => {
+      setInputValue(editedMsg, '');
+    });
+    await act(async () => {
+      edited.portalRoot
+        .querySelector<HTMLButtonElement>('[data-web-shell-merge-pr-submit]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(edited.handlers.merge).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 42 }),
+      {
+        method: 'merge',
+        expectedHeadSha: headSha,
+        commitTitle: 'Custom headline',
+        commitMessage: '',
+      },
+    );
+
+    // 3) Truncated preview shows hint, omits commitMessage when untouched, and hides hint once edited.
+    const truncated = renderDialog({
+      mergeInfo: makeMergeInfo({
+        defaultCommitMessages: {
+          squash: {
+            title: 'feat: huge PR (#42)',
+            message: 'x'.repeat(4000),
+            messageTruncated: true,
+          },
+        },
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      truncated.portalRoot.querySelector(
+        '[data-web-shell-merge-commit-message-truncated]',
+      ),
+    ).not.toBeNull();
+    await act(async () => {
+      truncated.portalRoot
+        .querySelector<HTMLButtonElement>('[data-web-shell-merge-pr-submit]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(truncated.handlers.merge).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 42 }),
+      { method: 'squash', expectedHeadSha: headSha },
+    );
+
+    const truncatedEdit = renderDialog({
+      mergeInfo: makeMergeInfo({
+        defaultCommitMessages: {
+          squash: {
+            title: 'feat: huge PR (#42)',
+            message: 'x'.repeat(4000),
+            messageTruncated: true,
+          },
+        },
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      setInputValue(
+        truncatedEdit.portalRoot.querySelector<HTMLTextAreaElement>(
+          '[data-web-shell-merge-commit-message]',
+        )!,
+        'Short clean summary',
+      );
+    });
+    expect(
+      truncatedEdit.portalRoot.querySelector(
+        '[data-web-shell-merge-commit-message-truncated]',
+      ),
+    ).toBeNull();
+    await act(async () => {
+      truncatedEdit.portalRoot
+        .querySelector<HTMLButtonElement>('[data-web-shell-merge-pr-submit]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(truncatedEdit.handlers.merge).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 42 }),
+      {
+        method: 'squash',
+        expectedHeadSha: headSha,
+        commitMessage: 'Short clean summary',
+      },
+    );
+  });
+
   it('disables merge and auto-merge on draft or conflicting PRs and preserves input across parent re-renders', async () => {
     const draft = renderDialog({
       mergeInfo: makeMergeInfo({ isDraft: true }),

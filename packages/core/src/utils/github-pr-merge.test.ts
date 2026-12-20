@@ -58,6 +58,10 @@ function makeMergeInfoGraphqlPayload(overrides?: {
   squashMergeAllowed?: boolean;
   mergeCommitAllowed?: boolean;
   rebaseMergeAllowed?: boolean;
+  squashMergeHeadline?: string | null;
+  squashMergeBody?: string | null;
+  mergeCommitHeadline?: string | null;
+  mergeCommitBody?: string | null;
   autoMergeRequest?: {
     enabledAt?: string;
     mergeMethod?: string;
@@ -83,6 +87,18 @@ function makeMergeInfoGraphqlPayload(overrides?: {
           mergeable: 'MERGEABLE',
           mergeStateStatus: 'CLEAN',
           viewerCanMergeAsAdmin: true,
+          ...(overrides?.squashMergeHeadline !== undefined
+            ? { squashMergeHeadline: overrides.squashMergeHeadline }
+            : {}),
+          ...(overrides?.squashMergeBody !== undefined
+            ? { squashMergeBody: overrides.squashMergeBody }
+            : {}),
+          ...(overrides?.mergeCommitHeadline !== undefined
+            ? { mergeCommitHeadline: overrides.mergeCommitHeadline }
+            : {}),
+          ...(overrides?.mergeCommitBody !== undefined
+            ? { mergeCommitBody: overrides.mergeCommitBody }
+            : {}),
           autoMergeRequest:
             overrides?.autoMergeRequest !== undefined
               ? overrides.autoMergeRequest
@@ -635,5 +651,173 @@ describe('github-pr-merge', () => {
     );
     const aborted = await pending;
     expect(aborted).toMatchObject({ kind: 'error', reason: 'failed' });
+  });
+
+  it('parses and sanitizes GitHub default commit titles/messages per allowed method and truncates long bodies safely', async () => {
+    const oversizedBody = `${'a'.repeat(GITHUB_PR_MERGE_MESSAGE_MAX - 1)}😀tail`;
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({
+        squashMergeAllowed: true,
+        mergeCommitAllowed: false,
+        squashMergeHeadline: 'feat: default squash\nheadline (#42)',
+        squashMergeBody: `\u0007${oversizedBody}`,
+        mergeCommitHeadline: 'Should be omitted when merge commit disallowed',
+        mergeCommitBody: 'Should be omitted',
+      }),
+    });
+
+    const squashOnly = await fetchGitHubPullRequestMergeInfo(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+    );
+    expect(squashOnly.kind).toBe('ok');
+    if (squashOnly.kind === 'ok') {
+      expect(squashOnly.defaultCommitMessages?.merge).toBeUndefined();
+      expect(squashOnly.defaultCommitMessages?.squash).toEqual({
+        title: 'feat: default squash headline (#42)',
+        message: 'a'.repeat(GITHUB_PR_MERGE_MESSAGE_MAX - 1),
+        messageTruncated: true,
+      });
+    }
+    const queryArg = (vi.mocked(execFile).mock.calls[0]?.[1] as string[]).find(
+      (arg) => arg.startsWith('query='),
+    );
+    expect(queryArg).toContain('viewerMergeHeadlineText(mergeType: SQUASH)');
+    expect(queryArg).toContain('viewerMergeBodyText(mergeType: MERGE)');
+
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({
+        squashMergeAllowed: true,
+        mergeCommitAllowed: true,
+        squashMergeHeadline: 'feat: clean (#42)',
+        squashMergeBody: '* c1\r\n\r\n\t* c2\r\n',
+        mergeCommitHeadline: 'Merge pull request #42 from wenshao/feat',
+        mergeCommitBody: '',
+      }),
+    });
+
+    const both = await fetchGitHubPullRequestMergeInfo(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+    );
+    expect(both.kind).toBe('ok');
+    if (both.kind === 'ok') {
+      expect(both.defaultCommitMessages).toEqual({
+        squash: {
+          title: 'feat: clean (#42)',
+          message: '* c1\n\n\t* c2',
+        },
+        merge: {
+          title: 'Merge pull request #42 from wenshao/feat',
+          message: '',
+        },
+      });
+    }
+  });
+
+  it('falls back to legacy merge-info query when GHES lacks viewerMerge*Text fields', async () => {
+    mockExecOnce({
+      error: new Error('exit 1'),
+      stdout: JSON.stringify({
+        errors: [
+          {
+            message:
+              "Field 'viewerMergeHeadlineText' doesn't exist on type 'PullRequest'",
+          },
+        ],
+      }),
+      stderr:
+        "gh: Field 'viewerMergeHeadlineText' doesn't exist on type 'PullRequest'",
+    });
+    mockExecOnce({ stdout: makeMergeInfoGraphqlPayload() });
+
+    const res = await fetchGitHubPullRequestMergeInfo(
+      'https://ghe.example.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+    );
+    expect(res.kind).toBe('ok');
+    if (res.kind === 'ok') {
+      expect(res.defaultCommitMessages).toBeUndefined();
+      expect(res.allowedMergeMethods).toEqual(['squash', 'merge']);
+    }
+    expect(execFile).toHaveBeenCalledTimes(2);
+    const secondQuery = (
+      vi.mocked(execFile).mock.calls[1]?.[1] as string[]
+    ).find((arg) => arg.startsWith('query='));
+    expect(secondQuery).not.toContain('viewerMergeHeadlineText');
+
+    // HTTP 200 GraphQL errors payload also triggers legacy fallback cleanly.
+    mockExecOnce({
+      stdout: JSON.stringify({
+        errors: [
+          {
+            message:
+              "Field 'viewerMergeBodyText' doesn't exist on type 'PullRequest'",
+          },
+        ],
+      }),
+    });
+    mockExecOnce({ stdout: makeMergeInfoGraphqlPayload() });
+
+    const res200 = await fetchGitHubPullRequestMergeInfo(
+      'https://ghe.example.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+    );
+    expect(res200.kind).toBe('ok');
+    expect(execFile).toHaveBeenCalledTimes(4);
+  });
+
+  it('passes explicit empty commitMessage for squash/merge on REST merge and GraphQL auto-merge', async () => {
+    mockExecOnce({
+      stdout: JSON.stringify({
+        merged: true,
+        sha: 'c'.repeat(40),
+        message: 'Pull Request successfully merged',
+      }),
+    });
+    const merged = await mergeGitHubPullRequest(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      {
+        method: 'squash',
+        expectedHeadSha: 'a'.repeat(40),
+        commitMessage: '',
+      },
+    );
+    expect(merged.kind).toBe('ok');
+    const mergeArgs = vi.mocked(execFile).mock.calls[0]?.[1] as string[];
+    expect(mergeArgs).toContain('commit_message=');
+
+    mockExecOnce({ stdout: makeMergeInfoGraphqlPayload() });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        data: {
+          enablePullRequestAutoMerge: {
+            pullRequest: {
+              autoMergeRequest: {
+                enabledAt: '2026-12-20T00:00:00Z',
+                mergeMethod: 'SQUASH',
+              },
+            },
+          },
+        },
+      }),
+    });
+    const autoMerged = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      {
+        method: 'squash',
+        expectedHeadSha: 'a'.repeat(40),
+        commitMessage: '   ',
+      },
+    );
+    expect(autoMerged.kind).toBe('ok');
+    const precheckQuery = (
+      vi.mocked(execFile).mock.calls[1]?.[1] as string[]
+    ).find((arg) => arg.startsWith('query='));
+    expect(precheckQuery).not.toContain('viewerMergeHeadlineText');
+    const mutationArgs = vi.mocked(execFile).mock.calls[2]?.[1] as string[];
+    expect(mutationArgs).toContain('commitBody=');
   });
 });

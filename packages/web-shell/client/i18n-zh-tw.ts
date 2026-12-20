@@ -3156,6 +3156,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrMergeCommitTitlePlaceholder': '留空則使用 GitHub 預設標題',
   'sidebar.sessionPrMergeCommitMessageLabel': '提交說明（選填）',
   'sidebar.sessionPrMergeCommitMessagePlaceholder': '選填的詳細提交說明…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    '預覽已在 4,000 字元處截斷；保持未修改將使用 GitHub 完整預設說明。',
   'sidebar.sessionPrMergeNow': '立即合併',
   'sidebar.sessionPrMerging': '正在合併…',
   'sidebar.sessionPrMergeSucceeded': 'PR 已合併。',

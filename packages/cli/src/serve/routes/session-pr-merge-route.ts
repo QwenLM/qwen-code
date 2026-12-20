@@ -156,14 +156,15 @@ function parseMergeOrAutoMergeBody(
       });
       return null;
     }
-    if (rawMessage.trim().length > 0) {
-      if (method === 'rebase') {
+    if (method === 'rebase') {
+      if (rawMessage.trim().length > 0) {
         res.status(400).json({
           error: 'Custom `commitMessage` is not supported for rebase merges',
           code: 'invalid_pr_action',
         });
         return null;
       }
+    } else {
       const normalized = normalizeMergeCommitMessage(rawMessage);
       if (normalized === undefined) {
         res.status(400).json({

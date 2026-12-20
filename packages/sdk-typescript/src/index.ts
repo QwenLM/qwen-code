@@ -606,6 +606,8 @@ export {
   type DaemonSessionPrDismissReviewResult,
   type DaemonSessionPrEnableAutoMergeOptions,
   type DaemonSessionPrEnableAutoMergeResult,
+  type DaemonSessionPrMergeCommitDefault,
+  type DaemonSessionPrMergeDefaultCommitMessages,
   type DaemonSessionPrMergeInfo,
   type DaemonSessionPrMergeMethod,
   type DaemonSessionPrMergeOptions,

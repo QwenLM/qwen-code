@@ -12,6 +12,8 @@ import type {
   DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeCommitDefault,
+  DaemonSessionPrMergeDefaultCommitMessages,
   DaemonSessionPrMergeInfo,
   DaemonSessionPrMergeMethod,
   DaemonSessionPrVerification,
@@ -467,6 +469,58 @@ function isDaemonSessionPrAutoMergeRequest(
   );
 }
 
+const MAX_SESSION_PR_MERGE_DEFAULT_TITLE_LENGTH = 256;
+const MAX_SESSION_PR_MERGE_DEFAULT_MESSAGE_LENGTH = 4000;
+
+function hasDisallowedMultilineControlCharacter(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (
+      (code <= 31 && code !== 9 && code !== 10 && code !== 13) ||
+      code === 127
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isDaemonSessionPrMergeCommitDefault(
+  value: unknown,
+): value is DaemonSessionPrMergeCommitDefault {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  return (
+    (v['title'] === undefined ||
+      (typeof v['title'] === 'string' &&
+        v['title'].length <= MAX_SESSION_PR_MERGE_DEFAULT_TITLE_LENGTH &&
+        !hasControlCharacter(v['title']))) &&
+    (v['message'] === undefined ||
+      (typeof v['message'] === 'string' &&
+        v['message'].length <= MAX_SESSION_PR_MERGE_DEFAULT_MESSAGE_LENGTH &&
+        !hasDisallowedMultilineControlCharacter(v['message']))) &&
+    (v['messageTruncated'] === undefined ||
+      typeof v['messageTruncated'] === 'boolean')
+  );
+}
+
+function isDaemonSessionPrMergeDefaultCommitMessages(
+  value: unknown,
+): value is DaemonSessionPrMergeDefaultCommitMessages {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  return (
+    (v['squash'] === undefined ||
+      isDaemonSessionPrMergeCommitDefault(v['squash'])) &&
+    (v['merge'] === undefined ||
+      isDaemonSessionPrMergeCommitDefault(v['merge']))
+  );
+}
+
 /** Runtime guard for the live merge-info response body from the daemon. */
 export function isDaemonSessionPrMergeInfo(
   value: unknown,
@@ -506,6 +560,8 @@ export function isDaemonSessionPrMergeInfo(
       (typeof v['viewerLogin'] === 'string' &&
         v['viewerLogin'].length > 0 &&
         v['viewerLogin'].length <= 100 &&
-        !hasControlCharacter(v['viewerLogin'])))
+        !hasControlCharacter(v['viewerLogin']))) &&
+    (v['defaultCommitMessages'] === undefined ||
+      isDaemonSessionPrMergeDefaultCommitMessages(v['defaultCommitMessages']))
   );
 }

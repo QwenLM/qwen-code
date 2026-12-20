@@ -56,6 +56,17 @@ describe('WorkspaceDaemonClient session PR merge & auto-merge', () => {
           enabledBy: 'wenshao',
         },
         viewerLogin: 'wenshao',
+        defaultCommitMessages: {
+          squash: {
+            title: 'Ship merge controls (#42)',
+            message: '* commit 1\n\n* commit 2',
+            messageTruncated: true,
+          },
+          merge: {
+            title: 'Merge pull request #42 from wenshao/feat/merge',
+            message: 'Ship merge controls',
+          },
+        },
       }),
     );
     const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
@@ -69,12 +80,86 @@ describe('WorkspaceDaemonClient session PR merge & auto-merge', () => {
     });
     expect(info.allowedMergeMethods).toEqual(['squash', 'merge']);
     expect(info.autoMergeRequest?.mergeMethod).toBe('squash');
+    expect(info.defaultCommitMessages).toEqual({
+      squash: {
+        title: 'Ship merge controls (#42)',
+        message: '* commit 1\n\n* commit 2',
+        messageTruncated: true,
+      },
+      merge: {
+        title: 'Merge pull request #42 from wenshao/feat/merge',
+        message: 'Ship merge controls',
+      },
+    });
 
     const bad = recordingFetch(() =>
       jsonResponse(200, { state: 'open', isDraft: 'no' }),
     );
     await expect(
       new DaemonClient({ baseUrl: 'http://daemon', fetch: bad.fetch })
+        .workspaceById('ws-1')
+        .getSessionPrMergeInfo('s-1', 42),
+    ).rejects.toThrow(/invalid PR merge-info response/i);
+
+    const badDefaultControl = recordingFetch(() =>
+      jsonResponse(200, {
+        state: 'open',
+        isDraft: false,
+        allowedMergeMethods: ['squash'],
+        autoMergeAllowed: true,
+        autoMergeRequest: null,
+        defaultCommitMessages: {
+          squash: { title: 'bad\ntitle', message: 'ok' },
+        },
+      }),
+    );
+    await expect(
+      new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch: badDefaultControl.fetch,
+      })
+        .workspaceById('ws-1')
+        .getSessionPrMergeInfo('s-1', 42),
+    ).rejects.toThrow(/invalid PR merge-info response/i);
+
+    const badDefaultMsgControl = recordingFetch(() =>
+      jsonResponse(200, {
+        state: 'open',
+        isDraft: false,
+        allowedMergeMethods: ['squash'],
+        autoMergeAllowed: true,
+        autoMergeRequest: null,
+        defaultCommitMessages: {
+          squash: { title: 'ok', message: 'bad\u0007bell' },
+        },
+      }),
+    );
+    await expect(
+      new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch: badDefaultMsgControl.fetch,
+      })
+        .workspaceById('ws-1')
+        .getSessionPrMergeInfo('s-1', 42),
+    ).rejects.toThrow(/invalid PR merge-info response/i);
+
+    const badDefaultTruncatedType = recordingFetch(() =>
+      jsonResponse(200, {
+        state: 'open',
+        isDraft: false,
+        allowedMergeMethods: ['squash'],
+        autoMergeAllowed: true,
+        autoMergeRequest: null,
+        defaultCommitMessages: {
+          squash: { title: 'ok', message: 'ok', messageTruncated: 'yes' },
+        },
+      }),
+    );
+    await expect(
+      new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch: badDefaultTruncatedType.fetch,
+      })
         .workspaceById('ws-1')
         .getSessionPrMergeInfo('s-1', 42),
     ).rejects.toThrow(/invalid PR merge-info response/i);

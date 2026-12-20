@@ -497,4 +497,94 @@ describe('session-pr-merge-route', () => {
     expect(autoRes.status).toBe(409);
     expect(autoRes.body.code).toBe('pr_head_mismatch');
   });
+
+  it('forwards defaultCommitMessages on merge-info and accepts explicit empty commitMessage for squash/merge', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    seedSessionWithPrs(primary, sessionId, [
+      {
+        number: 42,
+        url: 'https://github.com/QwenLM/qwen-code/pull/42',
+        state: 'open',
+      },
+    ]);
+    const getMergeInfo = vi.fn(async () => ({
+      kind: 'ok' as const,
+      state: 'open' as const,
+      isDraft: false,
+      headSha,
+      allowedMergeMethods: ['squash' as const],
+      autoMergeAllowed: true,
+      autoMergeRequest: null,
+      defaultCommitMessages: {
+        squash: {
+          title: 'feat: default (#42)',
+          message: '* commit 1',
+        },
+      },
+    }));
+    const mergePr = vi.fn(async () => ({
+      kind: 'ok' as const,
+      merged: true as const,
+      method: 'squash' as const,
+      message: 'Merged',
+    }));
+    const enableAutoMerge = vi.fn(async () => ({
+      kind: 'ok' as const,
+      autoMergeEnabled: true as const,
+      method: 'squash' as const,
+    }));
+    const { app } = createApp({
+      runtimes: [primary],
+      getMergeInfo,
+      mergePr,
+      enableAutoMerge,
+    });
+
+    const infoRes = await request(app).get(
+      `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/42/merge-info`,
+    );
+    expect(infoRes.status).toBe(200);
+    expect(infoRes.body.defaultCommitMessages).toEqual({
+      squash: {
+        title: 'feat: default (#42)',
+        message: '* commit 1',
+      },
+    });
+
+    const mergeRes = await request(app)
+      .post(
+        `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/42/merge`,
+      )
+      .send({ method: 'squash', expectedHeadSha: headSha, commitMessage: '' });
+    expect(mergeRes.status).toBe(200);
+    expect(mergePr).toHaveBeenCalledWith(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      primary.workspaceCwd,
+      expect.objectContaining({
+        method: 'squash',
+        expectedHeadSha: headSha,
+        commitMessage: '',
+      }),
+    );
+
+    const autoRes = await request(app)
+      .post(
+        `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/42/auto-merge`,
+      )
+      .send({
+        method: 'squash',
+        expectedHeadSha: headSha,
+        commitMessage: '  ',
+      });
+    expect(autoRes.status).toBe(200);
+    expect(enableAutoMerge).toHaveBeenCalledWith(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      primary.workspaceCwd,
+      expect.objectContaining({
+        method: 'squash',
+        expectedHeadSha: headSha,
+        commitMessage: '',
+      }),
+    );
+  });
 });
