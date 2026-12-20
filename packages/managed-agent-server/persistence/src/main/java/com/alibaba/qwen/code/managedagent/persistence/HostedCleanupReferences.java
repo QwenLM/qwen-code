@@ -10,7 +10,6 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -29,9 +28,8 @@ final class HostedCleanupReferences {
      * placement before binding and Session locks, so cleanup admission must
      * join that order before it can inspect the original binding.
      */
-    static boolean containsCleanup(byte[] recordBytes) {
-        return Arrays.stream(new String(recordBytes, StandardCharsets.UTF_8).split("\n"))
-                .map(ManagedExtensionRecordStore::parse)
+    static boolean containsCleanup(List<JsonNode> records) {
+        return records.stream()
                 .filter(Objects::nonNull)
                 .anyMatch(record -> "hosted.cleanup".equals(record.path("managedSession").path("kind").asText()));
     }
@@ -76,10 +74,13 @@ final class HostedCleanupReferences {
         }
         requireSameIdentity(previous, resourceId, binding, generation);
         if ("confirmed".equals(payload.path("state").textValue())) {
+            byte[] ownerRef = ManagedSchemaKeys.identity(owner);
             jdbc.update("DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
                     + " AND owner_kind = 'HOSTED_CLEANUP' AND owner_ref = ? AND owner_revision = ?"
                     + " AND resource_id = ? AND runtime_binding_id = ?", tenant, session,
-                    ManagedSchemaKeys.identity(owner), generation, resourceId, binding);
+                    ownerRef, generation, resourceId, binding);
+            jdbc.update("DELETE FROM ma_hosted_cleanup_retry WHERE tenant_id = ? AND owner_ref = ?",
+                    tenant, ownerRef);
         } else if (previous.isEmpty()) {
             try {
                 jdbc.update("INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision,"

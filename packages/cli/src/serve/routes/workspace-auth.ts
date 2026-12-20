@@ -5,12 +5,10 @@
  */
 
 import type { Application, RequestHandler } from 'express';
-import {
-  ALL_PROVIDERS,
-  ProviderInstallError,
-  resolveModelProtocol,
-} from '@qwen-code/qwen-code-core';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { ALL_PROVIDERS } from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { ProviderInstallError } from '@qwen-code/qwen-code-core/providers/install.js';
+import { resolveModelProtocol } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   TooManyActiveDeviceFlowsError,
   UnsupportedDeviceFlowProviderError,

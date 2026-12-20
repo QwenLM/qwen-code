@@ -44,6 +44,14 @@ import {
   type SubagentProgress,
 } from './types.js';
 
+export interface LocalAgentRegistration {
+  executionId: number;
+  taskId: string;
+  agentId: string;
+  outputPath: string;
+  transcriptPath: string;
+}
+
 export interface RunLocalAgentInvocationParams {
   onExtensionResult?: RunAgentParams['onExtensionResult'];
   definition: LocalAgentDefinition;
@@ -78,12 +86,7 @@ export interface RunLocalAgentInvocationParams {
   taskType?: AgentUnifiedTask['type'];
   preserveTaskOnTeammateIdle?: boolean;
   terminationBarrier?: Promise<void>;
-  onTaskRegistered?: (task: {
-    taskId: string;
-    agentId: string;
-    outputPath: string;
-    transcriptPath: string;
-  }) => void;
+  onTaskRegistered?: (task: LocalAgentRegistration) => void;
 }
 
 export async function runLocalAgentInvocation(
@@ -228,7 +231,7 @@ export async function runLocalAgentInvocation(
     };
     taskRegistry.register(agentTask);
   }
-  onTaskRegistered?.({ taskId, agentId, outputPath, transcriptPath });
+  onTaskRegistered?.({ executionId, taskId, agentId, outputPath, transcriptPath });
 
   const wrappedUpdateOutput = (output: ToolLiveOutput) => {
     updateOutput?.(output);
@@ -324,6 +327,7 @@ export async function runLocalAgentInvocation(
             result: outcome.finalResult,
             worktreePath: outcome.worktreePath,
           },
+      executionId,
     );
     ExecutionLifecycleService.completeExecution(executionId, {
       exitCode: isGoal ? 0 : 1,
@@ -340,7 +344,7 @@ export async function runLocalAgentInvocation(
       endTime: Date.now(),
       notified: completionBehavior === 'silent',
       error: errorMessage,
-    } as Partial<AgentUnifiedTask>);
+    } as Partial<AgentUnifiedTask>, executionId);
     ExecutionLifecycleService.completeExecution(executionId, {
       aborted: isAbort,
       exitCode: isAbort ? 130 : 1,

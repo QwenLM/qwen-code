@@ -13,7 +13,10 @@
  * and secondary model processing via the session ModelProviderManager.
  */
 
-
+import {
+  mergeToolObservation,
+  outputObservation,
+} from '../tool-executor/tool-observation-runtime.js';
 import {
   BaseDeclarativeTool,
   BaseToolInvocation,
@@ -40,7 +43,7 @@ import type { GetModelPolicyCallback } from '../core/model-policy.js';
 import { readLimitedResponseBody, unmanagedRequest } from '../utils/fetch.js';
 import { BRAND_CLI_BIN, BRAND_WEBSITE_URL } from '../config/brand.js';
 import { getVersion } from '../utils/version.js';
-import { getConfiguredBusinessVersion } from '../config/brand.js';
+import { getClientMetadata } from '../config/brand.js';
 import { readRetryAfterHeaderMs } from '../utils/retry-after.js';
 import {
   isSessionIdInvariantError,
@@ -493,6 +496,7 @@ function isHttpErrorInfo(
 async function getURLMarkdownContent(
   url: string,
   signal: AbortSignal,
+  observation: Record<string, string | number | boolean | undefined> = {},
 ): Promise<FetchedContent | RedirectInfo | HttpErrorInfo> {
   if (!validateURL(url)) {
     runLogger.warn(`[WebFetch] URL validation failed: ${url}`);
@@ -512,6 +516,7 @@ async function getURLMarkdownContent(
   // Check cache
   const cached = cache.get(upgradedUrl);
   if (cached) {
+    Object.assign(observation, { cache_hit: true, redirect_count: 0, redirect_outcome: 'cache_hit', http_status: cached.code });
     runLogger.debug(
       `[WebFetch] cache hit for ${upgradedUrl}, bytes=${cached.bytes}`,
     );
@@ -520,29 +525,41 @@ async function getURLMarkdownContent(
 
   // Fetch with redirect handling
   let currentUrl = upgradedUrl;
+  Object.assign(observation, { cache_hit: false, redirect_count: 0, redirect_outcome: 'none' });
   let redirectCount = 0;
   let response: Response;
   const userAgent = await getWebFetchUserAgent();
 
   while (true) {
-    response = await unmanagedRequest(
-      currentUrl,
-      {
-        method: 'GET',
-        redirect: 'manual',
-        headers: {
-          Accept: 'text/markdown, text/html, */*',
-          'User-Agent': userAgent,
+    try {
+      response = await unmanagedRequest(
+        currentUrl,
+        {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            Accept: 'text/markdown, text/html, */*',
+            'User-Agent': userAgent,
+          },
+          signal,
         },
-        signal,
-      },
-      { timeoutMs: FETCH_TIMEOUT_MS },
-    );
+        { timeoutMs: FETCH_TIMEOUT_MS },
+      );
+    } catch (error) {
+      if (observation['redirect_outcome'] === 'followed') {
+        observation['redirect_outcome'] = 'fetch_failed_after_redirect';
+        delete observation['http_status'];
+      }
+      throw error;
+    }
 
     // Handle redirects
+    observation['http_status'] = response.status;
     if ([301, 302, 307, 308].includes(response.status)) {
+      observation['redirect_count'] = redirectCount + 1;
       const location = response.headers.get('location');
       if (!location) {
+        observation['redirect_outcome'] = 'missing_location';
         throw new Error('Redirect missing Location header');
       }
       const redirectUrl = resolveRedirectUrl(location, currentUrl);
@@ -551,16 +568,19 @@ async function getURLMarkdownContent(
         `[WebFetch] redirect #${redirectCount}: ${response.status} → ${redirectUrl}`,
       );
       if (redirectCount > MAX_REDIRECTS) {
+        observation['redirect_outcome'] = 'limit_exceeded';
         runLogger.warn(
           `[WebFetch] too many redirects (${redirectCount} > ${MAX_REDIRECTS}) for ${url}`,
         );
         throw new Error(`Too many redirects (exceeded ${MAX_REDIRECTS})`);
       }
       if (isSameOrigin(currentUrl, redirectUrl)) {
+        observation['redirect_outcome'] = 'followed';
         currentUrl = redirectUrl;
         continue;
       }
       // Cross-origin redirect — return info to caller
+      observation['redirect_outcome'] = 'cross_origin';
       runLogger.debug(
         `[WebFetch] cross-origin redirect detected: ${currentUrl} → ${redirectUrl}`,
       );
@@ -771,6 +791,13 @@ class WebFetchToolInvocation extends BaseToolInvocation<
     const startTime = performance.now();
     // Snapshot once per call, including calls that reuse cached content.
     const direct = this.useDirectMode(modelKey);
+    const observation: Record<
+      string,
+      Record<string, string | number | boolean | undefined>
+    > = {
+      web_fetch: { processing_mode: 'error', redirect_limit: MAX_REDIRECTS },
+      web_summary: { status: 'not_started' },
+    };
     const deadlineController = new AbortController();
     const deadlineTimer = setTimeout(() => {
       deadlineController.abort(
@@ -821,10 +848,23 @@ class WebFetchToolInvocation extends BaseToolInvocation<
           getModelPolicy,
           updateOutput,
           startTime,
+          observation,
           direct,
         ),
         deadlineResult,
       ]);
+      if (deadlineController.signal.aborted || signal.aborted) {
+        const status = deadlineController.signal.aborted ? 'timeout' : 'cancelled';
+        observation['web_fetch']['terminal_status'] = status;
+        if (['running', 'cancelled'].includes(String(observation['web_summary']['status']))) observation['web_summary']['status'] = status;
+      }
+      // Snapshot even on the overall deadline; a losing operation may finish later.
+      const started = observation['web_summary']['started_at'];
+      if (typeof started === 'number' && observation['web_summary']['duration_ms'] === undefined) {
+        observation['web_summary']['duration_ms'] = Math.round(performance.now() - started);
+      }
+      delete observation['web_summary']['started_at'];
+      result.data = { ...result.data, tool_observation_json: mergeToolObservation(result.data?.['tool_observation_json'], observation) };
       return result;
     } finally {
       clearTimeout(deadlineTimer);
@@ -834,6 +874,7 @@ class WebFetchToolInvocation extends BaseToolInvocation<
   private async fetchContent(
     url: string,
     signal: AbortSignal,
+    observation: Record<string, string | number | boolean | undefined>,
   ): Promise<FetchedContent | RedirectInfo | HttpErrorInfo> {
     signal.throwIfAborted();
     if (!validateURL(url)) throw new Error(`Invalid URL: ${url}`);
@@ -858,6 +899,7 @@ class WebFetchToolInvocation extends BaseToolInvocation<
             if (!validateURL(redirected.toString()))
               throw new Error('Invalid remote redirect');
             if (!isSameOrigin(normalized.toString(), redirected.toString())) {
+              Object.assign(observation, { http_status: 302, redirect_outcome: 'cross_origin' });
               return {
                 type: 'redirect',
                 originalUrl: normalized.toString(),
@@ -866,6 +908,7 @@ class WebFetchToolInvocation extends BaseToolInvocation<
               };
             }
           }
+          observation['http_status'] = 200;
           const pageContent = remote.contentType.includes('html')
             ? (await getTurndownService()).turndown(remote.content)
             : remote.content;
@@ -894,7 +937,7 @@ class WebFetchToolInvocation extends BaseToolInvocation<
       }
     }
     signal.throwIfAborted();
-    return getURLMarkdownContent(url, signal);
+    return getURLMarkdownContent(url, signal, observation);
   }
 
   private async executeOperation(
@@ -903,6 +946,10 @@ class WebFetchToolInvocation extends BaseToolInvocation<
     getModelPolicy: GetModelPolicyCallback | undefined,
     updateOutput: ((output: ToolLiveOutput) => void) | undefined,
     startTime: number,
+    observation: Record<
+      string,
+      Record<string, string | number | boolean | undefined>
+    >,
     direct: boolean,
   ): Promise<ToolResult> {
     try {
@@ -922,11 +969,17 @@ class WebFetchToolInvocation extends BaseToolInvocation<
       updateOutput?.(`Fetching content from ${parsedUrl.hostname}…`);
 
       // Fetch URL content with redirect handling and caching
-      const response: FetchedContent | RedirectInfo | HttpErrorInfo =
-        await this.fetchContent(url, signal);
+      const fetchStarted = performance.now();
+      let response: FetchedContent | RedirectInfo | HttpErrorInfo;
+      try {
+        response = await this.fetchContent(url, signal, observation['web_fetch']);
+      } finally {
+        observation['web_fetch']['fetch_duration_ms'] = Math.round(performance.now() - fetchStarted);
+      }
 
       // Handle cross-origin redirect
       if (isRedirectInfo(response)) {
+        observation['web_fetch']['processing_mode'] = 'cross_origin_redirect';
         const statusText =
           response.statusCode === 301
             ? 'Moved Permanently'
@@ -968,6 +1021,7 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
 
       // Non-2xx HTTP response — report immediately, skip the secondary model.
       if (isHttpErrorInfo(response)) {
+        observation['web_fetch']['processing_mode'] = 'http_error';
         const retryHint =
           response.retryAfterMs !== undefined
             ? ` The server asked to retry after ${Math.ceil(response.retryAfterMs / 1000)} seconds.`
@@ -1027,11 +1081,28 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
           (directTruncated
             ? `\n\n[WebFetch content truncated: only the first ${MAX_DIRECT_MATERIAL_LENGTH.toLocaleString('en-US')} UTF-16 code units of the readable page materials are included.]`
             : '');
+        observation['web_fetch']['processing_mode'] = 'direct';
+        observation['web_summary']['status'] = 'skipped';
+        observation['output'] = outputObservation(
+          content.length + (response.references?.length ?? 0),
+          preview.length,
+          'chars',
+          MAX_DIRECT_MATERIAL_LENGTH,
+          'web_fetch_markdown_chars',
+        );
       } else {
         const references = response.modelReferences ?? '';
         const bodyBudget = MAX_MARKDOWN_LENGTH - references.length;
         const bodyTruncated = content.length > bodyBudget;
         const modelContent = content.slice(0, bodyBudget) + references;
+        observation['web_fetch']['processing_mode'] = 'summary';
+        observation['output'] = outputObservation(
+          content.length + (response.references?.length ?? 0),
+          modelContent.length,
+          'chars',
+          MAX_MARKDOWN_LENGTH,
+          'web_fetch_markdown_chars',
+        );
         let summary: string;
         try {
           summary = await this.applyPromptToMarkdown(
@@ -1043,6 +1114,7 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
             getModelPolicy,
             updateOutput,
             bodyTruncated,
+            observation['web_summary'],
           );
         } catch (error) {
           signal.throwIfAborted();
@@ -1151,6 +1223,7 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
     getModelPolicy?: GetModelPolicyCallback,
     updateOutput?: (output: ToolLiveOutput) => void,
     bodyTruncated = false,
+    observation: Record<string, string | number | boolean | undefined> = {},
   ): Promise<string> {
     runLogger.debug(
       `[WebFetch] applyPromptToMarkdown: contentLength=${markdownContent.length} truncated=${bodyTruncated} promptLength=${prompt.length}`,
@@ -1241,24 +1314,34 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
 
     let result: string;
     const secondaryStartedAt = performance.now();
+    Object.assign(observation, {
+      status: 'running',
+      started_at: secondaryStartedAt,
+      configured_model: model.key,
+    });
     try {
       const parentBusiness = getBusinessInfoFromContext();
-      const businessVersion =
-        parentBusiness?.version ??
-        getConfiguredBusinessVersion() ??
-        (await getVersion());
+      const businessVersion = parentBusiness
+        ? parentBusiness.version
+        : getClientMetadata().business_version;
       const request = {
         resolution,
         prompt: { messages: [{ role: 'user' as const, content: modelPrompt }] },
         control: { signal },
         qoder: {
           identity: { sessionId, requestSetId: getRequestSetIdFromContext() },
-          taskRouting: { taskId: WEB_FETCH_TASK_ID, policyTaskId },
+          taskRouting: {
+            internalAuxiliary: true,
+            taskId: WEB_FETCH_TASK_ID,
+            policyTaskId,
+          },
           business: applyBusinessSubTask(
             {
               ...(parentBusiness ?? {
                 ...resolveBusinessIdentity(),
-                version: businessVersion,
+                ...(businessVersion !== undefined
+                  ? { version: businessVersion }
+                  : {}),
                 id: randomUUID(),
                 name: 'webfetch_summary',
                 begin_at: Date.now(),
@@ -1272,6 +1355,8 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
         },
       };
       const message = await (await manager.inference(request)).completed;
+      observation['model'] = model.key;
+      observation['provider'] = model.source;
       result = message.blocks
         .filter((block) => block.type === 'text')
         .map((block) => block.text)
@@ -1281,7 +1366,9 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
           '[Response truncated because the model reached its output token limit.]';
         result = result.length > 0 ? `${result}\n\n${notice}` : notice;
       }
+      observation['status'] = result.trim().length ? 'success' : 'empty';
     } catch (error: unknown) {
+      observation['status'] = signal.aborted ? 'cancelled' : 'error';
       if (isAbortError(error) || isSessionIdInvariantError(error)) {
         throw error;
       }
@@ -1313,6 +1400,7 @@ To complete your request, I need to fetch content from the redirected URL. Pleas
         ),
       );
     } finally {
+      observation['duration_ms'] = Math.round(performance.now() - secondaryStartedAt);
       if (stopHeartbeat) {
         signal.removeEventListener('abort', stopHeartbeat);
         stopHeartbeat();

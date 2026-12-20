@@ -14,6 +14,7 @@
  */
 
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
+import { annotateContextUsageRatio } from '../protocol/provider/usage-converter.js';
 import { createToolResultMessage, transcriptInputToModelBlock } from '../protocol/transcript/conversions.js';
 import type { ToolResultBlock } from '../core/tool-result.js';
 import type { NonNullableUsage } from '../protocol/schemas/common.js';
@@ -286,20 +287,28 @@ export function cloneUsageForSdkResult(usage: unknown): NonNullableUsage {
 function projectStreamUsageForSdk(
   usage: ModelStreamUsage | undefined,
   requestId?: string,
+  contextWindow?: number,
 ): NonNullableUsage {
-  return cloneUsageForSdkOutput({
+  const projected = {
+    ...cloneUsage(),
     input_tokens: usage?.inputTokens ?? 0,
     output_tokens: usage?.outputTokens ?? 0,
     cache_read_input_tokens: usage?.cacheReadInputTokens ?? 0,
     cache_creation_input_tokens: usage?.cacheCreationInputTokens ?? 0,
     ...(requestId ? { request_id: requestId } : {}),
-  });
+  };
+  // 完整 Assistant 可能被正文去重；在 Token 屏蔽前把占比放进流式用量。
+  if (usage?.inputTokens !== undefined) {
+    annotateContextUsageRatio(projected, contextWindow);
+  }
+  return cloneUsageForSdkOutput(projected);
 }
 
 /** 标准模型原语到 SDK 协议的唯一出口，保留时序、身份与用量屏蔽。 */
 export function projectModelStreamEventForSdk(
   event: ModelStreamEvent,
   requestId?: string,
+  contextWindow?: number,
 ): SDKPartialAssistantMessage['event'] {
   switch (event.type) {
     case 'message_start':
@@ -381,7 +390,7 @@ export function projectModelStreamEventForSdk(
           stop_sequence: null,
           container: null,
         },
-        usage: projectStreamUsageForSdk(event.usage, requestId),
+        usage: projectStreamUsageForSdk(event.usage, requestId, contextWindow),
       };
     case 'content_block_delta':
     case 'message_stop':

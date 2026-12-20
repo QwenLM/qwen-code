@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import type { DaemonPermissionRequestEvent } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -669,7 +669,6 @@ test('does not repeat a dismissed manual authorization when an action arrives @s
   await page.evaluate(() => {
     window.__taskHoldNotificationPermission = true;
   });
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page
     .getByRole('button', { name: 'Settings', exact: true })
     .first()

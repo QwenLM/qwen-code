@@ -24,7 +24,7 @@ function Harness() {
         }}
       >
         <WebShellWithProviders
-          language="en-US"
+          language="en"
           theme={theme}
           onThemeChange={setTheme}
           composerToolbarActions={

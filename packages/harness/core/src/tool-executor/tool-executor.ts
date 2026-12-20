@@ -58,7 +58,7 @@ export interface ToolExecuteContext {
   repeatedCallStats?: RepeatedCallStats;
   /** Session-scoped allow list for repeated calls, owned by the host. */
   repeatedCallAllowedKeys?: Set<string>;
-  /** Subagent label for gate reports; absent for the main agent. */
+  /** Subagent label for gate telemetry; absent for the main agent. */
   agentType?: string;
   parentCallId?: string;
   maxConcurrency?: number;
@@ -80,6 +80,7 @@ interface ToolResultControl {
   attachments?: HookAttachment[];
   /** Skill overrides and permission overlays carried by the tool result. */
   contextModifier?: (context: ToolUseContext) => ToolUseContext;
+  commitSkillActivation?: () => void;
 }
 
 /** Everything one tool call produces: the protocol block plus history and control. */

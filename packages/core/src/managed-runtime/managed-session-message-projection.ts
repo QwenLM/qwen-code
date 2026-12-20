@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import type { ChatRecord } from '../services/chatRecordingService.js';
+import { parsePositiveIntegerEnv } from '../utils/env.js';
 import {
   getManagedExecutionDiagnostics,
   executionDiagnosticDigest,
@@ -30,7 +31,9 @@ import {
   type ManagedSessionCommitReceipt,
 } from './managed-session-authority.js';
 import {
+  MANAGED_MESSAGE_INLINE_BYTES,
   MANAGED_MESSAGE_KIND,
+  MANAGED_MESSAGE_READ_BATCH_SIZE,
   publishManagedMessageBody,
   readManagedMessageBody,
 } from './managed-message-chunks.js';
@@ -61,6 +64,20 @@ export class ManagedSessionProjectionLimitError extends Error {
   }
 }
 
+const BYTES_PER_MIB = 1024 * 1024;
+const DEFAULT_MESSAGE_BODY_CACHE_MIB = 256;
+
+export function resolveManagedMessageBodyCacheBytes(
+  value: string | undefined,
+): number {
+  const bytes =
+    parsePositiveIntegerEnv(value, DEFAULT_MESSAGE_BODY_CACHE_MIB) *
+    BYTES_PER_MIB;
+  return Number.isSafeInteger(bytes)
+    ? bytes
+    : DEFAULT_MESSAGE_BODY_CACHE_MIB * BYTES_PER_MIB;
+}
+
 /**
  * Charged bytes (bodies plus a fixed per-entry overhead) of the verified
  * message bodies that the projections of one process keep.
@@ -71,7 +88,10 @@ export class ManagedSessionProjectionLimitError extends Error {
  * found to exceed the bound on its own only uses free room (see
  * `ManagedMessageBodyCache`).
  */
-export const MANAGED_MESSAGE_BODY_CACHE_BYTES = 64 * 1024 * 1024;
+export const MANAGED_MESSAGE_BODY_CACHE_BYTES =
+  resolveManagedMessageBodyCacheBytes(
+    process.env['QWEN_HOSTED_HARNESS_MESSAGE_BODY_CACHE_MIB'],
+  );
 
 /**
  * What the cache charges each entry on top of its body: the key, the map entry,
@@ -176,18 +196,53 @@ export class ManagedMessageBodyCache {
   ): Promise<Buffer> {
     const bodies = this.bodiesOf(resources);
     const key = bodyKey(ref);
-    const cached = bodies.entries.get(key);
-    if (cached !== undefined) {
-      bodies.entries.delete(key);
-      bodies.entries.set(key, cached);
-      this.touch(bodies);
-      return cached;
-    }
+    const cached = this.cachedBody(bodies, key);
+    if (cached !== undefined) return cached;
     const body = await readManagedMessageBody(
       (bodyRef) => resources.read(bodyRef),
       ref,
     );
     return this.keep(bodies, key, body);
+  }
+
+  async readInlineBodies(
+    resources: ManagedSessionResourceStore,
+    refs: readonly ManagedSessionDurableRef[],
+  ): Promise<Buffer[]> {
+    const bodies = this.bodiesOf(resources);
+    const results = new Map<string, Buffer>();
+    const missing = new Map<string, ManagedSessionDurableRef>();
+    const keys = refs.map((ref) => {
+      const key = bodyKey(ref);
+      const body = this.cachedBody(bodies, key);
+      if (body !== undefined) results.set(key, body);
+      else missing.set(key, ref);
+      return key;
+    });
+    if (missing.size > 0) {
+      const requested = [...missing.values()];
+      const fetched = await resources.readMessageBodies!(requested);
+      if (fetched.length !== requested.length) {
+        throw new ManagedSessionRecordError(
+          'invalid message body batch length.',
+        );
+      }
+      for (const [index, ref] of requested.entries()) {
+        const key = bodyKey(ref);
+        results.set(key, this.keep(bodies, key, fetched[index]!));
+      }
+    }
+    return keys.map((key) => results.get(key)!);
+  }
+
+  private cachedBody(bodies: StoreBodies, key: string): Buffer | undefined {
+    const body = bodies.entries.get(key);
+    if (body !== undefined) {
+      bodies.entries.delete(key);
+      bodies.entries.set(key, body);
+      this.touch(bodies);
+    }
+    return body;
   }
 
   /**
@@ -400,40 +455,90 @@ export class ManagedSessionMessageProjection {
     return this.projectRecords(throughSequence, true);
   }
 
+  /**
+   * Projects both the message-only record list (`project()`) and the
+   * compaction-inclusive model record list (`projectModelRecords()`) in a
+   * single scan and decode pass. Each non-compaction record object is shared
+   * between `records` and `modelRecords`, so callers must treat both arrays'
+   * elements as read-only; each call still decodes fresh objects from the body
+   * cache.
+   */
+  async projectTurnRecords(
+    throughSequence?: number,
+    events?: readonly ManagedSessionEvent[],
+  ): Promise<ProjectedManagedTurnRecords> {
+    const sequence = throughSequence ?? this.authority.committedSequence;
+    return projectManagedTurnRecords(
+      events ?? this.authority.eventsInSequenceRange(1, sequence),
+      this.resources,
+      sequence,
+      {
+        readBody: (ref) => this.bodies.read(this.resources, ref),
+        readInlineBodies: this.resources.readMessageBodies
+          ? (refs) => this.bodies.readInlineBodies(this.resources, refs)
+          : undefined,
+      },
+    );
+  }
+
   private async projectRecords(
     throughSequence: number | undefined,
     includeCompactions: boolean,
   ): Promise<ChatRecord[]> {
+    const sequence = throughSequence ?? this.authority.committedSequence;
     return projectManagedModelRecords(
-      this.authority.eventsInSequenceRange(
-        1,
-        throughSequence ?? this.authority.committedSequence,
-      ),
+      this.authority.eventsInSequenceRange(1, sequence),
       this.resources,
-      throughSequence ?? this.authority.committedSequence,
+      sequence,
       {
         includeCompactions,
         readBody: (ref) => this.bodies.read(this.resources, ref),
+        readInlineBodies: this.resources.readMessageBodies
+          ? (refs) => this.bodies.readInlineBodies(this.resources, refs)
+          : undefined,
       },
     );
   }
 }
 
-/** Pure journal projection shared by live Sessions and frozen side queries. */
-export async function projectManagedModelRecords(
+export interface ProjectedManagedTurnRecords {
+  readonly records: ChatRecord[];
+  readonly modelRecords: ChatRecord[];
+}
+
+async function scanManagedModelEvents(
   events: Iterable<ManagedSessionEvent>,
   resources: ManagedSessionResourceStore,
   throughSequence: number,
   options: {
-    includeCompactions?: boolean;
+    includeCompactions: boolean;
     readBody?: (ref: ManagedSessionDurableRef) => Promise<Buffer>;
-  } = {},
-): Promise<ChatRecord[]> {
-  const records: ChatRecord[] = [];
+    readInlineBodies?: (
+      refs: readonly ManagedSessionDurableRef[],
+    ) => Promise<Buffer[]>;
+  },
+  onRecord: (record: ChatRecord, isCompaction: boolean) => void,
+): Promise<void> {
   const checkpoints = new Map<string, number>();
   const readBody =
     options.readBody ??
     ((ref) => readManagedMessageBody((part) => resources.read(part), ref));
+  const pending: Array<{
+    ref: ManagedSessionDurableRef;
+    isCompaction: boolean;
+  }> = [];
+  const readInlineBodies = options.readInlineBodies;
+  const flush = async () => {
+    if (pending.length === 0) return;
+    const refs = pending.map((entry) => entry.ref);
+    for (const [index, body] of (await readInlineBodies!(refs)).entries()) {
+      onRecord(
+        JSON.parse(body.toString('utf8')) as ChatRecord,
+        Boolean(pending[index]?.isCompaction),
+      );
+    }
+    pending.length = 0;
+  };
   for (const event of events) {
     if (event.sequence > throughSequence) break;
     const branch = await readManagedBranchCheckpoint(
@@ -444,23 +549,92 @@ export async function projectManagedModelRecords(
     );
     if (event.kind === 'checkpoint.committed')
       checkpoints.set(event.payload['checkpointId'] as string, event.sequence);
-    if (branch !== undefined) records.push(branch);
-    else if (
+    if (branch !== undefined) {
+      await flush();
+      onRecord(branch, false);
+    } else if (
       event.kind === 'message.committed' ||
       (options.includeCompactions && event.kind === 'context.compacted')
     ) {
+      const isCompaction = event.kind === 'context.compacted';
       const ref = assertManagedSessionDurableRef(
-        event.payload[
-          event.kind === 'context.compacted' ? 'summaryRef' : 'contentRef'
-        ],
+        event.payload[isCompaction ? 'summaryRef' : 'contentRef'],
         `${event.kind} event ${event.eventId} body`,
       );
-      records.push(
-        JSON.parse((await readBody(ref)).toString('utf8')) as ChatRecord,
-      );
+      if (
+        readInlineBodies &&
+        ref.kind === MANAGED_MESSAGE_KIND &&
+        ref.byteLength <= MANAGED_MESSAGE_INLINE_BYTES
+      ) {
+        pending.push({ ref, isCompaction });
+        if (pending.length === MANAGED_MESSAGE_READ_BATCH_SIZE) await flush();
+      } else {
+        await flush();
+        onRecord(
+          JSON.parse((await readBody(ref)).toString('utf8')) as ChatRecord,
+          isCompaction,
+        );
+      }
     }
   }
+  await flush();
+}
+
+/** Pure journal projection shared by live Sessions and frozen side queries. */
+export async function projectManagedModelRecords(
+  events: Iterable<ManagedSessionEvent>,
+  resources: ManagedSessionResourceStore,
+  throughSequence: number,
+  options: {
+    includeCompactions?: boolean;
+    readBody?: (ref: ManagedSessionDurableRef) => Promise<Buffer>;
+    readInlineBodies?: (
+      refs: readonly ManagedSessionDurableRef[],
+    ) => Promise<Buffer[]>;
+  } = {},
+): Promise<ChatRecord[]> {
+  const records: ChatRecord[] = [];
+  await scanManagedModelEvents(
+    events,
+    resources,
+    throughSequence,
+    { ...options, includeCompactions: options.includeCompactions === true },
+    (record) => {
+      records.push(record);
+    },
+  );
   return records;
+}
+
+/**
+ * Single-pass dual projection returning both `project()` (`records`) and
+ * `projectModelRecords()` (`modelRecords`) without decoding message bodies
+ * twice.
+ */
+export async function projectManagedTurnRecords(
+  events: Iterable<ManagedSessionEvent>,
+  resources: ManagedSessionResourceStore,
+  throughSequence: number,
+  options: {
+    readBody?: (ref: ManagedSessionDurableRef) => Promise<Buffer>;
+    readInlineBodies?: (
+      refs: readonly ManagedSessionDurableRef[],
+    ) => Promise<Buffer[]>;
+  } = {},
+): Promise<ProjectedManagedTurnRecords> {
+  const records: ChatRecord[] = [];
+  const modelRecords: ChatRecord[] = [];
+  await scanManagedModelEvents(
+    events,
+    resources,
+    throughSequence,
+    { ...options, includeCompactions: true },
+    (record, isCompaction) => {
+      modelRecords.push(record);
+      if (!isCompaction) records.push(record);
+    },
+  );
+  return { records, modelRecords };
 }
 
 async function readRecordBody(

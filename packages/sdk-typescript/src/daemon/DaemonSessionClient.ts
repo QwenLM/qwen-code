@@ -21,6 +21,7 @@ import {
   type WorktreeResetSessionRequest,
 } from './DaemonClient.js';
 import { parseDaemonBackgroundTurn } from './types.js';
+import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
 import type {
   DaemonBackgroundTurn,
   DaemonForkSessionResult,
@@ -38,12 +39,15 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmarksResult,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonSessionGenerationEvent,
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -52,6 +56,7 @@ import type {
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   DaemonSessionLspStatus,
   DaemonSessionResourcesStatus,
   DaemonSessionRecapResult,
@@ -60,6 +65,7 @@ import type {
   DaemonSessionSummary,
   DaemonShellCommandResult,
   DaemonSessionArtifactInput,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactsEnvelope,
   SessionSourceInput,
@@ -87,7 +93,6 @@ import type {
   RateSessionTurnResult,
   SetModelResult,
   SessionMetadataResult,
-  DaemonSessionPrInfo,
 } from './types.js';
 import type {
   CreateStandaloneSessionOptions,
@@ -103,9 +108,16 @@ export interface DaemonReplaySnapshot {
   lifecycleReplayIncomplete?: boolean;
 }
 
+/** Standalone session metadata supplied by a host without a local workspace. */
+export type StandaloneSessionMetadata = Omit<DaemonSession, 'workspaceCwd'> & {
+  sourceType: 'standalone';
+  context: { kind: 'standalone' };
+  workspaceCwd?: string;
+};
+
 export interface DaemonSessionClientOptions {
   client: DaemonClient;
-  session: DaemonSession;
+  session: DaemonSession | StandaloneSessionMetadata;
   /** True when load/resume attached to a session with an in-flight prompt. */
   hasActivePrompt?: boolean;
   /** ACP state returned by load/resume; empty for create/attach clients. */
@@ -171,7 +183,7 @@ export type DaemonSessionRestoreStrategy =
 export interface DaemonSessionSubscribeOptions
   extends Omit<
     SubscribeOptions,
-    'clientId' | 'previousSseStreamId' | 'onSseStreamAccepted'
+    'clientId' | 'workspaceCwd' | 'previousSseStreamId' | 'onSseStreamAccepted'
   > {
   /**
    * Reuse this client's last seen SSE event id when `lastEventId` is not
@@ -315,6 +327,8 @@ export class DaemonSessionClient {
   private hasAcceptedRestStream = false;
   private lastAcceptedRestStreamId: string | undefined;
   private subscriptionActive = false;
+  private eventStreamReady = false;
+  private eventStreamReadiness?: EventTarget;
   /** In-flight `reattach()` so concurrent prompts re-register only once. */
   private reattaching?: Promise<void>;
   private generatedUiReadGeneration = 0;
@@ -348,13 +362,15 @@ export class DaemonSessionClient {
 
   constructor(opts: DaemonSessionClientOptions) {
     this.client = opts.client;
-    this.session = { ...opts.session };
-    this.updateGeneratedUi(this.session.generatedUi);
-    const context = (opts.session as { context?: { kind?: unknown } }).context;
+    const workspaceCwd = opts.session.workspaceCwd ?? '';
     this.restoreStrategy =
-      opts.session.sourceType === 'standalone' && context?.kind === 'standalone'
+      opts.session.sourceType === 'standalone' &&
+      'context' in opts.session &&
+      opts.session.context?.kind === 'standalone'
         ? { kind: 'standalone' }
-        : { kind: 'workspace', workspaceCwd: opts.session.workspaceCwd };
+        : { kind: 'workspace', workspaceCwd };
+    this.session = { ...opts.session, workspaceCwd };
+    this.updateGeneratedUi(this.session.generatedUi);
     this.state = { ...(opts.state ?? {}) };
     this.hasActivePrompt = opts.hasActivePrompt ?? false;
     this.backgroundTurn = parseDaemonBackgroundTurn(
@@ -689,6 +705,14 @@ export class DaemonSessionClient {
     return this.session.modelApplied;
   }
 
+  get planModeApplied(): DaemonSession['planModeApplied'] {
+    return this.session.planModeApplied;
+  }
+
+  get displayName(): DaemonSession['displayName'] {
+    return this.session.displayName;
+  }
+
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
     return this.session.startupConfigApplied;
   }
@@ -716,6 +740,39 @@ export class DaemonSessionClient {
 
   setLastEventId(lastEventId: number | undefined): void {
     this.lastSeenEventId = validateLastEventId(lastEventId);
+  }
+
+  /** Wait for an accepted live stream before a submission that has no admission cursor. */
+  async waitForEventStream(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (this.eventStreamReady) return;
+    const readiness = (this.eventStreamReadiness ??= new EventTarget());
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        readiness.removeEventListener('ready', onReady);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(
+          new DOMException(
+            'Timed out waiting for event stream',
+            'TimeoutError',
+          ),
+        );
+      }, 30_000);
+      readiness.addEventListener('ready', onReady, { once: true });
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   async prompt(
@@ -857,6 +914,7 @@ export class DaemonSessionClient {
     name: string,
     mimeType: string,
     signal?: AbortSignal,
+    onProgress?: (acknowledgedBytes: number) => void,
   ): Promise<DaemonSessionAttachmentReference> {
     return await this.withClientIdSelfHeal(() =>
       this.client.uploadSessionAttachment(
@@ -867,6 +925,7 @@ export class DaemonSessionClient {
         {
           ...(signal ? { signal } : {}),
           ...(this.clientId ? { clientId: this.clientId } : {}),
+          ...(onProgress ? { onProgress } : {}),
         },
       ),
     );
@@ -1044,9 +1103,16 @@ export class DaemonSessionClient {
     });
   }
 
-  async cancel(): Promise<void> {
+  async cancel(options?: { cancelReason?: 'user' }): Promise<void> {
+    // Preserve the empty request body for zero-argument callers while allowing
+    // UI surfaces to pass an explicit user cancellation origin.
     const cancelling =
-      this.cancelling ?? this.client.cancel(this.sessionId, this.clientId);
+      this.cancelling ??
+      (options?.cancelReason
+        ? this.client.cancel(this.sessionId, this.clientId, {
+            cancelReason: options.cancelReason,
+          })
+        : this.client.cancel(this.sessionId, this.clientId));
     this.cancelling = cancelling;
     try {
       await cancelling;
@@ -1055,6 +1121,10 @@ export class DaemonSessionClient {
         this.cancelling = undefined;
       }
     }
+  }
+
+  retryNow(): Promise<{ skipped: boolean }> {
+    return this.client.retryNow(this.sessionId, this.clientId);
   }
 
   /**
@@ -1088,8 +1158,14 @@ export class DaemonSessionClient {
     );
   }
 
-  artifacts(): Promise<DaemonSessionArtifactsEnvelope> {
-    return this.client.listSessionArtifacts(this.sessionId, this.clientId);
+  artifacts(
+    filter?: DaemonSessionArtifactListFilter,
+  ): Promise<DaemonSessionArtifactsEnvelope> {
+    return this.client.listSessionArtifacts(
+      this.sessionId,
+      this.clientId,
+      filter,
+    );
   }
 
   addArtifact(
@@ -1145,7 +1221,7 @@ export class DaemonSessionClient {
   setConfigOption(
     configId: 'reasoning_effort',
     value: ReasoningSelection,
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ): Promise<DaemonSessionConfigOptionResult>;
   setConfigOption(
     configId: 'workflow_mode',
@@ -1154,7 +1230,7 @@ export class DaemonSessionClient {
   async setConfigOption(
     configId: 'reasoning_effort' | 'workflow_mode',
     value: ReasoningSelection | 'on' | 'off',
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ): Promise<DaemonSessionConfigOptionResult> {
     if (configId === 'workflow_mode') {
       if ((value !== 'on' && value !== 'off') || opts !== undefined) {
@@ -1176,6 +1252,7 @@ export class DaemonSessionClient {
       {
         clientId: this.clientId,
         persist: opts?.persist,
+        ...(opts?.persistIfUnset === true ? { persistIfUnset: true } : {}),
       },
     );
   }
@@ -1226,12 +1303,14 @@ export class DaemonSessionClient {
    * One-sentence "where did I leave off" recap of this session. See
    * `DaemonClient.recapSession` for the full contract: best-effort
    * (may return `recap: null`); the optional `signal` aborts only the
-   * local HTTP fetch — the daemon-side wait + the LLM call in the ACP
-   * child both run to completion regardless (no cross-process abort
-   * plumbing in v1).
+   * local HTTP fetch, not shared generation in the ACP child.
    */
-  recap(opts?: { signal?: AbortSignal }): Promise<DaemonSessionRecapResult> {
+  recap(opts?: {
+    signal?: AbortSignal;
+    trigger?: 'automatic';
+  }): Promise<DaemonSessionRecapResult> {
     return this.client.recapSession(this.sessionId, {
+      trigger: opts?.trigger,
       ...(opts?.signal ? { signal: opts.signal } : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
@@ -1316,6 +1395,20 @@ export class DaemonSessionClient {
     });
   }
 
+  reorderMidTurnMessages(
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ): Promise<DaemonReorderMidTurnMessagesResult> {
+    return this.client.reorderMidTurnMessages(
+      this.sessionId,
+      messageId,
+      targetId,
+      position,
+      this.clientId ? { clientId: this.clientId } : {},
+    );
+  }
+
   removeMidTurnMessage(
     messageId: string,
   ): Promise<DaemonRemoveMidTurnMessageResult> {
@@ -1374,6 +1467,16 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+    return this.hydrateTranscriptPage(page);
+  }
+
+  /** Resolve image references only when a prefetched page is needed. */
+  async hydrateTranscriptPage(
+    page: DaemonSessionTranscriptPage,
+  ): Promise<DaemonSessionTranscriptPage> {
+    if (page.sessionId !== this.sessionId) {
+      throw new Error('Cannot hydrate a transcript page from another session');
+    }
     return {
       ...page,
       events: await Promise.all(
@@ -1389,6 +1492,34 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+  }
+
+  getTurnChapterTitle(
+    chapter: DaemonSessionTurnChapterTitleRequest,
+  ): Promise<{ title: string | null }> {
+    return this.client.getSessionTurnChapterTitle(
+      this.sessionId,
+      chapter,
+      this.clientId,
+    );
+  }
+
+  addTurnBookmark(turnId: string): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.addSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
+  }
+
+  removeTurnBookmark(
+    turnId: string,
+  ): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.removeSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
   }
 
   removePendingPrompt(
@@ -1408,10 +1539,12 @@ export class DaemonSessionClient {
   shellCommand(
     command: string,
     signal?: AbortSignal,
+    executionId?: string,
   ): Promise<DaemonShellCommandResult> {
     return this.client.shellCommand(this.sessionId, command, {
       ...(signal ? { signal } : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
+      ...(executionId ? { executionId } : {}),
     });
   }
 
@@ -1444,6 +1577,17 @@ export class DaemonSessionClient {
               : {}),
           };
         }
+        // Web Shell uses the captured capability's identity to reject stale
+        // owners. An equivalent context refresh must not invalidate a click.
+        const current = this.session.generatedUi;
+        if (
+          generatedUi?.enabled === true &&
+          current?.version === 1 &&
+          current.enabled === true &&
+          current.reason === generatedUi.reason
+        ) {
+          return status;
+        }
         this.updateGeneratedUi(generatedUi);
       }
       return status;
@@ -1469,17 +1613,27 @@ export class DaemonSessionClient {
   }
 
   tasks(
-    opts: { includeSubSessions?: boolean } = {},
+    opts: {
+      includeSubSessions?: boolean;
+      includeRemoteSubSessions?: boolean;
+      includeMonitorEvents?: boolean;
+    } = {},
   ): Promise<DaemonSessionTasksStatus> {
     return this.client.sessionTasks(this.sessionId, this.clientId, opts);
   }
 
-  taskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus> {
-    return this.client.sessionTaskRuntime(
-      this.sessionId,
-      taskId,
-      this.clientId,
-    );
+  taskRuntime(
+    taskId: string,
+    options?: DaemonSessionTaskRuntimeOptions,
+  ): Promise<DaemonSessionTaskRuntimeStatus> {
+    return options !== undefined
+      ? this.client.sessionTaskRuntime(
+          this.sessionId,
+          taskId,
+          this.clientId,
+          options,
+        )
+      : this.client.sessionTaskRuntime(this.sessionId, taskId, this.clientId);
   }
 
   agents(signal?: AbortSignal): Promise<DaemonSessionAgentsStatus> {
@@ -1601,21 +1755,22 @@ export class DaemonSessionClient {
     return await this.client.closeSession(this.sessionId, this.clientId);
   }
 
-  async detach(): Promise<void> {
-    return await this.client.detachSession(this.sessionId, this.clientId);
+  async detach(opts?: { keepalive?: boolean }): Promise<void> {
+    return await this.client.detachSession(this.sessionId, this.clientId, opts);
   }
 
-  async updateMetadata(metadata: {
-    displayName?: string;
-    /** Best-effort initial title for a session without a custom title. */
-    initialDisplayName?: string;
-    pr?: Omit<DaemonSessionPrInfo, 'issues'>;
-  }): Promise<SessionMetadataResult> {
-    return await this.client.updateSessionMetadata(
+  async updateMetadata(
+    metadata: import('./session-pr.js').SessionMetadataInput,
+  ): Promise<SessionMetadataResult> {
+    const result = await this.client.updateSessionMetadata(
       this.sessionId,
       metadata,
       this.clientId,
     );
+    if (result.displayName !== undefined) {
+      this.session.displayName = result.displayName;
+    }
+    return result;
   }
 
   events(
@@ -1643,6 +1798,7 @@ export class DaemonSessionClient {
       if (released) return;
       released = true;
       this.subscriptionActive = false;
+      this.eventStreamReady = false;
     };
     const acquire = () => {
       if (started) return;
@@ -1698,6 +1854,7 @@ export class DaemonSessionClient {
       // untyped JavaScript cannot override session-owned REST stream identity.
       const subscribeOpts: SubscribeOptions = { ...sessionSubscribeOpts };
       delete subscribeOpts.clientId;
+      delete subscribeOpts.workspaceCwd;
       delete subscribeOpts.previousSseStreamId;
       delete subscribeOpts.onSseStreamAccepted;
       const lastEventId =
@@ -1708,6 +1865,12 @@ export class DaemonSessionClient {
       const epoch =
         subscribeOpts.epoch ?? (resume ? this.lastSeenEpoch : undefined);
       const callerOnEpoch = subscribeOpts.onEpoch;
+      const markReady = () => {
+        if (!this.eventStreamReady) {
+          this.eventStreamReady = true;
+          this.eventStreamReadiness?.dispatchEvent(new Event('ready'));
+        }
+      };
       const restSubscription = this.client.transport.type === 'rest';
       if (!restSubscription) {
         this.hasAcceptedRestStream = false;
@@ -1719,6 +1882,9 @@ export class DaemonSessionClient {
 
       for await (const event of this.client.subscribeEvents(this.sessionId, {
         ...subscribeOpts,
+        ...(this.restoreStrategy.kind === 'workspace' && this.workspaceCwd
+          ? { workspaceCwd: this.workspaceCwd }
+          : {}),
         lastEventId,
         ...(this.clientId ? { clientId: this.clientId } : {}),
         sseConnectReason,
@@ -1730,6 +1896,11 @@ export class DaemonSessionClient {
         onSseStreamAccepted: (streamId: string | undefined) => {
           this.hasAcceptedRestStream = true;
           this.lastAcceptedRestStreamId = streamId;
+          markReady();
+        },
+        onEventStreamReady: () => {
+          markReady();
+          subscribeOpts.onEventStreamReady?.();
         },
         ...(epoch !== undefined ? { epoch } : {}),
         onEpoch: (learned) => {
@@ -1737,6 +1908,7 @@ export class DaemonSessionClient {
           callerOnEpoch?.(learned);
         },
       })) {
+        markReady();
         const hydratedEvent = await this.hydrateEvent(event, opts.signal);
         this._dispatchTurnEvent(hydratedEvent);
         yield hydratedEvent;
@@ -1753,7 +1925,8 @@ export class DaemonSessionClient {
     }
   }
 
-  private async hydrateReplaySnapshot(signal?: AbortSignal): Promise<void> {
+  /** Resolve attachment references in the replay supplied to a restored client. */
+  async hydrateReplaySnapshot(signal?: AbortSignal): Promise<void> {
     this.replaySnapshot.compactedReplay = await Promise.all(
       this.replaySnapshot.compactedReplay.map(
         async (event) => await this.hydrateEvent(event, signal),

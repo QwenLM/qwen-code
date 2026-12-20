@@ -176,7 +176,7 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.writeStdoutLine,
   writeStderrLine: mocks.writeStderrLine,
 }));
@@ -202,7 +202,7 @@ vi.mock('../../services/review-worktree-lease.js', () => ({
     /^qwen-review-lease-pr-\d+\.json$/.test(fileName),
 }));
 
-vi.mock('./lib/git.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/review/lib/git.js', () => ({
   releaseWorktree: mocks.releaseWorktree,
   git: mocks.git,
   gitProbe: mocks.gitProbe,
@@ -223,27 +223,37 @@ vi.mock('./lib/platform/registry.js', () => ({
 
 // The a1 seams — mocked so no test reaches a real `a1` (a platform query is
 // never a test fixture).
-vi.mock('./lib/platform/aone-client.js', () => ({
-  a1Json: mocks.a1Json,
-  aoneWhoamiAccount: mocks.aoneWhoamiAccount,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/platform/aone-client.js',
+  () => ({
+    a1Json: mocks.a1Json,
+    aoneWhoamiAccount: mocks.aoneWhoamiAccount,
+  }),
+);
 
-vi.mock('./lib/paths.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./lib/paths.js')>();
-  return {
-    ...actual,
-    worktreePath: (prNumber: string) => `/repo/.qwen/tmp/review-pr-${prNumber}`,
-    probeWorktreePath: (path: string) => `${path}-probe`,
-    baseWorktreePath: (path: string) => `${path}-base`,
-    scratchWorktreePrefix: (path: string) => `${path}-scratch-`,
-    reviewBranch: (prNumber: string) => `qwen-review/pr-${prNumber}`,
-    LEASE_PREFIX: 'qwen-review-lease-',
-    REVIEW_TMP_DIR: '/repo/.qwen/tmp',
-    tmpFile: (target: string, suffix: string) =>
-      `/repo/.qwen/tmp/qwen-review-${target}-${suffix}`,
-    tmpPrefix: (target: string) => `qwen-review-${target}-`,
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/paths.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/paths.js')
+      >();
+    return {
+      ...actual,
+      worktreePath: (prNumber: string) =>
+        `/repo/.qwen/tmp/review-pr-${prNumber}`,
+      probeWorktreePath: (path: string) => `${path}-probe`,
+      baseWorktreePath: (path: string) => `${path}-base`,
+      scratchWorktreePrefix: (path: string) => `${path}-scratch-`,
+      reviewBranch: (prNumber: string) => `qwen-review/pr-${prNumber}`,
+      LEASE_PREFIX: 'qwen-review-lease-',
+      REVIEW_TMP_DIR: '/repo/.qwen/tmp',
+      tmpFile: (target: string, suffix: string) =>
+        `/repo/.qwen/tmp/qwen-review-${target}-${suffix}`,
+      tmpPrefix: (target: string) => `qwen-review-${target}-`,
+    };
+  },
+);
 
 import {
   findUnsanctionedAoneComments,

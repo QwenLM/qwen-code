@@ -41,7 +41,7 @@ export function createPublicTransports() {
   return [
     new ChatCompletionsTransport(),
     new MessagesTransport(),
-    new ResponsesTransport(),
+    new ResponsesTransport('developer'),
     new GeminiTransport(),
   ];
 }

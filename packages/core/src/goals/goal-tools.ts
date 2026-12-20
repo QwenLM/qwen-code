@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { ToolDisplayNames, ToolNames } from '../tools/tool-names.js';
 import type {
   ToolCallConfirmationDetails,
@@ -147,6 +148,7 @@ class GetGoalInvocation extends BaseToolInvocation<
     const payload = projectWorkerView(view, snapshot);
     return {
       llmContent: JSON.stringify(payload),
+      ...codeModeFields(() => payload),
       returnDisplay: `Active goal · revision ${view.revision}`,
     };
   }
@@ -156,6 +158,8 @@ export class GetGoalTool extends BaseDeclarativeTool<
   GetGoalToolParams,
   GoalToolResult
 > {
+  override readonly codeModeResultSignature =
+    'active?: boolean; snapshot?: {v: number; activity: string; goal: {goalId: string; revision: number; objective: string; status: string; turnCount: number; tokensUsed: number; tokenBudget?: number; turnBudget?: number; activeTimeMs: number; activeTimeBudgetMs?: number; lastReason?: string; [key: string]: unknown} | null}; verifierFeedback?: string; lastGoal?: {goalId: string; revision: number; status: string; turnCount: number; tokensUsed: number; activeTimeMs: number; tokenBudget?: number; turnBudget?: number; activeTimeBudgetMs?: number; lastReason?: string}';
   static readonly Name = ToolNames.GET_GOAL;
 
   constructor(private readonly config: GoalToolConfig) {
@@ -247,11 +251,13 @@ function unpermittedGoalResult(lastGoal: LastGoalSummary | undefined) {
   if (!lastGoal) {
     return {
       llmContent: JSON.stringify({ active: false }),
+      ...codeModeFields(() => ({ active: false })),
       returnDisplay: 'No active Goal is available for this turn.',
     };
   }
   return {
     llmContent: JSON.stringify({ active: false, lastGoal }),
+    ...codeModeFields(() => ({ active: false, lastGoal })),
     returnDisplay: `No Goal turn is permitted · last Goal ${lastGoal.status} after ${lastGoal.turnCount} ${lastGoal.turnCount === 1 ? 'turn' : 'turns'}`,
   };
 }
@@ -328,6 +334,7 @@ class UpdateGoalInvocation extends BaseToolInvocation<
     }
     return {
       llmContent: JSON.stringify(payload),
+      ...codeModeFields(() => payload),
       returnDisplay,
       ...(receipt.readyForVerification ? { terminateTurn: true } : {}),
     };
@@ -338,6 +345,8 @@ export class UpdateGoalTool extends BaseDeclarativeTool<
   UpdateGoalToolParams,
   GoalToolResult
 > {
+  override readonly codeModeResultSignature =
+    'proposalRecorded?: boolean; readyForVerification?: boolean; goalLifecycleChanged?: boolean; nextAction?: string';
   static readonly Name = ToolNames.UPDATE_GOAL;
 
   constructor(private readonly config: GoalToolConfig) {
@@ -515,6 +524,8 @@ export interface PendingGoalProposal {
 }
 
 export interface ProposeGoalToolConfig extends GoalToolConfig {
+  getGoalProposalHostSupported(): boolean;
+  isGoalProposalAvailable(): boolean;
   getGoalRuntimeReady(): Promise<GoalRuntime>;
   isTrustedFolder(): boolean;
   getApprovalMode(): ApprovalMode;
@@ -708,6 +719,12 @@ class ProposeGoalInvocation extends BaseToolInvocation<
         type: ToolErrorType.EXECUTION_DENIED,
       };
     }
+    if (!this.config.isGoalProposalAvailable()) {
+      return {
+        message: PROPOSE_GOAL_NO_TURN_MESSAGE,
+        type: ToolErrorType.EXECUTION_DENIED,
+      };
+    }
     if (this.config.hasPendingGoalProposal()) {
       return {
         message: PROPOSE_GOAL_PENDING_MESSAGE,
@@ -808,6 +825,7 @@ class ProposeGoalInvocation extends BaseToolInvocation<
     };
     return {
       llmContent: JSON.stringify(payload),
+      ...codeModeFields(() => payload),
       returnDisplay: `Goal approved · ${capDisplay(objective)}`,
     };
   }
@@ -830,6 +848,9 @@ export class ProposeGoalTool extends BaseDeclarativeTool<
   ProposeGoalToolParams,
   GoalToolResult
 > {
+  override readonly alwaysListsWhenToUse = true;
+  override readonly codeModeResultSignature =
+    'approved?: boolean; objective?: string; replacesGoalId?: string; next?: string';
   static readonly Name = ToolNames.PROPOSE_GOAL;
 
   constructor(private readonly config: ProposeGoalToolConfig) {
@@ -853,7 +874,7 @@ export class ProposeGoalTool extends BaseDeclarativeTool<
       },
       true,
       false,
-      true,
+      !config.getGoalProposalHostSupported(),
     );
   }
 

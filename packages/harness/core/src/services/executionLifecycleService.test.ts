@@ -6,6 +6,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { drainSubagentSdkEvents } from '../agents/subagent-sdk-events.js';
 import {
   ExecutionLifecycleService,
   type ExecutionHandle,
@@ -37,6 +38,25 @@ describe('ExecutionLifecycleService', () => {
   beforeEach(() => {
     ExecutionLifecycleService.resetForTest();
     _resetQueueForTest();
+  });
+
+  it('selects only background shells from the requested session for a user stop', () => {
+    for (const [id, sessionId, taskKind, background] of [
+      [101, 'current', 'bash', true],
+      [102, 'current', 'bash', false],
+      [103, 'current', 'monitor', true],
+      [104, 'other', 'bash', true],
+    ] as const) {
+      ExecutionLifecycleService.attachExecution(id, {
+        executionMethod: 'child_process',
+        sessionId,
+        taskKind,
+      });
+      if (background) ExecutionLifecycleService.background(id);
+    }
+    expect(
+      ExecutionLifecycleService.backgroundShellIdsForSession('current'),
+    ).toEqual([101]);
   });
 
   it('stops registered shells only for the requested session and agent', async () => {
@@ -956,6 +976,66 @@ describe('ExecutionLifecycleService', () => {
   });
 
   describe('Queue-based task notifications', () => {
+    it.each([
+      ['user_shell_stop', { signal: 15, aborted: true }, 'killed', false],
+      ['user_shell_stop', { signal: 15 }, 'killed', true],
+      ['user_shell_stop', { exitCode: 0 }, 'completed', true],
+      ['user_shell_stop', { timedOut: true, signal: 15 }, 'failed', true],
+      ['user_shell_stop', { outputLimitExceeded: true, signal: 15, aborted: true }, 'killed', true],
+      [undefined, { signal: 15 }, 'killed', true],
+    ] as const)(
+      'routes %s with exit %j to SDK and model as appropriate',
+      async (reason, exit, status, notifyModel) => {
+        const sessionId = 'stop-task-routing';
+        const taskId = 'shell-task';
+        const pid = 9001;
+        // A process can report its exit before the asynchronous kill returns.
+        const handle = ExecutionLifecycleService.attachExecution(pid, {
+          executionMethod: 'child_process',
+          sessionId,
+          taskId,
+          taskKind: 'bash',
+          kill: async () => {
+            ExecutionLifecycleService.completeWithResult(pid, createResult(exit));
+          },
+        });
+        ExecutionLifecycleService.background(pid);
+        await handle.result;
+        await ExecutionLifecycleService.kill(pid, reason);
+        expect(drainSubagentSdkEvents(sessionId, () => true)).toContainEqual(
+          expect.objectContaining({
+            subtype: 'task_updated',
+            task_id: taskId,
+            patch: expect.objectContaining({ status }),
+          }),
+        );
+        expect(getCommandQueueLength()).toBe(notifyModel ? 1 : 0);
+      },
+    );
+
+    it('delivers a later signal exit after an SDK stop fails', async () => {
+      const pid = 9002;
+      const handle = ExecutionLifecycleService.attachExecution(pid, {
+        executionMethod: 'child_process',
+        taskKind: 'bash',
+        kill: async () => {
+          throw new Error('stop failed');
+        },
+      });
+      ExecutionLifecycleService.background(pid);
+      await handle.result;
+      await expect(
+        ExecutionLifecycleService.stopShellForUser(pid),
+      ).rejects.toThrow('stop failed');
+      ExecutionLifecycleService.completeWithResult(
+        pid,
+        createResult({ signal: 15 }),
+      );
+      expect(getCommandQueueSnapshot()[0]?.prompt).toContain(
+        '<status>killed</status>',
+      );
+    });
+
     it('enqueues XML task-notification when backgrounded execution completes', async () => {
       const handle = ExecutionLifecycleService.createExecution(
         'test output',

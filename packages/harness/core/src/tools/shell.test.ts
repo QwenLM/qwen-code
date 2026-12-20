@@ -5,7 +5,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createToolFileStateCache } from '../utils/fileStateCache.js';
+import {
+  createToolFileStateCache,
+  markFileStateResultScriptOnly,
+} from '../utils/fileStateCache.js';
 
 import { createIsolatedPermissionSession } from '../test-utils/config.js';
 import {
@@ -31,6 +34,7 @@ vi.mock('../services/shellExecutionService.js', () => ({
     execute: mockShellExecutionService,
     background: mockShellBackground,
     getOutputFilePath: vi.fn(() => undefined),
+    getTelemetryExecutionId: vi.fn(() => undefined),
   },
 }));
 
@@ -287,15 +291,16 @@ describe('ShellTool', () => {
       expect(summarizer.summarizeToolOutput).not.toHaveBeenCalled();
     });
 
-    it.each(['cat sample.txt', 'cat -n sample.txt'])(
+    it.each([
+      ['cat sample.txt', 'hello\n'],
+      ['cat -n sample.txt', '     1\thello\n'],
+      ['cat -n sample.txt && echo done', '     1\thello\ndone\n'],
+    ])(
       'registers the visible result of %s',
-      async (command) => {
+      async (command, output) => {
         const file = path.join(tempRootDir, 'sample.txt');
         fs.writeFileSync(file, 'hello\n');
-        resolveShellExecution({
-          output:
-            command === 'cat -n sample.txt' ? '     1\thello\n' : 'hello\n',
-        });
+        resolveShellExecution({ output });
         await shellTool
           .build({ command })
           .execute(new AbortController().signal);
@@ -367,14 +372,55 @@ describe('ShellTool', () => {
       },
     );
 
-    it('does not register output from a failed command', async () => {
+    it.each([false, true])(
+      'registers every file in a Bash read chain (summarized = %s)',
+      async (summarized) => {
+        const paths = ['sample.txt', 'other.txt'].map((name) =>
+          path.join(tempRootDir, name),
+        );
+        fs.writeFileSync(paths[0], 'hello\n');
+        fs.writeFileSync(paths[1], 'world\n');
+        if (summarized) {
+          vi.mocked(mockConfig.getSummarizeToolOutputConfig).mockReturnValue({
+            Bash: { tokenBudget: 100 },
+          });
+          vi.mocked(summarizer.summarizeToolOutput).mockResolvedValue('summary');
+        }
+        resolveShellExecution({ output: 'hello\nworld\n' });
+        const result = await shellTool
+          .build({ command: 'cat sample.txt && head -n 1 other.txt' })
+          .execute(new AbortController().signal);
+        expect(mockConfig.fileReadState.get(paths[0])).toMatchObject({
+          content: 'hello\n',
+          contentNotInModelContext: summarized,
+        });
+        expect(mockConfig.fileReadState.get(paths[1])).toMatchObject({
+          content: 'world',
+          offset: 1,
+          limit: 1,
+          contentNotInModelContext: summarized,
+        });
+        markFileStateResultScriptOnly(result);
+        for (const file of paths) {
+          expect(mockConfig.fileReadState.get(file)).toMatchObject({
+            readByScriptOnly: true,
+            contentNotInModelContext: true,
+          });
+        }
+      },
+    );
+
+    it('registers the displayed file when a later read fails', async () => {
       const file = path.join(tempRootDir, 'sample.txt');
+      const unseen = path.join(tempRootDir, 'other.txt');
       fs.writeFileSync(file, 'hello\n');
+      fs.writeFileSync(unseen, 'world\n');
       resolveShellExecution({ output: 'hello\n', exitCode: 1 });
       await shellTool
-        .build({ command: 'cat sample.txt' })
+        .build({ command: 'cat sample.txt && head -n 1 other.txt' })
         .execute(new AbortController().signal);
-      expect(mockConfig.fileReadState.has(file)).toBe(false);
+      expect(mockConfig.fileReadState.get(file)?.content).toBe('hello\n');
+      expect(mockConfig.fileReadState.has(unseen)).toBe(false);
     });
 
     it('does not mark user-shell output as model-visible', async () => {
@@ -718,19 +764,42 @@ describe('ShellTool', () => {
   describe('execute', () => {
     const mockAbortSignal = new AbortController().signal;
 
-    it.each([{ pty: true }, { run_in_background: true }])(
-      'rejects CodeMode persistent execution before spawning: %j',
-      async (params) => {
-        const result = await shellTool.build({ command: 'npm test', ...params })
-          .executeWithContext!({
-          signal: mockAbortSignal,
-          resultConsumption: 'programmatic',
-        });
-        expect(result.error?.message).toContain('foreground commands only');
-        expect(mockShellExecutionService).not.toHaveBeenCalled();
-        expect(mockExecuteBashPtyCommand).not.toHaveBeenCalled();
-      },
-    );
+    it('rejects a CodeMode pty command before spawning and names the alternative', async () => {
+      const result = await shellTool.build({ command: 'npm test', pty: true })
+        .executeWithContext!({
+        signal: mockAbortSignal,
+        resultConsumption: 'programmatic',
+      });
+      expect(result.error?.message).toContain('does not support pty');
+      expect(result.error?.message).toContain('run_in_background: true');
+      expect(mockShellExecutionService).not.toHaveBeenCalled();
+      expect(mockExecuteBashPtyCommand).not.toHaveBeenCalled();
+    });
+
+    it('starts a CodeMode run_in_background command in the background and hands the script its task', async () => {
+      const result = await shellTool.build({
+        command: 'npm run dev',
+        run_in_background: true,
+      }).executeWithContext!({
+        signal: mockAbortSignal,
+        resultConsumption: 'programmatic',
+      });
+      const options = mockShellExecutionService.mock.calls[0][4];
+      expect(options).toMatchObject({
+        startInBackground: { reason: 'model' },
+        foregroundOnly: false,
+      });
+      expect(options.completionBehavior).not.toBe('silent');
+      expect(result.toolUseResult).toMatchObject({ kind: 'backgrounded' });
+      const projected = shellTool.programmatic.project(result) as {
+        exitCode: null;
+        running: { taskId: string; outputFile: string };
+      };
+      expect(projected.exitCode).toBeNull();
+      expect(projected.running.taskId).toBe(
+        (result.toolUseResult as { taskId: string }).taskId,
+      );
+    });
 
     it('keeps CodeMode commands in the foreground and skips lossy summaries', async () => {
       vi.mocked(mockConfig.getSummarizeToolOutputConfig).mockReturnValue({
@@ -747,8 +816,10 @@ describe('ShellTool', () => {
       expect(mockShellExecutionService.mock.calls[0][3]).toBe(
         controller.signal,
       );
+      // A script command starts in the foreground and may move to the background on timeout.
       expect(mockShellExecutionService.mock.calls[0][4]).toMatchObject({
-        autoBackgroundOnTimeout: false,
+        foregroundOnly: false,
+        autoBackgroundOnTimeout: true,
       });
       expect(
         mockShellExecutionService.mock.calls[0][4].startInBackground,

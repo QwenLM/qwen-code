@@ -40,6 +40,10 @@ Plan Mode instructs Qwen Code to create a plan by analyzing the codebase with **
 - **Code exploration**: When you want to research the codebase thoroughly before changing anything
 - **Interactive development**: When you want to iterate on the direction with Qwen Code
 
+In `default`, `auto-edit`, and `auto`, Qwen Code can enter Plan Mode on its own when choosing the wrong approach could cause substantial rework. For example, a migration may have several viable cutover strategies. Qwen Code can pause to plan the remaining work if that choice emerges during implementation. A single missing detail usually calls for a question. In `yolo`, switching to Plan Mode requires your explicit request or confirmation.
+
+Approving a plan restores your previous approval mode by default. If you choose another execution permission while planning, Qwen Code uses your selection.
+
 ### How to use Plan Mode
 
 **Turn on Plan Mode during a session**
@@ -61,6 +65,8 @@ Regular planning requests do not switch modes by themselves. If you want the rea
 ```
 
 When you exit Plan Mode with `/plan exit`, your previous approval mode is automatically restored (e.g., if you were in Auto-Edit before entering Plan Mode, you'll return to Auto-Edit).
+
+Shell and Monitor commands retain the selected execution approval policy while Plan remains active. Commands classified as state-modifying are still blocked. For commands whose read-only status is unknown, YOLO skips the additional confirmation and Auto uses its normal classifier and manual fallback. Default and Auto-Edit still require one-time confirmation. Explicit deny rules and requests that require a user decision remain enforced; final plan approval is not automatically accepted.
 
 **Start a new session in Plan Mode**
 

@@ -38,6 +38,7 @@ import { ApiRetryEvent } from '../telemetry/types.js';
 import { logApiRetry } from '../telemetry/loggers.js';
 import { getFunctionCalls } from '../utils/generateContentResponseUtilities.js';
 import { getResponseText } from '../utils/partUtils.js';
+import { SchemaValidator } from '../utils/schemaValidator.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import {
@@ -51,6 +52,7 @@ import {
 import {
   defaultOutputCeiling,
   hasExplicitOutputLimit,
+  knownTokenLimit,
   parsePositiveIntegerEnvValue,
   tokenLimit,
 } from './tokenLimits.js';
@@ -68,6 +70,49 @@ function splitModelBaseUrl(model: string): { model: string; baseUrl?: string } {
     model: modelPart,
     baseUrl: model.slice(idx + 1) || undefined,
   };
+}
+
+/**
+ * Whether a model/compaction selector routes to the main content generator:
+ * the resolved model is the main one, a spelled authType is the main one, and
+ * the `\0` endpoint pin matches the main base URL. That normalization is the
+ * only thing that makes `openai:test-model` and `test-model` one route;
+ * comparing route keys never would. Shared by `resolveForModel`'s early
+ * return and the compression service's route gate; a caller that resolves
+ * the selector itself keeps its own unresolvable-selector fallback
+ * (`resolveForModel` falls back to the main generator, the compression side
+ * to the cold path). The selector is split with `splitModelBaseUrl`, which
+ * changes three selector shapes versus the raw gate this replaces — a
+ * trailing empty pin segment (`"model\0"`) counts as unpinned, an empty
+ * model part drops the pin entirely, and only the first NUL splits the
+ * pin — all three pinned in `baseLlmClient.main-route-selector.test.ts`.
+ */
+export function isMainRouteSelector(selector: string, config: Config): boolean {
+  const { model, baseUrl: pin } = splitModelBaseUrl(selector);
+  return isMainRoute(
+    model,
+    pin,
+    resolveModelId(model, buildModelIdContext(config)),
+    config,
+  );
+}
+
+/**
+ * The route test on a selector the caller has already split and resolved, so
+ * `resolveForModel` does not resolve the same selector twice.
+ */
+export function isMainRoute(
+  model: string,
+  pin: string | undefined,
+  resolved: ResolvedModelId | undefined,
+  config: Config,
+): boolean {
+  const main = config.getContentGeneratorConfig();
+  return (
+    (resolved?.modelId ?? model) === config.getModel() &&
+    (!resolved?.authType || resolved.authType === main?.authType) &&
+    (pin === undefined || pin === main?.baseUrl)
+  );
 }
 
 /**
@@ -179,14 +224,8 @@ function estimateResponseSchemaTokens(schema: unknown): number {
  * that read no ceiling stay uncapped — which is also what they did before, and
  * the point of not emitting.
  *
- * `resolvedContextWindowSize` is the window of the model the request is
- * actually sent to, resolved by `resolveForModel` against that target (its
- * registry-declared window, else the catalog/curated one). It is preferred
- * over `contentGeneratorConfig.contextWindowSize`, which on a per-model route
- * is inherited from `{ ...parentConfig }` and therefore describes the
- * *session* model whenever the target's registry entry declares no window of
- * its own — the default for a same-provider fast model, which is where side
- * queries go unless the caller pins one.
+ * `resolvedContextWindowSize` is the window of the config sending the
+ * request, or a known limit for the target model when its config omits one.
  *
  * Call after `resolveForModel` so `model` is the resolved target and
  * `contents` is the slimmed payload actually sent. Caveats:
@@ -253,7 +292,10 @@ function budgetOutputTokensForWindow(
     contentGeneratorConfig?.contextWindowSize,
   ].find((v): v is number => typeof v === 'number' && v > 0);
   const room =
-    (declaredWindow ?? tokenLimit(model, 'input')) -
+    (declaredWindow ??
+      tokenLimit(model, 'input', {
+        baseUrl: contentGeneratorConfig?.baseUrl,
+      })) -
     // The operator's resolved estimate, not `DEFAULT_IMAGE_TOKEN_ESTIMATE`:
     // every other estimator on the send path uses it, and pricing a kept image
     // low here over-states the room, which is the 400 this budget exists to
@@ -335,11 +377,8 @@ export interface ResolvedGeneratorForModel {
   retryErrorCodes?: readonly number[];
   model: string;
   /**
-   * Context window of the model this request is actually sent to, resolved
-   * against that target: its registry-declared `contextWindowSize`, else
-   * `tokenLimit(target, 'input')`. `undefined` when the request falls back to
-   * the session generator, whose `contentGeneratorConfig.contextWindowSize`
-   * then describes the window the request is handed.
+   * Configured or known window for the model receiving the request.
+   * On fallback to the session generator, callers read the session config.
    */
   contextWindowSize?: number;
 }
@@ -374,6 +413,11 @@ export interface GenerateTextOptions {
    */
   maxAttempts?: number;
   /**
+   * Caller-owned bounded retry budget. Disables unattended persistent retries
+   * and provider SDK retries for this request.
+   */
+  boundedRetries?: boolean;
+  /**
    * Stream the response instead of awaiting the whole non-streaming body.
    * Defaults to `false` (unchanged non-streaming behavior). Opt in to keep the
    * HTTP connection alive against BFF gateways whose `proxy_read_timeout` would
@@ -387,6 +431,11 @@ export interface GenerateTextOptions {
    * the adapter deliberately excludes the final message from cache marking.
    */
   promptCacheSharing?: boolean;
+  /**
+   * Mark only the system prompt for prompt caching, for a request whose
+   * conversation no later request resends.
+   */
+  promptCacheSystemOnly?: boolean;
   /**
    * When true, throw instead of silently falling back to the main generator if
    * a distinct generator for `model` can't be created (model not registered, or
@@ -447,6 +496,36 @@ function parseLooseJsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
+// Fast models under `tool_choice: 'required'` occasionally misspell the sole
+// synthetic `respond_in_schema` tool name (e.g. `response_in_schema`) while
+// still returning schema-valid arguments. Accept that sole call only when the
+// arguments satisfy the declared schema and name at least one declared property.
+function matchesSchemaFallbackArgs(
+  schema: Record<string, unknown>,
+  args: unknown,
+): boolean {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+    return false;
+  }
+  if (SchemaValidator.validateStrict(schema, args) !== null) {
+    return false;
+  }
+  const properties = schema['properties'];
+  if (
+    typeof properties === 'object' &&
+    properties !== null &&
+    !Array.isArray(properties) &&
+    Object.keys(properties).length > 0
+  ) {
+    return Object.keys(args).some((key) =>
+      Object.prototype.hasOwnProperty.call(properties, key),
+    );
+  }
+  // A schema that declares no properties has no key to match on, so strict
+  // validation above is the whole guard: any valid object is accepted.
+  return true;
+}
+
 /**
  * Options for the generateJson utility function.
  */
@@ -483,6 +562,10 @@ export interface GenerateJsonOptions {
    * The maximum number of attempts for the request.
    */
   maxAttempts?: number;
+  /**
+   * Caller-owned bounded retry budget. Disables unattended persistent retries
+   * and provider SDK retries for this request.
+   */
   boundedRetries?: boolean;
 }
 
@@ -592,6 +675,7 @@ export class BaseLlmClient {
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
         persistentMode: options.boundedRetries ? false : isUnattendedMode(),
+        ...(options.boundedRetries && { boundedRetries: true }),
         signal: abortSignal,
         heartbeatFn: (info) => {
           process.stderr.write(
@@ -616,9 +700,13 @@ export class BaseLlmClient {
 
       const functionCalls = getFunctionCalls(result);
       if (functionCalls && functionCalls.length > 0) {
-        const functionCall = functionCalls.find(
-          (call) => call.name === 'respond_in_schema',
-        );
+        const functionCall =
+          functionCalls.find((call) => call.name === 'respond_in_schema') ??
+          (functionCalls.length === 1 &&
+          functionCalls[0]?.args &&
+          matchesSchemaFallbackArgs(schema, functionCalls[0].args)
+            ? functionCalls[0]
+            : undefined);
         if (functionCall && functionCall.args) {
           return functionCall.args as Record<string, unknown>;
         }
@@ -719,6 +807,7 @@ export class BaseLlmClient {
         config: budgetedConfig,
         contents: requestContents,
         ...(options.promptCacheSharing && { promptCacheSharing: true }),
+        ...(options.promptCacheSystemOnly && { promptCacheSystemOnly: true }),
       };
 
       // Both branches resolve to the same `{ text, usage }` shape so a single
@@ -764,7 +853,8 @@ export class BaseLlmClient {
         ...(isolatedRequest && { singleAttempt: true }),
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
-        persistentMode: isUnattendedMode(),
+        persistentMode: options.boundedRetries ? false : isUnattendedMode(),
+        ...(options.boundedRetries && { boundedRetries: true }),
         signal: abortSignal,
         heartbeatFn: (info) => {
           process.stderr.write(
@@ -874,13 +964,15 @@ export class BaseLlmClient {
     const mainAuthType = mainGeneratorConfig?.authType;
     const mainBaseUrl = mainGeneratorConfig?.baseUrl;
     const mainRetryErrorCodes = mainGeneratorConfig?.retryErrorCodes;
-    const matchesMainBaseUrl =
-      requested.baseUrl === undefined || requested.baseUrl === mainBaseUrl;
-
+    // An unresolvable selector falls back to the main generator only when
+    // its endpoint pin does not point elsewhere; otherwise the shared
+    // predicate decides whether the request rides the main route, on the
+    // selector resolved above.
     if (
-      requestModel === mainModel &&
-      (!selector?.authType || selector.authType === mainAuthType) &&
-      matchesMainBaseUrl
+      (selector === undefined &&
+        (requested.baseUrl === undefined ||
+          requested.baseUrl === mainBaseUrl)) ||
+      isMainRoute(requested.model, requested.baseUrl, selector, this.config)
     ) {
       // The default URL can be shared by an implicit row and an explicit one.
       const pinnedModel =
@@ -904,6 +996,7 @@ export class BaseLlmClient {
           retryAuthType: mainAuthType,
           retryErrorCodes: mainRetryErrorCodes,
           model: requestModel,
+          contextWindowSize: mainGeneratorConfig?.contextWindowSize,
         };
       }
     }
@@ -925,27 +1018,37 @@ export class BaseLlmClient {
     const retryErrorCodes =
       resolvedModel?.generationConfig?.retryErrorCodes ?? mainRetryErrorCodes;
     const targetModel = resolvedModel?.id ?? requestModel;
-    // `contentGeneratorConfig` is built from `{ ...parentConfig }` and
-    // `applyResolvedModelConfig` overwrites `contextWindowSize` only when the
-    // registry declares one, so for a same-provider target it carries the
-    // *session* model's window. Resolve the window against the target instead.
-    // The session value stays authoritative only on the fallback route, where
-    // the session generator really is the one sending the request — detected
-    // by identity, since that fallback hands back the very object
-    // `mainGeneratorConfig` was read from.
+    // Fallback returns the session config by identity. Its window describes
+    // the generator that sends the request, even when the target differs.
     const fellBackToSessionGenerator =
       contentGeneratorConfig === mainGeneratorConfig;
+    const isForeignRouteFallback =
+      fellBackToSessionGenerator &&
+      ((resolvedModel !== undefined &&
+        (resolvedModel.authType !== mainAuthType ||
+          (resolvedModel.baseUrl || undefined) !==
+            (mainBaseUrl || undefined))) ||
+        (selector?.authType !== undefined &&
+          mainAuthType !== undefined &&
+          selector.authType !== mainAuthType) ||
+        (requested.baseUrl !== undefined && requested.baseUrl !== mainBaseUrl));
+    const effectiveModel =
+      isForeignRouteFallback && this.config.getModel()
+        ? mainModel
+        : targetModel;
 
     return {
       contentGenerator,
       contentGeneratorConfig,
       retryAuthType,
       retryErrorCodes,
-      model: targetModel,
+      model: effectiveModel,
       contextWindowSize: fellBackToSessionGenerator
         ? undefined
-        : (resolvedModel?.generationConfig?.contextWindowSize ??
-          tokenLimit(targetModel, 'input')),
+        : (contentGeneratorConfig?.contextWindowSize ??
+          knownTokenLimit(effectiveModel, 'input', {
+            baseUrl: contentGeneratorConfig?.baseUrl,
+          })),
     };
   }
 

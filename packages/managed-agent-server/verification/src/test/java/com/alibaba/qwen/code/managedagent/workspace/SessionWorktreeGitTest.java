@@ -13,7 +13,6 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStor
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.ResolvedBinding;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
-import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -190,7 +189,7 @@ class SessionWorktreeGitTest {
         broker.setProvisioner("local-process");
         broker.setBoundSessionIsolationClass("session");
         var service = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new SessionWorktreeService(store, mock(JdbcWorkspaceExecutionStore.class), properties,
-                mock(ManagedAgentStore.class), mock(HarnessCoordinator.class)));
+                mock(ManagedAgentStore.class)));
         try {
             for (String ref : List.of("topic", "start", commit, "missing", "../invalid")) {
                 var options = service.options("tenant", "actor", selection, ref);
@@ -234,19 +233,18 @@ class SessionWorktreeGitTest {
         Files.writeString(target(plan).resolve("file.txt"), "preserved after interruption\n");
         var store = mock(JdbcSessionWorktreeStore.class);
         var execution = mock(JdbcWorkspaceExecutionStore.class);
-        var coordinator = mock(HarnessCoordinator.class);
         var row = new JdbcSessionWorktreeStore.Row("tenant", "session", "workspace",
                 plan.worktreeId(), "PREPARING", plan, null, "operation", null, 1, null, "PREPARING", 0, 1, null, "actor");
         when(store.claim(eq(row), anyString(),
                 anyLong())).thenReturn(row);
         var service = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new SessionWorktreeService(store, execution,
                 new ManagedAgentProperties(),
-                mock(ManagedAgentStore.class), coordinator));
+                mock(ManagedAgentStore.class)));
         try {
             service.drive(row);
             verify(store).complete(eq(row), anyString(),
                     eq("READY"), eq(identity), isNull());
-            verifyNoInteractions(execution, coordinator);
+            verifyNoInteractions(execution);
             assertThat(Files.readString(target(plan).resolve("file.txt"))).isEqualTo("preserved after interruption\n");
         } finally {
             service.stop();

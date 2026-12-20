@@ -8,10 +8,24 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import * as runtimeInfo from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import { describe, expect, it, vi } from 'vitest';
 import { applyChildHeapLimit } from './child-heap-args.js';
 
 describe('applyChildHeapLimit', () => {
+  it('never silently drops an enforced limit on a compiled CLI', () => {
+    const compiled = vi
+      .spyOn(runtimeInfo, 'isCompiledBun')
+      .mockReturnValue(true);
+    try {
+      expect(() => applyChildHeapLimit([], {}, 256)).toThrow(
+        'require the Node.js CLI',
+      );
+    } finally {
+      compiled.mockRestore();
+    }
+  });
+
   it('removes fixed flags from both sources and preserves unrelated Node options', () => {
     const env = {
       NODE_OPTIONS:

@@ -77,7 +77,7 @@ class SessionRecoveryInitialStateTest {
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
-        var registry = mock(JdbcManagedWorkspaceRegistry.class);
+        var registry = new JdbcManagedWorkspaceRegistry(jdbc);
         store = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, json, Clock.systemUTC(), events -> {}, registry,
                 new ManagedAgentProperties(), new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         journals = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc);

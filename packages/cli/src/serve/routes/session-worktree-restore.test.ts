@@ -18,16 +18,15 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatRecord, WorktreeSession } from '@qwen-code/qwen-code-core';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
-  APPROVAL_MODES,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
-  SessionService,
-  createWorktreeSessionMarkerExclusive,
   writeWorktreeSession,
   readWorktreeSessionStrict,
-  type ChatRecord,
-  type WorktreeSession,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
@@ -162,6 +161,11 @@ function makeFixture(
     sessionRuntimeBaseDir: runtimeBaseDir,
     primary: options.primary !== false,
     trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge,
     routeFileSystemFactory: options.ssh ? { sshWorkspace: {} } : {},
     ...(options.internal ? { provenance: 'live-conversation' } : {}),
@@ -420,6 +424,36 @@ describe('POST /session/:id/worktree-restore', () => {
     expect(response.body.code).toBe('worktree_restore_active');
     expect(restoreMocks.restore).not.toHaveBeenCalled();
     expect(fixture.loadSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a session that turns busy while the recovery barrier is held', async () => {
+    const fixture = makeFixture();
+    const id = randomUUID();
+    await fixture.seed(id);
+    await fixture.markOwner(id);
+    expect(existsSync(fixture.worktreeDir)).toBe(true);
+    fixture.idleLive();
+    const gate = deferred();
+    const barrier = vi.fn(() => gate.promise);
+    fixture.runtime.waitForBranchWorktreeRecovery = barrier;
+
+    const pending = request(fixture.app)
+      .post(`/session/${id}/worktree-restore`)
+      .send({})
+      .then((res) => res);
+    await vi.waitFor(() => expect(barrier).toHaveBeenCalledTimes(1));
+    // This route arms no reset-pending fence, so a prompt posted while
+    // recovery drains is admitted. The busy decision must be made after the
+    // barrier, or the restore moves the live turn's checkout aside.
+    fixture.busy();
+    gate.resolve();
+
+    const response = await pending;
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('worktree_restore_active');
+    expect(restoreMocks.restore).not.toHaveBeenCalled();
+    expect(fixture.loadSession).not.toHaveBeenCalled();
+    expect(existsSync(fixture.worktreeDir)).toBe(true);
   });
 
   it('maps an unavailable selected snapshot pair to a typed 409', async () => {

@@ -20,7 +20,7 @@ import {
   FORK_QUERY_SOURCE,
   truncateDirectiveLabel,
 } from './fork-subagent.js';
-import { Kind, type DeclarativeTool, type ToolResult } from '../tools/tools.js';
+import { Kind, type DeclarativeTool, type ToolLiveOutput, type ToolResult } from '../tools/tools.js';
 import { SEND_MESSAGE_TOOL_NAME } from '../tools/tool-names.js';
 import type { LocalAgentDefinition, SubagentProgress } from './types.js';
 import { makeFakeConfig } from '../test-utils/config.js';
@@ -201,10 +201,10 @@ function setupMockConfig(): Config {
     value: toolRegistryStub,
     configurable: true,
   });
-  // Ensure getMcpClientManager is available for cleanup
-  const origGetMcp = config.getMcpClientManager?.bind(config);
+  // Ensure getSessionMcpManager is available for cleanup
+  const origGetMcp = config.getSessionMcpManager?.bind(config);
   if (!origGetMcp || typeof origGetMcp !== 'function') {
-    Object.defineProperty(config, 'getMcpClientManager', {
+    Object.defineProperty(config, 'getSessionMcpManager', {
       value: vi.fn(() => ({ removeRegistries: vi.fn() })),
       configurable: true,
     });
@@ -314,7 +314,7 @@ describe('AgentTool', () => {
         finalOutput: new PreToolUseHookOutput({
           hookSpecificOutput: {
             hookEventName: 'PreToolUse',
-            updatedInput: { subagent_type: 'b:reviewer' },
+            updatedInput: { ...params, subagent_type: 'b:reviewer' },
           },
         }),
       }),
@@ -1252,7 +1252,7 @@ describe('AgentInvocation — local execution', () => {
   let mockContext: AgentLoopContext;
   let mockRegistry: AgentRegistry;
   let signal: AbortSignal;
-  let updateOutput: ReturnType<typeof vi.fn>;
+  let updateOutput: ReturnType<typeof vi.fn<(output: ToolLiveOutput) => void>>;
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -2012,6 +2012,41 @@ describe('AgentInvocation — local execution', () => {
     afterEach(() => {
       (mockContext as { taskRegistry?: unknown }).taskRegistry = undefined;
       registry.clear();
+    });
+
+    it.each([false, true])('delivers the old execution after a wake during its terminal flush (flush fails: %s)', async (failFlush) => {
+      const run = deferredAgentRun();
+      mockRunSubagent.mockImplementationOnce(() => run.promise);
+      const invocation = createLocalInvocation({ prompt: 'work', run_in_background: true });
+      await invocation.execute(signal, updateOutput);
+      const old = registry.all()[0]!;
+      if (old.type !== 'local_agent') throw new Error('expected background agent');
+      const originalFlush = diskOutput.flushTaskOutput;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let waiting = false;
+      const flush = vi.spyOn(diskOutput, 'flushTaskOutput').mockImplementation(async (taskId) => {
+        if (!waiting && registry.get(old.id)?.status === 'completed') {
+          waiting = true;
+          await gate;
+          if (failFlush) throw new Error('delayed output failed');
+        }
+        return originalFlush(taskId);
+      });
+      try {
+        run.settle();
+        await vi.waitFor(() => expect(waiting).toBe(true));
+        registry.register({ ...old, taskId: 'wake', executionId: old.executionId + 1, status: 'running', notified: false });
+        release();
+        await vi.waitFor(() => expect(getCommandQueueSnapshot()).toHaveLength(1));
+        const notice = parseTaskNotificationXml(String(getCommandQueueSnapshot()[0]!.prompt));
+        expect(notice).toMatchObject({ taskId: old.taskId, status: failFlush ? 'failed' : 'completed' });
+        expect(registry.get(old.id)).toMatchObject({ taskId: 'wake', status: 'running', notified: false });
+        expect(registry.getSupersededNotifications()).toEqual([]);
+      } finally {
+        release();
+        flush.mockRestore();
+      }
     });
 
     it('should update registry to completed when foreground agent succeeds', async () => {

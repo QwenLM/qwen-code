@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { WebShellCustomizationProvider } from '../../customization';
-import { act, StrictMode } from 'react';
+import {
+  WebShellCustomizationProvider,
+  type ArtifactActionsRenderInfo,
+} from '../../customization';
+import { TOAST_REQUEST_EVENT } from '../ToastHost';
+import { act, startTransition, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
 
 const {
   readFileBytes,
@@ -24,33 +29,32 @@ const {
 
 const workspaceRuntimeMock = vi.hoisted(() => ({
   enabled: true,
+  value: {
+    actions: { readFileBytes, stat },
+    client: { workspaceByCwd },
+    capabilities: {
+      workspaceCwd: '/primary',
+      workspaces: [
+        {
+          id: 'primary-id',
+          cwd: '/primary',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'secondary-id',
+          cwd: '/secondary',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    },
+  },
 }));
 
 vi.mock('../../utils/workspace-context.js', () => ({
   useOptionalWorkspaceRuntime: () =>
-    workspaceRuntimeMock.enabled
-      ? {
-          actions: { readFileBytes, stat },
-          client: { workspaceByCwd },
-          capabilities: {
-            workspaceCwd: '/primary',
-            workspaces: [
-              {
-                id: 'primary-id',
-                cwd: '/primary',
-                primary: true,
-                trusted: true,
-              },
-              {
-                id: 'secondary-id',
-                cwd: '/secondary',
-                primary: false,
-                trusted: true,
-              },
-            ],
-          },
-        }
-      : undefined,
+    workspaceRuntimeMock.enabled ? workspaceRuntimeMock.value : undefined,
 }));
 
 const { TurnOutputs } = await import('./TurnOutputs');
@@ -1569,6 +1573,733 @@ describe('host artifact visibility', () => {
       expect(container.textContent).toContain('managed-report.md');
     } finally {
       workspaceRuntimeMock.enabled = true;
+      act(() => root.unmount());
+    }
+  });
+});
+
+describe('custom artifact card actions', () => {
+  const workspaceTextArtifact: DaemonSessionArtifact = {
+    id: 'art-text',
+    title: 'notes.txt',
+    kind: 'file',
+    storage: 'workspace',
+    status: 'available',
+    workspacePath: '/primary/notes.txt',
+  } as DaemonSessionArtifact;
+
+  const workspaceHtmlArtifact: DaemonSessionArtifact = {
+    id: 'art-html',
+    title: 'report.html',
+    kind: 'html',
+    storage: 'workspace',
+    status: 'available',
+    workspacePath: '/primary/report.html',
+  } as DaemonSessionArtifact;
+
+  const linkArtifact: DaemonSessionArtifact = {
+    id: 'art-link',
+    title: 'External Docs',
+    kind: 'link',
+    storage: 'external_url',
+    status: 'available',
+    url: 'https://example.com/docs',
+  } as DaemonSessionArtifact;
+
+  const missingArtifact: DaemonSessionArtifact = {
+    id: 'art-missing',
+    title: 'missing.txt',
+    kind: 'file',
+    storage: 'workspace',
+    status: 'missing',
+    workspacePath: '/primary/missing.txt',
+  } as DaemonSessionArtifact;
+
+  it('opens the visible workspace while a workspace update is suspended', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const onOpenRequest = vi.fn();
+    const pending = new Promise<never>(() => {});
+    const didSuspend = vi.fn();
+    const noop = () => {};
+    function SuspendedUpdate(): never {
+      didSuspend();
+      throw pending;
+    }
+    const view = (workspaceCwd: string, suspend = false) => (
+      <I18nProvider language="en">
+        <Suspense fallback="Loading workspace">
+          <TurnOutputs
+            turnId="turn"
+            workspaceCwd={workspaceCwd}
+            changes={[]}
+            artifacts={[workspaceHtmlArtifact]}
+            scheduledTasks={[]}
+            onOpenRequest={onOpenRequest}
+            onReviewChanges={noop}
+            onOpenScheduledTask={noop}
+          />
+          {suspend && <SuspendedUpdate />}
+        </Suspense>
+      </I18nProvider>
+    );
+
+    try {
+      act(() => root.render(view('/visible')));
+      await act(async () => {
+        startTransition(() => root.render(view('/pending', true)));
+      });
+      expect(didSuspend).toHaveBeenCalled();
+      expect(container.textContent).not.toContain('Loading workspace');
+      act(() => container.querySelector('button')!.click());
+      expect(onOpenRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          artifactId: workspaceHtmlArtifact.id,
+          workspaceCwd: '/visible',
+        }),
+      );
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('keeps default actions when renderActions is omitted or returns undefined', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const renderActions = vi.fn(() => undefined);
+
+    const renderWith = (useCustom: boolean) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={useCustom ? { artifact: { renderActions } } : {}}
+            >
+              <TurnOutputs
+                turnId="turn-1"
+                workspaceCwd="/primary"
+                changes={[]}
+                artifacts={[workspaceTextArtifact]}
+                scheduledTasks={[]}
+                onReviewChanges={() => {}}
+                onOpenArtifact={() => {}}
+                onOpenScheduledTask={() => {}}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    try {
+      renderWith(false);
+      const baselineButtons = Array.from(
+        container.querySelectorAll(`.${styles.actions} button`),
+      ).map((btn) => btn.textContent?.trim());
+      expect(baselineButtons).toEqual(['Download', 'Open']);
+
+      renderWith(true);
+      expect(renderActions).toHaveBeenCalledTimes(1);
+      const fallbackButtons = Array.from(
+        container.querySelectorAll(`.${styles.actions} button`),
+      ).map((btn) => btn.textContent?.trim());
+      expect(fallbackButtons).toEqual(['Download', 'Open']);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('hides the actions container cleanly when renderActions returns null or false', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const renderReturn = (result: null | false) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={{ artifact: { renderActions: () => result } }}
+            >
+              <TurnOutputs
+                turnId="turn-hide"
+                workspaceCwd="/primary"
+                changes={[]}
+                artifacts={[workspaceTextArtifact]}
+                scheduledTasks={[]}
+                onReviewChanges={() => {}}
+                onOpenArtifact={() => {}}
+                onOpenScheduledTask={() => {}}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    try {
+      renderReturn(null);
+      expect(container.querySelector(`.${styles.actions}`)).toBeNull();
+      expect(
+        container
+          .querySelector(`.${styles.artifactSummary}`)
+          ?.className.split(/\s+/),
+      ).toContain(styles.artifactSummaryNoActions);
+
+      renderReturn(false);
+      expect(container.querySelector(`.${styles.actions}`)).toBeNull();
+      expect(
+        container
+          .querySelector(`.${styles.artifactSummary}`)
+          ?.className.split(/\s+/),
+      ).toContain(styles.artifactSummaryNoActions);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('supports appending custom buttons around defaultActions and composing independent built-in nodes', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    let capturedLinkInfo: ArtifactActionsRenderInfo | undefined;
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={{
+                artifact: {
+                  renderActions: (info) => {
+                    if (info.artifact.id === 'art-text') {
+                      return (
+                        <>
+                          <button type="button" data-testid="share-btn">
+                            Share
+                          </button>
+                          {info.defaultActions}
+                        </>
+                      );
+                    }
+                    if (info.artifact.id === 'art-html') {
+                      return (
+                        <>
+                          {info.defaultDownloadAction}
+                          <button type="button" data-testid="middle-btn">
+                            Publish
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="custom-open-btn"
+                            onClick={info.open}
+                          >
+                            Host Open
+                          </button>
+                        </>
+                      );
+                    }
+                    if (info.artifact.id === 'art-link') {
+                      capturedLinkInfo = info;
+                      return (
+                        <>
+                          <button type="button" data-testid="link-extra-btn">
+                            Copy Link
+                          </button>
+                          {info.defaultOpenAction}
+                        </>
+                      );
+                    }
+                    return undefined;
+                  },
+                },
+              }}
+            >
+              <TurnOutputs
+                turnId="turn-compose"
+                workspaceCwd="/primary"
+                changes={[]}
+                artifacts={[
+                  workspaceTextArtifact,
+                  workspaceHtmlArtifact,
+                  linkArtifact,
+                ]}
+                scheduledTasks={[]}
+                onReviewChanges={() => {}}
+                onOpenArtifact={() => {}}
+                onOpenScheduledTask={() => {}}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+
+      const cards = Array.from(container.querySelectorAll(`.${styles.card}`));
+      expect(cards).toHaveLength(3);
+
+      const textActions = Array.from(
+        cards[0]!.querySelectorAll(`.${styles.actions} button`),
+      ).map((el) => el.textContent?.trim());
+      expect(textActions).toEqual(['Share', 'Download', 'Open']);
+
+      const htmlActions = Array.from(
+        cards[1]!.querySelectorAll(`.${styles.actions} button`),
+      ).map((el) => el.textContent?.trim());
+      expect(htmlActions).toEqual(['Download', 'Publish', 'Host Open']);
+
+      expect(capturedLinkInfo?.defaultDownloadAction).toBeNull();
+      const linkActions = Array.from(
+        cards[2]!.querySelectorAll(
+          `.${styles.actions} button, .${styles.actions} a`,
+        ),
+      ).map((el) => el.textContent?.trim());
+      expect(linkActions).toEqual(['Copy Link', 'Open']);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('passes accurate metadata and wires open() across workspace, host preview, browser link, and desktop link', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onOpenRequest = vi.fn();
+    const captured = new Map<string, ArtifactActionsRenderInfo>();
+
+    const managedArtifact: DaemonSessionArtifact = {
+      id: 'art-managed',
+      managedId: 'm-1',
+      title: 'chart.html',
+      kind: 'html',
+      storage: 'managed',
+      status: 'available',
+    } as DaemonSessionArtifact;
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={{
+                hostOwnsArtifactPreview: true,
+                artifact: {
+                  renderActions: (info) => {
+                    captured.set(info.artifact.id, info);
+                    return (
+                      <button
+                        type="button"
+                        data-open-id={info.artifact.id}
+                        disabled={!info.canOpen}
+                        onClick={info.open}
+                      >
+                        {info.isPreview ? 'Custom Preview' : 'Custom Open'}
+                      </button>
+                    );
+                  },
+                },
+              }}
+            >
+              <TurnOutputs
+                turnId="turn-meta"
+                sourceSessionId="sess-9"
+                workspaceCwd="/primary"
+                changes={[
+                  {
+                    path: '/primary/report.html',
+                    status: 'created',
+                    toolCallId: 'tc-1',
+                    isArtifact: true,
+                    diffs: [
+                      {
+                        oldText: '',
+                        newText: '<h1>Preview</h1>',
+                        fullContent: true,
+                      },
+                    ],
+                  },
+                ]}
+                artifacts={[
+                  workspaceHtmlArtifact,
+                  managedArtifact,
+                  missingArtifact,
+                ]}
+                scheduledTasks={[]}
+                onOpenRequest={onOpenRequest}
+                onReviewChanges={() => {}}
+                onOpenArtifact={() => {}}
+                onOpenScheduledTask={() => {}}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+
+      const htmlInfo = captured.get('art-html')!;
+      expect(htmlInfo).toMatchObject({
+        turnId: 'turn-meta',
+        sourceSessionId: 'sess-9',
+        workspaceCwd: '/primary',
+        canOpen: true,
+        openBlockedReason: undefined,
+        isPreview: true,
+        externalUrl: undefined,
+        canDownload: true,
+        isDownloading: false,
+      });
+
+      const managedInfo = captured.get('art-managed')!;
+      expect(managedInfo).toMatchObject({
+        canOpen: true,
+        isPreview: true,
+        canDownload: false,
+      });
+      expect(managedInfo.download).toBeUndefined();
+
+      const missingInfo = captured.get('art-missing')!;
+      expect(missingInfo.canOpen).toBe(false);
+      expect(missingInfo.open).toBeUndefined();
+      expect(missingInfo.openBlockedReason).toBeTruthy();
+      expect(missingInfo.canDownload).toBe(false);
+
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>('button[data-open-id="art-html"]')
+          ?.click();
+      });
+      expect(onOpenRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'artifact',
+          artifactId: 'art-html',
+          previewContent: '<h1>Preview</h1>',
+          workspaceCwd: '/primary',
+          workspaceId: 'primary-id',
+        }),
+      );
+
+      // Browser external link via info.open()
+      const windowOpenSpy = vi
+        .spyOn(window, 'open')
+        .mockImplementation(() => null);
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={container}>
+              <WebShellCustomizationProvider
+                value={{
+                  artifact: {
+                    renderActions: (info) => {
+                      captured.set(info.artifact.id, info);
+                      return (
+                        <button
+                          type="button"
+                          data-open-id={info.artifact.id}
+                          onClick={info.open}
+                        >
+                          Go
+                        </button>
+                      );
+                    },
+                  },
+                }}
+              >
+                <TurnOutputs
+                  turnId="turn-link-open"
+                  workspaceCwd="/primary"
+                  changes={[]}
+                  artifacts={[linkArtifact]}
+                  scheduledTasks={[]}
+                  onOpenRequest={onOpenRequest}
+                  onReviewChanges={() => {}}
+                  onOpenArtifact={() => {}}
+                  onOpenScheduledTask={() => {}}
+                />
+              </WebShellCustomizationProvider>
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      expect(captured.get('art-link')?.externalUrl).toBe(
+        'https://example.com/docs',
+      );
+      expect(captured.get('art-link')?.canOpen).toBe(true);
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>('button[data-open-id="art-link"]')
+          ?.click();
+      });
+      expect(windowOpenSpy).toHaveBeenCalledWith(
+        'https://example.com/docs',
+        '_blank',
+        'noopener,noreferrer',
+      );
+      windowOpenSpy.mockClear();
+
+      // Desktop shell external link via info.open() + failure toast
+      const invoke = vi.fn().mockRejectedValueOnce(new Error('opener failed'));
+      (window as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
+      const toasts: Array<{ tone: string; message: string }> = [];
+      const onToast = (event: Event) => {
+        toasts.push(
+          (event as CustomEvent<{ tone: string; message: string }>).detail,
+        );
+      };
+      const otherShell = document.createElement('div');
+      otherShell.dataset.webShellRoot = '';
+      otherShell.tabIndex = 0;
+      document.body.appendChild(otherShell);
+      const otherToast = vi.fn();
+      otherShell.addEventListener(TOAST_REQUEST_EVENT, otherToast);
+      container.addEventListener(TOAST_REQUEST_EVENT, onToast);
+      try {
+        await act(async () => {
+          container
+            .querySelector<HTMLButtonElement>('button[data-open-id="art-link"]')
+            ?.click();
+          otherShell.focus();
+          expect(document.activeElement).toBe(otherShell);
+          await Promise.resolve();
+        });
+        expect(invoke).toHaveBeenCalledWith('plugin:opener|open_url', {
+          url: 'https://example.com/docs',
+        });
+        expect(windowOpenSpy).not.toHaveBeenCalled();
+        expect(toasts).toEqual([
+          expect.objectContaining({
+            tone: 'error',
+            message: expect.stringContaining('opener failed'),
+          }),
+        ]);
+        expect(otherToast).not.toHaveBeenCalled();
+      } finally {
+        container.removeEventListener(TOAST_REQUEST_EVENT, onToast);
+        otherShell.remove();
+        delete (window as { __TAURI__?: unknown }).__TAURI__;
+      }
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('wires info.download() with isDownloading state, duplicate-click guard, and onError', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onError = vi.fn();
+
+    let resolveRead!: (value: {
+      contentBase64: string;
+      offset: number;
+      returnedBytes: number;
+      sizeBytes: number;
+    }) => void;
+    readFileBytes.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve;
+        }),
+    );
+
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={{
+                artifact: {
+                  renderActions: (info) => (
+                    <button
+                      type="button"
+                      data-testid="custom-dl"
+                      onClick={() => void info.download?.()}
+                    >
+                      {info.isDownloading ? 'Saving...' : 'Save'}
+                    </button>
+                  ),
+                },
+              }}
+            >
+              <TurnOutputs
+                turnId="turn-dl"
+                workspaceCwd="/primary"
+                changes={[]}
+                artifacts={[workspaceTextArtifact]}
+                scheduledTasks={[]}
+                onReviewChanges={() => {}}
+                onOpenArtifact={() => {}}
+                onOpenScheduledTask={() => {}}
+                onError={onError}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+
+      const button = container.querySelector<HTMLButtonElement>(
+        '[data-testid="custom-dl"]',
+      )!;
+      expect(button.textContent).toBe('Save');
+
+      // Rapid duplicate clicks must only trigger one download.
+      await act(async () => {
+        button.click();
+        button.click();
+        await Promise.resolve();
+      });
+      expect(button.textContent).toBe('Saving...');
+      expect(stat).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveRead({
+          contentBase64: btoa('abc'),
+          offset: 0,
+          returnedBytes: 3,
+          sizeBytes: 3,
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(button.textContent).toBe('Save');
+      expect(onError).not.toHaveBeenCalled();
+
+      // Next click tests error propagation via onError.
+      stat.mockRejectedValueOnce(new Error('disk offline'));
+      await act(async () => {
+        button.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(button.textContent).toBe('Save');
+      expect(onError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.stringContaining('disk offline'),
+      );
+    } finally {
+      anchorClick.mockRestore();
+      act(() => root.unmount());
+    }
+  });
+
+  it('skips filtered-out artifacts and isolates sibling ArtifactCard renders for performance', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const renderActions = vi.fn((info: ArtifactActionsRenderInfo) => (
+      <button
+        type="button"
+        data-dl-id={info.artifact.id}
+        onClick={() => void info.download?.()}
+      >
+        {info.isDownloading ? 'Downloading' : 'Download'}
+      </button>
+    ));
+    const filterArtifact = (artifact: DaemonSessionArtifact) =>
+      artifact.id !== 'art-html';
+    const changes = Array.from({ length: 4 }, (_, i) => ({
+      path: `/primary/file-${i}.ts`,
+      status: 'modified' as const,
+      toolCallId: `tc-${i}`,
+      isArtifact: false,
+      diffs: [],
+    }));
+    const artifacts: DaemonSessionArtifact[] = [
+      workspaceTextArtifact,
+      workspaceHtmlArtifact,
+      {
+        id: 'art-second',
+        title: 'second.txt',
+        kind: 'file',
+        storage: 'workspace',
+        status: 'available',
+        workspacePath: '/primary/second.txt',
+      } as DaemonSessionArtifact,
+    ];
+    const customization = {
+      filterArtifact,
+      artifact: { renderActions },
+    };
+    const noop = () => {};
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider value={customization}>
+              <TurnOutputs
+                turnId="turn-perf"
+                workspaceCwd="/primary"
+                changes={changes}
+                artifacts={artifacts}
+                scheduledTasks={[]}
+                onReviewChanges={noop}
+                onOpenArtifact={noop}
+                onOpenScheduledTask={noop}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+
+      // Filtered-out artifact never reaches renderActions.
+      expect(
+        renderActions.mock.calls.map(([info]) => info.artifact.id),
+      ).toEqual(['art-text', 'art-second']);
+      renderActions.mockClear();
+
+      // Toggling showAllChanges in sibling file-changes card must not re-render ArtifactCard.
+      const showMoreFilesBtn = Array.from(
+        container.querySelectorAll('button'),
+      ).find((btn) => /more/i.test(btn.textContent ?? ''));
+      expect(showMoreFilesBtn).toBeDefined();
+      act(() => showMoreFilesBtn?.click());
+      expect(renderActions).not.toHaveBeenCalled();
+
+      // Downloading art-text must only re-render art-text, not sibling art-second.
+      let resolveRead!: (value: {
+        contentBase64: string;
+        offset: number;
+        returnedBytes: number;
+        sizeBytes: number;
+      }) => void;
+      readFileBytes.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRead = resolve;
+          }),
+      );
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('button[data-dl-id="art-text"]')
+          ?.click();
+        await Promise.resolve();
+      });
+      expect(
+        renderActions.mock.calls.map(([info]) => info.artifact.id),
+      ).toEqual(['art-text']);
+      renderActions.mockClear();
+
+      await act(async () => {
+        resolveRead({
+          contentBase64: btoa('abc'),
+          offset: 0,
+          returnedBytes: 3,
+          sizeBytes: 3,
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(
+        renderActions.mock.calls.map(([info]) => info.artifact.id),
+      ).toEqual(['art-text']);
+    } finally {
+      anchorClick.mockRestore();
       act(() => root.unmount());
     }
   });

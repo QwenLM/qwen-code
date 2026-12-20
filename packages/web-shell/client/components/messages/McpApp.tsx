@@ -19,7 +19,7 @@ import {
   McpAppVisibilityContext,
 } from '../../mcpAppHostContext';
 import { useI18n } from '../../i18n';
-import { useTheme } from '../../themeContext';
+import { useTheme, usePresetId, useThemePresets } from '../../themeContext';
 import styles from './McpApp.module.css';
 import {
   GeneratedUiSlot,
@@ -287,6 +287,33 @@ export function GeneratedUiFallback({ display }: { display: McpAppDisplay }) {
   );
 }
 
+/** A card a later version replaced: readable, but nothing runs for it. */
+export function GeneratedUiReplaced({
+  display,
+  replacedBy,
+  onLocate,
+}: {
+  display: McpAppDisplay;
+  /** The tool call id of the card that replaced this one. */
+  replacedBy: string;
+  onLocate?: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className={styles.fallback} data-generated-ui-replaced-by={replacedBy}>
+      <GeneratedUiSummary display={display} />
+      <div className={styles.replacedNote}>
+        <span>{t('mcpApp.generatedUi.replaced')}</span>
+        {onLocate && (
+          <Button variant="ghost" size="sm" onClick={onLocate}>
+            {t('mcpApp.generatedUi.goToNewer')}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function McpApp({
   display,
   toolId,
@@ -390,6 +417,8 @@ export function McpAppRuntime({
   const reportEffectRef = useRef(reportEffect);
   reportEffectRef.current = reportEffect;
   const theme = useTheme();
+  const presetId = usePresetId();
+  const { edits, careMode } = useThemePresets();
   const languageRef = useRef(language);
   languageRef.current = language;
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -804,7 +833,7 @@ export function McpAppRuntime({
         hostStyleVariables(cardRef.current, theme),
       ),
     );
-  }, [theme, language, maxHeight]);
+  }, [theme, language, maxHeight, presetId, edits, careMode]);
 
   if (!display.html || !sandboxUrl) {
     return <div className={styles.fallback}>{display.fallbackText}</div>;

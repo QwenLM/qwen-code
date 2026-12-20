@@ -1,0 +1,47 @@
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 0.75em;
+  align-items: baseline;
+  justify-items: end;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  -webkit-text-fill-color: currentColor;
+}
+
+.row + .row {
+  margin-top: 0.5em;
+}
+
+.label,
+.command {
+  justify-self: stretch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+}
+
+.description,
+.inlineCommand {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.description {
+  color: var(--foreground);
+}
+
+.command,
+.inlineCommand {
+  font-size: 0.95em;
+}
+
+.command {
+  grid-column: 1;
+}

@@ -37,7 +37,7 @@ import {
   hostedHookOccurrenceId,
   HostedHookSession,
 } from './hosted-hook-session.js';
-import { slowHostBudgetMs } from '../test-utils/slow-test-host.js';
+import { slowHostBudgetMs } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 
 const WAIT_TIMEOUT_MS = slowHostBudgetMs(10_000, 45_000);
 const TEST_TIMEOUT_MS = slowHostBudgetMs(30_000, 90_000);

@@ -33,7 +33,7 @@ import {
   type ProjectMcpConfigValidator,
   getProjectMcpJsonPath,
   writeProjectMcpJson,
-} from './mcp/projectMcpJson.js';
+} from '@qwen-code/core';
 
 export type McpScope = 'user' | 'local' | 'project';
 

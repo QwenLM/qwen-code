@@ -5,33 +5,39 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  SessionService,
-  type ResumedSessionData,
-} from '@qwen-code/qwen-code-core';
+import type { ResumedSessionData } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   collectSessionData,
+  collectSessionMetadata,
   generateExportFilename,
   normalizeSessionData,
-  toHtml,
+  toHtmlAsync,
   toJson,
   toJsonl,
   toMarkdown,
-} from '../../ui/utils/export/index.js';
+} from '@qwen-code/serve/support/ui/utils/export/index.js';
 import {
   ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES,
   exportSessionTranscript,
 } from './session-export.js';
 
-vi.mock('../../ui/utils/export/index.js', () => ({
-  collectSessionData: vi.fn(),
-  generateExportFilename: vi.fn(),
-  normalizeSessionData: vi.fn(),
-  toHtml: vi.fn(),
-  toJson: vi.fn(),
-  toJsonl: vi.fn(),
-  toMarkdown: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/serve/support/ui/utils/export/index.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/ui/utils/export/index.js')
+    >()),
+    collectSessionData: vi.fn(),
+    collectSessionMetadata: vi.fn(),
+    generateExportFilename: vi.fn(),
+    normalizeSessionData: vi.fn(),
+    toHtmlAsync: vi.fn(),
+    toJson: vi.fn(),
+    toJsonl: vi.fn(),
+    toMarkdown: vi.fn(),
+  }),
+);
 
 const sessionId = '550e8400-e29b-41d4-a716-446655440000';
 const sessionData: ResumedSessionData = {
@@ -54,9 +60,17 @@ describe('exportSessionTranscript', () => {
       startTime: sessionData.conversation.startTime,
       messages: [],
     });
+    vi.mocked(collectSessionMetadata).mockResolvedValue({
+      sessionId,
+      startTime: sessionData.conversation.startTime,
+      exportTime: '2025-01-01T00:00:00.000Z',
+      cwd: '/workspace',
+      promptCount: 0,
+      uniqueFiles: [],
+    });
     vi.mocked(normalizeSessionData).mockImplementation((data) => data);
     vi.mocked(generateExportFilename).mockReturnValue('session.json');
-    vi.mocked(toHtml).mockReturnValue('');
+    vi.mocked(toHtmlAsync).mockResolvedValue('');
     vi.mocked(toJson).mockReturnValue('{}');
     vi.mocked(toJsonl).mockReturnValue('');
     vi.mocked(toMarkdown).mockReturnValue('');
@@ -105,20 +119,74 @@ describe('exportSessionTranscript', () => {
     expect(loadArchivedSession).not.toHaveBeenCalled();
   });
 
-  it('passes original records to the HTML document renderer', async () => {
+  it('passes original records to the async HTML document renderer without replaying normalized messages', async () => {
     vi.spyOn(SessionService.prototype, 'loadSession').mockResolvedValue(
       sessionData,
     );
+    vi.mocked(toHtmlAsync).mockResolvedValue('<html>exported</html>');
 
-    await exportSessionTranscript({
+    const result = await exportSessionTranscript({
       workspaceCwd: '/workspace',
       sessionId,
       format: 'html',
     });
 
-    expect(toHtml).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId }),
+    expect(result.content).toBe('<html>exported</html>');
+    expect(collectSessionMetadata).toHaveBeenCalledWith(
+      sessionData.conversation,
+      {},
+    );
+    expect(collectSessionData).not.toHaveBeenCalled();
+    expect(normalizeSessionData).not.toHaveBeenCalled();
+    expect(toHtmlAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId,
+        startTime: sessionData.conversation.startTime,
+        metadata: expect.objectContaining({ sessionId }),
+      }),
       sessionData.conversation.messages,
     );
+  });
+
+  it('still replays and normalizes messages for md/json/jsonl exports', async () => {
+    vi.spyOn(SessionService.prototype, 'loadSession').mockResolvedValue(
+      sessionData,
+    );
+    const normalized = {
+      sessionId,
+      startTime: sessionData.conversation.startTime,
+      messages: [{ role: 'user', parts: [{ text: 'hi' }] }],
+    };
+    const renderers = { md: toMarkdown, json: toJson, jsonl: toJsonl } as const;
+    for (const format of ['md', 'json', 'jsonl'] as const) {
+      vi.clearAllMocks();
+      vi.mocked(collectSessionData).mockResolvedValue({
+        sessionId,
+        startTime: sessionData.conversation.startTime,
+        messages: [],
+      });
+      vi.mocked(normalizeSessionData).mockReturnValue(normalized as never);
+      vi.mocked(generateExportFilename).mockReturnValue('session.out');
+      vi.spyOn(SessionService.prototype, 'loadSession').mockResolvedValue(
+        sessionData,
+      );
+
+      await exportSessionTranscript({
+        workspaceCwd: '/workspace',
+        sessionId,
+        format,
+      });
+
+      expect(collectSessionData).toHaveBeenCalledWith(
+        sessionData.conversation,
+        {},
+      );
+      expect(normalizeSessionData).toHaveBeenCalled();
+      expect(renderers[format]).toHaveBeenCalledWith(
+        normalized,
+        sessionData.conversation.messages,
+      );
+      expect(collectSessionMetadata).not.toHaveBeenCalled();
+    }
   });
 });

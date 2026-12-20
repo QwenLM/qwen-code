@@ -10,13 +10,11 @@ proposals until maintainer review.
 
 ## Problem
 
-The daemon SDK exposes only default-persisting model selection. The underlying
-ACP agent already supports session-only selection through
-`qwen.session.modelPersistDefault`, and records that selection for cold restore.
-REST forwards the metadata, but the ACP dispatcher rebuilds model requests and
-drops it. A successful ACP response can therefore conceal a default-setting
-change. The bridge also broadcasts a workspace settings change for ordinary
-session-only selections.
+The daemon SDK's positional metadata option cannot tell whether an older
+daemon honors a session-only switch. REST forwards the marker, but older ACP
+dispatchers can drop it while reporting success. Standard ACP now defaults to
+session scope. The daemon bridge explicitly opts into persistence for ordinary
+sessions, so the SDK still needs to negotiate support before switching.
 
 ## Scope
 
@@ -37,7 +35,9 @@ existing persistence behavior and do not require the new capability.
 options object containing `clientId` and `persistDefault`. The session wrapper
 accepts `persistDefault` separately while retaining its own client identity.
 The legacy positional option sends the metadata marker without negotiation;
-older ACP dispatchers can drop it and persist the default.
+older ACP dispatchers can drop it and persist the default. The positional
+form retains the Session Overview switch guard. Mixing the options object
+with a trailing options argument throws a `TypeError` before any request.
 
 REST exposes `persistDefault` as a first-class boolean. A shared CLI parser maps
 it to the existing ACP metadata key and is used by the REST model route and both
@@ -66,12 +66,14 @@ allowed after failed capability negotiation. REST and ACP must validate the same
 values. The path/session owner and client lease remain authoritative. Recording
 is already best-effort; this change does not promise crash durability at the
 instant the switch response is returned. Existing standalone and scheduled-task
-rules continue to apply.
+rules continue to apply. The execution sandbox forces session-only selection
+even when a request explicitly asks to persist the default.
 
 ## Validation and acceptance
 
 - Legacy calls retain their request body and client identity without preflight.
 - Unsupported transient requests perform no model mutation.
+- Mixed SDK arguments send no requests. Guarded positional switches retain their guard.
 - Public fields and legacy metadata agree across REST, ACP HTTP, and ACP WS;
   conflicts and malformed values are rejected before mutation.
 - Switching A to M1 keeps B, new C, and user/workspace defaults at M0.
@@ -82,5 +84,5 @@ rules continue to apply.
 ## Open questions
 
 Maintainer review must confirm the public parameter and capability names. The
-existing MCP tool and UI retain default-persisting behavior; exposing controls
-there is outside this change.
+existing MCP tool and UI keep their current behavior. Adding controls there
+is outside this change.

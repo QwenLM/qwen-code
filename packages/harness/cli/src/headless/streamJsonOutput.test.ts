@@ -7,11 +7,18 @@
 
 import { describe, expect, it } from 'vitest';
 import { StreamJsonOutput } from './streamJsonOutput.js';
+import {
+  createAttachmentMessage,
+  FileAttachment,
+  PDFFileAttachment,
+} from '@qwen-code/core';
+import { projectQueryEvent } from '../thread-manager/thread-session/query/queryProjection.js';
 import type { ThreadEvent } from '../thread-manager/thread-session/contract/hostContext.js';
 
 function collect(options?: {
   includeHookEvents?: boolean;
   replayUserMessages?: boolean;
+  emitReferenceContent?: boolean;
 }) {
   const lines: string[] = [];
   const output = new StreamJsonOutput((line) => lines.push(line), {
@@ -38,6 +45,84 @@ const snapshot = {
 };
 
 describe('StreamJsonOutput', () => {
+  it('does not project reference frames without opt-in', () => {
+    const event = createAttachmentMessage(
+      new FileAttachment({
+        type: 'file',
+        filename: '/file.txt',
+        displayPath: 'file.txt',
+        content: 'reference body',
+      }),
+    );
+    expect([
+      ...projectQueryEvent(
+        event,
+        {
+          sessionId: 'sess-1',
+          includePartialMessages: false,
+        },
+        () => {},
+      ),
+    ]).toEqual([]);
+  });
+
+  it.each([undefined, false, true])(
+    'projects referenced text and PDF images only with opt-in (%s)',
+    (emitReferenceContent) => {
+      const { output, lines } = collect({ emitReferenceContent });
+      const attachments = [
+        new FileAttachment({
+          type: 'file',
+          filename: '/file.txt',
+          displayPath: 'file.txt',
+          content: 'reference body',
+        }),
+        new PDFFileAttachment({
+          type: 'pdf_file',
+          filename: '/file.pdf',
+          displayPath: 'file.pdf',
+          fileSize: 1024,
+          pageCount: 1,
+          pages: [{ mediaType: 'image/jpeg', base64: 'cGFnZQ==' }],
+        }),
+      ];
+      for (const attachment of attachments) {
+        for (const message of projectQueryEvent(
+          createAttachmentMessage(attachment),
+          {
+            sessionId: 'sess-1',
+            includePartialMessages: false,
+            emitReferenceContent: true,
+          },
+          () => {},
+        )) {
+          output.handle({ kind: 'threadMessage', message });
+        }
+      }
+      output.handle({
+        kind: 'threadMessage',
+        message: {
+          type: 'user',
+          uuid: 'prompt',
+          session_id: 'sess-1',
+          parent_tool_use_id: null,
+          message: { role: 'user', content: 'ordinary input' },
+        },
+      });
+      expect(lines).toHaveLength(emitReferenceContent ? 2 : 0);
+      if (emitReferenceContent) {
+        expect(lines[0]).toContain('reference body');
+        expect(JSON.parse(lines[1]).message.content).toContainEqual({
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: 'image/jpeg',
+            data: 'cGFnZQ==',
+          },
+        });
+      }
+    },
+  );
   it('dedupes consecutive init frames but re-emits one for the next turn', () => {
     const { output, lines } = collect();
     const snapshotEvent = {

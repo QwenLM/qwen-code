@@ -49,7 +49,7 @@ describe('usePermissionModeIndicator', () => {
 
     (
       Config as unknown as Mock<() => MockConfigInstanceShape>
-    ).mockImplementation(() => {
+    ).mockImplementation(function Mock () {
       const instanceGetPermissionModeMock = vi
         .fn()
         .mockReturnValue('default' as PermissionMode);

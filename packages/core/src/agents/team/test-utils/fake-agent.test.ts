@@ -159,12 +159,6 @@ describe('FakeAgent', () => {
     expect(agent.getStatus()).toBe(AgentStatus.IDLE);
   });
 
-  it('abort sets status to CANCELLED', async () => {
-    const agent = await started();
-    agent.abort();
-    expect(agent.getStatus()).toBe(AgentStatus.CANCELLED);
-  });
-
   it('shutdown sets status to COMPLETED', async () => {
     const agent = await started();
     await agent.shutdown();

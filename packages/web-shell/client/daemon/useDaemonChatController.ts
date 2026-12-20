@@ -61,11 +61,14 @@ export interface DaemonChatControllerFromStateOptions {
     ReturnType<typeof useDaemonTranscriptHistory>,
     'hasMore' | 'loading' | 'capacityReached' | 'paginationError' | 'loadMore'
   >;
-  readonly messages: SessionChatController['messages'];
+  readonly messages?: SessionChatController['messages'];
+  readonly getMessages?: () => SessionChatController['messages'];
   readonly pendingApprovals: readonly PendingApproval[];
   readonly pendingQuestions: readonly PendingQuestion[];
   readonly pendingSignature: string;
   readonly transcriptState?: SessionChatController['transcriptState'];
+  readonly responding?: boolean;
+  readonly cancelPrompt?: () => Promise<Admission>;
   readonly submitPermission?: (
     requestId: string,
     optionId: string,
@@ -78,7 +81,8 @@ const DEFAULT_STATUS_FACTS: ChatStatusFacts = {
 };
 
 interface LiveFacts {
-  messages: SessionChatController['messages'];
+  messages?: SessionChatController['messages'];
+  getMessages?: () => SessionChatController['messages'];
   transcriptState: SessionChatController['transcriptState'];
   hasOlderHistory: boolean;
   loadingOlderHistory: boolean;
@@ -89,6 +93,7 @@ interface LiveFacts {
   statusFacts: ChatStatusFacts;
   capabilities: ChatCapabilities;
   settledPhase: 'idle' | 'failed';
+  responding: boolean;
 }
 
 function capabilitiesFromFeatures(
@@ -113,10 +118,13 @@ function useDaemonChatControllerCore({
   actions,
   transcriptHistory,
   messages,
+  getMessages,
   pendingApprovals,
   pendingQuestions,
   pendingSignature,
   transcriptState,
+  responding = false,
+  cancelPrompt: cancelPromptOverride,
   submitPermission: submitPermissionOverride,
 }: DaemonChatControllerFromStateOptions): {
   readonly controller: SessionChatController;
@@ -133,6 +141,7 @@ function useDaemonChatControllerCore({
 
   const factsRef = useRef<LiveFacts>({
     messages,
+    getMessages,
     transcriptState: 'loading',
     hasOlderHistory: false,
     loadingOlderHistory: false,
@@ -143,9 +152,11 @@ function useDaemonChatControllerCore({
     statusFacts: DEFAULT_STATUS_FACTS,
     capabilities: regionsToCapabilities([]),
     settledPhase: 'idle',
+    responding: false,
   });
   factsRef.current = {
     messages,
+    getMessages,
     // Only a missing session makes the transcript unavailable; a plain
     // connection error keeps the transcript readable (the surfaces render a
     // banner over it), so it must not collapse the transcript to an error view.
@@ -161,6 +172,7 @@ function useDaemonChatControllerCore({
       connection.capabilities?.features ?? [],
     ),
     settledPhase: 'idle',
+    responding,
   };
 
   const actionsRef = useRef(actions);
@@ -171,6 +183,9 @@ function useDaemonChatControllerCore({
 
   const transcriptHistoryRef = useRef(transcriptHistory);
   transcriptHistoryRef.current = transcriptHistory;
+
+  const cancelPromptOverrideRef = useRef(cancelPromptOverride);
+  cancelPromptOverrideRef.current = cancelPromptOverride;
 
   const submitPermissionOverrideRef = useRef(submitPermissionOverride);
   submitPermissionOverrideRef.current = submitPermissionOverride;
@@ -208,7 +223,9 @@ function useDaemonChatControllerCore({
         storageKey:
           getComposerDraftStorageKey(sessionId, connection.workspaceCwd) ?? '',
         get messages() {
-          return factsRef.current.messages;
+          return factsRef.current.getMessages
+            ? factsRef.current.getMessages()
+            : (factsRef.current.messages ?? []);
         },
         get transcriptState() {
           return factsRef.current.transcriptState;
@@ -239,6 +256,9 @@ function useDaemonChatControllerCore({
         },
         get settledPhase() {
           return factsRef.current.settledPhase;
+        },
+        get responding() {
+          return factsRef.current.responding;
         },
         // History pagination is a provider capability, not an intent: read the
         // latest loader per call and forward options (including { force: true }
@@ -290,6 +310,10 @@ function useDaemonChatControllerCore({
           }
         },
         async cancelPrompt() {
+          const override = cancelPromptOverrideRef.current;
+          if (override) {
+            return override();
+          }
           try {
             await actionsRef.current.cancel();
             return 'accepted';

@@ -34,7 +34,7 @@ export function findManagedApprovalTool(
       // Rows keyed by a Java itemId keep the call ID separately.
       const matches =
         tool.toolCallId !== undefined
-          ? tool.toolCallId === action.functionCallId &&
+          ? tool.toolCallId.trim() === action.functionCallId.trim() &&
             (!action.turnId || tool.callId.startsWith(`${action.turnId}:`))
           : exact
             ? tool.callId === exact
@@ -88,6 +88,9 @@ export function toManagedPermissionRequest(
       ? { toolKind: 'switch_mode' as const }
       : {}),
     title: tool?.title ?? action.toolName,
+    ...(tool?.titleIsMachine !== undefined
+      ? { titleIsMachine: tool.titleIsMachine }
+      : {}),
     content: rawInput
       ? [
           {

@@ -57,9 +57,9 @@ const StatRow: React.FC<{
 
 export const ToolStatsDisplay: React.FC = () => {
   const { stats } = useSessionStats();
-  const { tools } = stats.stats;
+  const { tools } = stats.metrics;
   const activeTools = Object.entries(tools.byName).filter(
-    ([, stats]) => stats.count > 0,
+    ([, metrics]) => metrics.count > 0,
   );
 
   if (activeTools.length === 0) {

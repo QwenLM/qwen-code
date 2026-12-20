@@ -289,7 +289,11 @@ describe('BaseLlmClient', () => {
           { color: 'cyan' },
           { maxAttempts: 1, boundedRetries: true },
         );
-        expectRetriedWith({ maxAttempts: 1, persistentMode: false });
+        expectRetriedWith({
+          maxAttempts: 1,
+          persistentMode: false,
+          boundedRetries: true,
+        });
         vi.mocked(retryWithBackoff).mockClear();
         await generateJsonWith({ color: 'blue' });
         expectRetriedWith({ persistentMode: true });
@@ -343,6 +347,98 @@ describe('BaseLlmClient', () => {
       vi.mocked(getFunctionCalls).mockReturnValue(undefined);
 
       expect(await client.generateJson(defaultOptions)).toEqual(expected);
+    });
+
+    it('accepts a sole schema-valid tool call when the model misspells respond_in_schema', async () => {
+      const schema = {
+        type: 'object',
+        properties: { title: { type: 'string' } },
+        required: ['title'],
+      };
+      mockGenerateContent.mockResolvedValue(
+        createMockResponse(
+          fnCall('response_in_schema', { title: 'Fix session naming' }),
+        ),
+      );
+      vi.mocked(getFunctionCalls).mockReturnValue([
+        { name: 'response_in_schema', args: { title: 'Fix session naming' } },
+      ]);
+
+      expect(await client.generateJson({ ...defaultOptions, schema })).toEqual({
+        title: 'Fix session naming',
+      });
+    });
+
+    it.each([
+      [
+        'rejects a misspelled sole tool call whose args fail schema validation',
+        {
+          type: 'object',
+          properties: { title: { type: 'string' } },
+          required: ['title'],
+        },
+        [{ name: 'response_in_schema', args: { title: 42 } }],
+      ],
+      [
+        'rejects a misspelled sole tool call with only undeclared keys',
+        {
+          type: 'object',
+          properties: { color: { type: 'string' } },
+        },
+        [{ name: 'read_file', args: { path: '/etc/hosts' } }],
+      ],
+      [
+        // A permissive schema is the case where the non-object guard is the
+        // only rejection: validateStrict passes a string/array when no type is
+        // declared, and with no properties there is no key check either, so
+        // without the guard a non-record would be returned to the caller.
+        'rejects a misspelled sole tool call whose args are a bare string',
+        {},
+        [{ name: 'response_in_schema', args: 'Fix title' }],
+      ],
+      [
+        'rejects a misspelled sole tool call whose args are an array',
+        {},
+        [{ name: 'response_in_schema', args: ['a'] }],
+      ],
+      [
+        'rejects multiple tool calls when none is named respond_in_schema',
+        {
+          type: 'object',
+          properties: { title: { type: 'string' } },
+          required: ['title'],
+        },
+        [
+          { name: 'response_in_schema', args: { title: 'First' } },
+          { name: 'response_in_schema', args: { title: 'Second' } },
+        ],
+      ],
+    ])('%s', async (_label, schema, calls) => {
+      mockGenerateContent.mockResolvedValue(createMockTextResponse(''));
+      // Some rows deliberately carry non-record args, which the declared
+      // FunctionCall type cannot express; the runtime guard is what rejects them.
+      vi.mocked(getFunctionCalls).mockReturnValue(
+        calls as unknown as ReturnType<typeof getFunctionCalls>,
+      );
+
+      expect(await client.generateJson({ ...defaultOptions, schema })).toEqual(
+        {},
+      );
+    });
+
+    it('accepts a sole misspelled call when the schema declares no properties', async () => {
+      // No declared key to match on, so strict validation is the whole guard.
+      const schema = { type: 'object' };
+      mockGenerateContent.mockResolvedValue(
+        createMockResponse(fnCall('response_in_schema', { anything: 'goes' })),
+      );
+      vi.mocked(getFunctionCalls).mockReturnValue([
+        { name: 'response_in_schema', args: { anything: 'goes' } },
+      ]);
+
+      expect(await client.generateJson({ ...defaultOptions, schema })).toEqual({
+        anything: 'goes',
+      });
     });
   });
 
@@ -518,6 +614,23 @@ describe('BaseLlmClient', () => {
         authType: AuthType.USE_OPENAI,
       });
 
+    it('keeps explicitly bounded text requests out of persistent retries', async () => {
+      vi.mocked(isUnattendedMode).mockReturnValue(true);
+      try {
+        await summarize({ maxAttempts: 3, boundedRetries: true });
+        expectRetriedWith({
+          maxAttempts: 3,
+          persistentMode: false,
+          boundedRetries: true,
+        });
+        vi.mocked(retryWithBackoff).mockClear();
+        await summarize({ maxAttempts: 3 });
+        expectRetriedWith({ maxAttempts: 3, persistentMode: true });
+      } finally {
+        vi.mocked(isUnattendedMode).mockReturnValue(false);
+      }
+    });
+
     it('routes through generateContentStream, concatenates deltas, trims once, and captures final-chunk usage', async () => {
       const usage = {
         promptTokenCount: 11,
@@ -579,6 +692,15 @@ describe('BaseLlmClient', () => {
 
       expect(mockGenerateContentStream).toHaveBeenCalledWith(
         expect.objectContaining({ promptCacheSharing: true }),
+        '',
+      );
+    });
+
+    it('forwards the system-only cache marker to the provider request', async () => {
+      await summarize({ promptCacheSystemOnly: true });
+
+      expect(mockGenerateContentStream).toHaveBeenCalledWith(
+        expect.objectContaining({ promptCacheSystemOnly: true }),
         '',
       );
     });
@@ -795,6 +917,20 @@ describe('BaseLlmClient', () => {
       );
     };
 
+    // No fast model, so 'fast' resolves to no selector at all. The early
+    // return then applies on its own terms, and unlike the late fallback of
+    // `createRuntimeViewForModel` it still reports the main generator's window.
+    const mainWindow = 64_000;
+    const noFastModel = (mainBaseUrl?: string) => {
+      vi.mocked(crossProviderConfig.getFastModel).mockReturnValue(undefined);
+      vi.mocked(crossProviderConfig.getContentGeneratorConfig).mockReturnValue({
+        model: 'main-model',
+        authType: AuthType.QWEN_OAUTH,
+        ...(mainBaseUrl && { baseUrl: mainBaseUrl }),
+        contextWindowSize: mainWindow,
+      });
+    };
+
     beforeEach(() => {
       vi.mocked(retryWithBackoff).mockImplementation(
         async (fn) => await (fn as () => Promise<unknown>)(),
@@ -835,6 +971,36 @@ describe('BaseLlmClient', () => {
       expect(resolved.retryAuthType).toBe(AuthType.QWEN_OAUTH);
       expect(getResolvedModel).not.toHaveBeenCalled();
       expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
+    it('rides the main route for a selector that resolves to nothing', async () => {
+      noFastModel();
+
+      const resolved = await resolve('fast');
+
+      expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      expect(resolved.model).toBe('main-model');
+      expect(resolved.contextWindowSize).toBe(mainWindow);
+      expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
+    it('rides it too when that selector is pinned to the main endpoint', async () => {
+      const mainBaseUrl = 'https://main.invalid/v1';
+      noFastModel(mainBaseUrl);
+
+      const resolved = await resolve(`fast\0${mainBaseUrl}`);
+
+      expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      expect(resolved.contextWindowSize).toBe(mainWindow);
+      expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
+    it('leaves it when that selector is pinned to another endpoint', async () => {
+      noFastModel('https://main.invalid/v1');
+
+      const resolved = await resolve('fast\0https://other.invalid/v1');
+
+      expect(resolved.contextWindowSize).toBeUndefined();
     });
 
     it('returns the main generator for a provider-qualified selector naming the main model', async () => {
@@ -1233,6 +1399,15 @@ describe('BaseLlmClient', () => {
       expect(mockCreateContentGenerator).not.toHaveBeenCalled();
     });
 
+    it('fails closed for an unresolvable alias pinned to another baseUrl', async () => {
+      getResolvedModel.mockReturnValue(undefined); // the bare alias resolves nowhere
+
+      await expect(
+        resolve('fast\0https://other.example.com', { failClosed: true }),
+      ).rejects.toThrow(/not registered/i);
+      expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
     it('fails closed (throws) when generator creation fails and failClosed is set', async () => {
       registerOnly(
         AuthType.USE_ANTHROPIC,
@@ -1434,6 +1609,17 @@ describe('BaseLlmClient', () => {
       expect(mockCreateContentGenerator).not.toHaveBeenCalled();
     });
 
+    it('leaves the window unset for a routed custom model without a configured limit', async () => {
+      getResolvedModel.mockReturnValue(
+        anthropicKey({ id: fastModel, generationConfig: {} }),
+      );
+
+      const resolved = await resolve(fastModel);
+
+      expect(resolved.contentGenerator).toBe(fastContentGenerator);
+      expect(resolved.contextWindowSize).toBeUndefined();
+    });
+
     it('does not cache the unregistered-model fallback across runtime-view changes', async () => {
       // An unregistered selector falls back to getCurrentContentGenerator(),
       // and the runtime view changes between calls: caching would pin the
@@ -1467,9 +1653,48 @@ describe('BaseLlmClient', () => {
       const resolved = await resolve(fastModel);
 
       expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      // Sending a cross-provider model id to the main generator would pair
+      // the wrong id with the main generator's baseUrl; fall back to mainModel.
+      expect(resolved.model).toBe('main-model');
       // retryAuthType still reflects the target provider: failing to build the
       // generator does not change which provider's retry policy applies.
       expect(resolved.retryAuthType).toBe(AuthType.USE_ANTHROPIC);
+    });
+
+    it('falls back to mainModel when a same-authType different-baseUrl generator fails to build', async () => {
+      crossProviderConfig.getModel.mockReturnValue('kimi-k3.1-pro');
+      crossProviderConfig.getContentGeneratorConfig.mockReturnValue({
+        authType: AuthType.USE_OPENAI,
+        model: 'kimi-k3.1-pro',
+        baseUrl: 'https://pai.example/v1',
+      });
+      registerOnly(AuthType.USE_OPENAI, 'qwen3.8-flash', {
+        id: 'qwen3.8-flash',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://dashscope.example/v1',
+        envKey: 'DASH_KEY',
+      });
+      mockCreateContentGenerator.mockRejectedValue(new Error('missing key'));
+
+      const resolved = await resolve('openai:qwen3.8-flash');
+
+      expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      expect(resolved.model).toBe('kimi-k3.1-pro');
+    });
+
+    it('falls back to mainModel for an unregistered cross-authType selector', async () => {
+      crossProviderConfig.getModel.mockReturnValue('gemini-4-neon-xhigh');
+      crossProviderConfig.getContentGeneratorConfig.mockReturnValue({
+        authType: AuthType.USE_GEMINI,
+        model: 'gemini-4-neon-xhigh',
+        baseUrl: 'http://47.77.219.17:8317',
+      });
+      getResolvedModel.mockReturnValue(undefined);
+
+      const resolved = await resolve('openai:qwen3.8-flash');
+
+      expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      expect(resolved.model).toBe('gemini-4-neon-xhigh');
     });
 
     it('generateJson routes through the per-model generator and forwards retry authType', async () => {
@@ -2020,32 +2245,22 @@ describe('BaseLlmClient', () => {
       expect(sentThinking()).toEqual({ includeThoughts: false });
     });
 
-    it('budgets against the target window, not the session window', async () => {
-      // Side queries default to the fast model, and a same-provider target
-      // whose registry entry declares no window inherits the *session* model's
-      // number through `{ ...parentConfig }` — a number, so the
-      // `?? tokenLimit(targetModel, 'input')` arm is the only thing standing
-      // between that route and the session window. Session `test-model` on
-      // 8_192, target `deepseek-r1` declaring nothing and tabled at 131_072:
-      // budgeting against the inherited number leaves no room at all, so the
-      // assertion below only holds when the window comes from the target, and
-      // only when the target's own window still binds (a roomy one would emit
-      // nothing either way). Deleting `contextWindowSize` from
-      // `ResolvedGeneratorForModel`, or the `?? tokenLimit(...)` arm that
-      // supplies it here, must redden it.
-      useWindow('test-model', 8_192);
+    it('uses the configured window when the same model ID is routed to another endpoint', async () => {
+      const model = 'deepseek-r1';
+      const baseUrl = 'https://target.example.com';
+      useWindow(model, 8_192);
       mockConfig.getModelsConfig.mockReturnValue({
         getResolvedModel: vi.fn().mockReturnValue({
-          id: 'deepseek-r1',
+          id: model,
           authType: AuthType.USE_GEMINI,
+          baseUrl,
           generationConfig: {},
         }),
       } as unknown as ReturnType<Config['getModelsConfig']>);
       mockBuildAgentContentGeneratorConfig.mockReturnValue({
-        model: 'deepseek-r1',
+        model,
         authType: AuthType.USE_GEMINI,
-        // what the real builder hands back for a same-provider target that
-        // declares no window of its own: the session's, inherited
+        baseUrl,
         contextWindowSize: 8_192,
       });
       const targetGenerateContent = vi
@@ -2057,11 +2272,10 @@ describe('BaseLlmClient', () => {
         embedContent: vi.fn(),
       });
 
-      await askText('deepseek-r1', 100_000);
+      await askText(`${model}\0${baseUrl}`, 7_000);
 
       expect(targetGenerateContent).toHaveBeenCalledTimes(1);
-      expect(sentBudget(targetGenerateContent)).toBe(31_072);
-      expect(100_000 + 31_072).toBeLessThanOrEqual(131_072);
+      expect(sentBudget(targetGenerateContent)).toBe(1_192);
     });
 
     it('budgets against the session window when the target model is not registered', async () => {

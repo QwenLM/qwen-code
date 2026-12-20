@@ -29,6 +29,7 @@ function makeHookInput(overrides?: Partial<HookInput>): HookInput {
 function makeMockGoalManager(goal: ReturnType<typeof makeGoal> | null) {
   return {
     goalLoopStopHook: GoalManager.prototype.goalLoopStopHook,
+    checkin: { onStop: vi.fn() },
     refresh: vi.fn(),
     getGoal: vi.fn().mockReturnValue(goal),
     clearGoal: vi.fn().mockReturnValue(true),
@@ -246,7 +247,7 @@ describe('goalLoopStopHook', () => {
       .getGoalManager()
       .goalLoopStopHook(makeHookInput());
 
-    expect(mgr.recordTurn).toHaveBeenCalled();
+    expect(mgr.recordTurn).not.toHaveBeenCalled();
     expect(mgr.pauseForSafetyLimit).toHaveBeenCalled();
     expect(result).toBeDefined();
     expect(result!.decision).toBe('allow');

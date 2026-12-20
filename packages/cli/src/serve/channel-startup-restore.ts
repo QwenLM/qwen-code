@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { normalizeServeChannelSelection } from './channel-selection.js';
 import type { ServeChannelSelection } from './types.js';
 

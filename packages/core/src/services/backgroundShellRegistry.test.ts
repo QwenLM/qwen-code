@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   constants as fsConstants,
@@ -23,6 +24,8 @@ import {
   BackgroundShellRegistry,
   MAX_NOTIFICATION_OUTPUT_TAIL_BYTES,
   MAX_RETAINED_TERMINAL_SHELLS,
+  readBackgroundShellOutputTail,
+  readEvictedShellTaskFromDisk,
   statusFilePathFor,
   type ShellTaskRegistration,
 } from './backgroundShellRegistry.js';
@@ -1051,6 +1054,290 @@ describe('BackgroundShellRegistry', () => {
       expect(() => reg.register(e)).not.toThrow();
       expect(() => reg.complete('a', 0, 2000)).not.toThrow();
     });
+
+    it('preserves human description and toolUseId on entries, notifications, and sidecars', () => {
+      const cb = vi.fn();
+      reg.setNotificationCallback(cb);
+      const e = makeDirEntry({
+        shellId: 'bg_stage20',
+        command: 'sleep 590\ngh run view 123',
+        description: '  Capture review-pr completion (stage 20)  ',
+        toolUseId: 'call_stage20',
+      });
+      reg.register(e);
+      const registered = reg.get('bg_stage20');
+      expect(registered?.description).toBe(
+        'Capture review-pr completion (stage 20)',
+      );
+      expect(registered?.toolUseId).toBe('call_stage20');
+
+      reg.complete('bg_stage20', 0, 2000);
+      expect(cb).toHaveBeenCalledTimes(1);
+      const [displayText, modelText, meta] = cb.mock.calls[0]!;
+      expect(displayText).toContain('Capture review-pr completion (stage 20)');
+      expect(modelText).toContain('Capture review-pr completion (stage 20)');
+      expect(meta.toolUseId).toBe('call_stage20');
+
+      const status = readStatus(e.statusPath);
+      expect(status['description']).toBe(
+        'Capture review-pr completion (stage 20)',
+      );
+      expect(status['toolUseId']).toBe('call_stage20');
+    });
+
+    it('falls back description to command when description is blank', () => {
+      const e = makeDirEntry({
+        shellId: 'bg_blank',
+        command: 'echo hi',
+        description: '   ',
+      });
+      reg.register(e);
+      expect(reg.get('bg_blank')?.description).toBe('echo hi');
+      expect(readStatus(e.statusPath)).not.toHaveProperty('description');
+    });
+  });
+});
+
+describe('readEvictedShellTaskFromDisk', () => {
+  let tmpDirs: string[] = [];
+  const makeTempDir = (): string => {
+    const d = mkdtempSync(join(tmpdir(), 'bg-shell-evict-test-'));
+    tmpDirs.push(d);
+    return d;
+  };
+  afterEach(() => {
+    for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
+    tmpDirs = [];
+  });
+
+  it('reads a terminal status sidecar with description and toolUseId', () => {
+    const dir = makeTempDir();
+    const outputFile = join(dir, 'shell-bg_old1.output');
+    writeFileSync(
+      statusFilePathFor(outputFile),
+      JSON.stringify({
+        id: 'bg_old1',
+        status: 'completed',
+        command: 'sleep 590 && gh run view',
+        description: 'Capture review-pr completion (stage 1)',
+        toolUseId: 'call_stage1',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+        endTime: '2026-11-29T05:30:00.000Z',
+        pid: 12345,
+        exitCode: 0,
+      }),
+    );
+    const parsed = readEvictedShellTaskFromDisk(dir, 'bg_old1');
+    expect(parsed).toEqual({
+      id: 'bg_old1',
+      status: 'completed',
+      command: 'sleep 590 && gh run view',
+      description: 'Capture review-pr completion (stage 1)',
+      toolUseId: 'call_stage1',
+      cwd: '/repo',
+      startTime: Date.parse('2026-11-29T05:20:00.000Z'),
+      endTime: Date.parse('2026-11-29T05:30:00.000Z'),
+      pid: 12345,
+      exitCode: 0,
+      outputFile,
+    });
+  });
+
+  it('refuses non-terminal (running), traversal, mismatched-id, and oversized sidecars', () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      join(dir, 'shell-bg_run.status'),
+      JSON.stringify({
+        id: 'bg_run',
+        status: 'running',
+        command: 'sleep 10',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+      }),
+    );
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_run')).toBeNull();
+    expect(readEvictedShellTaskFromDisk(dir, '../escape')).toBeNull();
+    expect(readEvictedShellTaskFromDisk(dir, 'a/b')).toBeNull();
+    expect(readEvictedShellTaskFromDisk(dir, '')).toBeNull();
+
+    writeFileSync(
+      join(dir, 'shell-bg_mismatch.status'),
+      JSON.stringify({
+        id: 'bg_other',
+        status: 'completed',
+        command: 'echo hi',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+      }),
+    );
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_mismatch')).toBeNull();
+
+    // Valid parseable JSON exceeding MAX_STATUS_SIDECAR_BYTES (64 KiB) must be
+    // rejected by the size cap, not by JSON.parse.
+    const overCapJson = JSON.stringify({
+      id: 'bg_huge',
+      status: 'completed',
+      command: 'x'.repeat(66 * 1024),
+      cwd: '/repo',
+      startTime: '2026-11-29T05:20:00.000Z',
+    });
+    expect(Buffer.byteLength(overCapJson, 'utf8')).toBeGreaterThan(64 * 1024);
+    writeFileSync(join(dir, 'shell-bg_huge.status'), overCapJson);
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_huge')).toBeNull();
+
+    // Valid parseable JSON just under the 64 KiB cap is accepted.
+    const underCapJson = JSON.stringify({
+      id: 'bg_nearcap',
+      status: 'completed',
+      command: 'x'.repeat(60 * 1024),
+      cwd: '/repo',
+      startTime: '2026-11-29T05:20:00.000Z',
+    });
+    expect(Buffer.byteLength(underCapJson, 'utf8')).toBeLessThan(64 * 1024);
+    writeFileSync(join(dir, 'shell-bg_nearcap.status'), underCapJson);
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_nearcap')?.id).toBe(
+      'bg_nearcap',
+    );
+  });
+
+  it('round-trips a >64 KiB command written by BackgroundShellRegistry via capped sidecar fields', () => {
+    const dir = makeTempDir();
+    const reg = new BackgroundShellRegistry();
+    const outputPath = join(dir, 'shell-bg_largecmd.output');
+    const largeCommand = `cat <<'EOF'\n${'a'.repeat(70 * 1024)}\nEOF`;
+    reg.register({
+      shellId: 'bg_largecmd',
+      command: largeCommand,
+      description: 'Run large heredoc script',
+      toolUseId: 'call_largecmd',
+      cwd: '/repo',
+      status: 'running',
+      startTime: 1_000,
+      outputPath,
+      abortController: new AbortController(),
+    });
+    reg.complete('bg_largecmd', 0, 2_000);
+
+    const recovered = readEvictedShellTaskFromDisk(dir, 'bg_largecmd');
+    expect(recovered).not.toBeNull();
+    expect(recovered?.id).toBe('bg_largecmd');
+    expect(recovered?.description).toBe('Run large heredoc script');
+    expect(recovered?.toolUseId).toBe('call_largecmd');
+    expect(recovered?.command.endsWith('... [truncated]')).toBe(true);
+  });
+
+  it('bounds multibyte UTF-8 and heavily JSON-escaped commands under the 64 KiB sidecar cap', () => {
+    const dir = makeTempDir();
+    const reg = new BackgroundShellRegistry();
+    const cases: Array<{ id: string; command: string }> = [
+      { id: 'bg_cjk', command: '中'.repeat(30 * 1024) },
+      { id: 'bg_quotes', command: '"'.repeat(40 * 1024) },
+      { id: 'bg_ctrl', command: '\x01'.repeat(20 * 1024) },
+      { id: 'bg_emoji', command: '🚀'.repeat(20 * 1024) },
+    ];
+    for (const c of cases) {
+      const outputPath = join(dir, `shell-${c.id}.output`);
+      reg.register({
+        shellId: c.id,
+        command: c.command,
+        description: `Case ${c.id}`,
+        cwd: '/repo',
+        status: 'running',
+        startTime: 1_000,
+        outputPath,
+        abortController: new AbortController(),
+      });
+      reg.complete(c.id, 0, 2_000);
+
+      const recovered = readEvictedShellTaskFromDisk(dir, c.id);
+      expect(recovered, `expected ${c.id} to round-trip`).not.toBeNull();
+      expect(recovered?.description).toBe(`Case ${c.id}`);
+      expect(recovered?.command.endsWith('... [truncated]')).toBe(true);
+      expect(recovered?.command).not.toMatch(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/,
+      );
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a symlinked status sidecar',
+    () => {
+      const dir = makeTempDir();
+      const target = join(dir, 'real.json');
+      writeFileSync(
+        target,
+        JSON.stringify({
+          id: 'bg_link',
+          status: 'completed',
+          command: 'echo hi',
+          cwd: '/repo',
+          startTime: '2026-11-29T05:20:00.000Z',
+        }),
+      );
+      symlinkSync(target, join(dir, 'shell-bg_link.status'));
+      expect(readEvictedShellTaskFromDisk(dir, 'bg_link')).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a FIFO planted at the status sidecar path without blocking',
+    () => {
+      const dir = makeTempDir();
+      execFileSync('mkfifo', [join(dir, 'shell-bg_fifo.status')]);
+      expect(readEvictedShellTaskFromDisk(dir, 'bg_fifo')).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a FIFO planted at the output file path without blocking',
+    () => {
+      const dir = makeTempDir();
+      const fifoOutput = join(dir, 'shell-bg_fifo_out.output');
+      execFileSync('mkfifo', [fifoOutput]);
+      expect(readBackgroundShellOutputTail(fifoOutput)).toBeUndefined();
+    },
+  );
+
+  it('passes { nonBlocking: true } to openSyncNoFollow in both sidecar and output tail readers', async () => {
+    const dir = makeTempDir();
+    const outputFile = join(dir, 'shell-bg_nb.output');
+    writeFileSync(outputFile, 'tail line\n');
+    writeFileSync(
+      statusFilePathFor(outputFile),
+      JSON.stringify({
+        id: 'bg_nb',
+        status: 'completed',
+        command: 'echo ok',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+      }),
+    );
+
+    vi.resetModules();
+    const actualNoFollow = await vi.importActual<
+      typeof import('../utils/no-follow-open.js')
+    >('../utils/no-follow-open.js');
+    const openSpy = vi.fn(actualNoFollow.openSyncNoFollow);
+    vi.doMock('../utils/no-follow-open.js', () => ({
+      ...actualNoFollow,
+      openSyncNoFollow: openSpy,
+    }));
+    try {
+      const mod = await import('./backgroundShellRegistry.js');
+      expect(mod.readEvictedShellTaskFromDisk(dir, 'bg_nb')?.id).toBe('bg_nb');
+      expect(mod.readBackgroundShellOutputTail(outputFile)).toEqual({
+        text: 'tail line',
+        truncated: false,
+      });
+      expect(openSpy).toHaveBeenCalledWith(statusFilePathFor(outputFile), {
+        nonBlocking: true,
+      });
+      expect(openSpy).toHaveBeenCalledWith(outputFile, { nonBlocking: true });
+    } finally {
+      vi.doUnmock('../utils/no-follow-open.js');
+      vi.resetModules();
+    }
   });
 });
 

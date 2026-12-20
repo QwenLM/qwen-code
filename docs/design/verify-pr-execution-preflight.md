@@ -33,9 +33,11 @@ code execution:
 1. A coordinate prepare runs as `container` by default, preserving legacy
    watch prompts. Only `vm` and `host` require an explicit new selection.
 2. A VM or host selection is accepted only with either an explicit local
-   trust decision for the maintainer's own or same-repository PR, or a real
-   maintainer approval comment plus an in-flight trusted watch registration
-   for another fork, bound to the current repository, PR, head, round and
+   trust decision (`--trust-pr-head`) by an authenticated maintainer with
+   repository write+ permission for that exact PR head (own PR,
+   same-repository PR, or external fork PR — no public PR comment required),
+   or an optional maintainer approval comment plus an in-flight trusted watch
+   registration bound to the current repository, PR, head, round and
    per-registration nonce. A new nonce is allocated by every actual --start.
 3. Prepare stores the resulting declaration in the existing host-held
    context snapshot and a copy in the artifact directory.
@@ -57,17 +59,17 @@ workflow changes are intended.
 
 The coordinate path adds the following options:
 
-| Option                   | Meaning                                                                                                           |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| `--execution container`  | The next execution stage will enter a real container; prepare does not mint a container declaration.              |
-| `--execution vm`         | The operator selected a VM and supplies approval and attestation.                                                 |
-| `--execution host`       | The operator selected a waived host round and supplies approval.                                                  |
-| `--trust-pr-head`        | Explicit local trust for the maintainer's own or a same-repository PR head; mutually exclusive with `--approval`. |
-| `--approval <permalink>` | Maintainer's issue-comment permalink for another fork; alternative to `--trust-pr-head`.                          |
-| `--state-root <dir>`     | Absolute, PR-external trusted directory holding the approval's in-flight head/round; required with `--approval`.  |
-| `--round <r>`            | Positive round number; required for `vm` and `host`.                                                              |
-| `--reason <text>`        | Why this round runs outside an observed container; required for `vm` and `host`.                                  |
-| `--attestation <text>`   | What the operator confirmed about the VM; required only for `vm`.                                                 |
+| Option                   | Meaning                                                                                                                                                                          |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--execution container`  | The next execution stage will enter a real container; prepare does not mint a container declaration.                                                                             |
+| `--execution vm`         | The operator selected a VM and supplies approval and attestation.                                                                                                                |
+| `--execution host`       | The operator selected a waived host round and supplies approval.                                                                                                                 |
+| `--trust-pr-head`        | Explicit local trust by an authenticated maintainer for this exact PR head (own, same-repository, or external fork; no public PR comment); mutually exclusive with `--approval`. |
+| `--approval <permalink>` | Optional maintainer's marked issue-comment permalink; alternative to `--trust-pr-head`.                                                                                          |
+| `--state-root <dir>`     | Absolute, PR-external trusted directory holding the approval's in-flight head/round; required with `--approval`.                                                                 |
+| `--round <r>`            | Positive round number; required for `vm` and `host`.                                                                                                                             |
+| `--reason <text>`        | Why this round runs outside an observed container; required for `vm` and `host`.                                                                                                 |
+| `--attestation <text>`   | What the operator confirmed about the VM; required only for `vm`.                                                                                                                |
 
 `--execution` defaults to `container` on the coordinate path so legacy watch
 prompts remain usable. This omission never issues a host/VM approval or a
@@ -90,27 +92,35 @@ filesystem failure is a prepare refusal (exit 3).
 
 ### Local trusted-head approval
 
-For the maintainer's own PR, including their fork, or a same-repository
-collaboration PR, `--trust-pr-head` records an explicit local decision without
-requiring a public approval comment. Prepare establishes through `gh` that:
+For any PR head the maintainer explicitly approves locally — their own PR
+(including their fork), a same-repository collaboration PR, or an external
+fork PR — `--trust-pr-head` records an explicit local decision without
+requiring a public approval comment on the PR. Running on the maintainer's
+own host or VM is a private local risk decision and should not pollute an
+external PR thread with an internal approval comment. Prepare establishes
+through `gh` that:
 
 - the current user is the intended local operator;
 - that user has `write`, `maintain`, or `admin` permission on the target
   repository;
-- the PR author is that user, or `isCrossRepository` is false;
 - the clean checkout's HEAD is exactly the trusted `headRefOid` before the
   declaration is written.
 
-Neither author equality nor same-repository placement alone selects host
-execution. The explicit flag trusts the whole current head for this round,
-including commits written by collaborators. Head and round binding prevent a
-record from silently carrying forward. The operator is represented by the
-authenticated login, not a `--by` argument. An unattended watch may not add
-this flag on its own.
+Prepare records `basis` from the trusted PR metadata as `own-pr` (author is
+the current user), `same-repository` (`isCrossRepository` is false), or
+`external-fork` (`isCrossRepository` is true and the snapshot carries an
+identified non-empty `author.login` distinct from the current user; a missing,
+`null`, or blank author fails closed in both prepare and checker). None of
+those origins alone selects host execution. The explicit flag trusts the whole
+current head for this round, including external or collaborator commits. Head
+and round binding prevent a record from silently carrying forward. The
+operator is represented by the authenticated login, not a `--by` argument. An
+unattended watch may not add this flag on its own.
 
-### Approval comment for another fork
+### Optional approval comment
 
-For any other fork, even a fresh round first runs
+When the maintainer prefers a public PR-comment approval record (alternative
+to `--trust-pr-head`), even a fresh round first runs
 `node <trusted-clone>/scripts/verify-pr-watch-state.mjs <n> --start --head <40hex> --round <r> --repo <owner>/<repo> --state-root "<trusted-dir>"`
 with an unused positive round and an absolute trusted state root outside the
 PR clone. Registration remains outside the PR clone and precedes PR-code
@@ -215,11 +225,11 @@ valid VM or host approval it adds an `executionApproval` object to the same
 host context bytes that `--context-out` already writes. The object contains
 `mode`, `source`, `by`, `basis`, `reason`, optional `attestation`, `head`,
 `round`, and the authenticated permission. `source` is `local-trust` or
-`comment`; `basis` is `own-pr` or `same-repository` for local trust and
-`maintainer-comment` for a comment. A local decision has no `approval`
-permalink; a comment decision adds `approval`, the observed comment id and
-body sha256, and its `registrationNonce`. The declaration's `mode` remains
-the existing vocabulary: `vm` or `waived`.
+`comment`; `basis` is `own-pr`, `same-repository`, or `external-fork` for
+local trust and `maintainer-comment` for a comment. A local decision has no
+`approval` permalink; a comment decision adds `approval`, the observed
+comment id and body sha256, and its `registrationNonce`. The declaration's
+`mode` remains the existing vocabulary: `vm` or `waived`.
 
 The artifact's `boundary.json` carries the same object. Publication uses a
 deep strict comparison with the host-held `executionApproval`, not an
@@ -290,7 +300,7 @@ The local instructions keep the existing register-ahead delivery rule:
 resolve the current head
 → register every new comment-backed head/round, and all watch / re-verification rounds before an approval wait (R17-2)
 → choose container / vm / host
-→ for vm / host choose explicit local trust or register and request a fork approval comment
+→ for vm / host choose explicit local trust for any PR, or optionally register and request a marked approval comment
 → run prepare with the matching execution and approval arguments
 → execute PR code only after the relevant boundary / approval gate passes
 ```
@@ -334,12 +344,12 @@ future heads. A persisted legacy watch prompt without `--execution` remains
 on the container default: it is neither rejected after cursor delivery nor
 promoted into an unapproved host round.
 
-The local-trust request explains that author or repository matching is not
-an automatic waiver and that the flag trusts the complete current head. The
-fork approval request explains that the comment records where untrusted code
-will run, is external to the PR-writable artifact tree, is not a code review
-or merge approval, and is checked before execution rather than only at
-publication.
+The local-trust request explains that PR origin (own, same-repository, or
+external fork) is not an automatic waiver and that the flag trusts the
+complete current head. The comment-approval request explains that the comment
+records where untrusted code will run, is external to the PR-writable artifact
+tree, is not a code review or merge approval, and is checked before execution
+rather than only at publication.
 
 ## Files affected
 
@@ -394,10 +404,21 @@ publication.
   carry the exact nonce owned by the current in-flight registration; fresh
   short-head starts use the same normalized lookup and legacy nonce-less
   registrations fail closed instead of guessing an identity.
-- **Permission and local eligibility are verified remotely.** Repository
-  permission is queried directly. Local trust additionally requires the
-  current user to be the PR author or the PR not to be cross-repository;
-  neither fact alone creates an implicit waiver.
+- **Permission and local-trust provenance are verified remotely.** Repository
+  permission (`write`, `maintain`, or `admin`) is queried directly for every
+  local-trust approval, including external forks. Prepare records the exact
+  PR provenance (`own-pr`, `same-repository`, or `external-fork`, requiring an
+  identified non-empty `author.login` for `external-fork`) and the checker
+  re-validates that `basis` against the trusted snapshot; none of those
+  origins creates an implicit waiver.
+- **Private host-held approval is intentional for external forks.** Extending
+  `--trust-pr-head` to external forks deliberately replaces the public,
+  independently auditable PR-comment trail with a private host-held,
+  digest-bound `executionApproval` inside `--context-out` when a maintainer
+  runs on their own workstation or VM. Running an audited head on one's own
+  boundary is the maintainer's local risk decision and does not require
+  polluting an external PR thread; `--approval <permalink>` remains available
+  whenever a public comment record is desired.
 - **Publication remains an audit.** Preflight does not replace the checker.
   The copy comparison catches PR-side replacement of the declaration.
 - **The change intentionally rejects old host/VM artifacts, not old container
@@ -413,12 +434,13 @@ publication.
 
 - Unit and CLI tests prove argument refusal precedes artifact creation and
   that no refusal writes a fresh authoritative approval snapshot.
-- Fake-`gh` witnesses cover valid own-fork and same-repository local trust,
-  valid local-trust VM with attestation, valid comment-backed host and VM
-  approvals, an ineligible other-fork local attempt, nonexistent comment,
-  wrong PR, duplicate or malformed markers, wrong head/round/nonce,
-  insufficient author permission (with an admin decoy), and API failure. The
-  fake projects requested PR fields and answers permission lookups by login.
+- Fake-`gh` witnesses cover valid own-fork, same-repository, and external-fork
+  local trust, valid local-trust VM with attestation, valid comment-backed
+  host and VM approvals, insufficient permission on local trust (including
+  external forks), nonexistent comment, wrong PR, duplicate or malformed
+  markers, wrong head/round/nonce, insufficient author permission (with an
+  admin decoy), and API failure. The fake projects requested PR fields and
+  answers permission lookups by login.
 - A valid prepare creates the artifact declaration and host context with the
   same approval; the checker accepts their matching copies.
 - Editing or deleting the artifact declaration, substituting another approval,

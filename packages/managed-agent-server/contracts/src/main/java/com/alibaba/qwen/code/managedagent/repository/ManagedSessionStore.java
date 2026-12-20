@@ -30,6 +30,11 @@ public interface ManagedSessionStore {
     public void authorizeOrdinary(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request);
 
+    public default void authorizeOrdinaryReadOnly(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
+        authorizeOrdinary(tenantId, sessionId, writerToken, request);
+    }
+
     /** The Session's creator actor; empty when it has no creator key. */
     public String creatorActor(String tenantId, String sessionId);
 
@@ -97,6 +102,10 @@ public interface ManagedSessionStore {
 
     public ToolResultResourceRef publishAgentInstructions(String tenantId,
             String workspaceId, String sessionId, String instructions);
+
+    /** Publishes one non-empty instruction layer a Session pins, content-addressed and idempotent. */
+    public ToolResultResourceRef publishSessionInstructions(String tenantId,
+            String workspaceId, String sessionId, String kind, String text);
 
     public ToolResultResourceRef publishAgentSkills(String tenantId,
             String workspaceId, String sessionId, List<Map<String, Object>> skills);

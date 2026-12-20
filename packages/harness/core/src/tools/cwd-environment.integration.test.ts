@@ -62,6 +62,7 @@ describe.skipIf(process.platform === 'win32')(
           targetDir: root,
           cwd: root,
           acpMode,
+          usageStatisticsEnabled: false,
         });
         const ctx = createAttachmentContext(root);
         ctx.config = config;
