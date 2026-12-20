@@ -608,4 +608,77 @@ describe('ManagedContextWorker sibling ownership optimization & safety', () => {
     expect(getSessionProjectDir(registryKey)).toBeUndefined();
     expect(getSessionModel(registryKey)).toBeUndefined();
   });
+
+  it('cleans up sessionProjectDir and sessionModel when release races with an in-flight resolveTools start', async () => {
+    const root = makeWorkspace(['services/api']);
+    fs.writeFileSync(path.join(root, 'services/api/hello.txt'), 'hello');
+    const runtimeId = 'runtime-deact-race-cleanup';
+    const mount = new ManagedContextMount(fs.realpathSync.native(root));
+
+    let enteredResolve!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      enteredResolve = resolve;
+    });
+    let releaseResolve!: () => void;
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseResolve = resolve;
+    });
+    onTestFinished(() => releaseResolve());
+
+    const originalResolve = mount.resolve.bind(mount);
+    let armed = false;
+    let gated = false;
+    vi.spyOn(mount, 'resolve').mockImplementation(async (cwdRelative) => {
+      if (armed && !gated && cwdRelative === 'services/api') {
+        gated = true;
+        enteredResolve();
+        await gatePromise;
+      }
+      return originalResolve(cwdRelative);
+    });
+
+    const worker = await startCustomWorker(root, mount, runtimeId);
+    const install = installBody(worker.boot, 'session-race', 'services/api');
+    expect((await post(worker.origin, CONTEXT, install)).status).toBe(200);
+    expect(
+      (await post(worker.origin, ACTIVATION, activationBody(install))).status,
+    ).toBe(200);
+
+    // Arm the gate only for execute so it pauses inside mount.resolve while tracked in pendingStarts.
+    armed = true;
+    const inflightExecute = post(
+      worker.origin,
+      EXECUTE,
+      executeBody('session-race', 'call-race', 'read_file', {
+        file_path: 'hello.txt',
+      }),
+    );
+    await enteredPromise;
+
+    // Deactivate the session while execute is still pending start.
+    expect(
+      (
+        await post(
+          worker.origin,
+          ACTIVATION,
+          activationBody(install, 'release'),
+        )
+      ).status,
+    ).toBe(200);
+
+    // Unblock mount.resolve so execute creates the toolset, observes isActive() === false, and fails.
+    releaseResolve();
+    const res = await inflightExecute;
+    expect(res.status).toBe(409);
+
+    // Allow trackStart cleanup microtask to settle.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const registryKey = `${runtimeId}.${createHash('sha256')
+      .update('session-race')
+      .digest('hex')
+      .slice(0, 32)}`;
+    expect(getSessionProjectDir(registryKey)).toBeUndefined();
+    expect(getSessionModel(registryKey)).toBeUndefined();
+  });
 });

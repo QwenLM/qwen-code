@@ -62,6 +62,7 @@ import {
   sessionIdContext,
 } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import {
+  hasPendingSession,
   ManagedSessionRegistrationTracker,
   ManagedToolEntryIndex,
 } from './managed-runtime-tool-index.js';
@@ -1113,25 +1114,18 @@ export class ManagedToolExecutor {
     });
   }
 
-  private hasPendingStart(sessionId: string): boolean {
-    for (const pending of this.pendingStarts.values()) {
-      if (pending === sessionId) return true;
-    }
-    return false;
-  }
-
   releaseSessionRegistrations(sessionId: string): void {
-    if (!this.hasActiveSession(sessionId) && !this.hasPendingStart(sessionId)) {
+    this.sessionRegistrations.markReleased(sessionId);
+    if (
+      !this.hasActiveSession(sessionId) &&
+      !hasPendingSession(this.pendingStarts, sessionId)
+    )
       this.sessionRegistrations.releaseSession(sessionId);
-    }
   }
 
   private async resolveTools(
     reference: ManagedToolReference,
-    invocation?: {
-      readonly toolName: string;
-      readonly input: Readonly<Record<string, unknown>>;
-    },
+    invocation?: Parameters<ManagedToolExecutor['toolsFor']>[1],
   ): Promise<ManagedToolSet | undefined> {
     const tools = invocation
       ? await this.toolsFor(reference, invocation)
@@ -1140,9 +1134,12 @@ export class ManagedToolExecutor {
       reference.sessionId,
       tools?.sessionRegistrationKeys,
     );
-    if (this.closing || this.closedSessions.has(reference.sessionId)) {
+    if (
+      this.closing ||
+      this.closedSessions.has(reference.sessionId) ||
+      this.sessionRegistrations.isReleased(reference.sessionId)
+    )
       this.releaseSessionRegistrations(reference.sessionId);
-    }
     return tools;
   }
 
@@ -1187,7 +1184,7 @@ export class ManagedToolExecutor {
   closeConfinedSessionAdmission(sessionId: string): boolean {
     this.closedSessions.add(sessionId);
     const idle =
-      !this.hasPendingStart(sessionId) &&
+      !hasPendingSession(this.pendingStarts, sessionId) &&
       this.entryIndex.isSessionSettled(sessionId);
     if (idle) this.releaseSessionRegistrations(sessionId);
     return idle;
@@ -2544,13 +2541,13 @@ export class ManagedToolExecutor {
       );
     let hasUnacknowledgedEntry = false;
     for (const entry of this.entries.values()) {
-      const unsettled =
+      if (
         entry.version === 3
           ? entry.state !== 'settled' ||
             (!entry.capturePublisher?.retiresOnDrainProof &&
               entry.acknowledgement?.deliveryStatus !== 'committed')
-          : entry.state !== 'acknowledged';
-      if (unsettled) {
+          : entry.state !== 'acknowledged'
+      ) {
         hasUnacknowledgedEntry = true;
         break;
       }
@@ -2618,12 +2615,15 @@ export class ManagedToolExecutor {
     }
     const pending = action();
     this.pendingStarts.set(pending, sessionId);
+    const done = (failed: boolean) => {
+      if (failed) this.startFailureObserved = true;
+      this.pendingStarts.delete(pending);
+      if (this.sessionRegistrations.isReleased(sessionId))
+        this.releaseSessionRegistrations(sessionId);
+    };
     void pending.then(
-      () => this.pendingStarts.delete(pending),
-      () => {
-        this.startFailureObserved = true;
-        this.pendingStarts.delete(pending);
-      },
+      () => done(false),
+      () => done(true),
     );
     return pending;
   }

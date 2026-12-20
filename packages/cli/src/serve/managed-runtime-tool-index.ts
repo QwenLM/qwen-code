@@ -40,6 +40,16 @@ function addToSetMap(
   set.add(value);
 }
 
+export function hasPendingSession(
+  pendingStarts: ReadonlyMap<unknown, string>,
+  sessionId: string,
+): boolean {
+  for (const pending of pendingStarts.values()) {
+    if (pending === sessionId) return true;
+  }
+  return false;
+}
+
 export interface IndexedToolEntry {
   readonly reference: { readonly sessionId: string };
   state: ManagedToolEntryState;
@@ -132,11 +142,20 @@ export class ManagedSessionRegistrationTracker {
   private readonly sessionKeys = new Map<string, Set<string>>();
   private readonly keySessions = new Map<string, Set<string>>();
   private readonly executorKeys = new Set<string>();
+  private readonly releasedSessions = new Set<string>();
 
   addExecutorKeys(keys?: readonly string[]): void {
     for (const key of keys ?? []) {
       this.executorKeys.add(key);
     }
+  }
+
+  markReleased(sessionId: string): void {
+    this.releasedSessions.add(sessionId);
+  }
+
+  isReleased(sessionId: string): boolean {
+    return this.releasedSessions.has(sessionId);
   }
 
   recordSessionKeys(sessionId: string, keys?: readonly string[]): void {
@@ -171,6 +190,7 @@ export class ManagedSessionRegistrationTracker {
     this.sessionKeys.clear();
     this.keySessions.clear();
     this.executorKeys.clear();
+    this.releasedSessions.clear();
     for (const key of keys) {
       unregisterSessionProjectDir(key);
       unregisterSessionModel(key);
