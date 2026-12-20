@@ -11,10 +11,8 @@ import type { ToolArtifact, ToolArtifactKind } from '../tools.js';
 import {
   ARTIFACT_TITLE_MAX_LENGTH,
   ARTIFACT_WORKSPACE_PATH_MAX_LENGTH,
-  fileHiddenFromArtifactsPanel,
   hasControlCharacter,
   hasUnsafeDisplayPayload,
-  readPanelIgnoreRuleOptions,
 } from '../record-artifact.js';
 import {
   OFFICE_DOCUMENT_EXTENSIONS,
@@ -62,7 +60,42 @@ export function buildWorkspaceArtifactCandidate(
   filePath: string,
   options: { recordAsArtifact?: boolean; sizeBytes?: number } = {},
 ): WorkspaceToolArtifact | null {
-  const recorded = resolveRecordedWorkspaceFile(config, filePath);
+  if (!config.isRecordArtifactEnabled()) {
+    return null;
+  }
+  return buildWorkspaceArtifactCandidateForDir(
+    config.getTargetDir(),
+    filePath,
+    {
+      ...options,
+      worktreeRoot: config.getWorktreeRoot?.(),
+      skipRealpath: Boolean(config.getFileSystemService().textFileIo),
+    },
+  );
+}
+
+/**
+ * Pure directory-scoped variant of {@link buildWorkspaceArtifactCandidate} for
+ * hosts (such as the Managed Runtime Worker) that keep tool-level
+ * `record_artifact` reminders disabled while still emitting canonical workspace
+ * artifact candidates on file mutations.
+ */
+export function buildWorkspaceArtifactCandidateForDir(
+  targetDir: string,
+  filePath: string,
+  options: {
+    recordAsArtifact?: boolean;
+    sizeBytes?: number;
+    worktreeRoot?: string;
+    skipRealpath?: boolean;
+  } = {},
+): WorkspaceToolArtifact | null {
+  const recorded = resolveRecordedWorkspaceFileForDir(
+    targetDir,
+    filePath,
+    options.worktreeRoot,
+    options.skipRealpath === true,
+  );
   if (!recorded) {
     return null;
   }
@@ -136,24 +169,22 @@ export function formatRecordArtifactReminder(workspacePath: string): string {
   );
 }
 
-function resolveRecordedWorkspaceFile(
-  config: Config,
+function resolveRecordedWorkspaceFileForDir(
+  targetDir: string,
   filePath: string,
+  worktreeRoot: string | undefined,
+  skipRealpath: boolean,
 ): { filePath: string; workspacePath: string } | null {
-  if (!config.isRecordArtifactEnabled()) {
-    return null;
-  }
   let resolvedFile = filePath;
-  let resolvedRoot = config.getTargetDir();
+  let resolvedRoot = targetDir;
   try {
-    if (!config.getFileSystemService().textFileIo) {
+    if (!skipRealpath) {
       resolvedFile = fs.realpathSync(filePath);
       resolvedRoot = fs.realpathSync(resolvedRoot);
     }
   } catch {
     // Keep the lexical path when the file or root cannot be realpath'd yet.
   }
-  const worktreeRoot = config.getWorktreeRoot?.();
   const workspacePath = toCanonicalWorkspaceArtifactPath(
     resolvedFile,
     resolvedRoot,
@@ -163,26 +194,6 @@ function resolveRecordedWorkspaceFile(
     return null;
   }
   if (pathHasSkippedDirectoryComponent(workspacePath, worktreeRoot)) {
-    return null;
-  }
-  // The pre-existing skip above is broader than the panel-parity gate
-  // below (it also covers dot-named segments and the file's own name), so
-  // auto-record may skip files the explicit record_artifact would accept.
-  // The invariant that must hold is the other direction: the gate refuses
-  // files the panel cannot surface, and auto-record skips the same files,
-  // so it never records a path the panel would not show.
-  if (
-    fileHiddenFromArtifactsPanel(
-      workspacePath,
-      resolvedRoot,
-      readPanelIgnoreRuleOptions(config),
-      undefined,
-      worktreeRoot,
-    )
-  ) {
-    debugLogger.debug('workspace artifact skipped (hidden from panel)', {
-      path: filePath,
-    });
     return null;
   }
   return { filePath: resolvedFile, workspacePath };

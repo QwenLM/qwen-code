@@ -12,6 +12,26 @@ import { isNodeError } from '../utils/errors.js';
 import { atomicWriteJSON } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { SESSION_PR_ISSUE_LIST_LIMIT } from '../utils/github-pr-issues.js';
+import {
+  hasControlOrBidiCharacter,
+  SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+  SESSION_PR_VERIFICATION_ASSERTION_MAX,
+  SESSION_PR_VERIFICATION_REASONS,
+  SESSION_PR_VERIFICATION_STATUSES,
+  type SessionPrVerification,
+  type SessionPrVerificationReason,
+  type SessionPrVerificationStatus,
+} from '../utils/pr-comment-insights.js';
+
+export {
+  SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+  SESSION_PR_VERIFICATION_ASSERTION_MAX,
+  SESSION_PR_VERIFICATION_REASONS,
+  SESSION_PR_VERIFICATION_STATUSES,
+  type SessionPrVerification,
+  type SessionPrVerificationReason,
+  type SessionPrVerificationStatus,
+};
 
 const debugLogger = createDebugLogger('SESSION_PR');
 
@@ -29,6 +49,25 @@ export interface SessionPrCommentActivity {
   id: string;
   createdAt: string;
   author?: string;
+  excerpt?: string;
+}
+
+export function isSessionPrVerificationStatus(
+  value: unknown,
+): value is SessionPrVerificationStatus {
+  return (
+    typeof value === 'string' &&
+    (SESSION_PR_VERIFICATION_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+export function isSessionPrVerificationReason(
+  value: unknown,
+): value is SessionPrVerificationReason {
+  return (
+    typeof value === 'string' &&
+    (SESSION_PR_VERIFICATION_REASONS as readonly string[]).includes(value)
+  );
 }
 
 export type SessionPrReviewDecision =
@@ -78,6 +117,7 @@ export interface SessionPrActivity {
   approvedBy?: string[];
   approvedByTotal?: number;
   latestComment?: SessionPrCommentActivity;
+  verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
 }
@@ -98,8 +138,9 @@ export interface SessionPr {
   source?: SessionPrSource;
   /**
    * The job this session does for the PR (role-aware bound delivery).
-   * Assigned by the command-position backfill (`/review`, `/verify-pr`) or
-   * explicitly through the metadata route; absent means untyped.
+   * Assigned by the command-position backfill (`/review`, `/verify-pr`,
+   * `/autofix-pr`) or explicitly through the metadata route; absent means
+   * untyped.
    */
   role?: SessionPrRole;
   /**
@@ -108,6 +149,17 @@ export interface SessionPr {
    * after binding; an empty array means "fetched, none".
    */
   issues?: SessionPrIssue[];
+  /**
+   * The PR's head branch, snapshotted by the daemon's refresh sweep. Absent on
+   * bindings persisted before branch refs were recorded and on entries the
+   * sweep could not list (another repository, or beyond gh's list window).
+   */
+  headRefName?: string;
+  /**
+   * The PR's base branch — the upstream a stacked PR builds on. Same
+   * provenance and absence semantics as {@link SessionPr.headRefName}.
+   */
+  baseRefName?: string;
   /**
    * Durable evidence that a malformed `issues` snapshot was dropped on read,
    * so `issues: undefined` here means "unknown", not "never fetched". Without
@@ -133,9 +185,9 @@ export type SessionPrSource = 'create' | 'worktree' | 'review';
  * The job a bound session does for a PR — the routing axis of the GitHub
  * channel's role-aware bound delivery (one winner per role, fan-out across
  * roles). A closed vocabulary: the command-position backfill assigns
- * `review` / `verify` from `/review` / `/verify-pr`, `fix` is bound
- * explicitly through the session metadata route. Absent means untyped:
- * every binding persisted before roles existed stays valid.
+ * `review` / `verify` / `fix` from `/review` / `/verify-pr` / `/autofix-pr`;
+ * `fix` is also bound explicitly through the session metadata route. Absent
+ * means untyped: every binding persisted before roles existed stays valid.
  */
 export const PR_BINDING_ROLES = ['review', 'verify', 'fix'] as const;
 
@@ -166,6 +218,8 @@ export const SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT = 5;
 export const SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH = 512;
 export const SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT = 5;
 export const SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH = 100;
+/** Upper bound for a persisted branch ref; git names are far shorter. */
+export const SESSION_PR_REF_NAME_MAX_LENGTH = 255;
 
 interface SessionPrList {
   prs: SessionPr[];
@@ -224,10 +278,12 @@ function isValidTimestamp(value: unknown): value is string {
   );
 }
 
-function isValidCommentActivity(
+export function isValidSessionPrCommentActivity(
   value: unknown,
 ): value is SessionPrCommentActivity {
-  if (value === null || typeof value !== 'object') return false;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
   const v = value as Record<string, unknown>;
   return (
     typeof v['id'] === 'string' &&
@@ -239,8 +295,78 @@ function isValidCommentActivity(
       (typeof v['author'] === 'string' &&
         v['author'].length > 0 &&
         v['author'].length <= 100 &&
-        !hasControlCharacter(v['author'])))
+        !hasControlCharacter(v['author']))) &&
+    (v['excerpt'] === undefined ||
+      (typeof v['excerpt'] === 'string' &&
+        v['excerpt'].length > 0 &&
+        v['excerpt'].length <= SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH &&
+        v['excerpt'].trim().length > 0 &&
+        !hasControlOrBidiCharacter(v['excerpt'])))
   );
+}
+
+function isValidAssertionCount(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= SESSION_PR_VERIFICATION_ASSERTION_MAX
+  );
+}
+
+export function isValidSessionPrVerification(
+  value: unknown,
+): value is SessionPrVerification {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  if (!isSessionPrVerificationStatus(v['status'])) return false;
+  if (
+    v['reason'] !== undefined &&
+    !isSessionPrVerificationReason(v['reason'])
+  ) {
+    return false;
+  }
+  if (
+    v['headSha'] !== undefined &&
+    (typeof v['headSha'] !== 'string' ||
+      !/^[0-9a-f]{7,64}$/i.test(v['headSha']))
+  ) {
+    return false;
+  }
+  const passed = v['assertionsPassed'];
+  const failed = v['assertionsFailed'];
+  const total = v['assertionsTotal'];
+  const anyAssertion =
+    passed !== undefined || failed !== undefined || total !== undefined;
+  if (anyAssertion) {
+    if (
+      !isValidAssertionCount(passed) ||
+      !isValidAssertionCount(failed) ||
+      !isValidAssertionCount(total) ||
+      passed + failed !== total
+    ) {
+      return false;
+    }
+  }
+  if (!isValidTimestamp(v['updatedAt'])) return false;
+  if (
+    v['commentId'] !== undefined &&
+    (typeof v['commentId'] !== 'string' ||
+      v['commentId'].length === 0 ||
+      v['commentId'].length > 256 ||
+      hasControlCharacter(v['commentId']))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isValidCommentActivity(
+  value: unknown,
+): value is SessionPrCommentActivity {
+  return isValidSessionPrCommentActivity(value);
 }
 
 function isValidActivity(value: unknown): value is SessionPrActivity {
@@ -316,6 +442,8 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
         v['pendingChecksTotal'] <= 10_000)) &&
     (v['latestComment'] === undefined ||
       isValidCommentActivity(v['latestComment'])) &&
+    (v['verification'] === undefined ||
+      isValidSessionPrVerification(v['verification'])) &&
     (v['unresolvedReviewThreads'] === undefined ||
       (typeof v['unresolvedReviewThreads'] === 'number' &&
         Number.isInteger(v['unresolvedReviewThreads']) &&
@@ -325,6 +453,21 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
       (v['unresolvedReviewThreadsTruncated'] === true &&
         typeof v['unresolvedReviewThreads'] === 'number' &&
         v['unresolvedReviewThreads'] > 0))
+  );
+}
+
+/**
+ * A branch ref is rendered as text and compared against other sessions' refs,
+ * so it must be bounded and free of control characters. An empty string is not
+ * a ref: GitHub reports one for a deleted head, and persisting it would make
+ * every such PR match every other one.
+ */
+function isValidSessionPrRefName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= SESSION_PR_REF_NAME_MAX_LENGTH &&
+    !hasControlCharacter(value)
   );
 }
 
@@ -393,12 +536,21 @@ function isValidSessionPr(value: unknown): value is SessionPr {
     (value['activity'] === undefined || isValidActivity(value['activity'])) &&
     (value['issues'] === undefined ||
       isValidSessionPrIssues(value['issues'])) &&
+    (value['headRefName'] === undefined ||
+      isValidSessionPrRefName(value['headRefName'])) &&
+    (value['baseRefName'] === undefined ||
+      isValidSessionPrRefName(value['baseRefName'])) &&
     (value['issuesDropped'] === undefined || value['issuesDropped'] === true)
   );
 }
 
 export type SessionPrDerivedField = 'activity' | 'issues';
-export type SessionPrDroppedField = SessionPrDerivedField | 'state' | 'source';
+export type SessionPrDroppedField =
+  | SessionPrDerivedField
+  | 'state'
+  | 'source'
+  | 'headRefName'
+  | 'baseRefName';
 
 export interface DroppedSessionPrSnapshot {
   number: number;
@@ -423,15 +575,16 @@ export function formatDroppedSessionPrSnapshots(
  *
  * Binding identity and routing (`number`, `url`, `createdAt`, `role`) still
  * fail the whole list closed on any violation. Non-routing metadata
- * (`state`, `source` — e.g. a hand-written registration stamping
- * `source: "manual"`) and daemon-derived snapshots (`activity`, `issues`)
- * degrade gracefully per entry to their absent (legacy) semantics, so one
- * bad field never voids the other bindings and the next write heals the
- * sidecar on disk. Voiding the whole list for an unknown `source` or `state`
- * hands the upsert writers an empty read, and their recovery write silently
- * replaces the entire binding history with the new candidate. Both clean and
- * sanitized entries pass through `isValidSessionPr` so any future field
- * added to the strict validator fails closed until explicitly handled here.
+ * (`state`, `source`, `headRefName`, `baseRefName` — e.g. a hand-written
+ * registration stamping `source: "manual"`) and daemon-derived snapshots
+ * (`activity`, `issues`) degrade gracefully per entry to their absent (legacy)
+ * semantics, so one bad field never voids the other bindings and the next write
+ * heals the sidecar on disk. Voiding the whole list for an unknown `source` or
+ * `state` hands the upsert writers an empty read, and their recovery write
+ * silently replaces the entire binding history with the new candidate. Both
+ * clean and sanitized entries pass through `isValidSessionPr` so any future
+ * field added to the strict validator fails closed until explicitly handled
+ * here.
  */
 function parseSessionPrListOnRead(
   value: unknown,
@@ -458,7 +611,20 @@ function parseSessionPrListOnRead(
       item['activity'] !== undefined && !isValidActivity(item['activity']);
     const badIssues =
       item['issues'] !== undefined && !isValidSessionPrIssues(item['issues']);
-    if (!badState && !badSource && !badActivity && !badIssues) {
+    const badHeadRefName =
+      item['headRefName'] !== undefined &&
+      !isValidSessionPrRefName(item['headRefName']);
+    const badBaseRefName =
+      item['baseRefName'] !== undefined &&
+      !isValidSessionPrRefName(item['baseRefName']);
+    if (
+      !badState &&
+      !badSource &&
+      !badActivity &&
+      !badIssues &&
+      !badHeadRefName &&
+      !badBaseRefName
+    ) {
       return null;
     }
     const fields: SessionPrDroppedField[] = [];
@@ -481,6 +647,14 @@ function parseSessionPrListOnRead(
       // entry's refresh instead of degrading to "never fetched".
       sanitized['issuesDropped'] = true;
       fields.push('issues');
+    }
+    if (badHeadRefName) {
+      delete sanitized['headRefName'];
+      fields.push('headRefName');
+    }
+    if (badBaseRefName) {
+      delete sanitized['baseRefName'];
+      fields.push('baseRefName');
     }
     if (!isValidSessionPr(sanitized)) return null;
     droppedSnapshots.push({
@@ -767,6 +941,8 @@ export function toSessionPrInfo({
   activity,
   role,
   issues,
+  headRefName,
+  baseRefName,
 }: Omit<SessionPr, 'createdAt'>): Omit<SessionPr, 'createdAt'> {
   return {
     number,
@@ -776,6 +952,8 @@ export function toSessionPrInfo({
     ...(activity ? { activity } : {}),
     ...(role ? { role } : {}),
     ...(issues ? { issues } : {}),
+    ...(headRefName ? { headRefName } : {}),
+    ...(baseRefName ? { baseRefName } : {}),
   };
 }
 
@@ -1040,6 +1218,10 @@ export function upsertSessionPr(
       ...(role ? { role } : {}),
       ...(known?.activity ? { activity: known.activity } : {}),
       ...(known?.issues ? { issues: known.issues } : {}),
+      // A re-bind carries no fetched branch refs either; dropping them would
+      // erase the stack topology until the next sweep re-lists the PR.
+      ...(known?.headRefName ? { headRefName: known.headRefName } : {}),
+      ...(known?.baseRefName ? { baseRefName: known.baseRefName } : {}),
       // A re-bind carries no fetched snapshot, so the drop evidence survives;
       // only a write that stores `issues` may clear it.
       ...(known?.issuesDropped && !known.issues ? { issuesDropped: true } : {}),
@@ -1202,6 +1384,24 @@ function sameIssues(
   );
 }
 
+function sameSessionPrVerification(
+  left: SessionPrVerification | undefined,
+  right: SessionPrVerification | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined) return false;
+  return (
+    left.status === right.status &&
+    left.reason === right.reason &&
+    left.headSha === right.headSha &&
+    left.assertionsPassed === right.assertionsPassed &&
+    left.assertionsFailed === right.assertionsFailed &&
+    left.assertionsTotal === right.assertionsTotal &&
+    left.updatedAt === right.updatedAt &&
+    left.commentId === right.commentId
+  );
+}
+
 export function sameSessionPrActivity(
   left: SessionPrActivity | undefined,
   right: SessionPrActivity | undefined,
@@ -1210,7 +1410,8 @@ export function sameSessionPrActivity(
   const sameComment =
     left.latestComment?.id === right.latestComment?.id &&
     left.latestComment?.createdAt === right.latestComment?.createdAt &&
-    left.latestComment?.author === right.latestComment?.author;
+    left.latestComment?.author === right.latestComment?.author &&
+    left.latestComment?.excerpt === right.latestComment?.excerpt;
   return (
     left.observedAt === right.observedAt &&
     left.commentsObservedAt === right.commentsObservedAt &&
@@ -1227,6 +1428,7 @@ export function sameSessionPrActivity(
     left.unresolvedReviewThreadsTruncated ===
       right.unresolvedReviewThreadsTruncated &&
     sameComment &&
+    sameSessionPrVerification(left.verification, right.verification) &&
     (left.failingChecks ?? []).length === (right.failingChecks ?? []).length &&
     (left.failingChecks ?? []).every(
       (name, index) => name === right.failingChecks?.[index],
@@ -1243,13 +1445,13 @@ export function sameSessionPrActivity(
 }
 
 /**
- * Rewrites bound PR snapshots (`state`, `issues`) in place — order and
- * createdAt are preserved, so a refresh sweep never reshuffles the badge's
+ * Rewrites bound PR snapshots (`state`, `issues`, branch refs) in place — order
+ * and createdAt are preserved, so a refresh sweep never reshuffles the badge's
  * "latest" entry. A fetched snapshot applies only when its url matches the
  * entry's: the map is keyed by number, but a binding may point at any
  * repository, and a same-numbered PR of a different repo is a different PR.
- * An omitted `state` or `issues` leaves that field alone (the two come from
- * different queries, and either may miss a PR). Returns the number of
+ * An omitted `state`, `issues` or branch ref leaves that field alone (they come
+ * from different queries, and any of them may miss a PR). Returns the number of
  * entries rewritten; 0 when the sidecar is absent/invalid or nothing changed
  * (no write then). `assertCanCommit` runs inside the mutation queue right
  * before the irreversible write commit; a throw aborts the write.
@@ -1264,6 +1466,8 @@ export function updateSessionPrStates(
       issues?: SessionPrIssue[];
       /** Null clears activity for a known terminal view; undefined preserves it. */
       activity?: SessionPrActivity | null;
+      headRefName?: string;
+      baseRefName?: string;
     }
   >,
   options: { assertCanCommit?: () => void } = {},
@@ -1282,12 +1486,16 @@ export function updateSessionPrStates(
       }
       const state = fetched.state ?? entry.state;
       const issues = fetched.issues ?? entry.issues;
+      const headRefName = fetched.headRefName ?? entry.headRefName;
+      const baseRefName = fetched.baseRefName ?? entry.baseRefName;
       const activity =
         fetched.activity === null
           ? undefined
           : (fetched.activity ?? entry.activity);
       if (
         state === entry.state &&
+        headRefName === entry.headRefName &&
+        baseRefName === entry.baseRefName &&
         sameIssues(issues, entry.issues) &&
         sameSessionPrActivity(activity, entry.activity)
       ) {
@@ -1298,6 +1506,8 @@ export function updateSessionPrStates(
         ...(state ? { state } : {}),
         ...(issues ? { issues } : {}),
         ...(activity ? { activity } : {}),
+        ...(headRefName ? { headRefName } : {}),
+        ...(baseRefName ? { baseRefName } : {}),
       };
       if (fetched.activity === null) delete candidate.activity;
       // A fetched snapshot answers the question the drop left open.
@@ -1372,6 +1582,59 @@ export function moveSessionPrSidecar(
       await fs.unlink(sourcePath);
     }),
   );
+}
+
+export interface SessionPrUnbindTarget {
+  number: number;
+  url?: string;
+}
+
+export interface RemoveSessionPrResult {
+  status: 'ok' | 'absent' | 'invalid';
+  prs: SessionPr[];
+  removed: boolean;
+  removedPr?: SessionPr;
+}
+
+/**
+ * Remove a single PR binding from the sidecar inside the same per-path queue
+ * and cross-process file lock used by upserts. Matches by PR number, and also
+ * requires canonical URL equality when `target.url` is provided.
+ *
+ * Removing the final binding writes an explicit `{"prs": []}` tombstone so
+ * downstream PR Watch and channel-routing scans observe the unbind. Absent
+ * and invalid sidecars are left untouched (fail-closed).
+ */
+export function removeSessionPr(
+  filePath: string,
+  target: SessionPrUnbindTarget,
+): Promise<RemoveSessionPrResult> {
+  return enqueuePrMutation(filePath, async () => {
+    const detailed = await readSessionPrsDetailed(filePath);
+    if (detailed.status !== 'ok') {
+      return { status: detailed.status, prs: [], removed: false };
+    }
+    if (
+      !Number.isInteger(target.number) ||
+      target.number <= 0 ||
+      (target.url !== undefined && !isValidSessionPrUrl(target.url))
+    ) {
+      return { status: 'ok', prs: detailed.prs, removed: false };
+    }
+    const targetCanonical =
+      target.url !== undefined ? canonicalSessionPrUrl(target.url) : undefined;
+    const matches = (entry: SessionPr): boolean =>
+      entry.number === target.number &&
+      (targetCanonical === undefined ||
+        canonicalSessionPrUrl(entry.url) === targetCanonical);
+    const removedPr = detailed.prs.find(matches);
+    if (!removedPr) {
+      return { status: 'ok', prs: detailed.prs, removed: false };
+    }
+    const next = detailed.prs.filter((entry) => !matches(entry));
+    await writeSessionPrs(filePath, next);
+    return { status: 'ok', prs: next, removed: true, removedPr };
+  });
 }
 
 /**

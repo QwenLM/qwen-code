@@ -65,6 +65,7 @@ let mockLlmClientInstance: Mocked<LlmClient>;
 const fsService = new StandardFileSystemService();
 const fileReadCache = new FileReadCache();
 const mockFileHistoryService = { trackEdit: vi.fn() };
+let commitAttributionService = new CommitAttributionService();
 const mockConfigInternal = {
   getTargetDir: () => rootDir,
   getProjectRoot: () => rootDir,
@@ -98,12 +99,8 @@ const mockConfigInternal = {
   getFileReadCache: () => fileReadCache,
   getFileReadCacheDisabled: () => false,
   getFileHistoryService: () => mockFileHistoryService,
+  getCommitAttributionService: () => commitAttributionService,
   isRecordArtifactEnabled: vi.fn(() => false),
-  getFileFilteringOptions: () => ({
-    respectGitIgnore: true,
-    respectQwenIgnore: true,
-    customIgnoreFiles: ['.agentignore', '.aiignore'],
-  }),
 };
 const mockConfig = mockConfigInternal as unknown as Config;
 
@@ -147,6 +144,7 @@ describe('WriteFileTool', () => {
     // it to start each test from an empty cache. CI surfaced the leak on
     // Linux only because file-creation order across tests differs by platform.
     fileReadCache.clear();
+    commitAttributionService = new CommitAttributionService();
     // A unique directory for files created outside the root.
     tempDir = fs.mkdtempSync(
       path.join(os.tmpdir(), 'write-file-test-external-'),
@@ -444,8 +442,10 @@ describe('WriteFileTool', () => {
       process.env['QWEN_CODE_MEMORY_LOCAL'] = '1';
       clearAutoMemoryRootCache();
       try {
+        const validTopic =
+          '---\nname: Note\ndescription: Short note\ntype: feedback\n---\nBody\n';
         const permissionFor = (filePath: string) =>
-          build(filePath, 'c').getDefaultPermission();
+          build(filePath, validTopic).getDefaultPermission();
         expect(await permissionFor(p('.qwen', 'memory', 'user', 'x.md'))).toBe(
           'allow',
         );
@@ -474,7 +474,10 @@ describe('WriteFileTool', () => {
 
     it('blocks a secret added to team-memory content before execute', async () => {
       const filePath = p('.qwen', 'team-memory', 'feedback.md');
-      const invocation = build(filePath, 'clean content');
+      const invocation = build(
+        filePath,
+        '---\nname: Clean\ndescription: Clean\ntype: feedback\n---\nclean content',
+      );
       invocation.params.content = `token = ghp_${'a'.repeat(36)}`;
 
       const result = await invocation.execute(abortSignal);
@@ -1085,12 +1088,8 @@ describe('WriteFileTool', () => {
   // empty file (`''` old content); these tests pin both shapes so the
   // distinction can't drift silently.
   describe('commit-attribution wiring', () => {
-    beforeEach(() => {
-      CommitAttributionService.resetInstance();
-    });
-
     const attributionFor = (filePath: string) =>
-      CommitAttributionService.getInstance().getFileAttribution(filePath);
+      commitAttributionService.getFileAttribution(filePath);
 
     it('records AI-originated writes in the attribution service', async () => {
       const filePath = p('attr_write.txt');
@@ -1441,30 +1440,7 @@ describe('workspace artifact metadata guard', () => {
     }
   });
 
-  it('does not auto-record a file the record_artifact gate refuses', () => {
-    // The direct-file gate refuses paths the panel cannot surface (here:
-    // hidden by the workspace .gitignore), so auto-record must skip the
-    // same file — the two producers agree.
-    const ignoreFile = p('.gitignore');
-    const secretsDir = p('secrets');
-    const filePath = path.join(secretsDir, 'creds.md');
-    fs.mkdirSync(secretsDir, { recursive: true });
-    fs.writeFileSync(ignoreFile, 'secrets/\n');
-    fs.writeFileSync(filePath, 'a,b\n');
-    try {
-      expect(buildWorkspaceArtifactMetadata(mockConfig, filePath)).toBeNull();
-    } finally {
-      fs.rmSync(ignoreFile, { force: true });
-      fs.rmSync(secretsDir, { recursive: true, force: true });
-    }
-  });
-
-  it('does not auto-record worktree files when the bound root hides .qwen/', () => {
-    // The bound root's .gitignore hides .qwen/ (as `qwen /setup-github`
-    // writes). The panel probes the stored bound-root path, which for a
-    // worktree session keeps the .qwen/worktrees/<slug>/ prefix, so the
-    // browser hides the file and GET /file resolves it the same way —
-    // auto-record must agree with record_artifact and skip it.
+  it('auto-records worktree files when the bound root ignores .qwen/', () => {
     const worktreeDir = p('.qwen', 'worktrees', 'feature-x');
     const notesDir = path.join(worktreeDir, 'notes');
     const gitignore = p('.gitignore');
@@ -1475,7 +1451,11 @@ describe('workspace artifact metadata guard', () => {
     const originalGetTargetDir = mockConfigInternal.getTargetDir;
     mockConfigInternal.getTargetDir = () => worktreeDir;
     try {
-      expect(buildWorkspaceArtifactMetadata(mockConfig, filePath)).toBeNull();
+      expect(
+        buildWorkspaceArtifactMetadata(mockConfig, filePath),
+      ).toMatchObject({
+        workspacePath: '.qwen/worktrees/feature-x/notes/report.csv',
+      });
     } finally {
       mockConfigInternal.getTargetDir = originalGetTargetDir;
       fs.rmSync(gitignore, { force: true });

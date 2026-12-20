@@ -76,29 +76,6 @@ describe('collectRecordableWorkspaceFiles', () => {
     expect(collected.skippedUnrecordable).toBe(1);
   });
 
-  it('passes the workspace-root-relative path to the recordable predicate', async () => {
-    const root = await workspace();
-    await mkdir(path.join(root, 'nested'), { recursive: true });
-    await writeFile(path.join(root, 'nested', 'keep.txt'), 'ok');
-    await writeFile(path.join(root, 'nested', 'hidden.txt'), 'bad');
-
-    const seen: string[] = [];
-    const collected = await collectRecordableWorkspaceFiles(
-      path.join(root, 'nested'),
-      'nested',
-      root,
-      (workspaceRelativePath) => {
-        seen.push(workspaceRelativePath);
-        return workspaceRelativePath !== 'nested/hidden.txt';
-      },
-    );
-    // The predicate receives the workspace-root-relative form for every
-    // child, so callers can judge the path the panel sees.
-    expect(collected.files).toEqual(['nested/keep.txt']);
-    expect(collected.skippedUnrecordable).toBe(1);
-    expect(seen.sort()).toEqual(['nested/hidden.txt', 'nested/keep.txt']);
-  });
-
   it('does not treat a worktree-prefixed subdirectory as skipped', () => {
     expect(
       pathHasSkippedDirectoryComponent('.qwen/worktrees/my-feature/reports'),
@@ -168,7 +145,7 @@ describe('collectRecordableWorkspaceFiles', () => {
     ).toBe(false);
   });
 
-  it('flags a directory locator the panel cannot surface (5-name contract)', () => {
+  it('flags directory locators in the skip list', () => {
     // Worktree-stripped forms; the directory's own name counts here,
     // unlike the direct-file gate where it is the file's own name.
     expect(pathIsOrSitsUnderSkippedArtifactDirectory('node_modules')).toBe(
@@ -181,9 +158,6 @@ describe('collectRecordableWorkspaceFiles', () => {
     expect(pathIsOrSitsUnderSkippedArtifactDirectory('dist')).toBe(true);
     expect(pathIsOrSitsUnderSkippedArtifactDirectory('__pycache__')).toBe(true);
     expect(pathIsOrSitsUnderSkippedArtifactDirectory('.git')).toBe(true);
-    // Dot directories outside the 5-name skip list stay expandable: the
-    // panel's file browser lists them, and the direct-file gate records
-    // their files.
     expect(pathIsOrSitsUnderSkippedArtifactDirectory('.github')).toBe(false);
     expect(pathIsOrSitsUnderSkippedArtifactDirectory('.github/workflows')).toBe(
       false,

@@ -11,14 +11,20 @@
 ## 设计
 
 - 每个新建 Web Shell 会话都携带 `sourceType: 'default'`。
-- Sidebar 的 Tasks 目录、Session Overview、Split View 选择器，以及工作空间的
-  会话总数、运行数和待处理数，都使用 `sourceType: 'default'`。
+- Sidebar 的 Tasks 目录、Session Overview，以及工作空间的会话总数、运行数和
+  待处理数，都使用 `sourceType: 'default'`。
 - daemon 的公共 `sourceType=default` 过滤器包含 `sourceType: 'default'`、
   未设置 `sourceType` 的会话，以及 `qwen-live` 会话。其他来源过滤器仍然精确匹配。
   显式指定 `sourceId` 时，会在所选目录内进一步按标识符精确过滤。
 - Sidebar 将定时任务运行会话（`sourceType: 'default'` 且 `sourceId` 以
   `scheduled_task_run:` 开头）放入专用分组。绑定的控制会话使用
   `sourceType: 'scheduled_task'`，不属于默认目录。
+- Split View 选择器读取默认目录，并额外读取一份 `sourceType: 'scheduled_task'`
+  目录，合并两者后在客户端按 `isSplitViewSessionSource` 加 `qwen-live` 收窄 ——
+  即提供 default、legacy、子会话、定时任务和 live 会话，排除 channel、side-task
+  和 standalone 会话。它不会发起未过滤的读取：daemon 将每个列表限制为 100 行，
+  因此单页未过滤结果会让更新的被排除行挡住其后的可选会话。跨工作空间的 fan-out
+  采用同样的两次读取拆分。
 - 在支持组织结构的会话视图中提供来源过滤，避免过滤使分组、置顶或归档会话行为失效。
 - 将组织视图的分页游标绑定到生成该游标时使用的来源过滤器。
 

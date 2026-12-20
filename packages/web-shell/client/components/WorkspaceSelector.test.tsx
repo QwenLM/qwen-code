@@ -4,6 +4,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
+import {
+  MODEL_SHEET_QUERY,
+  TOUCH_COMPOSER_QUERY,
+} from '../hooks/useIsTouchComposer';
 import { WorkspaceSelector } from './WorkspaceSelector';
 
 let root: Root | undefined;
@@ -155,6 +159,40 @@ describe('WorkspaceSelector', () => {
       ...document.querySelectorAll('[role="menuitemradio"]'),
     ].find((entry) => entry.textContent?.includes('locked'));
     expect(locked?.getAttribute('data-disabled')).not.toBeNull();
+  });
+
+  it('resets the nested New workspace submenu when the desktop menu closes', async () => {
+    const element = renderSelector();
+    const trigger = element.querySelector('button')!;
+    const openMenu = async () => {
+      await act(async () => {
+        trigger.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+        );
+      });
+    };
+    await openMenu();
+    await act(async () => {
+      document
+        .querySelector('[data-slot="dropdown-menu-sub-trigger"]')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+        );
+    });
+    expect(document.body.textContent).toContain('Start from scratch');
+
+    await act(async () => {
+      document.body.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+
+    await openMenu();
+    expect(
+      document.querySelector('[data-slot="dropdown-menu-sub-trigger"]'),
+    ).not.toBeNull();
+    expect(document.body.textContent).not.toContain('Start from scratch');
   });
 
   it('offers the projectless target and reports selecting it', async () => {
@@ -448,5 +486,441 @@ describe('WorkspaceSelector', () => {
         .querySelector('[data-slot="dropdown-menu-content"]')
         ?.getAttribute('data-side'),
     ).toBe(expectedSide);
+  });
+
+  describe('mobile bottom sheet', () => {
+    const originalMatchMedia = window.matchMedia;
+
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia;
+    });
+
+    function mockMobileSheetMedia() {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: query === MODEL_SHEET_QUERY || query === TOUCH_COMPOSER_QUERY,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    }
+
+    it('opens a bottom sheet with flat workspace creation actions and selects a workspace', async () => {
+      mockMobileSheetMedia();
+      const onSelectWorkspace = vi.fn();
+      const onCreateScratch = vi.fn();
+      const onOpenExistingFolder = vi.fn();
+      const element = renderSelector({
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/primary',
+            label: 'primary',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/secondary',
+            label: 'secondary',
+            primary: false,
+            trusted: true,
+          },
+        ],
+        onSelectWorkspace,
+        onCreateScratch,
+        onOpenExistingFolder,
+      });
+
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => trigger.click());
+
+      const sheet = document.querySelector('[data-web-shell-workspace-sheet]');
+      expect(sheet).not.toBeNull();
+      expect(
+        document.querySelector('[data-slot="dropdown-menu-content"]'),
+      ).toBeNull();
+      // Search input is omitted below the 5-item threshold.
+      expect(
+        sheet!.querySelector('[data-testid="workspace-sheet-search"]'),
+      ).toBeNull();
+
+      // Flat creation buttons appear directly without a hover submenu.
+      const scratch = sheet!.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-sheet-new-scratch"]',
+      );
+      const existing = sheet!.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-sheet-new-existing"]',
+      );
+      expect(scratch).not.toBeNull();
+      expect(existing).not.toBeNull();
+
+      const options = sheet!.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitemradio"]',
+      );
+      expect(options).toHaveLength(2);
+      await act(async () => options[1]!.click());
+      expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith('/secondary');
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+
+      // Reopen and trigger flat creation action.
+      await act(async () => trigger.click());
+      await act(async () =>
+        document
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="workspace-sheet-new-existing"]',
+          )!
+          .click(),
+      );
+      expect(onOpenExistingFolder).toHaveBeenCalledOnce();
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+    });
+
+    it('tells the host the new-workspace submenu closed when the sheet closes', async () => {
+      mockMobileSheetMedia();
+      const onNewWorkspaceOpenChange = vi.fn();
+      const element = renderSelector({
+        newWorkspaceOpen: true,
+        onNewWorkspaceOpenChange,
+      });
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => trigger.click());
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).not.toBeNull();
+      onNewWorkspaceOpenChange.mockClear();
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+      // Radix tears its own submenu down, but only this reset informs a host
+      // that controls newWorkspaceOpen, so a later resize back to the desktop
+      // menu does not reopen a stale submenu.
+      expect(onNewWorkspaceOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it('does not let the drawer pin the document body on iOS', async () => {
+      mockMobileSheetMedia();
+      // Vaul only writes body { position: fixed; height: auto } on iOS, which
+      // is what jumps the full-viewport composer behind the sheet.
+      const ua = vi
+        .spyOn(window.navigator, 'userAgent', 'get')
+        .mockReturnValue(
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+        );
+      try {
+        const element = renderSelector();
+        await act(async () =>
+          element.querySelector<HTMLButtonElement>('button')!.click(),
+        );
+        expect(
+          document.querySelector('[data-web-shell-workspace-sheet]'),
+        ).not.toBeNull();
+        expect(document.body.style.position).not.toBe('fixed');
+        expect(document.body.style.height).not.toBe('auto');
+      } finally {
+        ua.mockRestore();
+        document.body.style.position = '';
+        document.body.style.height = '';
+      }
+    });
+
+    it('closes the sheet from the Done button', async () => {
+      mockMobileSheetMedia();
+      const element = renderSelector();
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => trigger.click());
+      const done = document.querySelector<HTMLButtonElement>(
+        '[data-web-shell-workspace-sheet-done]',
+      );
+      expect(done).not.toBeNull();
+      await act(async () => done!.click());
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+    });
+
+    it('runs the scratch action from the sheet and closes it', async () => {
+      mockMobileSheetMedia();
+      const onCreateScratch = vi.fn();
+      const onOpenExistingFolder = vi.fn();
+      const element = renderSelector({
+        onCreateScratch,
+        onOpenExistingFolder,
+      });
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => trigger.click());
+      const scratch = document.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-sheet-new-scratch"]',
+      );
+      expect(scratch).not.toBeNull();
+      await act(async () => scratch!.click());
+      expect(onCreateScratch).toHaveBeenCalledOnce();
+      expect(onOpenExistingFolder).not.toHaveBeenCalled();
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+    });
+
+    it('refuses the trigger tooltip while a host-controlled sheet is open', async () => {
+      mockMobileSheetMedia();
+      // A controlled open never runs the Drawer's onOpenChange, so the
+      // suppression latch stays clear and the open-menu clause is the only
+      // thing that can refuse the tooltip here.
+      const element = renderSelector({ open: true, onOpenChange: vi.fn() });
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).not.toBeNull();
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => {
+        trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      });
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    });
+
+    it('keeps the trigger tooltip closed after the sheet is dismissed', async () => {
+      mockMobileSheetMedia();
+      const element = renderSelector();
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => trigger.click());
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).not.toBeNull();
+
+      // While the sheet is open the tooltip must not paint over it. Tapping it
+      // open also sets the latch, so this shape does not isolate either clause;
+      // the host-controlled fixture above is what pins the open-menu clause.
+      await act(async () => {
+        trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      });
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).not.toBeNull();
+
+      // Dismiss without a pointerleave or blur on the trigger, so the
+      // suppression latch is the only thing keeping the tooltip shut when
+      // focus returns to the trigger.
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+
+      await act(async () => {
+        trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      });
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    });
+
+    it('shows a search filter at 5+ workspaces and renders structured menuItems', async () => {
+      mockMobileSheetMedia();
+      const onExtraSelect = vi.fn();
+      const workspaces = Array.from({ length: 5 }, (_, index) => ({
+        id: `ws-${index}`,
+        cwd: `/repos/project-${index}`,
+        label: `project-${index}`,
+        primary: index === 0,
+        trusted: true,
+      }));
+      const element = renderSelector({
+        workspaces,
+        scratchSupported: false,
+        existingFolderSupported: false,
+        menuItems: [
+          {
+            key: 'managed-a',
+            label: 'Managed Alpha',
+            searchText: 'Managed Alpha',
+            onSelect: onExtraSelect,
+          },
+        ],
+      });
+
+      await act(async () =>
+        element.querySelector<HTMLButtonElement>('button')!.click(),
+      );
+      const sheet = document.querySelector('[data-web-shell-workspace-sheet]')!;
+      const search = sheet.querySelector<HTMLInputElement>(
+        '[data-testid="workspace-sheet-search"]',
+      )!;
+      expect(search).not.toBeNull();
+      expect(search.getAttribute('autocapitalize')).toBe('off');
+      expect(search.getAttribute('autocorrect')).toBe('off');
+      expect(search.getAttribute('enterkeyhint')).toBe('search');
+
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!;
+        setter.call(search, 'project-3');
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const filtered = sheet.querySelectorAll('[role="menuitemradio"]');
+      expect(filtered).toHaveLength(1);
+      expect(filtered[0]!.textContent).toContain('project-3');
+
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!;
+        setter.call(search, 'Managed');
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const extraBtn = sheet.querySelector<HTMLButtonElement>(
+        'button[role="menuitem"]',
+      )!;
+      expect(extraBtn.textContent).toContain('Managed Alpha');
+      await act(async () => extraBtn.click());
+      expect(onExtraSelect).toHaveBeenCalledOnce();
+    });
+
+    it('guards touch-down mousedown against blurring a focused composer while leaving mouse presses alone', () => {
+      mockMobileSheetMedia();
+      const element = renderSelector();
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+
+      // Touch sequence prevents compatibility mousedown default.
+      act(() => {
+        trigger.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      });
+      const touchMouseDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        trigger.dispatchEvent(touchMouseDown);
+      });
+      expect(touchMouseDown.defaultPrevented).toBe(true);
+
+      // Mouse pointerdown resets the guard so desktop mouse presses are untouched.
+      act(() => {
+        const mousePointer = new MouseEvent('pointerdown', { bubbles: true });
+        Object.defineProperty(mousePointer, 'pointerType', { value: 'mouse' });
+        trigger.dispatchEvent(mousePointer);
+      });
+      const realMouseDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        trigger.dispatchEvent(realMouseDown);
+      });
+      expect(realMouseDown.defaultPrevented).toBe(false);
+    });
+
+    it('moves focus with ArrowDown/ArrowUp/Home/End across workspace and creation rows in the sheet menu', async () => {
+      mockMobileSheetMedia();
+      const element = renderSelector({
+        workspaces: [
+          { id: 'a', cwd: '/a', label: 'a', primary: true, trusted: true },
+          { id: 'b', cwd: '/b', label: 'b', primary: false, trusted: true },
+          { id: 'c', cwd: '/c', label: 'c', primary: false, trusted: true },
+        ],
+      });
+      await act(async () =>
+        element.querySelector<HTMLButtonElement>('button')!.click(),
+      );
+      const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+      const rows = () =>
+        Array.from(
+          menu.querySelectorAll<HTMLButtonElement>(
+            '[role="menuitemradio"]:not([disabled]), [role="menuitem"]:not([disabled])',
+          ),
+        );
+      const press = async (key: string) => {
+        await act(async () => {
+          menu.dispatchEvent(
+            new KeyboardEvent('keydown', { key, bubbles: true }),
+          );
+        });
+      };
+      expect(rows()).toHaveLength(5);
+      await act(async () => rows()[0]!.focus());
+      await press('ArrowDown');
+      expect(document.activeElement).toBe(rows()[1]);
+      await press('End');
+      expect(document.activeElement).toBe(rows()[4]);
+      expect(rows()[4]!.getAttribute('data-testid')).toBe(
+        'workspace-sheet-new-existing',
+      );
+      await press('ArrowDown');
+      expect(document.activeElement).toBe(rows()[0]);
+      await press('ArrowUp');
+      expect(document.activeElement).toBe(rows()[4]);
+      await press('Home');
+      expect(document.activeElement).toBe(rows()[0]);
+    });
+
+    it('keeps opaque host menuItems on the desktop dropdown under mobile media', async () => {
+      mockMobileSheetMedia();
+      const element = renderSelector({
+        menuItems: <div data-testid="host-opaque-row">Host row</div>,
+      });
+      await act(async () => {
+        element
+          .querySelector<HTMLButtonElement>('button')!
+          .dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+          );
+      });
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-testid="host-opaque-row"]'),
+      ).not.toBeNull();
+    });
+
+    it('guards the desktop dropdown trigger against touch-down blur too', () => {
+      // No mobile media: this is the DropdownMenu branch, whose trigger carries
+      // its own copy of the guard.
+      const element = renderSelector();
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      act(() => {
+        trigger.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      });
+      const touchMouseDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        trigger.dispatchEvent(touchMouseDown);
+      });
+      expect(touchMouseDown.defaultPrevented).toBe(true);
+
+      act(() => {
+        const mousePointer = new MouseEvent('pointerdown', { bubbles: true });
+        Object.defineProperty(mousePointer, 'pointerType', { value: 'mouse' });
+        trigger.dispatchEvent(mousePointer);
+      });
+      const realMouseDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        trigger.dispatchEvent(realMouseDown);
+      });
+      expect(realMouseDown.defaultPrevented).toBe(false);
+    });
   });
 });

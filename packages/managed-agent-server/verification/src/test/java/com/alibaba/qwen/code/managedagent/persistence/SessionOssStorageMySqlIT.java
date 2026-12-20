@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.PreparedStatementSetter;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -19,6 +20,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.io.InputStream;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -258,11 +260,12 @@ class SessionOssStorageMySqlIT {
 
     private JdbcTemplate rootObservedJdbc(CountDownLatch attempted) {
         return new ManagedSchemaJdbcTemplate(database.source()) {
-            @Override public int update(String sql, PreparedStatementSetter parameters) {
-                if (sql.startsWith("INSERT INTO ma_session (")) {
+            @Override
+            public <T> List<T> query(String sql, PreparedStatementSetter parameters, RowMapper<T> rowMapper) {
+                if (sql.startsWith("SELECT is_publication_retention_registered FROM ma_session")) {
                     attempted.countDown();
                 }
-                return super.update(sql, parameters);
+                return super.query(sql, parameters, rowMapper);
             }
         };
     }
