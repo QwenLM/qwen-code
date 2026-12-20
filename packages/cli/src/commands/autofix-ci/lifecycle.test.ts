@@ -23,6 +23,7 @@ import {
   runReconcile,
   runStatus,
 } from './lifecycle.js';
+import { runProbe } from './probe.js';
 import type { CiGuardProvider } from './provider.js';
 import { AutofixCiRefusal } from './refusal.js';
 import { formatAutofixCiMarker, parseAutofixCiMarker } from './signature.js';
@@ -196,8 +197,8 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
       branch: 'main',
       strategy: 'fix',
       summary: 'Restores addition operator in calc.js.',
-      reproCommand: 'npm test -- calc.test.js',
-      verifyCommand: 'npm test -- calc.test.js',
+      reproCommand: 'node -e "process.exit(1)"',
+      verifyCommand: 'node -e "process.exit(0)"',
       configOverrides: { mode: 'draft_pr_and_watch' },
       provider,
     });
@@ -406,7 +407,7 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     const marker = formatAutofixCiMarker({
       branch: 'main',
       sig12: 'abcdef012345',
-      runId: 101,
+      runId: 200,
     });
     const baseProvider = makeFailingProvider({
       closePrSpy,
@@ -619,5 +620,110 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
       expect((err as AutofixCiRefusal).code).toBe('worktree_untrusted');
     }
     expect(existsSync(join(outsideDir, 'keep.txt'))).toBe(true);
+  });
+
+  it('does not reconcile a draft until its originating workflow has a settled green run on the tip', async () => {
+    const closePrSpy = vi.fn();
+    const tipSha = 'ffffffffffffffffffffffffffffffffffffffff';
+    const marker = formatAutofixCiMarker({
+      branch: 'main',
+      sig12: 'abcdef012345',
+      runId: 101,
+    });
+    const draftPr: CiOpenPr = {
+      number: 66,
+      title: 'Draft fix PR',
+      url: 'https://github.com/acme/demo/pull/66',
+      isDraft: true,
+      headRefName: 'autofix-ci/main-abcdef01-1234567',
+      baseRefName: 'main',
+      headRefOid: 'aaa',
+      body: `summary\n${marker}`,
+    };
+    const ciFailure: CiWorkflowRun = {
+      id: 101,
+      name: 'CI',
+      headSha: brokenSha,
+      headBranch: 'main',
+      event: 'push',
+      status: 'completed',
+      conclusion: 'failure',
+      runAttempt: 1,
+      htmlUrl: 'https://github.com/acme/demo/actions/runs/101',
+      createdAt: '2026-12-19T05:00:00Z',
+      updatedAt: '2026-12-19T05:03:00Z',
+    };
+    const docsGreen: CiWorkflowRun = {
+      id: 102,
+      name: 'Docs',
+      headSha: tipSha,
+      headBranch: 'main',
+      event: 'push',
+      status: 'completed',
+      conclusion: 'success',
+      runAttempt: 1,
+      htmlUrl: 'https://github.com/acme/demo/actions/runs/102',
+      createdAt: '2026-12-19T06:00:00Z',
+      updatedAt: '2026-12-19T06:02:00Z',
+    };
+    const provider: CiGuardProvider = {
+      ...makeFailingProvider({ closePrSpy, openPrs: [draftPr] }),
+      getBranchTipSha: async () => tipSha,
+      listBranchRuns: async () => [ciFailure, docsGreen],
+    };
+    const settingsPath = join(cloneDir, '.qwen', 'settings.json');
+    const originalSettings = readFileSync(settingsPath, 'utf8');
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({ ciGuard: { enabled: true, workflows: ['CI', 'Docs'] } }),
+    );
+    try {
+      const probe = await runProbe({
+        cwd: cloneDir,
+        repo: 'acme/demo',
+        branch: 'main',
+        provider,
+      });
+      expect(probe.action).not.toBe('reconcile');
+      expect(probe.staleDraftPrs).toBeUndefined();
+      expect(closePrSpy).not.toHaveBeenCalled();
+
+      const reconciled = await runReconcile({
+        cwd: cloneDir,
+        repo: 'acme/demo',
+        branch: 'main',
+        provider,
+      });
+      expect(reconciled.closedPrs).toEqual([]);
+      expect(reconciled.skippedPrs).toHaveLength(1);
+      expect(reconciled.skippedPrs[0]?.number).toBe(66);
+      expect(reconciled.skippedPrs[0]?.reason).toMatch(
+        /originating workflow "CI"/,
+      );
+      expect(closePrSpy).not.toHaveBeenCalled();
+
+      const ciGreen: CiWorkflowRun = {
+        ...docsGreen,
+        id: 103,
+        name: 'CI',
+        createdAt: '2026-12-19T06:05:00Z',
+        updatedAt: '2026-12-19T06:07:00Z',
+        htmlUrl: 'https://github.com/acme/demo/actions/runs/103',
+      };
+      const greenProvider: CiGuardProvider = {
+        ...provider,
+        listBranchRuns: async () => [ciFailure, docsGreen, ciGreen],
+      };
+      const reconciledGreen = await runReconcile({
+        cwd: cloneDir,
+        repo: 'acme/demo',
+        branch: 'main',
+        provider: greenProvider,
+      });
+      expect(reconciledGreen.closedPrs.map((p) => p.number)).toEqual([66]);
+      expect(closePrSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      writeFileSync(settingsPath, originalSettings);
+    }
   });
 });

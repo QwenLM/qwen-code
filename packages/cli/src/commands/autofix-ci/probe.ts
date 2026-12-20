@@ -27,6 +27,7 @@ import {
   readCiState,
   resolveCloneRoot,
   resolveGitHubRepo,
+  resolveWorkspaceRoot,
   withCiGuardLock,
   writeCiState,
 } from './state.js';
@@ -36,9 +37,11 @@ import {
   type AutofixCiState,
   type CiFailureSummary,
   type CiGuardConfig,
+  type CiOpenPr,
   type CiRunJob,
   type CiWorkflowRun,
   type ProbeResult,
+  type RecordedOpenFixPr,
 } from './types.js';
 
 const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out']);
@@ -54,6 +57,8 @@ export interface ProbeOptions {
   force?: boolean;
   respectPollInterval?: boolean;
   provider?: CiGuardProvider;
+  /** Resolve paths/config/state strictly from the selected workspace root. */
+  workspaceScoped?: boolean;
 }
 
 export function matchesWorkflowFilter(
@@ -77,6 +82,85 @@ export function sortRunsNewestFirst(
     if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff;
     return b.id - a.id;
   });
+}
+
+export function isSettledGreenRun(run: CiWorkflowRun | undefined): boolean {
+  return (
+    run !== undefined &&
+    run.status === 'completed' &&
+    run.conclusion !== null &&
+    GREEN_CONCLUSIONS.has(run.conclusion)
+  );
+}
+
+export function findNewestTipRunForWorkflow(
+  runs: readonly CiWorkflowRun[],
+  tipSha: string,
+  workflowName: string,
+): CiWorkflowRun | undefined {
+  return sortRunsNewestFirst(runs).find(
+    (run) => run.headSha === tipSha && run.name === workflowName,
+  );
+}
+
+export function resolveDraftOriginatingWorkflow(input: {
+  pr: Pick<CiOpenPr, 'number' | 'body'>;
+  openFixPrs: readonly RecordedOpenFixPr[];
+  runs: readonly CiWorkflowRun[];
+}): string | null {
+  const stateEntry = input.openFixPrs.find(
+    (entry) => entry.number === input.pr.number,
+  );
+  const fromState = stateEntry?.workflowName?.trim();
+  if (fromState) return fromState;
+  const marker = parseAutofixCiMarker(input.pr.body);
+  const runId = marker?.runId ?? stateEntry?.runId ?? null;
+  if (runId !== null) {
+    const run = input.runs.find((entry) => entry.id === runId);
+    if (run?.name) return run.name;
+  }
+  return null;
+}
+
+export function evaluateDraftRecovery(input: {
+  pr: Pick<CiOpenPr, 'number' | 'body'>;
+  openFixPrs: readonly RecordedOpenFixPr[];
+  runs: readonly CiWorkflowRun[];
+  tipSha: string;
+}): { ok: true; workflowName: string } | { ok: false; reason: string } {
+  const workflowName = resolveDraftOriginatingWorkflow(input);
+  if (!workflowName) {
+    return {
+      ok: false,
+      reason:
+        'cannot resolve the originating workflow from the marker run id or persisted metadata',
+    };
+  }
+  const shortTip = input.tipSha.slice(0, 12);
+  const tipRun = findNewestTipRunForWorkflow(
+    input.runs,
+    input.tipSha,
+    workflowName,
+  );
+  if (!tipRun) {
+    return {
+      ok: false,
+      reason: `originating workflow "${workflowName}" has no run on tip ${shortTip}`,
+    };
+  }
+  if (tipRun.status !== 'completed') {
+    return {
+      ok: false,
+      reason: `originating workflow "${workflowName}" is still ${tipRun.status} on tip ${shortTip}`,
+    };
+  }
+  if (!isSettledGreenRun(tipRun)) {
+    return {
+      ok: false,
+      reason: `originating workflow "${workflowName}" concluded ${tipRun.conclusion ?? 'unknown'} on tip ${shortTip}`,
+    };
+  }
+  return { ok: true, workflowName };
 }
 
 function failedStepNameOf(job: CiRunJob): string {
@@ -257,7 +341,9 @@ export async function runProbe(
 ): Promise<ProbeResult> {
   const provider = options.provider ?? new GitHubActionsCiProvider();
   const now = () => Date.now();
-  const root = resolveCloneRoot(options.cwd);
+  const root = options.workspaceScoped
+    ? resolveWorkspaceRoot(options.cwd)
+    : resolveCloneRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -439,18 +525,36 @@ export async function runProbe(
       // Every watched workflow on the tip passed (cancelled mixes are handled
       // by the waiting branch below instead of being certified green).
       if (tipGreen.length > 0 && tipGreen.length === tipEntries.length) {
-        const staleDraftPrs = managedOpenPrs
-          .filter((pr) => {
-            if (!pr.isDraft) return false;
-            const marker = parseAutofixCiMarker(pr.body);
-            return marker !== null && marker.branch === branch;
-          })
-          .map((pr) => ({
+        const draftCandidates = managedOpenPrs.filter((pr) => {
+          if (!pr.isDraft) return false;
+          const marker = parseAutofixCiMarker(pr.body);
+          return marker !== null && marker.branch === branch;
+        });
+        const staleDraftPrs: Array<{
+          number: number;
+          url: string;
+          headRefName: string;
+          sig12: string | null;
+        }> = [];
+        const blockedDrafts: string[] = [];
+        for (const pr of draftCandidates) {
+          const recovery = evaluateDraftRecovery({
+            pr,
+            openFixPrs: existingState.openFixPrs,
+            runs: filteredRuns,
+            tipSha,
+          });
+          if (!recovery.ok) {
+            blockedDrafts.push(`#${pr.number} (${recovery.reason})`);
+            continue;
+          }
+          staleDraftPrs.push({
             number: pr.number,
             url: pr.url,
             headRefName: pr.headRefName,
             sig12: extractSigFromPr(pr),
-          }));
+          });
+        }
 
         if (config.closeStaleDraftOnGreen && staleDraftPrs.length > 0) {
           return persistAndReturn({
@@ -463,8 +567,23 @@ export async function runProbe(
             tipSha,
             lastGreenSha: tipSha,
             checkedAt,
-            reason: `Branch ${branch} is green at ${tipSha.slice(0, 12)} with ${staleDraftPrs.length} stale autofix-ci draft PR(s) ready to close.`,
+            reason: `Branch ${branch} is green at ${tipSha.slice(0, 12)} with ${staleDraftPrs.length} stale autofix-ci draft PR(s) ready to close.${blockedDrafts.length > 0 ? ` Left open pending originating workflow recovery: ${blockedDrafts.join('; ')}.` : ''}`,
             staleDraftPrs,
+          });
+        }
+
+        if (config.closeStaleDraftOnGreen && blockedDrafts.length > 0) {
+          return persistAndReturn({
+            action: 'waiting',
+            actionable: false,
+            host: repoInfo.host,
+            owner: repoInfo.owner,
+            repo: repoInfo.repo,
+            branch,
+            tipSha,
+            lastGreenSha,
+            checkedAt,
+            reason: `Stale autofix-ci draft PR(s) left open because the originating workflow recovery is unverified on tip ${tipSha.slice(0, 12)}: ${blockedDrafts.join('; ')}.`,
           });
         }
 

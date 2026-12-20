@@ -155,11 +155,42 @@ describe('autofix-ci probe funnel', () => {
     expect(res.lastGreenSha).toBe('111111111111111111111111');
   });
 
+  it('keeps workspace-scoped probe state inside the selected linked worktree', async () => {
+    const linkedDir = `${repoDir}-linked`;
+    execFileSync('git', ['worktree', 'add', '-b', 'release', linkedDir], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    try {
+      setCiGuardSettings(linkedDir, { enabled: true, branch: 'release' });
+      const tipSha = '222222222222222222222222';
+      const provider = makeProvider({
+        tipSha,
+        runs: [ciRun({ id: 77, headSha: tipSha })],
+      });
+      const res = await runProbe({
+        cwd: linkedDir,
+        branch: 'release',
+        provider,
+        workspaceScoped: true,
+      });
+      expect(res.branch).toBe('release');
+      expect(
+        readCiState(autofixCiPaths(linkedDir, 'release').statePath),
+      ).not.toBeNull();
+      expect(
+        readCiState(autofixCiPaths(repoDir, 'release').statePath),
+      ).toBeNull();
+    } finally {
+      rmSync(linkedDir, { recursive: true, force: true });
+    }
+  });
+
   it('returns reconcile when tip is green and an autofix-ci draft PR is still open', async () => {
     const marker = formatAutofixCiMarker({
       branch: 'main',
       sig12: 'deadbeef1234',
-      runId: 9,
+      runId: 12,
     });
     const provider = makeProvider({
       tipSha: '222222222222222222222222',

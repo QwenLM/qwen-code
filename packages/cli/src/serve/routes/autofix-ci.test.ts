@@ -62,6 +62,7 @@ describe('autofix-ci daemon routes', () => {
   let primaryDir: string;
   let secondaryDir: string;
   let plainDir: string;
+  let linkedDir: string | undefined;
   let server: Server | undefined;
 
   beforeEach(() => {
@@ -75,9 +76,10 @@ describe('autofix-ci daemon routes', () => {
       await new Promise<void>((resolve) => server!.close(() => resolve()));
       server = undefined;
     }
-    for (const dir of [primaryDir, secondaryDir, plainDir]) {
+    for (const dir of [primaryDir, secondaryDir, plainDir, linkedDir]) {
       if (dir) rmSync(dir, { recursive: true, force: true });
     }
+    linkedDir = undefined;
     vi.restoreAllMocks();
   });
 
@@ -171,6 +173,172 @@ describe('autofix-ci daemon routes', () => {
       branch: 'main',
       applyRerun: true,
       force: undefined,
+      workspaceScoped: true,
+    });
+  });
+
+  it('keeps a trusted linked worktree config and state inside that worktree, never the primary checkout', async () => {
+    linkedDir = `${primaryDir}-linked`;
+    execFileSync('git', ['worktree', 'add', '-b', 'release', linkedDir], {
+      cwd: primaryDir,
+      stdio: 'ignore',
+    });
+    mkdirSync(join(primaryDir, '.qwen'), { recursive: true });
+    const primarySettingsPath = join(primaryDir, '.qwen', 'settings.json');
+    const primarySettingsRaw = `${JSON.stringify(
+      {
+        ciGuard: {
+          enabled: true,
+          branch: 'main',
+          mode: 'triage_only',
+          maxChangedFiles: 3,
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    writeFileSync(primarySettingsPath, primarySettingsRaw);
+    mkdirSync(join(linkedDir, '.qwen'), { recursive: true });
+    writeFileSync(
+      join(linkedDir, '.qwen', 'settings.json'),
+      JSON.stringify({
+        ciGuard: {
+          enabled: true,
+          branch: 'release',
+          mode: 'draft_pr',
+          maxChangedFiles: 7,
+        },
+      }),
+    );
+
+    const linkedRuntime = {
+      workspaceId: 'ws-linked',
+      workspaceCwd: linkedDir,
+      trusted: true,
+      generationGuard: { assertOpen: () => undefined },
+    } as unknown as WorkspaceRuntime;
+    const untrustedPrimaryRuntime = {
+      workspaceId: 'ws-primary',
+      workspaceCwd: primaryDir,
+      trusted: false,
+      generationGuard: { assertOpen: () => undefined },
+    } as unknown as WorkspaceRuntime;
+    const entries = new Map<string, Record<string, unknown>>([
+      [
+        'ws-linked',
+        {
+          workspaceId: 'ws-linked',
+          workspaceCwd: linkedDir,
+          state: 'active',
+          current: { runtime: linkedRuntime },
+        },
+      ],
+      [
+        'ws-primary',
+        {
+          workspaceId: 'ws-primary',
+          workspaceCwd: primaryDir,
+          state: 'active',
+          current: { runtime: untrustedPrimaryRuntime },
+        },
+      ],
+    ]);
+    const registry = {
+      getEntryByWorkspaceId: (id: string) => entries.get(id),
+      getEntryByWorkspaceCwd: () => undefined,
+      listEntries: () => [...entries.values()],
+    } as unknown as WorkspaceRegistry;
+    const runProbeImpl = vi.fn(
+      async (options: { cwd?: string; branch?: string }) => ({
+        action: 'waiting' as const,
+        actionable: false,
+        host: 'github.com',
+        owner: 'acme',
+        repo: 'primary',
+        branch: options.branch ?? 'release',
+        tipSha: 'aaaa1111bbbb2222cccc3333',
+        lastGreenSha: null,
+        checkedAt: '2026-12-19T06:00:00.000Z',
+        reason: 'waiting',
+      }),
+    );
+
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceQualifiedAutofixCiRoutes(app, {
+      workspaceRegistry: registry,
+      mutate: noopMutate,
+      runProbeImpl,
+    });
+    const listening = await listen(app);
+    server = listening.server;
+
+    // Untrusted primary remains denied.
+    const primaryRes = await fetch(
+      `${listening.baseUrl}/workspaces/ws-primary/autofix-ci/status`,
+    );
+    expect(primaryRes.status).toBe(403);
+
+    // GET on the trusted linked worktree returns B's own branch and config.
+    const linkedRes = await fetch(
+      `${listening.baseUrl}/workspaces/ws-linked/autofix-ci/status`,
+    );
+    expect(linkedRes.status).toBe(200);
+    const linkedJson = (await linkedRes.json()) as {
+      owner: string;
+      repo: string;
+      branch: string;
+      config: {
+        enabled: boolean;
+        mode: string;
+        maxChangedFiles: number;
+      };
+    };
+    expect(linkedJson.owner).toBe('acme');
+    expect(linkedJson.repo).toBe('primary');
+    expect(linkedJson.branch).toBe('release');
+    expect(linkedJson.config.enabled).toBe(true);
+    expect(linkedJson.config.mode).toBe('draft_pr');
+    expect(linkedJson.config.maxChangedFiles).toBe(7);
+
+    // PUT on the linked worktree patches B's settings and leaves A byte-identical.
+    const putRes = await fetch(
+      `${listening.baseUrl}/workspaces/ws-linked/autofix-ci/config`,
+      {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'draft_pr_and_watch' }),
+      },
+    );
+    expect(putRes.status).toBe(200);
+    const updatedJson = (await putRes.json()) as {
+      config: { mode: string; branch: string };
+    };
+    expect(updatedJson.config.mode).toBe('draft_pr_and_watch');
+    expect(updatedJson.config.branch).toBe('release');
+    const linkedSettings = JSON.parse(
+      readFileSync(join(linkedDir, '.qwen', 'settings.json'), 'utf8'),
+    ) as { ciGuard: { mode: string; branch: string } };
+    expect(linkedSettings.ciGuard.mode).toBe('draft_pr_and_watch');
+    expect(linkedSettings.ciGuard.branch).toBe('release');
+    expect(readFileSync(primarySettingsPath, 'utf8')).toBe(primarySettingsRaw);
+
+    // Probe on the linked worktree stays workspace-scoped.
+    const probeRes = await fetch(
+      `${listening.baseUrl}/workspaces/ws-linked/autofix-ci/probe`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ branch: 'release' }),
+      },
+    );
+    expect(probeRes.status).toBe(200);
+    expect(runProbeImpl).toHaveBeenCalledWith({
+      cwd: linkedDir,
+      branch: 'release',
+      applyRerun: undefined,
+      force: undefined,
+      workspaceScoped: true,
     });
   });
 

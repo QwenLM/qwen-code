@@ -33,7 +33,7 @@ import {
   isValidGitRefName,
   isValidRemoteName,
   loadCiGuardConfig,
-  resolveCloneRoot,
+  resolveWorkspaceRoot,
 } from '../../commands/autofix-ci/state.js';
 import { CI_GUARD_LIMITS } from '../../commands/autofix-ci/types.js';
 import {
@@ -152,6 +152,9 @@ function mapRefusalStatus(code: AutofixCiRefusal['code']): number {
     case 'already_green':
     case 'duplicate_remote_pr':
     case 'max_open_prs_reached':
+    case 'superseded':
+    case 'verification_failed':
+    case 'invalid_revert':
       return 409;
     case 'not_git_repo':
     case 'settings_unreadable':
@@ -167,9 +170,9 @@ export async function readAutofixCiStatus(
   assertGenerationOpen?: () => void,
 ): Promise<DaemonAutofixCiStatus> {
   assertGenerationOpen?.();
-  let cloneRoot: string;
+  let workspaceRoot: string;
   try {
-    cloneRoot = resolveCloneRoot(workspaceCwd);
+    workspaceRoot = resolveWorkspaceRoot(workspaceCwd);
   } catch (err) {
     if (err instanceof AutofixCiRefusal && err.code === 'not_git_repo') {
       return {
@@ -188,8 +191,9 @@ export async function readAutofixCiStatus(
 
   try {
     const result = await runStatus({
-      cwd: cloneRoot,
+      cwd: workspaceRoot,
       branch: branchOverride,
+      workspaceScoped: true,
     });
     assertGenerationOpen?.();
     return {
@@ -246,7 +250,7 @@ export async function readAutofixCiStatus(
         available: false,
         reason: 'unconfigured-remote',
         health: 'unknown',
-        config: loadCiGuardConfig(cloneRoot) as DaemonAutofixCiConfig,
+        config: loadCiGuardConfig(workspaceRoot) as DaemonAutofixCiConfig,
         lastProbe: null,
         openFixPrs: [],
         recentAttempts: [],
@@ -422,6 +426,7 @@ async function handlePostProbe(
       branch: parsed.data.branch,
       applyRerun: parsed.data.applyRerun,
       force: parsed.data.force,
+      workspaceScoped: true,
     });
     assertGenerationOpen?.();
     const status = await readAutofixCiStatus(
@@ -501,7 +506,7 @@ async function handlePutConfig(
     assertGenerationOpen?.();
     let targetRoot = workspaceCwd;
     try {
-      targetRoot = resolveCloneRoot(workspaceCwd);
+      targetRoot = resolveWorkspaceRoot(workspaceCwd);
     } catch {
       targetRoot = workspaceCwd;
     }

@@ -76,6 +76,7 @@ export interface DaemonAutofixCiOpenFixPr {
   baseSha: string;
   createdAt: string;
   strategy: 'fix' | 'revert';
+  workflowName?: string;
 }
 
 export interface DaemonAutofixCiAttempt {

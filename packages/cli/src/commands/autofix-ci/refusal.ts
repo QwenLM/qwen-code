@@ -24,6 +24,9 @@ export const CI_REFUSAL_CODES = [
   'diff_budget_exceeded',
   'protected_path_touched',
   'test_skip_detected',
+  'verification_failed',
+  'invalid_revert',
+  'superseded',
   'already_green',
   'duplicate_remote_pr',
   'max_open_prs_reached',
@@ -46,10 +49,13 @@ export type CiRefusalNext =
 export function ciNextStep(code: CiRefusalCode): CiRefusalNext {
   switch (code) {
     case 'busy':
+    case 'superseded':
       return 'retry';
     case 'diff_budget_exceeded':
     case 'protected_path_touched':
     case 'test_skip_detected':
+    case 'verification_failed':
+    case 'invalid_revert':
     case 'max_open_prs_reached':
       return 'triage_only';
     case 'already_green':

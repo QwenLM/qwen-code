@@ -35,6 +35,19 @@ describe('bundled autofix-ci skill', () => {
     expect(config.body).toContain('Fail-before reproduction is mandatory');
     expect(config.body).toContain('Draft PR');
     expect(config.body).toContain('command:"status", branch: <name>');
+    // Every cleanup call must forward the selected/prepared branch so cleanup
+    // never falls back to the configured default branch's worktree.
+    const cleanupCalls = [
+      ...content.matchAll(/autofix_ci\(command:"cleanup"([^)]*)\)/g),
+    ];
+    expect(cleanupCalls.length).toBeGreaterThanOrEqual(4);
+    for (const call of cleanupCalls) {
+      expect(call[1]).toContain('branch:');
+    }
+    expect(config.body).toContain('command:"cleanup", branch: <branch>');
+    expect(config.body).toContain(
+      'carry the `branch` returned by `prepare` through success, triage, and refusal cleanup',
+    );
     expect(config.body).toContain(
       'autofix-ci probe --gate --apply-rerun --branch <resolved-branch>',
     );

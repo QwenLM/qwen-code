@@ -219,6 +219,22 @@ export function worktreePathForSignature(
   return join(paths.tmpDir, `autofix-ci-${paths.slug}-${safeSig}`);
 }
 
+/**
+ * Resolves the selected checkout's own workspace root without following the
+ * shared Git common directory back to a primary checkout. Daemon routes use
+ * this so settings/state of a trusted linked worktree stay inside that
+ * worktree and can never read or write the primary checkout's `.qwen/`.
+ */
+export function resolveWorkspaceRoot(cwd?: string): string {
+  const target = cwd ? resolve(cwd) : process.cwd();
+  const top = gitOpt('-C', target, 'rev-parse', '--show-toplevel');
+  if (top) return realpathSync.native(top);
+  throw new AutofixCiRefusal(
+    'not_git_repo',
+    `Directory is not inside a Git repository: ${target}`,
+  );
+}
+
 export function resolveCloneRoot(cwd?: string): string {
   const target = cwd ? resolve(cwd) : process.cwd();
   const common = gitOpt('-C', target, 'rev-parse', '--git-common-dir');

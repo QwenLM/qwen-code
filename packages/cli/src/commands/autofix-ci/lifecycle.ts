@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { CommandModule } from 'yargs';
@@ -32,6 +34,7 @@ import {
   readCiState,
   resolveCloneRoot,
   resolveGitHubRepo,
+  resolveWorkspaceRoot,
   withCiGuardLock,
   worktreePathForSignature,
   writeCiState,
@@ -39,6 +42,9 @@ import {
 import { GitHubActionsCiProvider, type CiGuardProvider } from './provider.js';
 import {
   analyzeFailedRun,
+  evaluateDraftRecovery,
+  findNewestTipRunForWorkflow,
+  isSettledGreenRun,
   matchesWorkflowFilter,
   resolveTargetBranch,
   sortRunsNewestFirst,
@@ -334,8 +340,34 @@ export async function runPrepare(options: {
     }
 
     const worktreePath = worktreePathForSignature(paths, summary.sig12);
-    // Prune missing-but-registered worktrees (e.g. deleted externally) before add.
-    removeWorktreeSafely(root, worktreePath);
+    // Preserve unfinished work in a pre-existing destination for this same
+    // signature: only remove a clean tree and keep pruning the missing one.
+    const safeDestination = assertManagedWorktreePath(root, worktreePath);
+    if (!existsSync(safeDestination)) {
+      pruneRegisteredWorktrees(root);
+    } else {
+      const destinationStatus = gitOpt(
+        '-C',
+        safeDestination,
+        'status',
+        '--porcelain',
+      );
+      if (destinationStatus === null) {
+        throw new AutofixCiRefusal(
+          'worktree_dirty',
+          `Existing worktree at ${safeDestination} could not be read; refusing to remove it.`,
+          'report',
+        );
+      }
+      if (destinationStatus.trim().length > 0) {
+        throw new AutofixCiRefusal(
+          'worktree_dirty',
+          `Existing worktree at ${safeDestination} has uncommitted changes; refusing to remove it and discard unfinished work.`,
+          'report',
+        );
+      }
+      removeWorktreeSafely(root, safeDestination);
+    }
     mkdirSync(paths.tmpDir, { recursive: true });
     git('-C', root, 'worktree', 'add', '--detach', worktreePath, resolvedBase);
 
@@ -432,7 +464,7 @@ function resolvePushRemote(
   root: string,
   stateRemote: string,
   configured: string,
-  canonical: { owner: string; repo: string },
+  canonical: { host: string; owner: string; repo: string },
 ): { remoteName: string; forkOwner: string | null } {
   const remotes = listGitRemotes(root);
   const requireRemote = (name: string): string => {
@@ -446,31 +478,60 @@ function resolvePushRemote(
     return safe;
   };
   if (configured === 'auto') {
-    // Prefer a remote that points at a different owner/repo (the contributor's
-    // fork); never silently push to a canonical upstream remote in a fork clone.
+    // Prefer a remote on the canonical host that points at the same repo under
+    // a different owner (the contributor's fork); a same-named repo on another
+    // host or a canonical same-owner remote is never a PR head source.
     const ordered = [
       ...remotes.filter((name) => name === 'origin'),
       ...remotes.filter((name) => name === 'fork'),
       ...remotes.filter((name) => name !== 'origin' && name !== 'fork'),
     ];
+    const canonicalHost = canonical.host.toLowerCase();
+    const canonicalOwner = canonical.owner.toLowerCase();
+    const canonicalRepo = canonical.repo.toLowerCase();
+    const forkCandidates: Array<{
+      name: string;
+      parsed: { host: string; owner: string; repo: string };
+    }> = [];
+    const forkDestinations = new Map<
+      string,
+      { name: string; parsed: { host: string; owner: string; repo: string } }
+    >();
     for (const name of ordered) {
       const parsed = parseRemoteRepo(root, name);
-      if (
-        parsed &&
-        parsed.owner.toLowerCase() !== canonical.owner.toLowerCase() &&
-        parsed.repo.toLowerCase() === canonical.repo.toLowerCase()
-      ) {
-        // GitHub forks keep the canonical repo name. A different owner with a
-        // different repo, or a same-owner mirror/backup, is not a PR head source.
-        return { remoteName: name, forkOwner: parsed.owner };
+      if (!parsed) continue;
+      if (parsed.host.toLowerCase() !== canonicalHost) continue;
+      if (parsed.repo.toLowerCase() !== canonicalRepo) continue;
+      if (parsed.owner.toLowerCase() === canonicalOwner) continue;
+      forkCandidates.push({ name, parsed });
+      const destinationKey = `${parsed.host.toLowerCase()}/${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}`;
+      if (!forkDestinations.has(destinationKey)) {
+        forkDestinations.set(destinationKey, { name, parsed });
       }
+    }
+    if (forkDestinations.size > 1) {
+      const described = [...forkDestinations.values()]
+        .map(
+          (entry) =>
+            `${entry.name} (${entry.parsed.host}/${entry.parsed.owner}/${entry.parsed.repo})`,
+        )
+        .join(', ');
+      throw new AutofixCiRefusal(
+        'push_failed',
+        `Multiple git remotes point at distinct GitHub fork destinations (${described}); set ciGuard.pushRemote explicitly to choose the fork to push to.`,
+      );
+    }
+    if (forkCandidates.length > 0) {
+      const chosen = forkCandidates[0]!;
+      return { remoteName: chosen.name, forkOwner: chosen.parsed.owner };
     }
     const canonicalRemote = ordered.find((name) => {
       const parsed = parseRemoteRepo(root, name);
       return (
         parsed &&
-        parsed.owner.toLowerCase() === canonical.owner.toLowerCase() &&
-        parsed.repo.toLowerCase() === canonical.repo.toLowerCase()
+        parsed.host.toLowerCase() === canonicalHost &&
+        parsed.owner.toLowerCase() === canonicalOwner &&
+        parsed.repo.toLowerCase() === canonicalRepo
       );
     });
     const fallback =
@@ -505,6 +566,240 @@ function resolvePushRemote(
   };
 }
 
+const VERIFICATION_TIMEOUT_MS = 5 * 60 * 1000;
+
+interface CommandRunOutcome {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  errorMessage: string | null;
+  timedOut: boolean;
+}
+
+function executeVerificationCommand(
+  command: string,
+  cwd: string,
+): CommandRunOutcome {
+  const result = spawnSync(command, {
+    cwd,
+    shell: true,
+    timeout: VERIFICATION_TIMEOUT_MS,
+    stdio: 'ignore',
+  });
+  const error = result.error as NodeJS.ErrnoException | undefined;
+  return {
+    status: result.status,
+    signal: result.signal,
+    errorMessage: error ? error.message : null,
+    timedOut: error?.code === 'ETIMEDOUT',
+  };
+}
+
+function describeCommandOutcome(outcome: CommandRunOutcome): string {
+  if (outcome.timedOut) {
+    return `timed out after ${VERIFICATION_TIMEOUT_MS / 1000}s`;
+  }
+  if (outcome.errorMessage) {
+    return `failed to start (${outcome.errorMessage})`;
+  }
+  if (outcome.signal) {
+    return `was terminated by signal ${outcome.signal}`;
+  }
+  return `exited with status ${outcome.status ?? 'unknown'}`;
+}
+
+function blobIdAt(
+  worktreePath: string,
+  rev: string,
+  filePath: string,
+): string | null {
+  return gitOpt(
+    '-C',
+    worktreePath,
+    'rev-parse',
+    '--verify',
+    '--quiet',
+    `${rev}:${filePath}`,
+  );
+}
+
+function changedPathsBetween(
+  worktreePath: string,
+  fromRev: string,
+  toRev: string,
+): string[] | null {
+  const out = gitOpt(
+    '-C',
+    worktreePath,
+    'diff',
+    '--name-only',
+    '-z',
+    '--no-renames',
+    `${fromRev}..${toRev}`,
+  );
+  if (out === null) return null;
+  return out
+    .split('\0')
+    .filter((entry) => entry.length > 0)
+    .sort();
+}
+
+function validateRevertCandidate(
+  worktreePath: string,
+  baseSha: string,
+): { ok: boolean; revertedSha?: string; reason?: string } {
+  if (
+    gitOpt(
+      '-C',
+      worktreePath,
+      'merge-base',
+      '--is-ancestor',
+      baseSha,
+      'HEAD',
+    ) === null
+  ) {
+    return {
+      ok: false,
+      reason: `HEAD does not descend from prepared base ${baseSha.slice(0, 12)}`,
+    };
+  }
+  const rangeParents = gitOpt(
+    '-C',
+    worktreePath,
+    'rev-list',
+    '--parents',
+    `${baseSha}..HEAD`,
+  );
+  if (rangeParents === null) {
+    return {
+      ok: false,
+      reason: 'unable to inspect commits ahead of the prepared base',
+    };
+  }
+  const commitLines = rangeParents
+    .split('\n')
+    .filter((line) => line.trim().length > 0);
+  if (commitLines.length !== 1) {
+    return {
+      ok: false,
+      reason: `expected exactly one commit ahead of base, found ${commitLines.length}`,
+    };
+  }
+  const tokens = commitLines[0]!.trim().split(/\s+/);
+  if (tokens.length !== 2) {
+    return {
+      ok: false,
+      reason: 'candidate commit must have exactly one parent (not a merge)',
+    };
+  }
+  const message = gitOpt(
+    '-C',
+    worktreePath,
+    'log',
+    '-1',
+    '--format=%B',
+    'HEAD',
+  );
+  if (!message) {
+    return { ok: false, reason: 'unable to read candidate commit message' };
+  }
+  const match = /This reverts commit ([0-9a-fA-F]{40})\b/.exec(message);
+  if (!match) {
+    return {
+      ok: false,
+      reason:
+        'commit message does not contain "This reverts commit <40-hex sha>"',
+    };
+  }
+  const revertedSha = match[1]!.toLowerCase();
+  if (
+    gitOpt('-C', worktreePath, 'cat-file', '-e', `${revertedSha}^{commit}`) ===
+    null
+  ) {
+    return {
+      ok: false,
+      reason: `reverted commit ${revertedSha.slice(0, 12)} does not exist locally`,
+    };
+  }
+  if (
+    gitOpt(
+      '-C',
+      worktreePath,
+      'merge-base',
+      '--is-ancestor',
+      revertedSha,
+      baseSha,
+    ) === null
+  ) {
+    return {
+      ok: false,
+      reason: `reverted commit ${revertedSha.slice(0, 12)} is not an ancestor of base ${baseSha.slice(0, 12)}`,
+    };
+  }
+  const revertedParentsRaw = gitOpt(
+    '-C',
+    worktreePath,
+    'rev-list',
+    '--parents',
+    '-n',
+    '1',
+    revertedSha,
+  );
+  if (revertedParentsRaw === null) {
+    return {
+      ok: false,
+      reason: `unable to inspect parents of reverted commit ${revertedSha.slice(0, 12)}`,
+    };
+  }
+  const revertedTokens = revertedParentsRaw.trim().split(/\s+/);
+  if (revertedTokens.length !== 2) {
+    return {
+      ok: false,
+      reason: `reverted commit ${revertedSha.slice(0, 12)} must be a non-merge commit`,
+    };
+  }
+  const revertedParent = revertedTokens[1]!;
+  const candidatePaths = changedPathsBetween(worktreePath, baseSha, 'HEAD');
+  const revertedPaths = changedPathsBetween(
+    worktreePath,
+    revertedParent,
+    revertedSha,
+  );
+  if (candidatePaths === null || revertedPaths === null) {
+    return {
+      ok: false,
+      reason: 'unable to enumerate changed paths for revert validation',
+    };
+  }
+  if (
+    candidatePaths.length !== revertedPaths.length ||
+    candidatePaths.some((path, index) => path !== revertedPaths[index])
+  ) {
+    return {
+      ok: false,
+      reason: 'candidate changed path set does not match the reverted commit',
+    };
+  }
+  for (const path of candidatePaths) {
+    const headBlob = blobIdAt(worktreePath, 'HEAD', path);
+    const preRevertBlob = blobIdAt(worktreePath, revertedParent, path);
+    if (headBlob !== preRevertBlob) {
+      return {
+        ok: false,
+        reason: `reverted file ${path} does not match the pre-revert tree`,
+      };
+    }
+    const baseBlob = blobIdAt(worktreePath, baseSha, path);
+    const revertedBlob = blobIdAt(worktreePath, revertedSha, path);
+    if (baseBlob !== revertedBlob) {
+      return {
+        ok: false,
+        reason: `file ${path} in the prepared base does not match the reverted commit`,
+      };
+    }
+  }
+  return { ok: true, revertedSha };
+}
+
 function buildDraftPrBody(input: {
   branch: string;
   workflowName: string;
@@ -517,6 +812,8 @@ function buildDraftPrBody(input: {
   summary: string;
   reproCommand: string;
   verifyCommand: string;
+  verifiedBaseSha: string;
+  verifiedHeadSha: string;
 }): string {
   const marker = formatAutofixCiMarker({
     branch: input.branch,
@@ -539,8 +836,8 @@ function buildDraftPrBody(input: {
     '',
     '## Local Reproduction & Verification',
     '',
-    `- **Fail-before command**: \`${input.reproCommand}\``,
-    `- **Pass-after command**: \`${input.verifyCommand}\``,
+    `- **Fail-before command**: \`${input.reproCommand}\` (verified failing at \`${input.verifiedBaseSha}\`)`,
+    `- **Pass-after command**: \`${input.verifyCommand}\` (verified passing at \`${input.verifiedHeadSha}\`)`,
     '',
     '> Opened as a **Draft PR** by `qwen autofix-ci`. Review the diff and verification evidence before marking ready for review or merging.',
     '',
@@ -649,6 +946,7 @@ export async function runPublish(options: {
         `Worktree HEAD has no commits ahead of base ${active.baseSha.slice(0, 12)}.`,
       );
     }
+    const candidateHead = git('-C', safeWorktreePath, 'rev-parse', 'HEAD');
 
     const numstat = git(
       '-C',
@@ -668,6 +966,10 @@ export async function runPublish(options: {
       '--no-renames',
       `${active.baseSha}..HEAD`,
     );
+    const revertValidation =
+      strategy === 'revert'
+        ? validateRevertCandidate(safeWorktreePath, active.baseSha)
+        : null;
     const verdict = evaluateDiffGuardrails({
       files,
       additions,
@@ -676,7 +978,7 @@ export async function runPublish(options: {
       protectedPaths: config.protectedPaths,
       maxChangedFiles: config.maxChangedFiles,
       maxNetLines: config.maxNetLines,
-      isRevert: strategy === 'revert',
+      isRevert: revertValidation?.ok === true,
     });
     if (!verdict.ok) {
       state.attempts.push({
@@ -690,6 +992,13 @@ export async function runPublish(options: {
       });
       writeCiState(paths.statePath, state);
       throw new AutofixCiRefusal(verdict.code, verdict.message);
+    }
+    if (strategy === 'revert' && revertValidation?.ok !== true) {
+      throw new AutofixCiRefusal(
+        'invalid_revert',
+        `Strategy "revert" requires a clean single-commit inverse of an ancestor of base ${active.baseSha.slice(0, 12)}: ${revertValidation?.reason ?? 'revert validation failed'}`,
+        'triage_only',
+      );
     }
 
     // Pre-publish race re-check against remote branch & open PRs.
@@ -715,19 +1024,34 @@ export async function runPublish(options: {
       }),
     ]);
 
-    const tipWorkflowRun = sortRunsNewestFirst(recentRuns).find(
-      (r) => r.headSha === tipSha && r.name === active.workflowName,
+    const tipWorkflowRun = findNewestTipRunForWorkflow(
+      recentRuns,
+      tipSha,
+      active.workflowName,
     );
-    if (
-      tipWorkflowRun &&
-      tipWorkflowRun.status === 'completed' &&
-      (tipWorkflowRun.conclusion === 'success' ||
-        tipWorkflowRun.conclusion === 'neutral' ||
-        tipWorkflowRun.conclusion === 'skipped')
-    ) {
+    if (isSettledGreenRun(tipWorkflowRun)) {
       throw new AutofixCiRefusal(
         'already_green',
         `Workflow "${active.workflowName}" already recovered on ${branch} tip ${tipSha.slice(0, 12)}; aborting publish.`,
+      );
+    }
+    if (tipSha !== active.baseSha) {
+      const tipDetail = tipWorkflowRun
+        ? tipWorkflowRun.status === 'completed'
+          ? `conclusion ${tipWorkflowRun.conclusion ?? 'unknown'}`
+          : tipWorkflowRun.status
+        : 'no run on the new tip';
+      throw new AutofixCiRefusal(
+        'superseded',
+        `Branch ${branch} tip moved from prepared base ${active.baseSha.slice(0, 12)} to ${tipSha.slice(0, 12)} (workflow "${active.workflowName}": ${tipDetail}); run a fresh probe/prepare against the current tip before publishing.`,
+        'retry',
+      );
+    }
+    if (tipWorkflowRun && tipWorkflowRun.status !== 'completed') {
+      throw new AutofixCiRefusal(
+        'superseded',
+        `Workflow "${active.workflowName}" is still ${tipWorkflowRun.status} on ${branch} tip ${tipSha.slice(0, 12)}; waiting for a settled failure before publishing.`,
+        'retry',
       );
     }
 
@@ -749,6 +1073,128 @@ export async function runPublish(options: {
         `${managedOpenPrs.length} open autofix-ci PR(s) already exist for ${branch} (limit ${config.maxOpenFixPrs}).`,
       );
     }
+
+    const headBeforeVerification = gitOpt(
+      '-C',
+      safeWorktreePath,
+      'rev-parse',
+      'HEAD',
+    );
+    if (headBeforeVerification !== candidateHead) {
+      throw new AutofixCiRefusal(
+        'verification_failed',
+        'Candidate HEAD changed after guardrails were evaluated; refusing to publish stale verification evidence.',
+        'triage_only',
+      );
+    }
+    const verificationWorktreePath = assertManagedWorktreePath(
+      root,
+      join(
+        paths.tmpDir,
+        `autofix-ci-${paths.slug}-verify-${randomUUID().slice(0, 8)}`,
+      ),
+    );
+    try {
+      mkdirSync(paths.tmpDir, { recursive: true });
+      try {
+        git(
+          '-C',
+          root,
+          'worktree',
+          'add',
+          '--detach',
+          verificationWorktreePath,
+          active.baseSha,
+        );
+      } catch (err) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          `Could not create a disposable verification worktree at base ${active.baseSha.slice(0, 12)}: ${err instanceof Error ? err.message : String(err)}`,
+          'triage_only',
+        );
+      }
+      const checkedOutBase = gitOpt(
+        '-C',
+        verificationWorktreePath,
+        'rev-parse',
+        'HEAD',
+      );
+      if (checkedOutBase !== active.baseSha) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          `Verification worktree did not check out prepared base ${active.baseSha.slice(0, 12)}.`,
+          'triage_only',
+        );
+      }
+      const reproOutcome = executeVerificationCommand(
+        options.reproCommand,
+        verificationWorktreePath,
+      );
+      // 126/127 are the shell's "cannot execute" statuses, not a reproduction.
+      const reproduced =
+        reproOutcome.errorMessage === null &&
+        !reproOutcome.timedOut &&
+        reproOutcome.signal === null &&
+        typeof reproOutcome.status === 'number' &&
+        reproOutcome.status !== 0 &&
+        reproOutcome.status !== 126 &&
+        reproOutcome.status !== 127;
+      if (!reproduced) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          `Fail-before reproduction command did not reproduce the failure at base ${active.baseSha.slice(0, 12)}: ${describeCommandOutcome(reproOutcome)}.`,
+          'triage_only',
+        );
+      }
+      const verifyOutcome = executeVerificationCommand(
+        options.verifyCommand,
+        safeWorktreePath,
+      );
+      const verified =
+        verifyOutcome.errorMessage === null &&
+        !verifyOutcome.timedOut &&
+        verifyOutcome.signal === null &&
+        verifyOutcome.status === 0;
+      if (!verified) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          `Pass-after verification command failed in the candidate worktree: ${describeCommandOutcome(verifyOutcome)}.`,
+          'triage_only',
+        );
+      }
+      const headAfter = gitOpt('-C', safeWorktreePath, 'rev-parse', 'HEAD');
+      if (headAfter !== candidateHead) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          'Candidate HEAD changed during verification; refusing to publish stale evidence.',
+          'triage_only',
+        );
+      }
+      const statusAfter = gitOpt(
+        '-C',
+        safeWorktreePath,
+        'status',
+        '--porcelain',
+      );
+      if (statusAfter === null || statusAfter.trim().length > 0) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          'Candidate worktree is not clean after verification commands ran; commit or clean generated files before publishing.',
+          'triage_only',
+        );
+      }
+    } finally {
+      removeWorktreeSafely(root, verificationWorktreePath);
+    }
+    const verification = {
+      baseSha: active.baseSha,
+      headSha: candidateHead,
+      reproCommand: options.reproCommand,
+      verifyCommand: options.verifyCommand,
+      verifiedAt: new Date(now()).toISOString(),
+    };
+    active.verification = verification;
+    writeCiState(paths.statePath, state);
 
     const { remoteName, forkOwner } = resolvePushRemote(
       root,
@@ -794,6 +1240,8 @@ export async function runPublish(options: {
       summary: options.summary ?? '',
       reproCommand: options.reproCommand,
       verifyCommand: options.verifyCommand,
+      verifiedBaseSha: verification.baseSha,
+      verifiedHeadSha: verification.headSha,
     });
 
     let created: { number: number; url: string };
@@ -824,6 +1272,7 @@ export async function runPublish(options: {
       baseSha: active.baseSha,
       createdAt,
       strategy,
+      workflowName: active.workflowName,
     });
     state.attempts.push({
       sig12: active.sig12,
@@ -903,23 +1352,6 @@ export async function runReconcile(options: {
     ).filter((r) =>
       matchesWorkflowFilter(r.name, config.workflows, config.ignoreWorkflows),
     );
-    const latestPerWorkflow = new Map<string, (typeof runs)[number]>();
-    for (const run of runs) {
-      if (run.headSha !== tipSha) continue;
-      if (!latestPerWorkflow.has(run.name)) {
-        latestPerWorkflow.set(run.name, run);
-      }
-    }
-    const tipLatest = [...latestPerWorkflow.values()];
-    const tipGreen =
-      tipLatest.length > 0 &&
-      tipLatest.every(
-        (r) =>
-          r.status === 'completed' &&
-          (r.conclusion === 'success' ||
-            r.conclusion === 'neutral' ||
-            r.conclusion === 'skipped'),
-      );
     const openPrs = await provider.listOpenPrs({
       host: repoInfo.host,
       owner: repoInfo.owner,
@@ -929,10 +1361,8 @@ export async function runReconcile(options: {
 
     const closedPrs: ReconcileResult['closedPrs'] = [];
     const skippedPrs: ReconcileResult['skippedPrs'] = [];
-
-    if (!tipGreen) {
-      return { branch, tipSha, closedPrs, skippedPrs };
-    }
+    const state = readCiState(paths.statePath);
+    const persistedOpenFixPrs = state?.openFixPrs ?? [];
 
     for (const pr of openPrs) {
       if (pr.baseRefName !== branch) continue;
@@ -954,6 +1384,20 @@ export async function runReconcile(options: {
         });
         continue;
       }
+      const recovery = evaluateDraftRecovery({
+        pr,
+        openFixPrs: persistedOpenFixPrs,
+        runs,
+        tipSha,
+      });
+      if (!recovery.ok) {
+        skippedPrs.push({
+          number: pr.number,
+          url: pr.url,
+          reason: recovery.reason,
+        });
+        continue;
+      }
       await provider.commentAndClosePr({
         host: repoInfo.host,
         owner: repoInfo.owner,
@@ -968,7 +1412,6 @@ export async function runReconcile(options: {
       });
     }
 
-    const state = readCiState(paths.statePath);
     if (state && closedPrs.length > 0) {
       const closedSet = new Set(closedPrs.map((p) => p.number));
       state.openFixPrs = state.openFixPrs.filter(
@@ -987,8 +1430,11 @@ export async function runStatus(options: {
   host?: string;
   branch?: string;
   configOverrides?: Partial<CiGuardConfig>;
+  workspaceScoped?: boolean;
 }): Promise<CiGuardStatusResult> {
-  const root = resolveCloneRoot(options.cwd);
+  const root = options.workspaceScoped
+    ? resolveWorkspaceRoot(options.cwd)
+    : resolveCloneRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,

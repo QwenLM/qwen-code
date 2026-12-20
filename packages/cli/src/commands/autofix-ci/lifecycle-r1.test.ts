@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
@@ -19,7 +20,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCleanup, runPrepare, runPublish } from './lifecycle.js';
 import type { CiGuardProvider } from './provider.js';
 import { autofixCiPaths, readCiState } from './state.js';
-import type { CiGuardConfig } from './types.js';
+import type { CiGuardConfig, CiWorkflowRun } from './types.js';
 
 function gitIn(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -143,11 +144,31 @@ function publishFix(
     cwd: repo.cloneDir,
     repo: 'acme/demo',
     branch: 'main',
-    reproCommand: 'node -e "process.exit(0)"',
+    reproCommand: 'node -e "process.exit(1)"',
     verifyCommand: 'node -e "process.exit(0)"',
     provider,
     configOverrides,
   });
+}
+
+function makeRun(
+  input: Partial<CiWorkflowRun> & {
+    id: number;
+    name: string;
+    headSha: string;
+    status: string;
+    conclusion: string | null;
+    createdAt: string;
+  },
+): CiWorkflowRun {
+  return {
+    headBranch: 'main',
+    event: 'push',
+    runAttempt: 1,
+    htmlUrl: `https://github.com/acme/demo/actions/runs/${input.id}`,
+    updatedAt: input.createdAt,
+    ...input,
+  };
 }
 
 const tempRoots: string[] = [];
@@ -380,5 +401,495 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(gitIn(repo.cloneDir, 'worktree', 'list')).not.toContain(
       first.worktreePath,
     );
+  });
+
+  it('refuses re-preparing the same signature when the existing worktree has unfinished work', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    const provider = makeProvider(repo.brokenSha);
+    const first = await runPrepare({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      provider,
+    });
+    writeFileSync(
+      join(first.worktreePath, 'calc.js'),
+      'export const add = (a, b) => a + b; // in-progress edit\n',
+    );
+    writeFileSync(
+      join(first.worktreePath, 'scratch-untracked.txt'),
+      'unsaved work\n',
+    );
+
+    await expect(
+      runPrepare({
+        cwd: repo.cloneDir,
+        repo: 'acme/demo',
+        branch: 'main',
+        provider,
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_dirty', next: 'report' });
+
+    expect(readFileSync(join(first.worktreePath, 'calc.js'), 'utf8')).toContain(
+      '// in-progress edit',
+    );
+    expect(existsSync(join(first.worktreePath, 'scratch-untracked.txt'))).toBe(
+      true,
+    );
+  });
+
+  it('auto pushRemote ignores a same-named repository on another host', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    const otherBare = join(repo.root, 'other-host.git');
+    execFileSync('git', ['init', '--bare', otherBare], { stdio: 'ignore' });
+    gitIn(
+      repo.cloneDir,
+      'config',
+      `url.${repo.bareDir}.insteadOf`,
+      'https://github.com/acme/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'set-url',
+      'origin',
+      'https://github.com/acme/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'add',
+      'review',
+      'https://git.example.org/bob/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'config',
+      `url.${otherBare}.insteadOf`,
+      'https://git.example.org/bob/demo.git',
+    );
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    const createDraftPr = vi.fn(
+      async (_input: {
+        headRef: string;
+      }): Promise<{
+        number: number;
+        url: string;
+      }> => ({ number: 92, url: 'https://github.com/acme/demo/pull/92' }),
+    );
+    const published = await publishFix(
+      repo,
+      makeProvider(repo.brokenSha, { createDraftPr }),
+    );
+    expect(published.pushRemote).toBe('origin');
+    expect(createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
+      published.branchName,
+    );
+    expect(gitIn(repo.bareDir, 'branch', '--list')).toContain(
+      published.branchName,
+    );
+    expect(gitIn(otherBare, 'for-each-ref', 'refs/heads')).toBe('');
+  });
+
+  it('auto pushRemote refuses ambiguous GitHub fork remotes before any push', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    const forkOneBare = join(repo.root, 'fork-one.git');
+    const forkTwoBare = join(repo.root, 'fork-two.git');
+    execFileSync('git', ['init', '--bare', forkOneBare], { stdio: 'ignore' });
+    execFileSync('git', ['init', '--bare', forkTwoBare], { stdio: 'ignore' });
+    gitIn(
+      repo.cloneDir,
+      'config',
+      `url.${repo.bareDir}.insteadOf`,
+      'https://github.com/acme/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'set-url',
+      'origin',
+      'https://github.com/acme/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'add',
+      'fork-one',
+      'https://github.com/bob/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'add',
+      'fork-two',
+      'https://github.com/carol/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'config',
+      `url.${forkOneBare}.insteadOf`,
+      'https://github.com/bob/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'config',
+      `url.${forkTwoBare}.insteadOf`,
+      'https://github.com/carol/demo.git',
+    );
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    const createDraftPr = vi.fn(
+      async (): Promise<{ number: number; url: string }> => ({
+        number: 93,
+        url: 'https://github.com/acme/demo/pull/93',
+      }),
+    );
+    await expect(
+      publishFix(repo, makeProvider(repo.brokenSha, { createDraftPr })),
+    ).rejects.toMatchObject({ code: 'push_failed' });
+    expect(createDraftPr).not.toHaveBeenCalled();
+    expect(gitIn(repo.bareDir, 'for-each-ref', 'refs/heads/autofix-ci')).toBe(
+      '',
+    );
+    expect(gitIn(forkOneBare, 'for-each-ref', 'refs/heads')).toBe('');
+    expect(gitIn(forkTwoBare, 'for-each-ref', 'refs/heads')).toBe('');
+  });
+
+  it('refuses publish before pushing when the pass-after verification command fails', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    const createDraftPr = vi.fn(
+      async (): Promise<{ number: number; url: string }> => ({
+        number: 94,
+        url: 'https://github.com/acme/demo/pull/94',
+      }),
+    );
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        repo: 'acme/demo',
+        branch: 'main',
+        reproCommand: 'node -e "process.exit(1)"',
+        verifyCommand: 'false',
+        provider: makeProvider(repo.brokenSha, { createDraftPr }),
+      }),
+    ).rejects.toMatchObject({
+      code: 'verification_failed',
+      next: 'triage_only',
+    });
+    expect(createDraftPr).not.toHaveBeenCalled();
+    expect(gitIn(repo.bareDir, 'for-each-ref', 'refs/heads/autofix-ci')).toBe(
+      '',
+    );
+  });
+
+  it('refuses publish when the fail-before repro command does not fail on the base', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    const createDraftPr = vi.fn(
+      async (): Promise<{ number: number; url: string }> => ({
+        number: 95,
+        url: 'https://github.com/acme/demo/pull/95',
+      }),
+    );
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        repo: 'acme/demo',
+        branch: 'main',
+        reproCommand: 'node -e "process.exit(0)"',
+        verifyCommand: 'node -e "process.exit(0)"',
+        provider: makeProvider(repo.brokenSha, { createDraftPr }),
+      }),
+    ).rejects.toMatchObject({
+      code: 'verification_failed',
+      next: 'triage_only',
+    });
+    expect(createDraftPr).not.toHaveBeenCalled();
+    expect(gitIn(repo.bareDir, 'for-each-ref', 'refs/heads/autofix-ci')).toBe(
+      '',
+    );
+  });
+
+  it('runs fail-before against the prepared base and pass-after against the candidate', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    const prepared = await prepareFix(repo, makeProvider(repo.brokenSha));
+    const candidateHead = gitIn(prepared.worktreePath, 'rev-parse', 'HEAD');
+    const reproCommand = `node -e "const fs=require('fs'); process.exit(fs.readFileSync('calc.js','utf8').includes('a - b') ? 1 : 0)"`;
+    const verifyCommand = `node -e "const fs=require('fs'); process.exit(fs.readFileSync('calc.js','utf8').includes('a + b') ? 0 : 1)"`;
+    const createDraftPr = vi.fn(
+      async (_input: {
+        body: string;
+      }): Promise<{
+        number: number;
+        url: string;
+      }> => ({ number: 96, url: 'https://github.com/acme/demo/pull/96' }),
+    );
+    const published = await runPublish({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      reproCommand,
+      verifyCommand,
+      provider: makeProvider(repo.brokenSha, { createDraftPr }),
+    });
+    expect(published.published).toBe(true);
+    const paths = autofixCiPaths(repo.cloneDir, 'main');
+    const evidence = readCiState(paths.statePath)?.activeWorktree?.verification;
+    expect(evidence).toMatchObject({
+      baseSha: repo.brokenSha,
+      headSha: candidateHead,
+      reproCommand,
+      verifyCommand,
+    });
+    expect(evidence?.verifiedAt).toBeTruthy();
+    expect(createDraftPr.mock.calls[0]?.[0]?.body).toContain(candidateHead);
+    expect(
+      readdirSync(paths.tmpDir).filter((name) => name.includes('-verify-')),
+    ).toEqual([]);
+    expect(gitIn(prepared.worktreePath, 'status', '--porcelain')).toBe('');
+  });
+
+  it('rejects a forward commit adding a skipped test even when strategy is revert', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      provider,
+    });
+    writeFileSync(
+      join(prepared.worktreePath, 'calc.test.js'),
+      'it.skip("adds", () => {});\n',
+    );
+    gitIn(prepared.worktreePath, 'add', 'calc.test.js');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'skip failing test');
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        repo: 'acme/demo',
+        branch: 'main',
+        strategy: 'revert',
+        reproCommand: 'node -e "process.exit(1)"',
+        verifyCommand: 'node -e "process.exit(0)"',
+        provider,
+      }),
+    ).rejects.toMatchObject({ code: 'test_skip_detected' });
+    expect(gitIn(repo.bareDir, 'for-each-ref', 'refs/heads/autofix-ci')).toBe(
+      '',
+    );
+  });
+
+  it('rejects a non-revert forward commit under strategy revert', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    const provider = makeProvider(repo.brokenSha);
+    await prepareFix(repo, provider);
+    const createDraftPr = vi.fn(
+      async (): Promise<{ number: number; url: string }> => ({
+        number: 97,
+        url: 'https://github.com/acme/demo/pull/97',
+      }),
+    );
+    await expect(
+      runPublish({
+        cwd: repo.cloneDir,
+        repo: 'acme/demo',
+        branch: 'main',
+        strategy: 'revert',
+        reproCommand: 'node -e "process.exit(1)"',
+        verifyCommand: 'node -e "process.exit(0)"',
+        provider: makeProvider(repo.brokenSha, { createDraftPr }),
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_revert', next: 'triage_only' });
+    expect(createDraftPr).not.toHaveBeenCalled();
+    expect(gitIn(repo.bareDir, 'for-each-ref', 'refs/heads/autofix-ci')).toBe(
+      '',
+    );
+  });
+
+  it('accepts a genuine single-commit git revert under strategy revert', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await runPrepare({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      provider,
+    });
+    gitIn(prepared.worktreePath, 'revert', '--no-edit', repo.brokenSha);
+    const createDraftPr = vi.fn(
+      async (): Promise<{ number: number; url: string }> => ({
+        number: 98,
+        url: 'https://github.com/acme/demo/pull/98',
+      }),
+    );
+    const published = await runPublish({
+      cwd: repo.cloneDir,
+      repo: 'acme/demo',
+      branch: 'main',
+      strategy: 'revert',
+      reproCommand: 'node -e "process.exit(1)"',
+      verifyCommand: 'node -e "process.exit(0)"',
+      provider: makeProvider(repo.brokenSha, { createDraftPr }),
+    });
+    expect(published.published).toBe(true);
+    expect(published.strategy).toBe('revert');
+    expect(createDraftPr).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses publish as superseded when the branch tip moved with only the old failure exposed', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    const newTip = 'abcdef1234567890abcdef1234567890abcdef12';
+    const createDraftPr = vi.fn(
+      async (): Promise<{ number: number; url: string }> => ({
+        number: 99,
+        url: 'https://github.com/acme/demo/pull/99',
+      }),
+    );
+    await expect(
+      publishFix(
+        repo,
+        makeProvider(repo.brokenSha, {
+          getBranchTipSha: async () => newTip,
+          createDraftPr,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'superseded', next: 'retry' });
+    expect(createDraftPr).not.toHaveBeenCalled();
+    expect(gitIn(repo.bareDir, 'for-each-ref', 'refs/heads/autofix-ci')).toBe(
+      '',
+    );
+  });
+
+  it('refuses publish as superseded when the moved tip only has a pending workflow run', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    const newTip = 'abcdef1234567890abcdef1234567890abcdef12';
+    const createDraftPr = vi.fn(
+      async (): Promise<{ number: number; url: string }> => ({
+        number: 100,
+        url: 'https://github.com/acme/demo/pull/100',
+      }),
+    );
+    await expect(
+      publishFix(
+        repo,
+        makeProvider(repo.brokenSha, {
+          getBranchTipSha: async () => newTip,
+          listBranchRuns: async () => [
+            makeRun({
+              id: 501,
+              name: 'CI',
+              headSha: repo.brokenSha,
+              status: 'completed',
+              conclusion: 'failure',
+              createdAt: '2026-12-19T03:00:00Z',
+            }),
+            makeRun({
+              id: 502,
+              name: 'CI',
+              headSha: newTip,
+              status: 'in_progress',
+              conclusion: null,
+              createdAt: '2026-12-19T04:00:00Z',
+            }),
+          ],
+          createDraftPr,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'superseded', next: 'retry' });
+    expect(createDraftPr).not.toHaveBeenCalled();
+  });
+
+  it('refuses publish as already_green when the moved tip recovered the workflow', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    const newTip = 'abcdef1234567890abcdef1234567890abcdef12';
+    const createDraftPr = vi.fn(
+      async (): Promise<{ number: number; url: string }> => ({
+        number: 101,
+        url: 'https://github.com/acme/demo/pull/101',
+      }),
+    );
+    await expect(
+      publishFix(
+        repo,
+        makeProvider(repo.brokenSha, {
+          getBranchTipSha: async () => newTip,
+          listBranchRuns: async () => [
+            makeRun({
+              id: 501,
+              name: 'CI',
+              headSha: repo.brokenSha,
+              status: 'completed',
+              conclusion: 'failure',
+              createdAt: '2026-12-19T03:00:00Z',
+            }),
+            makeRun({
+              id: 503,
+              name: 'CI',
+              headSha: newTip,
+              status: 'completed',
+              conclusion: 'success',
+              createdAt: '2026-12-19T04:00:00Z',
+            }),
+          ],
+          createDraftPr,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'already_green', next: 'reconcile' });
+    expect(createDraftPr).not.toHaveBeenCalled();
+  });
+
+  it('refuses publish as superseded when the newest run for the workflow is still pending on the same tip', async () => {
+    const repo = setupRepo();
+    tempRoots.push(repo.root);
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    const createDraftPr = vi.fn(
+      async (): Promise<{ number: number; url: string }> => ({
+        number: 102,
+        url: 'https://github.com/acme/demo/pull/102',
+      }),
+    );
+    await expect(
+      publishFix(
+        repo,
+        makeProvider(repo.brokenSha, {
+          listBranchRuns: async () => [
+            makeRun({
+              id: 501,
+              name: 'CI',
+              headSha: repo.brokenSha,
+              status: 'completed',
+              conclusion: 'failure',
+              createdAt: '2026-12-19T03:00:00Z',
+            }),
+            makeRun({
+              id: 504,
+              name: 'CI',
+              headSha: repo.brokenSha,
+              status: 'queued',
+              conclusion: null,
+              createdAt: '2026-12-19T04:00:00Z',
+            }),
+          ],
+          createDraftPr,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'superseded', next: 'retry' });
+    expect(createDraftPr).not.toHaveBeenCalled();
   });
 });

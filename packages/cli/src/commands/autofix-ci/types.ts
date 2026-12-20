@@ -185,6 +185,7 @@ export interface RecordedOpenFixPr {
   baseSha: string;
   createdAt: string;
   strategy: 'fix' | 'revert';
+  workflowName?: string;
 }
 
 export interface AutofixCiState {
@@ -208,6 +209,13 @@ export interface AutofixCiState {
     briefPath: string;
     logPath: string;
     preparedAt: string;
+    verification?: {
+      baseSha: string;
+      headSha: string;
+      reproCommand: string;
+      verifyCommand: string;
+      verifiedAt: string;
+    };
   };
   /** Run ids already re-run once for infrastructure failures. */
   rerunRunIds: number[];
