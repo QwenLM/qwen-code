@@ -483,6 +483,22 @@ it('preserves pending admissions and teardown through unrelated terminals and re
     [
       [
         pending,
+        { promptId: 'a', terminal: 'error', code: 'trust_reconfigured' },
+        dismissed,
+      ],
+      'waiting',
+    ],
+    [
+      [
+        pending,
+        { promptId: 'a', terminal: 'error', code: 'workspace_removed' },
+        dismissed,
+      ],
+      'waiting',
+    ],
+    [
+      [
+        pending,
         { promptId: 'a', terminal: 'error', code: 'daemon_shutdown' },
         dismissed,
       ],
