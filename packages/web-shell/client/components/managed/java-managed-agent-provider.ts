@@ -17,6 +17,8 @@ import {
   MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
 } from './managed-agent-provider';
 import { resolveBrowserArtifactSave } from './managed-artifact-download';
+import { validateManagedComponentTimingsSnapshot } from './managed-component-timings-client';
+import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-client';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
@@ -501,7 +503,11 @@ export function createJavaManagedAgentProvider(
     diagnostics: {
       async getActivityStatistics(sessionId, request) {
         return requireDiagnosticSnapshot(
-          await client.getActivityStatistics(sessionId, request.signal),
+          await client.getActivityStatistics(
+            sessionId,
+            request.signal,
+            request.includeChildren ? { includeChildren: true } : undefined,
+          ),
           sessionId,
         );
       },
@@ -527,7 +533,11 @@ export function createJavaManagedAgentProvider(
       },
       async getStatistics(sessionId, request) {
         return requireDiagnosticSnapshot(
-          await client.getDiagnosticStatistics(sessionId, request.signal),
+          await client.getDiagnosticStatistics(
+            sessionId,
+            request.signal,
+            request.includeChildren ? { includeChildren: true } : undefined,
+          ),
           sessionId,
         );
       },
@@ -573,6 +583,18 @@ export function createJavaManagedAgentProvider(
               );
             },
           }),
+      async getComponentTimings(sessionId, request) {
+        return validateManagedComponentTimingsSnapshot(
+          await client.getComponentTimings(sessionId, request?.signal),
+          sessionId,
+        );
+      },
+      async getTurnTimeline(sessionId, request) {
+        return validateManagedTurnTimelineSnapshot(
+          await client.getTurnTimeline(sessionId, request.signal),
+          sessionId,
+        );
+      },
     },
     tasks: {
       list: (sessionId, request) =>
@@ -1294,6 +1316,9 @@ function toSessionSummary(
       ...(session.capabilities?.tasks === true ? { tasks: true } : {}),
       ...(session.capabilities?.diagnostics === true
         ? { diagnostics: true }
+        : {}),
+      ...(session.capabilities?.componentTimings === true
+        ? { componentTimings: true }
         : {}),
       ...(session.capabilities?.artifacts === true ? { artifacts: true } : {}),
       ...(session.capabilities?.btw === true ? { btw: true } : {}),
