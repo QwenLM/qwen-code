@@ -92,6 +92,7 @@ function fakeConfig(clients: Map<string, EventsClientExtension>) {
     getSessionId: () => 'session-1',
     storage: { getProjectDir: () => '/tmp/project' },
     getMcpServers: () => ({ tracker: {}, legacy: {} }),
+    isMcpServerDisabled: () => false,
     getToolRegistry: () =>
       ({
         getMcpClientManager: () => ({ getEventsClients: () => clients }),

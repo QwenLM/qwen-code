@@ -189,6 +189,7 @@ describe('MCP Events with the SDK client', () => {
     const subscriptions = new McpEventSubscriptions({
       monitors,
       outputFile: (id) => `/tmp/${id}.log`,
+      hasServer: () => true,
       eventsClient: (name) =>
         name === serverName ? client.getEvents() : undefined,
       onServerStatus: (listener) => {

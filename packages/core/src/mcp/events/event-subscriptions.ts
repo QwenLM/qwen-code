@@ -38,6 +38,8 @@ export interface EventSubscriptionsHost {
   monitors: Pick<MonitorRegistry, 'register' | 'emitNotice' | 'fail'>;
   /** The path the task registry reserves for the task's output. */
   outputFile(id: string): string;
+  /** False when the server was removed from the session or disabled. */
+  hasServer(server: string): boolean;
   /** The Events client of the server's current connection. */
   eventsClient(server: string): EventsClientExtension | undefined;
   /**
@@ -245,54 +247,57 @@ export class McpEventSubscriptions {
     }
   }
 
+  /**
+   * Subscribes again once the server offers events again. One status listener
+   * covers the whole wait, so a change that arrives while a subscribe request
+   * is pending is not lost.
+   */
   private async reopen(subscription: Subscription): Promise<EventSubscription> {
-    const { signal } = subscription.abort;
-    for (let checkNow = true; ; checkNow = false) {
-      await this.serverConnected(subscription, checkNow);
-      try {
-        return await this.open(subscription, signal);
-      } catch (error) {
-        // A client that is between two connections can look connected for a
-        // moment: any failure while it offers no events means "not yet".
-        const usable =
-          this.host.eventsClient(subscription.request.server)?.supported ===
-          true;
-        if (usable && !isConnectionClosed(error)) throw error;
-      }
-    }
-  }
-
-  /** Resolves when the subscription's server offers events again. */
-  private serverConnected(
-    subscription: Subscription,
-    checkNow: boolean,
-  ): Promise<void> {
     const { server } = subscription.request;
     const { signal } = subscription.abort;
-    const ready = () => this.host.eventsClient(server)?.supported === true;
-    if (checkNow && ready()) return Promise.resolve();
-    return new Promise<void>((resolve, reject) => {
-      const settle = (error?: Error) => {
-        stop();
-        signal.removeEventListener('abort', onAbort);
-        if (error) reject(error);
-        else resolve();
-      };
-      const onAbort = () => settle(new Error('Stopped'));
-      const stop = this.host.onServerStatus((name, status) => {
-        if (name !== server) return;
-        if (status === undefined) {
-          settle(new Error(`MCP server "${server}" is no longer configured.`));
-        } else if (status === MCPServerStatus.CONNECTED) {
-          settle(
-            ready()
-              ? undefined
-              : new Error(`MCP server "${server}" reconnected without events.`),
-          );
-        }
-      });
-      signal.addEventListener('abort', onAbort, { once: true });
+    const usable = () => this.host.eventsClient(server)?.supported === true;
+    let changes = 0;
+    let withoutEvents = false;
+    let wake: (() => void) | undefined;
+    const stop = this.host.onServerStatus((name, status) => {
+      if (name !== server) return;
+      changes++;
+      withoutEvents = status === MCPServerStatus.CONNECTED && !usable();
+      wake?.();
     });
+    const onAbort = () => wake?.();
+    signal.addEventListener('abort', onAbort);
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        if (!this.host.hasServer(server)) {
+          throw new Error(`MCP server "${server}" was removed or disabled.`);
+        }
+        if (withoutEvents) {
+          throw new Error(`MCP server "${server}" reconnected without events.`);
+        }
+        const seen = changes;
+        if (usable()) {
+          try {
+            return await this.open(subscription, signal);
+          } catch (error) {
+            // A client that is between two connections can look connected
+            // for a moment: any failure while it offers no events means
+            // "not yet".
+            if (usable() && !isConnectionClosed(error)) throw error;
+          }
+        }
+        if (changes === seen) {
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          wake = undefined;
+        }
+      }
+    } finally {
+      stop();
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   /**

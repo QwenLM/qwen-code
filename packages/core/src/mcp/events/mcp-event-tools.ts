@@ -55,6 +55,9 @@ export function getMcpEventSubscriptions(
         config.getSessionId(),
         id,
       ),
+    hasServer: (server) =>
+      Object.hasOwn(config.getMcpServers() ?? {}, server) &&
+      !config.isMcpServerDisabled(server),
     eventsClient: (server) => eventsClients(config).get(server),
     onServerStatus: (listener) => {
       addMCPStatusChangeListener(listener);

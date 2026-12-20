@@ -92,6 +92,7 @@ describe('McpEventSubscriptions', () => {
     server: string,
     status: MCPServerStatus | undefined,
   ) => void;
+  let configured: boolean;
   const stopListening = vi.fn();
   const notified = vi.fn();
   const never = new AbortController().signal;
@@ -101,6 +102,7 @@ describe('McpEventSubscriptions', () => {
     notified.mockReset();
     stopListening.mockReset();
     streams = [];
+    configured = true;
     events = {
       supported: true,
       subscribe: vi.fn(async (options: { cursor?: string | null }) => {
@@ -114,6 +116,7 @@ describe('McpEventSubscriptions', () => {
     subscriptions = new McpEventSubscriptions({
       monitors,
       outputFile: (id) => `/tmp/${id}.log`,
+      hasServer: () => configured,
       eventsClient: (server) =>
         server === 'tracker'
           ? (events as unknown as EventsClientExtension)
@@ -290,13 +293,48 @@ describe('McpEventSubscriptions', () => {
     events.supported = false;
     streams[0].fail(closed());
     await settle();
+    configured = false;
     serverStatus('tracker', undefined);
     await settle();
 
     expect(monitors.get(id)).toMatchObject({
       status: 'failed',
-      error: 'MCP server "tracker" is no longer configured.',
+      error: 'MCP server "tracker" was removed or disabled.',
     });
+    expect(stopListening).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends when its server was removed while the stream was still open', async () => {
+    const id = await subscriptions.subscribe(request(), never);
+    configured = false;
+    streams[0].fail(closed());
+    await settle();
+
+    expect(monitors.get(id)).toMatchObject({
+      status: 'failed',
+      error: 'MCP server "tracker" was removed or disabled.',
+    });
+    expect(events.subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries again when the server reconnected while a subscribe request was pending', async () => {
+    const id = await subscriptions.subscribe(request(), never);
+    let fail!: (error: Error) => void;
+    events.subscribe.mockImplementationOnce(
+      () => new Promise<EventSubscription>((_, reject) => (fail = reject)),
+    );
+    streams[0].fail(closed());
+    await settle();
+    expect(events.subscribe).toHaveBeenCalledTimes(2);
+
+    // The only status change arrives before the pending request fails.
+    serverStatus('tracker', MCPServerStatus.CONNECTED);
+    fail(closed());
+    await settle();
+
+    expect(events.subscribe).toHaveBeenCalledTimes(3);
+    expect(events.subscribe.mock.calls[2][0]).toMatchObject({ cursor: 'c0' });
+    expect(monitors.get(id)?.status).toBe('running');
     expect(stopListening).toHaveBeenCalledTimes(1);
   });
 
