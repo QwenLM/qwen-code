@@ -124,6 +124,53 @@ describe('ManagedWeixinStateStore', () => {
     expect(validManagedWeixinState(valid)).toBe(true);
     expect(validManagedWeixinState({ ...valid, cursor: undefined })).toBe(true);
     expect(validManagedWeixinState({ ...valid, cursor: 42 })).toBe(false);
+    expect(
+      validManagedWeixinState({
+        ...valid,
+        batchProgress: {
+          cursor: 'buf-1',
+          offset: 32,
+          anchorIndex: 31,
+          anchorEventId: 'weixin:32',
+        },
+      }),
+    ).toBe(true);
+    expect(
+      validManagedWeixinState({
+        ...valid,
+        batchProgress: {
+          cursor: 'buf-1',
+          offset: 0,
+          anchorIndex: 0,
+          anchorEventId: 'weixin:1',
+        },
+      }),
+    ).toBe(false);
+    expect(
+      validManagedWeixinState({
+        ...valid,
+        batchProgress: {
+          cursor: 'buf-1',
+          offset: 32,
+          anchorIndex: 32,
+          anchorEventId: 'weixin:32',
+        },
+      }),
+    ).toBe(false);
+    expect(
+      validManagedWeixinState({
+        ...valid,
+        batchProgress: {
+          cursor: 'buf-1',
+          offset: 32,
+          anchorIndex: 31,
+          anchorEventId: '',
+        },
+      }),
+    ).toBe(false);
+    expect(validManagedWeixinState({ ...valid, batchProgress: [] })).toBe(
+      false,
+    );
     expect(validManagedWeixinState({ ...valid, contextTokens: null })).toBe(
       false,
     );

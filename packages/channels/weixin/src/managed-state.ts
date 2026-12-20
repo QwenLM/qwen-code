@@ -43,11 +43,25 @@ export interface ManagedWeixinOutboundSegment {
   receipt?: ManagedReceipt;
 }
 
+/**
+ * Bounded O(1) intra-batch checkpoint saved when a single `getupdates` batch
+ * hits `MANAGED_WEIXIN_PENDING_LIMIT` before the cursor can advance. Allows
+ * batches larger than `PENDING_LIMIT + RECENT_LIMIT` (288) to drain without
+ * replaying evicted `recent` items or livelocking.
+ */
+export interface ManagedWeixinBatchProgress {
+  cursor: string;
+  offset: number;
+  anchorIndex: number;
+  anchorEventId: string;
+}
+
 export interface ManagedWeixinState {
   version: 1;
   generation: number;
   instanceRefusals?: number;
   cursor?: string;
+  batchProgress?: ManagedWeixinBatchProgress;
   /** Newest `context_token` per `from_user_id`, in least-recently-seen order. */
   contextTokens: Record<string, string>;
   pending: ManagedWeixinPendingEvent[];
@@ -108,6 +122,22 @@ function validPendingEntry(entry: unknown): boolean {
   );
 }
 
+function validBatchProgress(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const bp = value as ManagedWeixinBatchProgress;
+  return (
+    typeof bp.cursor === 'string' &&
+    Number.isSafeInteger(bp.offset) &&
+    bp.offset >= 1 &&
+    Number.isSafeInteger(bp.anchorIndex) &&
+    bp.anchorIndex >= 0 &&
+    bp.anchorIndex < bp.offset &&
+    typeof bp.anchorEventId === 'string' &&
+    bp.anchorEventId.length > 0
+  );
+}
+
 /**
  * Fail closed on any missing or malformed field so the store refuses corrupt
  * ledgers for repair instead of silently dropping claims or replaying invalid
@@ -126,6 +156,7 @@ export function validManagedWeixinState(
       (!Number.isSafeInteger(state.instanceRefusals) ||
         state.instanceRefusals < 0)) ||
     (state.cursor !== undefined && typeof state.cursor !== 'string') ||
+    !validBatchProgress(state.batchProgress) ||
     !state.contextTokens ||
     typeof state.contextTokens !== 'object' ||
     Array.isArray(state.contextTokens) ||
@@ -183,9 +214,9 @@ export function validManagedWeixinState(
 
 export class ManagedWeixinStateStore extends ManagedLedgerStore<ManagedWeixinState> {
   // The entry lock serializes concurrent managed instances of the same Weixin
-  // account within a workspace even across destinations. The accountId is
-  // derived (userId or wx-<sha256(token)>) so the plaintext token never enters
-  // the directory path.
+  // account within a workspace even across destinations. The accountId is the
+  // stable non-secret userId so credential rotation keeps the same directory
+  // and ledger, and the plaintext token never enters the path.
   constructor(name: string, cwd: string, accountId: string, identityKey = '') {
     super({
       directory: managedChannelEntryDir(cwd, 'weixin', [name, accountId]),

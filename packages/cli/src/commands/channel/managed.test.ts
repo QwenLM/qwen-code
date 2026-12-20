@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     merged: { proxy: 'http://proxy.internal:8080' },
   })),
   resolveProxyUrl: vi.fn(() => 'http://proxy.internal:8080'),
+  createScopedProxyFetch: vi.fn(() => vi.fn()),
   wecomConnect: vi.fn(async () => undefined),
   wecomDisconnect: vi.fn(async () => undefined),
   feishuConnect: vi.fn(async () => undefined),
@@ -38,6 +39,7 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
 }));
 vi.mock('./proxy.js', () => ({
   resolveProxyUrl: mocks.resolveProxyUrl,
+  createScopedProxyFetch: mocks.createScopedProxyFetch,
 }));
 vi.mock('./managed-channel-client.js', () => ({
   HttpManagedChannelControlPlane: vi.fn(),

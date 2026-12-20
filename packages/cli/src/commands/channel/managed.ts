@@ -15,7 +15,6 @@ import {
   weixinSettings,
 } from '@qwen-code/channel-weixin';
 import { loadSettings } from '../../config/settings.js';
-import { loadUndici } from '../../utils/load-undici.js';
 import {
   createManagedChannelDispatcherCommand,
   type ManagedChannelCommandSpec,
@@ -24,35 +23,7 @@ import { managedDingtalkSpec } from './managed-dingtalk.js';
 import { managedEmailSpec } from './managed-email.js';
 import { managedGithubSpec } from './managed-github.js';
 import { managedWecomSpec } from './managed-wecom.js';
-import { resolveProxyUrl } from './proxy.js';
-
-function createScopedProxyFetch(proxyUrl: string): typeof fetch {
-  return async (input, init) => {
-    const { EnvHttpProxyAgent } = await loadUndici();
-    const dispatcher = new EnvHttpProxyAgent({
-      httpProxy: proxyUrl,
-      httpsProxy: proxyUrl,
-    });
-    try {
-      const requestInit: RequestInit & { dispatcher?: unknown } = {
-        ...init,
-        dispatcher,
-      };
-      const resp = await fetch(input, requestInit);
-      const body =
-        resp.status === 204 || resp.status === 205 || resp.status === 304
-          ? null
-          : await resp.arrayBuffer();
-      return new Response(body, {
-        status: resp.status,
-        statusText: resp.statusText,
-        headers: resp.headers,
-      });
-    } finally {
-      await dispatcher.destroy().catch(() => undefined);
-    }
-  };
-}
+import { createScopedProxyFetch, resolveProxyUrl } from './proxy.js';
 
 const managedFeishuSpec: ManagedChannelCommandSpec = {
   command: 'managed-feishu <name>',

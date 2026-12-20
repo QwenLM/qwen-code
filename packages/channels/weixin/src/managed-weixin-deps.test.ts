@@ -12,6 +12,8 @@ import {
   extractWeixinInboundText,
   isDefinitiveWeixinSendFailure,
   isValidWeixinBaseUrl,
+  isWeixinSessionExpiredResponse,
+  parseWeixinJsonObject,
   splitWeixinText,
 } from './weixin-protocol.js';
 import {
@@ -74,22 +76,46 @@ describe('weixin-protocol pure helpers', () => {
     expect(para).toEqual(['aaaa', 'bbbb']);
   });
 
-  it('derives non-secret accountId and validates baseUrl strictly', () => {
+  it('derives stable non-secret accountId and validates baseUrl strictly', () => {
     expect(
       deriveWeixinAccountId({ userId: 'bot@im.bot', token: 'secret-tok' }),
     ).toBe('bot@im.bot');
-    const hashed = deriveWeixinAccountId({ token: 'secret-tok' });
-    expect(hashed).toMatch(/^wx-[0-9a-f]{16}$/);
-    expect(hashed).not.toContain('secret-tok');
+    // Missing userId, control characters, or userId matching token are rejected.
+    expect(deriveWeixinAccountId({ token: 'secret-tok' })).toBeUndefined();
     expect(
       deriveWeixinAccountId({ userId: 'secret-tok', token: 'secret-tok' }),
-    ).toBe(hashed);
+    ).toBeUndefined();
+    expect(
+      deriveWeixinAccountId({ userId: 'bad\nid', token: 'secret-tok' }),
+    ).toBeUndefined();
 
     expect(isValidWeixinBaseUrl('https://ilinkai.weixin.qq.com')).toBe(true);
     expect(isValidWeixinBaseUrl('http://127.0.0.1:8080')).toBe(true);
     expect(isValidWeixinBaseUrl('ftp://ilinkai.weixin.qq.com')).toBe(false);
     expect(isValidWeixinBaseUrl('https://user:pass@example.com')).toBe(false);
     expect(isValidWeixinBaseUrl('https://example.com\n')).toBe(false);
+  });
+
+  it('losslessly preserves uint64 message_id beyond MAX_SAFE_INTEGER and recognizes -14 on both ret and errcode', () => {
+    const raw =
+      '{"ret":0,"msgs":[{"message_id":9223372036854775808,"item_list":[{"type":1,"text_item":{"text":"literal \\"message_id\\": 9223372036854775808"}}]},{"message_id":9223372036854775809},{"message_id":77}]}';
+    const parsed = parseWeixinJsonObject(raw) as {
+      msgs: Array<{
+        message_id: number | string;
+        item_list?: Array<{ text_item?: { text?: string } }>;
+      }>;
+    };
+    expect(parsed.msgs[0]?.message_id).toBe('9223372036854775808');
+    expect(parsed.msgs[1]?.message_id).toBe('9223372036854775809');
+    expect(parsed.msgs[0]?.message_id).not.toBe(parsed.msgs[1]?.message_id);
+    expect(parsed.msgs[2]?.message_id).toBe(77);
+    expect(parsed.msgs[0]?.item_list?.[0]?.text_item?.text).toBe(
+      'literal "message_id": 9223372036854775808',
+    );
+
+    expect(isWeixinSessionExpiredResponse({ errcode: -14 })).toBe(true);
+    expect(isWeixinSessionExpiredResponse({ ret: -14 })).toBe(true);
+    expect(isWeixinSessionExpiredResponse({ ret: 0, errcode: 0 })).toBe(false);
   });
 
   it('classifies send failures conservatively', () => {
@@ -371,7 +397,11 @@ describe('managed-weixin-deps against real local HTTP server', () => {
     for (let i = 1; i <= 14; i++) {
       await expect(
         send('wx_a', 'short', `m-${i}`, 'ctx-1'),
-      ).rejects.toMatchObject({ definitive: false });
+      ).rejects.toMatchObject(
+        i === 3 || i === 6
+          ? { definitive: false, sessionExpired: true }
+          : { definitive: false },
+      );
     }
     // Case 15: chunk 0 parsed permanent 4xx -> definitive: true.
     await expect(send('wx_a', 'short', 'm-15', 'ctx-1')).rejects.toMatchObject({
@@ -382,5 +412,25 @@ describe('managed-weixin-deps against real local HTTP server', () => {
       send('wx_a', '0123456789abcdefghij', 'm-16', 'ctx-1'),
     ).rejects.toMatchObject({ definitive: false });
     expect(count.send).toBe(17);
+  });
+
+  it('losslessly preserves adjacent uint64 message_id numbers over real HTTP raw JSON', async () => {
+    const rawJson =
+      '{"ret":0,"get_updates_buf":"buf-u64","msgs":[' +
+      '{"message_id":9223372036854775808,"from_user_id":"wx_alice@im.wechat","message_type":1,"context_token":"ctx-a","item_list":[{"type":1,"text_item":{"text":"first u64"}}]},' +
+      '{"message_id":9223372036854775809,"from_user_id":"wx_alice@im.wechat","message_type":1,"context_token":"ctx-b","item_list":[{"type":1,"text_item":{"text":"second u64"}}]}' +
+      ']}';
+    const { baseUrl } = await startFakeWeixin(() => ({
+      status: 200,
+      rawBody: rawJson,
+    }));
+    const client = createManagedWeixinClient({
+      baseUrl,
+      token: 'tok-u64',
+    });
+    const resp = await client.getUpdates('');
+    expect(resp.msgs).toHaveLength(2);
+    expect(resp.msgs?.[0]?.message_id).toBe('9223372036854775808');
+    expect(resp.msgs?.[1]?.message_id).toBe('9223372036854775809');
   });
 });

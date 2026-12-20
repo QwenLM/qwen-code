@@ -220,7 +220,7 @@ describe('ManagedWeixinAdapter', () => {
     };
   }
 
-  it('validates settings from stored account or explicit token and never leaks plaintext token into accountId', () => {
+  it('validates settings from stored account or explicit token and enforces a stable non-secret userId', () => {
     expect(() => weixinSettings({}, () => null)).toThrow(
       /qwen channel configure-weixin/,
     );
@@ -229,13 +229,21 @@ describe('ManagedWeixinAdapter', () => {
     );
     expect(() =>
       weixinSettings(
-        { token: 'ok-token', baseUrl: 'ftp://evil.invalid' },
+        {
+          token: 'ok-token',
+          userId: 'bot@im.bot',
+          baseUrl: 'ftp://evil.invalid',
+        },
         () => null,
       ),
     ).toThrow(/baseUrl/);
     expect(() =>
       weixinSettings(
-        { token: 'ok-token', baseUrl: 'https://user:pass@example.com' },
+        {
+          token: 'ok-token',
+          userId: 'bot@im.bot',
+          baseUrl: 'https://user:pass@example.com',
+        },
         () => null,
       ),
     ).toThrow(/baseUrl/);
@@ -243,21 +251,40 @@ describe('ManagedWeixinAdapter', () => {
       /does not support privatePolicy "pairing"/,
     );
 
-    // Without userId, accountId is a sha256 digest prefix, never the plaintext token.
     const secret = 'plaintext-secret-token-never-expose';
-    const derived = weixinSettings({ token: secret }, () => null);
-    expect(derived.accountId).toMatch(/^wx-[0-9a-f]{16}$/);
-    expect(derived.accountId).not.toContain(secret);
+    // Explicit token without userId is refused so token rotation cannot break channel identity.
+    expect(() => weixinSettings({ token: secret }, () => null)).toThrow(
+      /stable non-secret "userId"/,
+    );
+    // Stored account missing userId (and no config.userId) is refused.
+    expect(() =>
+      weixinSettings({}, () => ({
+        token: secret,
+        baseUrl: 'https://ilinkai.weixin.qq.com',
+        savedAt: '2026-12-20T00:00:00.000Z',
+      })),
+    ).toThrow(/missing a stable non-secret userId/);
+    // Even if stored userId mistakenly equals token, it is refused rather than leaking token.
+    expect(() =>
+      weixinSettings({}, () => ({
+        token: secret,
+        baseUrl: 'https://ilinkai.weixin.qq.com',
+        userId: secret,
+        savedAt: '2026-12-20T00:00:00.000Z',
+      })),
+    ).toThrow(/missing a stable non-secret userId/);
 
-    // Even if stored userId mistakenly equals token, deriveWeixinAccountId hashes it.
-    const echoed = weixinSettings({}, () => ({
-      token: secret,
-      baseUrl: 'https://ilinkai.weixin.qq.com',
-      userId: secret,
-      savedAt: '2026-12-20T00:00:00.000Z',
-    }));
-    expect(echoed.accountId).toMatch(/^wx-[0-9a-f]{16}$/);
-    expect(echoed.accountId).not.toContain(secret);
+    // Explicit token + stable userId keeps accountId constant across token rotations.
+    const explicit1 = weixinSettings(
+      { token: 'token-v1', userId: 'bot-stable@im.bot' },
+      () => null,
+    );
+    const explicit2 = weixinSettings(
+      { token: 'token-v2', userId: 'bot-stable@im.bot' },
+      () => null,
+    );
+    expect(explicit1.accountId).toBe('bot-stable@im.bot');
+    expect(explicit2.accountId).toBe('bot-stable@im.bot');
 
     // Stored account with valid userId uses userId and respects explicit baseUrl override.
     const loaded = weixinSettings(
@@ -280,6 +307,7 @@ describe('ManagedWeixinAdapter', () => {
       {
         token: secret,
         baseUrl: 'https://ilinkai.weixin.qq.com',
+        userId: 'bot-stable@im.bot',
         savedAt: '2026-12-20T00:00:00.000Z',
       },
     );
@@ -287,7 +315,7 @@ describe('ManagedWeixinAdapter', () => {
     expect(plane.registrations).toEqual([
       {
         platform: 'weixin',
-        accountId: expect.stringMatching(/^wx-[0-9a-f]{16}$/),
+        accountId: 'bot-stable@im.bot',
         gen: 1,
       },
     ]);

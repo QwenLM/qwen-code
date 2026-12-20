@@ -19,6 +19,7 @@ import {
   WEIXIN_API_TIMEOUT_MS,
   WEIXIN_TEXT_CHUNK_LIMIT,
   isDefinitiveWeixinSendFailure,
+  isWeixinSessionExpiredResponse,
   splitWeixinText,
 } from './weixin-protocol.js';
 import type {
@@ -26,9 +27,16 @@ import type {
   WeixinSendFailure,
 } from './managed-weixin-adapter.js';
 
-function sendFailure(message: string, definitive: boolean): WeixinSendFailure {
+function sendFailure(
+  message: string,
+  definitive: boolean,
+  sessionExpired = false,
+): WeixinSendFailure {
   const err: WeixinSendFailure = new Error(message);
   err.definitive = definitive;
+  if (sessionExpired) {
+    err.sessionExpired = true;
+  }
   return err;
 }
 
@@ -137,12 +145,14 @@ export function createManagedWeixinSender(
       } catch (err) {
         // Any failure after chunk 0 means partial delivery already happened on
         // Weixin, so force unknown (`definitive: false`).
+        const sessionExpired =
+          err instanceof WeixinApiError && isWeixinSessionExpiredResponse(err);
         const definitive = i === 0 && isDefinitiveWeixinSendFailure(err);
         const detail =
           err instanceof WeixinApiError
             ? `Weixin sendMessage failed (HTTP ${err.status}, ret=${String(err.ret)}, errcode=${String(err.errcode)})`
             : 'Weixin sendMessage failed';
-        throw sendFailure(detail, definitive);
+        throw sendFailure(detail, definitive, sessionExpired);
       }
     }
   };

@@ -30,16 +30,18 @@ import {
   type WeixinMessage,
 } from './types.js';
 import {
-  WEIXIN_SESSION_EXPIRED_ERRCODE,
+  WEIXIN_POLL_TIMED_OUT,
   deriveWeixinAccountId,
   extractWeixinInboundText,
   isValidWeixinBaseUrl,
+  isWeixinSessionExpiredResponse,
 } from './weixin-protocol.js';
 import {
   CONTEXT_TOKEN_LIMIT,
   MANAGED_WEIXIN_PENDING_LIMIT,
   ManagedWeixinStateStore,
   RECENT_LIMIT,
+  type ManagedWeixinBatchProgress,
   type ManagedWeixinOutboundSegment,
   type ManagedWeixinPendingEvent,
   type ManagedWeixinState,
@@ -72,6 +74,7 @@ export interface WeixinSettings {
 /** The outcome of one Weixin message send, classified by the deps. */
 export interface WeixinSendFailure extends Error {
   definitive?: boolean;
+  sessionExpired?: boolean;
 }
 
 export interface ManagedWeixinAdapterDeps {
@@ -119,15 +122,17 @@ export function weixinSettings(
   let token: string;
   let userId: string | undefined;
   let storedBaseUrl: string | undefined;
+  const rawConfigUserId =
+    typeof config['userId'] === 'string' && config['userId'].trim()
+      ? config['userId'].trim()
+      : undefined;
 
   if (hasConfigToken) {
     if (!isValidManagedCredential(rawConfigToken)) {
       throw new Error('Weixin channel requires a valid token.');
     }
     token = rawConfigToken.trim();
-    if (typeof config['userId'] === 'string' && config['userId'].trim()) {
-      userId = config['userId'].trim();
-    }
+    userId = rawConfigUserId;
   } else {
     const stored = loadStoredAccount();
     if (!stored) {
@@ -141,8 +146,20 @@ export function weixinSettings(
       );
     }
     token = stored.token.trim();
-    userId = stored.userId;
+    userId =
+      typeof stored.userId === 'string' && stored.userId.trim()
+        ? stored.userId.trim()
+        : rawConfigUserId;
     storedBaseUrl = stored.baseUrl;
+  }
+
+  const accountId = deriveWeixinAccountId({ userId, token });
+  if (!accountId) {
+    throw new Error(
+      hasConfigToken
+        ? 'Weixin channel with an explicit token requires a stable non-secret "userId" so credential rotation preserves channel identity and ledger state.'
+        : 'WeChat stored account is missing a stable non-secret userId. Run "qwen channel configure-weixin" again or set "userId" in channel config.',
+    );
   }
 
   const rawConfigBaseUrl = config['baseUrl'];
@@ -177,7 +194,7 @@ export function weixinSettings(
   return {
     token,
     baseUrl,
-    accountId: deriveWeixinAccountId({ userId, token }),
+    accountId,
     pollInterval,
     pollIntervalRewritten: rewritten,
   };
@@ -243,6 +260,34 @@ function extractMessageId(msg: WeixinMessage): string | undefined {
   return undefined;
 }
 
+function eventIdOfMessage(msg: WeixinMessage | undefined): string | undefined {
+  if (!msg || typeof msg !== 'object') return undefined;
+  if (msg.message_type !== MessageType.USER) return undefined;
+  const id = extractMessageId(msg);
+  return id ? `weixin:${id}` : undefined;
+}
+
+function resolveBatchStartIndex(
+  msgs: readonly WeixinMessage[],
+  batchProgress: ManagedWeixinBatchProgress | undefined,
+  currentCursor: string,
+): number {
+  if (!batchProgress || batchProgress.cursor !== currentCursor) return 0;
+  if (
+    batchProgress.anchorIndex < msgs.length &&
+    eventIdOfMessage(msgs[batchProgress.anchorIndex]) ===
+      batchProgress.anchorEventId
+  ) {
+    return Math.min(batchProgress.offset, msgs.length);
+  }
+  for (let i = 0; i < msgs.length; i++) {
+    if (eventIdOfMessage(msgs[i]) === batchProgress.anchorEventId) {
+      return i + 1;
+    }
+  }
+  return 0;
+}
+
 export class ManagedWeixinAdapter {
   readonly settings: WeixinSettings;
   readonly policy: ManagedChannelPolicy;
@@ -259,6 +304,7 @@ export class ManagedWeixinAdapter {
   private releaseLock?: () => Promise<void>;
   private running = false;
   private ownershipLost = false;
+  private sessionExpired = false;
   private loop?: Promise<void>;
   private abort?: AbortController;
   private loggedNoClaimSlot = false;
@@ -345,6 +391,7 @@ export class ManagedWeixinAdapter {
       this.persist();
       this.abort = new AbortController();
       this.running = true;
+      this.sessionExpired = false;
       this.loggedNoClaimSlot = false;
       this.loggedSessionExpired = false;
       this.loggedPollPersistFailure = false;
@@ -424,17 +471,18 @@ export class ManagedWeixinAdapter {
     this.loggedNoClaimSlot = false;
 
     let resp: GetUpdatesResp;
+    const currentCursor = state.cursor ?? '';
     try {
-      resp = await this.deps.getUpdates(state.cursor ?? '', this.abort?.signal);
+      resp = await this.deps.getUpdates(currentCursor, this.abort?.signal);
     } catch (error) {
       if (this.abort?.signal.aborted || !this.running || this.ownershipLost) {
         return 0;
       }
       if (
         error instanceof WeixinApiError &&
-        error.errcode === WEIXIN_SESSION_EXPIRED_ERRCODE
+        isWeixinSessionExpiredResponse(error)
       ) {
-        this.logSessionExpired();
+        this.markSessionExpired();
         return 0;
       }
       const detail =
@@ -457,8 +505,8 @@ export class ManagedWeixinAdapter {
       );
       return 0;
     }
-    if (resp.errcode === WEIXIN_SESSION_EXPIRED_ERRCODE) {
-      this.logSessionExpired();
+    if (isWeixinSessionExpiredResponse(resp)) {
+      this.markSessionExpired();
       return 0;
     }
     if (
@@ -470,24 +518,58 @@ export class ManagedWeixinAdapter {
       );
       return 0;
     }
+    const timedOutLocally =
+      (resp as Record<symbol, unknown>)[WEIXIN_POLL_TIMED_OUT] === true;
+    if (timedOutLocally) {
+      // A client-side poll timeout yields a synthesized empty response; never
+      // treat it as a server-confirmed healthy session or empty batch (doing so
+      // would prematurely clear sessionExpired or an in-progress batchProgress).
+      return 0;
+    }
+    this.sessionExpired = false;
     this.loggedSessionExpired = false;
 
     const previousPending = state.pending;
     const previousRecent = state.recent;
     const previousContextTokens = cloneContextTokens(state.contextTokens);
     const previousCursor = state.cursor;
+    const previousBatchProgress = state.batchProgress;
 
     const nextPending = [...state.pending];
     let nextRecent = [...state.recent];
     const nextContextTokens = cloneContextTokens(state.contextTokens);
     let nextCursor = state.cursor;
+    let nextBatchProgress = state.batchProgress;
 
     let staged = 0;
     let stateChanged = false;
     let batchExhaustedCapacity = false;
     const msgs = Array.isArray(resp.msgs) ? resp.msgs : [];
+    const startIndex = resolveBatchStartIndex(
+      msgs,
+      state.batchProgress,
+      currentCursor,
+    );
+    let lastAnchor: { index: number; eventId: string } | undefined;
+    if (startIndex > 0) {
+      const priorEventId = eventIdOfMessage(msgs[startIndex - 1]);
+      if (priorEventId) {
+        lastAnchor = { index: startIndex - 1, eventId: priorEventId };
+      } else if (
+        state.batchProgress &&
+        state.batchProgress.anchorIndex < startIndex &&
+        eventIdOfMessage(msgs[state.batchProgress.anchorIndex]) ===
+          state.batchProgress.anchorEventId
+      ) {
+        lastAnchor = {
+          index: state.batchProgress.anchorIndex,
+          eventId: state.batchProgress.anchorEventId,
+        };
+      }
+    }
 
-    for (const msg of msgs) {
+    for (let i = startIndex; i < msgs.length; i++) {
+      const msg = msgs[i];
       if (!msg || typeof msg !== 'object') continue;
       if (msg.message_type !== MessageType.USER) continue;
 
@@ -515,6 +597,7 @@ export class ManagedWeixinAdapter {
             stateChanged = true;
           }
         }
+        if (eventId) lastAnchor = { index: i, eventId };
         continue;
       }
 
@@ -532,6 +615,7 @@ export class ManagedWeixinAdapter {
         nextRecent.includes(eventId) ||
         nextPending.some((entry) => entry.eventId === eventId)
       ) {
+        lastAnchor = { index: i, eventId };
         continue;
       }
 
@@ -544,6 +628,7 @@ export class ManagedWeixinAdapter {
           `Managed Weixin message ${sanitizeLogText(messageId, 120)} has no text content; skipped.`,
         );
         nextRecent = [...nextRecent, eventId].slice(-RECENT_LIMIT);
+        lastAnchor = { index: i, eventId };
         stateChanged = true;
         continue;
       }
@@ -558,14 +643,25 @@ export class ManagedWeixinAdapter {
           );
         }
         nextRecent = [...nextRecent, eventId].slice(-RECENT_LIMIT);
+        lastAnchor = { index: i, eventId };
         stateChanged = true;
         continue;
       }
 
       if (nextPending.length >= MANAGED_WEIXIN_PENDING_LIMIT) {
-        // Leave the cursor unchanged so the remaining messages in this batch
-        // are re-fetched once pending slots free up.
+        // Leave the cursor unchanged and persist an O(1) intra-batch checkpoint
+        // so batches larger than PENDING_LIMIT + RECENT_LIMIT (288) drain
+        // monotonically without replaying evicted recent entries.
         batchExhaustedCapacity = true;
+        if (lastAnchor && i >= 1 && lastAnchor.index < i) {
+          nextBatchProgress = {
+            cursor: currentCursor,
+            offset: i,
+            anchorIndex: lastAnchor.index,
+            anchorEventId: lastAnchor.eventId,
+          };
+          stateChanged = true;
+        }
         if (!this.loggedNoClaimSlot) {
           this.loggedNoClaimSlot = true;
           this.log(
@@ -599,19 +695,25 @@ export class ManagedWeixinAdapter {
         } satisfies WeixinReplyContext,
       };
       nextPending.push({ eventId, event });
+      lastAnchor = { index: i, eventId };
       staged += 1;
       stateChanged = true;
       this.loggedNoContextToken = false;
     }
 
-    if (
-      !batchExhaustedCapacity &&
-      typeof resp.get_updates_buf === 'string' &&
-      resp.get_updates_buf.length > 0 &&
-      resp.get_updates_buf !== state.cursor
-    ) {
-      nextCursor = resp.get_updates_buf;
-      stateChanged = true;
+    if (!batchExhaustedCapacity) {
+      if (nextBatchProgress !== undefined) {
+        nextBatchProgress = undefined;
+        stateChanged = true;
+      }
+      if (
+        typeof resp.get_updates_buf === 'string' &&
+        resp.get_updates_buf.length > 0 &&
+        resp.get_updates_buf !== state.cursor
+      ) {
+        nextCursor = resp.get_updates_buf;
+        stateChanged = true;
+      }
     }
 
     if (!stateChanged) return 0;
@@ -620,16 +722,19 @@ export class ManagedWeixinAdapter {
     state.recent = nextRecent;
     state.contextTokens = nextContextTokens;
     state.cursor = nextCursor;
+    state.batchProgress = nextBatchProgress;
     try {
       this.persist();
       this.loggedPollPersistFailure = false;
     } catch (error) {
-      // Atomic rollback: restore pending, recent, contextTokens, and cursor so
-      // the next tick re-polls from the previous cursor without losing events.
+      // Atomic rollback: restore pending, recent, contextTokens, cursor, and
+      // batchProgress so the next tick re-polls from the previous checkpoint
+      // without losing events.
       state.pending = previousPending;
       state.recent = previousRecent;
       state.contextTokens = previousContextTokens;
       state.cursor = previousCursor;
+      state.batchProgress = previousBatchProgress;
       if (!this.loggedPollPersistFailure) {
         this.loggedPollPersistFailure = true;
         this.log(
@@ -652,7 +757,9 @@ export class ManagedWeixinAdapter {
       canClaim: () =>
         this.running &&
         !this.ownershipLost &&
+        !this.sessionExpired &&
         this.driver.registeredGeneration === state.generation,
+      canSendSegment: () => !this.sessionExpired,
       resolveTarget: (delivery) => {
         const context =
           delivery.replyContext as Partial<WeixinReplyContext> | null;
@@ -688,18 +795,24 @@ export class ManagedWeixinAdapter {
             acceptedAt: (this.deps.now ?? Date.now)(),
           };
         } catch (error) {
-          const definitive = (error as WeixinSendFailure).definitive;
-          return definitive ? { outcome: 'rejected' } : { outcome: 'unknown' };
+          const failure = error as WeixinSendFailure;
+          if (failure.sessionExpired) {
+            this.markSessionExpired();
+          }
+          return failure.definitive
+            ? { outcome: 'rejected' }
+            : { outcome: 'unknown' };
         }
       },
     });
   }
 
-  private logSessionExpired(): void {
+  private markSessionExpired(): void {
+    this.sessionExpired = true;
     if (!this.loggedSessionExpired) {
       this.loggedSessionExpired = true;
       this.log(
-        'Managed Weixin session expired (errcode -14); run "qwen channel configure-weixin" to re-authenticate. Cursor is preserved.',
+        'Managed Weixin session expired (errcode -14); pausing outbound claims until session recovers. Run "qwen channel configure-weixin" to re-authenticate. Cursor is preserved.',
       );
     }
   }

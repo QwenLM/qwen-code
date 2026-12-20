@@ -15,8 +15,10 @@ import {
   WEIXIN_API_TIMEOUT_MS,
   WEIXIN_GET_UPDATES_PATH,
   WEIXIN_ILINK_PROTOCOL_VERSION,
+  WEIXIN_POLL_TIMED_OUT,
   WEIXIN_SEND_MESSAGE_PATH,
   buildWeixinBaseInfo,
+  parseWeixinJsonObject,
 } from './weixin-protocol.js';
 
 // ── Error handling ────────────────────────────────────────────────
@@ -177,13 +179,15 @@ async function post<T>(
         : `WeChat API error (HTTP ${resp.status})`;
       throw new WeixinApiError(message, resp.status, ret, errcode);
     }
+    // Read raw response text first so transport/stream interruptions (e.g.
+    // TypeError('terminated'), ECONNRESET, AbortError) propagate unwrapped,
+    // preserving Legacy retryWithBackoff behavior while managed single-shot
+    // callers still classify them as unknown (`definitive: false`).
+    const rawBody = await resp.text();
     let parsed: unknown;
     try {
-      parsed = await resp.json();
-    } catch (err: unknown) {
-      if (controller.signal.aborted) {
-        throw err;
-      }
+      parsed = parseWeixinJsonObject(rawBody);
+    } catch {
       throw new WeixinApiError(
         `WeChat API returned an unreadable response body (HTTP ${resp.status})`,
         resp.status,
@@ -250,7 +254,16 @@ export async function getUpdatesOnce(
       err instanceof Error &&
       err.name === 'AbortError'
     ) {
-      return { ret: 0, msgs: [], get_updates_buf: getUpdatesBuf };
+      const empty: GetUpdatesResp = {
+        ret: 0,
+        msgs: [],
+        get_updates_buf: getUpdatesBuf,
+      };
+      Object.defineProperty(empty, WEIXIN_POLL_TIMED_OUT, {
+        value: true,
+        enumerable: false,
+      });
+      return empty;
     }
     throw err;
   } finally {
