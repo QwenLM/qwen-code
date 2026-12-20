@@ -40,6 +40,15 @@ export type FakeOpenAIResponse = {
   errorContent?: string;
   disconnectAfterContentChunks?: number;
   /**
+   * Streaming-only: destroy the socket after the role and reasoning chunks
+   * and before the first content delta, tool call or finish chunk — a gateway
+   * whose connection dies before the model's answer starts. Waits
+   * `disconnectDelayMs` first so the client has read the chunks.
+   */
+  disconnectBeforeOutput?: boolean;
+  /** How long a mid-stream disconnect waits before it destroys the socket. */
+  disconnectDelayMs?: number;
+  /**
    * Streaming-only: pause the response once this many content deltas have been
    * written across the whole response, and resume when `holdUntil` resolves.
    * Awaiting the handler only holds a turn before the first byte; a test that
@@ -355,6 +364,13 @@ async function writeStreamed(
     for (const reasoning of choice.reasoningChunks ??
       (choice.reasoning ? [choice.reasoning] : [])) {
       send(chunk(choice.index, { reasoning_content: reasoning }));
+    }
+    if (message.disconnectBeforeOutput) {
+      await new Promise<void>((done) =>
+        setTimeout(done, message.disconnectDelayMs ?? 0),
+      );
+      res.destroy();
+      return;
     }
     for (const [contentIndex, content] of (
       choice.contentChunks ?? []
