@@ -480,6 +480,73 @@ class PersonalWorkerS1CoreTest {
             RelayResponse response = brokerCall.get(3, TimeUnit.SECONDS);
             assertThat(response.ok()).isTrue();
             assertThat(response.body()).isEqualTo("{\"ok\":true}");
+
+            // Large > 8 KiB body AND > 8 KiB Authorization header must use chunked encryption,
+            // never falling back to plaintext in SQL (Thread #4).
+            String largeBodySentinel = "LARGE_BODY_SECRET_SENTINEL_24KB";
+            String largeBody = largeBodySentinel + "-" + "X".repeat(24 * 1024);
+            String largeHeaderSentinel = "LARGE_HEADER_SECRET_SENTINEL_10KB";
+            String largeAuthHeader = "Bearer " + largeHeaderSentinel + "-" + "H".repeat(10 * 1024);
+            Future<RelayResponse> largeCall =
+                    executor.submit(
+                            () ->
+                                    h.relayService()
+                                            .send(
+                                                    "tenant-a",
+                                                    enrolled.nodeId(),
+                                                    "bind-1",
+                                                    1L,
+                                                    PersonalWorkerModels.KIND_RUNTIME_HTTP,
+                                                    "POST",
+                                                    "/internal/managed-runtime/v2/execute",
+                                                    Map.of("Authorization", largeAuthHeader),
+                                                    largeBody,
+                                                    Duration.ofSeconds(5)));
+            List<RelayRequest> largeClaimed =
+                    h.relayService()
+                            .poll(
+                                    auth,
+                                    new WorkerPollCommand(
+                                            "conn-1",
+                                            "boot-1",
+                                            "host-1",
+                                            1,
+                                            "0.31.0",
+                                            "darwin",
+                                            List.of("files/1", "fg-shell/1"),
+                                            List.of("/Users/alice/work"),
+                                            4,
+                                            3000L));
+            assertThat(largeClaimed).hasSize(1);
+            RelayRequest largeReq = largeClaimed.getFirst();
+            assertThat(largeReq.bodyPayload()).isEqualTo(largeBody);
+            assertThat(largeReq.headers().get("Authorization")).isEqualTo(largeAuthHeader);
+            String rawLargeSqlBody =
+                    h.jdbc().queryForObject(
+                            "SELECT body_ciphertext FROM ma_personal_worker_request WHERE request_id=?",
+                            String.class,
+                            largeReq.requestId());
+            assertThat(rawLargeSqlBody)
+                    .isNotNull()
+                    .startsWith("enc:chunks:v1:")
+                    .doesNotContain(largeBodySentinel);
+            String rawLargeSqlHeaders =
+                    h.jdbc().queryForObject(
+                            "SELECT headers_json FROM ma_personal_worker_request WHERE request_id=?",
+                            String.class,
+                            largeReq.requestId());
+            assertThat(rawLargeSqlHeaders)
+                    .isNotNull()
+                    .contains("enc:chunks:v1:")
+                    .doesNotContain(largeHeaderSentinel);
+            assertThat(
+                            h.relayService()
+                                    .reply(
+                                            auth,
+                                            largeReq.requestId(),
+                                            new WorkerReplyCommand("conn-1", 200, Map.of(), "{\"ok\":true}", null)))
+                    .isTrue();
+            assertThat(largeCall.get(3, TimeUnit.SECONDS).ok()).isTrue();
         } finally {
             executor.shutdownNow();
         }

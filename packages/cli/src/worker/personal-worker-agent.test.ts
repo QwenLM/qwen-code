@@ -10,7 +10,10 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { WebSocketServer } from 'ws';
+import { RemoteShellResultPublisher } from '../serve/remote-shell-result-publication.js';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
+import { runPersonalWorkerStreamSession } from './personal-worker-stream.js';
 import {
   canonicalizeAllowedRoots,
   evaluateDirectoryAccess,
@@ -393,6 +396,334 @@ describe('Personal NAT Worker policy and agent', () => {
     } finally {
       await agent.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('refuses expired relayed requests before local execution (Thread #5)', async () => {
+    const base = await makeTempDir('pw-expired-');
+    const allowedDir = path.join(base, 'work');
+    await fs.mkdir(allowedDir, { recursive: true });
+    const agent = new PersonalWorkerAgent({
+      config: {
+        version: 1,
+        serverUrl: 'https://cloud.example.com',
+        nodeId: 'pwn_exp',
+        deviceToken: 'qw_wrk_pwn_exp.secret',
+        displayName: 'Expired Box',
+        allowedRoots: [allowedDir],
+        allowShell: true,
+      },
+      clientVersion: '0.31.0',
+    });
+    try {
+      const reply = await agent.handleRequest({
+        requestId: 'req-expired-1',
+        kind: 'PROBE_DIR',
+        method: 'POST',
+        path: '/probe-directory',
+        headers: {},
+        body: JSON.stringify({ path: allowedDir }),
+        expiresAt: Date.now() - 5_000,
+      });
+      expect(reply.status).toBe(504);
+      expect(reply.errorCode).toBe('personal_worker_request_expired');
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it('publishes tool outputs through public /v1/worker/v1/sessions/... with Bearer auth (Thread #6)', async () => {
+    const seenRequests: Array<{
+      url: string;
+      auth?: string;
+      pubToken?: string;
+    }> = [];
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks);
+        seenRequests.push({
+          url: req.url ?? '',
+          auth: req.headers['authorization'],
+          pubToken: req.headers['x-qwen-tool-publication-token'] as
+            | string
+            | undefined,
+        });
+        const digest = createHash('sha256').update(body).digest('hex');
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url?.includes('/segments/')) {
+          res.end(
+            JSON.stringify({
+              state: 'COMMITTED',
+              ordinal: 0,
+              byteLength: body.byteLength,
+              digest,
+            }),
+          );
+          return;
+        }
+        if (req.url?.includes('/seal')) {
+          res.end(
+            JSON.stringify({
+              state: 'COMMITTED',
+              segmentCount: 1,
+              byteLength: 5,
+              digest,
+            }),
+          );
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            state: 'COMMITTED',
+            producerPhase: 'FINISHED',
+            terminal: { byteLength: body.byteLength, digest },
+          }),
+        );
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', () => resolve()),
+    );
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    try {
+      const publisher = new RemoteShellResultPublisher({
+        publicBaseUrl: `http://127.0.0.1:${port}`,
+        bearerToken: 'qw_wrk_pub_device.secret',
+      });
+      const boot = {
+        type: 'boot' as const,
+        version: 2 as const,
+        managedContext: 'managed-context/1' as const,
+        runtimeInstanceId: 'rt-pub-1',
+        runtimeIncarnation: 'inc-pub-1',
+        leaseId: 'lease-pub-1',
+        provisionRequestId: 'prov-pub-1',
+        epoch: 1,
+        token: 'lease-tok-1',
+        tenantId: 'tenant-pub',
+        workspaceId: 'ws-pub',
+        workspaceGeneration: '1',
+        storageId: 'pw-pub',
+        isolationClass: 'session' as const,
+        capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+        mountRoot: '/tmp',
+      };
+      const argsHex = createHash('sha256')
+        .update('{"cmd":"echo"}')
+        .digest('hex');
+      const argsDigest = `sha256:${argsHex}`;
+      const pubToken = 'A'.repeat(43);
+      publisher.install(
+        {
+          protocolVersion: 3,
+          publication: 'managed-tool-publication/1',
+          publicationId: 'pub-1',
+          publicationToken: pubToken,
+          serviceBaseUrl: 'http://127.0.0.1:1',
+          binding: {
+            publication: 'managed-tool-publication/1',
+            publicationId: 'pub-1',
+            sessionKey: {
+              tenantId: 'tenant-pub',
+              workspaceId: 'ws-pub',
+              sessionId: 'sess-pub',
+            },
+            turnId: 'turn-1',
+            executionCallId: 'exec-1',
+            modelCallId: 'call-1',
+            runtimeBindingId: 'bind-pub-1',
+            captureId: 'cap-1',
+            captureScope: 'process_pipes',
+            capturePolicy: 'complete_required',
+            bindingGeneration: '1',
+            revision: 1,
+            argsRef: {
+              kind: 'managed-tool-input',
+              resourceId: 'res-args-1',
+              schemaVersion: 1,
+              digest: argsHex,
+              byteLength: 14,
+            },
+            requestDigest: argsDigest,
+            writerId: 'writer-1',
+            writerGeneration: 1,
+            activationId: 'act-1',
+            activationEpoch: 1,
+            intentSequence: 1,
+            checkpointRef: {
+              kind: 'managed-checkpoint',
+              resourceId: 'res-cp-1',
+              schemaVersion: 1,
+              digest: argsHex,
+              byteLength: 14,
+            },
+            reference: {
+              sessionId: 'sess-pub',
+              promptId: 'prompt-1',
+              callId: 'call-1',
+              argsDigest,
+            },
+          },
+        },
+        boot,
+      );
+
+      const prepared = await publisher.prepare({
+        reference: {
+          sessionId: 'sess-pub',
+          promptId: 'prompt-1',
+          callId: 'call-1',
+          argsDigest,
+        },
+        capture: {
+          tenantId: 'tenant-pub',
+          sessionId: 'sess-pub',
+          turnId: 'turn-1',
+          executionCallId: 'exec-1',
+          bindingGeneration: '1',
+          capturePolicy: 'complete_required',
+        },
+      });
+      prepared.sink.setStarted(12345);
+      await prepared.sink.write('stdout', Buffer.from('hello'));
+      await prepared.sink.finish('stdout', true);
+      expect(seenRequests.length).toBeGreaterThanOrEqual(1);
+      expect(seenRequests[0].url).toContain(
+        '/v1/worker/v1/sessions/sess-pub/publications/pub-1/segments/stdout/0?workspaceId=ws-pub',
+      );
+      expect(seenRequests[0].url).not.toContain('/internal/');
+      expect(seenRequests[0].auth).toBe('Bearer qw_wrk_pub_device.secret');
+      expect(seenRequests[0].pubToken).toBe(pubToken);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('buffers pre-open terminal.data and terminal.close frames until local PTY opens (Thread #7)', async () => {
+    const receivedByLocalPty: string[] = [];
+    const localPtyServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    const cloudStreamServer = new WebSocketServer({
+      host: '127.0.0.1',
+      port: 0,
+      handleProtocols: () => 'qwen-ws',
+    });
+    await Promise.all([
+      new Promise<void>((resolve) => localPtyServer.once('listening', resolve)),
+      new Promise<void>((resolve) =>
+        cloudStreamServer.once('listening', resolve),
+      ),
+    ]);
+    const localAddr = localPtyServer.address();
+    const cloudAddr = cloudStreamServer.address();
+    const localPort =
+      typeof localAddr === 'object' && localAddr ? localAddr.port : 0;
+    const cloudPort =
+      typeof cloudAddr === 'object' && cloudAddr ? cloudAddr.port : 0;
+
+    const controller = new AbortController();
+    const localClosed = new Promise<void>((resolve) => {
+      localPtyServer.on('connection', (ptySocket) => {
+        ptySocket.on('message', (data) => {
+          receivedByLocalPty.push(data.toString('utf8'));
+        });
+        ptySocket.on('close', () => {
+          resolve();
+        });
+      });
+    });
+
+    cloudStreamServer.on('connection', (workerSocket) => {
+      workerSocket.on('message', (raw) => {
+        const frame = JSON.parse(raw.toString('utf8')) as { type?: string };
+        if (frame.type === 'hello') {
+          workerSocket.send(
+            JSON.stringify({
+              type: 'welcome',
+              nodeId: 'pwn_pty',
+              connectionId: 'conn_pty',
+            }),
+          );
+          workerSocket.send(
+            JSON.stringify({
+              type: 'terminal.open',
+              channelId: 'ch-1',
+              runtimeInstanceId: 'rt-pty',
+              leaseToken: 'tok',
+              leaseId: 'lease',
+              leaseEpoch: 1,
+              sessionId: 'sess-1',
+              terminalId: 'term-1',
+            }),
+          );
+          workerSocket.send(
+            JSON.stringify({
+              type: 'terminal.data',
+              channelId: 'ch-1',
+              encoding: 'utf8',
+              data: '{"type":"resize","cols":120,"rows":40}',
+            }),
+          );
+          workerSocket.send(
+            JSON.stringify({
+              type: 'terminal.data',
+              channelId: 'ch-1',
+              encoding: 'utf8',
+              data: '{"type":"release"}',
+            }),
+          );
+          workerSocket.send(
+            JSON.stringify({
+              type: 'terminal.close',
+              channelId: 'ch-1',
+              code: 1000,
+            }),
+          );
+        } else if (frame.type === 'terminal.closed') {
+          controller.abort();
+        }
+      });
+    });
+
+    const sessionPromise = runPersonalWorkerStreamSession({
+      config: {
+        version: 1,
+        serverUrl: `http://127.0.0.1:${cloudPort}`,
+        nodeId: 'pwn_pty',
+        deviceToken: 'qw_wrk_pwn_pty.secret',
+        displayName: 'PTY Box',
+        allowedRoots: ['/tmp'],
+        allowShell: true,
+      },
+      connectionId: 'conn_pty',
+      agentBootId: 'boot_pty',
+      clientVersion: '0.31.0',
+      capabilities: ['files/1', 'fg-shell/1', 'bg-shell/1', 'terminal/1'],
+      handleRequest: async () => ({
+        connectionId: 'conn_pty',
+        status: 200,
+        headers: {},
+      }),
+      getRuntimeEndpoint: (id) =>
+        id === 'rt-pty' ? `http://127.0.0.1:${localPort}` : undefined,
+      onLog: () => {},
+      signal: controller.signal,
+    });
+
+    try {
+      await localClosed;
+      controller.abort();
+      await sessionPromise;
+      expect(receivedByLocalPty).toEqual([
+        '{"type":"resize","cols":120,"rows":40}',
+        '{"type":"release"}',
+      ]);
+    } finally {
+      localPtyServer.close();
+      cloudStreamServer.close();
     }
   });
 });

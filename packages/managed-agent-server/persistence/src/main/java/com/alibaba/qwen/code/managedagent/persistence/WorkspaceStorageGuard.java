@@ -189,7 +189,7 @@ public class WorkspaceStorageGuard {
     }
 
     public void verify(ContextBinding binding) {
-        if (ssh != null && ssh.verify(binding)) {
+        if ((ssh != null && ssh.verify(binding)) || JdbcPersonalWorkerWorkspaceStore.verify(jdbc, binding)) {
             return;
         }
         WorkspaceStorageKindGuard.requireLocalAlias(jdbc, binding.getTenantId(), binding.getStorageId());
@@ -201,7 +201,7 @@ public class WorkspaceStorageGuard {
     }
 
     void verifyLocked(ContextBinding binding) {
-        if (ssh != null && ssh.verify(binding)) {
+        if ((ssh != null && ssh.verify(binding)) || JdbcPersonalWorkerWorkspaceStore.verify(jdbc, binding)) {
             return;
         }
         WorkspaceStorageKindGuard.requireLocalAlias(jdbc, binding.getTenantId(), binding.getStorageId());
@@ -537,7 +537,7 @@ public class WorkspaceStorageGuard {
     // is deliberately untouched: re-classifying inside verify() would flip
     // tool-turn verdicts.
     public void verifyProbe(ContextBinding binding) {
-        if (ssh != null && ssh.verify(binding)) {
+        if ((ssh != null && ssh.verify(binding)) || JdbcPersonalWorkerWorkspaceStore.verify(jdbc, binding)) {
             return;
         }
         WorkspaceStorageKindGuard.requireLocalAlias(jdbc, binding.getTenantId(), binding.getStorageId());

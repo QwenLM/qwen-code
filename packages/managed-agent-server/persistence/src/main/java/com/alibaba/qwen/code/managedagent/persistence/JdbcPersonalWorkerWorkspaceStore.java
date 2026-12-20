@@ -234,6 +234,73 @@ public class JdbcPersonalWorkerWorkspaceStore implements PersonalWorkerWorkspace
         return findStorage(tenantId, null, storageId);
     }
 
+    static Map<String, Object> requireOwner(
+            JdbcTemplate jdbc, String tenant, String storage, Map<String, Object> row, String lock) {
+        String key = text(row.get("physical_id"));
+        if (!tenant.equals(text(row.get("tenant_id")))
+                || !storage.equals(text(row.get("storage_id")))
+                || !"REGISTERED".equals(row.get("registration_state"))
+                || row.get("fence_operation_id") != null
+                || key == null) {
+            throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
+        }
+        var owners =
+                jdbc.queryForList(
+                        "SELECT mount_state, tenant_id, storage_id, mount_host_id"
+                                + " FROM ma_storage_owner"
+                                + " WHERE physical_id = ? AND storage_kind = ?"
+                                + lock,
+                        key.getBytes(StandardCharsets.UTF_8),
+                        PersonalWorkerModels.STORAGE_KIND_PERSONAL);
+        if (owners.size() != 1
+                || !"READY".equals(owners.getFirst().get("mount_state"))
+                || !tenant.equals(text(owners.getFirst().get("tenant_id")))
+                || !storage.equals(text(owners.getFirst().get("storage_id")))) {
+            throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
+        }
+        return owners.getFirst();
+    }
+
+    static boolean verify(
+            JdbcTemplate jdbc,
+            com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding binding) {
+        var rows =
+                jdbc.queryForList(
+                        "SELECT storage_id, tenant_id, registration_state, fence_operation_id,"
+                                + " physical_id FROM ma_storage"
+                                + " WHERE tenant_id = ? AND storage_id = ? AND storage_kind = ?",
+                        binding.getTenantId(),
+                        binding.getStorageId(),
+                        PersonalWorkerModels.STORAGE_KIND_PERSONAL);
+        if (rows.isEmpty()) {
+            return false;
+        }
+        Map<String, Object> row = rows.getFirst();
+        Map<String, Object> owner =
+                requireOwner(jdbc, binding.getTenantId(), binding.getStorageId(), row, "");
+        String nodeId = text(owner.get("mount_host_id"));
+        if (nodeId == null) {
+            throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
+        }
+        Long activeNodes =
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM ma_personal_worker_node"
+                                + " WHERE tenant_id = ? AND node_id = ? AND state = 'ACTIVE'",
+                        Long.class,
+                        binding.getTenantId(),
+                        nodeId);
+        if (activeNodes == null || activeNodes != 1L) {
+            throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
+        }
+        return true;
+    }
+
+    private static String text(Object value) {
+        return value instanceof byte[] binary
+                ? new String(binary, StandardCharsets.UTF_8)
+                : (String) value;
+    }
+
     private String encode(Map<String, Object> value) {
         try {
             return json.writeValueAsString(value);

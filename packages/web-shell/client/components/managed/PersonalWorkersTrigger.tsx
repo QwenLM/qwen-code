@@ -15,6 +15,7 @@ import { PersonalWorkersDialog } from './PersonalWorkersDialog';
 
 export interface PersonalWorkersTriggerProps {
   apiBaseUrl?: string;
+  serverOrigin?: string;
   client?: PersonalWorkerClient;
   disabled?: boolean;
   onWorkspaceRegistered?: (
@@ -24,6 +25,7 @@ export interface PersonalWorkersTriggerProps {
 
 export function PersonalWorkersTrigger({
   apiBaseUrl = '/api/agent/web-shell/v1',
+  serverOrigin,
   client,
   disabled = false,
   onWorkspaceRegistered,
@@ -51,6 +53,7 @@ export function PersonalWorkersTrigger({
           open={open}
           onOpenChange={setOpen}
           client={resolvedClient}
+          serverOrigin={serverOrigin}
           onWorkspaceRegistered={onWorkspaceRegistered}
         />
       )}

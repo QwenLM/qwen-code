@@ -56,7 +56,8 @@ public final class RuntimeAdmissionFences {
                     throw unverifiedWorkspaceHolder();
                 }
                 if (!"LOCAL".equals(row.getString("storage_kind"))
-                        && !(includeSsh && "SSH_LOCAL".equals(row.getString("storage_kind")))) {
+                        && !(includeSsh && ("SSH_LOCAL".equals(row.getString("storage_kind"))
+                                || "PERSONAL".equals(row.getString("storage_kind"))))) {
                     return null;
                 }
                 String physical = ManagedSchemaRows.identity(row, "physical_id");

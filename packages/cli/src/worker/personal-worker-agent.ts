@@ -15,6 +15,7 @@ import {
   startManagedRuntimeAttestationWorker,
   type ManagedRuntimeAttestationWorkerHandle,
 } from '../serve/managed-runtime-attestation-worker.js';
+import { RemoteShellResultPublisher } from '../serve/remote-shell-result-publication.js';
 import {
   evaluateDirectoryAccess,
   type PersonalWorkerConfig,
@@ -364,6 +365,20 @@ export class PersonalWorkerAgent {
   }
 
   async handleRequest(req: RelayedWorkerRequest): Promise<RelayedWorkerReply> {
+    if (
+      typeof req.expiresAt === 'number' &&
+      req.expiresAt > 0 &&
+      Date.now() >= req.expiresAt
+    ) {
+      return this.#jsonReply(
+        504,
+        {
+          code: 'personal_worker_request_expired',
+          error: 'Relayed request expired before local execution started.',
+        },
+        'personal_worker_request_expired',
+      );
+    }
     try {
       switch (req.kind) {
         case 'PROBE_DIR':
@@ -491,7 +506,14 @@ export class PersonalWorkerAgent {
     if (existing) {
       return this.#jsonReply(200, existing.handle.ready);
     }
-    const handle = await startManagedRuntimeAttestationWorker(parsedBoot);
+    const publicationPublisher = new RemoteShellResultPublisher({
+      publicBaseUrl: this.#config.serverUrl,
+      bearerToken: this.#config.deviceToken,
+    });
+    const handle = await startManagedRuntimeAttestationWorker(
+      parsedBoot,
+      publicationPublisher,
+    );
     this.#runtimes.set(parsedBoot.runtimeInstanceId, {
       runtimeInstanceId: parsedBoot.runtimeInstanceId,
       runtimeIncarnation: parsedBoot.runtimeIncarnation,

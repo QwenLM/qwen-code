@@ -7,14 +7,18 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.PersonalWorkerHttpAdapter;
 import com.alibaba.qwen.code.runtimebroker.adapter.WorkerHttpAdapter;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.provisioning.personal.PersonalWorkerRuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -68,6 +72,7 @@ class PersonalWorkerRealProcessTest {
     @LocalServerPort private int port;
     @Autowired private ObjectMapper objectMapper;
     @Autowired private EmbeddedRuntimeBroker broker;
+    @Autowired private RuntimeBrokerService brokerService;
     @Autowired private PersonalWorkerRelayService relayService;
 
     @Test
@@ -166,6 +171,8 @@ class PersonalWorkerRealProcessTest {
             assertThat(escapeProbe.get("reason")).isEqualTo("outside_allowed_roots");
 
             // 5. Register local directory as a real PERSONAL Workspace
+            String sentinelText = "PERSONAL_NAT_WORKER_DISK_SENTINEL_" + UUID.randomUUID();
+            Files.writeString(repoDir.resolve("hello.txt"), sentinelText, StandardCharsets.UTF_8);
             Map<String, Object> registered =
                     postWebShell(
                             http,
@@ -181,6 +188,78 @@ class PersonalWorkerRealProcessTest {
             String storageId = (String) registered.get("storageId");
             assertThat(workspaceId).startsWith("ws_");
             assertThat(storageId).startsWith("pw_");
+
+            // 5b. Create a real Managed Session bound to this PERSONAL Workspace and execute a real
+            // file read through the REAL EmbeddedRuntimeBroker + RuntimeBrokerService +
+            // WorkspaceRuntimeResolver + WorkspaceStorageGuard + JdbcWorkspaceExecutionStore +
+            // WorkspaceRuntimeTransport -> live Node qwen worker subprocess (Thread #1 P0).
+            Map<String, Object> createdSession =
+                    postWebShell(
+                            http,
+                            baseUrl,
+                            "/api/agent/web-shell/v1/sessions/create",
+                            "tenant-real",
+                            "alice",
+                            Map.of(
+                                    "agentId", "qwen-code",
+                                    "idempotencyKey", "pw-real-sess-" + UUID.randomUUID(),
+                                    "input", List.of(),
+                                    "workspace", Map.of("workspaceId", workspaceId)));
+            String sessionId = (String) createdSession.get("sessionId");
+            assertThat(sessionId).isNotBlank();
+
+            String runtimeSessionId = "rs-real-" + UUID.randomUUID();
+            RuntimeSessionRecord acquired =
+                    brokerService
+                            .acquire(sessionId, runtimeSessionId, "bootstrap")
+                            .toCompletableFuture()
+                            .get(30, TimeUnit.SECONDS);
+            assertThat(acquired.getState()).isEqualTo(RuntimeSessionRecord.State.READY);
+
+            String readPayload =
+                    "{\"toolName\":\"read_file\",\"input\":{\"file_path\":\"hello.txt\"}}";
+            Map<String, Object> readRef =
+                    Map.of(
+                            "sessionId", runtimeSessionId,
+                            "promptId", "turn-real-1",
+                            "callId", "call-real-read-1",
+                            "argsDigest", "sha256:" + DigestUtils.sha256Hex(readPayload));
+            ToolExecutionRecord prepared =
+                    brokerService
+                            .prepareExecution(
+                                    sessionId,
+                                    runtimeSessionId,
+                                    "exec-idem-" + UUID.randomUUID(),
+                                    readRef)
+                            .toCompletableFuture()
+                            .get(20, TimeUnit.SECONDS);
+            ToolExecutionRecord executed =
+                    brokerService
+                            .startExecution(
+                                    sessionId,
+                                    runtimeSessionId,
+                                    prepared.getExecutionCallId(),
+                                    readPayload)
+                            .toCompletableFuture()
+                            .get(30, TimeUnit.SECONDS);
+            long execDeadline = System.currentTimeMillis() + 20_000L;
+            while (!executed.isTerminal() && System.currentTimeMillis() < execDeadline) {
+                Thread.sleep(100);
+                executed =
+                        brokerService
+                                .getExecution(
+                                        sessionId, runtimeSessionId, prepared.getExecutionCallId())
+                                .toCompletableFuture()
+                                .get(20, TimeUnit.SECONDS);
+            }
+            assertThat(executed.getState()).isEqualTo(ToolExecutionRecord.State.SETTLED);
+            assertThat(objectMapper.writeValueAsString(executed.getResult())).contains(sentinelText);
+            assertThat(
+                            brokerService
+                                    .release(sessionId, runtimeSessionId)
+                                    .toCompletableFuture()
+                                    .get(20, TimeUnit.SECONDS))
+                    .isTrue();
 
             // 6. Provision & attest a REAL managed-context/1 worker inside the live Node subprocess!
             RuntimeScope scope =
@@ -294,12 +373,13 @@ class PersonalWorkerRealProcessTest {
                         .header("Content-Type", "application/json")
                         .header("X-Qwen-Tenant-Id", tenantId)
                         .header("X-Qwen-Actor-Id", actorId)
+                        .header("Idempotency-Key", "idem-" + UUID.randomUUID())
                         .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                         .build();
         HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
         assertThat(resp.statusCode())
                 .as("POST %s returned %d: %s", path, resp.statusCode(), resp.body())
-                .isEqualTo(200);
+                .isBetween(200, 202);
         return objectMapper.readValue(resp.body(), MAP_TYPE);
     }
 }

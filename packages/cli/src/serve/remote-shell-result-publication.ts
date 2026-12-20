@@ -198,26 +198,44 @@ async function boundedJson(
   return body;
 }
 
+export interface RemoteShellResultPublisherOptions {
+  /**
+   * Optional public-surface base URL for Personal NAT Workers (replaces the
+   * internal listener URL with `/v1/worker/v1/sessions/...` + Bearer auth).
+   */
+  readonly publicBaseUrl?: string;
+  readonly bearerToken?: string;
+}
+
 class PublicationClient {
   private readonly base: URL;
   private readonly key: Record<string, unknown>;
+  private readonly publicBaseUrl?: string;
+  private readonly bearerToken?: string;
   private tail: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly installed: InstalledPublication,
     private readonly traceHeaders: Record<string, string> = {},
+    options?: RemoteShellResultPublisherOptions,
   ) {
-    this.base = endpoint(installed.serviceBaseUrl);
+    this.publicBaseUrl = options?.publicBaseUrl?.replace(/\/+$/, '');
+    this.bearerToken = options?.bearerToken;
+    this.base = endpoint(this.publicBaseUrl ?? installed.serviceBaseUrl);
     this.key = record(installed.binding['sessionKey']);
   }
 
   private url(suffix: string): URL {
     const sessionId = encodeURIComponent(String(this.key['sessionId']));
     const publicationId = encodeURIComponent(this.installed.publicationId);
-    const url = new URL(
-      `/internal/managed-tool-publications/v1/sessions/${sessionId}/publications/${publicationId}${suffix}`,
-      this.base,
-    );
+    const url = this.publicBaseUrl
+      ? new URL(
+          `${this.publicBaseUrl}/v1/worker/v1/sessions/${sessionId}/publications/${publicationId}${suffix}`,
+        )
+      : new URL(
+          `/internal/managed-tool-publications/v1/sessions/${sessionId}/publications/${publicationId}${suffix}`,
+          this.base,
+        );
     url.searchParams.set('workspaceId', String(this.key['workspaceId']));
     return url;
   }
@@ -228,10 +246,13 @@ class PublicationClient {
     body?: Buffer,
     headers: Record<string, string> = {},
   ): Promise<Record<string, unknown>> {
+    const authHeaders: Record<string, string> = this.bearerToken
+      ? { Authorization: `Bearer ${this.bearerToken}` }
+      : { 'X-Qwen-Tenant-Id': String(this.key['tenantId']) };
     const response = await fetch(this.url(suffix), {
       method: body ? 'POST' : 'GET',
       headers: {
-        'X-Qwen-Tenant-Id': String(this.key['tenantId']),
+        ...authHeaders,
         'X-Qwen-Tool-Publication-Token': this.installed.publicationToken,
         'X-Qwen-Tool-Publication-Operation': operationId,
         'Cache-Control': 'no-store',
@@ -433,6 +454,11 @@ class PublicationClient {
 export class RemoteShellResultPublisher {
   private readonly grants = new Map<string, InstalledPublication>();
   private readonly clients = new Map<string, PublicationClient>();
+  private readonly options?: RemoteShellResultPublisherOptions;
+
+  constructor(options?: RemoteShellResultPublisherOptions) {
+    this.options = options;
+  }
 
   get hasInstalledPublication(): boolean {
     return this.grants.size > 0;
@@ -492,7 +518,11 @@ export class RemoteShellResultPublisher {
     if (!prior)
       this.clients.set(
         binding['executionCallId'],
-        new PublicationClient(grant, extractWorkerTraceHeaders(traceHeaders)),
+        new PublicationClient(
+          grant,
+          extractWorkerTraceHeaders(traceHeaders),
+          this.options,
+        ),
       );
   }
 

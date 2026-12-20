@@ -31,6 +31,10 @@ final class WorkspaceStorageKeys {
             JdbcSshWorkspaceStore.requireOwner(jdbc, tenant, storage, row, lock);
             return (String) row.get("physical_id");
         }
+        if ("PERSONAL".equals(row.get("storage_kind"))) {
+            JdbcPersonalWorkerWorkspaceStore.requireOwner(jdbc, tenant, storage, row, lock);
+            return (String) row.get("physical_id");
+        }
         if (!tenant.equals(row.get("tenant_id")) || !storage.equals(row.get("storage_id"))
                 || !Set.of("LOCAL", "UNREGISTERED").contains(row.get("storage_kind"))) {
             throw WorkspaceExecutionStore.unavailable();

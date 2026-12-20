@@ -36,7 +36,7 @@ public final class StorageOwnerMembership {
                 + " FROM ma_storage_owner WHERE physical_id = ?" + JdbcLockClauses.clause(connection, mode))) {
             statement.setBytes(1, ManagedSchemaKeys.identity(key));
             try (var rows = statement.executeQuery()) {
-                if (!rows.next() || !Set.of("LOCAL", "SSH_LOCAL").contains(rows.getString("storage_kind"))) {
+                if (!rows.next() || !Set.of("LOCAL", "SSH_LOCAL", "PERSONAL").contains(rows.getString("storage_kind"))) {
                     return false;
                 }
                 String holder = ManagedSchemaRows.identity(rows, "holder_id");

@@ -160,6 +160,7 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                 if (isPersonalWorkerLease(lease)) {
                     openPersonalWorkerTerminal(
                             session,
+                            relay,
                             binding,
                             lease,
                             sessionId,
@@ -261,6 +262,7 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
 
     private void openPersonalWorkerTerminal(
             WebSocketSession session,
+            Relay relay,
             RuntimeBindingRecord binding,
             RuntimeLease lease,
             String sessionId,
@@ -274,6 +276,7 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                         : binding.getResourceHandle().getValue().get("nodeId");
         String nodeId = rawNodeId instanceof String s && !s.isBlank() ? s : null;
         if (personalStreams == null || nodeId == null) {
+            relay.fail();
             abandonHold(sessionId, terminalId, createdHold, holdCallId);
             closeQuietly(session, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
             return;
@@ -317,11 +320,16 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                             }
                         });
         if (channelId == null) {
+            relay.fail();
             abandonHold(sessionId, terminalId, createdHold, holdCallId);
             closeQuietly(session, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
             return;
         }
-        session.getAttributes().put(PERSONAL_CHANNEL_ATTRIBUTE, channelId);
+        if (!relay.handoffToPersonalChannel(session, channelId, personalStreams)) {
+            personalStreams.closeTerminalChannel(
+                    channelId, CloseStatus.NORMAL.getCode(), "browser_closed_before_attach");
+            closeQuietly(session, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
+        }
     }
 
     private static void sendToBrowser(WebSocketSession session, WebSocketMessage<?> message) {
@@ -465,7 +473,38 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
 
         private record PendingSend(
                 Function<WebSocket, CompletionStage<WebSocket>> op,
-                int bytes) {
+                int bytes,
+                String textPayload,
+                byte[] binaryPayload) {
+        }
+
+        boolean handoffToPersonalChannel(
+                WebSocketSession target,
+                String channelId,
+                PersonalWorkerStreamRegistry streams) {
+            synchronized (sendLock) {
+                if (failed || !target.isOpen()) {
+                    return false;
+                }
+                for (PendingSend pending : preAttach) {
+                    boolean sent =
+                            pending.textPayload() != null
+                                    ? streams.sendTerminalText(channelId, pending.textPayload())
+                                    : streams.sendTerminalBinary(
+                                            channelId, pending.binaryPayload());
+                    if (!sent) {
+                        preAttach.clear();
+                        pendingBytes.set(0);
+                        failed = true;
+                        return false;
+                    }
+                }
+                preAttach.clear();
+                pendingBytes.set(0);
+                target.getAttributes().put(PERSONAL_CHANNEL_ATTRIBUTE, channelId);
+                failed = true;
+                return true;
+            }
         }
 
         Relay(WebSocketSession browser) {
@@ -585,7 +624,7 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
 
         void toWorkerText(String payload) {
             send(webSocket -> webSocket.sendText(payload, true),
-                    payload.getBytes(StandardCharsets.UTF_8).length);
+                    payload.getBytes(StandardCharsets.UTF_8).length, payload, null);
         }
 
         void toWorkerBinary(ByteBuffer payload) {
@@ -596,7 +635,7 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
             byte[] copy = new byte[bytes];
             payload.get(copy);
             ByteBuffer owned = ByteBuffer.wrap(copy);
-            send(webSocket -> webSocket.sendBinary(owned, true), bytes);
+            send(webSocket -> webSocket.sendBinary(owned, true), bytes, null, copy);
         }
 
         /** Bounds the browser-to-worker queue at the worker's ceiling and
@@ -604,7 +643,8 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
          * while one is pending; queued input waits its turn instead of closing
          * the connection. */
         private void send(Function<WebSocket,
-                CompletionStage<WebSocket>> op, int bytes) {
+                CompletionStage<WebSocket>> op, int bytes,
+                String textPayload, byte[] binaryPayload) {
             boolean overflow = false;
             synchronized (sendLock) {
                 if (failed) {
@@ -626,7 +666,7 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                             closeWorker();
                             overflow = true;
                         } else {
-                            preAttach.add(new PendingSend(op, bytes));
+                            preAttach.add(new PendingSend(op, bytes, textPayload, binaryPayload));
                         }
                     } else {
                         overflow = chainSend(webSocket, op, bytes);

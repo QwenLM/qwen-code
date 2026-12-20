@@ -462,6 +462,12 @@ export function registerManagedContextRoutes(
       ? wrapExternalPublicationPublisher(externalPublication, basePublisher)
       : basePublisher;
   remotePublisher?.registerInstallRoute(app, boot, admissionOpen);
+  if (
+    capturePublisher instanceof RemoteShellResultPublisher &&
+    capturePublisher !== remotePublisher
+  ) {
+    capturePublisher.registerInstallRoute(app, boot, admissionOpen);
+  }
   const [attestRoute, contextRoute] = MANAGED_CONTEXT_ROUTES;
 
   app.post(

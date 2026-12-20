@@ -30,7 +30,7 @@ final class WorkspaceStorageKindGuard {
     }
 
     static void requireLocalAlias(JdbcTemplate jdbc, String tenantId, String storageId) {
-        if (jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage WHERE tenant_id = ? AND storage_id = ? AND storage_kind IN ('SSH_LOCAL', 'EXTERNAL', 'EPHEMERAL')",
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage WHERE tenant_id = ? AND storage_id = ? AND storage_kind IN ('SSH_LOCAL', 'PERSONAL', 'EXTERNAL', 'EPHEMERAL')",
                 Long.class, tenantId, storageId) != 0) {
             throw WorkspaceExecutionStore.unavailable();
         }

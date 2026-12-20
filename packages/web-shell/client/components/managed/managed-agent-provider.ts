@@ -558,6 +558,10 @@ export interface ManagedAgentProvider {
       fetch: import('../../local-files/managed-client-files-bridge.js').ManagedFetch;
     };
   };
+  readonly personalWorkers?: {
+    readonly client: import('./personal-worker-client').PersonalWorkerClient;
+    readonly serverOrigin?: string;
+  };
   readonly extensions?: {
     readonly storageScope?: string;
     list(

@@ -211,6 +211,12 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 // recovery. The original verdict stays as the cause.
                 throw WorkspaceExecutionStore.unavailable(error);
             }
+        } else if (RuntimeProviderKinds.PERSONAL_WORKER.equals(context.runtime().getRequest().getProvisionerKind()) && resolver != null) {
+            try {
+                resolver.verifyInstallable(context.binding(), context.binding().getCwdRelative());
+            } catch (RuntimeBrokerException | com.alibaba.qwen.code.managedagent.exception.ManagedAgentException error) {
+                throw WorkspaceExecutionStore.unavailable(error);
+            }
         } else {
             throw WorkspaceExecutionStore.unavailable();
         }
@@ -537,7 +543,10 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     }
 
     private static Context requireWorkerCapture(Context context) {
-        if (!Set.of(RuntimeProviderKinds.LOCAL_PROCESS, RuntimeProviderKinds.SSH_PROCESS)
+        if (!Set.of(
+                        RuntimeProviderKinds.LOCAL_PROCESS,
+                        RuntimeProviderKinds.SSH_PROCESS,
+                        RuntimeProviderKinds.PERSONAL_WORKER)
                 .contains(context.runtime().getRequest().getProvisionerKind())
                 && !isExternalWorkspaceExecutionRequest(context.runtime().getRequest())) {
             throw WorkspaceExecutionStore.unavailable();

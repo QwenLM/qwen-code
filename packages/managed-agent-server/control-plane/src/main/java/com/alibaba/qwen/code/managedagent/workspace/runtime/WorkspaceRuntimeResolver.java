@@ -402,6 +402,11 @@ public final class WorkspaceRuntimeResolver {
      * feature exists for.
      */
     public void verifyInstallable(ContextBinding binding, String targetCwdRelative) {
+        PersonalWorkerWorkspaceService personal = this.personalWorkspaces;
+        if (personal != null && personal.findStorage(binding) != null) {
+            personal.verifyDirectory(binding, WorkspaceRelativePath.normalize(targetCwdRelative));
+            return;
+        }
         if (ssh != null && ssh.runtimeStorage(binding) != null) {
             ssh.verify(new ContextBinding(binding.getTenantId(), binding.getWorkspaceId(),
                     binding.getWorkspaceGeneration(), binding.getStorageId(), WorkspaceRelativePath.normalize(targetCwdRelative),

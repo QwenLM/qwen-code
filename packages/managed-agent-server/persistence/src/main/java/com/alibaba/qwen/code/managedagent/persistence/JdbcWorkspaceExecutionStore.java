@@ -372,7 +372,7 @@ public class JdbcWorkspaceExecutionStore
         WorkspaceStorageKindGuard.requireExecutionAlias(jdbc, binding.getTenantId(), binding.getStorageId());
         String key = storageKey(binding);
         List<Long> revisions = jdbc.query("SELECT mount_revision FROM ma_storage_owner WHERE physical_id = ?"
-                + " AND mount_state = 'READY' AND storage_kind IN ('LOCAL', 'SSH_LOCAL')",
+                + " AND mount_state = 'READY' AND storage_kind IN ('LOCAL', 'SSH_LOCAL', 'PERSONAL')",
                 (row, index) -> row.getLong("mount_revision"), ManagedSchemaKeys.identity(key));
         if (revisions.size() != 1) {
             throw WorkspaceExecutionStore.unavailable();
@@ -678,7 +678,8 @@ public class JdbcWorkspaceExecutionStore
     public boolean canStopDrained(RuntimeBindingRecord saved) {
         if ((saved.getState() != RuntimeBindingRecord.State.DRAINING && saved.getState() != RuntimeBindingRecord.State.LOST)
                 || !saved.isDrainRequested() || !saved.getRequest().isManagedContext() || saved.getOperationOwner() == null
-                || !Set.of(RuntimeProviderKinds.LOCAL_PROCESS, RuntimeProviderKinds.SSH_PROCESS).contains(saved.getRequest().getProvisionerKind())
+                || !Set.of(RuntimeProviderKinds.LOCAL_PROCESS, RuntimeProviderKinds.SSH_PROCESS,
+                        RuntimeProviderKinds.PERSONAL_WORKER).contains(saved.getRequest().getProvisionerKind())
                 || !(WorkspaceExecutionProfile.admitsIsolationClass(saved.getRequest().getScope().getIsolationClass())
                         || HarnessOwnership.sharesRuntimeSessions(saved.getRequest()))) {
             return false;

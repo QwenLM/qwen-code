@@ -129,7 +129,7 @@ final class AgentSessionPolicies {
     }
 
     boolean isSshWorkspace(ContextBinding binding) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage WHERE tenant_id = ? AND storage_id = ? AND storage_kind = 'SSH_LOCAL'",
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage WHERE tenant_id = ? AND storage_id = ? AND storage_kind IN ('SSH_LOCAL', 'PERSONAL')",
                 Long.class, binding.getTenantId(), binding.getStorageId()) == 1;
     }
 

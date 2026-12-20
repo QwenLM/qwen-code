@@ -14,12 +14,14 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -30,7 +32,11 @@ import java.util.Set;
 @Transactional(transactionManager = "managedAgentTransactionManager")
 public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayRepository {
     private static final TypeReference<Map<String, String>> STRING_MAP = new TypeReference<>() {};
+    private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
     private static final String HEADER_CIPHER_PREFIX = "enc:v1:";
+    private static final String CHUNKS_CIPHER_PREFIX = "enc:chunks:v1:";
+    private static final String CHUNKS_KEY_MARKER = "chunks:v1";
+    private static final int CHUNK_SIZE_BYTES = 6144;
     private static final Set<String> SENSITIVE_HEADERS =
             Set.of("authorization", "x-qwen-tool-publication-token", "cookie");
     private static final String COLUMNS =
@@ -81,11 +87,14 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
         SecretProtector protector = secretProtector();
         if (storedBody != null && protector != null) {
             byte[] plainBytes = storedBody.getBytes(StandardCharsets.UTF_8);
-            if (plainBytes.length <= 8192) {
-                String aad = aadContext(request.tenantId(), request.nodeId(), request.requestId());
+            String aad = aadContext(request.tenantId(), request.nodeId(), request.requestId());
+            if (plainBytes.length <= CHUNK_SIZE_BYTES) {
                 ProtectedSecret sealed = protector.protect(aad, plainBytes);
                 storedBody = sealed.getCiphertext();
                 keyIdBytes = sealed.getKeyId().getBytes(StandardCharsets.UTF_8);
+            } else {
+                storedBody = sealChunked(protector, aad, plainBytes);
+                keyIdBytes = CHUNKS_KEY_MARKER.getBytes(StandardCharsets.UTF_8);
             }
         }
         String encodedHeaders =
@@ -283,7 +292,10 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
             }
             String keyId = new String(keyIdBytes, StandardCharsets.UTF_8);
             String aad = aadContext(tenantId, nodeId, requestId);
-            byte[] plain = protector.unprotect(aad, new ProtectedSecret(keyId, storedBody));
+            byte[] plain =
+                    CHUNKS_KEY_MARKER.equals(keyId)
+                            ? unsealChunked(protector, aad, storedBody)
+                            : protector.unprotect(aad, new ProtectedSecret(keyId, storedBody));
             bodyPayload = new String(plain, StandardCharsets.UTF_8);
         }
         int statusRaw = rs.getInt("response_status");
@@ -336,23 +348,21 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
                     && val != null
                     && SENSITIVE_HEADERS.contains(key.toLowerCase(Locale.ROOT))) {
                 byte[] plain = val.getBytes(StandardCharsets.UTF_8);
-                if (plain.length <= 8192) {
-                    ProtectedSecret encrypted =
-                            protector.protect(
-                                    headerAadContext(
-                                            tenantId,
-                                            nodeId,
-                                            requestId,
-                                            key.toLowerCase(Locale.ROOT)),
-                                    plain);
+                String aad =
+                        headerAadContext(
+                                tenantId, nodeId, requestId, key.toLowerCase(Locale.ROOT));
+                if (plain.length <= CHUNK_SIZE_BYTES) {
+                    ProtectedSecret encrypted = protector.protect(aad, plain);
                     sealed.put(
                             key,
                             HEADER_CIPHER_PREFIX
                                     + encrypted.getKeyId()
                                     + ":"
                                     + encrypted.getCiphertext());
-                    continue;
+                } else {
+                    sealed.put(key, sealChunked(protector, aad, plain));
                 }
+                continue;
             }
             sealed.put(key, val);
         }
@@ -367,7 +377,9 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
         }
         boolean hasEncrypted = false;
         for (String val : decoded.values()) {
-            if (val != null && val.startsWith(HEADER_CIPHER_PREFIX)) {
+            if (val != null
+                    && (val.startsWith(HEADER_CIPHER_PREFIX)
+                            || val.startsWith(CHUNKS_CIPHER_PREFIX))) {
                 hasEncrypted = true;
                 break;
             }
@@ -384,7 +396,13 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
         for (Map.Entry<String, String> entry : decoded.entrySet()) {
             String key = entry.getKey();
             String val = entry.getValue();
-            if (val != null && val.startsWith(HEADER_CIPHER_PREFIX)) {
+            if (val != null && val.startsWith(CHUNKS_CIPHER_PREFIX)) {
+                String aad =
+                        headerAadContext(
+                                tenantId, nodeId, requestId, key.toLowerCase(Locale.ROOT));
+                byte[] bytes = unsealChunked(protector, aad, val);
+                plain.put(key, new String(bytes, StandardCharsets.UTF_8));
+            } else if (val != null && val.startsWith(HEADER_CIPHER_PREFIX)) {
                 String rest = val.substring(HEADER_CIPHER_PREFIX.length());
                 int sep = rest.indexOf(':');
                 if (sep <= 0) {
@@ -406,6 +424,55 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
             }
         }
         return Map.copyOf(plain);
+    }
+
+    private String sealChunked(SecretProtector protector, String baseAad, byte[] plain) {
+        int totalChunks = Math.max(1, (plain.length + CHUNK_SIZE_BYTES - 1) / CHUNK_SIZE_BYTES);
+        List<String> sealedChunks = new ArrayList<>(totalChunks);
+        for (int index = 0; index < totalChunks; index++) {
+            int start = index * CHUNK_SIZE_BYTES;
+            int end = Math.min(plain.length, start + CHUNK_SIZE_BYTES);
+            byte[] slice = Arrays.copyOfRange(plain, start, end);
+            String chunkAad = baseAad + ":chunk:" + index + "/" + totalChunks;
+            ProtectedSecret sealed = protector.protect(chunkAad, slice);
+            sealedChunks.add(sealed.getKeyId() + ":" + sealed.getCiphertext());
+        }
+        try {
+            return CHUNKS_CIPHER_PREFIX + json.writeValueAsString(sealedChunks);
+        } catch (IOException error) {
+            throw new UncheckedIOException("Failed to serialize encrypted payload chunks", error);
+        }
+    }
+
+    private byte[] unsealChunked(SecretProtector protector, String baseAad, String raw) {
+        if (!raw.startsWith(CHUNKS_CIPHER_PREFIX)) {
+            throw new IllegalStateException("Malformed chunked encrypted personal worker payload");
+        }
+        List<String> sealedChunks;
+        try {
+            sealedChunks = json.readValue(raw.substring(CHUNKS_CIPHER_PREFIX.length()), STRING_LIST);
+        } catch (IOException error) {
+            throw new UncheckedIOException("Failed to decode encrypted payload chunks", error);
+        }
+        if (sealedChunks == null || sealedChunks.isEmpty()) {
+            throw new IllegalStateException("Empty chunked encrypted personal worker payload");
+        }
+        int totalChunks = sealedChunks.size();
+        ByteArrayOutputStream out =
+                new ByteArrayOutputStream(Math.min(totalChunks, 16) * CHUNK_SIZE_BYTES);
+        for (int index = 0; index < totalChunks; index++) {
+            String token = sealedChunks.get(index);
+            int sep = token == null ? -1 : token.indexOf(':');
+            if (sep <= 0) {
+                throw new IllegalStateException("Malformed encrypted personal worker chunk");
+            }
+            String keyId = token.substring(0, sep);
+            String ciphertext = token.substring(sep + 1);
+            String chunkAad = baseAad + ":chunk:" + index + "/" + totalChunks;
+            byte[] slice = protector.unprotect(chunkAad, new ProtectedSecret(keyId, ciphertext));
+            out.write(slice, 0, slice.length);
+        }
+        return out.toByteArray();
     }
 
     private SecretProtector secretProtector() {

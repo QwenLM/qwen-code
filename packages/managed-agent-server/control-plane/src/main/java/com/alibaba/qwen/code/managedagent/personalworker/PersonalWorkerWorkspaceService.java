@@ -200,6 +200,56 @@ public class PersonalWorkerWorkspaceService {
                 && node.capabilities().contains("terminal/1");
     }
 
+    public void verifyDirectory(ContextBinding binding, String targetCwdRelative) {
+        PersonalWorkerStorage storage = findStorage(binding);
+        if (storage == null) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        WorkerNode node = nodeService.findNodeForBroker(storage.tenantId(), storage.nodeId());
+        if (node == null || !node.online() || !storage.actorId().equals(node.actorId())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        String normalized =
+                targetCwdRelative == null || targetCwdRelative.isBlank()
+                        ? "."
+                        : targetCwdRelative.trim();
+        String targetPath =
+                ".".equals(normalized)
+                        ? storage.canonicalRoot()
+                        : (storage.canonicalRoot().endsWith("/")
+                                ? storage.canonicalRoot() + normalized
+                                : storage.canonicalRoot() + "/" + normalized);
+        DirectoryProbeResult probe =
+                checkDirectory(storage.tenantId(), storage.actorId(), storage.nodeId(), targetPath);
+        if (!probe.exists()
+                || !probe.isDirectory()
+                || !probe.allowed()
+                || !isContainedWithin(probe.canonicalPath(), storage.canonicalRoot())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+    }
+
+    private static boolean isContainedWithin(String candidate, String root) {
+        if (candidate == null || candidate.isBlank() || root == null || root.isBlank()) {
+            return false;
+        }
+        String normRoot = root.length() > 1 && (root.endsWith("/") || root.endsWith("\\"))
+                ? root.substring(0, root.length() - 1)
+                : root;
+        String normCandidate = candidate.length() > 1
+                        && (candidate.endsWith("/") || candidate.endsWith("\\"))
+                ? candidate.substring(0, candidate.length() - 1)
+                : candidate;
+        if (normCandidate.equals(normRoot)) {
+            return true;
+        }
+        if ("/".equals(normRoot)) {
+            return normCandidate.startsWith("/");
+        }
+        return normCandidate.startsWith(normRoot + "/")
+                || normCandidate.startsWith(normRoot + "\\");
+    }
+
     public PersonalWorkerStorage verifyBinding(SessionRecord session, ContextBinding binding) {
         PersonalWorkerStorage storage = findStorage(binding);
         if (storage == null) {

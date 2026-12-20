@@ -13,6 +13,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -133,6 +134,32 @@ public class WorkerPublicationController {
         byte[] body = readBounded(request, MAX_FINISH_BYTES);
         JsonNode result = data.finish(key, publicationId, token, operationId, body);
         return producerResponse(result);
+    }
+
+    @GetMapping("/operations/{operationId}")
+    public ResponseEntity<JsonNode> operationStatus(
+            HttpServletRequest request,
+            @PathVariable("sessionId") String sessionId,
+            @PathVariable("publicationId") String publicationId,
+            @PathVariable("operationId") String operationId,
+            @RequestParam("workspaceId") String workspaceId,
+            @RequestHeader(ToolPublicationController.PUBLICATION_TOKEN_HEADER) String token) {
+        JsonNode key = authorizeWorkerWorkspace(request, workspaceId, sessionId);
+        ToolPublicationDataStore data = requireDataStore();
+        return producerResponse(data.operationStatus(key, publicationId, token, operationId));
+    }
+
+    @PostMapping("/operations/{operationId}/recover")
+    public ResponseEntity<JsonNode> recoverOperation(
+            HttpServletRequest request,
+            @PathVariable("sessionId") String sessionId,
+            @PathVariable("publicationId") String publicationId,
+            @PathVariable("operationId") String operationId,
+            @RequestParam("workspaceId") String workspaceId,
+            @RequestHeader(ToolPublicationController.PUBLICATION_TOKEN_HEADER) String token) {
+        JsonNode key = authorizeWorkerWorkspace(request, workspaceId, sessionId);
+        ToolPublicationDataStore data = requireDataStore();
+        return producerResponse(data.recoverOperation(key, publicationId, token, operationId));
     }
 
     private JsonNode authorizeWorkerWorkspace(

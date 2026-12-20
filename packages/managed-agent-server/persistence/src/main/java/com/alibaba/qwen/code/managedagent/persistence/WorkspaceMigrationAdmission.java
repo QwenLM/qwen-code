@@ -114,7 +114,10 @@ final class WorkspaceMigrationAdmission {
             return;
         }
         var owner = "SSH_LOCAL".equals(alias.get("storage_kind"))
-                ? JdbcSshWorkspaceStore.requireOwner(jdbc, tenant, storage, alias, lock) : LocalStorageOwners.requireOwner(jdbc, alias, lock);
+                ? JdbcSshWorkspaceStore.requireOwner(jdbc, tenant, storage, alias, lock)
+                : ("PERSONAL".equals(alias.get("storage_kind"))
+                        ? JdbcPersonalWorkerWorkspaceStore.requireOwner(jdbc, tenant, storage, alias, lock)
+                        : LocalStorageOwners.requireOwner(jdbc, alias, lock));
         if (!"READY".equals(owner.get("mount_state"))) {
             throw WorkspaceExecutionStore.unavailable();
         }

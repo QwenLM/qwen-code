@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { PersonalWorkersDialog } from './PersonalWorkersDialog';
 import { PersonalWorkersTrigger } from './PersonalWorkersTrigger';
+import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import {
   createPersonalWorkerClient,
   type PersonalWorkerClient,
@@ -244,5 +245,61 @@ describe('PersonalWorkersDialog', () => {
     await waitFor(() => {
       expect(screen.getByText(/Revoked device pwn_alpha123/)).toBeTruthy();
     });
+  });
+
+  it('reuses provider baseUrl, auth headers, and serverOrigin via createJavaManagedAgentProvider (Thread #8)', async () => {
+    const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+    const fetchMock = vi.fn().mockImplementation(async (url, init) => {
+      const headers: Record<string, string> = {};
+      if (init?.headers) {
+        new Headers(init.headers).forEach((v, k) => {
+          headers[k] = v;
+        });
+      }
+      calls.push({ url: String(url), headers });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ nodes: [] }),
+      } as unknown as Response;
+    });
+
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'https://cloud.example.com/managed',
+      getHeaders: async () => ({
+        'X-Qwen-Tenant-Id': 'tenant-custom',
+        'X-Custom-Signature': 'sig-abc',
+      }),
+      fetch: fetchMock,
+    });
+
+    expect(provider.personalWorkers).toBeDefined();
+    expect(provider.personalWorkers?.serverOrigin).toBe(
+      'https://cloud.example.com/managed',
+    );
+
+    render(
+      <I18nProvider>
+        <PersonalWorkersTrigger
+          client={provider.personalWorkers?.client}
+          serverOrigin={provider.personalWorkers?.serverOrigin}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(screen.getByText('Personal Workers'));
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0].url).toBe(
+      'https://cloud.example.com/managed/api/agent/web-shell/v1/personal-workers/list',
+    );
+    expect(calls[0].headers['x-qwen-tenant-id']).toBe('tenant-custom');
+    expect(calls[0].headers['x-custom-signature']).toBe('sig-abc');
+    expect(
+      await screen.findByText(
+        /qwen worker connect --server https:\/\/cloud\.example\.com\/managed/,
+      ),
+    ).toBeTruthy();
   });
 });

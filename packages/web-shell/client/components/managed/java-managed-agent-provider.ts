@@ -17,6 +17,7 @@ import {
   MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
 } from './managed-agent-provider';
 import { resolveBrowserArtifactSave } from './managed-artifact-download';
+import { createPersonalWorkerClient } from './personal-worker-client';
 import { validateManagedComponentTimingsSnapshot } from './managed-component-timings-client';
 import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-client';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
@@ -336,6 +337,42 @@ export function createJavaManagedAgentProvider(
     clientFiles: {
       transport: () => client.clientFilesTransport(),
     },
+    personalWorkers: (() => {
+      const transport = client.clientFilesTransport();
+      const stripped = transport.baseUrl
+        .replace(/\/+$/, '')
+        .replace(/\/api\/agent\/web-shell\/v1$/, '');
+      let serverOrigin: string | undefined;
+      if (/^https?:\/\//i.test(stripped)) {
+        serverOrigin = stripped;
+      } else if (
+        stripped.startsWith('/') &&
+        typeof window !== 'undefined' &&
+        window.location?.origin
+      ) {
+        serverOrigin = `${window.location.origin}${stripped}`;
+      }
+      return {
+        client: createPersonalWorkerClient({
+          apiBaseUrl: transport.baseUrl,
+          fetchImpl: (input, init) => {
+            const headerMap: Record<string, string> = {};
+            if (init?.headers) {
+              new Headers(init.headers).forEach((v, k) => {
+                headerMap[k] = v;
+              });
+            }
+            return transport.fetch(String(input), {
+              method: init?.method,
+              headers: headerMap,
+              body: typeof init?.body === 'string' ? init.body : undefined,
+              signal: init?.signal ?? undefined,
+            });
+          },
+        }),
+        serverOrigin,
+      };
+    })(),
     extensions: {
       storageScope: options.productScope?.trim()
         ? storageKey(options)

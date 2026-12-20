@@ -111,10 +111,22 @@ export interface PersonalWorkerClient {
   ): Promise<PersonalWorkerReattachView>;
 }
 
+export interface PersonalWorkerFetchResponse {
+  readonly ok: boolean;
+  readonly status: number;
+  text?(): Promise<string>;
+  json?(): Promise<unknown>;
+}
+
+export type PersonalWorkerFetch = (
+  input: string,
+  init?: RequestInit,
+) => Promise<PersonalWorkerFetchResponse>;
+
 export interface PersonalWorkerHttpClientOptions {
   /** Base Web Shell API URL ending at `/api/agent/web-shell/v1` (no trailing slash). */
   apiBaseUrl: string;
-  fetchImpl?: typeof fetch;
+  fetchImpl?: PersonalWorkerFetch;
   headers?: () => Record<string, string> | Promise<Record<string, string>>;
 }
 
@@ -122,7 +134,7 @@ export function createPersonalWorkerClient(
   options: PersonalWorkerHttpClientOptions,
 ): PersonalWorkerClient {
   const base = options.apiBaseUrl.replace(/\/+$/, '');
-  const fetchFn = options.fetchImpl ?? fetch;
+  const fetchFn: PersonalWorkerFetch = options.fetchImpl ?? fetch;
 
   async function postPath<T>(
     fullSuffix: string,
@@ -143,11 +155,25 @@ export function createPersonalWorkerClient(
       body: JSON.stringify(body),
       signal,
     });
-    const text = await response.text();
     let parsed: Record<string, unknown> = {};
-    if (text) {
+    if (typeof response.text === 'function') {
+      const text = await response.text();
+      if (text) {
+        try {
+          const candidate = JSON.parse(text);
+          if (candidate && typeof candidate === 'object') {
+            parsed = candidate as Record<string, unknown>;
+          }
+        } catch {
+          parsed = {};
+        }
+      }
+    } else if (typeof response.json === 'function') {
       try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
+        const candidate = await response.json();
+        if (candidate && typeof candidate === 'object') {
+          parsed = candidate as Record<string, unknown>;
+        }
       } catch {
         parsed = {};
       }

@@ -3286,7 +3286,11 @@ function ManagedSessionsContent({
       {(home || (gateway && !summary)) && (
         <div className="flex flex-wrap justify-end">
           {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
-          <PersonalWorkersTrigger onWorkspaceRegistered={refresh} />
+          <PersonalWorkersTrigger
+            client={provider.personalWorkers?.client}
+            serverOrigin={provider.personalWorkers?.serverOrigin}
+            onWorkspaceRegistered={refresh}
+          />
           <ManagedSurfaceDecisionsDialog />
         </div>
       )}
@@ -3297,7 +3301,11 @@ function ManagedSessionsContent({
           </Button>
           <div className="flex flex-wrap items-center gap-2">
             {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
-            <PersonalWorkersTrigger onWorkspaceRegistered={refresh} />
+            <PersonalWorkersTrigger
+              client={provider.personalWorkers?.client}
+              serverOrigin={provider.personalWorkers?.serverOrigin}
+              onWorkspaceRegistered={refresh}
+            />
             <ManagedSurfaceDecisionsDialog />
             <Button variant="ghost" onClick={refresh}>
               {t('managed.refresh')}

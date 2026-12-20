@@ -17,6 +17,15 @@ import type { PersonalWorkerConfig } from './personal-worker-policy.js';
 const WS_SUBPROTOCOL = 'qwen-ws';
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const TERMINAL_LOST_CLOSE_CODE = 4003;
+const MAX_PREOPEN_FRAMES = 64;
+const MAX_PREOPEN_BYTES = 256 * 1024;
+
+interface LocalTerminalBridge {
+  ws: WebSocket;
+  pending: Array<string | Buffer>;
+  pendingBytes: number;
+  closeAfterOpen: boolean;
+}
 
 export interface StreamSessionOptions {
   config: PersonalWorkerConfig;
@@ -56,7 +65,7 @@ export async function runPersonalWorkerStreamSession(
     let settled = false;
     let welcomed = false;
     let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-    const localTerminals = new Map<string, WebSocket>();
+    const localTerminals = new Map<string, LocalTerminalBridge>();
 
     const ws = new WebSocket(wsUrl, WS_SUBPROTOCOL, {
       headers: {
@@ -71,9 +80,9 @@ export async function runPersonalWorkerStreamSession(
         heartbeatTimer = undefined;
       }
       options.signal?.removeEventListener('abort', onAbort);
-      for (const localWs of localTerminals.values()) {
+      for (const bridge of localTerminals.values()) {
         try {
-          localWs.close();
+          bridge.ws.close();
         } catch {
           // Ignore close errors during teardown.
         }
@@ -212,28 +221,60 @@ export async function runPersonalWorkerStreamSession(
       if (type === 'terminal.data') {
         const channelId =
           typeof frame['channelId'] === 'string' ? frame['channelId'] : '';
-        const localWs = localTerminals.get(channelId);
-        if (!localWs || localWs.readyState !== WebSocket.OPEN) {
+        const bridge = localTerminals.get(channelId);
+        if (!bridge) {
           return;
         }
         const encoding =
           typeof frame['encoding'] === 'string' ? frame['encoding'] : 'utf8';
         const data = typeof frame['data'] === 'string' ? frame['data'] : '';
-        if (encoding === 'base64') {
-          localWs.send(Buffer.from(data, 'base64'));
-        } else {
-          localWs.send(data);
+        const payload: string | Buffer =
+          encoding === 'base64' ? Buffer.from(data, 'base64') : data;
+        if (bridge.ws.readyState === WebSocket.OPEN) {
+          bridge.ws.send(payload);
+        } else if (bridge.ws.readyState === WebSocket.CONNECTING) {
+          const byteLen =
+            typeof payload === 'string'
+              ? Buffer.byteLength(payload, 'utf8')
+              : payload.byteLength;
+          if (
+            bridge.pending.length >= MAX_PREOPEN_FRAMES ||
+            bridge.pendingBytes + byteLen > MAX_PREOPEN_BYTES
+          ) {
+            localTerminals.delete(channelId);
+            try {
+              bridge.ws.close();
+            } catch {
+              // Ignore.
+            }
+            sendFrame({
+              type: 'terminal.closed',
+              channelId,
+              code: TERMINAL_LOST_CLOSE_CODE,
+              reason: 'terminal_buffer_overflow',
+            });
+            return;
+          }
+          bridge.pending.push(payload);
+          bridge.pendingBytes += byteLen;
         }
         return;
       }
       if (type === 'terminal.close') {
         const channelId =
           typeof frame['channelId'] === 'string' ? frame['channelId'] : '';
-        const localWs = localTerminals.get(channelId);
-        if (localWs) {
+        const bridge = localTerminals.get(channelId);
+        if (bridge) {
+          if (
+            bridge.ws.readyState === WebSocket.CONNECTING &&
+            bridge.pending.length > 0
+          ) {
+            bridge.closeAfterOpen = true;
+            return;
+          }
           localTerminals.delete(channelId);
           try {
-            localWs.close();
+            bridge.ws.close();
           } catch {
             // Ignore.
           }
@@ -276,7 +317,7 @@ export async function runPersonalWorkerStreamSession(
 function handleTerminalOpen(
   frame: Record<string, unknown>,
   options: StreamSessionOptions,
-  localTerminals: Map<string, WebSocket>,
+  localTerminals: Map<string, LocalTerminalBridge>,
   sendFrame: (payload: Record<string, unknown>) => void,
 ): void {
   const channelId =
@@ -332,10 +373,30 @@ function handleTerminalOpen(
       'X-Qwen-Managed-Lease-Epoch': leaseEpoch,
     },
   });
-  localTerminals.set(channelId, localWs);
+  const bridge: LocalTerminalBridge = {
+    ws: localWs,
+    pending: [],
+    pendingBytes: 0,
+    closeAfterOpen: false,
+  };
+  localTerminals.set(channelId, bridge);
 
   localWs.on('open', () => {
     sendFrame({ type: 'terminal.opened', channelId });
+    for (const queued of bridge.pending.splice(0)) {
+      if (localWs.readyState === WebSocket.OPEN) {
+        localWs.send(queued);
+      }
+    }
+    bridge.pendingBytes = 0;
+    if (bridge.closeAfterOpen) {
+      localTerminals.delete(channelId);
+      try {
+        localWs.close();
+      } catch {
+        // Ignore.
+      }
+    }
   });
 
   localWs.on('message', (data: RawData, isBinary: boolean) => {
