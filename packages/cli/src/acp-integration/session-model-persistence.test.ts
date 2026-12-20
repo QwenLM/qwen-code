@@ -186,6 +186,10 @@ describe('session-model-persistence', () => {
       'orca-mini:latest',
       'solar:latest',
       'Ollama (llama3.1:8b)',
+      'llava:latest',
+      'codegeex4:latest',
+      'TheBloke/Llama-2-7B-GGUF:Q4_K_M',
+      'lmstudio-community/Qwen2.5-7B-Instruct-GGUF:Q4_K_M',
     ];
     const modelIds = [
       ...safeNames,
@@ -221,6 +225,10 @@ describe('session-model-persistence', () => {
       'registry/api/v1',
       's3:bucket',
       'ip6:host',
+      'x:latest',
+      'a:b',
+      'sftp:secret',
+      'https:latest',
       'my.registry.example/v1',
       'host.docker.internal/v1',
       'api.secret.example',
