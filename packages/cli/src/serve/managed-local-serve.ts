@@ -361,10 +361,13 @@ export async function runManagedLocalServe(
   let harnessEntry: { process: ChildProcess; group: boolean } | undefined;
   let serverEntry: { process: ChildProcess; group: boolean } | undefined;
   let javaLaunchPreparation: Promise<unknown> | undefined;
+  let pendingFallbackCleanup: Promise<void> | undefined;
+  let pendingStartupMetaWrite: Promise<void> | undefined;
   let cdsTraining: ManagedLocalCdsTrainingHandle | undefined;
   let frontDoor: Pick<RunHandle, 'url' | 'server' | 'close'> | undefined;
   let ready = false;
   let failure: Error | undefined;
+  let harnessStartupFailure: Error | undefined;
   let closing: Promise<void> | undefined;
   const shutdownAbort = new AbortController();
   const harnessRestartTimestamps: number[] = [];
@@ -387,9 +390,12 @@ export async function runManagedLocalServe(
         }
       };
       await cleanup(async () => frontDoor?.close());
-      // Wait for any in-flight extraction or background CDS training to exit
-      // and finish cleaning up throwaway directories before releasing the lock.
+      // Wait for any in-flight extraction, cache-fallback cleanup, startup
+      // metadata write, or background CDS training to finish before releasing
+      // the data-directory lock.
       await cleanup(async () => javaLaunchPreparation);
+      await cleanup(async () => pendingFallbackCleanup);
+      await cleanup(async () => pendingStartupMetaWrite);
       await cleanup(async () => cdsTraining?.cancel());
       // Stop the Hosted Harness before the Java control plane so open work
       // long-poll requests close immediately instead of stalling Tomcat
@@ -474,7 +480,7 @@ export async function runManagedLocalServe(
         const idx = children.indexOf(entry);
         if (idx >= 0) children.splice(idx, 1);
         if (ownFailure !== undefined && failure === ownFailure) {
-          failure = undefined;
+          failure = harnessStartupFailure;
         }
       },
     };
@@ -609,7 +615,9 @@ export async function runManagedLocalServe(
         if (!ready) {
           const detail = `harness ${reason} (pid=${child.pid ?? 'unknown'}). See ${logPath}`;
           appendLifecycleLog(logPath, detail);
-          failure ??= new Error(`harness ${reason}. See ${logPath}`);
+          const harnessError = new Error(`harness ${reason}. See ${logPath}`);
+          harnessStartupFailure ??= harnessError;
+          failure ??= harnessError;
           return;
         }
         if (shouldReapGroup) {
@@ -743,6 +751,9 @@ export async function runManagedLocalServe(
       if (diagnosis) {
         throw new Error(diagnosis.formattedMessage);
       }
+      if (harnessStartupFailure) {
+        throw harnessStartupFailure;
+      }
       const canFallbackToFatJar =
         javaLaunch.mode !== 'fat-jar' &&
         !closing &&
@@ -753,9 +764,24 @@ export async function runManagedLocalServe(
       writeStderrLine(
         'Warning: Managed local cached runtime failed during startup; invalidating cache and retrying with verified server.jar.',
       );
-      activeServer.supersede();
-      await stopChild(activeServer.child, false).catch(() => {});
-      await invalidateManagedLocalRuntimeCache(javaLaunch.cacheDir);
+      const cacheDirToInvalidate = javaLaunch.cacheDir;
+      const supersededServer = activeServer;
+      supersededServer.supersede();
+      serverEntry = undefined;
+      const fallbackCleanup = (async () => {
+        await stopChild(supersededServer.child, false).catch(() => {});
+        await invalidateManagedLocalRuntimeCache(cacheDirToInvalidate);
+      })();
+      pendingFallbackCleanup = fallbackCleanup;
+      try {
+        await fallbackCleanup;
+      } finally {
+        if (pendingFallbackCleanup === fallbackCleanup) {
+          pendingFallbackCleanup = undefined;
+        }
+      }
+      if (closing) throw new Error('Managed startup interrupted.');
+      if (harnessStartupFailure) throw harnessStartupFailure;
       javaLaunch = {
         args: ['-jar', runtime.serverJar],
         mode: 'fat-jar',
@@ -773,6 +799,7 @@ export async function runManagedLocalServe(
       try {
         await waitForJavaReadiness();
       } catch (retryError) {
+        if (harnessStartupFailure) throw harnessStartupFailure;
         await diagnoseOrThrowJavaFailure(retryError, serverLogOffset);
       }
     }
@@ -809,6 +836,12 @@ export async function runManagedLocalServe(
         );
       }
     })();
+    const trackedMarkReady = markReadyPromise.finally(() => {
+      if (pendingStartupMetaWrite === trackedMarkReady) {
+        pendingStartupMetaWrite = undefined;
+      }
+    });
+    pendingStartupMetaWrite = trackedMarkReady;
     const harnessReadyPromise = waitFor('Hosted Harness', async () => {
       const healthBody: unknown = JSON.parse(
         readFileSync(harnessHealthFile, 'utf8'),

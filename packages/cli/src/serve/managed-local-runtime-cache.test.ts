@@ -165,6 +165,9 @@ case "$1" in
       echo "QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY=$QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY"
       echo "QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL=$QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL"
       echo "QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY=$QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY"
+      echo "QWEN_MANAGED_MCP_CONFIG=$QWEN_MANAGED_MCP_CONFIG"
+      echo "QWEN_MANAGED_AGENT_LOCAL_DIRECTORY_IMPORT_ENABLED=$QWEN_MANAGED_AGENT_LOCAL_DIRECTORY_IMPORT_ENABLED"
+      echo "QWEN_HOSTED_HARNESS_TOKEN=$QWEN_HOSTED_HARNESS_TOKEN"
       echo "JAVA_TOOL_OPTIONS=$JAVA_TOOL_OPTIONS"
     } > "${envDumpFile}"
     printf 'fake-cds-archive-bytes' > "$out"
@@ -213,6 +216,9 @@ exit 1
           MANAGEMENT_ENDPOINTS: 'bad',
           QWEN_SERVER_TOKEN: 'real-secret-token',
           QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY: 'real-user-signing-key',
+          QWEN_MANAGED_MCP_CONFIG: '/real/user/mcp.json',
+          QWEN_MANAGED_AGENT_LOCAL_DIRECTORY_IMPORT_ENABLED: 'true',
+          QWEN_HOSTED_HARNESS_TOKEN: 'ambient-hosted-token',
           JAVA_TOOL_OPTIONS: '-Xmx8m',
         },
       });
@@ -228,6 +234,11 @@ exit 1
       expect(capturedEnv).toContain('SERVER_PORT=\n');
       expect(capturedEnv).toContain('MANAGEMENT_ENDPOINTS=\n');
       expect(capturedEnv).toContain('QWEN_SERVER_TOKEN=\n');
+      expect(capturedEnv).toContain('QWEN_MANAGED_MCP_CONFIG=\n');
+      expect(capturedEnv).toContain(
+        'QWEN_MANAGED_AGENT_LOCAL_DIRECTORY_IMPORT_ENABLED=\n',
+      );
+      expect(capturedEnv).toContain('QWEN_HOSTED_HARNESS_TOKEN=\n');
       expect(capturedEnv).toContain('JAVA_TOOL_OPTIONS=\n');
       expect(capturedEnv).not.toContain('real-user-signing-key');
       expect(capturedEnv).not.toContain(`=${dataDir}\n`);

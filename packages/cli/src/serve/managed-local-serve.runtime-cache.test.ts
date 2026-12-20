@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   loadModels: vi.fn(),
   prepareJavaLaunch: vi.fn(),
   startCdsTraining: vi.fn(),
-  invalidateRuntimeCache: vi.fn(async () => {}),
+  invalidateRuntimeCache: vi.fn(async (_dir?: string) => {}),
 }));
 
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
@@ -581,6 +581,335 @@ describe('runManagedLocalServe runtime cache & prewarm integration', () => {
       expect(releaseObservedExited).toBe(true);
       expect(releaseObservedExtractDirPresent).toBe(false);
       expect(events).toEqual(['extract-cleaned', 'release-state']);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('waits for fallback server stop and cache invalidation before releasing the lock on SIGTERM', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-cache-fallback-sigterm-'),
+    );
+    await mkdir(path.join(directory, 'logs'), { recursive: true });
+    const cacheDir = path.join(directory, 'runtime-cache', 'stale-key');
+    await mkdir(cacheDir, { recursive: true });
+    const events: string[] = [];
+    let staleServerExited = false;
+    let releaseObservedServerExited = false;
+    let releaseObservedInvalidated = false;
+    let invalidated = false;
+    const children: ChildProcess[] = [];
+
+    let markFallbackStopStarted!: () => void;
+    const fallbackStopStarted = new Promise<void>((resolve) => {
+      markFallbackStopStarted = resolve;
+    });
+
+    mocks.prepareJavaLaunch.mockResolvedValue({
+      args: ['-jar', path.join(cacheDir, 'app', 'server.jar')],
+      mode: 'extracted',
+      needsCdsTraining: true,
+      cacheDir,
+    });
+    mocks.invalidateRuntimeCache.mockImplementation(async (dir) => {
+      events.push('invalidate-cache');
+      invalidated = true;
+      if (dir) {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+    const release = vi.fn(async () => {
+      releaseObservedServerExited = staleServerExited;
+      releaseObservedInvalidated = invalidated;
+      events.push('release-state');
+      // Simulate a second launcher immediately acquiring the lock and writing a
+      // fresh marker file inside the same cacheDir path.
+      await mkdir(cacheDir, { recursive: true });
+      writeFileSync(path.join(cacheDir, 'new-owner-marker.txt'), 'fresh');
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState,
+      directory,
+      release,
+    });
+    mocks.spawn.mockImplementation(() => {
+      const index = children.length;
+      const pid = 530_000 + index;
+      const child = Object.assign(new EventEmitter(), {
+        pid,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: vi.fn((sig?: NodeJS.Signals) => {
+          if (index === 1) {
+            markFallbackStopStarted();
+            // Simulate a slow-exiting cached JVM (~150ms after SIGTERM).
+            setTimeout(() => {
+              staleServerExited = true;
+              events.push('stale-server-exited');
+              Object.assign(child, { signalCode: sig ?? 'SIGTERM' });
+              child.emit('exit', null, sig ?? 'SIGTERM');
+            }, 150);
+            return true;
+          }
+          Object.assign(child, { signalCode: sig ?? 'SIGTERM' });
+          child.emit('exit', null, sig ?? 'SIGTERM');
+          return true;
+        }),
+      }) as unknown as ChildProcess;
+      children.push(child);
+      return child;
+    });
+    // Force Java readiness probe to fail immediately with a synthetic timeout
+    // while the cached Java child is still alive (exitCode === null).
+    const realDateNow = Date.now;
+    let fakeNow = realDateNow();
+    let probeCalls = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        probeCalls += 1;
+        if (probeCalls >= 1) {
+          fakeNow += 125_000;
+        }
+        throw new Error('connect ECONNREFUSED');
+      }),
+    );
+
+    try {
+      const servePromise = runManagedLocalServe({
+        port: 4196,
+        managedOnly: true,
+        dataDirectory: directory,
+      });
+      await fallbackStopStarted;
+      process.emit('SIGTERM');
+      await expect(servePromise).rejects.toThrow(
+        'Managed startup interrupted.',
+      );
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(releaseObservedServerExited).toBe(true);
+      expect(releaseObservedInvalidated).toBe(true);
+      expect(events).toEqual([
+        'stale-server-exited',
+        'invalidate-cache',
+        'release-state',
+      ]);
+      // Wait past any stray async timer and verify the second launcher's marker survived.
+      await new Promise((r) => setTimeout(r, 200));
+      const { existsSync } = await import('node:fs');
+      expect(existsSync(path.join(cacheDir, 'new-owner-marker.txt'))).toBe(
+        true,
+      );
+      expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.restoreAllMocks();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves harness startup failure and skips Java retry when Java and Harness exit sequentially', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-cache-harness-exit-'),
+    );
+    await mkdir(path.join(directory, 'logs'), { recursive: true });
+    const cacheDir = path.join(directory, 'runtime-cache', 'corrupt-key');
+    const release = vi.fn(async () => {});
+    const children: ChildProcess[] = [];
+
+    mocks.prepareJavaLaunch.mockResolvedValue({
+      args: ['-jar', path.join(cacheDir, 'app', 'server.jar')],
+      mode: 'extracted',
+      needsCdsTraining: true,
+      cacheDir,
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState,
+      directory,
+      release,
+    });
+    mocks.spawn.mockImplementation(() => {
+      const index = children.length;
+      const child = Object.assign(new EventEmitter(), {
+        pid: 540_000 + index,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: vi.fn(() => {
+          Object.assign(child, { signalCode: 'SIGTERM' });
+          child.emit('exit', null, 'SIGTERM');
+          return true;
+        }),
+      }) as unknown as ChildProcess;
+      if (index === 1) {
+        // Cached Java exits first (taking shared failure), then Harness exits
+        // right afterward before the readiness probe yields.
+        queueMicrotask(() => {
+          Object.assign(child, { exitCode: 1 });
+          child.emit('exit', 1, null);
+          const harness = children[0]!;
+          Object.assign(harness, { exitCode: 2 });
+          harness.emit('exit', 2, null);
+        });
+      }
+      children.push(child);
+      return child;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValue(new Error('connect ECONNREFUSED')),
+    );
+
+    try {
+      await expect(
+        runManagedLocalServe({
+          port: 4197,
+          managedOnly: true,
+          dataDirectory: directory,
+        }),
+      ).rejects.toThrow(/harness exited \(2\)/u);
+      expect(mocks.spawn).toHaveBeenCalledTimes(2);
+      expect(mocks.invalidateRuntimeCache).not.toHaveBeenCalled();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts fallback before spawning a second JVM if Harness exits during fallback cleanup', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-cache-harness-mid-fallback-'),
+    );
+    await mkdir(path.join(directory, 'logs'), { recursive: true });
+    const cacheDir = path.join(directory, 'runtime-cache', 'corrupt-key');
+    const release = vi.fn(async () => {});
+    const children: ChildProcess[] = [];
+
+    mocks.prepareJavaLaunch.mockResolvedValue({
+      args: ['-jar', path.join(cacheDir, 'app', 'server.jar')],
+      mode: 'extracted',
+      needsCdsTraining: true,
+      cacheDir,
+    });
+    mocks.invalidateRuntimeCache.mockImplementation(async () => {
+      // Harness exits while fallback cleanup is running.
+      const harness = children[0]!;
+      Object.assign(harness, { exitCode: 3 });
+      harness.emit('exit', 3, null);
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState,
+      directory,
+      release,
+    });
+    mocks.spawn.mockImplementation(() => {
+      const index = children.length;
+      const child = Object.assign(new EventEmitter(), {
+        pid: 550_000 + index,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: vi.fn(() => {
+          Object.assign(child, { signalCode: 'SIGTERM' });
+          child.emit('exit', null, 'SIGTERM');
+          return true;
+        }),
+      }) as unknown as ChildProcess;
+      if (index === 1) {
+        queueMicrotask(() => {
+          Object.assign(child, { exitCode: 1 });
+          child.emit('exit', 1, null);
+        });
+      }
+      children.push(child);
+      return child;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValue(new Error('connect ECONNREFUSED')),
+    );
+
+    try {
+      await expect(
+        runManagedLocalServe({
+          port: 4198,
+          managedOnly: true,
+          dataDirectory: directory,
+        }),
+      ).rejects.toThrow(/harness exited \(3\)/u);
+      // Cleanup ran, then Harness failure prevented spawning a second JVM.
+      expect(mocks.invalidateRuntimeCache).toHaveBeenCalledWith(cacheDir);
+      expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('runs markStartupReady, workspace bootstrap, and Harness readiness wait concurrently after Java is ready', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-cache-parallel-'),
+    );
+    await mkdir(path.join(directory, 'logs'), { recursive: true });
+    const release = vi.fn(async () => {});
+    const children: ChildProcess[] = [];
+    let bootstrapStartedWhileMarkPending = false;
+    let markPending = false;
+
+    let releaseMark!: () => void;
+    const markGate = new Promise<void>((resolve) => {
+      releaseMark = resolve;
+    });
+    const markStartupReady = vi.fn(async () => {
+      markPending = true;
+      await markGate;
+      markPending = false;
+      return { schemaVersion: 1 as const };
+    });
+
+    mocks.prepareJavaLaunch.mockResolvedValue({
+      args: ['-jar', '/package/server.jar'],
+      mode: 'fat-jar',
+      needsCdsTraining: false,
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState,
+      directory,
+      markStartupReady,
+      release,
+    });
+    setupMockSpawn(children);
+    let fetchCount = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        fetchCount += 1;
+        if (fetchCount === 1) {
+          return new Response('ready');
+        }
+        // Workspace bootstrap must start while markStartupReady is still in flight.
+        bootstrapStartedWhileMarkPending = markPending;
+        releaseMark();
+        return new Response('{}');
+      }),
+    );
+    mocks.startGateway.mockResolvedValue({
+      url: 'http://127.0.0.1:4199',
+      port: 4199,
+      server: new EventEmitter(),
+      close: vi.fn(async () => {}),
+    });
+
+    try {
+      const handle = await runManagedLocalServe({
+        port: 4199,
+        managedOnly: true,
+        dataDirectory: directory,
+      });
+      expect(markStartupReady).toHaveBeenCalledTimes(1);
+      expect(bootstrapStartedWhileMarkPending).toBe(true);
+      await handle.close();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
