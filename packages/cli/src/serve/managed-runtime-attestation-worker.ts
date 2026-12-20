@@ -935,8 +935,8 @@ export async function runManagedRuntimeAttestationWorker(
     const onShutdownSignal = () => {
       abortController.abort();
     };
-    process.once('SIGINT', onShutdownSignal);
-    process.once('SIGTERM', onShutdownSignal);
+    process.on('SIGINT', onShutdownSignal);
+    process.on('SIGTERM', onShutdownSignal);
     try {
       await writeStdoutLine(
         `${JSON.stringify(MANAGED_RUNTIME_WORKER_STANDBY_SIGNAL)}\n`,
@@ -1010,21 +1010,36 @@ export async function runManagedRuntimeAttestationWorker(
 
   await new Promise<void>((resolve, reject) => {
     let closing = false;
+    const removeSignalListeners = () => {
+      process.off('SIGINT', close);
+      process.off('SIGTERM', close);
+    };
     const close = () => {
       if (closing) return;
       closing = true;
-      void worker.close().then(() => {
-        // The parent's channel would otherwise keep this process alive.
-        if (process.connected) process.disconnect();
-        resolve();
-      }, reject);
+      void worker.close().then(
+        () => {
+          removeSignalListeners();
+          // The parent's channel would otherwise keep this process alive.
+          if (process.connected) process.disconnect();
+          resolve();
+        },
+        (error: unknown) => {
+          removeSignalListeners();
+          reject(error);
+        },
+      );
     };
     const closeAfterOutputFailure = () => {
       process.exitCode = 1;
       close();
     };
-    process.once('SIGINT', close);
-    process.once('SIGTERM', close);
+    // Keep the signal handlers registered throughout async `worker.close()`
+    // (guarded by `closing`) so a lazily imported `proper-lockfile` /
+    // `signal-exit` listener registered after startup never sees zero
+    // non-signal-exit listeners and re-sends the signal mid-shutdown.
+    process.on('SIGINT', close);
+    process.on('SIGTERM', close);
     // A parent that starts the worker with an IPC channel, such as a Managed
     // session's host, owns its lifetime: however the parent ends, the channel
     // closes and the worker stops its calls and exits.

@@ -85,38 +85,43 @@ export function createLazyManagedHookRuntime(
     }
   };
 
+  const loadRuntime = async (): Promise<ManagedHookRuntime> => {
+    if (loaded) return loaded;
+    if (!loading) {
+      loading = import('./managed-hook-runtime.js')
+        .then(async (mod) => {
+          const manifest =
+            manifestSource.manifest ??
+            mod.loadManagedHookManifest(manifestSource.manifestPath);
+          const runtime = new mod.ManagedHookRuntime(
+            boot,
+            resolveDirectory,
+            manifest,
+          );
+          if (admissionSealed) {
+            runtime.sealAdmission();
+          }
+          if (closed) {
+            await runtime.close();
+          }
+          loaded = runtime;
+          return runtime;
+        })
+        .catch((error) => {
+          loading = undefined;
+          throw error;
+        });
+    }
+    return loading;
+  };
+
   const ensureLoaded = async (
     runtimeSessionId?: string,
   ): Promise<ManagedHookRuntime> => {
     if (loaded) return loaded;
     trackPendingStart(runtimeSessionId);
     try {
-      if (!loading) {
-        loading = import('./managed-hook-runtime.js')
-          .then(async (mod) => {
-            const manifest =
-              manifestSource.manifest ??
-              mod.loadManagedHookManifest(manifestSource.manifestPath);
-            const runtime = new mod.ManagedHookRuntime(
-              boot,
-              resolveDirectory,
-              manifest,
-            );
-            if (admissionSealed) {
-              runtime.sealAdmission();
-            }
-            if (closed) {
-              await runtime.close();
-            }
-            loaded = runtime;
-            return runtime;
-          })
-          .catch((error) => {
-            loading = undefined;
-            throw error;
-          });
-      }
-      return await loading;
+      return await loadRuntime();
     } finally {
       trackPendingEnd(runtimeSessionId);
     }
@@ -128,7 +133,7 @@ export function createLazyManagedHookRuntime(
       trackPendingStart(runtimeSessionId);
       let controlPromise: ReturnType<ManagedHookRuntime['control']>;
       try {
-        const runtime = await ensureLoaded(runtimeSessionId);
+        const runtime = await loadRuntime();
         controlPromise = runtime.control(runtimeSessionId, operation);
       } finally {
         trackPendingEnd(runtimeSessionId);

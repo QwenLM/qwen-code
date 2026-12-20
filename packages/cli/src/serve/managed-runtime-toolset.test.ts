@@ -17,7 +17,10 @@ import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js'
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { ManagedChildRunSupervisor } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import type { OperationGrant } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
-import { MANAGED_MCP_ROUTE } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
+import {
+  MANAGED_MCP_ROUTE,
+  MANAGED_MCP_TOOL,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import { bindGhPrCreateOutcomes } from '@qwen-code/qwen-code-core/tools/shell-pr-binding.js';
@@ -350,8 +353,10 @@ describe('lazy MCP and Hook runtime proxies', () => {
       executor.sealAdmission(retirementId);
       const duringLoad = executor.getDrainObservation(retirementId);
       expect(duringLoad.workState).toBe('BLOCKED');
+      expect(duringLoad.pendingInvocations).toBe(1);
       expect(duringLoad.blockers).toContain('mcp_lifecycle_unqualified');
       expect(mcp.getDrainInspection().hasActivity).toBe(true);
+      expect(mcp.getDrainInspection().pendingInvocations).toBe(1);
       const view = await controlPromise;
       expect(view.operationId).toBe('release-first');
 
@@ -380,6 +385,158 @@ describe('lazy MCP and Hook runtime proxies', () => {
     } finally {
       await executor.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('counts each first-load MCP invokeTool, MCP control, and Hook control call exactly once (1 and 2 concurrent)', async () => {
+    const mcpBoot: ManagedContextBoot = {
+      ...boot,
+      workspaceGeneration: '1',
+    };
+    const makeInvokeInput = (index: number) => {
+      const grant: OperationGrant = {
+        sessionKey: {
+          tenantId: mcpBoot.tenantId,
+          workspaceId: mcpBoot.workspaceId,
+          sessionId: 'logical-s1',
+        },
+        operationId: `inv-${index}`,
+        domain: 'mcp_configuration',
+        operationRevision: 1,
+        ownerId: 'harness-a',
+        workspaceGeneration: '1',
+        leaseDurationMs: 300_000,
+        expiresAt: Date.now() + 300_000,
+        resourceScope: {
+          recordRef: {
+            resourceId: 'record-a',
+            kind: 'managed-mcp_configuration',
+            schemaVersion: 1,
+            byteLength: 1,
+            digest: 'b'.repeat(64),
+          },
+          phases: ['invoke'],
+        },
+      };
+      return {
+        kind: 'mcp-invoke',
+        sessionKey: grant.sessionKey,
+        operationId: `inv-${index}`,
+        serverId: 'srv-1',
+        serverRevision: 1,
+        configRevision: 1,
+        connectionGeneration: 1,
+        catalogRevision: 1,
+        request: { kind: 'tool_call', name: 'ping', arguments: {} },
+        grant,
+      };
+    };
+
+    for (const preloaded of [false, true]) {
+      for (const count of [1, 2]) {
+        const mcp = createLazyManagedMcpRuntime(
+          mcpBoot,
+          async () => undefined,
+          {},
+        );
+        if (preloaded) {
+          await mcp.ensureLoaded('s1');
+        }
+        const executor = new ManagedToolExecutor(
+          async () => {
+            throw new Error('unused');
+          },
+          undefined,
+          mcp,
+        );
+        const invokePromises = Array.from({ length: count }, (_, idx) =>
+          mcp.invokeTool('s1', makeInvokeInput(idx + 1)).catch(() => undefined),
+        );
+        const rid = '11111111-2222-3333-4444-555555555555';
+        executor.sealAdmission(rid);
+        expect(mcp.getDrainInspection().pendingInvocations).toBe(count);
+        expect(executor.getDrainObservation(rid).pendingInvocations).toBe(
+          count,
+        );
+        await Promise.allSettled(invokePromises);
+        expect(mcp.getDrainInspection().pendingInvocations).toBe(0);
+        await executor.close();
+      }
+    }
+
+    // Verify through ManagedToolExecutor.execute(MANAGED_MCP_TOOL) with exact
+    // counts (1 and 2, never 2 and 4).
+    for (const count of [1, 2]) {
+      const mcp = createLazyManagedMcpRuntime(
+        mcpBoot,
+        async () => undefined,
+        {},
+      );
+      const workspace = makeTempDir(`mcp-exec-count-${count}-`);
+      const executor = new ManagedToolExecutor(
+        async () => ({
+          sessionId: 's1',
+          directory: workspace,
+          workspaceRoot: workspace,
+          admitsDirectory: () => true,
+          tools: new Map(),
+        }),
+        undefined,
+        mcp,
+      );
+      const execPromises = Array.from({ length: count }, (_, idx) => {
+        const input = makeInvokeInput(idx + 1);
+        return executor
+          .execute(
+            {
+              sessionId: 's1',
+              promptId: 'p1',
+              callId: input.operationId,
+              argsDigest: `exec-digest-${idx + 1}`,
+            },
+            MANAGED_MCP_TOOL,
+            input,
+          )
+          .catch(() => undefined);
+      });
+      // Let toolsFor() resolve so execute() synchronously enters mcp.invokeTool()
+      // while the lazy dynamic import is in flight.
+      await Promise.resolve();
+      const rid = '22222222-3333-4444-5555-666666666666';
+      executor.sealAdmission(rid);
+      const obs = executor.getDrainObservation(rid);
+      expect(mcp.getDrainInspection().pendingInvocations).toBe(count);
+      expect(obs.pendingInvocations).toBe(count);
+      await Promise.allSettled(execPromises);
+      expect(mcp.getDrainInspection().pendingInvocations).toBe(0);
+      await executor.close();
+    }
+
+    // Verify concurrent mcp.control() and hooks.control() also count 1 and 2.
+    for (const count of [1, 2]) {
+      const mcp = createLazyManagedMcpRuntime(
+        mcpBoot,
+        async () => undefined,
+        {},
+      );
+      const hooks = createLazyManagedHookRuntime(
+        mcpBoot,
+        async () => undefined,
+        {},
+      );
+      const mcpOps = Array.from({ length: count }, (_, idx) =>
+        mcp.control('s1', makeInvokeInput(idx + 1)).catch(() => undefined),
+      );
+      const hookOps = Array.from({ length: count }, () =>
+        hooks.control('s1', { kind: 'bad' }).catch(() => undefined),
+      );
+      expect(mcp.getDrainInspection().pendingInvocations).toBe(count);
+      expect(hooks.getDrainInspection().pendingInvocations).toBe(count);
+      await Promise.allSettled([...mcpOps, ...hookOps]);
+      expect(mcp.getDrainInspection().pendingInvocations).toBe(0);
+      expect(hooks.getDrainInspection().pendingInvocations).toBe(0);
+      await mcp.close();
+      await hooks.close();
     }
   });
 });
