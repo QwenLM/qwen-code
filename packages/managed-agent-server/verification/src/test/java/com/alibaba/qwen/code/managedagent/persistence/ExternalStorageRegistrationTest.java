@@ -262,6 +262,38 @@ public class ExternalStorageRegistrationTest {
                         .contains("s.tenant_id = ?", "s.storage_id in ("));
     }
 
+    @Test
+    public void findAllBatchesFindRowsAndSharesItsValidationFailures() {
+        store.registerExternalStorage("tenant", "one", registration("provider", "one", "one", "/aliases/one"));
+        store.registerExternalStorage("tenant", "two", registration("provider", "two", "two", "/aliases/two"));
+        store.registerExternalStorage("other-tenant", "one", registration("other-provider", "one", "one", "/other/one"));
+        assertThat(store.findAll("tenant", List.of("one", "two", "one", "missing")))
+                .containsOnlyKeys("one", "two");
+        assertThat(store.findAll("tenant", List.of("two")).get("two").providerId()).isEqualTo("provider");
+        assertThat(store.findAll("tenant", List.of())).isEmpty();
+        var trace = new StoreLockTrace(jdbc.getDataSource());
+        var reader = new ExternalStorageRegistrationStore(new ManagedSchemaJdbcTemplate(trace), manager);
+        assertThat(reader.findAll("tenant", List.of("one", "two", "one"))).containsOnlyKeys("one", "two");
+        assertThat(trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql)).hasSize(1)
+                .allSatisfy(sql -> assertThat(sql).contains("s.tenant_id = ?", "s.storage_id in ("));
+        jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE tenant_id = 'tenant' AND storage_id = 'one'");
+        assertThatThrownBy(() -> store.findAll("tenant", List.of("two", "one")))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(503);
+                    assertThat(error.getCode()).isEqualTo("runtime_external_unavailable");
+                });
+        String otherJson = jdbc.queryForObject("SELECT registration_json FROM ma_storage"
+                + " WHERE tenant_id = 'other-tenant' AND storage_id = 'one'", String.class);
+        jdbc.update("UPDATE ma_storage SET registration_json = ? WHERE tenant_id = 'tenant' AND storage_id = 'one'",
+                otherJson);
+        assertThatThrownBy(() -> store.findAll("tenant", List.of("one")))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("external_storage_registration_mismatch");
+                });
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"alias", "tenant", "storage", "json", "revision", "owner", "mount", "retired"})
     public void batchStatesIsolateCorruptOrMismatchedRegistrations(String corruption) {

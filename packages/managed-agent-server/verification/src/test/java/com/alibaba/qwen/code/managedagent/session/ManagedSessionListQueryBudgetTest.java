@@ -33,14 +33,19 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -264,6 +269,104 @@ class ManagedSessionListQueryBudgetTest {
                 Integer.class, tenant)).isZero();
     }
 
+    @Test
+    void externalPackageRootsBatchWorkspaceAndRegistrationLookupsAcrossDirectoriesAndWorkspaces() {
+        Fixture single = new Fixture();
+        String singleTenant = UUID.randomUUID().toString();
+        single.createWorkspace(singleTenant);
+        externalPackageRoot(single, singleTenant, "workspace", ".");
+        single.jdbc.update("UPDATE ma_session SET public_child_agents_version = 1 WHERE tenant_id = ?",
+                singleTenant);
+        single.ledger.reset();
+        var singleWeb = single.service.listWebShellSessions(singleTenant, "actor", null, 50).data();
+        assertThat(singleWeb).hasSize(1);
+        assertThat(singleWeb.getFirst().capabilities().childAgents()).isTrue();
+        long singleWebQueries = single.ledger.total();
+        long singleWebWorkspaceLookups = single.ledger.count(EXTERNAL_WORKSPACE_LOOKUP);
+        int singleWebRegistrationCalls = single.registrationBatchCalls.get();
+        assertThat(singleWebRegistrationCalls).isEqualTo(1);
+        int registrationCallsBeforePublic = single.registrationBatchCalls.get();
+        single.ledger.reset();
+        var singlePublic = single.service.listPublicSessions(singleTenant, "actor", null, 50).data();
+        assertThat(singlePublic).hasSize(1);
+        assertThat(singlePublic.getFirst().capabilities().childAgents()).isTrue();
+        long singlePublicQueries = single.ledger.total();
+        long singlePublicWorkspaceLookups = single.ledger.count(EXTERNAL_WORKSPACE_LOOKUP);
+        int singlePublicRegistrationCalls =
+                single.registrationBatchCalls.get() - registrationCallsBeforePublic;
+        assertThat(singlePublicRegistrationCalls).isEqualTo(1);
+
+        Fixture many = new Fixture();
+        String tenant = UUID.randomUUID().toString();
+        many.createWorkspace(tenant);
+        for (int index = 2; index <= 6; index++) {
+            many.createWorkspace(tenant, "workspace-" + index);
+        }
+        for (int index = 0; index < 5; index++) {
+            externalPackageRoot(many, tenant, "workspace", "dir-" + index);
+        }
+        for (int index = 2; index <= 6; index++) {
+            externalPackageRoot(many, tenant, "workspace-" + index, ".");
+        }
+        many.jdbc.update("UPDATE ma_session SET public_child_agents_version = 1 WHERE tenant_id = ?",
+                tenant);
+
+        int registrationCallsBeforeWeb = many.registrationBatchCalls.get();
+        many.ledger.reset();
+        var web = many.service.listWebShellSessions(tenant, "actor", null, 50).data();
+        assertThat(web).hasSize(10);
+        assertThat(web).allSatisfy(row -> assertThat(row.capabilities().childAgents()).isTrue());
+        assertThat(many.ledger.total()).isEqualTo(singleWebQueries);
+        assertThat(many.ledger.count(EXTERNAL_WORKSPACE_LOOKUP)).isEqualTo(singleWebWorkspaceLookups);
+        assertThat(many.registrationBatchCalls.get() - registrationCallsBeforeWeb)
+                .isEqualTo(singleWebRegistrationCalls);
+
+        int manyRegistrationCallsBeforePublic = many.registrationBatchCalls.get();
+        many.ledger.reset();
+        var publicPage = many.service.listPublicSessions(tenant, "actor", null, 50).data();
+        assertThat(publicPage).hasSize(10);
+        assertThat(publicPage).allSatisfy(row -> assertThat(row.capabilities().childAgents()).isTrue());
+        assertThat(many.ledger.total()).isEqualTo(singlePublicQueries);
+        assertThat(many.ledger.count(EXTERNAL_WORKSPACE_LOOKUP)).isEqualTo(singlePublicWorkspaceLookups);
+        assertThat(many.registrationBatchCalls.get() - manyRegistrationCallsBeforePublic)
+                .isEqualTo(singlePublicRegistrationCalls);
+    }
+
+    @Test
+    void externalPackageRootsStillRequireMatchingProvider() {
+        Fixture fixture = new Fixture();
+        String tenant = UUID.randomUUID().toString();
+        fixture.createWorkspace(tenant);
+        fixture.createWorkspace(tenant, "provider-bad");
+        String allowed = externalPackageRoot(fixture, tenant, "workspace", ".");
+        String mismatched = externalPackageRoot(fixture, tenant, "provider-bad", ".");
+        fixture.jdbc.update("UPDATE ma_session SET public_child_agents_version = 1 WHERE tenant_id = ?",
+                tenant);
+        fixture.wrongProviderWorkspaces.add("provider-bad");
+        fixture.ledger.reset();
+        for (WebShellSession row : fixture.service.listWebShellSessions(tenant, "actor", null, 50).data()) {
+            assertThat(row.capabilities().childAgents())
+                    .isEqualTo(row.sessionId().equals(allowed));
+        }
+        fixture.ledger.reset();
+        for (PublicSession row : fixture.service.listPublicSessions(tenant, "actor", null, 50).data()) {
+            assertThat(row.capabilities().childAgents()).isEqualTo(row.id().equals(allowed));
+            assertThat(row.id()).isIn(allowed, mismatched);
+        }
+    }
+
+    private static final String EXTERNAL_WORKSPACE_LOOKUP =
+            "from ma_workspace where tenant_id = ? and workspace_kind = 'root' and state = 'active' and (";
+
+    private static String externalPackageRoot(Fixture fixture, String tenant,
+            String workspaceId, String cwd) {
+        String sessionId = fixture.createWorkspaceSession(tenant, "qwen-code", workspaceId, cwd);
+        fixture.jdbc.update("UPDATE ma_request_receipt SET operation = ? WHERE namespace = 'SESSION_CREATE_ACTOR'"
+                        + " AND tenant_id = ? AND session_id = ? AND state = 'COMPLETED'",
+                SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION, tenant, sessionId);
+        return sessionId;
+    }
+
     private static Map<String, Object> shellDefinition() {
         return Map.of(
                 "model", Map.of(),
@@ -401,6 +504,14 @@ class ManagedSessionListQueryBudgetTest {
         final ManagedAgentStore store;
         final ManagedAgentService service;
         final HarnessConnector harness = mock(HarnessConnector.class);
+        final AtomicInteger registrationBatchCalls = new AtomicInteger();
+        final Set<String> wrongProviderWorkspaces = new HashSet<>();
+
+        private RegisteredExternalStorage registration(String workspaceId) {
+            return new RegisteredExternalStorage(
+                    wrongProviderWorkspaces.contains(workspaceId) ? "other" : "provider",
+                    "physical", 1, workspaceId, "/alias", "/mount", null, "workspace");
+        }
 
         Fixture() {
             JdbcDataSource raw = new JdbcDataSource();
@@ -419,9 +530,17 @@ class ManagedSessionListQueryBudgetTest {
             properties.getRuntimeBroker().setExternalProviderId("provider");
             properties.setDefinitionToolProfiles(List.of("hosted-workspace-shell/1", "hosted-workspace-files/1"));
             ExternalStorageRegistrationStore registrations = mock(ExternalStorageRegistrationStore.class);
-            when(registrations.find(anyString(), anyString())).thenReturn(Optional.of(
-                    new RegisteredExternalStorage("provider", "physical", 1,
-                            "workspace", "/alias", "/mount", null, "workspace")));
+            when(registrations.find(anyString(), anyString())).thenAnswer(call ->
+                    Optional.of(registration(call.getArgument(1))));
+            when(registrations.findAll(anyString(), any())).thenAnswer(call -> {
+                registrationBatchCalls.incrementAndGet();
+                Collection<String> ids = call.getArgument(1);
+                Map<String, RegisteredExternalStorage> found = new HashMap<>();
+                for (String id : ids) {
+                    found.put(id, registration(id));
+                }
+                return found;
+            });
             ReflectionTestUtils.setField(registry, "properties", properties);
             ReflectionTestUtils.setField(registry, "externalRegistrations", registrations);
             ReflectionTestUtils.setField(registry, "externalPackageChildrenActivation",
@@ -438,13 +557,18 @@ class ManagedSessionListQueryBudgetTest {
         }
 
         void createWorkspace(String tenant) {
+            createWorkspace(tenant, "workspace");
+        }
+
+        void createWorkspace(String tenant, String workspaceId) {
             jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
-                    + " display_name, config_ref, policy_ref, state) VALUES (?, 'workspace', 1, 'storage',"
+                    + " display_name, config_ref, policy_ref, state) VALUES (?, ?, 1, ?,"
                     + " 'Workspace', ?, ?, 'ACTIVE')",
-                    tenant, WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
+                    tenant, workspaceId, workspaceId,
+                    WorkspaceExecutionProfile.CONFIG_REF, WorkspaceExecutionProfile.POLICY_REF);
             jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
-                    + " VALUES (?, 'workspace', ?, 'OPERATOR')",
-                    tenant, "actor".getBytes(StandardCharsets.UTF_8));
+                    + " VALUES (?, ?, ?, 'OPERATOR')",
+                    tenant, workspaceId, "actor".getBytes(StandardCharsets.UTF_8));
         }
 
         String createDefinition(String tenant, String agentId, Map<String, Object> body) throws Exception {
@@ -457,13 +581,17 @@ class ManagedSessionListQueryBudgetTest {
         }
 
         String createWorkspaceSession(String tenant, String agentId) {
+            return createWorkspaceSession(tenant, agentId, "workspace", ".");
+        }
+
+        String createWorkspaceSession(String tenant, String agentId, String workspaceId, String cwd) {
             return tx.execute(status -> store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
                     .tenantId(tenant)
                     .actorId("actor")
                     .idempotencyKey("sess-" + UUID.randomUUID())
                     .requestDigest("digest")
                     .agentId(agentId)
-                    .selection(new WorkspaceSelection("workspace", "."))
+                    .selection(new WorkspaceSelection(workspaceId, cwd))
                     .build())).sessionId();
         }
 

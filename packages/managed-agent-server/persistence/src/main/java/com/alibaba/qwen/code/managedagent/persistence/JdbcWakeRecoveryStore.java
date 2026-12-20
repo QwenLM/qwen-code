@@ -230,7 +230,7 @@ public class JdbcWakeRecoveryStore
                                 row.getLong("first_sequence"), row.getLong("last_sequence"), row.getInt("event_count"),
                                 row.getString("record_encoding"), row.getBytes("record_bytes"),
                                 row.getLong("byte_length"), row.getString("record_digest")),
-                        candidate.tenantId(), candidate.sessionId(), revision, candidate.journalRevision(), batchLimit);
+                        candidate.tenantId(), candidate.sessionId(), revision, revision + batchLimit, batchLimit);
                 if (page.size() != batchLimit) {
                     throw corrupt();
                 }

@@ -87,7 +87,6 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1676,7 +1675,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                 : List.of();
         Set<String> externalPackageAdmissions = rootChildCandidates.isEmpty()
                 ? Set.of() : store.externalPackageChildAdmissions(tenantId, rootChildCandidates);
-        Map<ContextBinding, Boolean> externalPackageAllowed = new HashMap<>();
+        Map<ContextBinding, Boolean> externalPackageAllowed =
+                externalPackageAllowed(sessions, externalPackageAdmissions);
         return sessions.stream()
                 .map(session -> publicSession(session,
                         activeTurns.get(session.sessionId()),
@@ -1869,7 +1869,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                 : List.of();
         Set<String> externalPackageAdmissions = externalPackageCandidateIds.isEmpty()
                 ? Set.of() : store.externalPackageChildAdmissions(tenantId, externalPackageCandidateIds);
-        Map<ContextBinding, Boolean> externalPackageAllowed = new HashMap<>();
+        Map<ContextBinding, Boolean> externalPackageAllowed =
+                externalPackageAllowed(sessions, externalPackageAdmissions);
         List<SessionRecord> planModeCandidates = planModeEligible.stream()
                 .filter(session -> !(session.publicChildAgentsVersion() == 1
                         && childLineages.containsKey(session.sessionId())))
@@ -2018,8 +2019,21 @@ public class ManagedAgentService implements UserMessagePolicy {
         return session.deletedAt() == null && ready(worktree) && publicChildAgentsSupported
                 && !childSession
                 && (!externalPackageChildAdmission
-                        || externalPackageAllowed.computeIfAbsent(
-                                session.workspace(), workspaces::externalPackageChildrenAllowed));
+                        || Boolean.TRUE.equals(externalPackageAllowed.get(session.workspace())));
+    }
+
+    private Map<ContextBinding, Boolean> externalPackageAllowed(
+            List<SessionRecord> sessions, Set<String> admissions) {
+        if (admissions.isEmpty()) {
+            return Map.of();
+        }
+        Set<ContextBinding> bindings = sessions.stream()
+                .filter(session -> admissions.contains(session.sessionId()))
+                .map(SessionRecord::workspace)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        return bindings.isEmpty() ? Map.of()
+                : workspaces.externalPackageChildrenAllowed(bindings);
     }
 
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {

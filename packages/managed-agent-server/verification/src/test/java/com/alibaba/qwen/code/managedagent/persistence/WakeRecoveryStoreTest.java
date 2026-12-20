@@ -525,7 +525,10 @@ public class WakeRecoveryStoreTest {
     private static final class CountingJdbcTemplate extends ManagedSchemaJdbcTemplate {
         private final List<Long> revisions = new ArrayList<>();
         private final List<Long> contentRevisions = new ArrayList<>();
+        private final List<Long> contentUpperBounds = new ArrayList<>();
+        private final List<Long> contentRows = new ArrayList<>();
         private final List<Integer> contentLimits = new ArrayList<>();
+        private Runnable beforeContentQuery;
 
         private CountingJdbcTemplate(DataSource source) {
             super(source);
@@ -537,7 +540,18 @@ public class WakeRecoveryStoreTest {
                 revisions.add((Long) arguments[2]);
                 if (sql.contains("record_bytes")) {
                     contentRevisions.add((Long) arguments[2]);
+                    contentUpperBounds.add((Long) arguments[3]);
                     contentLimits.add((Integer) arguments[4]);
+                    if (beforeContentQuery != null) {
+                        Runnable action = beforeContentQuery;
+                        beforeContentQuery = null;
+                        action.run();
+                    }
+                    return super.query(sql, (result, row) -> {
+                        T mapped = mapper.mapRow(result, row);
+                        contentRows.add(result.getLong("journal_revision"));
+                        return mapped;
+                    }, arguments);
                 }
             }
             return super.query(sql, mapper, arguments);
@@ -770,6 +784,39 @@ public class WakeRecoveryStoreTest {
         // then rev 2 (5 MiB) + rev 3 (small) fit together in one 2-row batch.
         assertThat(reads.contentRevisions).containsExactly(0L, 1L);
         assertThat(reads.contentLimits).containsExactly(1, 2);
+    }
+
+    @Test
+    void retirementGapRefusesStaleProofWithoutFetchingUnbudgetedLaterRows() {
+        for (int index = 0; index < 32; index++) {
+            append("model.attempt", "turn-" + index, null);
+        }
+        jdbc.update("UPDATE ma_session_head SET journal_revision = 132 WHERE session_id = 'session'");
+        var reads = new CountingJdbcTemplate(jdbc.getDataSource());
+        store = new JdbcWakeRecoveryStore(reads);
+        reads.beforeContentQuery = () -> {
+            jdbc.update("DELETE FROM ma_session_journal_tx WHERE tenant_id = 'tenant'"
+                    + " AND session_id = 'session' AND journal_revision <= 100");
+            for (long revision = 101; revision <= 132; revision++) {
+                byte[] bytes = revision <= 102
+                        ? "x".repeat(5 * 1024 * 1024).getBytes(StandardCharsets.UTF_8)
+                        : new byte[] {'x'};
+                jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id,"
+                                + " journal_revision, command_ref, transaction_id, operation, command_id,"
+                                + " content_digest, first_sequence, last_sequence, event_count, writer_generation,"
+                                + " writer_id, writer_token_hash, activation_epoch, record_encoding, record_bytes,"
+                                + " byte_length, record_digest, gmt_create) VALUES ('tenant', 'workspace', 'session',"
+                                + " ?, ?, ?, 'fixture', ?, ?, 0, 0, 0, 1, 'writer', ?, 0, 'identity', ?, ?, ?, 1)",
+                        revision, ManagedIdentityRefs.commandRef("fixture", "gap-" + revision),
+                        "tx-gap-" + revision, "command-gap-" + revision, "a".repeat(64), "b".repeat(64),
+                        bytes, bytes.length, DigestUtils.sha256Hex(bytes));
+            }
+        };
+
+        assertThatThrownBy(() -> store.hasPendingInput(candidate()))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(reads.contentUpperBounds).containsExactly(32L);
+        assertThat(reads.contentRows).isEmpty();
     }
 
     private void append(String kind, String turn, String source) {

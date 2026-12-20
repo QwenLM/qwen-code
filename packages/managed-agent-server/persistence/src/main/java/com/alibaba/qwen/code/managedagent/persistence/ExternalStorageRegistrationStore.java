@@ -32,6 +32,7 @@ import java.util.Set;
 @Component
 public final class ExternalStorageRegistrationStore implements ExternalStorageRegistry {
     private static final ReceiptNamespace NAMESPACE = ReceiptNamespace.EXTERNAL_STORAGE;
+    private static final int LOOKUP_BATCH = 500;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     // Strict parsing (duplicate/unknown/trailing rejection) lives at the controller
@@ -224,6 +225,71 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
         if (rows.isEmpty()) {
             return Optional.empty();
         }
+        return Optional.of(validateRegistration(tenant, tenantWorkspaceId, rows));
+    }
+
+    /**
+     * Batch form of {@link #find(String, String)} with the same validation and
+     * failure semantics so one read can serve every external binding on a page.
+     */
+    public Map<String, RegisteredExternalStorage> findAll(String tenant,
+            Collection<String> tenantWorkspaceIds) {
+        if (tenant == null || tenant.isEmpty()) {
+            throw new RuntimeBrokerException(400,
+                    "invalid_external_storage_registration",
+                    "Invalid external storage registration lookup.", false);
+        }
+        List<String> ids = tenantWorkspaceIds == null ? List.of()
+                : tenantWorkspaceIds.stream().distinct().toList();
+        for (String id : ids) {
+            if (id == null || id.isEmpty()) {
+                throw new RuntimeBrokerException(400,
+                        "invalid_external_storage_registration",
+                        "Invalid external storage registration lookup.", false);
+            }
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, RegisteredExternalStorage> result = new HashMap<>();
+        for (int from = 0; from < ids.size(); from += LOOKUP_BATCH) {
+            List<String> batch = ids.subList(from, Math.min(ids.size(), from + LOOKUP_BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() + 1);
+            arguments.add(tenant);
+            arguments.addAll(batch);
+            List<Map<String, Object>> rows;
+            try {
+                rows = jdbc.queryForList(
+                        "SELECT s.storage_id, s.registration_json, s.registration_revision,"
+                                + " s.physical_id, s.storage_kind, o.mount_root"
+                                + " FROM ma_storage s JOIN ma_storage_owner o"
+                                + " ON o.physical_id = s.physical_id"
+                                + " WHERE s.tenant_id = ? AND s.storage_id IN ("
+                                + String.join(",", Collections.nCopies(batch.size(), "?"))
+                                + ") AND s.storage_kind IN ('EXTERNAL', 'EPHEMERAL')"
+                                + " AND s.registration_state = 'REGISTERED'",
+                        arguments.toArray());
+            } catch (RuntimeException failure) {
+                throw unavailable();
+            }
+            Map<String, List<Map<String, Object>>> grouped = new HashMap<>();
+            for (Map<String, Object> row : rows) {
+                if (row.get("storage_id") instanceof String storageId) {
+                    grouped.computeIfAbsent(storageId, ignored -> new ArrayList<>()).add(row);
+                }
+            }
+            for (String id : batch) {
+                List<Map<String, Object>> matches = grouped.get(id);
+                if (matches != null && !matches.isEmpty()) {
+                    result.put(id, validateRegistration(tenant, id, matches));
+                }
+            }
+        }
+        return result;
+    }
+
+    private static RegisteredExternalStorage validateRegistration(String tenant,
+            String tenantWorkspaceId, List<Map<String, Object>> rows) {
         if (rows.size() != 1) {
             throw registrationMismatch();
         }
@@ -249,7 +315,7 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 || !registration.mountRoot().equals(row.get("mount_root"))) {
             throw registrationMismatch();
         }
-        return Optional.of(registration);
+        return registration;
     }
 
     /**
