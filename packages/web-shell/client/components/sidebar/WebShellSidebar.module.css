@@ -2497,6 +2497,12 @@ button.livePendingSession:hover {
   padding-block: 2px 6px;
 }
 
+.sidebar.mobileOpen .sessionRowTwoLine .sessionWorktreeBadge {
+  flex: 1 1 5em;
+  min-width: 0;
+  max-width: max-content;
+}
+
 .sessionRow.detailedRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;

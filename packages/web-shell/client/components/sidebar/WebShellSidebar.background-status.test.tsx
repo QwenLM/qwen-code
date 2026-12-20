@@ -171,7 +171,7 @@ describe('WebShellSidebar background status readability', () => {
     });
   });
 
-  it('renders a non-hover dual-channel BG tag for background-only rows in both desktop and mobile', async () => {
+  it('keeps the desktop BG tag but names only the status icon on mobile', async () => {
     const bgSession = {
       sessionId: 'bg-only-1',
       workspaceCwd: '/tmp/project',
@@ -216,16 +216,18 @@ describe('WebShellSidebar background status readability', () => {
       'zh-CN',
     );
     await flushSidebar();
-    const zhTag = findRow('PR Watch Background')?.querySelector(
-      '[data-web-shell-session-background-tag="background-only"]',
-    );
-    expect(zhTag?.textContent).toBe('后台');
-    expect(zhTag?.getAttribute('aria-label')).toBe(
-      '主对话空闲 · 后台任务运行中',
-    );
+    const mobileRow = findRow('PR Watch Background');
+    expect(
+      mobileRow?.querySelector('[data-web-shell-session-background-tag]'),
+    ).toBeNull();
+    expect(
+      mobileRow
+        ?.querySelector('[data-web-shell-session-status-icon="background"]')
+        ?.getAttribute('aria-label'),
+    ).toBe('主对话空闲 · 后台任务运行中');
   });
 
-  it('surfaces a secondary +BG tag for concurrent active prompt + background work on touch/mobile without hiding approval attention', async () => {
+  it('surfaces a secondary terminal icon for concurrent active prompt + background work on touch/mobile without hiding approval attention', async () => {
     setTouchMedia(true);
     const concurrentSession = {
       sessionId: 'concurrent-1',
@@ -258,7 +260,11 @@ describe('WebShellSidebar background status readability', () => {
     const concurrentTag = concurrentRow?.querySelector(
       '[data-web-shell-session-background-tag="concurrent"]',
     );
-    expect(concurrentTag?.textContent).toBe('+BG');
+    expect(concurrentTag?.textContent).toBe('');
+    expect(concurrentTag?.querySelector('svg')).toBeTruthy();
+    expect(concurrentTag?.getAttribute('aria-label')).toBe(
+      'Background tasks also running',
+    );
 
     const approvalRow = findRow('Needs Approval BG');
     expect(

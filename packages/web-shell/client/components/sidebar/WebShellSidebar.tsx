@@ -7544,7 +7544,7 @@ export function WebShellSidebar({
         statusIconKind,
         showUnread,
         secondaryStatusBadge,
-        dotLabel,
+        dotLabel: statusLabel,
       } = deriveSidebarRowStatus(session, completedUnread, liveStarting, t);
       const bgStatus = classifySessionBackgroundState(session);
       const bgTagVariant = getSidebarBackgroundTagVariant({
@@ -7556,8 +7556,13 @@ export function WebShellSidebar({
         ),
         liveStarting,
       });
-      // The tag next to the title already names background work; keeping main's
-      // background-kind secondary pill too would label the same row twice.
+      const backgroundIconOnly =
+        mobileOpen && bgTagVariant === 'background-only';
+      const dotLabel = backgroundIconOnly
+        ? t('bgStatus.sidebar.bgOnlyAria')
+        : statusLabel;
+      const trailingTag = backgroundIconOnly ? null : bgTagVariant;
+      // Either the leading icon or the trailing tag already names background work.
       const rowSecondaryStatusBadge =
         bgTagVariant && secondaryStatusBadge?.kind === 'background'
           ? undefined
@@ -7626,7 +7631,7 @@ export function WebShellSidebar({
       // stack badges move to the second line, leaving only the tree toggle and
       // background tag adjacent to the slot.
       const reserveActionsWidth =
-        Boolean(bgTagVariant) ||
+        Boolean(trailingTag) ||
         (details
           ? Boolean(tree && tree.childCount > 0)
           : hasPrBadge ||
@@ -7729,7 +7734,12 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
-              {bgTagVariant && <SessionBackgroundTag variant={bgTagVariant} />}
+              {trailingTag && (
+                <SessionBackgroundTag
+                  variant={trailingTag}
+                  iconOnly={Boolean(mobileOpen)}
+                />
+              )}
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}
@@ -7992,6 +8002,7 @@ export function WebShellSidebar({
       sessionActionItems,
       inlineActionItems,
       isTouchActions,
+      mobileOpen,
       useActionSheet,
       isUltraNarrowHost,
       actionSheetTarget?.identity,
