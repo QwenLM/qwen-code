@@ -1101,6 +1101,7 @@ const {
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
       latestModelPicker: undefined as WebShellModelPickerOptions | undefined,
+      connectionOverride: undefined as typeof mockConnection | undefined,
       latestArtifactCustomization: undefined as
         | WebShellArtifactCustomization
         | undefined,
@@ -1596,7 +1597,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
       clientId?: string;
     }) => (clientId?.startsWith('side-task:') ? null : children),
     useActions: () => mockSessionActions,
-    useConnection: () => mockConnection,
+    useConnection: () => testState.connectionOverride ?? mockConnection,
     useDaemonSessionOwnerGuard: () => ownerGuard,
     useDaemonFollowupSuggestion: (options?: {
       onAccept?: (suggestion: string) => void;
@@ -4528,6 +4529,7 @@ beforeEach(() => {
       removeEventListener: vi.fn(),
     })),
   });
+  testState.connectionOverride = undefined;
   mockConnection.sessionId = 'session-1';
   mockConnection.clientId = 'client-1';
   mockConnection.sessionContext = undefined;

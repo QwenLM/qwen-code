@@ -71,6 +71,94 @@ describe('session-model-persistence', () => {
     ).toBeUndefined();
   });
 
+  it('matches runtime selectors and rejects runtime/non-runtime mismatches', () => {
+    const runtimeOption = {
+      modelId: '$runtime|openai|rt',
+      model: {
+        id: 'rt',
+        authType: 'openai',
+        isRuntimeModel: true,
+        label: 'rt',
+        registryBaseUrl: 'https://ignored.test/v1',
+      },
+    };
+    expect(
+      projectModelHistory(
+        [{ modelId: 'rt', authType: 'openai', isRuntime: true }],
+        [runtimeOption],
+      ),
+    ).toEqual([{ at: undefined, name: 'rt', id: '$runtime|openai|rt' }]);
+    expect(
+      projectModelHistory(
+        [{ modelId: 'rt', authType: 'openai' }],
+        [runtimeOption],
+      )[0],
+    ).toMatchObject({ id: undefined, name: undefined });
+    expect(
+      projectModelHistory(
+        [{ modelId: 'rt', authType: 'openai', isRuntime: true }],
+        [
+          {
+            ...runtimeOption,
+            model: {
+              ...runtimeOption.model,
+              isRuntimeModel: false,
+              registryBaseUrl: 'https://other.test/v1',
+            },
+          },
+        ],
+      )[0],
+    ).toMatchObject({ id: undefined, name: undefined });
+    expect(
+      projectModelHistory(
+        [{ modelId: 'rt', authType: 'openai' }],
+        [
+          {
+            modelId: '$runtime|openai|rt',
+            model: {
+              id: 'rt',
+              authType: 'openai',
+              isRuntimeModel: true,
+              label: 'rt',
+            },
+          },
+        ],
+      )[0],
+    ).toMatchObject({ id: undefined, name: undefined });
+  });
+
+  it('forwards timestamps and trims padded catalog labels', () => {
+    const at = '2026-01-02T03:04:05.000Z';
+    const history = projectModelHistory(
+      [
+        { modelId: 'model-a', authType: 'openai', at },
+        { modelId: 'model-b', authType: 'openai' },
+      ],
+      [
+        {
+          modelId: 'qwen-route:a',
+          model: {
+            id: 'model-a',
+            authType: 'openai',
+            label: '  qwen:latest  ',
+          },
+        },
+        {
+          modelId: 'qwen-route:b',
+          model: {
+            id: 'model-b',
+            authType: 'openai',
+            label: '  qwen:latest  ',
+          },
+        },
+      ],
+    );
+    expect(history).toEqual([
+      { at, name: 'qwen:latest', id: 'qwen-route:a' },
+      { at: undefined, name: 'qwen:latest', id: 'qwen-route:b' },
+    ]);
+  });
+
   it('shows route and tag separators but strips address-like catalog labels', () => {
     const safeNames = [
       'openai/gpt-4o',
@@ -88,6 +176,16 @@ describe('session-model-persistence', () => {
       '[ModelStudio Token Plan] qwen3.8-max',
       '[OpenRouter] openai/gpt-4o',
       '[Grok] grok-4',
+      'codellama:7b',
+      'mistral-small:latest',
+      'vicuna:latest',
+      'dolphin-mixtral:latest',
+      'wizardcoder:latest',
+      'qwq:latest',
+      'starcoder:latest',
+      'orca-mini:latest',
+      'solar:latest',
+      'Ollama (llama3.1:8b)',
     ];
     const modelIds = [
       ...safeNames,
@@ -119,6 +217,10 @@ describe('session-model-persistence', () => {
       '10.0.0.1',
       '10.0.0.1/v1',
       '2001:db8::abcd',
+      '0177.0.0.1',
+      'registry/api/v1',
+      's3:bucket',
+      'ip6:host',
       'my.registry.example/v1',
       'host.docker.internal/v1',
       'api.secret.example',

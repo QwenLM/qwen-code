@@ -51,6 +51,36 @@ describe('session model history recording', () => {
     } as unknown as Config;
   }
 
+  it('restores model history from a full-record resume payload', () => {
+    const config = makeConfig();
+    config.getResumedSessionData = () =>
+      ({
+        conversation: {
+          messages: [
+            {
+              uuid: 'model-1',
+              parentUuid: null,
+              sessionId: SESSION_ID,
+              timestamp: '2026-06-27T00:00:00.000Z',
+              type: 'system',
+              subtype: 'session_model',
+              cwd: root,
+              version: '1.0.0',
+              systemPayload: {
+                modelId: 'qwen3-coder-plus',
+                authType: 'openai',
+              },
+            },
+          ],
+        },
+        lastCompletedUuid: 'model-1',
+      }) as unknown as ReturnType<Config['getResumedSessionData']>;
+    const recorder = new ChatRecordingService(config, undefined, false);
+    expect(recorder.getModelHistory().map((row) => row.modelId)).toEqual([
+      'qwen3-coder-plus',
+    ]);
+  });
+
   it('drops abandoned model-history bindings and reattaches the live model on tool branch restore', async () => {
     const config = makeConfig();
     const recorder = new ChatRecordingService(config, undefined, false);

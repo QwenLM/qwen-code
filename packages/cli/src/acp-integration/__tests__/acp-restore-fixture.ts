@@ -159,6 +159,70 @@ afterEach(() => {
   stdoutDestroySpy.mockRestore();
 });
 
+function restoreModelHistoryFromMessages(messages: unknown[] = []): Array<{
+  modelId: string;
+  authType: string;
+  baseUrl?: string;
+  isRuntime?: boolean;
+  at?: string;
+}> {
+  const history: Array<{
+    modelId: string;
+    authType: string;
+    baseUrl?: string;
+    isRuntime?: boolean;
+    at?: string;
+  }> = [];
+  const add = (payload: unknown, at?: string) => {
+    if (!payload || typeof payload !== 'object') return;
+    const value = payload as Record<string, unknown>;
+    if (typeof value['modelId'] !== 'string' || !value['modelId'].trim())
+      return;
+    if (typeof value['authType'] !== 'string' || !value['authType'].trim())
+      return;
+    if (value['baseUrl'] !== undefined && typeof value['baseUrl'] !== 'string')
+      return;
+    if (
+      value['isRuntime'] !== undefined &&
+      typeof value['isRuntime'] !== 'boolean'
+    )
+      return;
+    const entry = {
+      modelId: value['modelId'],
+      authType: value['authType'],
+      ...(typeof value['baseUrl'] === 'string'
+        ? { baseUrl: value['baseUrl'] }
+        : {}),
+      ...(value['isRuntime'] === true ? { isRuntime: true } : {}),
+      ...(at ? { at } : {}),
+    };
+    const last = history[history.length - 1];
+    if (
+      last &&
+      last.modelId === entry.modelId &&
+      last.authType === entry.authType &&
+      (last.baseUrl ?? '') === (entry.baseUrl ?? '') &&
+      Boolean(last.isRuntime) === Boolean(entry.isRuntime)
+    ) {
+      return;
+    }
+    history.push(entry);
+    if (history.length > 20) history.shift();
+  };
+  for (const raw of messages) {
+    if (!raw || typeof raw !== 'object') continue;
+    const message = raw as Record<string, unknown>;
+    if (message['subtype'] !== 'session_model') continue;
+    const at =
+      typeof message['timestamp'] === 'string'
+        ? message['timestamp']
+        : undefined;
+    add(message['previousSessionModel'], at);
+    add(message['systemPayload'], at);
+  }
+  return history;
+}
+
 function makeRestoreInnerConfig(
   opts: {
     resumedConversation?: { messages: unknown[] };
@@ -176,6 +240,9 @@ function makeRestoreInnerConfig(
   };
   let approvalMode = ApprovalMode.DEFAULT;
   let prePlanMode: ApprovalMode | undefined;
+  const modelHistory = restoreModelHistoryFromMessages(
+    opts.resumedConversation?.messages,
+  );
   const recording = {
     rebuildTurnBoundaries: vi.fn(),
     flush: vi.fn().mockResolvedValue(undefined),
@@ -183,6 +250,7 @@ function makeRestoreInnerConfig(
     close: vi.fn().mockResolvedValue(undefined),
     hasWriteOwnership: vi.fn().mockReturnValue(false),
     recordSessionModel: vi.fn().mockResolvedValue(true),
+    getModelHistory: vi.fn().mockReturnValue(modelHistory),
     recordSessionApprovalMode: vi.fn().mockResolvedValue(true),
     runWithWriteBarrier: vi.fn(
       async <T>(operation: () => Promise<T>): Promise<T> => operation(),
@@ -367,6 +435,9 @@ function bindRestoreMocks(opts: {
   const innerConfig = makeRestoreInnerConfig({
     resumedConversation: opts.resumedConversation,
   });
+  const modelHistory = restoreModelHistoryFromMessages(
+    opts.resumedConversation?.messages,
+  );
   mockRenderPreparedGoalUpdate.mockImplementation(async () => {
     if (opts.recoveredGoalError) throw opts.recoveredGoalError;
     return {
@@ -408,6 +479,7 @@ function bindRestoreMocks(opts: {
             ...(lastSessionModel?.['systemPayload']
               ? { sessionModel: lastSessionModel['systemPayload'] }
               : {}),
+            ...(modelHistory.length ? { modelHistory } : {}),
             ...(lastSessionApprovalMode?.['systemPayload']
               ? {
                   sessionApprovalMode: lastSessionApprovalMode['systemPayload'],

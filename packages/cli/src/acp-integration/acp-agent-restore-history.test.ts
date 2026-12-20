@@ -1415,4 +1415,52 @@ describe('QwenAgent loadSession / resumeSession', () => {
     mockConnectionState.resolve();
     await agentPromise;
   });
+  it('loadSession projects restored model history into models metadata', async () => {
+    const at = '2026-07-16T01:02:03.000Z';
+    const innerConfig = bindRestoreMocks({
+      sessionExists: true,
+      resumedConversation: {
+        messages: [
+          {
+            uuid: 'model-1',
+            parentUuid: null,
+            sessionId: 'persisted-1',
+            timestamp: at,
+            type: 'system',
+            subtype: 'session_model',
+            cwd: '/tmp',
+            version: 'test',
+            systemPayload: { modelId: 'restored-model', authType: 'openai' },
+          },
+        ],
+      },
+    });
+    innerConfig.getAllConfiguredModels.mockReturnValue([
+      {
+        id: 'restored-model',
+        label: 'Restored Model',
+        authType: 'openai',
+      },
+    ]);
+    const { agent, agentPromise } = await spawnAgent();
+
+    const response = (await agent.loadSession({
+      cwd: '/tmp',
+      sessionId: 'persisted-1',
+      mcpServers: [],
+    })) as {
+      models?: { _meta?: { modelHistory?: unknown } };
+    };
+
+    expect(response.models?._meta?.modelHistory).toEqual([
+      {
+        at,
+        name: 'Restored Model',
+        id: 'restored-model(openai)',
+      },
+    ]);
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
 });

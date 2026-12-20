@@ -11,6 +11,46 @@ import {
 } from './test/app-fixture';
 
 describe('composer selection receipts', () => {
+  function setupSwitchBackHistory() {
+    mockConnection.sessionId = 'session-1';
+    mockConnection.currentModel = 'qwen';
+    mockConnection.status = 'connected';
+    mockConnection.models = [
+      { id: 'qwen-route:prev', label: 'Previous' },
+      { id: 'qwen', label: 'Current' },
+    ];
+    mockConnection.context = {
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      state: {
+        models: {
+          currentModelId: 'qwen',
+          availableModels: [
+            { modelId: 'qwen-route:prev', name: 'Previous' },
+            { modelId: 'qwen', name: 'Current' },
+          ],
+          _meta: {
+            modelHistory: [
+              { id: 'qwen-route:prev', name: 'Previous' },
+              { id: 'qwen', name: 'Current' },
+            ],
+          },
+        },
+      },
+    };
+  }
+
+  function reactOnClick(element: Element): (() => void) | undefined {
+    const key = Object.keys(element).find((name) =>
+      name.startsWith('__reactProps'),
+    );
+    if (!key) return undefined;
+    const props = (
+      element as unknown as Record<string, { onClick?: () => void }>
+    )[key];
+    return props?.onClick;
+  }
   it.each(['setModel', 'setReasoningEffort'] as const)(
     'confirms %s only for successful writes by the current owner',
     async (action) => {
@@ -204,5 +244,75 @@ describe('composer selection receipts', () => {
       { persistDefault: false },
     );
     mockConnection.catchingUp = false;
+  });
+
+  it('ignores a switch-back click from a superseded connection render', async () => {
+    setupSwitchBackHistory();
+    const { container, rerender } = renderApp();
+    await flush();
+    const switchBack = container
+      .querySelector('[data-testid="session-model-history"]')!
+      .querySelectorAll('button')[1]!;
+    const staleClick = reactOnClick(switchBack);
+    expect(staleClick).toBeTypeOf('function');
+    testState.connectionOverride = {
+      ...mockConnection,
+      sessionId: 'session-2',
+      currentModel: 'other-model',
+      context: {
+        ...mockConnection.context!,
+        sessionId: 'session-2',
+      },
+    };
+    rerender();
+    await flush();
+    await act(async () => {
+      staleClick?.();
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.setModel).not.toHaveBeenCalled();
+  });
+
+  it('disables switch-back for disconnected, refreshing, and errored catalogs', async () => {
+    setupSwitchBackHistory();
+    mockConnection.capabilities.features = ['workspace_model_reload'];
+    const { container, rerender } = renderApp();
+    await flush();
+    const switchBack = () =>
+      container
+        .querySelector('[data-testid="session-model-history"]')
+        ?.querySelectorAll('button')[1] as HTMLButtonElement | undefined;
+    expect(switchBack()?.disabled).toBe(false);
+    const refresh = (
+      testState.latestChatEditorProps as unknown as
+        | { modelRefresh?: { refresh?: () => Promise<void> } }
+        | null
+        | undefined
+    )?.modelRefresh?.refresh;
+    expect(refresh).toBeTypeOf('function');
+    const pending = deferred<void>();
+    mockSessionActions.refreshModels.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      void refresh?.();
+      await Promise.resolve();
+    });
+    expect(switchBack()?.disabled).toBe(true);
+    await act(async () => {
+      pending.resolve();
+      await flush();
+    });
+    expect(switchBack()?.disabled).toBe(false);
+    mockSessionActions.refreshModels.mockRejectedValueOnce(
+      new Error('refresh failed'),
+    );
+    await act(async () => {
+      await refresh?.();
+      await flush();
+    });
+    expect(switchBack()?.disabled).toBe(true);
+    mockConnection.status = 'connecting';
+    rerender();
+    await flush();
+    expect(switchBack()?.disabled).toBe(true);
   });
 });

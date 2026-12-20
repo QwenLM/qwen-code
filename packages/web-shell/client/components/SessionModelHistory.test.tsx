@@ -168,21 +168,48 @@ it('caps the timeline at the latest 20 rows', () => {
   expect(container.querySelectorAll('li')).toHaveLength(20);
 });
 
-it('keeps preset-generated labels and common tags visible', () => {
+it('keeps preset-generated labels, bare model tags, and parenthetical tags visible', () => {
   const models = [
     { id: 'deepseek', label: '[DeepSeek] deepseek-chat' },
     { id: 'latest', label: 'qwen2.5:latest' },
     { id: 'tag', label: 'ollama/llama3:8b' },
+    { id: 'codellama', label: 'codellama:7b' },
+    { id: 'mistral', label: 'mistral-small:latest' },
+    { id: 'ollama-paren', label: 'Ollama (llama3.1:8b)' },
   ];
-  daemon(models, 's', 'tag', false, [
-    { id: 'deepseek' },
-    { id: 'latest' },
-    { id: 'tag' },
-  ]);
-  expect(toggle().textContent).toContain('qwen2.5:latest → ollama/llama3:8b');
+  daemon(
+    models,
+    's',
+    'ollama-paren',
+    false,
+    models.map(({ id }) => ({ id })),
+  );
+  expect(toggle().textContent).toContain(
+    'mistral-small:latest → Ollama (llama3.1:8b)',
+  );
   act(() => toggle().click());
-  expect(container.querySelectorAll('li')).toHaveLength(3);
+  expect(container.querySelectorAll('li')).toHaveLength(models.length);
   expect(container.textContent).toContain('[DeepSeek] deepseek-chat');
+  expect(container.textContent).toContain('codellama:7b');
+  expect(container.textContent).toContain('Ollama (llama3.1:8b)');
+});
+
+it('renders one time element only for parseable history timestamps', () => {
+  const models = [
+    { id: 'a', label: 'Model A' },
+    { id: 'b', label: 'Model B' },
+  ];
+  const valid = '2026-01-02T03:04:05.000Z';
+  daemon(models, 's', 'b', false, [
+    { id: 'a', at: valid },
+    { id: 'b', at: 'not-a-date' },
+  ]);
+  act(() => toggle().click());
+  const times = container.querySelectorAll('time');
+  expect(times).toHaveLength(1);
+  expect(times[0].textContent).toBe(
+    new Date(Date.parse(valid)).toLocaleString(),
+  );
 });
 
 it('uses only contiguous Managed revisions from this session and deduplicates replay', () => {

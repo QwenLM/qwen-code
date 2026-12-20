@@ -10,6 +10,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
+import { maybeRefreshConfigOnModelSwitch } from './session-model-sync.js';
 import {
   DaemonSessionProvider,
   useDaemonActions,
@@ -444,5 +445,112 @@ describe('DaemonSessionProvider model switch history refresh', () => {
       await flushPromises();
     });
     expect(history()?.map((row) => row.name)).toEqual(['alpha', 'beta']);
+  });
+
+  it('skips config refresh for replayed and signed-out model switches', () => {
+    const refreshConfig = vi.fn();
+    const live = {
+      v: 1,
+      id: 2,
+      type: 'model_switched',
+      originatorClientId: 'client-peer',
+      data: { sessionId, modelId: 'beta' },
+    } as DaemonEvent;
+    maybeRefreshConfigOnModelSwitch(live, true, true, refreshConfig);
+    expect(refreshConfig).not.toHaveBeenCalled();
+    maybeRefreshConfigOnModelSwitch(live, false, true, refreshConfig);
+    expect(refreshConfig).toHaveBeenCalledTimes(1);
+    refreshConfig.mockClear();
+    const signedOut = {
+      ...live,
+      data: { sessionId, modelId: 'beta', subscriptionSignedOut: true },
+    } as DaemonEvent;
+    maybeRefreshConfigOnModelSwitch(signedOut, false, true, refreshConfig);
+    expect(refreshConfig).not.toHaveBeenCalled();
+    maybeRefreshConfigOnModelSwitch(signedOut, false, false, refreshConfig);
+    expect(refreshConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not queue a config refresh for a replayed model switch', async () => {
+    const switched = createDeferred<void>();
+    const context = vi.fn(async () => modelContextHistory(false));
+    sdkMocks.sessions.push(
+      makeMockSession({
+        lastEventId: 1,
+        context,
+        async *events(options = {}) {
+          options.onEpoch?.();
+          await switched.promise;
+          yield {
+            v: 1,
+            id: 2,
+            type: 'model_switched',
+            originatorClientId: 'client-peer',
+            data: { sessionId, modelId: 'beta' },
+          } as DaemonEvent;
+          await waitForAbort(options.signal);
+          yield* [];
+        },
+      }),
+    );
+    let connection: DaemonConnectionState | undefined;
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+    await renderProvider(<Harness />);
+    await vi.waitFor(() => expect(connection?.currentModel).toBe('alpha'));
+    const reads = context.mock.calls.length;
+    await act(async () => {
+      switched.resolve();
+      await flushPromises();
+    });
+    expect(context).toHaveBeenCalledTimes(reads);
+  });
+
+  it('does not queue an extra config refresh for a signed-out workspace switch', async () => {
+    const switched = createDeferred<void>();
+    const context = vi.fn(async () => modelContextHistory(false));
+    sdkMocks.sessions.push(
+      makeMockSession({
+        context,
+        async *events(options = {}) {
+          options.onEpoch?.();
+          await switched.promise;
+          yield {
+            v: 1,
+            id: 2,
+            type: 'model_switched',
+            originatorClientId: 'client-peer',
+            data: {
+              sessionId,
+              modelId: 'beta',
+              subscriptionSignedOut: true,
+            },
+          } as DaemonEvent;
+          await waitForAbort(options.signal);
+          yield* [];
+        },
+      }),
+    );
+    let connection: DaemonConnectionState | undefined;
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+    await renderProvider(<Harness />, {
+      sessionContext: { kind: 'workspace', cwd: '/mock-workspace' },
+    });
+    await vi.waitFor(() => expect(connection?.currentModel).toBe('alpha'));
+    const reads = context.mock.calls.length;
+    await act(async () => {
+      switched.resolve();
+      await flushPromises();
+    });
+    expect(context.mock.calls.length - reads).toBeLessThanOrEqual(1);
+    expect(
+      context.mock.calls.length - reads,
+      'only the signed-out model refresh may read context',
+    ).toBe(1);
   });
 });
