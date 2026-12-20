@@ -297,13 +297,21 @@ describe('strict-pr-verifier', () => {
         if (!allowed(true)) void Promise.reject(new Error('fixture worker error'));`,
       status: 'blocked',
     },
-  ])('$name', async ({ consumerTestBody, status }) => {
+    {
+      name: 'does not count a Vitest hook timeout as A/B divergence',
+      consumerTestBody: 'expect(allowed(false)).toBe(false);',
+      consumerHook: `afterEach(() => {
+        if (!allowed(true)) return new Promise(() => {});
+      }, 50);`,
+      status: 'blocked',
+    },
+  ])('$name', async ({ consumerTestBody, consumerHook = '', status }) => {
     const dir = makeTempRepo();
     const config = "export default { test: { environment: 'node' } };\n";
     const producer = 'packages/producer/src/guard.ts';
     const consumerTest = 'packages/consumer/src/guard.test.ts';
     const consumerImports =
-      "import { expect, it } from 'vitest';\nimport { allowed } from '../../producer/src/guard.js';\n";
+      "import { afterEach, expect, it } from 'vitest';\nimport { allowed } from '../../producer/src/guard.js';\n";
     commitFiles(
       dir,
       {
@@ -330,7 +338,7 @@ describe('strict-pr-verifier', () => {
           'export function allowed(flag: boolean) {\n  return flag === true;\n}\n',
         [consumerTest]:
           consumerImports +
-          `it('checks guard', () => { ${consumerTestBody} });\n`,
+          `${consumerHook}\nit('checks guard', () => { ${consumerTestBody} });\n`,
       },
       'change producer behavior and assert it in the consumer',
     );

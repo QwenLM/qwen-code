@@ -1443,7 +1443,11 @@ export async function verifyCheckout(input) {
         baseRun.timedOut ||
         baseRun.code < 0 ||
         baseSummary.errors > 0 ||
-        (baseRun.code !== 0 && baseSummary.failedFiles === 0)
+        (baseRun.code !== 0 &&
+          (baseSummary.failedFiles === 0 ||
+            /^Error: (?:Hook|Test) timed out in \d+ms\./m.test(
+              stripAnsi(baseRun.output),
+            )))
       ) {
         return reply('blocked', {
           evidence: `A/B base overlay did not complete in ${bucket.pkgRel}.`,
