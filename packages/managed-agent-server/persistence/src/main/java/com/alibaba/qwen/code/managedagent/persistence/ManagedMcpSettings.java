@@ -7,9 +7,15 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /** The explicit MCP selection, separate from the Session's immutable definition. */
@@ -17,6 +23,7 @@ public final class ManagedMcpSettings {
     public static final String DOMAIN = "config_install";
     public static final String RECORD_ID = "hosted-mcp-settings";
     private static final long MAX_REVISION = 9_007_199_254_740_991L;
+    private static final int SESSION_BATCH = 500;
 
     private ManagedMcpSettings() { }
 
@@ -95,21 +102,52 @@ public final class ManagedMcpSettings {
                         + " u.resource_id=r.record_resource_id AND u.tenant_id=r.tenant_id AND u.session_id=r.session_id"
                         + " AND u.workspace_id=r.workspace_id WHERE r.tenant_id=? AND r.session_id=?"
                         + " AND r.record_kind='DOMAIN' AND r.domain=? AND r.record_id=?",
-                (row, index) -> {
-                    byte[] bytes = row.getBytes("inline_bytes");
-                    check(bytes != null && bytes.length == row.getLong("byte_length")
-                            && bytes.length <= ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES
-                            && DigestUtils.sha256Hex(bytes).equals(row.getString("sha256"))
-                            && "managed-config_install".equals(row.getString("kind")) && row.getInt("schema_version") == 1
-                            && "REFERENCED".equals(row.getString("state")) && "MYSQL_INLINE".equals(row.getString("storage_kind"))
-                            && row.getString("object_key") == null && row.getString("object_version_id") == null
-                            && row.getString("encryption_key_id") == null,
-                            "The committed MCP settings are corrupt");
-                    JsonNode body = ManagedExtensionRecordStore.parse(new String(bytes, StandardCharsets.UTF_8));
-                    require(body);
-                    check(body.get("revision").longValue() == row.getLong("revision"), "MCP settings projection conflicts");
-                    return body;
-                }, tenantId, sessionId, DOMAIN, RECORD_ID).stream().findFirst().orElse(null);
+                (row, index) -> readValidatedBody(row), tenantId, sessionId, DOMAIN, RECORD_ID)
+                .stream().findFirst().orElse(null);
+    }
+
+    static Set<String> sessionsWithSettings(JdbcTemplate jdbc, String tenantId, Collection<String> sessionIds) {
+        if (sessionIds.isEmpty()) {
+            return Set.of();
+        }
+        List<String> unique = sessionIds.stream().distinct().toList();
+        Set<String> present = new HashSet<>();
+        for (int from = 0; from < unique.size(); from += SESSION_BATCH) {
+            List<String> batch = unique.subList(from, Math.min(unique.size(), from + SESSION_BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() + 3);
+            arguments.add(tenantId);
+            arguments.addAll(batch);
+            arguments.add(DOMAIN);
+            arguments.add(RECORD_ID);
+            jdbc.query("SELECT r.session_id, u.inline_bytes, u.byte_length, u.sha256, u.kind, u.schema_version, r.revision,"
+                            + " u.state, u.storage_kind, u.object_key, u.object_version_id, u.encryption_key_id"
+                            + " FROM ma_session_record r LEFT JOIN ma_resource u ON"
+                            + " u.resource_id=r.record_resource_id AND u.tenant_id=r.tenant_id AND u.session_id=r.session_id"
+                            + " AND u.workspace_id=r.workspace_id WHERE r.tenant_id=? AND r.session_id IN ("
+                            + AgentStoreRows.placeholders(batch.size())
+                            + ") AND r.record_kind='DOMAIN' AND r.domain=? AND r.record_id=?",
+                    (RowCallbackHandler) row -> {
+                        readValidatedBody(row);
+                        present.add(row.getString("session_id"));
+                    }, arguments.toArray());
+        }
+        return Set.copyOf(present);
+    }
+
+    private static JsonNode readValidatedBody(ResultSet row) throws SQLException {
+        byte[] bytes = row.getBytes("inline_bytes");
+        check(bytes != null && bytes.length == row.getLong("byte_length")
+                && bytes.length <= ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES
+                && DigestUtils.sha256Hex(bytes).equals(row.getString("sha256"))
+                && "managed-config_install".equals(row.getString("kind")) && row.getInt("schema_version") == 1
+                && "REFERENCED".equals(row.getString("state")) && "MYSQL_INLINE".equals(row.getString("storage_kind"))
+                && row.getString("object_key") == null && row.getString("object_version_id") == null
+                && row.getString("encryption_key_id") == null,
+                "The committed MCP settings are corrupt");
+        JsonNode body = ManagedExtensionRecordStore.parse(new String(bytes, StandardCharsets.UTF_8));
+        require(body);
+        check(body.get("revision").longValue() == row.getLong("revision"), "MCP settings projection conflicts");
+        return body;
     }
 
     private static void check(boolean valid, String message) {

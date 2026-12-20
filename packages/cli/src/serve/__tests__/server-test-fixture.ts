@@ -744,6 +744,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_github_pr_resolve',
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
+  'workspace_github_pr_discussion',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -900,6 +901,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_pr_resolve' &&
       f !== 'workspace_github_pr_decision' &&
       f !== 'workspace_github_pr_actions' &&
+      f !== 'workspace_github_pr_discussion' &&
       f !== 'workspace_git_log_exclude_refs' &&
       f !== 'workspace_git_worktrees' &&
       f !== 'workspace_git_check_ignore' &&
@@ -981,6 +983,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_pr_resolve',
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
+  'workspace_github_pr_discussion',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
