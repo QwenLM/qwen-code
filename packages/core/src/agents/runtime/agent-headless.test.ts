@@ -2453,6 +2453,49 @@ describe('subagent.ts', () => {
         expect(scope.getLastError()).toBeUndefined();
       });
 
+      it('opens shell delivery only during reasoning, including continuations', async () => {
+        const { config } = await createMockConfig();
+        const emitter = new AgentEventEmitter();
+        const scope = await createAgent(config, { emitter });
+        const observations: boolean[] = [];
+        emitter.on(AgentEventType.FINISH, () =>
+          observations.push(scope.isReasoning),
+        );
+        vi.spyOn(scope.getCore(), 'runReasoningLoop').mockImplementation(
+          async () => {
+            observations.push(scope.isReasoning);
+            return {
+              text: '',
+              terminateMode: AgentTerminateMode.MAX_TURNS,
+              turnsUsed: 1,
+              loopType: null,
+            };
+          },
+        );
+        await scope.execute(new ContextState());
+        await scope.execute(new ContextState(), undefined, {
+          resetStats: false,
+        });
+        expect(observations).toEqual([true, false, true, false]);
+      });
+
+      it('closes shell delivery before synchronous error listeners', async () => {
+        const { config } = await createMockConfig();
+        const emitter = new AgentEventEmitter();
+        const scope = await createAgent(config, { emitter });
+        const observations: boolean[] = [];
+        emitter.on(AgentEventType.ERROR, () =>
+          observations.push(scope.isReasoning),
+        );
+        vi.spyOn(scope.getCore(), 'runReasoningLoop').mockRejectedValue(
+          new Error('failed turn'),
+        );
+        await expect(scope.execute(new ContextState())).rejects.toThrow(
+          'failed turn',
+        );
+        expect(observations).toEqual([false]);
+      });
+
       it('retains the chat-creation failure message on the non-throwing ERROR path (#13597)', async () => {
         const { config } = await createMockConfig();
         const scope = await createAgent(config);

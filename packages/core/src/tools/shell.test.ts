@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { AnsiOutput } from '../utils/terminalSerializer.js';
 import {
@@ -3453,6 +3454,30 @@ describe('ShellTool', () => {
     ])('%s', async (_title, command) => {
       await runBg(command);
       expectSpawned(command, { background: true });
+    });
+
+    it.each([true, false])(
+      'captures the launching agent and ancestors (promoted=%s)',
+      async (promoted) => {
+        const getAncestorAgentIds = vi.fn().mockReturnValue(['root']);
+        Object.assign(mockConfig, {
+          getBackgroundTaskRegistry: () => ({ getAncestorAgentIds }),
+        });
+        await runWithAgentContext('worker', () =>
+          promoted ? runPromoted('echo ok', 55555) : runBg('echo ok'),
+        );
+        expect(getAncestorAgentIds).toHaveBeenCalledWith('worker');
+        expect(registeredEntry()).toMatchObject({
+          ownerAgentId: 'worker',
+          ownerAncestorAgentIds: ['root'],
+        });
+      },
+    );
+
+    it('does not assign an owner to a session shell', async () => {
+      await runBg('echo ok');
+      expect(registeredEntry()).not.toHaveProperty('ownerAgentId');
+      expect(registeredEntry()).not.toHaveProperty('ownerAncestorAgentIds');
     });
 
     it('does not forward the turn signal into the background shell', async () => {

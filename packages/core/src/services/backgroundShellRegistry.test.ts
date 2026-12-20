@@ -747,6 +747,17 @@ describe('BackgroundShellRegistry', () => {
       reg.complete(overrides.shellId, 0, 2000);
     }
 
+    it('drops owner callbacks on reset even with no shells', () => {
+      const session = vi.fn();
+      const stale = vi.fn().mockReturnValue(true);
+      reg.setNotificationCallback(session);
+      reg.setAgentNotificationCallback('owner', stale);
+      reg.reset();
+      settle({ shellId: 'next', ownerAgentId: 'owner' });
+      expect(stale).not.toHaveBeenCalled();
+      expect(session).toHaveBeenCalledOnce();
+    });
+
     it('delivers to the launching agent instead of the session', () => {
       const session = vi.fn();
       const owner = vi.fn().mockReturnValue(true);

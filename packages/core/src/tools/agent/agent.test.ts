@@ -576,6 +576,23 @@ describe('AgentTool', () => {
       notify: false,
     });
   };
+  function settleShellAtStop(hooks: HookSystem) {
+    const accepted = vi.fn();
+    vi.mocked(hooks.fireSubagentStopEvent).mockImplementation(async () => {
+      const shells = config.getBackgroundShellRegistry();
+      const callback = vi.mocked(shells.setAgentNotificationCallback).mock
+        .calls[0][1]!;
+      accepted(
+        callback('late', 'late', {
+          shellId: 'late',
+          status: 'completed',
+          exitCode: 0,
+        }),
+      );
+      return undefined;
+    });
+    return accepted;
+  }
   const installHookSystem = () => {
     const mockHookSystem = {
       fireSubagentStartEvent: vi.fn().mockResolvedValue(undefined),
@@ -4353,9 +4370,11 @@ describe('AgentTool', () => {
     });
 
     it('routes owned background shell notifications and cleanup for forks', async () => {
+      const accepted = settleShellAtStop(installHookSystem());
       // #15748: a background shell the fork launches reports back to the
       // fork through the same input queue as its owned monitors.
       const releaseExecute = holdExecute(mockAgent);
+      Object.assign(mockAgent, { isReasoning: true });
       withMessaging(null);
 
       await runFork(forkParams('fork task'));
@@ -4379,8 +4398,10 @@ describe('AgentTool', () => {
       );
       expect(provider()).toEqual([{ kind: 'notification', text: '<x />' }]);
 
+      Object.assign(mockAgent, { isReasoning: false });
       releaseExecute();
       await vi.runAllTimersAsync();
+      expect(accepted).toHaveBeenCalledWith(false);
       expect(shells.setAgentNotificationCallback).toHaveBeenCalledWith(
         agentId,
         undefined,
@@ -5558,6 +5579,24 @@ describe('AgentTool', () => {
         expect.any(Object),
       );
     });
+
+    it.each([true, false])(
+      'declines shell delivery at stop (background=%s)',
+      async (background) => {
+        if (!background) loadForeground();
+        else
+          vi.mocked(mockAgent.getTerminateMode).mockReturnValue(
+            AgentTerminateMode.MAX_TURNS,
+          );
+        mockRegistry.queueExternalInput.mockReturnValue(true);
+        const accepted = settleShellAtStop(installHookSystem());
+        if (background) await launch();
+        else await invoke(fg()).execute();
+        await vi.waitFor(() => expect(accepted).toHaveBeenCalled());
+        expect(accepted).toHaveBeenCalledWith(false);
+        expect(mockRegistry.queueExternalInput).not.toHaveBeenCalled();
+      },
+    );
 
     it('routes owned monitor notifications into a background agent external input queue', async () => {
       await launch();

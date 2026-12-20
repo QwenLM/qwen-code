@@ -28,7 +28,7 @@ import type { ToolRegistry } from '../../tools/tool-registry.js';
 import { createRuntimeContentGeneratorView } from '../../models/content-generator-config.js';
 import { AgentStatus, isTerminalStatus } from '../runtime/agent-types.js';
 import { AgentCore } from '../runtime/agent-core.js';
-import { AgentEventEmitter } from '../runtime/agent-events.js';
+import { AgentEventEmitter, AgentEventType } from '../runtime/agent-events.js';
 import { ContextState } from '../runtime/agent-headless.js';
 import { AgentInteractive } from '../runtime/agent-interactive.js';
 import { runWithTeammateIdentity } from '../team/identity.js';
@@ -218,18 +218,32 @@ export class InProcessBackend implements Backend {
       .setAgentNotificationCallback(config.agentId, (_displayText, modelText) =>
         interactive.enqueueMessage(modelText),
       );
-    // Background shells this teammate launches report back to it too
-    // (#15748). The callback stays installed only while the teammate is
-    // alive, so returning true here is safe.
-    this.runtimeContext
-      .getBackgroundShellRegistry()
-      .setAgentNotificationCallback(
-        config.agentId,
-        (_displayText, modelText) => {
-          interactive.enqueueMessage(modelText);
-          return true;
-        },
-      );
+    // waitForCompletion can resolve at the first idle turn. A later
+    // abort or failure must also retire this particular instance's route.
+    const shells = this.runtimeContext.getBackgroundShellRegistry();
+    const retireShellRoute = () => {
+      if (this.agents.get(config.agentId) === interactive) {
+        shells.setAgentNotificationCallback(config.agentId, undefined);
+      }
+    };
+    eventEmitter.on(AgentEventType.STATUS_CHANGE, ({ newStatus }) => {
+      if (isTerminalStatus(newStatus)) retireShellRoute();
+    });
+    shells.setAgentNotificationCallback(
+      config.agentId,
+      (_displayText, modelText) => {
+        if (
+          this.cleanedUp ||
+          this.agents.get(config.agentId) !== interactive ||
+          !interactive.canReceiveMessages()
+        ) {
+          retireShellRoute();
+          return false;
+        }
+        interactive.enqueueMessage(modelText);
+        return true;
+      },
+    );
 
     // Set first agent as active
     if (this.activeAgentId === null) {
@@ -245,7 +259,10 @@ export class InProcessBackend implements Backend {
       // and can accept follow-up messages.
       void interactive.waitForCompletion().then(() => {
         const status = interactive.getStatus();
-        if (!isTerminalStatus(status)) {
+        if (
+          this.agents.get(config.agentId) !== interactive ||
+          !isTerminalStatus(status)
+        ) {
           return;
         }
         const exitCode =
@@ -314,7 +331,10 @@ export class InProcessBackend implements Backend {
   async cleanup(): Promise<void> {
     this.cleanedUp = true;
 
-    for (const agent of this.agents.values()) {
+    for (const [id, agent] of this.agents) {
+      this.runtimeContext
+        .getBackgroundShellRegistry()
+        .setAgentNotificationCallback(id, undefined);
       agent.abort();
     }
     // Wait for loops to settle, but cap at 3s so CLI exit isn't blocked

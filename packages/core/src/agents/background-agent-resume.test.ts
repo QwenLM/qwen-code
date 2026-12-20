@@ -16,6 +16,7 @@ import {
   type AgentCompletionStats,
   type AgentTaskRegistration,
 } from './background-tasks.js';
+import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import { BackgroundAgentResumeService } from './background-agent-resume.js';
 import {
   getAgentJsonlPath,
@@ -27,6 +28,7 @@ import {
 import { ToolMode } from '../tools/code-mode.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { AgentTerminateMode } from './runtime/agent-types.js';
+import { StopHookOutput } from '../hooks/types.js';
 import { SubagentError, SubagentErrorCode } from '../subagents/types.js';
 import { AgentEventEmitter } from './runtime/agent-events.js';
 import {
@@ -342,6 +344,7 @@ describe('BackgroundAgentResumeService', () => {
       subagentManager,
       hookSystem,
       monitorRegistry,
+      backgroundShellRegistry,
       config,
       permissionManager,
       stubToolRegistry,
@@ -1778,6 +1781,88 @@ describe('BackgroundAgentResumeService', () => {
     expect(provider?.()).toEqual([]);
   });
 
+  it('falls back to the session when a shell finishes during a failed resume stop hook', async () => {
+    const agentId = 'resume-owner';
+    seedPaused('resume-test', agentId, 'resume owner');
+    const subagent = stubSubagent({
+      getTerminateMode: () => AgentTerminateMode.MAX_TURNS,
+    });
+    const { service, config, hookSystem } = createService({ subagent });
+    const shells = new BackgroundShellRegistry();
+    vi.spyOn(config, 'getBackgroundShellRegistry').mockReturnValue(shells);
+    const session = vi.fn();
+    shells.setNotificationCallback(session);
+    shells.register({
+      shellId: 'late',
+      ownerAgentId: agentId,
+      command: 'echo ok',
+      cwd: tempDir,
+      outputPath: path.join(tempDir, 'late.output'),
+      status: 'running',
+      startTime: 1000,
+      abortController: new AbortController(),
+    });
+    hookSystem.fireSubagentStopEvent.mockImplementation(async () => {
+      shells.complete('late', 0, 2000);
+    });
+    await service.resumeBackgroundAgent(agentId, 'continue');
+    await waitForStatus(agentId, 'failed');
+    expect(session).toHaveBeenCalledOnce();
+    expect(registry.get(agentId)?.pendingMessages).toEqual([]);
+  });
+
+  it('rechecks the shell route when a stop hook continuation exhausts its budget', async () => {
+    const id = 'continued-owner';
+    seedPaused('continued-test', id, 'resume owner');
+    let mode = AgentTerminateMode.GOAL;
+    const subagent = stubSubagent({ getTerminateMode: () => mode });
+    const { service, hookSystem, backgroundShellRegistry } = createService({
+      subagent,
+    });
+    let accepted: boolean | undefined;
+    hookSystem.fireSubagentStopEvent
+      .mockImplementationOnce(async () => {
+        mode = AgentTerminateMode.MAX_TURNS;
+        return new StopHookOutput({
+          decision: 'block',
+          reason: 'one more turn',
+        });
+      })
+      .mockImplementationOnce(async () => {
+        accepted =
+          backgroundShellRegistry.setAgentNotificationCallback.mock.calls[0][1](
+            'late',
+            'late',
+          );
+      });
+    await service.resumeBackgroundAgent(id, 'continue');
+    await waitForStatus(id, 'failed');
+    expect(subagent.execute).toHaveBeenCalledTimes(2);
+    expect(accepted).toBe(false);
+  });
+
+  it('drains a shell accepted by a successful resumed turn before completion', async () => {
+    const id = 'goal-owner';
+    seedPaused('goal-test', id, 'resume owner');
+    const executeExternalInputs = vi.fn().mockResolvedValue(undefined);
+    const { service, hookSystem, backgroundShellRegistry } = createService({
+      subagent: stubSubagent({ executeExternalInputs }),
+    });
+    hookSystem.fireSubagentStopEvent.mockImplementationOnce(async () => {
+      backgroundShellRegistry.setAgentNotificationCallback.mock.calls[0][1](
+        'display',
+        'result',
+      );
+    });
+    await service.resumeBackgroundAgent(id, 'continue');
+    await waitForStatus(id, 'completed');
+    expect(executeExternalInputs).toHaveBeenCalledExactlyOnceWith(
+      [{ kind: 'notification', text: 'result' }],
+      expect.any(AbortSignal),
+      { resetStats: false },
+    );
+  });
+
   it('routes owned monitor notifications into a resumed agent queue', async () => {
     const agentId = 'agent-monitor';
     seedPaused('session-monitor', agentId, 'Resume monitor owner');
@@ -1787,7 +1872,9 @@ describe('BackgroundAgentResumeService', () => {
       setExternalMessageWaiter: vi.fn(),
       setExternalMessageWaitPredicate: vi.fn(),
     });
-    const { service, monitorRegistry } = createService({ subagent });
+    const { service, monitorRegistry, backgroundShellRegistry } = createService(
+      { subagent },
+    );
 
     const resume = service.resumeBackgroundAgent(agentId, 'continue');
     await vi.waitFor(() => {
@@ -1799,6 +1886,13 @@ describe('BackgroundAgentResumeService', () => {
     const callback = monitorRegistry.setAgentNotificationCallback.mock
       .calls[0][1] as (displayText: string, modelText: string) => void;
 
+    const shell =
+      backgroundShellRegistry.setAgentNotificationCallback.mock.calls[0][1];
+    expect(shell('shell', 'shell result')).toBe(true);
+    expect(registry.get(agentId)?.pendingMessages).toContainEqual({
+      kind: 'notification',
+      text: 'shell result',
+    });
     callback('Monitor "logs" event #1: ready', '<task-notification />');
 
     expect(registry.get(agentId)?.pendingMessages).toContainEqual({
@@ -1831,6 +1925,9 @@ describe('BackgroundAgentResumeService', () => {
         agentId,
         undefined,
       );
+      expect(
+        backgroundShellRegistry.setAgentNotificationCallback,
+      ).toHaveBeenCalledWith(agentId, undefined);
       expect(monitorRegistry.cancelRunningForOwner).toHaveBeenCalledWith(
         agentId,
         { notify: false },
@@ -1853,8 +1950,13 @@ describe('BackgroundAgentResumeService', () => {
         throw new Error('setup failed');
       }),
     });
-    const { service, monitorRegistry, stubToolRegistry, dispose } =
-      createService({ subagent });
+    const {
+      service,
+      monitorRegistry,
+      backgroundShellRegistry,
+      stubToolRegistry,
+      dispose,
+    } = createService({ subagent });
 
     await expect(
       service.resumeBackgroundAgent(agentId, 'continue'),
@@ -1865,6 +1967,9 @@ describe('BackgroundAgentResumeService', () => {
     expect(stubToolRegistry.stop).toHaveBeenCalledTimes(1);
     expect(dispose).toHaveBeenCalledTimes(1);
     for (const callback of [expect.any(Function), undefined]) {
+      expect(
+        backgroundShellRegistry.setAgentNotificationCallback,
+      ).toHaveBeenCalledWith(agentId, callback);
       expect(monitorRegistry.setAgentNotificationCallback).toHaveBeenCalledWith(
         agentId,
         callback,

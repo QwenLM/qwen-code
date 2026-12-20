@@ -398,6 +398,23 @@ describe('BackgroundTaskRegistry', () => {
     expect(registry.getAncestorAgentIds('root')).toEqual([]);
     expect(registry.getAncestorAgentIds('orphan')).toEqual([]);
     expect(registry.getAncestorAgentIds('unknown')).toEqual([]);
+    reg('cycle-a', {
+      outputFile: '/tmp/a.jsonl',
+      parentAgentId: 'cycle-b',
+      depth: 1,
+    });
+    reg('cycle-b', {
+      outputFile: '/tmp/b.jsonl',
+      parentAgentId: 'cycle-a',
+      depth: 2,
+    });
+    reg('self', {
+      outputFile: '/tmp/self.jsonl',
+      parentAgentId: 'self',
+      depth: 1,
+    });
+    expect(registry.getAncestorAgentIds('cycle-a')).toEqual(['cycle-b']);
+    expect(registry.getAncestorAgentIds('self')).toEqual([]);
   });
 
   it('completes a background agent and sends notification', () => {

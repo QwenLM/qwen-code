@@ -316,6 +316,15 @@ export class AgentInteractive {
 
   // ─── Message Queue ─────────────────────────────────────────
 
+  /** Abort can precede the terminal status while the last round unwinds. */
+  canReceiveMessages(): boolean {
+    return (
+      !this.queue.isDrained &&
+      !this.masterAbortController.signal.aborted &&
+      !isTerminalStatus(this.status)
+    );
+  }
+
   /**
    * Enqueue a message for the agent to process.
    */

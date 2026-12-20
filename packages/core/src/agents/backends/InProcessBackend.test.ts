@@ -334,6 +334,50 @@ describe('InProcessBackend', () => {
     );
   });
 
+  it.each(['abort', 'cleanup'])(
+    'rejects a late shell after teammate %s',
+    async (stop) => {
+      const parent = mockConfig();
+      const backend = await backendOn(
+        parent,
+        createSpawnConfig('worker', { completeOnIdle: false }),
+      );
+      const agent = backend.getAgent('worker')!;
+      await agent.waitForCompletion();
+      const enqueue = vi.spyOn(agent, 'enqueueMessage');
+      const shells = parent.getBackgroundShellRegistry();
+      const notify = shells.setAgentNotificationCallback.mock.calls[0][1];
+      if (stop === 'abort') agent.abort();
+      else await backend.cleanup();
+      expect(notify('late', 'late')).toBe(false);
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(shells.setAgentNotificationCallback).toHaveBeenCalledWith(
+        'worker',
+        undefined,
+      );
+    },
+  );
+
+  it('declines delivery while teammate shutdown waits for a running round', async () => {
+    let finish!: () => void;
+    const round = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    runReasoningLoopMock.mockImplementationOnce(async () => {
+      await round;
+      return { text: 'done', terminateMode: null, turnsUsed: 1 };
+    });
+    const parent = mockConfig();
+    const b = await backendOn(parent, 'worker');
+    const stopping = b.getAgent('worker')!.shutdown();
+    const late = parent
+      .getBackgroundShellRegistry()
+      .setAgentNotificationCallback.mock.calls[0][1]('late', 'late');
+    finish();
+    await stopping;
+    expect(late).toBe(false);
+  });
+
   it('should set first spawned agent as active', async () => {
     await started(backend, 'agent-1', 'agent-2');
     expect(backend.getActiveAgentId()).toBe('agent-1');

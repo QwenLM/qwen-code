@@ -241,6 +241,8 @@ export class AgentHeadless implements SubagentExecutor {
   private chat?: LlmChat;
   private toolsList?: FunctionDeclaration[];
   private executing = false;
+  private reasoning = false;
+
   private hasStartedReasoning = false;
   private externalMessageProvider?: () => AgentExternalInput[];
   private externalMessageWaiter?: (
@@ -496,6 +498,7 @@ export class AgentHeadless implements SubagentExecutor {
 
         // Delegate to AgentCore's reasoning loop
         this.hasStartedReasoning = true;
+        this.reasoning = true;
         const result = await this.core.runReasoningLoop(
           chat,
           initialMessages,
@@ -517,6 +520,7 @@ export class AgentHeadless implements SubagentExecutor {
         this.terminateMode = result.terminateMode ?? AgentTerminateMode.GOAL;
         this.loopType = result.loopType ?? null;
       } catch (error) {
+        this.reasoning = false;
         debugLogger.error('Error during subagent execution:', error);
         this.terminateMode = AgentTerminateMode.ERROR;
         const message = error instanceof Error ? error.message : String(error);
@@ -569,6 +573,9 @@ export class AgentHeadless implements SubagentExecutor {
 
         throw error;
       } finally {
+        // FINISH listeners and onStop hooks can settle a shell before
+        // execute() returns, when this loop can no longer read its queue.
+        this.reasoning = false;
         this.core.executionStats.totalDurationMs =
           Date.now() - this.core.executionStats.startTimeMs;
         const summary = this.core.stats.getSummary(Date.now());
@@ -627,6 +634,10 @@ export class AgentHeadless implements SubagentExecutor {
    */
   getCore(): AgentCore {
     return this.core;
+  }
+
+  get isReasoning(): boolean {
+    return this.reasoning;
   }
 
   get executionStats() {

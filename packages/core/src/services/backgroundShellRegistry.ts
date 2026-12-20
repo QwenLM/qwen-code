@@ -723,6 +723,7 @@ export class BackgroundShellRegistry {
    * from the current session still exists.
    */
   reset(): void {
+    this.agentNotificationCallbacks.clear();
     const firstEntry = this.entries.values().next().value as
       | ShellTask
       | undefined;

@@ -1216,10 +1216,15 @@ export class BackgroundAgentResumeService {
       );
       // Same owner routing for background shells as AgentTool's
       // registerOwnedMonitorNotifications (#15748).
+      let currentAbortController: AbortController | undefined =
+        bgAbortController;
       const shellRegistry = this.config.getBackgroundShellRegistry();
       shellRegistry.setAgentNotificationCallback(
         meta.agentId,
         (_displayText, modelText) =>
+          !currentAbortController?.signal.aborted &&
+          (subagent.isReasoning ||
+            subagent.getTerminateMode() === AgentTerminateMode.GOAL) &&
           registry.queueExternalInput(meta.agentId, {
             kind: 'notification',
             text: modelText,
@@ -1293,8 +1298,6 @@ export class BackgroundAgentResumeService {
       let runtimeDisposed = false;
       let disposeRequested = false;
       let turnRunning = false;
-      let currentAbortController: AbortController | undefined =
-        bgAbortController;
       let currentTurnPromise: Promise<void> | undefined;
       let hotResumeCount = nextResumeCount;
       let residentRegistered = false;
