@@ -1480,6 +1480,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                 .toList();
         List<WebShellSession> sessions = webShellSessions(records, actorId, result.worktrees());
         List<WebShellSessionSearchHit> hits = new ArrayList<>(sessions.size());
+        // Pairing by index relies on webShellSessions projecting its input 1:1
+        // in order. A filter or reorder there would misattribute snippets, so
+        // that projection must stay a plain map or this loop needs a keyed join.
         for (int i = 0; i < sessions.size(); i++) {
             SessionSearchMatch match = result.hits().get(i).match();
             hits.add(new WebShellSessionSearchHit(
