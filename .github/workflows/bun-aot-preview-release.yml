@@ -25,7 +25,10 @@ jobs:
   build_and_qualify:
     name: 'Build and qualify Linux x64 AOT preview'
     if: "github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main'"
-    runs-on: 'ubuntu-24.04'
+    # Manual main-only dispatch with read-only permissions routes to the
+    # persistent ECS pool; forks and kill-switch fall back to ubuntu-24.04.
+    # Kill-switch: MAINTAINER_ECS_RUNNER_DISABLED.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-24.04"]'') }}'
     timeout-minutes: 45
     permissions:
       contents: 'read'
@@ -33,13 +36,47 @@ jobs:
       version: '${{ steps.meta.outputs.version }}'
       release_tag: '${{ steps.meta.outputs.release_tag }}'
     steps:
+      - name: 'Isolate runner HOME (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          npm_cache="${HOME}/.cache/qwen-code/npm"
+          home="${RUNNER_TEMP}/qwen-bun-aot-release-home-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          rm -rf -- "$home"
+          mkdir -p "$home" "$npm_cache" "${RUNNER_TOOL_CACHE}/qwen-ci-data"
+          {
+            printf 'HOME=%s\nUSERPROFILE=%s\n' "$home" "$home"
+            printf 'NPM_CONFIG_CACHE=%s\n' "$npm_cache"
+            printf 'XDG_DATA_HOME=%s\n' "${RUNNER_TOOL_CACHE}/qwen-ci-data"
+            printf 'COREPACK_HOME=%s\n' "${home}/.cache/node/corepack"
+          } >> "${GITHUB_ENV}"
+      - name: 'Restore workspace ownership (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          set -uo pipefail
+          RUNNER_UID="$(id -u)"
+          RUNNER_GID="$(id -g)"
+          if [ "$RUNNER_UID" != "0" ]; then
+            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
+          fi
+          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+          git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$GITHUB_WORKSPACE" || git config --global --add safe.directory "$GITHUB_WORKSPACE" || echo "::warning::could not mark the workspace as a git safe.directory; git steps may fail on a mismatched-ownership checkout"
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10'
         with:
           persist-credentials: false
-      - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e'
+          fetch-depth: 1
+      - name: 'Set up Node.js (hosted)'
+        if: "${{ runner.environment == 'github-hosted' }}"
+        uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e'
         with:
           node-version: 22
           package-manager-cache: false
+      - name: 'Use pre-installed Node.js (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        uses: './.github/actions/self-hosted-node'
+      - name: 'Disk floor gate (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
       - name: 'Resolve isolated preview tag'
         id: 'meta'
         env:
@@ -81,8 +118,7 @@ jobs:
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
       - name: 'Build the release bundle'
         run: |
-          corepack enable
-          QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile
+          QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
           npm run build
           npm run bundle
           npm run prepare:package
@@ -94,13 +130,14 @@ jobs:
           set -euo pipefail
           archive=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP" @oven/bun-linux-x64@1.5.0)
           assets_dir="$RUNNER_TEMP/release-assets"
+          install_dir="$RUNNER_TEMP/aot-install"
+          clean_home="$RUNNER_TEMP/clean-home"
+          rm -rf -- "$assets_dir" "$install_dir" "$clean_home"
           node scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-x64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$assets_dir"
           (cd "$assets_dir" && sha256sum --check --strict SHA256SUMS)
           archive_name="qwen-code-linux-x64-bun-aot-preview.tar.gz"
           archive_sha=$(awk -v n="$archive_name" '$2 == n || $2 == "*" n { print $1 }' "$assets_dir/SHA256SUMS")
           [ -n "$archive_sha" ]
-          install_dir="$RUNNER_TEMP/aot-install"
-          clean_home="$RUNNER_TEMP/clean-home"
           mkdir -p "$clean_home"
           HOME="$clean_home" sh scripts/installation/install-bun-aot-preview.sh --archive "$assets_dir/$archive_name" --sha256 "$archive_sha" --target linux-x64 --dir "$install_dir"
           HOME="$clean_home" sh scripts/installation/install-bun-aot-preview.sh --archive "$assets_dir/$archive_name" --sha256 "$archive_sha" --target linux-x64 --dir "$install_dir"
@@ -117,6 +154,9 @@ jobs:
           retention-days: 7
           overwrite: true
           path: '${{ runner.temp }}/release-assets/'
+      - name: 'Clean isolated HOME (self-hosted)'
+        if: "${{ always() && runner.environment == 'self-hosted' }}"
+        run: 'h="${RUNNER_TEMP}/qwen-bun-aot-release-home-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"; { [ -f .github/scripts/ci/reap-isolated-home.sh ] && bash .github/scripts/ci/reap-isolated-home.sh "$h"; } || rm -rf -- "$h" || true'
 
   # Always a draft: the checks above are build sanity checks, not the #21268
   # qualification plan, which no single workflow run can complete.

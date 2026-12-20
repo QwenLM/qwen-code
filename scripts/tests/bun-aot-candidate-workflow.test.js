@@ -17,26 +17,64 @@ const workflow = parse(
   ),
 );
 const steps = workflow.jobs.candidate.steps;
+const packageIndex = steps.findIndex(
+  (step) => step.name === 'Package and exercise a clean installation',
+);
+const uploadIndex = steps.findIndex((step) =>
+  step.uses?.startsWith('actions/upload-artifact@'),
+);
 
 it('only builds AOT candidates on a manual main dispatch with read-only permissions', () => {
   expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch']);
   expect(workflow.permissions).toEqual({ contents: 'read' });
   expect(workflow.jobs.candidate.if).toBe("github.ref == 'refs/heads/main'");
-  expect(steps.at(-1).uses).toMatch(/^actions\/upload-artifact@/);
-  expect(steps.at(-1).with.overwrite).toBe(true);
-  expect(steps.at(-2).run).toContain('sha256sum -c SHA256SUMS');
-  expect(steps.at(-2).run).toContain('installed-acp.mjs');
-  expect(steps.at(-2).run).toContain('--single-process | tee replay.jsonl');
+  expect(packageIndex).toBeGreaterThan(-1);
+  expect(uploadIndex).toBeGreaterThan(packageIndex);
+  expect(steps[uploadIndex].with.overwrite).toBe(true);
+  expect(steps[packageIndex].run).toContain('sha256sum -c SHA256SUMS');
+  expect(steps[packageIndex].run).toContain('installed-acp.mjs');
+  expect(steps[packageIndex].run).toContain(
+    '--single-process | tee replay.jsonl',
+  );
+});
+
+it('routes candidate builds to ECS self-hosted runners with a hosted kill-switch fallback', () => {
+  const runsOn = workflow.jobs.candidate['runs-on'];
+  expect(runsOn).toContain("github.repository == 'QwenLM/qwen-code'");
+  expect(runsOn).toContain("vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'");
+  expect(runsOn).toContain('["self-hosted", "linux", "x64", "ecs-qwen"]');
+  expect(runsOn).toContain('["ubuntu-24.04"]');
+  expect(
+    steps.some(
+      (step) =>
+        step.uses === './.github/actions/self-hosted-node' &&
+        step.if === "${{ runner.environment == 'self-hosted' }}",
+    ),
+  ).toBe(true);
+  expect(
+    steps.some(
+      (step) =>
+        step.run?.includes('check-disk-floor.sh') &&
+        step.if === "${{ runner.environment == 'self-hosted' }}",
+    ),
+  ).toBe(true);
+  expect(
+    steps.some(
+      (step) =>
+        step.name === 'Clean isolated HOME (self-hosted)' &&
+        step.if === "${{ always() && runner.environment == 'self-hosted' }}",
+    ),
+  ).toBe(true);
 });
 
 it('uploads only a candidate that reports the built version', () => {
-  expect(steps.at(-2).run).toContain(
+  expect(steps[packageIndex].run).toContain(
     '[ "$candidate_version" = "$expected_version" ]',
   );
 });
 
 it('passes accepted AOT packager options and extracts standaloneArchiveName', () => {
-  const run = steps.at(-2).run;
+  const run = steps[packageIndex].run;
   const expectedArchive = standaloneArchiveName('linux-x64', 'bun', true);
   expect(run).toContain(`tar xzf ${expectedArchive} `);
 

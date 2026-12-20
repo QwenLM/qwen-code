@@ -83,4 +83,40 @@ describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
     expect(releaseStep.run).toContain('--draft');
     expect(releaseStep.run).not.toContain('RELEASE_DRAFT');
   });
+
+  it('routes build_and_qualify to ECS with hosted fallback while keeping write-privileged publish hosted', () => {
+    const buildRunsOn = workflow.jobs.build_and_qualify['runs-on'];
+    expect(buildRunsOn).toContain("github.repository == 'QwenLM/qwen-code'");
+    expect(buildRunsOn).toContain(
+      "vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'",
+    );
+    expect(buildRunsOn).toContain(
+      '["self-hosted", "linux", "x64", "ecs-qwen"]',
+    );
+    expect(buildRunsOn).toContain('["ubuntu-24.04"]');
+    expect(workflow.jobs.publish['runs-on']).toBe('ubuntu-24.04');
+
+    const buildSteps = workflow.jobs.build_and_qualify.steps;
+    expect(
+      buildSteps.some(
+        (step) =>
+          step.uses === './.github/actions/self-hosted-node' &&
+          step.if === "${{ runner.environment == 'self-hosted' }}",
+      ),
+    ).toBe(true);
+    expect(
+      buildSteps.some(
+        (step) =>
+          step.run?.includes('check-disk-floor.sh') &&
+          step.if === "${{ runner.environment == 'self-hosted' }}",
+      ),
+    ).toBe(true);
+    expect(
+      buildSteps.some(
+        (step) =>
+          step.name === 'Clean isolated HOME (self-hosted)' &&
+          step.if === "${{ always() && runner.environment == 'self-hosted' }}",
+      ),
+    ).toBe(true);
+  });
 });
