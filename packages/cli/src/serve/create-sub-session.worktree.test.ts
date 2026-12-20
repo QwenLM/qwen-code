@@ -111,6 +111,12 @@ it('isolates edits in the configured root and rolls back a rejected relocation b
     const result = await launcher.launch(args);
     expect(result.workspaceCwd).toBe(root);
     expect(result.worktreePath).toBe(fake.relocations[1]?.path);
+    expect(fake.spawns[1]).toMatchObject({
+      startupConfig: {
+        modelServiceId: 'parent(openai)',
+        reasoningEffort: 'high',
+      },
+    });
     expect(fake.bridge.setSessionWorktree).toHaveBeenCalledWith(
       result.sessionId,
       expect.objectContaining({

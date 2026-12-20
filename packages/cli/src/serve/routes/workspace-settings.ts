@@ -6,9 +6,11 @@
 
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
+  getOperatorTrustSettings,
   loadSettings,
   readSettingsSnapshot,
   SettingScope,
@@ -34,7 +36,16 @@ import {
   WORKSPACE_RESTRICTED_SETTING_KEYS,
   WORKSPACE_TIGHTEN_ONLY_SETTINGS,
 } from '@qwen-code/settings/config/settingsUtils.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  brandSettingValues,
+  validateBrandSetting,
+} from '../../services/web-shell-brand.js';
+import {
+  isSessionModelPolicy,
+  policyOptions,
+  validPolicyWrite,
+} from '../session-model-policy.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import {
@@ -45,7 +56,11 @@ import {
   isAuxModelSelectorSettingKey,
   publicAuxModelSelectorValue,
 } from '@qwen-code/serve/support/utils/aux-model-selector.js';
-import type { DaemonSettingUpdateResult } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonFastModelDiagnostic,
+  DaemonSettingUpdateResult,
+} from '@qwen-code/sdk/daemon';
+import { diagnoseFastModelSetting } from '../fast-model-diagnostic.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -61,6 +76,17 @@ import {
   parseAcpModelOption,
   resolveAcpFastModelSelector,
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import {
+  AUTOFIX_PR_OPERATOR_SETTING_KEYS,
+  isAutofixPrOperatorSettingKey,
+  isAutofixPrRestrictedKey,
+  validateAutofixPrSettingValue,
+} from '../server/autofix-round-precompress.js';
+import {
+  readEffectiveUiLanguage,
+  syncUserLanguage,
+  syncWorkspaceRuntimeLanguage,
+} from './language-sync.js';
 
 const TUI_ONLY_SETTINGS = new Set([
   'general.vimMode',
@@ -105,7 +131,11 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
 // needs to read + persist them (`visionBridgeTimeoutMs` is also written by Web
 // Shell's `/model --vision --timeout`); for `voiceModel` the daemon
 // `/voice/stream` then reads it back via `loadSettings`.
+const BRAND_SETTINGS = ['ui.brand.name', 'ui.brand.logoPath'] as const;
 const WEB_SHELL_SETTINGS = new Set([
+  ...BRAND_SETTINGS,
+  'serve.newSessionModel',
+  'serve.subSessionModel',
   'ui.allowedApprovalModes',
   'ui.compactMode',
   // Not `showInDialog`, but the Web Shell settings panel renders and persists
@@ -121,6 +151,9 @@ const WEB_SHELL_SETTINGS = new Set([
   'worktree.defaultForNewSessions',
   'worktree.root',
   'worktree.maxRetained',
+  'worktree.cleanArchived',
+  'context.autoCompactThreshold',
+  ...AUTOFIX_PR_OPERATOR_SETTING_KEYS,
 ]);
 
 const LIVE_WEB_SHELL_SETTINGS = [
@@ -171,6 +204,8 @@ interface SettingDescriptor {
     effective: unknown;
     user?: unknown;
     workspace?: unknown;
+    /** Operator-scope (System/SystemDefaults/User) effective, excluding workspace. */
+    userEffective?: unknown;
   };
 }
 
@@ -181,14 +216,56 @@ interface SettingsResponse {
     recovered: boolean;
   }>;
   settings: SettingDescriptor[];
+  fastModelDiagnostic?: DaemonFastModelDiagnostic;
 }
 
 const SECURITY_SENSITIVE_SETTINGS = new Set(['tools.approvalMode']);
+
+const LIVE_RELOAD_AUX_MODEL_KEYS = new Set([
+  'imageModel',
+  'fastModel',
+  'compactionModel',
+]);
+
+const REASONING_EFFORT_NONE_OPTION: SettingEnumOption = {
+  value: 'none',
+  label: 'Off',
+};
+
+function optionsForWebShellSetting(
+  key: string,
+  def: SettingDefinition,
+): readonly SettingEnumOption[] | undefined {
+  if (key === 'model.reasoningEffort' && def.options?.length) {
+    return def.options.some((option) => option.value === 'none')
+      ? def.options
+      : [REASONING_EFFORT_NONE_OPTION, ...def.options];
+  }
+  if (def.options?.length) return def.options;
+  if (key === 'general.outputLanguage') return OUTPUT_LANGUAGE_OPTIONS;
+  return undefined;
+}
+
+function validateWebShellSettingValue(
+  key: string,
+  def: SettingDefinition,
+  value: unknown,
+): string | undefined {
+  if (key === 'model.reasoningEffort' && def.options?.length) {
+    return validateSettingValue(
+      { ...def, options: optionsForWebShellSetting(key, def) },
+      value,
+    );
+  }
+  return validateSettingValue(def, value);
+}
 
 /** Both restriction lists, for the membership test the write guard needs. */
 const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
+  ...BRAND_SETTINGS,
+  ...AUTOFIX_PR_OPERATOR_SETTING_KEYS,
 ]);
 
 const WORKSPACE_TIGHTEN_ONLY_KEYS = new Set<string>(
@@ -220,7 +297,7 @@ function rejectWorkspaceRestrictedWrite(
   key: string,
 ): boolean {
   if (scope !== 'workspace') return false;
-  if (WORKSPACE_RESTRICTED_KEYS.has(key)) {
+  if (WORKSPACE_RESTRICTED_KEYS.has(key) || isAutofixPrRestrictedKey(key)) {
     res.status(400).json({
       error: `Setting "${key}" is not honored from workspace scope; set it at user scope instead`,
       code: 'workspace_restricted_setting',
@@ -354,16 +431,58 @@ function buildSettingsResponse(
   keys: ReadonlySet<string>,
   environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted = true,
+  policyEnvAvailable = true,
 ): SettingsResponse {
   const loaded = readSettingsSnapshot(boundWorkspace, {
     environment,
     workspaceTrusted,
     tolerateUnsupportedVersion: true,
   });
+  // Operator-scope merge (System/SystemDefaults/User) without the workspace
+  // layer, so a user-scope reset can honor System values even when a
+  // workspace override exists.
+  const operatorMerged = getOperatorTrustSettings(loaded) as Record<
+    string,
+    unknown
+  >;
   const settings: SettingDescriptor[] = [];
   for (const key of keys) {
     const def = getSettingDefinition(key);
     if (!def) continue;
+    if (isSessionModelPolicy(key)) {
+      if (!workspaceTrusted || !policyEnvAvailable) continue;
+      const options = policyOptions(loaded, key, environment);
+      const saved = getNestedProperty(
+        loaded.workspace.settings as Record<string, unknown>,
+        key,
+      );
+      const effective =
+        saved === undefined
+          ? 'default'
+          : (options.find((option) => option.value === saved)?.value ??
+            'unavailable');
+      if (effective === 'unavailable')
+        options.push({
+          value: effective,
+          label: 'Channel unavailable — select another',
+        });
+      settings.push({
+        key,
+        type: 'enum',
+        label: def.label,
+        description: def.description,
+        category: def.category,
+        requiresRestart: false,
+        default: def.default,
+        options,
+        writableScopes: ['workspace'],
+        values: {
+          effective,
+          ...(saved !== undefined ? { workspace: effective } : {}),
+        },
+      });
+      continue;
+    }
 
     const mergedEffective = getNestedProperty(
       loaded.merged as Record<string, unknown>,
@@ -386,11 +505,24 @@ function buildSettingsResponse(
         : typeof value === 'string' && isAuxModelSelectorSettingKey(key)
           ? publicAuxModelSelectorValue(value)
           : value;
-    const effective = LIVE_MANAGED_SETTINGS.has(key)
-      ? (userVal ?? def.default)
-      : (mergedEffective ?? def.default);
+    // The schema leaves this default undefined so nothing is persisted; hosts
+    // still need the documented trigger (85%) to display and to reset to.
+    const defaultValue =
+      key === 'context.autoCompactThreshold' ? DEFAULT_PCT : def.default;
+    const isUserOnlyEffective =
+      LIVE_MANAGED_SETTINGS.has(key) ||
+      key === 'autofixPr' ||
+      key.startsWith('autofixPr.');
+    const effective = isUserOnlyEffective
+      ? (userVal ?? defaultValue)
+      : (mergedEffective ?? defaultValue);
+    const operatorVal = getNestedProperty(operatorMerged, key);
+    const userLevelEffective = isUserOnlyEffective
+      ? (userVal ?? defaultValue)
+      : (operatorVal ?? defaultValue);
     const values: SettingDescriptor['values'] = {
       effective: publicValue(effective),
+      userEffective: publicValue(userLevelEffective),
     };
     if (userVal !== undefined) values.user = publicValue(userVal);
     if (wsVal !== undefined && !LIVE_MANAGED_SETTINGS.has(key)) {
@@ -399,11 +531,7 @@ function buildSettingsResponse(
 
     // `general.outputLanguage` declares no schema options, but hosts render a
     // combobox, so it ships the supported language names as suggestions.
-    const options = def.options?.length
-      ? def.options
-      : key === 'general.outputLanguage'
-        ? OUTPUT_LANGUAGE_OPTIONS
-        : undefined;
+    const options = optionsForWebShellSetting(key, def);
 
     const scopePolicy: SettingDescriptor['scopePolicy'] =
       WORKSPACE_RESTRICTED_KEYS.has(key)
@@ -430,19 +558,29 @@ function buildSettingsResponse(
       ...(scopePolicy ? { scopePolicy } : {}),
       ...(def.minimum !== undefined ? { minimum: def.minimum } : {}),
       ...(def.maximum !== undefined ? { maximum: def.maximum } : {}),
-      default: def.default,
+      default: defaultValue,
       ...(def.unsetToggleValue !== undefined
         ? { unsetToggleValue: def.unsetToggleValue }
         : {}),
       ...(options?.length ? { options } : {}),
       writableScopes,
-      values,
+      values:
+        key === 'ui.brand.name' || key === 'ui.brand.logoPath'
+          ? brandSettingValues(loaded, key)
+          : values,
     });
   }
+
+  const fastModelDiagnostic = diagnoseFastModelSetting({
+    fastModel: (loaded.merged as Record<string, unknown>)['fastModel'],
+    settings: loaded.merged,
+    environment,
+  });
 
   return {
     v: 1,
     settings,
+    ...(fastModelDiagnostic ? { fastModelDiagnostic } : {}),
   };
 }
 
@@ -587,7 +725,7 @@ function settingUpdateResponse(params: {
     requiresRestart: boolean;
     restartCheckCoversAllWorkspaces?: boolean;
   };
-  imageSyncFailed: boolean;
+  auxModelSyncFailed: boolean;
 }): DaemonSettingUpdateResult {
   const {
     key,
@@ -596,7 +734,7 @@ function settingUpdateResponse(params: {
     publicValue,
     def,
     generatedUiReload,
-    imageSyncFailed,
+    auxModelSyncFailed,
   } = params;
   return {
     key,
@@ -604,7 +742,7 @@ function settingUpdateResponse(params: {
     ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
     requiresRestart:
       (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
-      imageSyncFailed,
+      auxModelSyncFailed,
     restartCheckCoversAllWorkspaces:
       generatedUiReload?.restartCheckCoversAllWorkspaces,
   };
@@ -732,6 +870,9 @@ export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   env: Readonly<NodeJS.ProcessEnv>;
   isWorkspaceTrusted?: () => boolean;
+  workspaceRegistry: WorkspaceRegistry;
+  /** Whether the primary runtime exposes an effective env for policy rows. */
+  policyEnvAvailable?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
@@ -742,8 +883,10 @@ export interface WorkspaceSettingsRouteDeps {
     value: unknown,
     assertGenerationOpen?: () => void,
   ) => Promise<void>;
-  syncImageModel?: (
+  syncAuxModel?: (
     scope: SettingScope,
+    key: string,
+    routeLabel: string,
   ) => Promise<{ status: 'applied' | 'deferred' | 'failed' }>;
   updateSessionWorkflow: (enabled: boolean) => Promise<unknown>;
   /**
@@ -858,6 +1001,7 @@ export function registerWorkspaceSettingsRoutes(
         readableKeys,
         deps.env,
         deps.isWorkspaceTrusted?.() ?? true,
+        deps.policyEnvAvailable?.() ?? true,
       );
       res.status(200).json(response);
     } catch (err) {
@@ -927,6 +1071,12 @@ export function registerWorkspaceSettingsRoutes(
       return;
     }
 
+    if (
+      isAutofixPrRestrictedKey(key) &&
+      rejectWorkspaceRestrictedWrite(res, scope, key)
+    )
+      return;
+
     if (!allowedKeys.has(key)) {
       res.status(400).json({
         error: `Setting "${key}" is not modifiable via this API`,
@@ -963,7 +1113,17 @@ export function registerWorkspaceSettingsRoutes(
     }
 
     if (mode === 'set') {
-      const validationError = validateSettingValue(def, value);
+      const validationError =
+        key === 'ui.allowedApprovalModes'
+          ? Array.isArray(value) &&
+            value.every((item) => def.items?.enum?.includes(item)) &&
+            new Set(value).size === value.length
+            ? undefined
+            : 'Expected a list of distinct Web Shell approval modes'
+          : isAutofixPrOperatorSettingKey(key)
+            ? validateAutofixPrSettingValue(key, value)
+            : (validateWebShellSettingValue(key, def, value) ??
+              validateBrandSetting(key, value, deps.env));
       if (validationError) {
         res.status(400).json({
           error: validationError,
@@ -973,6 +1133,22 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
+    if (
+      (isSessionModelPolicy(key) && deps.policyEnvAvailable?.() === false) ||
+      !validPolicyWrite(
+        boundWorkspace,
+        deps.env,
+        key,
+        scope,
+        mode === 'set' ? value : undefined,
+      )
+    ) {
+      res.status(400).json({
+        error: 'Choose an available model in Workspace settings.',
+        code: 'invalid_value',
+      });
+      return;
+    }
     const tightenOnlyWrite =
       mode === 'set'
         ? decideWorkspaceTightenOnlyWrite(
@@ -1139,15 +1315,74 @@ export function registerWorkspaceSettingsRoutes(
     }
     if (writeOutcome !== 'ok') return;
 
-    let imageSyncFailed = false;
-    if (key === 'imageModel') {
+    if (key === 'general.language' && effectiveMode === 'unset') {
+      const workspaceLanguage = readEffectiveUiLanguage(
+        boundWorkspace,
+        deps.isWorkspaceTrusted?.() ?? true,
+      );
+      // A user-scope reset falls back to the user/default language; workspace
+      // overrides still apply to each runtime individually below.
+      const daemonLanguage =
+        settingScope === SettingScope.User
+          ? readEffectiveUiLanguage(boundWorkspace, false)
+          : workspaceLanguage;
+      if (workspaceLanguage !== undefined && daemonLanguage !== undefined) {
+        if (settingScope === SettingScope.User) {
+          await syncUserLanguage({
+            workspaceRegistry: deps.workspaceRegistry,
+            language: daemonLanguage,
+            resolveRuntimeLanguage: (runtime) =>
+              runtime.workspaceCwd === boundWorkspace
+                ? workspaceLanguage
+                : readEffectiveUiLanguage(
+                    runtime.workspaceCwd,
+                    runtime.trusted,
+                  ),
+            syncOutputLanguage: false,
+            clientId,
+            logLabel: routeLabel,
+          });
+        } else {
+          let primaryRuntime:
+            | ReturnType<() => WorkspaceRegistry['primary']>
+            | undefined;
+          try {
+            primaryRuntime = deps.workspaceRegistry.primary;
+          } catch (error) {
+            writeStderrLine(
+              `qwen serve: ${routeLabel} skipped primary runtime language sync: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+          if (primaryRuntime) {
+            await syncWorkspaceRuntimeLanguage({
+              runtime: primaryRuntime,
+              language: workspaceLanguage,
+              clientId,
+              logLabel: routeLabel,
+            });
+          }
+        }
+        try {
+          assertGenerationOpen();
+        } catch (error) {
+          if (sendGenerationClosedError(res, error)) return;
+          throw error;
+        }
+      }
+    }
+
+    let auxModelSyncFailed = false;
+    if (LIVE_RELOAD_AUX_MODEL_KEYS.has(key)) {
       try {
-        imageSyncFailed =
-          !deps.syncImageModel ||
-          (await deps.syncImageModel(settingScope)).status === 'failed';
+        auxModelSyncFailed =
+          !deps.syncAuxModel ||
+          (await deps.syncAuxModel(settingScope, key, routeLabel)).status ===
+            'failed';
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
-        imageSyncFailed = true;
+        auxModelSyncFailed = true;
       }
       try {
         assertGenerationOpen();
@@ -1164,7 +1399,7 @@ export function registerWorkspaceSettingsRoutes(
         publicValue,
         def,
         generatedUiReload,
-        imageSyncFailed,
+        auxModelSyncFailed,
       }),
     );
   };
@@ -1225,10 +1460,17 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     // the Phase 3 core-route trust gate.
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     try {
+      const modelPolicyEnv = runtime.env?.effectiveEnv;
       const response = buildSettingsResponse(
         runtime.workspaceCwd,
-        readableKeys,
-        runtime.env.effectiveEnv ?? {},
+        runtime.routeFileSystemFactory?.sshWorkspace ||
+          runtime.provenance === 'live-conversation' ||
+          !modelPolicyEnv
+          ? new Set(
+              [...readableKeys].filter((key) => !isSessionModelPolicy(key)),
+            )
+          : readableKeys,
+        modelPolicyEnv ?? {},
       );
       res.status(200).json(response);
     } catch (err) {
@@ -1291,6 +1533,11 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       });
       return;
     }
+    if (
+      isAutofixPrRestrictedKey(key) &&
+      rejectWorkspaceRestrictedWrite(res, scope, key)
+    )
+      return;
     if (!allowedKeys.has(key)) {
       res.status(400).json({
         error: `Setting "${key}" is not modifiable via this API`,
@@ -1323,7 +1570,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       return;
     }
     if (mode === 'set') {
-      const validationError = validateSettingValue(def, value);
+      const validationError = validateWebShellSettingValue(key, def, value);
       if (validationError) {
         res.status(400).json({
           error: validationError,
@@ -1331,6 +1578,26 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         });
         return;
       }
+    }
+    const modelPolicyEnv = runtime.env?.effectiveEnv;
+    if (
+      (isSessionModelPolicy(key) &&
+        (runtime.routeFileSystemFactory?.sshWorkspace ||
+          runtime.provenance === 'live-conversation' ||
+          !modelPolicyEnv)) ||
+      !validPolicyWrite(
+        runtime.workspaceCwd,
+        modelPolicyEnv ?? {},
+        key,
+        scope,
+        mode === 'set' ? value : undefined,
+      )
+    ) {
+      res.status(400).json({
+        error: 'Choose an available model in Workspace settings.',
+        code: 'invalid_value',
+      });
+      return;
     }
     const tightenOnlyWrite =
       mode === 'set'
@@ -1340,7 +1607,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             key,
             value,
             runtime.workspaceCwd,
-            runtime.env.effectiveEnv ?? {},
+            runtime.env?.effectiveEnv ?? {},
             runtime.trusted !== false,
             routeLabel,
           )
@@ -1487,19 +1754,39 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       ...(clientId ? { originatorClientId: clientId } : {}),
     });
     if (writeOutcome !== 'ok') return;
-    let imageSyncFailed = false;
-    if (key === 'imageModel') {
+    if (key === 'general.language' && effectiveMode === 'unset') {
+      const effectiveLanguage = readEffectiveUiLanguage(
+        runtime.workspaceCwd,
+        runtime.trusted,
+      );
+      if (effectiveLanguage !== undefined) {
+        await syncWorkspaceRuntimeLanguage({
+          runtime,
+          language: effectiveLanguage,
+          clientId,
+          logLabel: routeLabel,
+        });
+        try {
+          assertGenerationOpen();
+        } catch (error) {
+          if (sendGenerationClosedError(res, error)) return;
+          throw error;
+        }
+      }
+    }
+    let auxModelSyncFailed = false;
+    if (LIVE_RELOAD_AUX_MODEL_KEYS.has(key)) {
       try {
-        imageSyncFailed =
+        auxModelSyncFailed =
           (
             await runtime.workspaceService.reloadModelProviders({
-              route: `${routeLabel} imageModel`,
+              route: `${routeLabel} ${key}`,
               workspaceCwd: runtime.workspaceCwd,
             })
           ).status === 'failed';
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
-        imageSyncFailed = true;
+        auxModelSyncFailed = true;
       }
       try {
         assertGenerationOpen();
@@ -1516,7 +1803,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         publicValue,
         def,
         generatedUiReload,
-        imageSyncFailed,
+        auxModelSyncFailed,
       }),
     );
   };

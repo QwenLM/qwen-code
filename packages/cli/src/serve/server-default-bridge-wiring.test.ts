@@ -33,7 +33,9 @@ import {
 // The ecs-qwen pool runs several jobs at once; under that contention these
 // tests pass alone in milliseconds but blow the 15s ceiling without any
 // real hang. Give that pool the raised budget its other suites already use.
-const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+// The verify sandbox and heavily loaded hosts stall the server.js re-import
+// past 60s, so match the package's 120s heavy-import ceiling.
+const timeoutMs = isSlowTestHost() ? 120_000 : 30_000;
 vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
 describe('createServeApp default bridge wiring', () => {
@@ -891,7 +893,7 @@ describe('createServeApp load admission factory injection', () => {
         requireAuth: false,
         token: undefined,
         javaUrl: 'http://127.0.0.1:1',
-        error: /requires an authenticated loopback daemon/,
+        error: /requires an authenticated daemon/,
       },
       {
         scenario: 'invalid Java URL',
@@ -956,6 +958,11 @@ describe('createServeApp load admission factory injection', () => {
           monitor.dispose();
         }
       },
+      // Each case re-imports the whole server.js graph after resetModules;
+      // transient contention can outlast the collect-time slow-host budget
+      // (verify flakiness gate: 30s timeout while siblings ran ~2s). Match
+      // the 120s ceiling the package's other heavy-import suites use.
+      120_000,
     );
 
     it('does not construct a monitor for an opted-out invalid bridge', async () => {

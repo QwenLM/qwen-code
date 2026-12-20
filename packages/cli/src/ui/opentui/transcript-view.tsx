@@ -1429,6 +1429,7 @@ function CompactionRow({
     compressionStatus: compression.compressionStatus,
     originalTokenCountIsEstimated: compression.originalTokenCountIsEstimated,
     newTokenCountIsEstimated: compression.newTokenCountIsEstimated,
+    apiErrorDetail: compression.apiErrorDetail,
   });
   const color = compression.isPending ? C.accent : C.green;
   return (

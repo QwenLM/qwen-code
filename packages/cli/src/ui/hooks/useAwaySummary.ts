@@ -5,7 +5,8 @@
  */
 
 import { useEffect, useRef } from 'react';
-import { generateSessionRecap, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { generateSessionRecap } from '@qwen-code/qwen-code-core/services/sessionRecap.js';
 import type { HistoryItemAwayRecap, HistoryItemWithoutId } from '../types.js';
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
 

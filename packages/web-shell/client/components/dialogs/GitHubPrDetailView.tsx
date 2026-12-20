@@ -22,16 +22,19 @@ import {
   XIcon,
 } from 'lucide-react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import type {
-  DaemonGitHubPullRequest,
-  DaemonGitHubPullRequestFile,
-  DaemonGitHubPullRequestFiles,
+import {
+  WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  type DaemonGitHubPrDecision,
+  type DaemonGitHubPullRequest,
+  type DaemonGitHubPullRequestFile,
+  type DaemonGitHubPullRequestFiles,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { getDaemonErrorCode } from '../../daemon/session/session-context';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import { PrDecisionConsole } from './PrDecisionConsole';
 import styles from './GitHubPrDetailView.module.css';
 
 function daemonErrorMessage(err: unknown): string | null {
@@ -96,9 +99,11 @@ export interface GitHubPrDetailViewProps {
   workspaceCwd: string;
   gitCwd?: string;
   gitSessionId?: string;
+  repo?: string;
   now: number;
   onBack: () => void;
   onActionTriggered?: () => void;
+  onDecisionMutated?: () => void;
   /** Extension slot reserved for follow-up PR mutation actions (e.g. #20346). */
   extraActions?: ReactNode;
   /** Extension slot reserved for follow-up detail panels (e.g. #20282). */
@@ -110,13 +115,19 @@ export function GitHubPrDetailView({
   workspaceCwd,
   gitCwd,
   gitSessionId,
+  repo,
   now,
   onBack,
   onActionTriggered,
+  onDecisionMutated,
   extraActions,
   extraSections,
 }: GitHubPrDetailViewProps) {
-  const { client } = useWorkspace();
+  const { client, capabilities } = useWorkspace();
+  const decisionSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+    ) === true;
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -125,6 +136,8 @@ export function GitHubPrDetailView({
   });
   const [reloadNonce, setReloadNonce] = useState(0);
   const [filterQuery, setFilterQuery] = useState('');
+  const [liveDecision, setLiveDecision] =
+    useState<DaemonGitHubPrDecision | null>(null);
 
   useEffect(() => {
     backButtonRef.current?.focus();
@@ -132,14 +145,20 @@ export function GitHubPrDetailView({
 
   useEffect(() => {
     setFilterQuery('');
-  }, [pr.number, workspaceCwd]);
+    setLiveDecision(null);
+  }, [pr.number, workspaceCwd, repo]);
 
   useEffect(() => {
     let cancelled = false;
     setFilesState({ kind: 'loading' });
     client
       .workspaceByCwd(workspaceCwd)
-      .workspaceGitHubPullRequestFiles(pr.number, gitCwd, gitSessionId)
+      .workspaceGitHubPullRequestFiles(
+        pr.number,
+        gitCwd,
+        gitSessionId,
+        ...(repo ? [repo] : []),
+      )
       .then((res) => {
         if (cancelled) return;
         if (!res.available) {
@@ -161,7 +180,15 @@ export function GitHubPrDetailView({
     return () => {
       cancelled = true;
     };
-  }, [client, workspaceCwd, pr.number, gitCwd, gitSessionId, reloadNonce]);
+  }, [
+    client,
+    workspaceCwd,
+    pr.number,
+    gitCwd,
+    gitSessionId,
+    repo,
+    reloadNonce,
+  ]);
 
   const hiddenCount =
     filesState.kind === 'ready' ? filesState.data.hiddenCount : 0;
@@ -175,23 +202,39 @@ export function GitHubPrDetailView({
     );
   }, [filesState, trimmedQuery]);
 
+  const effectiveState = liveDecision?.state ?? pr.state;
+  const effectiveReviewDecision =
+    liveDecision !== null
+      ? (liveDecision.reviewDecision ?? null)
+      : pr.reviewDecision;
+  const effectiveChecks = liveDecision?.checks.overall ?? pr.checks;
+  const effectiveTitle = liveDecision?.title || pr.title;
+  const effectiveUrl = liveDecision?.url || pr.url;
+  const effectiveAuthor = liveDecision?.author || pr.author;
+  const effectiveHeadRefName = liveDecision?.headRefName ?? pr.headRefName;
+  const effectiveBaseRefName = liveDecision?.baseRefName ?? pr.baseRefName;
+  const effectiveUpdatedAt = liveDecision?.updatedAt
+    ? Math.floor(Date.parse(liveDecision.updatedAt) / 1000)
+    : pr.updatedAt;
+
   const needsAutofixAttention =
-    pr.checks === 'failing' || pr.reviewDecision === 'changes_requested';
+    effectiveChecks === 'failing' ||
+    effectiveReviewDecision === 'changes_requested';
 
   const stateBadge =
-    pr.state === 'merged'
+    effectiveState === 'merged'
       ? {
           className: styles.stateMerged,
           label: t('githubPrDetail.state.merged'),
           icon: <GitMergeIcon size={13} aria-hidden="true" />,
         }
-      : pr.state === 'closed'
+      : effectiveState === 'closed'
         ? {
             className: styles.stateClosed,
             label: t('githubPrDetail.state.closed'),
             icon: <GitPullRequestClosedIcon size={13} aria-hidden="true" />,
           }
-        : pr.state === 'draft'
+        : effectiveState === 'draft'
           ? {
               className: styles.stateDraft,
               label: t('githubPrDetail.state.draft'),
@@ -204,17 +247,17 @@ export function GitHubPrDetailView({
             };
 
   const reviewBadge =
-    pr.reviewDecision === 'approved'
+    effectiveReviewDecision === 'approved'
       ? {
           className: styles.reviewApproved,
           label: t('githubPrs.reviewApproved'),
         }
-      : pr.reviewDecision === 'changes_requested'
+      : effectiveReviewDecision === 'changes_requested'
         ? {
             className: styles.reviewChanges,
             label: t('githubPrs.reviewChanges'),
           }
-        : pr.reviewDecision === 'review_required'
+        : effectiveReviewDecision === 'review_required'
           ? {
               className: styles.reviewRequired,
               label: t('githubPrs.reviewRequired'),
@@ -222,19 +265,19 @@ export function GitHubPrDetailView({
           : null;
 
   const checksBadge =
-    pr.checks === 'passing'
+    effectiveChecks === 'passing'
       ? {
           className: styles.checksPassing,
           label: t('githubPrs.checksPassing'),
           icon: <CheckCircle2Icon size={12} aria-hidden="true" />,
         }
-      : pr.checks === 'failing'
+      : effectiveChecks === 'failing'
         ? {
             className: styles.checksFailing,
             label: t('githubPrs.checksFailing'),
             icon: <XCircleIcon size={12} aria-hidden="true" />,
           }
-        : pr.checks === 'pending'
+        : effectiveChecks === 'pending'
           ? {
               className: styles.checksPending,
               label: t('githubPrs.checksPending'),
@@ -246,7 +289,9 @@ export function GitHubPrDetailView({
               icon: null,
             };
 
-  const updatedLabel = pr.updatedAt ? timeAgo(pr.updatedAt, now, language) : '';
+  const updatedLabel = effectiveUpdatedAt
+    ? timeAgo(effectiveUpdatedAt, now, language)
+    : '';
 
   return (
     <div className={styles.container} data-testid="pr-detail-view">
@@ -264,11 +309,11 @@ export function GitHubPrDetailView({
 
         <div className={styles.topActions}>
           <a
-            href={pr.url}
+            href={effectiveUrl}
             target="_blank"
             rel="noopener noreferrer"
             className={styles.openGitHubLink}
-            onClick={(event) => openExternalLink(event, pr.url)}
+            onClick={(event) => openExternalLink(event, effectiveUrl)}
             data-testid="pr-detail-open-github"
           >
             <span>{t('githubPrDetail.openOnGitHub')}</span>
@@ -276,8 +321,8 @@ export function GitHubPrDetailView({
           </a>
           <AutofixPrActionButton
             prNumber={pr.number}
-            prUrl={pr.url}
-            prState={pr.state}
+            prUrl={effectiveUrl}
+            prState={effectiveState}
             workspaceCwd={workspaceCwd}
             prominent={needsAutofixAttention}
             onTriggered={onActionTriggered}
@@ -298,23 +343,27 @@ export function GitHubPrDetailView({
           </span>
         </div>
         <h3 className={styles.title} data-testid="pr-detail-title">
-          {pr.title}
+          {effectiveTitle || t('sidebar.sessionPr', { number: pr.number })}
         </h3>
       </div>
 
       <div className={styles.metaSection} data-testid="pr-detail-meta">
-        {pr.headRefName && (
+        {effectiveHeadRefName && (
           <span className={styles.branchFlow} data-testid="pr-detail-branches">
-            <code className={styles.branchCode}>{pr.headRefName}</code>
-            {pr.baseRefName && (
+            <code className={styles.branchCode}>{effectiveHeadRefName}</code>
+            {effectiveBaseRefName && (
               <>
                 <ArrowRightIcon size={12} aria-hidden="true" />
-                <code className={styles.branchCode}>{pr.baseRefName}</code>
+                <code className={styles.branchCode}>
+                  {effectiveBaseRefName}
+                </code>
               </>
             )}
           </span>
         )}
-        {pr.author && <span className={styles.metaItem}>@{pr.author}</span>}
+        {effectiveAuthor && (
+          <span className={styles.metaItem}>@{effectiveAuthor}</span>
+        )}
         {updatedLabel && (
           <span className={styles.metaItem}>{updatedLabel}</span>
         )}
@@ -328,6 +377,19 @@ export function GitHubPrDetailView({
           <span>{checksBadge.label}</span>
         </span>
       </div>
+
+      {decisionSupported && (
+        <PrDecisionConsole
+          pr={pr}
+          workspaceCwd={workspaceCwd}
+          gitCwd={gitCwd}
+          gitSessionId={gitSessionId}
+          repo={repo}
+          now={now}
+          onDecisionMutated={onDecisionMutated}
+          onDecisionLoaded={setLiveDecision}
+        />
+      )}
 
       <section
         className={styles.filesSection}

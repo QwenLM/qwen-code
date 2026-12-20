@@ -469,6 +469,18 @@ describe('ACP initial-cwd helpers', () => {
       expect.objectContaining({ code: -32602 }),
     );
 
+    const shellSandboxConfig = {
+      isRestrictiveSandbox: () => false,
+      getShellExecutionSandbox: () => ({ network: 'closed' }),
+      getExecutionEnvironment: () => undefined,
+    } as unknown as Config;
+    expect(() => assertConfigAllowed(shellSandboxConfig, worktreeDir)).toThrow(
+      expect.objectContaining({
+        code: -32602,
+        data: { errorKind: 'unsupported_operation' },
+      }),
+    );
+
     // No-op when initialWorkingDir is unset.
     expect(() =>
       assertConfigAllowed(restrictiveConfig, undefined),

@@ -3,7 +3,7 @@
   "private": true,
   "displayName": "%qwenCode.displayName%",
   "description": "%qwenCode.description%",
-  "version": "0.30.3",
+  "version": "0.30.8",
   "publisher": "qwenlm",
   "icon": "assets/icon.png",
   "repository": {
@@ -304,7 +304,7 @@
     "vitest": "^3.2.4"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "^0.14.1",
+    "@agentclientprotocol/sdk": "^0.22.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@qwen-code/acp-bridge": "*",
     "@qwen-code/qwen-code-core": "*",

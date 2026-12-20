@@ -34,7 +34,7 @@ import {
   type HistoryItemWithoutId,
 } from './types.js';
 import type { RestoreOption } from './components/RewindSelector.js';
-import { MessageType, StreamingState } from './types.js';
+import { AuthState, MessageType, StreamingState } from './types.js';
 import {
   type EditorType,
   type Config,
@@ -1393,8 +1393,9 @@ export const AppContainer = (props: AppContainerProps) => {
     });
 
     registerCleanup(async () => {
-      if (config.getShellExecutionSandbox?.()) return;
-      const ideClient = await IdeClient.getInstance();
+      const sandboxed = Boolean(config.getShellExecutionSandbox?.());
+      if (sandboxed && !config.getIdeMode()) return;
+      const ideClient = await IdeClient.getInstance({ sandboxed });
       await ideClient.disconnect();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2361,6 +2362,15 @@ export const AppContainer = (props: AppContainerProps) => {
       config,
     ],
   );
+
+  useEffect(() => {
+    if (
+      process.env['QWEN_ACP_TERMINAL_AUTH'] === '1' &&
+      auth.authState === AuthState.Authenticated
+    ) {
+      slashCommandActions.quit([]);
+    }
+  }, [auth.authState, slashCommandActions]);
 
   const {
     handleSlashCommand,

@@ -1903,6 +1903,61 @@ describe('ManagedSessionsPage', () => {
     }
   });
 
+  it.each([false, true])(
+    'exposes Hooks only when the provider supports the selected row (supported=%s)',
+    async (supported) => {
+      const selected = summary('s1');
+      const other = summary('s2', { title: 'Background session' });
+      const list = vi.fn().mockImplementation(() => new Promise(() => {}));
+      provider = {
+        ...provider,
+        ...(supported ? {} : { exportSnapshot: vi.fn() }),
+        ...(supported ? { hooks: { list } } : {}),
+      };
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [selected, other],
+      });
+      mocks.client.getSession.mockResolvedValue(selected);
+      const slot = document.createElement('aside');
+      document.body.appendChild(slot);
+      try {
+        await render('s1', 'en', provider, slot);
+        await act(async () => {
+          slot
+            .querySelector<HTMLButtonElement>(
+              '[data-managed-session-id="s2"] button[aria-haspopup="menu"]',
+            )!
+            .dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+            );
+        });
+        const item = [
+          ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ].find((entry) => entry.textContent === 'Hooks');
+        expect(Boolean(item)).toBe(supported);
+        expect(list).not.toHaveBeenCalled();
+        if (item) {
+          await act(async () => item.click());
+          expect(list).toHaveBeenCalledWith(
+            's2',
+            expect.objectContaining({ signal: expect.any(AbortSignal) }),
+          );
+          expect(
+            document.querySelector('[role="dialog"]')?.textContent,
+          ).toContain('Hooks · Background session');
+          expect(onSelect).not.toHaveBeenCalled();
+          const signal = list.mock.calls[0]![1].signal as AbortSignal;
+          expect(signal.aborted).toBe(false);
+          await render('s2', 'en', provider, slot);
+          expect(signal.aborted).toBe(true);
+          expect(document.querySelector('[role="dialog"]')).toBeNull();
+        }
+      } finally {
+        slot.remove();
+      }
+    },
+  );
+
   it.each(['permission', 'provider', 'interactivity'] as const)(
     'gates sidebar Rename by %s',
     async (missing) => {
@@ -3984,6 +4039,10 @@ describe('ManagedSessionsPage', () => {
     await escape({}, document.body);
     expect(mocks.client.cancel).not.toHaveBeenCalled();
     await render('s1', 'en', provider, null);
+    // First Escape arms the confirmation window without cancelling yet.
+    await escape({}, document.body);
+    expect(mocks.client.cancel).not.toHaveBeenCalled();
+    // Second Escape within the window confirms cancellation.
     await escape({}, document.body);
     expect(mocks.client.cancel).toHaveBeenCalledOnce();
   });
@@ -6139,9 +6198,10 @@ describe('ManagedSessionsPage', () => {
       );
       await render('bound');
 
-      // Without workspaceTurns the composer stays hidden, but Cancel does not.
+      // Without workspaceTurns the composer stays hidden, but Cancel does not;
+      // with workspaceTurns the standard composer stop button owns cancellation.
       expect(container.querySelector('textarea') !== null).toBe(workspaceTurns);
-      await click('Cancel turn');
+      await click(workspaceTurns ? 'Stop managed task' : 'Cancel turn');
 
       expect(mocks.client.cancel).toHaveBeenCalledWith(
         'bound',
@@ -8016,7 +8076,7 @@ describe('ManagedSessionsPage', () => {
     );
     await render('s1');
     expect(container.querySelector('textarea')?.disabled).toBe(true);
-    await click('Cancel turn');
+    await click('Stop managed task');
     expect(mocks.client.cancel).toHaveBeenCalledWith(
       's1',
       'p1',

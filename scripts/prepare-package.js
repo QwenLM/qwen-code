@@ -578,8 +578,9 @@ function copyLocales(rootDir, distDir) {
   const localesSourceDir = path.join(
     rootDir,
     'packages',
-    'cli',
+    'serve',
     'src',
+    'support',
     'i18n',
     'locales',
   );

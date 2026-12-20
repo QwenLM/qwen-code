@@ -2,7 +2,7 @@
 
 [English](2026-12-16-managed-event-ingest-cursor-only-deferral.md) | [简体中文](2026-12-16-managed-event-ingest-cursor-only-deferral.zh-CN.md)
 
-**状态：** 提议中
+**状态：** 已实现
 **日期：** 2026-12-16
 **跟踪：** `#20676` 的后续工作，以及 [Managed Harness 事件上报](2026-11-27-managed-harness-event-ingest.zh-CN.md) 风险 1（“请求速率”）的后续工作
 
@@ -89,32 +89,32 @@
 现在，批次为空、没有结束标记要发、心跳也未到期时，`tick()` 会跳过发送。新规则在以下四点同时成立时跳过发送：
 
 - 批次中没有公开信封；
-- 批次中的信封少于 `MAX_EVENTS`（64）个，且 `hasMore` 为 false；
+- 批次中的信封少于 `MAX_EVENTS`（64）个；
 - 没有需要发送的 `recovery_blocked` 标记；
 - 距上次发送不到 `renewAfterMs`。
 
 空批次中没有公开信封，只是这条规则的一种情况，心跳路径因此保持不变。`wake()` 执行的是同一个 tick，所以唤醒时如果只有只推进游标的信封，同样跳过。
 
-被延后的信封留在游标之后，随下一次推送按顺序发出，无论那次推送由什么触发：公开信封、心跳、满批或 `hasMore`、结束标记、`flush()` 或 `park()`。推送成功且 `hasMore` 为 true 时，`tick()` 以 `0` 延迟调度下一次 tick，而不是等待 `intervalMs`（250 ms），这样一批满额的只推进游标信封不会把紧跟在后面的公开事件再拖一个轮询周期。
+被延后的信封留在游标之后，随下一次推送按顺序发出，无论那次推送由什么触发：公开信封、心跳、满批、结束标记、`flush()` 或 `park()`。推送成功、推进了 `cursor` 或 `deltaCursor` 且 `hasMore` 为 true 时，`tick()` 以 `0` 延迟调度下一次 tick，而不是等待 `intervalMs`（250 ms），这样一批满额的只推进游标信封不会把紧跟在后面的公开事件再拖一个轮询周期（同时未推进游标的 `cursor_mismatch` 不会在 `0` ms 下空转）。
 
 ### 3.3 复用已构建的信封
 
 为 assistant、工具结果或 `umsg_` 用户消息构建信封，以及构建 `tool.intent` / `tool.receipt` 进度更新时，都会通过 `session.managed.resources.read` 读取已提交的正文。正文一旦提交，`HttpManagedSessionResourceStore.read` 就要向控制面读取，每次读取占用连接池一次借用。被延后的批次在每个 250 ms tick 都会重建，从头重建会重复这些读取。
 
 - **缓存。** 推送协程用一个以 journal 序号为键的映射保存已构建的信封，删除序号不超过已确认游标的条目，并在 `cursor_mismatch` 和 `finish()` 时清空映射。
-- **失效条件。** 对 assistant 的 `message.committed`，`eventEnvelope(..., true)` 还读取两项可变状态：`deltaBuffer()?.hasStreamedMessage(message.uuid)`（30 秒背压超时触发 `HostedPromptDeltaBuffer.abandon()` 时会将其清空，以便附带 `_meta.reconcileAssistantText`）以及 `stores.supportsEphemeralTextDeltas?.()`（随 `/writers:renew` 刷新）。缓存记录 `(deltaBuffer()?.isAbandoned ?? false, stores.supportsEphemeralTextDeltas?.() === true)`，任一项变化即清空映射，确保背压放弃或能力降级后重新构建最新信封。
+- **失效条件。** 对 assistant 的 `message.committed`，`eventEnvelope(..., true)` 还读取两项可变状态：`deltaBuffer()?.hasStreamedMessage(message.uuid)`（30 秒背压超时触发 `HostedPromptDeltaBuffer.abandon()` 时会将其清空，以便附带 `_meta.reconcileAssistantText`）以及 `stores.supportsEphemeralTextDeltas?.()`（随 `/writers:renew` 刷新）。缓存记录 `(deltaBuffer(), deltaBuffer()?.isAbandoned ?? false, stores.supportsEphemeralTextDeltas?.() === true)`，任一项变化即清空映射，确保背压放弃、缓存清除或能力降级后重新构建最新信封。
 - **上限。** 由于满批 `MAX_EVENTS`（64）个即立即发送，且 `cursor_mismatch` 会清空映射，映射最多保存 64 个条目。`managed_journal_event` 仍携带 `data.record`（`ChatRecord`），分块消息可能超过 64 KiB；在确认后及时删除并在 `finish()` 清空可限制内存驻留时间。
 - **结果不变。** journal 记录提交后不会改变，上述失效规则覆盖了 `eventEnvelope` 读取的可变输入，所以映射返回的就是现有代码会发送的那个信封。
 
 ## 4. 设计决策与理由
 
-| 决策                                        | 理由                                                                                                                                                                                                   |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 在 Harness 端判断，而不是在控制面判断       | 即使控制面可以忽略一次推送，fence 读取、Turn 读取、等待连接和一次 HTTP 往返的开销仍然存在。只有发送方能省掉这个请求。                                                                                  |
-| 按信封形态分类，而不是按 journal 类型       | 信封已经体现了 projector 将看到的内容。维护一份 journal 类型清单会重复这层信息，而且可能与之脱节。无法识别的形态一律视为公开。                                                                         |
-| 用心跳限定最长延后时间                      | 控制面已经这样对待空闲的 Turn：60 秒的 lease 每 20 秒续租一次。只有游标推进的 Turn 保持同样的 lease 余量（前提是首包校准 `renewAfterMs` 前，配置的 lease 大于默认的 `DEFAULT_RENEW_AFTER_MS` 20 秒）。 |
-| 保留 250 ms 轮询                            | 后续增量和工具更新没有自己的唤醒，依赖这次轮询。拉长轮询会推迟公开事件。                                                                                                                               |
-| 满批或 `hasMore` 时立即发送并在 `0` ms 排空 | 将信封映射上限固定在 64 条，同时避免满额的只推进游标批次让后面的公开事件在一次推送往返之外再多等一个 250 ms 轮询周期。                                                                                 |
+| 决策                                   | 理由                                                                                                                                                                                                   |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 在 Harness 端判断，而不是在控制面判断  | 即使控制面可以忽略一次推送，fence 读取、Turn 读取、等待连接和一次 HTTP 往返的开销仍然存在。只有发送方能省掉这个请求。                                                                                  |
+| 按信封形态分类，而不是按 journal 类型  | 信封已经体现了 projector 将看到的内容。维护一份 journal 类型清单会重复这层信息，而且可能与之脱节。无法识别的形态一律视为公开。                                                                         |
+| 用心跳限定最长延后时间                 | 控制面已经这样对待空闲的 Turn：60 秒的 lease 每 20 秒续租一次。只有游标推进的 Turn 保持同样的 lease 余量（前提是首包校准 `renewAfterMs` 前，配置的 lease 大于默认的 `DEFAULT_RENEW_AFTER_MS` 20 秒）。 |
+| 保留 250 ms 轮询                       | 后续增量和工具更新没有自己的唤醒，依赖这次轮询。拉长轮询会推迟公开事件。                                                                                                                               |
+| 满批立即发送并在 `0` ms 排空 `hasMore` | 将信封映射上限固定在 64 条，避免满额的只推进游标批次让后面的公开事件在一次推送往返之外再多等一个 250 ms 轮询周期，同时仍能把较小只推进游标批次读正文期间新到的公开事件合并到同一次推送。               |
 
 ### 考虑过的其他方案
 
@@ -143,7 +143,7 @@
 2. 后续增量随一次轮询发出；
 3. 结算唤醒的推送带上最终消息和终态。
 
-每少一次推送，省三次借用和约 10 条语句，其中包括一次 `COMMIT`。按每 Turn 计，约省 9 次借用（从 18.48 次降到约 10 次）、30 条语句和 3 次提交。A/B 中整个 schema 约为每 Turn 27 次提交，因此约减少 11%。
+每少一次推送，省三次借用和约 10 条语句，其中包括一次 `COMMIT`。按每 Turn 计，约省 9 次借用（从 18.48 次降到约 10 次）、30 条语句和 3 次提交。[A/B](https://github.com/QwenLM/qwen-code/issues/20676#issuecomment-7756716283) 中整个 schema 约为每 Turn 27 次提交，因此约减少 11%。
 
 被省掉的推送要持有 fence 和 lease 两次读取（合计 1.75 ms），外加一个不追加公开事件的写入事务，所以持有时间低于实测均值 11.38 ms。按每次 8–11 ms 计算，每 Turn 约少持有 24–33 ms，占事件上报持有时间的 35%–50%。按容量模型折算，容量约提升 8%–12%。
 

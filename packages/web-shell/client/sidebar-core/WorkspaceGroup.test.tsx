@@ -275,6 +275,19 @@ describe('WorkspaceGroup', () => {
     expect(body()).toBeNull();
     expect(headerButton()).not.toBeNull();
   });
+
+  it('forwards listRef to the session list container', async () => {
+    let attached: HTMLDivElement | null = null;
+    await render({
+      listRef: (node) => {
+        attached = node;
+      },
+    });
+    expect(attached).toBe(body());
+    expect((attached as HTMLDivElement | null)?.style.overflowAnchor).toBe(
+      'none',
+    );
+  });
 });
 
 describe('ShowMoreButton', () => {

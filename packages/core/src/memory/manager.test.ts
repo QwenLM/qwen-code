@@ -4054,6 +4054,29 @@ describe('MemoryManager', () => {
       minSessionsBetweenDreams,
     });
 
+    it.each([false, true])(
+      'commits scheduled inputs only on completion (cancel: %s)',
+      async (cancel) => {
+        const sessionIds = ['a'.repeat(32)];
+        const mgr = new MemoryManager(async () => sessionIds);
+        const commitBaseline = vi.fn(async () => {});
+        const gate = deferred<ReturnType<typeof emptyDream>>();
+        vi.mocked(runManagedAutoMemoryDream).mockReturnValueOnce(gate.promise);
+        const task = await mgr.scheduleDream(
+          dreamParams('current', APR1_10, 0, 1),
+        );
+        await vi.waitFor(() =>
+          expect(
+            vi.mocked(runManagedAutoMemoryDream).mock.lastCall?.[4]?.sessionIds,
+          ).toEqual(sessionIds),
+        );
+        if (cancel) mgr.cancelTask(task.taskId!);
+        gate.resolve(Object.assign(emptyDream(), { commitBaseline }));
+        await task.promise;
+        expect(commitBaseline).toHaveBeenCalledTimes(cancel ? 0 : 1);
+      },
+    );
+
     it('runs a manual dream through the managed path and releases the lock', async () => {
       const mgr = new MemoryManager();
       const config = makeMockConfig();

@@ -16,6 +16,10 @@ import type { DaemonEvent } from './types.js';
 
 const DEFAULT_IDLE_CLOSE_MS = 1_500;
 const UNSUBSCRIBE_TIMEOUT_MS = 5_000;
+const UNSUBSCRIBE_BACKOFF_MS = [250, 1_000];
+const MAX_CONCURRENT_UNSUBSCRIBE_RETRIES = 4;
+// Serve admits at most 64 logical subscriptions on one stream.
+const MAX_QUEUED_UNSUBSCRIBE_RETRIES = 64;
 const DEFAULT_MAX_QUEUED = 256;
 const SSE_STREAM_ID_RE = /^[a-z0-9-]{1,64}$/i;
 const MUX_PATH = '/events/multiplex';
@@ -53,6 +57,7 @@ interface MuxStream {
   readonly token: string;
   readonly ctrl: AbortController;
   readonly subs: Map<string, MuxSub>;
+  readonly retryUnsubscribe: ReturnType<typeof createUnsubscribeRetryQueue>;
   pendingPosts: number;
   closed: boolean;
   cancelled?: boolean;
@@ -84,6 +89,64 @@ function nextSubId(): string {
 
 function unref(t: ReturnType<typeof setTimeout>): void {
   (t as { unref?: () => void }).unref?.();
+}
+
+/** A burst of rejected DELETEs must not re-saturate the transport on retry. */
+function createUnsubscribeRetryQueue(signal: AbortSignal) {
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const ready: Array<() => Promise<void>> = [];
+  let active = 0;
+
+  signal.addEventListener(
+    'abort',
+    () => {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      ready.length = 0;
+    },
+    { once: true },
+  );
+
+  function drain() {
+    while (active < MAX_CONCURRENT_UNSUBSCRIBE_RETRIES && ready.length) {
+      const retry = ready.shift()!;
+      active++;
+      void retry().finally(() => {
+        active--;
+        drain();
+      });
+    }
+  }
+
+  return (delayMs: number, retry: () => Promise<void>) => {
+    if (
+      signal.aborted ||
+      timers.size + ready.length >= MAX_QUEUED_UNSUBSCRIBE_RETRIES
+    )
+      return;
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      ready.push(retry);
+      drain();
+    }, delayMs);
+    timers.add(timer);
+    unref(timer);
+  };
+}
+
+function unsubscribeRetryDelay(
+  res: Response,
+  backoffMs: number,
+): number | undefined {
+  if (![408, 429, 500, 502, 503, 504].includes(res.status)) return undefined;
+  const value = res.headers.get('retry-after')?.trim();
+  if (!value) return backoffMs;
+  const delay = /^\d+(?:\.\d+)?$/.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - Date.now();
+  // Skip a long server-directed wait instead of retrying before Retry-After.
+  if (delay > UNSUBSCRIBE_TIMEOUT_MS) return undefined;
+  return Number.isFinite(delay) ? Math.max(delay, backoffMs) : backoffMs;
 }
 
 export function startConnectTimer(
@@ -213,11 +276,16 @@ export function createRestSseMultiplexer(
     void unsub(s, subId);
   };
 
-  const unsub = async (s: MuxStream, subId: string) => {
+  const unsub = async (s: MuxStream, subId: string, attempt = 0) => {
     if (s.closed) return;
-    // The caller may already be aborted. Give the DELETE its own deadline.
+    // The first DELETE can race stream teardown. Only retries belong to the
+    // live stream, and none of the attempts inherit the caller's abort.
     const ctrl = new AbortController();
+    const abortRetry = () => ctrl.abort();
+    if (attempt > 0)
+      s.ctrl.signal.addEventListener('abort', abortRetry, { once: true });
     const timer = startConnectTimer(ctrl, UNSUBSCRIBE_TIMEOUT_MS);
+    let delay: number | undefined = UNSUBSCRIBE_BACKOFF_MS[attempt];
     try {
       const res = await fetchFn(
         `${subBaseUrl(s)}/${encodeURIComponent(subId)}`,
@@ -227,11 +295,17 @@ export function createRestSseMultiplexer(
           signal: ctrl.signal,
         },
       );
-      await discardResponseBody(res);
-    } catch {
-      // A failed detach must not interrupt other subscriptions.
+      if (delay !== undefined) delay = unsubscribeRetryDelay(res, delay);
+      // A slow body cancellation must not permanently occupy a retry slot.
+      await raceAbort(discardResponseBody(res), ctrl.signal);
+    } catch (error) {
+      if (error instanceof DaemonTransportClosedError) return;
     } finally {
       clearTimeout(timer);
+      if (attempt > 0) s.ctrl.signal.removeEventListener('abort', abortRetry);
+    }
+    if (delay !== undefined) {
+      s.retryUnsubscribe(delay, () => unsub(s, subId, attempt + 1));
     }
   };
 
@@ -394,6 +468,7 @@ export function createRestSseMultiplexer(
         token: tok,
         ctrl,
         subs: new Map(),
+        retryUnsubscribe: createUnsubscribeRetryQueue(ctrl.signal),
         pendingPosts: 0,
         closed: false,
       };

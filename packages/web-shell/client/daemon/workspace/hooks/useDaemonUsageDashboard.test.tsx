@@ -59,6 +59,22 @@ afterEach(() => {
 });
 
 describe('useDaemonUsageDashboard', () => {
+  it('loads a new date even when the range stays today', async () => {
+    function Harness({ date }: { date: string }) {
+      useDaemonUsageDashboard({ range: 'today', date, autoLoad: true });
+      return null;
+    }
+    container = document.createElement('div');
+    root = createRoot(container);
+    for (const date of ['2026-03-01', '2026-03-02']) {
+      await act(async () => root!.render(<Harness date={date} />));
+      expect(loadUsageDashboard).toHaveBeenLastCalledWith({
+        range: 'today',
+        date,
+      });
+    }
+  });
+
   it('forces refresh on reload() and reloadWithOutcome(), honors { refresh: false }, and omits refresh on autoLoad/range switches', async () => {
     let currentReload:
       | ((opts?: { refresh?: boolean }) => Promise<unknown>)

@@ -13,10 +13,14 @@ import { resolveRemoteOAuthConfig } from './remote-oauth/config.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import type { ChannelWorkerSupervisor } from './channel-worker-supervisor.js';
 import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
+import type { HostMemorySnapshot } from './host-memory-monitor.js';
 
 type BootstrapInput = Parameters<typeof createBootstrapServeApp>[0];
 
-function makeInput(diskSpaceSnapshot?: DiskSpaceSnapshot): BootstrapInput {
+function makeInput(
+  diskSpaceSnapshot?: DiskSpaceSnapshot,
+  hostMemorySnapshot?: HostMemorySnapshot,
+): BootstrapInput {
   const daemonLog = {
     getStatus: () => ({
       runId: 'run-test',
@@ -72,6 +76,9 @@ function makeInput(diskSpaceSnapshot?: DiskSpaceSnapshot): BootstrapInput {
     getChannelRestoreFailures: () => [],
     ...(diskSpaceSnapshot
       ? { getDiskSpaceSnapshot: () => diskSpaceSnapshot }
+      : {}),
+    ...(hostMemorySnapshot
+      ? { getHostMemorySnapshot: () => hostMemorySnapshot }
       : {}),
   };
 }
@@ -152,6 +159,39 @@ describe('bootstrap /daemon/status disk-space rollup', () => {
         issue.code.startsWith('daemon_disk_'),
       ),
     ).toBe(false);
+  });
+
+  it('promotes bootstrap /daemon/status to error for a critical host memory snapshot', async () => {
+    const GiB = 1024 ** 3;
+    const hostMemory: HostMemorySnapshot = {
+      enabled: true,
+      level: 'critical',
+      source: 'meminfo',
+      scope: 'host',
+      usedBytes: 60 * GiB,
+      availableBytes: 4 * GiB,
+      totalBytes: 64 * GiB,
+      usedRatio: 0.9375,
+      sampledAtMs: 1_700_000_000_000,
+      warnEnterRatio: 0.85,
+      critEnterRatio: 0.92,
+    };
+    const app = createBootstrapServeApp(makeInput(undefined, hostMemory));
+    const res = await request(app)
+      .get('/daemon/status?detail=summary')
+      .set('Host', '127.0.0.1:0');
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('error');
+    expect(res.body.runtime.hostMemory).toEqual(hostMemory);
+    expect(res.body.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_host_memory_critical',
+          severity: 'error',
+        }),
+      ]),
+    );
   });
 
   it('throttles pre-auth OAuth login during bootstrap when rate limiting is enabled', async () => {

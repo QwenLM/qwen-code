@@ -26,7 +26,7 @@ type Action = {
   number?: number;
 };
 
-const lifetime = 5 * 60_000;
+export const statusLifetime = 5 * 60_000;
 
 export function statusActions(
   { sessionId, workspaceCwd, summary, git, checkout, tasks }: StatusInput,
@@ -34,7 +34,7 @@ export function statusActions(
 ): Action[] {
   if (!sessionId || !workspaceCwd) return [];
   const fresh = (time: number) =>
-    time > 0 && time <= now && now < time + lifetime;
+    time > 0 && time <= now && now < time + statusLifetime;
   const actions: Action[] = [];
   if (
     summary?.sessionId === sessionId &&
@@ -63,7 +63,7 @@ export function statusActions(
         actions.push({
           kind,
           number: pr.number,
-          expires: Date.parse(pr.activity.observedAt) + lifetime,
+          expires: Date.parse(pr.activity.observedAt) + statusLifetime,
         });
         break;
       }
@@ -77,7 +77,7 @@ export function statusActions(
     git.computedAt &&
     fresh(git.computedAt)
   ) {
-    actions.push({ kind: 'git', expires: git.computedAt + lifetime });
+    actions.push({ kind: 'git', expires: git.computedAt + statusLifetime });
   }
   if (tasks?.length) {
     let latestFailure = 0;
@@ -94,9 +94,12 @@ export function statusActions(
         task.status === 'completed' ? Math.min(earliestCompletion, end) : 0;
     }
     if (latestFailure)
-      actions.push({ kind: 'failed', expires: latestFailure + lifetime });
+      actions.push({ kind: 'failed', expires: latestFailure + statusLifetime });
     else if (earliestCompletion)
-      actions.push({ kind: 'draft', expires: earliestCompletion + lifetime });
+      actions.push({
+        kind: 'draft',
+        expires: earliestCompletion + statusLifetime,
+      });
   }
   return actions;
 }

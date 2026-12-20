@@ -21,7 +21,7 @@ import {
   type SubSessionResultIdentity,
 } from './sub-session-results.js';
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: () => {},
 }));
 

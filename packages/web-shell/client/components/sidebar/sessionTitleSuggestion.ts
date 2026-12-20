@@ -42,6 +42,18 @@ export function describeSessionTitleSuggestionFailure(
       return t('sidebar.renameAiSuggestEmpty');
     case 'transcript_too_large':
       return t('sidebar.renameAiSuggestTooLarge');
+    case 'no_model':
+      return t('sidebar.renameAiSuggestNoModel');
+    case 'rate_limited':
+      return t('sidebar.renameAiSuggestRateLimited');
+    case 'auth_error':
+      return t('sidebar.renameAiSuggestAuthError');
+    case 'network_error':
+      return t('sidebar.renameAiSuggestNetworkError');
+    case 'timeout':
+      return t('sidebar.renameAiSuggestTimeout');
+    case 'invalid_response':
+      return t('sidebar.renameAiSuggestInvalidResponse');
     default:
       return t('sidebar.renameAiSuggestFailed');
   }

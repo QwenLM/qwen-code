@@ -88,8 +88,22 @@ async function setup(
   scenario: WebShellDaemonScenario;
   daemon: MockDaemonController;
 }> {
+  const cwd = '/workspace/acme-widgets';
   const scenario = createWebShellDaemonScenario({
-    capabilities: { features: FEATURES },
+    workspaceCwd: cwd,
+    capabilities: {
+      features: FEATURES,
+      workspaceCwd: cwd,
+      workspaces: [
+        {
+          id: 'ws-main',
+          cwd,
+          displayName: 'acme/widgets',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    },
   });
   scenario.sessions[0]!.displayName = 'Cache strategy';
   scenario.sessions[0]!.prs = [
@@ -109,6 +123,12 @@ async function setup(
   });
   const origin = new URL(String(testInfo.project.use.baseURL)).origin;
   // Registered after the mock daemon, so these answer first.
+  await page.route(`${origin}/workspaces/*/pr-links`, (route) =>
+    route.fulfill({ json: { links: [], partial: false } }),
+  );
+  await page.route(`${origin}/autofix-pr/fleet`, (route) =>
+    route.fulfill({ status: 404, body: 'Cannot GET fleet' }),
+  );
   await page.route(`${origin}/autofix-pr/watches`, (route) =>
     route.fulfill({
       json: {
@@ -166,6 +186,126 @@ async function gotoSession(
   await expect(page.getByText('Loading...')).toHaveCount(0);
 }
 
+for (const width of [390, 1280]) {
+  test.describe(`watch health at ${width}px`, () => {
+    test.use({ hasTouch: width === 390, isMobile: width === 390 });
+    test('owner-only recovery', async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: 844 });
+      const { scenario, daemon } = await setup(page, testInfo);
+      const labels = {
+        stalled: 'Interrupted',
+        degraded: 'Degraded',
+        initializing: 'First round',
+        watching: 'Watching',
+        fixing: 'Fixing',
+        needs_human: 'Needs your decision',
+        paused: 'Paused',
+        completed: 'Completed',
+      };
+      const watches = [...Object.keys(labels), undefined].map((health, i) =>
+        watch(i === 0 ? scenario.sessionId : 'other', {
+          pr: 12 + i,
+          url: `https://github.com/acme/widgets/pull/${12 + i}`,
+          health,
+          checkedRecently: false,
+          lastCheck:
+            health === 'initializing' || !health
+              ? null
+              : new Date().toISOString(),
+          fix: null,
+          needsHuman: [],
+        }),
+      );
+      await page.route('**/autofix-pr/watches', (route) =>
+        route.fulfill({
+          json: {
+            v: 1,
+            available: true,
+            root: scenario.capabilities.workspaceCwd,
+            watches,
+          },
+        }),
+      );
+      await gotoSession(page, scenario, daemon);
+      if (width < 600) {
+        await page
+          .getByRole('button', { name: 'Toggle menu', exact: true })
+          .click();
+        const trigger = page.locator('[data-web-shell-navigation-trigger]');
+        if (await trigger.isVisible()) await trigger.click();
+      }
+      await page
+        .getByRole('button', { name: /PR watches/ })
+        .first()
+        .click();
+      const rows = page
+        .getByTestId('pr-watches-page')
+        .locator('[data-testid="watch-compact-row"][data-kind="watch"]');
+      await expect(rows).toHaveCount(9);
+      const detailGroups = page
+        .getByTestId('pr-watches-page')
+        .locator('details');
+      const detailCount = await detailGroups.count();
+      for (let i = 0; i < detailCount; i += 1) {
+        const detail = detailGroups.nth(i);
+        if (!(await detail.evaluate((el) => (el as HTMLDetailsElement).open))) {
+          await detail.locator('summary').first().click();
+        }
+      }
+      const toggles = page
+        .getByTestId('pr-watches-page')
+        .getByTestId('watch-compact-toggle');
+      const toggleCount = await toggles.count();
+      for (let i = 0; i < toggleCount; i += 1) await toggles.nth(i).click();
+      for (const [i, label] of [
+        ...Object.values(labels),
+        'Not checked recently',
+      ].entries()) {
+        const row = rows.filter({ hasText: `widgets#${12 + i}` });
+        await expect(row.locator('[data-phase]').first()).toHaveText(label, {
+          timeout: 5000,
+        });
+        await expect(
+          row.getByTestId('autofix-pr-watch').locator('[data-phase]'),
+        ).toHaveText(label, {
+          timeout: 5000,
+        });
+        await expect(row).toContainText(
+          i === 2 || i === 8 ? 'Not checked yet' : 'Last check',
+        );
+      }
+      await expect(
+        page.locator('[data-pr-link="github.com/acme/widgets#13"]'),
+      ).toContainText('original session');
+      const resume = rows.getByRole('button', { name: 'Resume watch' });
+      await expect(resume).toHaveCount(1);
+      await expect(resume).toBeEnabled();
+      await resume.scrollIntoViewIfNeeded();
+      if (width === 390)
+        expect((await resume.boundingBox())?.height).toBeGreaterThanOrEqual(
+          43.5,
+        );
+      expect(
+        await rows.evaluateAll((nodes) =>
+          nodes.every((n) => n.scrollWidth <= n.clientWidth + 1),
+        ),
+      ).toBe(true);
+      await page.screenshot({
+        path: testInfo.outputPath(`health-${width}.png`),
+      });
+      await resume.evaluate((button) => {
+        (button as HTMLButtonElement).click();
+        (button as HTMLButtonElement).click();
+      });
+      await expect.poll(() => daemon.promptRequests().length).toBe(1);
+      expect(daemon.promptRequests()[0]?.path).toContain(scenario.sessionId);
+      expect(daemon.promptRequests()[0]?.body).toMatchObject({
+        prompt: [{ text: '/autofix-pr resume 12' }],
+      });
+    });
+  });
+}
+
 test('inspects an active watch without leaving the session @smoke', async ({
   page,
 }, testInfo) => {
@@ -219,16 +359,22 @@ test('lists the PR watches and stops one in the session that owns it @smoke', as
   await page.getByRole('button', { name: 'PR watches' }).first().click();
   const pageView = page.getByTestId('pr-watches-page');
   await expect(pageView).toBeVisible();
-  const watches = pageView.getByTestId('autofix-pr-watch');
+  const watches = pageView.locator('article[data-kind="watch"]');
   await expect(watches).toHaveCount(3);
+  await expect(pageView.getByTestId('watch-compact-details')).toHaveCount(0);
   await expect(watches.nth(0)).toContainText('acme/widgets#12');
   await expect(watches.nth(0)).toContainText(
     'Fixing in the background (6 min)',
   );
   await expect(watches.nth(0)).toContainText('Needs your decision (1)');
+  await watches.nth(0).getByTestId('watch-compact-toggle').click();
+  await watches.nth(1).getByTestId('watch-compact-toggle').click();
   await expect(watches.nth(1)).toContainText(
     'Owned by a session outside this Web Shell',
   );
+  await expect(
+    watches.nth(1).getByRole('button', { name: 'Stop watch' }),
+  ).toHaveCount(0);
   await expect(pageView).toContainText('PR merged');
   await expect(watches.nth(0).getByText(/Should the cache key/)).toBeVisible();
   await expect(watches.nth(2)).toBeHidden();
@@ -245,6 +391,8 @@ test('lists the PR watches and stops one in the session that owns it @smoke', as
   await expect(watches).toHaveCount(1);
   await expect(watches.first()).toContainText('widgets#40');
   await pageView.getByRole('button', { name: /All 3/ }).click();
+  await expect(watches.nth(0)).toContainText('acme/widgets#12');
+  await watches.nth(0).getByTestId('watch-compact-toggle').click();
   await page.screenshot({
     path: testInfo.outputPath('01-pr-watches-page.png'),
     fullPage: true,
@@ -280,4 +428,56 @@ test("shows a watch's state on its scheduled task's card", async ({
     path: testInfo.outputPath('02-scheduled-task-card.png'),
     fullPage: true,
   });
+});
+
+test('shows observation diagnostics on the PR watches page only when abnormal', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { scenario, daemon } = await setup(page, testInfo);
+  const now = Date.now();
+  await page.route('**/autofix-pr/watch-diagnostics', (route) =>
+    route.fulfill({
+      json: {
+        v: 1,
+        now: new Date(now).toISOString(),
+        watches: [
+          {
+            key: 'github.com/acme/widgets#12',
+            observedAt: new Date(now - 4 * 60_000).toISOString(),
+            detailObservedAt: new Date(now - 2 * 60_000).toISOString(),
+            state: 'open',
+            checks: 'pending',
+            eval: {
+              awaitingBaseline: 'checks',
+              checksPending: true,
+              checksAwaitedSince: new Date(now - 6 * 60_000).toISOString(),
+              conflicting: false,
+            },
+            ended: false,
+            pendingCount: 2,
+            pendingKinds: ['checks_passed', 'no_checks'],
+          },
+        ],
+        unreadableCount: 1,
+        invalidCount: 1,
+        truncated: false,
+      },
+    }),
+  );
+  await gotoSession(page, scenario, daemon);
+  await page
+    .getByRole('button', { name: /PR watches/ })
+    .first()
+    .click();
+  await expect(page.getByTestId('pr-watch-diagnostics-toggle')).toContainText(
+    '2 pending',
+  );
+  await page.getByTestId('pr-watch-diagnostics-toggle').click();
+  const details = page.getByTestId('pr-watch-diagnostics-details');
+  await expect(details).toContainText('github.com/acme/widgets#12');
+  await expect(details).toContainText('checks not confirmed');
+  await expect(
+    page.getByTestId('watch-diagnostic-badge').first(),
+  ).toBeVisible();
 });

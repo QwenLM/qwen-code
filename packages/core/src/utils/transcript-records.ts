@@ -136,6 +136,7 @@ export const KNOWN_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'microcompaction',
   'memory_catalog_snapshot',
   'permission_context_snapshot',
+  'input_rejected',
   'slash_command',
   'session_clear',
   'ui_telemetry',

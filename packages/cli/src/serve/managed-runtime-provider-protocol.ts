@@ -46,6 +46,42 @@ export const MANAGED_RUNTIME_PROVIDER_ROUTE = Object.freeze({
   cacheControl: 'no-store',
 } as const);
 
+export const MANAGED_DELIVERABLE_MAX_CHUNK_BYTES = 512 * 1024;
+export const MANAGED_DELIVERABLE_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+
+export type DeliverableFileChunkOperation = {
+  readonly kind: 'deliverable-file-chunk';
+  readonly path: string;
+  readonly offset: number;
+  readonly maxBytes: number;
+  readonly maxTotalBytes: number;
+  readonly expectedFingerprint?: string;
+};
+
+export type DeliverableFileChunkResult =
+  | {
+      readonly status: 'ok';
+      readonly workspacePath: string;
+      readonly sizeBytes: number;
+      readonly offset: number;
+      readonly bytesBase64: string;
+      readonly eof: boolean;
+      readonly fingerprint: string;
+      readonly mimeType?: string;
+    }
+  | {
+      readonly status: 'oversized';
+      readonly workspacePath: string;
+      readonly sizeBytes: number;
+    }
+  | {
+      readonly status:
+        | 'not_found'
+        | 'not_regular_file'
+        | 'outside_workspace'
+        | 'changed';
+    };
+
 export interface ManagedRuntimeProviderSession {
   readonly harnessSessionId: string;
   readonly runtimeSessionId: string;
@@ -59,6 +95,7 @@ export interface ManagedRuntimeProviderSession {
 export type ManagedRuntimeProviderControl =
   | RawFileHistoryOperation
   | { kind: 'manifest' | 'history' }
+  | DeliverableFileChunkOperation
   | { kind: 'begin-turn'; identity: ManagedToolCallIdentity }
   | {
       kind: 'prepare';
@@ -232,6 +269,40 @@ export function parseManagedRuntimeProviderOperation(
     case 'history':
       keys(op, ['kind']);
       break;
+    case 'deliverable-file-chunk': {
+      keys(
+        op,
+        ['kind', 'path', 'offset', 'maxBytes', 'maxTotalBytes'],
+        ['expectedFingerprint'],
+      );
+      const relativePath = id(op['path']);
+      if (relativePath.length > 500)
+        throw new ManagedRuntimeProviderProtocolError();
+      const offset = op['offset'];
+      const maxBytes = op['maxBytes'];
+      const maxTotalBytes = op['maxTotalBytes'];
+      if (
+        typeof offset !== 'number' ||
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        offset > MANAGED_DELIVERABLE_MAX_TOTAL_BYTES ||
+        typeof maxBytes !== 'number' ||
+        !Number.isSafeInteger(maxBytes) ||
+        maxBytes < 1 ||
+        maxBytes > MANAGED_DELIVERABLE_MAX_CHUNK_BYTES ||
+        typeof maxTotalBytes !== 'number' ||
+        !Number.isSafeInteger(maxTotalBytes) ||
+        maxTotalBytes < 1 ||
+        maxTotalBytes > MANAGED_DELIVERABLE_MAX_TOTAL_BYTES
+      )
+        throw new ManagedRuntimeProviderProtocolError();
+      if ('expectedFingerprint' in op) {
+        const fingerprint = id(op['expectedFingerprint']);
+        if (fingerprint.length > 256)
+          throw new ManagedRuntimeProviderProtocolError();
+      }
+      break;
+    }
     case 'begin-turn':
     case 'prepare': {
       keys(
@@ -363,7 +434,9 @@ export function parseManagedRuntimeProviderResult(
   value: unknown,
   session: ManagedRuntimeProviderSession,
 ): unknown {
-  managedToolDigest(value, managedRuntimeProviderLimit(operation.kind));
+  if (operation.kind !== 'deliverable-file-chunk') {
+    managedToolDigest(value, managedRuntimeProviderLimit(operation.kind));
+  }
   if (operation.kind === 'begin-turn' || operation.kind === 'confirm') {
     if (value !== null) throw new ManagedRuntimeProviderProtocolError();
     return null;
@@ -415,6 +488,80 @@ export function parseManagedRuntimeProviderResult(
           'Invalid Hosted file history rewind outcome: conflict must have no changed paths.',
         );
       break;
+    }
+    case 'deliverable-file-chunk': {
+      const status = result['status'];
+      if (
+        status === 'not_found' ||
+        status === 'not_regular_file' ||
+        status === 'outside_workspace' ||
+        status === 'changed'
+      ) {
+        keys(result, ['status']);
+        return { status } as DeliverableFileChunkResult;
+      }
+      if (status === 'oversized') {
+        keys(result, ['status', 'workspacePath', 'sizeBytes']);
+        if (
+          typeof result['workspacePath'] !== 'string' ||
+          !result['workspacePath'] ||
+          result['workspacePath'].length > 500 ||
+          typeof result['sizeBytes'] !== 'number' ||
+          !Number.isSafeInteger(result['sizeBytes']) ||
+          result['sizeBytes'] < 0
+        )
+          throw new ManagedRuntimeProviderProtocolError(
+            'Invalid Deliverable file chunk result.',
+          );
+        return {
+          status: 'oversized',
+          workspacePath: result['workspacePath'],
+          sizeBytes: result['sizeBytes'],
+        };
+      }
+      if (status !== 'ok')
+        throw new ManagedRuntimeProviderProtocolError(
+          'Invalid Deliverable file chunk result.',
+        );
+      keys(
+        result,
+        [
+          'status',
+          'workspacePath',
+          'sizeBytes',
+          'offset',
+          'bytesBase64',
+          'eof',
+          'fingerprint',
+        ],
+        ['mimeType'],
+      );
+      const maxBase64Length = Math.ceil(operation.maxBytes / 3) * 4;
+      if (
+        typeof result['workspacePath'] !== 'string' ||
+        !result['workspacePath'] ||
+        result['workspacePath'].length > 500 ||
+        typeof result['sizeBytes'] !== 'number' ||
+        !Number.isSafeInteger(result['sizeBytes']) ||
+        result['sizeBytes'] < 0 ||
+        result['sizeBytes'] > operation.maxTotalBytes ||
+        typeof result['offset'] !== 'number' ||
+        !Number.isSafeInteger(result['offset']) ||
+        result['offset'] !== operation.offset ||
+        typeof result['bytesBase64'] !== 'string' ||
+        result['bytesBase64'].length > maxBase64Length ||
+        typeof result['eof'] !== 'boolean' ||
+        typeof result['fingerprint'] !== 'string' ||
+        !result['fingerprint'] ||
+        result['fingerprint'].length > 256 ||
+        ('mimeType' in result &&
+          (typeof result['mimeType'] !== 'string' ||
+            result['mimeType'].length > 255))
+      )
+        throw new ManagedRuntimeProviderProtocolError(
+          'Invalid Deliverable file chunk result.',
+        );
+      return result as unknown as DeliverableFileChunkResult;
     }
     case 'bind-history':
     case 'checkpoint':

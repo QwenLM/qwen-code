@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as crypto from 'node:crypto';
 import nodeFs, { existsSync, lstatSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import lockfile from 'proper-lockfile';
-import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isNodeError } from '../utils/errors.js';
 import { SessionWriterError } from './session-writer-lease.js';
@@ -23,9 +23,12 @@ export const ARCHIVE_METADATA_COMPACT_MIN_LINES = 256;
 export const ARCHIVE_METADATA_COMPACT_LINE_MULTIPLIER = 3;
 export const ARCHIVE_METADATA_COMPACT_MAX_BYTES = 256 * 1024;
 
+const ARCHIVE_METADATA_GENERATION_PATTERN = /^archive-meta\.gen-(\d+)\.jsonl$/;
+const ARCHIVE_METADATA_GENERATION_PAD = 10;
 const ARCHIVE_SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
 
 const LOCK_STALE_MS = 5000;
+const LEDGER_READ_RETRIES = 3;
 
 const LOCK_OPTIONS: lockfile.LockOptions = {
   retries: {
@@ -40,8 +43,47 @@ const LOCK_OPTIONS: lockfile.LockOptions = {
 
 const mutationQueue = new Map<string, Promise<unknown>>();
 
+interface LedgerFileEntry {
+  generation: number;
+  filePath: string;
+}
+
+interface LedgerParseState {
+  entries: Map<string, string>;
+  snapshotEntries: Map<string, string> | null;
+}
+
 export function archiveMetadataPath(archiveChatsDir: string): string {
   return path.join(archiveChatsDir, ARCHIVE_METADATA_FILENAME);
+}
+
+export function archiveMetadataGenerationFilename(generation: number): string {
+  return `archive-meta.gen-${String(generation).padStart(ARCHIVE_METADATA_GENERATION_PAD, '0')}.jsonl`;
+}
+
+export function archiveMetadataGenerationPath(
+  archiveChatsDir: string,
+  generation: number,
+): string {
+  return generation === 0
+    ? archiveMetadataPath(archiveChatsDir)
+    : path.join(archiveChatsDir, archiveMetadataGenerationFilename(generation));
+}
+
+export function parseArchiveMetadataGeneration(
+  filename: string,
+): number | null {
+  if (filename === ARCHIVE_METADATA_FILENAME) return 0;
+  const match = ARCHIVE_METADATA_GENERATION_PATTERN.exec(filename);
+  if (!match) return null;
+  const generation = Number(match[1]);
+  return Number.isSafeInteger(generation) && generation >= 1
+    ? generation
+    : null;
+}
+
+export function isArchiveMetadataFilename(filename: string): boolean {
+  return parseArchiveMetadataGeneration(filename) !== null;
 }
 
 export function normalizeArchiveSessionId(sessionId: string): string {
@@ -57,22 +99,19 @@ export function isValidArchiveTimestamp(value: unknown): value is string {
   );
 }
 
-export function parseArchiveMetadataContent(
+function parseArchiveMetadataChunk(
   raw: string,
-  entries = new Map<string, string>(),
-): {
-  entries: Map<string, string>;
-  totalLines: number;
-} {
+  state: LedgerParseState,
+): number {
   let totalLines = 0;
   for (const line of raw.split(/\r?\n/u)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    totalLines++;
     let parsed: unknown;
     try {
       parsed = JSON.parse(trimmed);
     } catch {
+      totalLines++;
       continue;
     }
     if (
@@ -80,39 +119,135 @@ export function parseArchiveMetadataContent(
       typeof parsed !== 'object' ||
       Array.isArray(parsed)
     ) {
+      totalLines++;
       continue;
     }
     const record = parsed as Record<string, unknown>;
-    if (record['v'] !== 1) continue;
+    if (record['v'] !== 1) {
+      totalLines++;
+      continue;
+    }
+    if (record['op'] === 'snapshot') {
+      state.snapshotEntries = new Map();
+      continue;
+    }
+    if (record['op'] === 'snapshot-abort') {
+      state.snapshotEntries = null;
+      continue;
+    }
+    if (record['op'] === 'snapshot-end') {
+      if (state.snapshotEntries !== null) {
+        state.entries.clear();
+        for (const [key, value] of state.snapshotEntries) {
+          state.entries.set(key, value);
+        }
+        state.snapshotEntries = null;
+      }
+      continue;
+    }
+    totalLines++;
     if (typeof record['sessionId'] !== 'string') continue;
     const sessionId = normalizeArchiveSessionId(record['sessionId']);
     if (!sessionId) continue;
+    const target = state.snapshotEntries ?? state.entries;
     if (record['op'] === 'archive') {
       if (isValidArchiveTimestamp(record['archivedAt'])) {
-        entries.set(sessionId, record['archivedAt']);
+        target.set(sessionId, record['archivedAt']);
       }
     } else if (record['op'] === 'clear') {
-      entries.delete(sessionId);
+      target.delete(sessionId);
     }
   }
+  return totalLines;
+}
+
+export function parseArchiveMetadataContent(
+  raw: string,
+  entries = new Map<string, string>(),
+): {
+  entries: Map<string, string>;
+  totalLines: number;
+} {
+  const state: LedgerParseState = { entries, snapshotEntries: null };
+  const totalLines = parseArchiveMetadataChunk(raw, state);
   return { entries, totalLines };
+}
+
+function sortLedgerEntries(
+  archiveChatsDir: string,
+  names: readonly string[],
+): LedgerFileEntry[] {
+  const files: LedgerFileEntry[] = [];
+  for (const name of names) {
+    const generation = parseArchiveMetadataGeneration(name);
+    if (generation === null) continue;
+    files.push({
+      generation,
+      filePath: path.join(archiveChatsDir, name),
+    });
+  }
+  files.sort((a, b) => a.generation - b.generation);
+  return files;
+}
+
+async function listLedgerFiles(
+  archiveChatsDir: string,
+): Promise<LedgerFileEntry[]> {
+  let names: string[];
+  try {
+    names = await fs.readdir(archiveChatsDir);
+  } catch (error) {
+    if (
+      isNodeError(error) &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+    ) {
+      return [];
+    }
+    throw error;
+  }
+  return sortLedgerEntries(archiveChatsDir, names);
+}
+
+function listLedgerFilesSync(archiveChatsDir: string): LedgerFileEntry[] {
+  let names: string[];
+  try {
+    names = nodeFs.readdirSync(archiveChatsDir);
+  } catch (error) {
+    if (
+      isNodeError(error) &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+    ) {
+      return [];
+    }
+    throw error;
+  }
+  return sortLedgerEntries(archiveChatsDir, names);
+}
+
+function hasAnyLedgerFileSync(archiveChatsDir: string): boolean {
+  if (existsSync(archiveMetadataPath(archiveChatsDir))) return true;
+  return listLedgerFilesSync(archiveChatsDir).length > 0;
 }
 
 // Read the size captured at open in bounded chunks. A compacted ledger is
 // sorted by session ID, so dropping its prefix would hide live timestamps.
-async function readLedger(filePath: string, signal?: AbortSignal) {
+async function readLedgerFile(
+  filePath: string,
+  entries: Map<string, string>,
+  signal?: AbortSignal,
+) {
   signal?.throwIfAborted();
   let handle: fs.FileHandle | undefined;
   try {
     handle = await fs.open(filePath, 'r');
     const stats = await handle.stat();
     signal?.throwIfAborted();
-    const entries = new Map<string, string>();
     const byteLength = stats.isFile() ? stats.size : 0;
     const buffer = Buffer.allocUnsafe(
       Math.min(byteLength, ARCHIVE_METADATA_MAX_READ_BYTES),
     );
     const decoder = new StringDecoder('utf8');
+    const state: LedgerParseState = { entries, snapshotEntries: null };
     let pending = '';
     let totalLines = 0;
     let offset = 0;
@@ -128,33 +263,77 @@ async function readLedger(filePath: string, signal?: AbortSignal) {
       offset += bytesRead;
       const chunk = pending + decoder.write(buffer.subarray(0, bytesRead));
       const boundary = chunk.lastIndexOf('\n') + 1;
-      totalLines += parseArchiveMetadataContent(
-        chunk.slice(0, boundary),
-        entries,
-      ).totalLines;
+      totalLines += parseArchiveMetadataChunk(chunk.slice(0, boundary), state);
       pending = chunk.slice(boundary);
     }
     pending += decoder.end();
-    if (pending)
-      totalLines += parseArchiveMetadataContent(pending, entries).totalLines;
+    if (pending) totalLines += parseArchiveMetadataChunk(pending, state);
     return {
-      entries,
       totalLines,
       byteLength,
       needsNewline: pending.length > 0,
+      unclosedSnapshot: state.snapshotEntries !== null,
     };
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    if (
-      isNodeError(error) &&
-      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
-    ) {
-      return undefined;
-    }
-    throw error;
   } finally {
     await handle?.close().catch(() => undefined);
   }
+}
+
+async function readLedgerState(archiveChatsDir: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  for (let attempt = 0; attempt < LEDGER_READ_RETRIES; attempt++) {
+    const files = await listLedgerFiles(archiveChatsDir);
+    signal?.throwIfAborted();
+    if (files.length === 0) return undefined;
+    const entries = new Map<string, string>();
+    let totalLines = 0;
+    let byteLength = 0;
+    let needsNewline = false;
+    let unclosedSnapshot = false;
+    let rotatedDuringRead = false;
+    for (const file of files) {
+      try {
+        const part = await readLedgerFile(file.filePath, entries, signal);
+        totalLines += part.totalLines;
+        byteLength += part.byteLength;
+        needsNewline = part.needsNewline;
+        unclosedSnapshot = part.unclosedSnapshot;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (
+          isNodeError(error) &&
+          (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+        ) {
+          rotatedDuringRead = true;
+          break;
+        }
+        throw error;
+      }
+    }
+    if (rotatedDuringRead) continue;
+    // Opening every listed file does not prove the listing stayed current:
+    // compaction unlinks the generations it supersedes, and a displaced stale
+    // holder can recreate one of those names from an older snapshot.
+    const current = await listLedgerFiles(archiveChatsDir);
+    signal?.throwIfAborted();
+    if (
+      current.length === files.length &&
+      current.every(
+        (file, index) => file.generation === files[index]!.generation,
+      )
+    ) {
+      return {
+        files,
+        latestFile: files[files.length - 1]!,
+        entries,
+        totalLines,
+        byteLength,
+        needsNewline,
+        unclosedSnapshot,
+      };
+    }
+  }
+  throw new Error('Archive ledger rotated concurrently during read');
 }
 
 export async function readArchiveMetadataMap(
@@ -162,16 +341,57 @@ export async function readArchiveMetadataMap(
   options: { signal?: AbortSignal } = {},
 ): Promise<Map<string, string>> {
   options.signal?.throwIfAborted();
-  const filePath = archiveMetadataPath(archiveChatsDir);
   try {
-    return (await readLedger(filePath, options.signal))?.entries ?? new Map();
+    return (
+      (await readLedgerState(archiveChatsDir, options.signal))?.entries ??
+      new Map()
+    );
   } catch (error) {
     if (options.signal?.aborted) throw error;
     debugLogger.warn(
-      `Failed to read archive metadata ledger ${filePath}:`,
+      `Failed to read archive metadata ledger in ${archiveChatsDir}:`,
       error,
     );
     return new Map();
+  }
+}
+
+function sealNextGenerationSync(archiveChatsDir: string): void {
+  const files = listLedgerFilesSync(archiveChatsDir);
+  let nextGen =
+    files.length === 0 ? 1 : files[files.length - 1]!.generation + 1;
+  for (;;) {
+    const nextPath = archiveMetadataGenerationPath(archiveChatsDir, nextGen);
+    try {
+      const fd = nodeFs.openSync(
+        nextPath,
+        nodeFs.constants.O_WRONLY |
+          nodeFs.constants.O_CREAT |
+          nodeFs.constants.O_EXCL,
+        ARCHIVE_METADATA_FILE_MODE,
+      );
+      try {
+        try {
+          nodeFs.fchmodSync(fd, ARCHIVE_METADATA_FILE_MODE);
+        } catch (chmodError) {
+          if (
+            !isNodeError(chmodError) ||
+            (chmodError.code !== 'ENOSYS' && chmodError.code !== 'ENOTSUP')
+          ) {
+            throw chmodError;
+          }
+        }
+      } finally {
+        nodeFs.closeSync(fd);
+      }
+      return;
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'EEXIST') {
+        nextGen++;
+        continue;
+      }
+      throw error;
+    }
   }
 }
 
@@ -184,20 +404,26 @@ async function withLedgerLock<T>(
   await fs.mkdir(dir, { recursive: true });
   const lockPath = path.join(await fs.realpath(dir), path.basename(filePath));
   let compromised: Error | undefined;
-  // During acquisition proper-lockfile may remove a stale directory. Once
-  // acquired, its release and process-exit handlers must spare a successor.
+  let acquiredLock = false;
+  // Removing the stale directory is what displaces its holder: until it is
+  // gone the holder still passes its lock identity check, so a takeover must
+  // not publish into the ledger first. Note the takeover here and seal once the
+  // new lock is held — a holder stalled inside link() still hits EEXIST, while
+  // one that has not read yet is stopped by the identity check.
+  let tookOverStaleLock = false;
   let mayRemove = () => true;
   const lockOptions: lockfile.LockOptions = {
     ...LOCK_OPTIONS,
     realpath: false,
     fs: {
       ...nodeFs,
-      rmdir(dir: string, done: nodeFs.NoParamCallback) {
+      rmdir(targetDir: string, done: nodeFs.NoParamCallback) {
         if (!mayRemove()) return done(null);
-        nodeFs.rmdir(dir, done);
+        if (!acquiredLock) tookOverStaleLock = true;
+        nodeFs.rmdir(targetDir, done);
       },
-      rmdirSync(dir: string) {
-        if (mayRemove()) nodeFs.rmdirSync(dir);
+      rmdirSync(targetDir: string) {
+        if (mayRemove()) nodeFs.rmdirSync(targetDir);
       },
     },
     onCompromised(error) {
@@ -224,6 +450,7 @@ async function withLedgerLock<T>(
     }
   }
   try {
+    acquiredLock = true;
     // A stalled process can resume before its next heartbeat detects takeover.
     const identity = () =>
       lstatSync(lockPath + '.lock', { bigint: true, throwIfNoEntry: false });
@@ -238,6 +465,10 @@ async function withLedgerLock<T>(
         current.birthtimeNs === acquired.birthtimeNs
       );
     };
+    if (tookOverStaleLock) {
+      assertWriter?.();
+      sealNextGenerationSync(dir);
+    }
     return await run(() => {
       assertWriter?.();
       if (compromised) throw compromised;
@@ -280,6 +511,21 @@ async function tryRestrictPermissions(filePath: string): Promise<void> {
   }
 }
 
+async function tryRestrictPermissionsHandle(
+  handle: fs.FileHandle,
+): Promise<void> {
+  try {
+    await handle.chmod(ARCHIVE_METADATA_FILE_MODE);
+  } catch (error) {
+    if (
+      !isNodeError(error) ||
+      (error.code !== 'ENOSYS' && error.code !== 'ENOTSUP')
+    ) {
+      throw error;
+    }
+  }
+}
+
 function shouldCompactLedger(
   totalLines: number,
   liveEntries: number,
@@ -295,9 +541,74 @@ function shouldCompactLedger(
   );
 }
 
+async function publishGenerationFile(
+  archiveChatsDir: string,
+  targetPath: string,
+  content: string,
+  assertCanCommit: () => void,
+): Promise<void> {
+  const tmpPath = path.join(
+    archiveChatsDir,
+    `.${ARCHIVE_METADATA_FILENAME}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`,
+  );
+  let handle: fs.FileHandle | undefined;
+  try {
+    handle = await fs.open(
+      tmpPath,
+      nodeFs.constants.O_WRONLY |
+        nodeFs.constants.O_CREAT |
+        nodeFs.constants.O_EXCL,
+      ARCHIVE_METADATA_FILE_MODE,
+    );
+    await handle.writeFile(content, 'utf8');
+    await handle.sync();
+    await tryRestrictPermissionsHandle(handle);
+    await handle.close();
+    handle = undefined;
+
+    assertCanCommit();
+    try {
+      await nodeFs.promises.link(tmpPath, targetPath);
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'EEXIST') {
+        throw new Error('Archive ledger lock lost');
+      }
+      if (
+        isNodeError(error) &&
+        (error.code === 'ENOSYS' ||
+          error.code === 'ENOTSUP' ||
+          error.code === 'EPERM')
+      ) {
+        assertCanCommit();
+        try {
+          // No temp file + fsync here: on filesystems without hard links this
+          // keeps the exclusive create but not the crash-durability guarantee.
+          await fs.writeFile(targetPath, content, {
+            encoding: 'utf8',
+            flag: 'wx',
+            mode: ARCHIVE_METADATA_FILE_MODE,
+          });
+          await tryRestrictPermissions(targetPath);
+        } catch (wxError) {
+          if (isNodeError(wxError) && wxError.code === 'EEXIST') {
+            throw new Error('Archive ledger lock lost');
+          }
+          throw wxError;
+        }
+      } else {
+        throw error;
+      }
+    }
+  } finally {
+    await handle?.close().catch(() => undefined);
+    await fs.unlink(tmpPath).catch(() => undefined);
+  }
+  assertCanCommit();
+}
+
 async function compactLedgerUnderLock(
   archiveChatsDir: string,
-  filePath: string,
+  previousFiles: readonly LedgerFileEntry[],
   entries: ReadonlyMap<string, string>,
   assertCanCommit: () => void,
 ): Promise<void> {
@@ -316,7 +627,7 @@ async function compactLedgerUnderLock(
     }
   }
 
-  const lines: string[] = [];
+  const lines: string[] = [JSON.stringify({ v: 1, op: 'snapshot' })];
   const sortedIds = [...entries.keys()].sort();
   for (const sessionId of sortedIds) {
     if (!existingSessionIds.has(sessionId)) continue;
@@ -331,12 +642,32 @@ async function compactLedgerUnderLock(
       }),
     );
   }
-  const content = lines.length > 0 ? `${lines.join('\n')}\n` : '';
-  await atomicWriteFile(filePath, content, {
-    mode: ARCHIVE_METADATA_FILE_MODE,
-    forceMode: true,
+  lines.push(JSON.stringify({ v: 1, op: 'snapshot-end' }));
+  const content = `${lines.join('\n')}\n`;
+
+  const currentMaxGen =
+    previousFiles[previousFiles.length - 1]?.generation ?? 0;
+  const targetPath = archiveMetadataGenerationPath(
+    archiveChatsDir,
+    currentMaxGen + 1,
+  );
+  await publishGenerationFile(
+    archiveChatsDir,
+    targetPath,
+    content,
     assertCanCommit,
-  });
+  );
+
+  for (const oldFile of previousFiles) {
+    assertCanCommit();
+    try {
+      await fs.unlink(oldFile.filePath);
+    } catch (error) {
+      if (!isNodeError(error) || error.code !== 'ENOENT') {
+        throw error;
+      }
+    }
+  }
 }
 
 export interface RecordSessionArchivedOptions {
@@ -356,45 +687,56 @@ export async function recordSessionArchived(
   if (!isValidArchiveTimestamp(archivedAt)) {
     throw new Error(`Invalid archivedAt timestamp: ${archivedAt}`);
   }
-  const filePath = archiveMetadataPath(archiveChatsDir);
+  const lockBasePath = archiveMetadataPath(archiveChatsDir);
 
   await enqueueLedgerMutation(
-    filePath,
+    lockBasePath,
     async (assertCanCommit) => {
       assertCanCommit();
-      const existingContent = await readLedger(filePath);
+      const existingContent = await readLedgerState(archiveChatsDir);
       const parsed = existingContent ?? {
+        files: [] as LedgerFileEntry[],
+        latestFile: { generation: 0, filePath: lockBasePath },
         entries: new Map<string, string>(),
         totalLines: 0,
+        byteLength: 0,
+        needsNewline: false,
+        unclosedSnapshot: false,
       };
       if (options.preserveExisting && parsed.entries.has(normalizedId)) {
         return;
       }
       const existed = existingContent !== undefined;
-      const line = `${existingContent?.needsNewline ? '\n' : ''}${JSON.stringify(
-        {
-          v: 1,
-          op: 'archive',
-          sessionId: normalizedId,
-          archivedAt,
-        },
-      )}\n`;
+      const targetPath = parsed.latestFile.filePath;
+      const prefix = `${parsed.needsNewline ? '\n' : ''}${
+        parsed.unclosedSnapshot
+          ? `${JSON.stringify({ v: 1, op: 'snapshot-abort' })}\n`
+          : ''
+      }`;
+      const line = `${prefix}${JSON.stringify({
+        v: 1,
+        op: 'archive',
+        sessionId: normalizedId,
+        archivedAt,
+      })}\n`;
       assertCanCommit();
-      await fs.appendFile(filePath, line, {
+      await fs.appendFile(targetPath, line, {
         encoding: 'utf8',
         mode: ARCHIVE_METADATA_FILE_MODE,
       });
       if (!existed) {
-        await tryRestrictPermissions(filePath);
+        await tryRestrictPermissions(targetPath);
       }
+      assertCanCommit();
       parsed.entries.set(normalizedId, archivedAt);
       const totalLines = parsed.totalLines + 1;
-      const byteLength =
-        (existingContent?.byteLength ?? 0) + Buffer.byteLength(line, 'utf8');
+      const byteLength = parsed.byteLength + Buffer.byteLength(line, 'utf8');
       if (shouldCompactLedger(totalLines, parsed.entries.size, byteLength)) {
+        const previousFiles =
+          parsed.files.length > 0 ? parsed.files : [parsed.latestFile];
         await compactLedgerUnderLock(
           archiveChatsDir,
-          filePath,
+          previousFiles,
           parsed.entries,
           assertCanCommit,
         );
@@ -415,37 +757,47 @@ export async function clearSessionArchived(
 ): Promise<void> {
   const normalizedId = normalizeArchiveSessionId(sessionId);
   if (!normalizedId) return;
-  const filePath = archiveMetadataPath(archiveChatsDir);
-  if (!existsSync(filePath) && !mutationQueue.has(path.resolve(filePath))) {
+  const lockBasePath = archiveMetadataPath(archiveChatsDir);
+  if (
+    !hasAnyLedgerFileSync(archiveChatsDir) &&
+    !mutationQueue.has(path.resolve(lockBasePath))
+  ) {
     return;
   }
 
   await enqueueLedgerMutation(
-    filePath,
+    lockBasePath,
     async (assertCanCommit) => {
       assertCanCommit();
-      const parsed = await readLedger(filePath);
+      const parsed = await readLedgerState(archiveChatsDir);
       if (!parsed) return;
       if (!parsed.entries.has(normalizedId)) {
         return;
       }
-      const line = `${parsed.needsNewline ? '\n' : ''}${JSON.stringify({
+      const targetPath = parsed.latestFile.filePath;
+      const prefix = `${parsed.needsNewline ? '\n' : ''}${
+        parsed.unclosedSnapshot
+          ? `${JSON.stringify({ v: 1, op: 'snapshot-abort' })}\n`
+          : ''
+      }`;
+      const line = `${prefix}${JSON.stringify({
         v: 1,
         op: 'clear',
         sessionId: normalizedId,
       })}\n`;
       assertCanCommit();
-      await fs.appendFile(filePath, line, {
+      await fs.appendFile(targetPath, line, {
         encoding: 'utf8',
         mode: ARCHIVE_METADATA_FILE_MODE,
       });
+      assertCanCommit();
       parsed.entries.delete(normalizedId);
       const totalLines = parsed.totalLines + 1;
       const byteLength = parsed.byteLength + Buffer.byteLength(line, 'utf8');
       if (shouldCompactLedger(totalLines, parsed.entries.size, byteLength)) {
         await compactLedgerUnderLock(
           archiveChatsDir,
-          filePath,
+          parsed.files,
           parsed.entries,
           assertCanCommit,
         );

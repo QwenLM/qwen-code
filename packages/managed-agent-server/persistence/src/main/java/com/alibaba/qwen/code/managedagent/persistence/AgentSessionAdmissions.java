@@ -104,13 +104,37 @@ final class AgentSessionAdmissions {
         this.managedExtensionExecutionEnabled = managedExtensionExecutionEnabled;
         this.workspaceMounts = workspaceMounts;
         this.createdRoots = createdRoots;
-        this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock, storeRows, eventJournal, sessionCommands, configRecords, modelConfigs, creationSkills, definitions, extensionPackages, workspaceFilesEnabled);
+        this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock,
+                storeRows, eventJournal, sessionCommands, configRecords,
+                modelConfigs, creationSkills, definitions, extensionPackages, workspaceFilesEnabled, workspaces);
+    }
+
+    ChildSessionAdmissions childSessionAdmissions() {
+        return childSessionAdmissions;
     }
 
     Admission insertSessionCommand(String tenantId, String actorId,
             String operation, String idempotencyKey, String requestDigest,
             String agentId, String requestedRevision, String title,
-            List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig, String memoryStoreId) {
+            List<Map<String, Object>> input, String payloadDigest) {
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest, null);
+    }
+
+    Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig) {
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest,
+                modelConfig, null);
+    }
+
+    Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest,
+            SessionModelConfig modelConfig, String memoryStoreId) {
         try {
             if (!requireCreationScope(tenantId, idempotencyKey, false)) {
                 var receipt = ManagedReceipts.commandShared(jdbc, tenantId, operation, idempotencyKey);
@@ -294,13 +318,14 @@ final class AgentSessionAdmissions {
         if (worktree != null) {
             sessionWorktrees.admit(tenantId, actorId, admission.sessionId(), worktree, workspace);
         }
-        // D5′: SSH roots admit children under the same arms as local roots;
-        // the configuration and harness capability gates, not the Workspace
-        // transport, decide. Resident/CSI Workspaces stay excluded
-        // structurally, not by a resident gate: the provisioner capability
-        // arms admit only local-process/SSH, and isPublicShell refuses their
-        // files-only profile.
-        if (workspaceChildAgentsEnabled && publicChildrenSupported
+        boolean externalPackageChildren = external && publicChildrenSupported && pin.digest() != null
+                && WorkspaceToolProfiles.SHELL.equals(pin.toolProfile()) && command.extensionSelection() != null
+                && command.extensionSelection().hasAgents()
+                && worktree == null && !planMode && workspaces.externalPackageChildrenAllowed(workspace.binding());
+        if (externalPackageChildren) {
+            ManagedReceipts.pinExternalPackageChildAdmission(jdbc, tenantId, admission.sessionId());
+        }
+        if (externalPackageChildren || !external && workspaceChildAgentsEnabled && publicChildrenSupported
                 && (managedExtensionExecutionEnabled || "qwen-code".equals(agentId) && pin.digest() == null)
                 && WorkspaceToolProfiles.isPublicShell(pin.toolProfile())) {
             jdbc.update("UPDATE ma_session SET public_child_agents_version=1 WHERE tenant_id=? AND session_id=?",

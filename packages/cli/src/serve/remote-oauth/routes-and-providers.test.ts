@@ -846,6 +846,60 @@ describe('remote OAuth end-to-end HTTP flows and security guards', () => {
     expect(vi.isMockFunction(fetch)).toBe(false);
   });
 
+  it('admits OAuth browser requests from publicOrigin when --allow-origin omits it', async () => {
+    const app = express();
+    app.use(express.json());
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    const daemonOrigin = `http://127.0.0.1:${port}`;
+    activeServers.push({
+      server,
+      origin: daemonOrigin,
+      close: () =>
+        new Promise<void>((resolve) => server.close(() => resolve())),
+    });
+    const config = resolveRemoteOAuthConfig({
+      enabled: true,
+      publicOrigin: 'https://qwen.example.com',
+      allowBearer: false,
+      persistSessions: false,
+      providers: [
+        {
+          id: 'github',
+          type: 'github',
+          clientId: 'gh-client',
+          clientSecret: 'gh-secret',
+          allowedSubjects: ['424242'],
+        },
+      ],
+    })!;
+    const runtime = createRemoteOAuthRuntime({ config });
+    const credentials = new CredentialStore(undefined, runtime.authenticator);
+    installRemoteSelfOriginMiddleware(app, '127.0.0.1', credentials);
+    app.use(denyBrowserOriginCors);
+    app.use(bearerAuth(credentials));
+    app.get('/protected', (_req, res) => {
+      res.json({ ok: true });
+    });
+    const { cookieValue } = runtime.sessionStore.createSession({
+      providerId: 'github',
+      providerType: 'github',
+      subject: '424242',
+      displayName: '@alice',
+    });
+
+    const res = await fetch(`${daemonOrigin}/protected`, {
+      headers: {
+        Cookie: `__Host-qwen_session=${cookieValue}`,
+        Origin: 'https://qwen.example.com',
+      },
+    });
+    expect(res.status).toBe(200);
+  });
+
   it('rejects spoofed error without valid tx cookie and blocks cross-origin callback path traversal', async () => {
     const idp = await createFakeOAuthEcosystem();
     const daemon = await mountTestDaemon({ idpOrigin: idp.idpOrigin });

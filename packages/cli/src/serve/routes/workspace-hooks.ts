@@ -26,7 +26,7 @@ import {
   type LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
 import { spawnedEnvironmentView } from '@qwen-code/settings/config/storage-paths-lite.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,

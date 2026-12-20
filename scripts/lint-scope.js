@@ -69,7 +69,13 @@ export async function getLintScope({
     if (!/^[a-f\d]{40}(?:[a-f\d]{24})?$/i.test(mergeBase)) {
       throw new Error('No unique merge base');
     }
-    if (git('rev-parse', '--is-shallow-repository').trim() === 'true') {
+    // Once baseSha is already an ancestor of HEAD (e.g. after the CI trial
+    // merge), it is the unique merge-base regardless of deeper shallow grafts,
+    // and `git diff` only compares the two trees.
+    if (
+      mergeBase !== baseSha.toLowerCase() &&
+      git('rev-parse', '--is-shallow-repository').trim() === 'true'
+    ) {
       const shallow = readFileSync(
         resolve(cwd, git('rev-parse', '--git-path', 'shallow').trim()),
         'utf8',

@@ -75,7 +75,7 @@ import {
   escapeTagOpeners,
 } from './compose-review.js';
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLine: vi.fn(),
 }));
@@ -114,7 +114,10 @@ vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
     }),
   };
 });
-import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  writeStdoutLine,
+  writeStderrLine,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { expectWithinLatencyBudget } from '../../test-utils/latency-budget.js';
 
 const runComposeReviewCommand = (argv: unknown): Promise<void> =>

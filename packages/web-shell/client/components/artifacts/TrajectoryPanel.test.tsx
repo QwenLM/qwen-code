@@ -1122,7 +1122,7 @@ describe('TrajectoryPanel', () => {
     );
   });
 
-  it('opens record details and invalidates them when a refreshed window reuses the key', async () => {
+  it('keeps record details open across a refresh that reuses the key', async () => {
     let textValue = 'first payload';
     let failRefresh = false;
     const loadPage = vi.fn(async () =>
@@ -1163,19 +1163,38 @@ describe('TrajectoryPanel', () => {
     );
     expect(
       text(container.querySelector('[data-testid="trajectory-detail"]')),
-    ).toContain('The record window changed');
+    ).not.toContain('The record window changed');
     expect(
-      text(container.querySelector('[data-testid="trajectory-detail"]')),
-    ).not.toContain('second payload');
+      text(container.querySelector('[data-testid="trajectory-detail"] pre')),
+    ).toContain('second payload');
+  });
 
+  it('marks record details stale when a refreshed window drops the record', async () => {
+    let keyValue = 'same-record';
+    const loadPage = vi.fn(async () => page([userText('payload', keyValue)]));
+    const container = await render(loadPage);
     act(() =>
       container
         .querySelector<HTMLElement>('[data-testid="trajectory-row-user"]')!
         .click(),
     );
+    await act(async () => selectedRow(container).click());
     expect(
       text(container.querySelector('[data-testid="trajectory-detail"] pre')),
-    ).toContain('second payload');
+    ).toContain('payload');
+
+    keyValue = 'other-record';
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+        .click(),
+    );
+    expect(
+      text(container.querySelector('[data-testid="trajectory-detail"]')),
+    ).toContain('The record window changed');
+    expect(
+      container.querySelector('[data-testid="trajectory-detail"] pre'),
+    ).toBeNull();
   });
 
   it('keeps the grid focused while side details follow row selection', async () => {
@@ -3229,3 +3248,33 @@ it.each([false, true])(
     else expect(container.querySelector('[role="grid"]')).not.toBeNull();
   },
 );
+
+it('labels a user shell row with its command and exit status', async () => {
+  const events = [
+    {
+      v: 1,
+      id: 1,
+      type: 'user_shell_command',
+      data: {
+        sessionId: 's',
+        command: 'make test',
+        executionId: 'exec-1',
+      },
+    },
+    {
+      v: 1,
+      id: 2,
+      type: 'user_shell_result',
+      data: {
+        sessionId: 's',
+        executionId: 'exec-1',
+        exitCode: 7,
+        signal: null,
+        aborted: false,
+        timedOut: false,
+      },
+    },
+  ] as unknown as DaemonEvent[];
+  const container = await render(async () => page(events));
+  expect(text(container)).toContain('make test · exit 7');
+});

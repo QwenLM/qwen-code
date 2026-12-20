@@ -6,7 +6,7 @@
 
 import { gradeActiveWorkCoverage } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { Application, Request, Response } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { sseMaxConnections, type SseAdmissionCaps } from '../daemon-status.js';
 import { isDeepHealthQuery } from '../health-query.js';
 import { listenerIdentityOf } from '../local-control/listener-identity.js';

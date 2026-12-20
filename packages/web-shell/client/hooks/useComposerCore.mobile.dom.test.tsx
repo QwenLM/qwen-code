@@ -1541,7 +1541,7 @@ describe('touch editing-row keys', () => {
     expect(onAcceptFollowup).not.toHaveBeenCalled();
   });
 
-  it('still accepts a typed prefix through the right key', async () => {
+  it('leaves a typed prefix intact and accepts only after clearing', async () => {
     mockTouchDevice();
     const onAcceptFollowup = vi.fn();
     await mount({
@@ -1550,6 +1550,10 @@ describe('touch editing-row keys', () => {
     });
     typeText('cont');
     textarea().setSelectionRange(4, 4);
+    act(() => latest!.pressEditingKey('right'));
+    expect(latest!.mobileComposer!.value).toBe('cont');
+    expect(onAcceptFollowup).not.toHaveBeenCalled();
+    typeText('');
     act(() => latest!.pressEditingKey('right'));
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
@@ -1886,6 +1890,36 @@ describe('touch editing-row keys', () => {
 
     expect(onSubmit).toHaveBeenCalledOnce();
     expect(commitAccepted).not.toHaveBeenCalled();
+  });
+
+  it('commits a synchronous chip without a host callback but waits for deferred admission', async () => {
+    mockTouchDevice();
+    let deferred: (() => void) | undefined;
+    const onSubmit: UseComposerCoreOptions['onSubmit'] = (
+      text,
+      _images,
+      _files,
+      commit,
+    ) => {
+      if (text === 'sync') return true;
+      deferred = commit;
+      return false;
+    };
+    await mount({ sessionId: 'chip-admission', onSubmit });
+    const commit = vi.fn();
+    act(() => {
+      expect(latest!.selectFollowupChip('sync', commit)).toBe(true);
+    });
+    expect(commit).toHaveBeenCalledOnce();
+    act(() => {
+      expect(latest!.selectFollowupChip('deferred', commit)).toBe(false);
+    });
+    expect(commit).toHaveBeenCalledOnce();
+    act(() => {
+      deferred?.();
+      deferred?.();
+    });
+    expect(commit).toHaveBeenCalledTimes(2);
   });
 
   it('commits the chip on touch when the draft is untouched', async () => {

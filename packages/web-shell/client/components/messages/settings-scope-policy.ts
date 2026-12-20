@@ -9,6 +9,9 @@ import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-
 // Fallback sets for daemons older than descriptor `scopePolicy` metadata.
 const LEGACY_USER_ONLY_SETTING_KEYS = new Set([
   'general.displayLanguage',
+  'ui.brand.name',
+  'ui.brand.logoPath',
+  'ui.allowedApprovalModes',
   'advisorModel',
   'advisorMaxUses',
   'tools.workflowsEnabled',

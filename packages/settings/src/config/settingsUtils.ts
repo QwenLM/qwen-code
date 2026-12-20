@@ -295,6 +295,7 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   { section: 'outboundCorrelation', key: 'allowDynamicHeaderValues' },
   { section: 'serve', key: 'tokenQr' },
   { section: 'serve', key: 'maxSessions' },
+  { section: 'serve', key: 'maxSubSessionDepth' },
   // A repository must not spend daemon-wide gh budget or inject prompts into
   // sessions across workspaces; the trust-gated channel alias is its path.
   { section: 'serve', key: 'sessionPrWatch' },
@@ -321,6 +322,9 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
  * the write — read it beside `WORKSPACE_RESTRICTED_SETTINGS`.
  */
 export const WORKSPACE_RESTRICTED_ROOT_SETTINGS = [
+  // PR automation instructions and trusted-report markers decide what the
+  // operator's autofix loop does, so a cloned repository must not supply them.
+  'autofixPr',
   'advisorModel',
   'advisorMaxUses',
   'pluginConfigs',
