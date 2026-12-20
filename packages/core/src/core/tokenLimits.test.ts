@@ -484,6 +484,8 @@ describe('tokenLimit', () => {
       expect(tokenLimit('k3-256k')).toBe(262144);
       expect(tokenLimit('kimi-k3-256k')).toBe(262144);
       expect(tokenLimit('moonshot/k3-256k')).toBe(262144);
+      expect(tokenLimit('k3-256k-highspeed')).toBe(262144);
+      expect(tokenLimit('k3-256k-instruct-nothink')).toBe(262144);
     });
   });
 
@@ -733,7 +735,10 @@ describe('tokenLimit with output type', () => {
       expect(tokenLimit('k3.1-pro-highspeed', 'output')).toBe(131072);
       expect(tokenLimit('moonshot/k3.1-pro', 'output')).toBe(131072);
       expect(tokenLimit('k3', 'output')).toBe(131072);
+      expect(tokenLimit('kimi-k3', 'output')).toBe(131072);
+      expect(tokenLimit('kimi-k3.1-pro', 'output')).toBe(131072);
       expect(hasExplicitOutputLimit('k3.1-pro')).toBe(true);
+      expect(hasExplicitOutputLimit('kimi-k3')).toBe(true);
     });
 
     it('should give the K3 256K variant the K3 output limit too', () => {
