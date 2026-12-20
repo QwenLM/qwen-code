@@ -21,11 +21,13 @@ checkout and keeps all branches; it does not merge changes into the source.
 
 Deployments enable `qwen.managed-agent.runtime-broker.session-worktrees-enabled`.
 It defaults off; `qwen serve --managed` enables eligible local hosts. This version
-supports LOCAL macOS/Linux storage, Session-isolated durable local-process
-workers and Git 2.40 or later. The repository and its Git common directory must
-be inside the registered storage root. For an existing linked checkout with Git
-metadata elsewhere, select the original checkout or ask the administrator to
-register a root containing both. SSH and CSI are not supported in this version.
+supports LOCAL macOS/Linux storage with Session-isolated durable local-process
+workers and Git 2.40 or later, and remote SSH_LOCAL storage on Linux or darwin
+compute nodes when SSH Runtime and dynamic nodes are enabled. The repository and
+its Git common directory must be inside the registered storage root. For an
+existing linked checkout with Git metadata elsewhere, select the original
+checkout or ask the administrator to register a root containing both. CSI is not
+supported in this version.
 
 Restarting a ready Session reuses its original checkout. Missing or replaced
 directories block execution. If the server is killed while Git is creating or

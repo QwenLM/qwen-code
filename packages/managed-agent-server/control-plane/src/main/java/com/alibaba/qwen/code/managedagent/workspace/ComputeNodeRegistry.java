@@ -162,7 +162,7 @@ public final class ComputeNodeRegistry {
             throw new IllegalStateException("SSH node registration probe cannot run in a database transaction");
         }
         String nodeId = requireNodeId(command.nodeId());
-        if (staticNodes.containsKey(nodeId) || store.find(tenantId, nodeId).isPresent()) {
+        if (staticNodes.containsKey(nodeId) || store.findByNodeId(nodeId).isPresent()) {
             throw new ManagedAgentException(409, "runtime_node_conflict",
                     "A compute node with this identifier already exists.");
         }

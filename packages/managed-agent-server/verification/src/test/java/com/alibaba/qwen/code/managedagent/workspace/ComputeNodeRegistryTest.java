@@ -197,6 +197,17 @@ class ComputeNodeRegistryTest {
                 .isEqualTo("ssh_runtime_node_version_unsupported");
     }
 
+    @Test
+    void rejectsNodeIdAlreadyRegisteredInAnotherTenant() {
+        service.registerNode(TENANT, ACTOR, registerCommand("shared-01", "Build A"));
+        assertThatThrownBy(() -> service.registerNode("tenant-other", "actor-other",
+                registerCommand("shared-01", "Build B")))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(error -> ((ManagedAgentException) error).getCode())
+                .isEqualTo("runtime_node_conflict");
+        assertThat(service.list("tenant-other", "actor-other").data()).isEmpty();
+    }
+
     private static ComputeNodeRegistry.RegisterCommand registerCommand(String id, String name) {
         return new ComputeNodeRegistry.RegisterCommand(
                 id, name, "dev@10.0.0.21", "/usr/bin/node", "/usr/bin/qwen",

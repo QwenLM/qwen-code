@@ -1847,7 +1847,7 @@ CREATE TABLE ma_recovery_image (
 
 CREATE TABLE ma_runtime_node (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity owning this compute node.',
-    node_id VARCHAR(128) NOT NULL COMMENT 'Stable compute node identifier within the tenant.',
+    node_id VARCHAR(128) NOT NULL COMMENT 'Stable compute node identifier, unique across tenants for connection-manager routing.',
     display_name VARCHAR(128) NOT NULL COMMENT 'Operator-facing node label.',
     transport_kind VARCHAR(32) NOT NULL COMMENT 'Node transport backend: SSH (extensible to PULL_AGENT).',
     status VARCHAR(16) NOT NULL COMMENT 'Operational state: ONLINE, DRAINING, OFFLINE, or DISABLED.',
@@ -1863,7 +1863,7 @@ CREATE TABLE ma_runtime_node (
     record_version BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Optimistic concurrency version.',
     gmt_create BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Last update time in Unix epoch milliseconds.',
-    CONSTRAINT uk_ma_runtime_node_business_key UNIQUE (tenant_id, node_id),
+    CONSTRAINT uk_ma_runtime_node_business_key UNIQUE (node_id),
     CONSTRAINT ck_ma_runtime_node_transport CHECK ((CASE transport_kind WHEN 'SSH' THEN 3 ELSE -1 END = CHAR_LENGTH(transport_kind))),
     CONSTRAINT ck_ma_runtime_node_status CHECK ((CASE status WHEN 'ONLINE' THEN 6 WHEN 'DRAINING' THEN 8 WHEN 'OFFLINE' THEN 7 WHEN 'DISABLED' THEN 8 ELSE -1 END = CHAR_LENGTH(status))),
     CONSTRAINT ck_ma_runtime_node_limits CHECK (max_sessions >= 1 AND max_concurrent_turns >= 1 AND publication_port >= 1 AND publication_port <= 65535),

@@ -196,6 +196,15 @@ class PlacementSchedulerTest {
         jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                         + " VALUES (?, 'ws-build-01', 'actor-other', 'OPERATOR')",
                 TENANT);
+        assertThatThrownBy(() -> scheduler.select(TENANT, "actor-unauthorized", POOL_WS))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(ex -> ((ManagedAgentException) ex).getCode())
+                .isEqualTo("workspace_not_found");
+        assertThatThrownBy(() -> scheduler.bindMember(TENANT, ACTOR,
+                new PlacementScheduler.BindCommand(POOL_WS, "missing-node", "ws-build-01", null, 100)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(ex -> ((ManagedAgentException) ex).getCode())
+                .isEqualTo("runtime_node_not_found");
         assertThatThrownBy(() -> scheduler.bindMember(TENANT, "actor-other",
                 new PlacementScheduler.BindCommand(POOL_WS, "build-01", "ws-build-01", null, 100)))
                 .isInstanceOf(ManagedAgentException.class)

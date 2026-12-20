@@ -176,6 +176,10 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         return configuredNode(id).runtimeNode();
     }
 
+    public boolean hasNode(String id) {
+        return registry.findNode(id) != null;
+    }
+
     public SshRuntimeStorage runtimeStorage(RuntimeScope scope) {
         return store.runtimeStorage(scope);
     }

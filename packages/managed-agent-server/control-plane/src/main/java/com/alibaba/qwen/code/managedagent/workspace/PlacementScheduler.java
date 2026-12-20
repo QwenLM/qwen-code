@@ -129,7 +129,7 @@ public class PlacementScheduler {
                 }
             } else {
                 SshWorkspaceService service = ssh;
-                if (service == null || service.node(nodeId) == null) {
+                if (service == null || !service.hasNode(nodeId)) {
                     throw new ManagedAgentException(404, "runtime_node_not_found",
                             "Compute node was not found: " + nodeId);
                 }
@@ -176,6 +176,7 @@ public class PlacementScheduler {
     }
 
     public Optional<PlacementDecision> select(String tenantId, String actorId, String poolWorkspaceId) {
+        requireReadableWorkspace(tenantId, actorId, poolWorkspaceId);
         List<Member> members = poolStore.list(tenantId, poolWorkspaceId);
         if (members.isEmpty()) {
             return Optional.empty();

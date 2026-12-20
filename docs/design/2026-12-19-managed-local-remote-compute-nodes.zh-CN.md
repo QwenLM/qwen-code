@@ -93,13 +93,14 @@
 ```sql
 CREATE TABLE ma_runtime_node (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity owning this compute node.',
-    node_id VARCHAR(128) NOT NULL COMMENT 'Stable compute node identifier within the tenant.',
+    node_id VARCHAR(128) NOT NULL COMMENT 'Stable compute node identifier, unique across tenants for connection-manager routing.',
     display_name VARCHAR(128) NOT NULL COMMENT 'Operator-facing node label.',
     transport_kind VARCHAR(32) NOT NULL COMMENT 'Node transport backend: SSH (extensible to PULL_AGENT).',
     status VARCHAR(16) NOT NULL COMMENT 'Operational state: ONLINE, DRAINING, OFFLINE, or DISABLED.',
     max_sessions INT UNSIGNED NOT NULL DEFAULT 16 COMMENT 'Maximum concurrent active sessions admitted on this node.',
     max_concurrent_turns INT UNSIGNED NOT NULL DEFAULT 8 COMMENT 'Maximum concurrent running turns admitted on this node.',
-    connection_config_ciphertext LONGTEXT NOT NULL COMMENT 'SecretProtector-encrypted transport config (sshHost, paths, allowedRoots, publicationPort).',
+    publication_port INT UNSIGNED NOT NULL COMMENT 'Reserved remote loopback publication tunnel port on this node.',
+    connection_config_ciphertext LONGTEXT NOT NULL COMMENT 'SecretProtector-encrypted transport config (sshHost, paths, allowedRoots, qwenVersion).',
     connection_config_key_id VARBINARY(2048) NOT NULL COMMENT 'Key identifier used to encrypt connection_config_ciphertext.',
     access_policy_json LONGTEXT NOT NULL COMMENT 'Authorized actor list or tenant-owner policy for this node.',
     labels_json LONGTEXT COMMENT 'Optional scheduling labels (JSON object of string key-value pairs).',
@@ -108,10 +109,10 @@ CREATE TABLE ma_runtime_node (
     record_version BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Optimistic concurrency version.',
     gmt_create BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Last update time in Unix epoch milliseconds.',
-    CONSTRAINT uk_ma_runtime_node_business_key UNIQUE (tenant_id, node_id),
+    CONSTRAINT uk_ma_runtime_node_business_key UNIQUE (node_id),
     CONSTRAINT ck_ma_runtime_node_transport CHECK (transport_kind IN ('SSH')),
     CONSTRAINT ck_ma_runtime_node_status CHECK (status IN ('ONLINE', 'DRAINING', 'OFFLINE', 'DISABLED')),
-    CONSTRAINT ck_ma_runtime_node_limits CHECK (max_sessions >= 1 AND max_concurrent_turns >= 1),
+    CONSTRAINT ck_ma_runtime_node_limits CHECK (max_sessions >= 1 AND max_concurrent_turns >= 1 AND publication_port >= 1 AND publication_port <= 65535),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_runtime_node_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Dynamically registered compute nodes for remote Runtime placement.';
@@ -120,7 +121,7 @@ CREATE INDEX idx_ma_runtime_node_tenant_status ON ma_runtime_node (tenant_id, st
 ```
 
 - **敏感配置加密：** `connection_config_ciphertext` 复用已在 `RuntimeBrokerConfiguration` 中装配的 `SecretProtector`（`AesGcmSecretProtector`）。公共读接口永不回传明文 `sshHost`、私钥路径或敏感连接细节，保持现有 OpenAPI 安全约束。
-- **自动端口分配：** 注册时若省略 `publicationPort`，控制面在预留回环端口段（如 `41300–41999`）内为该节点自动分配未占用端口并持久化到密文配置中，免除人工编排端口冲突。
+- **自动端口分配：** 注册时若省略 `publicationPort`，控制面在预留回环端口段（如 `41300–41999`）内为该节点自动分配未占用端口并持久化到 `ma_runtime_node.publication_port` 列中，免除人工编排端口冲突。
 
 #### 4.1.2 `ComputeNodeRegistry` 与静态/动态融合装配
 
@@ -270,12 +271,12 @@ CREATE INDEX idx_ma_pool_member_node ON ma_workspace_pool_member (tenant_id, nod
 扩展 `executeSshBootstrap()`（及本机等价实现）：
 
 - `mirror-ensure`：接收 `(allowedRoots, mirrorPath, repoUrl, defaultBranch)`，校验 `mirrorPath` 位于 `allowedRoots` 内且不与 `stateDirectory` 重叠；目录不存在时执行 `git clone --origin origin <repoUrl> <mirrorPath>`，已存在时校验 `origin` URL 一致并执行 `git fetch --prune origin`（有界超时、`GIT_TERMINAL_PROMPT=0`）。
-- `mirror-fetch`：创建 worktree 前的轻量刷新（当 `now - last_fetch_at > fetchMinInterval`，例如 15s，执行 `git fetch --prune origin <baseRef>`），既让新会话拿到最新提交，又避免突发批量派发时高频打爆远端 Git 服务器。
+- `mirror-fetch`：创建 worktree 前的轻量刷新（当 `now - last_fetch_at > fetchMinInterval`，例如 15s）：指定单个 ref 时执行 `git fetch origin +refs/heads/<ref>:refs/remotes/origin/<ref>` 且不带 `--prune`，未指定 ref 时回退到 `git fetch --prune origin`，既让新会话拿到最新提交，又避免突发批量派发时高频打爆远端 Git 服务器。
 
 CLI 辅助命令：
 
-- `qwen daemon pool bind <poolWorkspaceId> --node <nodeId> --path <absPath> [--repo-url <url>] [--weight 100]`
-  - 当提供 `--repo-url` 且 `--path` 尚未创建（位于 `allowedRoots` 下）时，自动执行 `mirror-ensure`、将该目录登记为 `SSH_LOCAL` Workspace 并写入 `ma_workspace_pool_member`。
+- `qwen daemon pool bind <poolWorkspaceId> --node <nodeId> --workspace <memberWorkspaceId> [--repo-url <url>] [--weight 100]`
+  - 将 `<nodeId>` 上已存在的 `LOCAL` 或 `SSH_LOCAL` 成员 Workspace 绑定进池；成员 Workspace 根目录在该节点上必须已是 Git 仓库。`mirror-ensure` 仍保留在 bootstrap RPC 上，供在 `allowedRoots` 下初始化新镜像目录的工具使用。
 
 #### 4.3.3 实时容量探活与 `PlacementScheduler`
 
