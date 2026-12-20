@@ -454,6 +454,8 @@ export function PrPanelView({
   >([]);
   const decisionHeadShaRef = useRef<string | null>(null);
   const filesHeadShaRef = useRef<string | null>(null);
+  const headMismatchLatchedRef = useRef(false);
+  const mismatchDecisionHeadRef = useRef<string | null | undefined>(undefined);
   const filesGenRef = useRef(0);
   const aliveRef = useRef(true);
   const clientRef = useRef(client);
@@ -672,6 +674,8 @@ export function PrPanelView({
     setLoadingOlder(false);
     decisionHeadShaRef.current = null;
     filesHeadShaRef.current = null;
+    headMismatchLatchedRef.current = false;
+    mismatchDecisionHeadRef.current = undefined;
     postedCommentsRef.current = [];
     setDecisionResponse(null);
     setDecisionError(null);
@@ -1041,11 +1045,39 @@ export function PrPanelView({
       Boolean(filesState.data.headSha) &&
       filesState.data.headSha !== decisionHeadSha);
 
+  // A reload flips the files state to loading/idle, which would otherwise clear
+  // the mismatch and re-enable writes against the old head. Latch it until the
+  // reload actually resolves: either files agree with the decision head, or the
+  // decision itself moved to a new head (then the dialogs demand confirmation).
+  // A pending or failed reload leaves the decision head unchanged, so the block
+  // holds. Files stay lazily unloaded on Summary, so agreement is not required.
+  const filesAgreeWithDecision =
+    filesState.kind === 'ready' &&
+    decisionHeadSha !== undefined &&
+    Boolean(filesState.data.headSha) &&
+    filesState.data.headSha === decisionHeadSha;
+  if (knownFilesHeadMismatch) {
+    headMismatchLatchedRef.current = true;
+    if (mismatchDecisionHeadRef.current === undefined) {
+      mismatchDecisionHeadRef.current = decisionHeadSha ?? null;
+    }
+  } else if (
+    filesAgreeWithDecision ||
+    (decisionHeadSha !== undefined &&
+      mismatchDecisionHeadRef.current !== undefined &&
+      decisionHeadSha !== mismatchDecisionHeadRef.current)
+  ) {
+    headMismatchLatchedRef.current = false;
+    mismatchDecisionHeadRef.current = undefined;
+  }
+  const effectiveHeadMismatch =
+    knownFilesHeadMismatch || headMismatchLatchedRef.current;
+
   const perms = computeActionFlags(
     decision,
     actionsSupported,
     rerunnableFailedRunIds.length,
-    knownFilesHeadMismatch,
+    effectiveHeadMismatch,
   );
   const diffAdditions =
     decision?.additions ??
@@ -1784,7 +1816,7 @@ export function PrPanelView({
           onOpenChange={setReviewDialogOpen}
           prNumber={prNumber}
           headSha={decision.headSha}
-          headMismatch={knownFilesHeadMismatch}
+          headMismatch={effectiveHeadMismatch}
           onReloadHead={handleRefreshAll}
           onSubmitReview={(req) =>
             submitWorkspaceGitHubPrReview(
@@ -1807,7 +1839,7 @@ export function PrPanelView({
           onOpenChange={setMergeDialogOpen}
           pr={dialogPr}
           mergeActions={mergeHandlers}
-          headMismatch={knownFilesHeadMismatch}
+          headMismatch={effectiveHeadMismatch}
           onReloadHead={handleRefreshAll}
           onActionCompleted={(outcome) =>
             handleAfterMutation(

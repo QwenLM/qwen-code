@@ -98,7 +98,6 @@ export function MergePrDialog({
     const gen = ++loadGenRef.current;
     setLoading(true);
     setLoadError(undefined);
-    setSubmitError(undefined);
     try {
       const info = await mergeActionsRef.current.getMergeInfo(prRef.current);
       if (!mountedRef.current || loadGenRef.current !== gen) return;
@@ -113,7 +112,13 @@ export function MergePrDialog({
         info.allowedMergeMethods.includes(info.autoMergeRequest.mergeMethod)
           ? info.autoMergeRequest.mergeMethod
           : pickDefaultMethod(info.allowedMergeMethods);
-      setSelectedMethod(preferred);
+      // A reload must not silently replace an explicitly chosen method: keep it
+      // while it is still allowed and only fall back to the default otherwise.
+      setSelectedMethod((current) =>
+        current && info.allowedMergeMethods.includes(current)
+          ? current
+          : preferred,
+      );
     } catch (error) {
       if (!mountedRef.current || loadGenRef.current !== gen) return;
       setLoadError(extractPrActionErrorMessage(error));
@@ -183,12 +188,16 @@ export function MergePrDialog({
     draftHeadShaRef.current !== headSha &&
     acknowledgedHeadSha !== headSha;
   const headBlocked = headMismatch || needsHeadConfirmation;
+  // While merge info is loading or failed, `data` is the previous snapshot, so
+  // head-dependent writes must not be offered against it.
+  const staleMergeInfo = loading || Boolean(loadError);
 
   const canMergeNow =
     isOpenPr &&
     !isDraft &&
     !hasConflict &&
     !headBlocked &&
+    !staleMergeInfo &&
     Boolean(activeMethod) &&
     Boolean(headSha) &&
     busyAction === null;
@@ -198,6 +207,7 @@ export function MergePrDialog({
     !isDraft &&
     !hasConflict &&
     !headBlocked &&
+    !staleMergeInfo &&
     data?.autoMergeAllowed === true &&
     data?.autoMergeRequest === null &&
     Boolean(activeMethod) &&
@@ -640,16 +650,18 @@ export function MergePrDialog({
                 </Button>
               </div>
             )}
+          </div>
+        )}
 
-            {submitError && (
-              <div
-                role="alert"
-                className="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive [overflow-wrap:anywhere]"
-                data-web-shell-merge-pr-submit-error=""
-              >
-                {submitError}
-              </div>
-            )}
+        {/* A failed submission must stay visible even when a later reload of
+            merge info fails and hides the summary above. */}
+        {submitError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive [overflow-wrap:anywhere]"
+            data-web-shell-merge-pr-submit-error=""
+          >
+            {submitError}
           </div>
         )}
 

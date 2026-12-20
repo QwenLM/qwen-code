@@ -49,6 +49,7 @@ const mergeInfo = (
     mergeMethod: string;
     enabledBy: string;
   } | null = null,
+  allowedMergeMethods: string[] = ['squash'],
 ) => ({
   state: 'open',
   isDraft: false,
@@ -58,7 +59,7 @@ const mergeInfo = (
   baseRefName: 'main',
   mergeable: 'mergeable',
   mergeStateStatus: 'clean',
-  allowedMergeMethods: ['squash'],
+  allowedMergeMethods,
   autoMergeAllowed: true,
   autoMergeRequest,
   viewerLogin: 'wenshao',
@@ -68,12 +69,17 @@ const mergeInfo = (
 function stubRoutes(options: {
   decisionHead: () => string;
   reviewPost?: () => Promise<unknown>;
+  mergePost?: () => Promise<unknown>;
   autoMergeEnabled?: boolean;
+  allowedMergeMethods?: string[];
+  mergeInfoResponse?: () => Promise<unknown>;
+  decisionResponse?: () => Promise<unknown>;
 }) {
   workspaceJsonRequest.mockImplementation(
     (_selector: string, path: string, _route: string, init?: unknown) => {
       const method = (init as { method?: string } | undefined)?.method;
       if (path.includes('/merge-info')) {
+        if (options.mergeInfoResponse) return options.mergeInfoResponse();
         return Promise.resolve(
           mergeInfo(
             options.decisionHead(),
@@ -84,6 +90,7 @@ function stubRoutes(options: {
                   enabledBy: 'wenshao',
                 }
               : null,
+            options.allowedMergeMethods ?? ['squash'],
           ),
         );
       }
@@ -99,6 +106,7 @@ function stubRoutes(options: {
             });
       }
       if (path.includes('/merge') && method === 'POST') {
+        if (options.mergePost) return options.mergePost();
         return Promise.resolve({
           merged: true,
           method: 'squash',
@@ -106,6 +114,7 @@ function stubRoutes(options: {
           message: 'Merged.',
         });
       }
+      if (options.decisionResponse) return options.decisionResponse();
       return Promise.resolve(
         makeSampleDecisionResponse({}, { headSha: options.decisionHead() }),
       );
@@ -321,6 +330,183 @@ describe('PrPanelView head mismatch keeps drafts', () => {
       portalByAttr<HTMLButtonElement>('data-web-shell-merge-pr-disable-auto')
         ?.disabled,
     ).toBe(false);
+  });
+
+  it('preserves an explicitly selected merge method across reload and confirmation', async () => {
+    let decisionHead = SAMPLE_HEAD_SHA;
+    stubRoutes({
+      decisionHead: () => decisionHead,
+      allowedMergeMethods: ['squash', 'merge'],
+    });
+    const releaseFilesB = holdFilesAnsweringB();
+
+    mount();
+    await flush();
+    await clickId('pr-panel-tab-changes');
+    await clickId('pr-panel-tab-summary');
+    await clickId('pr-panel-merge-btn');
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-method="merge"')!.click(),
+    );
+    act(() =>
+      setControlValue(
+        portalByAttr<HTMLInputElement>('data-web-shell-merge-commit-title')!,
+        'Explicit merge commit title',
+      ),
+    );
+    await releaseFilesB();
+
+    decisionHead = HEAD_B;
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-head-reload')!.click(),
+    );
+    await flush();
+    expect(
+      portalByAttr('data-web-shell-merge-method="merge"')?.getAttribute(
+        'aria-checked',
+      ),
+    ).toBe('true');
+
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-head-confirm')!.click(),
+    );
+    await flush();
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-submit')!.click(),
+    );
+    await flush();
+    const mergeCall = workspaceJsonRequest.mock.calls.find(
+      ([, path, , init]) =>
+        String(path).includes('/merge?') &&
+        (init as { method?: string } | undefined)?.method === 'POST',
+    );
+    expect(mergeCall?.[3]).toMatchObject({
+      method: 'POST',
+      body: {
+        method: 'merge',
+        expectedHeadSha: HEAD_B,
+        commitTitle: 'Explicit merge commit title',
+      },
+    });
+  });
+
+  it('keeps submission blocked while a head reload is pending or has failed', async () => {
+    const reload: { response?: () => Promise<unknown> } = {};
+    stubRoutes({
+      decisionHead: () => SAMPLE_HEAD_SHA,
+      decisionResponse: () =>
+        reload.response
+          ? reload.response()
+          : Promise.resolve(
+              makeSampleDecisionResponse({}, { headSha: SAMPLE_HEAD_SHA }),
+            ),
+    });
+    const releaseFilesB = holdFilesAnsweringB();
+
+    mount();
+    await flush();
+    await clickId('pr-panel-tab-changes');
+    await clickId('pr-panel-tab-summary');
+    await clickId('pr-panel-review-btn');
+    await act(async () => portalById('pr-review-event-comment')!.click());
+    act(() =>
+      setControlValue(
+        portalById<HTMLTextAreaElement>('pr-review-body-input')!,
+        'Body that must not reach the old head.',
+      ),
+    );
+    await releaseFilesB();
+    expect(portalById<HTMLButtonElement>('pr-review-submit')?.disabled).toBe(
+      true,
+    );
+
+    // Hold the reload: the panel must not treat "loading" as resolved.
+    let resolveDecision!: (value: unknown) => void;
+    reload.response = () =>
+      new Promise<unknown>((resolve) => {
+        resolveDecision = resolve;
+      });
+    const filesFailure = { fail: false };
+    workspaceGitHubPullRequestFiles.mockImplementation(() =>
+      filesFailure.fail
+        ? Promise.reject({ body: { error: 'rate limit exceeded' } })
+        : Promise.resolve(makeSampleFilesPayload({ headSha: HEAD_B })),
+    );
+    await act(async () => portalById('pr-review-head-reload')!.click());
+    await flush();
+    expect(portalById<HTMLButtonElement>('pr-review-submit')?.disabled).toBe(
+      true,
+    );
+
+    // A failed reload must keep the block as well.
+    filesFailure.fail = true;
+    await act(async () => {
+      resolveDecision(
+        makeSampleDecisionResponse({}, { headSha: SAMPLE_HEAD_SHA }),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+    await act(async () => portalById('pr-review-head-reload')!.click());
+    await flush();
+    expect(portalById<HTMLButtonElement>('pr-review-submit')?.disabled).toBe(
+      true,
+    );
+    expect(portalById<HTMLTextAreaElement>('pr-review-body-input')?.value).toBe(
+      'Body that must not reach the old head.',
+    );
+  });
+
+  it('blocks merge actions on a failed merge-info reload and keeps the submit error visible', async () => {
+    let decisionHead = SAMPLE_HEAD_SHA;
+    const reload: { response?: () => Promise<unknown> } = {};
+    stubRoutes({
+      decisionHead: () => decisionHead,
+      mergePost: () =>
+        Promise.reject({
+          status: 409,
+          body: { error: 'pr_head_mismatch: head branch was modified' },
+        }),
+      mergeInfoResponse: () =>
+        reload.response
+          ? reload.response()
+          : Promise.resolve(mergeInfo(decisionHead)),
+    });
+    const releaseFilesB = holdFilesAnsweringB();
+
+    mount();
+    await flush();
+    await clickId('pr-panel-tab-changes');
+    await clickId('pr-panel-tab-summary');
+    await clickId('pr-panel-merge-btn');
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-submit')!.click(),
+    );
+    await flush();
+    expect(
+      portalByAttr('data-web-shell-merge-pr-submit-error')?.textContent,
+    ).toContain('head branch was modified');
+
+    await releaseFilesB();
+    decisionHead = HEAD_B;
+    reload.response = () =>
+      Promise.reject({
+        status: 500,
+        body: { error: 'merge info unavailable' },
+      });
+    await act(async () =>
+      portalByAttr('data-web-shell-merge-pr-head-reload')!.click(),
+    );
+    await flush();
+
+    expect(portalByAttr('data-web-shell-merge-pr-load-error')).not.toBeNull();
+    expect(
+      portalByAttr<HTMLButtonElement>('data-web-shell-merge-pr-submit')
+        ?.disabled,
+    ).toBe(true);
+    expect(
+      portalByAttr('data-web-shell-merge-pr-submit-error')?.textContent,
+    ).toContain('head branch was modified');
   });
 
   it('keeps a custom merge title and message across a mismatch and confirmed reload', async () => {
