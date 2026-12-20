@@ -150,7 +150,47 @@ describe('sub-session completion TTL: discovery and targeting', () => {
         'removed completed sub-session sub-1 from the roster',
       );
     } finally {
-      launcher.stop();
+      await launcher.stop();
+      removeSession.mockRestore();
+    }
+  });
+
+  it('reports TTL removal only for a transcript it actually deleted', async () => {
+    const fake = makeTtlBridge({ notLive: ['unknown'] });
+    const removeSession = vi
+      .spyOn(SessionService.prototype, 'removeSession')
+      .mockResolvedValue(true);
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: ws,
+      runtimeBaseDir,
+      completionTtlMs: TTL_MS,
+    });
+    const followUp = (sessionId: string) =>
+      launcher.launch({
+        prompt: 'continue',
+        completion: 'first-turn',
+        callerSessionId: 'c1',
+        sessionId,
+      });
+    try {
+      await launcher.launch({
+        prompt: 'start',
+        completion: 'first-turn',
+        callerSessionId: 'c1',
+      });
+      await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
+      expect(removeSession).toHaveBeenCalledWith('sub-1');
+      await expect(followUp('sub-1')).rejects.toThrow(
+        'serve.subSessionCompletionTtlHours',
+      );
+      await expect(followUp('unknown')).rejects.toThrow(
+        'also pass that `workspace`',
+      );
+    } finally {
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -193,7 +233,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
           .length,
       ).toBe(1);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -283,7 +323,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
         `removed completed sub-session ${childId}`,
       );
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -380,7 +420,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(removeSession.mock.calls.length).toBe(ids.length);
       expect(fake.closes).toHaveLength(ids.length);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -474,7 +514,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -620,7 +660,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
         [cleanId, agentMessageId].sort(),
       );
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -690,75 +730,84 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
 
-  it('keeps a reaped transcript whose revival never settled, even once its TTL is due', async () => {
-    const fake = makeTtlBridge();
-    const service = new SessionService(ws, { runtimeBaseDir });
-    const transcriptPath = service.getSessionTranscriptPath('sub-1');
-    fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-    const head = JSON.stringify({
-      uuid: 'u1',
-      parentUuid: null,
-      sessionId: 'sub-1',
-      timestamp: '2026-01-01T00:00:00.000Z',
-      type: 'user',
-      message: { role: 'user', parts: [{ text: 'x' }] },
-      cwd: ws,
-      version: '1.0.0',
-    });
-    fs.writeFileSync(transcriptPath, `${head}\n`, 'utf8');
-    const removeSession = vi
-      .spyOn(SessionService.prototype, 'removeSession')
-      .mockResolvedValue(true);
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      boundWorkspace: ws,
-      runtimeBaseDir,
-      completionTtlMs: TTL_MS,
-    });
-
-    try {
-      await launcher.launch({
-        prompt: 'x',
-        completion: 'first-turn',
-        callerSessionId: 'c1',
+  it.each(['failed', 'unfinished'])(
+    'keeps a reaped transcript after a %s revival',
+    async (revival) => {
+      const fake = makeTtlBridge();
+      const service = new SessionService(ws, { runtimeBaseDir });
+      const transcriptPath = service.getSessionTranscriptPath('sub-1');
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      const head = JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: 'sub-1',
+        timestamp: '2026-01-01T00:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'x' }] },
+        cwd: ws,
+        version: '1.0.0',
       });
-      const startedAt = Date.now();
-      // The live entry is reaped, then a revival starts a new turn — its
-      // user prompt lands at the tail, but the turn never settles (no
-      // turn_result): the exact shape restart discovery must keep.
-      liveSummaries.set('sub-1', null);
-      const revivedAt = (startedAt + 100_000) / 1000;
-      fs.appendFileSync(transcriptPath, `${head}\n`, 'utf8');
-      fs.utimesSync(transcriptPath, revivedAt, revivedAt);
-      // Sweep 1: the completion clock is due, but the persisted transcript
-      // is newer than the clock — the revival restarts it, no removal.
-      await vi.advanceTimersByTimeAsync(SWEEP_MS);
-      await settleSweep();
-      expect(fake.closes).toEqual([]);
-      expect(removeSession).not.toHaveBeenCalled();
-      // One TTL after the revival's activity: the clock is due, but the
-      // on-disk tail is an unsettled turn start — the removal-time
-      // allowlist keeps the transcript and the clock stays armed.
-      await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
-      await settleSweep();
-      expect(removeSession).not.toHaveBeenCalled();
-      expect(fs.existsSync(transcriptPath)).toBe(true);
-      // The next sweep retries (the close is attempted again) and still
-      // removes nothing: kept rows are not dropped from the candidate set.
-      await vi.advanceTimersByTimeAsync(SWEEP_MS);
-      await settleSweep();
-      expect(removeSession).not.toHaveBeenCalled();
-      expect(fs.existsSync(transcriptPath)).toBe(true);
-    } finally {
-      launcher.stop();
-      removeSession.mockRestore();
-    }
-  });
+      fs.writeFileSync(transcriptPath, `${head}\n`, 'utf8');
+      const removeSession = vi
+        .spyOn(SessionService.prototype, 'removeSession')
+        .mockResolvedValue(true);
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        boundWorkspace: ws,
+        runtimeBaseDir,
+        completionTtlMs: TTL_MS,
+      });
+
+      try {
+        await launcher.launch({
+          prompt: 'x',
+          completion: 'first-turn',
+          callerSessionId: 'c1',
+        });
+        const startedAt = Date.now();
+        liveSummaries.set('sub-1', null);
+        const revivedAt = (startedAt + 100_000) / 1000;
+        fs.appendFileSync(transcriptPath, `${head}\n`, 'utf8');
+        if (revival === 'failed') {
+          const failed = {
+            type: 'system',
+            subtype: 'turn_result',
+            systemPayload: { state: 'error' },
+          };
+          fs.appendFileSync(
+            transcriptPath,
+            `${JSON.stringify(failed)}\n`,
+            'utf8',
+          );
+        }
+        fs.utimesSync(transcriptPath, revivedAt, revivedAt);
+        // Sweep 1: the completion clock is due, but the persisted transcript
+        // is newer than the clock — the revival restarts it, no removal.
+        await vi.advanceTimersByTimeAsync(SWEEP_MS);
+        await settleSweep();
+        expect(fake.closes).toEqual([]);
+        expect(removeSession).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(SWEEP_MS);
+        await settleSweep();
+        expect(fake.closes).toEqual(['sub-1']);
+        expect(removeSession).not.toHaveBeenCalled();
+        // A settled failure is terminal. An interrupted tail can still settle.
+        await vi.advanceTimersByTimeAsync(SWEEP_MS);
+        await settleSweep();
+        expect(fake.closes).toHaveLength(revival === 'failed' ? 1 : 2);
+        expect(removeSession).not.toHaveBeenCalled();
+        expect(fs.existsSync(transcriptPath)).toBe(true);
+      } finally {
+        await launcher.stop();
+        removeSession.mockRestore();
+      }
+    },
+  );
 
   it('keeps a reaped transcript the user archived, even when the archived head is empty', async () => {
     // A UUID-format id: the persisted-row lifecycle classifier only inspects
@@ -821,13 +870,15 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(archivedPath)).toBe(true);
+      const summary = vi.spyOn(fake.bridge, 'getSessionSummary');
       await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
       await settleSweep();
+      expect(summary).not.toHaveBeenCalledWith(subId);
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(archivedPath)).toBe(true);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -895,7 +946,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(archivedPath)).toBe(true);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -949,18 +1000,15 @@ describe('sub-session completion TTL: discovery and targeting', () => {
     // change, say. It must be skipped, not fatal: the clean sibling is
     // still armed and removed.
     const poisonPath = service.getSessionTranscriptPath(poisonId);
-    const realOpenSync = fs.openSync.bind(fs);
-    const openSpy = vi.spyOn(fs, 'openSync').mockImplementation(((
-      p: string,
-      ...rest: unknown[]
-    ) => {
-      if (p === poisonPath) {
-        const err = new Error(`open '${poisonPath}'`) as NodeJS.ErrnoException;
-        err.code = 'EACCES';
-        throw err;
-      }
-      return realOpenSync(p, ...(rest as [string]));
-    }) as typeof fs.openSync);
+    const realOpen = fs.promises.open;
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (file, flags, mode) => {
+        if (file === poisonPath) {
+          throw Object.assign(new Error('unreadable tail'), { code: 'EACCES' });
+        }
+        return realOpen(file, flags, mode);
+      });
     liveSummaries.set(poisonId, null);
     liveSummaries.set(cleanId, null);
     const fake = makeTtlBridge();
@@ -984,7 +1032,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(removeSession.mock.calls.map(([id]) => id)).toEqual([cleanId]);
     } finally {
       openSpy.mockRestore();
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -1058,7 +1106,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -1145,7 +1193,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(fake.closes).toEqual([childId]);
       expect(removeSession).toHaveBeenCalledWith(childId);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -1236,7 +1284,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(removeSession).toHaveBeenCalledTimes(1);
       expect(removeSession).toHaveBeenCalledWith(childId);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -1330,7 +1378,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(removeSession).toHaveBeenCalledTimes(1);
       expect(removeSession).toHaveBeenCalledWith(childId);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -1423,7 +1471,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(removeSession).toHaveBeenCalledTimes(1);
       expect(removeSession).toHaveBeenCalledWith(childId);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -1482,7 +1530,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       expect(removeSession).not.toHaveBeenCalled();
       expect(fs.existsSync(transcriptPath)).toBe(true);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -1547,7 +1595,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
         'removed completed sub-session sub-1',
       );
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -1619,7 +1667,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
         'removed completed sub-session sub-1',
       );
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -1674,7 +1722,7 @@ describe('sub-session completion TTL: discovery and targeting', () => {
       // must not leak from both storage roots.
       expect(fake.attachmentDeletions).toEqual(['sub-1']);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
 

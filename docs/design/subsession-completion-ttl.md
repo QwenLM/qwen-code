@@ -53,8 +53,8 @@ system-defaults settings only, and a workspace-scope value is stripped at
 merge time with a single boot warning — a repository's
 `.qwen/settings.json` must not decide how long its users' persisted session
 data survives. A positive TTL applies retroactively at the first sweep (up
-to five minutes after start): every persisted clean-completed row already
-older than the TTL is removed in one pass, without a dry run, a count, or a
+to five minutes after start): eligible rows found during discovery that
+are already older than the TTL can be removed in one pass, without a dry run, a count, or a
 restore.
 
 ### Which completions arm the clock
@@ -66,7 +66,7 @@ diagnostic records the user should be able to inspect, so they are kept
 until the user archives or deletes them. One sequence still runs through
 the removal path: a session that completed cleanly and whose revival turn
 then failed keeps the clean clock — at due time the sweep closes its live
-entry, and the on-disk re-judge keeps the diagnostic transcript. The three
+entry, and the persisted failure ends the clock and preserves the transcript. The three
 observer-side stop reasons
 (`timeout`, `incomplete`, `shutdown`) mean "the watcher stopped seeing the
 turn", not "the turn ended badly" — they stay non-terminal for the clock,
@@ -124,20 +124,19 @@ files (`SessionService.listAllProjectSessionIds`,
 page's last entry; the enumeration stops at the service's 10,000-file
 safety limit, and a capped scan does not re-arm discovery, so rows past the
 cut are not reaped by this path) and re-arms the rows it can prove
-finished: the persisted creation metadata names a `parentSessionId` (such
-a row is a sub-session, never a primary session), and the transcript's last
-persisted turn result
+finished. A candidate must have a `parentSessionId`. Scheduled-task runs
+also carry a parent ID, so the launcher excludes them by source both on
+discovery and when resuming a session. The last persisted turn result
 (`turn_result` record, appended at turn settle) is a clean completion
 (`completed`/`end_turn`) with no turn started after it. A failed or
 cancelled turn keeps its diagnostic transcript. A transcript without a
 readable turn result is unclassifiable, and so is one whose tail shows a
-turn start (a subtype-less `user` prompt record or a `turn_attempt` record)
+turn start (a `user` record other than `agent_message`, or a `turn_attempt` record)
 newer than its last turn result — a revival or retry interrupted before it
 settled; both stay with the user. A clean session with no parent lineage is
 never a candidate. An armed row's clock starts at
 the transcript's `mtime`. Discovered rows are seeded into the completion
-clock only, never into the roster set whose depth-1 gate must count only the
-live roster. A scan failure re-arms the discovery for the next sweep.
+clock only. The launcher tracks nesting depth separately. A scan failure re-arms the discovery for the next sweep.
 
 ## Design decisions and rationale
 
@@ -170,16 +169,20 @@ live roster. A scan failure re-arms the discovery for the next sweep.
   the next restart's discovery.
 - A positive TTL is retroactive at the first sweep: because each clock arms
   from its transcript's `mtime`, the first sweep (up to five minutes after
-  start) removes, in one pass, every persisted clean-completed row already
-  older than the TTL — no dry run, no count, and no restore.
+  start) can remove eligible rows found during discovery without a dry run
+  or restore option.
 - The `nonCleanTerminal` bookkeeping set is bounded by the number of
   observed failed/cancelled turns per process lifetime; an entry leaves
-  with the id at the same two terminal points as the completion clock (a
-  user-archived row, a confirmed removal) — in-memory only.
+  when the sweep confirms an archive, a removal or a failed revival.
+- The launcher remembers the last 1,024 confirmed transcript removals.
+  Unknown IDs, older removals and IDs lost on restart get the usual
+  workspace hint when an agent requests a follow-up.
 
 ## Validation plan
 
-- Unit/integration tests in `packages/cli/src/serve/create-sub-session.test.ts`
+- Unit/integration tests in `packages/cli/src/serve/` run in
+  `create-sub-session.completion-ttl-discovery.test.ts` and
+  `create-sub-session.completion-ttl-sweep.test.ts`
   (fake timers, 5-minute sweep cadence, per-test `mkdtemp` workspaces and a
   real transcript fixture for the discovery path) covering: clean-completion
   removal, second-sweep no-op (terminal state), discovery of a persisted
@@ -204,8 +207,8 @@ live roster. A scan failure re-arms the discovery for the next sweep.
 - With a positive TTL, a sub-session that completed with a clean turn end
   is removed (live entry closed, transcript removed, one operator line)
   after the TTL elapses, and never removed before it; a revival restarts the
-  clock; failed/cancelled sub-sessions are never removed; a daemon restart
-  does not orphan previously completed transcripts — the restart path reaps
+  clock; failed/cancelled sub-sessions are never removed; within the discovery
+  limit, the restart path reaps
   only rows whose last persisted turn result is a clean completion, and
   failed, cancelled, or unclassifiable rows are kept.
 

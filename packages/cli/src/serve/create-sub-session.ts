@@ -514,8 +514,6 @@ export interface SubSessionTargetWorkspace {
 
 export interface CreateSubSessionLauncherOptions {
   modelPolicyEnv?: Readonly<NodeJS.ProcessEnv>;
-  /** The serve app's per-session lifecycle guard (the archive/delete/admission
-   * lane); TTL removal mutates under its exclusive lane. Read per removal. */
   getArchiveCoordinator?: () => SessionArchiveCoordinator | undefined;
   getBridge: () => AcpSessionBridge | undefined;
   getStandaloneSessionService?: () => StandaloneSubSessionService | undefined;
@@ -2171,7 +2169,7 @@ export function createSubSessionLauncher(
       );
     }
     if (!metadata) {
-      if (completionTtl.enabled) {
+      if (completionTtl.wasRemoved(sessionId)) {
         throw completionTtl.removedSessionError(sessionId, boundWorkspace);
       }
       throw new Error(

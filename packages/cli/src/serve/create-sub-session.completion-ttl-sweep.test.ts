@@ -141,7 +141,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -175,7 +175,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -210,7 +210,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -244,7 +244,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -291,7 +291,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -346,7 +346,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
         expect(error).toBeInstanceOf(SessionArchivingError);
       }
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -390,8 +390,50 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
+    }
+  });
+
+  it('retains a session revived during the final transcript check', async () => {
+    const fake = makeTtlBridge();
+    const remove = vi
+      .spyOn(SessionService.prototype, 'removeSession')
+      .mockResolvedValue(true);
+    const original = SessionService.prototype.getSessionTranscriptPath;
+    const summary = fake.bridge.getSessionSummary('sub-1');
+    const revived = vi.spyOn(fake.bridge, 'getSessionSummary');
+    let reopened = false;
+    const read = vi
+      .spyOn(SessionService.prototype, 'getSessionTranscriptPath')
+      .mockImplementation(function (this: SessionService, id) {
+        if (id === 'sub-1' && fake.closes.includes(id)) {
+          reopened = true;
+          revived.mockReturnValue({ ...summary, hasActivePrompt: true });
+        }
+        return original.call(this, id);
+      });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: ws,
+      runtimeBaseDir,
+      completionTtlMs: TTL_MS,
+    });
+    try {
+      await launcher.launch({
+        prompt: 'x',
+        completion: 'first-turn',
+        callerSessionId: 'c1',
+      });
+      await vi.advanceTimersByTimeAsync(SWEEP_MS);
+      await settleSweep();
+      expect(reopened).toBe(true);
+      expect(remove).not.toHaveBeenCalled();
+    } finally {
+      await launcher.stop();
+      read.mockRestore();
+      revived.mockRestore();
+      remove.mockRestore();
     }
   });
 
@@ -431,7 +473,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -483,7 +525,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -516,7 +558,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -548,7 +590,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -590,7 +632,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -631,7 +673,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(removeSession).toHaveBeenCalledWith('sub-1');
       expect(fake.bridge.markSessionCatalogChanged).toHaveBeenCalledTimes(1);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -668,7 +710,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledTimes(1);
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -708,7 +750,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual(['sub-1']);
       expect(removeSession).toHaveBeenCalledWith('sub-1');
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -756,7 +798,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(removeSession).toHaveBeenCalledWith('sub-1');
       expect(removeSession).toHaveBeenCalledWith('sub-2');
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -792,7 +834,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
         'removed completed sub-session sub-1 from the roster',
       );
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
@@ -831,50 +873,51 @@ describe('sub-session completion TTL: sweep and removal', () => {
       expect(fake.closes).toEqual([]);
       expect(removeSession).not.toHaveBeenCalled();
     } finally {
-      launcher.stop();
+      await launcher.stop();
       removeSession.mockRestore();
     }
   });
 
   it('removes a completed sub-session whose roster id the FIFO cap evicted', async () => {
+    // Exercise the real cap without scheduling 1,025 unrelated result writes.
+    const { createSubSessionCompletionTtl } = await import(
+      './sub-session-completion-ttl.js'
+    );
     const fake = makeTtlBridge();
     const removeSession = vi
       .spyOn(SessionService.prototype, 'removeSession')
       .mockResolvedValue(true);
-    const launcher = createSubSessionLauncher({
+    const stopAc = new AbortController();
+    const ttl = createSubSessionCompletionTtl({
       getBridge: () => fake.bridge,
       boundWorkspace: ws,
       runtimeBaseDir,
       completionTtlMs: TTL_MS,
+      maxTrackedSpawnedSessions: MAX_TRACKED_SPAWNED_SESSIONS,
+      stopAc,
     });
-
     try {
-      const first = await launcher.launch({
-        prompt: 'first',
-        completion: 'first-turn',
-        callerSessionId: 'c1',
-      });
-      expect(first.sessionId).toBe('sub-1');
-      // Spawn enough more sub-sessions to push the tracked-roster cap and
-      // FIFO-evict sub-1's roster entry — its completion clock must survive
-      // the eviction, or the transcript would outlive retention forever.
+      ttl.start();
+      ttl.noteSpawned('sub-1');
+      ttl.recordTurnOutcome('sub-1', 'end_turn', true);
+      liveSummaries.set('sub-1', null);
       for (let i = 0; i < MAX_TRACKED_SPAWNED_SESSIONS; i++) {
-        await launcher.launch({
-          prompt: 'x',
-          completion: 'first-turn',
-          callerSessionId: 'c1',
+        const id = 'other-' + i;
+        ttl.noteSpawned(id);
+        liveSummaries.set(id, {
+          createdAt: OLD,
+          updatedAt: OLD,
+          hasActivePrompt: true,
         });
       }
-      // The reaper closed everything; every transcript is due at the sweep.
-      for (let i = 1; i <= fake.spawns.length; i++) {
-        liveSummaries.set(`sub-${i}`, null);
-      }
       await vi.advanceTimersByTimeAsync(SWEEP_MS);
-      await settleSweep();
-      expect(fake.closes).toContain('sub-1');
-      expect(removeSession).toHaveBeenCalledWith('sub-1');
+      await drainRealEvents(() => ttl.wasRemoved('sub-1'));
+      expect(ttl.wasRemoved('sub-1')).toBe(true);
+      expect(fake.closes).toEqual(['sub-1']);
+      expect(removeSession).toHaveBeenCalledExactlyOnceWith('sub-1');
     } finally {
-      launcher.stop();
+      stopAc.abort();
+      ttl.stop();
       removeSession.mockRestore();
     }
   });
@@ -898,7 +941,7 @@ describe('sub-session completion TTL: sweep and removal', () => {
         callerSessionId: 'c1',
       });
     } finally {
-      launcher.stop();
+      await launcher.stop();
     }
     await vi.advanceTimersByTimeAsync(SWEEP_MS * 2);
     await settleSweep();

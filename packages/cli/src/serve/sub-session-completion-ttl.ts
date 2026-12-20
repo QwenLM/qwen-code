@@ -81,36 +81,24 @@ async function lastPersistedTurnOutcome(
   service: SessionService,
   sessionId: string,
 ): Promise<{ state?: string; stopReason?: string } | undefined> {
-  let filePath: string;
-  try {
-    filePath = service.getSessionTranscriptPath(sessionId);
-  } catch {
-    return undefined;
-  }
-  let size: number;
-  try {
-    size = fs.statSync(filePath).size;
-  } catch {
-    return undefined;
-  }
-  const start = Math.max(0, size - TTL_DISCOVERY_TAIL_BYTES);
-  let fd: number;
-  try {
-    fd = fs.openSync(filePath, 'r');
-  } catch {
-    // EACCES after an ownership change, or the ENOENT in the stat/open
-    // race: the tail cannot be read, so the row is unclassifiable — a
-    // single poison row must not abort a whole discovery scan.
-    return undefined;
-  }
   let buffer: Buffer;
   try {
-    buffer = Buffer.alloc(size - start);
-    fs.readSync(fd, buffer, 0, buffer.length, start);
+    const file = await fs.promises.open(
+      service.getSessionTranscriptPath(sessionId),
+      'r',
+    );
+    try {
+      const { size } = await file.stat();
+      const start = Math.max(0, size - TTL_DISCOVERY_TAIL_BYTES);
+      buffer = Buffer.alloc(size - start);
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, start);
+      if (bytesRead !== buffer.length) return undefined;
+    } finally {
+      await file.close();
+    }
   } catch {
+    // A single unreadable transcript must not abort discovery.
     return undefined;
-  } finally {
-    fs.closeSync(fd);
   }
   const lines = buffer.toString('utf8').split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -145,7 +133,7 @@ async function lastPersistedTurnOutcome(
     }
     if (typed.subtype !== 'turn_result') continue;
     const payload = typed.systemPayload;
-    if (typeof payload !== 'object' || payload === null) continue;
+    if (typeof payload !== 'object' || payload === null) return undefined;
     const outcome = payload as { state?: unknown; stopReason?: unknown };
     return {
       state: typeof outcome.state === 'string' ? outcome.state : undefined,
@@ -170,8 +158,8 @@ export interface SubSessionCompletionTtlDeps {
 }
 
 export interface SubSessionCompletionTtl {
-  /** True when auto-removal is enabled (a non-zero TTL). */
-  readonly enabled: boolean;
+  /** Confirmed transcript removals in this launcher, bounded by the roster cap. */
+  wasRemoved(sessionId: string): boolean;
   /** Track a freshly spawned sub-session (roster id + launch mark). */
   noteSpawned(sessionId: string): void;
   recordTurnOutcome(
@@ -201,47 +189,51 @@ export function createSubSessionCompletionTtl(
     getBridge,
     getArchiveCoordinator,
   } = deps;
-  // Ids of the sub-sessions this launcher spawned — the depth-1 gate reads it.
-  // Insertion-ordered and evicted FIFO past the cap so a long-lived daemon
-  // can't accumulate ids forever; an evicted id belongs to a sub-session old
-  // enough to have been idle-reaped long ago. Ids also leave when a TTL
-  // removal confirms the session fully gone (live entry closed, transcript
-  // gone); the gate's durable fallback (the caller's persisted parent
-  // lineage) covers restored children either way.
+  // Bounded fallback for launches whose completion was not observed.
+  // The launcher's separate spawnedParents map enforces the depth limit.
+  const removedIds = new Set<string>();
   const spawnedSessionIds = new Set<string>();
   // Completion clocks — the completion TTL candidate source. A clean
   // completion (`end_turn`) stamps it in-process; a persisted row discovered
   // on disk (previous daemon lifetime) is seeded from its transcript's last
-  // write. The sweep iterates THIS map, so FIFO eviction of the gate set
+  // write. The sweep iterates THIS map, so FIFO eviction of the fallback set
   // above never loses a clock; entries leave only when a removal confirms the
-  // session gone or the user archived it.
+  // session gone, archived or terminally failed.
   const completedAt = new Map<string, number>();
   // Observed terminal outcomes that are not clean completions (`error`,
   // `cancelled`, ...): the turn is over, but its diagnostic transcript is
-  // kept — these ids never become removal candidates, even once their live
-  // entry is idle-reaped.
+  // kept even once their live entry is idle-reaped.
   const nonCleanTerminal = new Set<string>();
   // The sessions this launcher spawned in its lifetime — the only ids whose
   // live summary includes the launcher's own client registration. A
   // transcript discovered from a previous daemon lifetime, or a target the
   // launcher only resumed, has no such registration, so a single attached
   // reader already keeps it live (the sweep's client-count baseline is 0,
-  // not 1). Kept separately from the capped `spawnedSessionIds` gate set:
-  // a FIFO-evicted id must still close under its own registration, and an
-  // id leaves only with a confirmed removal or an archive.
+  // not 1). Kept separately from the capped `spawnedSessionIds` fallback set:
+  // a FIFO-evicted id must still close under its own registration, and
+  // terminal candidates leave all four collections together.
   const launchedByThisProcess = new Set<string>();
 
-  const noteSpawned = (sessionId: string): void => {
-    spawnedSessionIds.add(sessionId);
-    launchedByThisProcess.add(sessionId);
-    while (spawnedSessionIds.size > maxTrackedSpawnedSessions) {
-      const oldest = spawnedSessionIds.values().next().value;
-      if (oldest === undefined) break;
-      spawnedSessionIds.delete(oldest);
-      // The completion clock is NOT evicted here: the sweep iterates
-      // `completedAt`, so an evicted-but-completed id still gets removed
-      // when its TTL fires (eviction bounds the depth-1 gate set only).
+  const forgetCandidate = (sessionId: string): void => {
+    completedAt.delete(sessionId);
+    spawnedSessionIds.delete(sessionId);
+    nonCleanTerminal.delete(sessionId);
+    launchedByThisProcess.delete(sessionId);
+  };
+
+  const remember = (ids: Set<string>, sessionId: string): void => {
+    ids.add(sessionId);
+    if (ids.size > maxTrackedSpawnedSessions) {
+      const oldest = ids.values().next().value;
+      if (oldest !== undefined) ids.delete(oldest);
     }
+  };
+
+  const noteSpawned = (sessionId: string): void => {
+    if (completionTtlMs <= 0) return;
+    removedIds.delete(sessionId);
+    remember(spawnedSessionIds, sessionId);
+    launchedByThisProcess.add(sessionId);
   };
 
   /** Record a turn outcome for the completion TTL. Only a genuine
@@ -330,9 +322,8 @@ export function createSubSessionCompletionTtl(
       }
       let lastActivity: number | undefined;
       try {
-        lastActivity = fs.statSync(
-          service.getSessionTranscriptPath(sessionId),
-        ).mtimeMs;
+        const file = service.getSessionTranscriptPath(sessionId);
+        lastActivity = (await fs.promises.stat(file)).mtimeMs;
       } catch {
         lastActivity = undefined;
       }
@@ -350,26 +341,27 @@ export function createSubSessionCompletionTtl(
   /** The removal allowlist, judged on disk: the transcript's last persisted
    * turn result must be a proven clean completion, with discovery's
    * predicate. `missing` (no transcript) keeps today's path — the removal
-   * is a no-op that prints nothing; `keep` (a non-clean or unclassifiable
-   * tail) fails toward retention and leaves the clock armed. */
+   * is a no-op that prints nothing. Retry unreadable or unfinished tails,
+   * but stop sweeping a confirmed non-clean result. */
   const persistedRemovalOutcome = async (
     sessionId: string,
-  ): Promise<'clean' | 'keep' | 'missing'> => {
-    const check = async (): Promise<'clean' | 'keep' | 'missing'> => {
+  ): Promise<'clean' | 'keep' | 'missing' | 'terminal'> => {
+    const check = async (): Promise<
+      'clean' | 'keep' | 'missing' | 'terminal'
+    > => {
       const service = new SessionService(boundWorkspace);
-      let exists = false;
       try {
-        fs.statSync(service.getSessionTranscriptPath(sessionId));
-        exists = true;
-      } catch {
-        return 'missing';
+        await fs.promises.stat(service.getSessionTranscriptPath(sessionId));
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ENOENT'
+          ? 'missing'
+          : 'keep';
       }
       const outcome = await lastPersistedTurnOutcome(service, sessionId);
-      return exists &&
-        outcome?.state === 'completed' &&
-        outcome?.stopReason === 'end_turn'
+      if (!outcome) return 'keep';
+      return outcome.state === 'completed' && outcome.stopReason === 'end_turn'
         ? 'clean'
-        : 'keep';
+        : 'terminal';
     };
     return runtimeBaseDir
       ? await Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, check)
@@ -434,9 +426,7 @@ export function createSubSessionCompletionTtl(
       // must consult the row. A row the user archived is kept forever.
       const persisted = await persistedRemovalState(sessionId);
       if (persisted.archived === true) {
-        completedAt.delete(sessionId);
-        nonCleanTerminal.delete(sessionId);
-        launchedByThisProcess.delete(sessionId);
+        forgetCandidate(sessionId);
         return;
       }
       if (persisted.archived === undefined) {
@@ -501,7 +491,15 @@ export function createSubSessionCompletionTtl(
       // The removal allowlist, judged on disk at removal time: a revival's
       // failed or never-settled turn is only visible there (the in-process
       // observation missed it), and its transcript is kept.
-      if ((await persistedRemovalOutcome(sessionId)) === 'keep') return;
+      const outcome = await persistedRemovalOutcome(sessionId);
+      // The disk check yields. Keep a session revived during that read,
+      // and leave pending removals alone once shutdown has started.
+      if (stopAc.signal.aborted || readSummary() !== undefined) return;
+      if (outcome === 'keep') return;
+      if (outcome === 'terminal') {
+        forgetCandidate(sessionId);
+        return;
+      }
       let transcriptRemoved: boolean;
       try {
         transcriptRemoved = await removeSubSessionTranscript(sessionId);
@@ -515,11 +513,9 @@ export function createSubSessionCompletionTtl(
       }
       // Terminal state: the live entry is confirmed gone and the transcript
       // is gone. Leave no clock behind for the id.
-      completedAt.delete(sessionId);
-      spawnedSessionIds.delete(sessionId);
-      nonCleanTerminal.delete(sessionId);
-      launchedByThisProcess.delete(sessionId);
+      forgetCandidate(sessionId);
       if (transcriptRemoved) {
+        remember(removedIds, sessionId);
         bridge.markSessionCatalogChanged();
         writeStderrLine(
           `qwen serve: removed completed sub-session ${sessionId} from the roster ` +
@@ -566,8 +562,7 @@ export function createSubSessionCompletionTtl(
    * a readable turn result, or whose last turn started but never settled, is
    * unclassifiable, so it stays with the user. An
    * armed row's TTL clock starts at the transcript's last write. Discovered
-   * rows are seeded into `completedAt` only — never into `spawnedSessionIds`,
-   * whose depth-1 gate must count only the live roster. A scan failure
+   * rows are seeded into `completedAt` only. A scan failure
    * re-arms the discovery for the next sweep. */
   let persistedSubSessionsDiscovered = false;
   const discoverPersistedSubSessions = async (): Promise<void> => {
@@ -575,7 +570,7 @@ export function createSubSessionCompletionTtl(
     persistedSubSessionsDiscovered = true;
     const listAll = async (): Promise<void> => {
       const service = new SessionService(boundWorkspace);
-      // Tie-safe exhaustive enumeration (see listAllProjectSessionIds): the
+      // Tie-safe enumeration up to the file cap (see listAllProjectSessionIds): the
       // paged listSessions mtime cursor silently skips sessions whose mtime
       // ties with a page's last entry, which an all-sessions sweep must
       // never do.
@@ -621,7 +616,7 @@ export function createSubSessionCompletionTtl(
   /** One sweep over the removal candidates. The candidate set is the
    * completion clocks (`completedAt`) plus any tracked roster id that never
    * got a clock — iterating the clocks means a FIFO-evicted completedAt entry
-   * is never lost, while the gate set itself keeps its cap. A live entry is
+   * is never lost, while the fallback set itself keeps its cap. A live entry is
    * removable only when it is free of work: an admitted prompt, running
    * background tasks, or an active work state all keep the transcript, and a
    * post-completion send_message revival restarts the clock from the fresh
@@ -682,7 +677,8 @@ export function createSubSessionCompletionTtl(
           // clean — an error, cancelled, or never-settled tail stays
           // with the user, and the removal-time check re-judges the same
           // predicate before any mutation.
-          if ((await persistedRemovalOutcome(sessionId)) === 'keep') {
+          const outcome = await persistedRemovalOutcome(sessionId);
+          if (outcome === 'keep' || outcome === 'terminal') {
             nonCleanTerminal.add(sessionId);
             continue;
           }
@@ -698,11 +694,6 @@ export function createSubSessionCompletionTtl(
     }
   };
 
-  /** The refusal for a session the TTL may have removed after a clean
-   * completion. The generic "No active session" refusal is false for the
-   * creator (it IS the parent) and sends the caller hunting for "another
-   * workspace", so it names the setting that removes completed
-   * sub-sessions. */
   const removedSessionError = (sessionId: string, workspace: string): Error =>
     new Error(
       `Session ${sessionId} is no longer available in ${workspace}. ` +
@@ -738,7 +729,7 @@ export function createSubSessionCompletionTtl(
     }
   };
   return {
-    enabled: completionTtlMs > 0,
+    wasRemoved: (sessionId) => removedIds.has(sessionId),
     noteSpawned,
     recordTurnOutcome,
     noteNonCleanTerminal: (sessionId: string) => {
