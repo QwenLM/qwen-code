@@ -158,6 +158,34 @@ describe('qwen hooks list', () => {
     );
   });
 
+  it.each([
+    {
+      disableAllHooks: true,
+      trusted: true,
+      expected: 'disabled (disableAllHooks)',
+    },
+    {
+      disableAllHooks: false,
+      trusted: false,
+      expected: 'withheld (untrusted workspace)',
+    },
+  ])(
+    'prioritizes $expected over hooks.disabled',
+    ({ disableAllHooks, trusted, expected }) => {
+      state.workspaceTrusted = trusted;
+      fixture.writeUser({ disableAllHooks, hooks: { disabled: ['notify'] } });
+      fixture.writeWorkspace({
+        hooks: hookBlock('Stop', [commandHook('echo ws', { name: 'notify' })]),
+      });
+
+      handleList({});
+
+      const text = state.out.join('\n');
+      expect(text).toContain(`workspace · Stop · * · ${expected}`);
+      expect(text).not.toContain('hooks.disabled in');
+    },
+  );
+
   it('--broken keeps only hooks with findings', () => {
     handleList({ broken: true });
     const expectedKeys = [
