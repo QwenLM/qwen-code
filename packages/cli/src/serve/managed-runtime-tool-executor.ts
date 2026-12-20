@@ -3098,7 +3098,13 @@ export class ManagedToolExecutor {
         const candidate = buildWorkspaceArtifactCandidateForDir(
           resolvedFileRoot ?? directory,
           resolvedFileTarget ?? params['file_path'],
-          { skipRealpath: true },
+          {
+            skipRealpath: true,
+            recordAsArtifact:
+              typeof params['record_as_artifact'] === 'boolean'
+                ? params['record_as_artifact']
+                : undefined,
+          },
         );
         if (candidate) {
           result = { ...result, artifacts: [candidate] };
