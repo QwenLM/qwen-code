@@ -141,11 +141,16 @@ helper 返回最新页与实时流续传所需的覆盖序列号。
   `tool_call_update`（`completed`/`failed`/`cancelled`）。已完成的 `user_shell`
   事件/物化 item 展开为 SDK 的用户 shell 事件序列：`user_shell_command`、输出
   非空时附带 `shell_output`（`source: 'user-shell'`）、以及携带 `exitCode`、
-  `timedOut`、`aborted`、`error` 的 `user_shell_result`；三者共享
+  `timedOut`、`aborted`、`truncated`、`error` 的 `user_shell_result`；三者共享
   `executionId`（取 `executionId` 或 item `id`）、`serverTimestamp = event.at`
   与 item 身份，使共享 reducer 生成一条按 `segmentId` 键控的轨迹 `other` 行。
-  `tool_result_updated`、生命周期与上下文事件不产生块帧（结果文本归 S6 面；
-  轮次边界由 user 行推导）。
+  记录的 `truncated` 标记会保留在块上，使详情面板展开后仍提示「Output preview
+  truncated」，同时复制内容保持原记录文本不变。`tool_result_updated`、
+  生命周期与上下文事件不产生块帧（结果文本归 S6 面；轮次边界由 user 行推导）。
+- **独立 Shell 行不归入模型请求。** 已完成的 `user_shell` 行在 Session 空闲时
+  执行，因此不带 request index，也不继承上一轮模型请求的折叠组；首条真实提问
+  之前的独立 Shell 命令由第一个真实回合接管，不会在其前面多出一个不完整回合
+  （partial turn）。
 - **纯附件提问仍然开启轮次。** 只要存在 image/resource 块，服务端就把规范化
   后的原始 input 存为 `attributes.inputAttachments`，TS 投影器把该数组原样
   当作 prompt——因此仅图片或仅文件的提问不带任何文本块。对没有文本块的

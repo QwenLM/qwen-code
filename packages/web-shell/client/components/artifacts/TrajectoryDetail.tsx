@@ -540,7 +540,18 @@ function rowContent(
                 },
               ]
             : []),
-          ...body(block.text),
+          ...(block.text
+            ? [
+                {
+                  key: 'text',
+                  label: t('trajectory.detail.text'),
+                  text: block.text,
+                  ...(block.truncated
+                    ? { notes: [t('shell.result.truncated')] }
+                    : {}),
+                },
+              ]
+            : []),
         ],
       };
     case 'prompt_cancelled':

@@ -162,11 +162,19 @@ sequence the live stream resumes after.
   event/materialized item expands into the SDK's user-shell event sequence:
   `user_shell_command`, optional `shell_output` (`source: 'user-shell'`) when
   output is non-empty, and `user_shell_result` carrying `exitCode`, `timedOut`,
-  `aborted`, and `error`; all three share `executionId` (from `executionId` or
-  item `id`), `serverTimestamp = event.at`, and the item identity so the shared
-  reducer produces one trajectory `other` row keyed by its `segmentId`.
-  `tool_result_updated`, lifecycle and context events produce no block frames
-  (result text is S6's surface; turn boundaries derive from user rows).
+  `aborted`, `truncated`, and `error`; all three share `executionId` (from
+  `executionId` or item `id`), `serverTimestamp = event.at`, and the item
+  identity so the shared reducer produces one trajectory `other` row keyed by
+  its `segmentId`. The recorded `truncated` flag is preserved on the block so
+  the inspector keeps an "Output preview truncated" notice after expansion
+  while copying the recorded text unchanged. `tool_result_updated`, lifecycle
+  and context events produce no block frames (result text is S6's surface;
+  turn boundaries derive from user rows).
+- **Standalone shell rows stay outside model requests.** A completed
+  `user_shell` row runs while the Session is idle, so it carries no request
+  index and does not inherit the previous model round's collapse group; a
+  leading shell command before the first prompt is adopted by the first real
+  turn instead of creating an extra partial turn before it.
 - **Attachment-only prompts still open their turn.** When any image/resource
   block is present, the server stores the raw normalized input as
   `attributes.inputAttachments` and the TS projector hands that array over

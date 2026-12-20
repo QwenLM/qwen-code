@@ -136,6 +136,24 @@ describe('user shell transcript projection', () => {
     );
   });
 
+  it('preserves a recorded server truncation flag on the settled block', () => {
+    const result = resultEvents(2, { exitCode: 0, truncated: true });
+    expect(result).toMatchObject([
+      { type: 'user.shell.result', exitCode: 0, truncated: true },
+    ]);
+    let state = createDaemonTranscriptState({ now: 10 });
+    state = reduceDaemonTranscriptEvents(
+      state,
+      [...commandEvents(1, 'seq 1 100000', { timestamp: 1000 }), ...result],
+      { now: 20 },
+    );
+    expect(state.blocks[0]).toMatchObject({
+      kind: 'user_shell',
+      status: 'completed',
+      truncated: true,
+    });
+  });
+
   it('keeps zero-output commands as a complete shell card', () => {
     let state = createDaemonTranscriptState({ now: 10 });
     state = reduceDaemonTranscriptEvents(

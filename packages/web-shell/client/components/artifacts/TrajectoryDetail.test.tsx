@@ -257,6 +257,37 @@ it('renders user_shell status and exit code in the inspector', async () => {
   expect(fact(container, 'Status')?.textContent).toContain('exit 7');
 });
 
+it('keeps the output-truncated notice after expanding a truncated user shell record', async () => {
+  const writeText = stubClipboard();
+  const output = 'x'.repeat(5_000);
+  const container = await render({
+    key: 'shell:truncated',
+    kind: 'other',
+    turnIndex: 1,
+    depth: 0,
+    block: {
+      kind: 'user_shell',
+      id: 'sh-truncated',
+      command: 'seq 1 100000',
+      text: output,
+      status: 'completed',
+      exitCode: 0,
+      truncated: true,
+      clientReceivedAt: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    },
+  });
+  const textSection = () => section(container, 'text');
+  expect(textSection()?.textContent).toContain('Output preview truncated');
+  expect(textSection()?.textContent).toContain('Content truncated');
+  await click(container, 'Show more');
+  expect(textSection()?.textContent).toContain('Output preview truncated');
+  expect(container.textContent).not.toContain('Content truncated');
+  await click(container, 'Copy Text');
+  expect(writeText).toHaveBeenLastCalledWith(output);
+});
+
 it('keeps the selected output while a filter hides its record', async () => {
   const onClearFilter = vi.fn();
   const { container } = await mount({

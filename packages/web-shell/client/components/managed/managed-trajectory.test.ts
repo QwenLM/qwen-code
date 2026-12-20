@@ -289,7 +289,7 @@ describe('createManagedTrajectoryTranscriptClient', () => {
         exitCode: 7,
         timedOut: false,
         aborted: false,
-        truncated: false,
+        truncated: true,
       }),
       event(2, 'user_shell', {
         itemId: 'cmd-2',
@@ -333,6 +333,7 @@ describe('createManagedTrajectoryTranscriptClient', () => {
       text: 'test failed',
       status: 'failed',
       exitCode: 7,
+      truncated: true,
       executionId: 'cmd-1',
       segmentId: 'cmd-1',
     });

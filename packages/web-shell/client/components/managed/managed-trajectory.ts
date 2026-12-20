@@ -307,6 +307,9 @@ function userShellFrames(event: ManagedAgentSessionEvent): DaemonEvent[] {
       ...(typeof data['aborted'] === 'boolean'
         ? { aborted: data['aborted'] }
         : {}),
+      ...(typeof data['truncated'] === 'boolean'
+        ? { truncated: data['truncated'] }
+        : {}),
       ...(typeof data['error'] === 'string' && data['error'].length > 0
         ? { error: data['error'] }
         : {}),
