@@ -47,6 +47,7 @@ import { getSeparatedHookSettings } from '@qwen-code/serve/support/config/hook-a
 import { applyHostedModelPin } from './hosted-harness-model.js';
 import type { HostedAgentDefinition } from './hosted-agent-definition.js';
 import {
+  canProjectHostedHistoryFromCompaction,
   excludedHostedPrompts,
   filterHostedTurnHistory,
   isExcludedHostedRecord,
@@ -217,18 +218,27 @@ export class HostedContextCompression {
     try {
       const session = this.options.session;
       const historyCutSequence = session.authority.committedSequence;
+      const cutEvents = session.authority.eventsInSequenceRange(
+        1,
+        historyCutSequence,
+      );
       const settled = new Set(
-        session.authority
-          .eventsInSequenceRange(1, historyCutSequence)
+        cutEvents
           .filter((event) => event.kind === 'turn.settled')
           .map((event) => event.payload['turnId']),
       );
-      const projected =
-        await session.sink.projectModelRecords(historyCutSequence);
-      const unanswered = excludedHostedPrompts(
-        session.authority.eventsInSequenceRange(1, historyCutSequence),
-        projected,
+      const projected = await session.sink.projectModelRecords(
+        historyCutSequence,
+        {
+          fromLastCompaction: (summary, compactionSequence) =>
+            canProjectHostedHistoryFromCompaction(
+              cutEvents,
+              summary,
+              compactionSequence,
+            ),
+        },
       );
+      const unanswered = excludedHostedPrompts(cutEvents, projected);
       const records = normalizeHostedTurnRecords(projected, unanswered);
       const history = buildSessionHistoryFromConversation({
         messages: records.filter(

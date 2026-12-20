@@ -73,6 +73,7 @@ export type ComposerHarnessProps = {
   expanded?: boolean;
   shellModeEnabled?: boolean;
   oneShotShellMode?: boolean;
+  fileReferenceActions?: UseComposerCoreOptions['fileReferenceActions'];
   persistFileReferences?: boolean;
   attachmentsEnabled?: boolean;
   followupState?: UseComposerCoreOptions['followupState'];
@@ -106,6 +107,7 @@ export function ComposerHarness({
   expanded = false,
   shellModeEnabled,
   oneShotShellMode,
+  fileReferenceActions,
   persistFileReferences,
   attachmentsEnabled,
   followupState,
@@ -127,6 +129,7 @@ export function ComposerHarness({
     atWorkspaceCwd,
     shellModeEnabled,
     oneShotShellMode,
+    fileReferenceActions,
     persistFileReferences,
     attachmentsEnabled,
     followupState,

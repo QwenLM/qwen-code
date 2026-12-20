@@ -494,6 +494,14 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/workspace-pagination-messages.transcript-stub.ts',
     ],
     [
+      './client/components/background-status-messages.ts',
+      './client/components/background-status-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/BackgroundShellCard.tsx',
+      './client/components/messages/BackgroundShellCard.transcript-stub.tsx',
+    ],
+    [
       './client/components/dialogs/daemon-status-controls-messages.ts',
       './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
     ],
