@@ -479,7 +479,7 @@ final class RuntimeBindingProvisioning {
                                     : mapFailure(safeStage(() -> transport.attest(lease, request, seed)),
                                             "runtime_provision_failed", "Runtime attestation failed"))
                                     .thenApply(attestation -> {
-                                        if (!validAttestation(attestation, lease, seed, request)) {
+                                        if (!seed.matches(lease) || !validAttestation(attestation, lease, seed, request)) {
                                             throw conflict("runtime_broker_attestation_conflict", "Managed Runtime attestation conflicts.");
                                         }
                                         return lease;

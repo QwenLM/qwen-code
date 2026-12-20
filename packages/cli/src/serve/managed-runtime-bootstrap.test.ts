@@ -156,7 +156,7 @@ setInterval(() => {}, 1000);
 
   it('returns READY directly in one ensure call when worker becomes ready within readyWaitMs', async () => {
     const workerEntry = await writeFakeWorker(35);
-    const request = makeEnsureRequest(workerEntry, { readyWaitMs: 2_000 });
+    const request = makeEnsureRequest(workerEntry, { readyWaitMs: 5_000 });
 
     const startedAt = Date.now();
     const result = await executeSshBootstrap(request);
@@ -167,6 +167,22 @@ setInterval(() => {}, 1000);
     expect(typeof result['pid']).toBe('number');
     expect(result['ready']).toMatchObject({ url: 'http://127.0.0.1:43210' });
     expect(elapsedMs).toBeLessThan(1_500);
+  });
+
+  it('returns READY directly without extra observe calls for a 2.2s cold-start worker under 5000ms budget', async () => {
+    const workerEntry = await writeFakeWorker(2_200);
+    const request = makeEnsureRequest(workerEntry, { readyWaitMs: 5_000 });
+
+    const startedAt = Date.now();
+    const result = await executeSshBootstrap(request);
+    const elapsedMs = Date.now() - startedAt;
+    trackPid(result);
+
+    expect(result['state']).toBe('READY');
+    expect(typeof result['pid']).toBe('number');
+    expect(result['ready']).toMatchObject({ url: 'http://127.0.0.1:43210' });
+    expect(elapsedMs).toBeGreaterThanOrEqual(2_050);
+    expect(elapsedMs).toBeLessThan(4_500);
   });
 
   it('degrades to STARTING when readyWaitMs elapses and converges on the same worker without relaunching', async () => {

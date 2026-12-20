@@ -466,6 +466,7 @@ class SshRuntimeProvisionerTest {
             assertFalse(commands.get(0).containsKey("readyWaitMs"),
                     "ensureResource (launch=false) must not send readyWaitMs");
             assertEquals(true, commands.get(1).get("launch"));
+            assertEquals(5_000, SshRuntimeProvisioner.ENSURE_READY_WAIT_MS);
             assertEquals(SshRuntimeProvisioner.ENSURE_READY_WAIT_MS,
                     ((Number) commands.get(1).get("readyWaitMs")).intValue());
             assertEquals(0, commands.stream().filter(c -> "observe".equals(c.get("operation"))).count());

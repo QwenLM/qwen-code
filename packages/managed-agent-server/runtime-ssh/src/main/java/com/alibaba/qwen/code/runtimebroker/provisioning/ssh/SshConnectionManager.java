@@ -144,15 +144,24 @@ public final class SshConnectionManager implements SshConnections {
             command.add(quote(node.nodeExecutable()) + " " + quote(node.qwenEntry())
                     + " managed-runtime-bootstrap");
             if (fields.containsKey("files")) {
-                capabilityKey = new CapabilityKey(node.nodeId(), node.sshHost(),
-                        node.nodeExecutable(), node.qwenEntry(), upload);
-                if (verifiedCapabilities.get(capabilityKey) != connection) {
+                if (upload) {
+                    // Mutating uploads must verify workspaceFileUpload before dispatch so
+                    // an in-place CLI rollback fails closed as workspace_files_unsupported.
                     List<String> help = new ArrayList<>(command);
                     help.set(help.size() - 1, help.getLast() + " --help");
                     WorkspaceFileProcess.requireCapability(
-                            runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT), upload);
-                    if (connections.get(node.nodeId()) == connection) {
-                        verifiedCapabilities.put(capabilityKey, connection);
+                            runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT), true);
+                } else {
+                    capabilityKey = new CapabilityKey(node.nodeId(), node.sshHost(),
+                            node.nodeExecutable(), node.qwenEntry());
+                    if (verifiedCapabilities.get(capabilityKey) != connection) {
+                        List<String> help = new ArrayList<>(command);
+                        help.set(help.size() - 1, help.getLast() + " --help");
+                        WorkspaceFileProcess.requireCapability(
+                                runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT), false);
+                        if (connections.get(node.nodeId()) == connection) {
+                            verifiedCapabilities.put(capabilityKey, connection);
+                        }
                     }
                 }
             }
@@ -788,6 +797,6 @@ public final class SshConnectionManager implements SshConnections {
     }
 
     private record CapabilityKey(String nodeId, String sshHost, String nodeExecutable,
-            String qwenEntry, boolean upload) {
+            String qwenEntry) {
     }
 }

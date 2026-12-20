@@ -126,6 +126,41 @@ class RuntimeProvisionAttestationDeduplicationTest {
     }
 
     @Test
+    void provisionAndAttestRejectsMismatchedLeaseTokenOnReusedAttestationAndReleasesLease() throws Exception {
+        AtomicInteger transportAttests = new AtomicInteger();
+        AtomicInteger releases = new AtomicInteger();
+        AtomicReference<RuntimeLease> releasedLease = new AtomicReference<>();
+        StubProvisioner provisioner = new StubProvisioner((request, seed) -> {
+            RuntimeLease mismatchedTokenLease = new RuntimeLease(
+                    seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:45123"),
+                    "wrong-token-not-seed-token", seed.getLeaseId(), seed.getEpoch());
+            RuntimeAttestation matchingAttestation = validAttestationFor(mismatchedTokenLease, request, seed);
+            return new RuntimeProvisioner.ProvisionedRuntime(mismatchedTokenLease, matchingAttestation);
+        }, lease -> {
+            releases.incrementAndGet();
+            releasedLease.set(lease);
+        });
+        RuntimeTransport transport = countingTransport(transportAttests, false);
+        JdbcRuntimeBindingRepository bindings = bindingRepository();
+
+        try (RuntimeBrokerService service = broker(provisioner, transport, bindings, null)) {
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> service.warm("harness-wrong-token").toCompletableFuture().get(10, TimeUnit.SECONDS));
+            RuntimeBrokerException brokerError = assertInstanceOf(RuntimeBrokerException.class, failure.getCause());
+            assertEquals(409, brokerError.getStatusCode());
+            assertEquals("runtime_broker_attestation_conflict", brokerError.getCode());
+            assertEquals(0, transportAttests.get());
+            assertEquals(1, releases.get(), "Lease with mismatched token must be released via conflict path");
+            assertNotNull(releasedLease.get());
+            assertEquals("wrong-token-not-seed-token", releasedLease.get().getToken());
+            RuntimeBindingRecord persisted = bindings.findOrCreate(provisioner.createRequest(SCOPE, null));
+            assertNotNull(persisted);
+            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, persisted.getState());
+            assertNull(persisted.getLease());
+        }
+    }
+
+    @Test
     void provisionAndAttestFallsBackToTransportAttestAndReleasesOnFailureWhenOmitted() throws Exception {
         AtomicInteger transportAttests = new AtomicInteger();
         AtomicInteger releases = new AtomicInteger();

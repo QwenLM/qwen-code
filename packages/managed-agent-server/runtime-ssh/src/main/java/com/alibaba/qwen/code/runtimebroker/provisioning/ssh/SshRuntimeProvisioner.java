@@ -48,7 +48,7 @@ import java.util.function.Supplier;
 /** Places one Session-isolated generation on a trusted SSH host. */
 public final class SshRuntimeProvisioner implements RuntimeProvisioner {
     public static final String KIND = "ssh-process";
-    static final int ENSURE_READY_WAIT_MS = 2_000;
+    static final int ENSURE_READY_WAIT_MS = 5_000;
     private static final Set<String> HANDLE_FIELDS = Set.of("nodeId", "resourceId", "storageId", "mountRoot", "registration");
     private static final Set<String> PROOF_FIELDS = Set.of("version", "resourceId", "bindingId", "bindingGeneration",
             "provisionRequestId", "runtimeInstanceId", "runtimeIncarnation", "leaseId", "epoch", "retirementId", "retiredAt");
