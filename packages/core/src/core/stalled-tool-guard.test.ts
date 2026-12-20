@@ -248,6 +248,34 @@ it('bounds the alternating search cycle in #21548 without treating failures alon
   expect(cycle('**/*', 'new match')[0]).toBeUndefined();
 });
 
+it.each(['ripgrep', 'grouped'])(
+  'ignores %s result order but keeps each matching line with its file',
+  (format) => {
+    const send = sequence();
+    const grep = (reverse: boolean, swapFiles: boolean) => {
+      const hits = ['a', 'b'].map((file, i) => {
+        const text = 'rule ' + (swapFiles ? 1 - i : i);
+        return format === 'ripgrep'
+          ? `/src/${file}:4:${text}`
+          : `File: /src/${file}\nL4: ${text}\n---`;
+      });
+      if (reverse) hits.reverse();
+      return send(
+        'grep_search',
+        { pattern: 'rule', path: '/src' },
+        'Found 2 matches for pattern "rule" in path "/src":\n---\n' +
+          hits.join('\n'),
+      );
+    };
+    for (let i = 0; i < 12; i++)
+      expect(grep(false, i % 2 === 0)).toBeUndefined();
+    const actions = Array.from({ length: 10 }, (_, i) =>
+      grep(i % 2 === 0, false),
+    );
+    expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
+  },
+);
+
 it('escalates an unchanged search batch whose response order alternates', () => {
   const guard = new StalledToolGuard();
   const calls = [

@@ -406,9 +406,15 @@ export class StalledToolGuard {
         /lines? truncated\]|\[Search did not complete:/.test(output)
       )
         return false;
+      // Parallel ripgrep can return identical hits in a different order.
+      // Keep the fallback renderer's line numbers attached to their file.
+      const body = output.slice(header[0].length);
+      const hits = body.startsWith('File: ')
+        ? body.split(/\n(?=File: )/)
+        : body.split('\n');
       // Avoid retaining up to 32 full tool outputs beyond compaction.
       evidence = createHash('sha256')
-        .update(output.slice(header[0].length))
+        .update(hits.sort().join('\n'))
         .digest('hex');
     } else if (output.startsWith('No matches found for pattern ')) {
       evidence = 'empty';
