@@ -25,8 +25,12 @@ import {
   TOP_LEVEL_HELP_OPTIONS,
   TOP_LEVEL_USAGE,
 } from './config/top-level-options.js';
+import { configureAotServePool } from './startup/aot-serve-pool.js';
 import { clearInheritedPeerMessagingEnv } from './peerMessaging/env.js';
-import { normalizeServeFastPathArgv } from './utils/serve-fast-path-argv.js';
+import {
+  isServeFastPathArgv,
+  normalizeServeFastPathArgv,
+} from './utils/serve-fast-path-argv.js';
 import { initStartupProfiler } from './utils/startupProfiler.js';
 import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
@@ -964,5 +968,13 @@ if (process.argv[1] !== undefined) {
 }
 
 if (isMain) {
+  const args = process.argv.slice(2);
+  if (
+    isServeFastPathArgv(args) &&
+    !hasVersionToken(args) &&
+    !hasFlag(args, '--help', '-h')
+  ) {
+    configureAotServePool();
+  }
   void runCliEntryPoint();
 }

@@ -12719,7 +12719,7 @@ export class Session implements SessionContext {
             );
             return;
           }
-          // A send that throws never reaches either loop's recording site, so
+          // A send that throws never reaches the loop's recording site, so
           // write the admitted turn's unmarked record here (idempotent).
           recordNotificationTurn(false);
           if (ac.signal.aborted) {

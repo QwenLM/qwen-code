@@ -41,11 +41,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Coalesce queued main pushes to the latest tip while cancel-in-progress stays
-  # false on main so an active run always finishes without stacking dozens of
-  # hosted macOS legs during rapid merges.
+  # GitHub replaces pending runs within a group even when it leaves active runs
+  # alone. Give each main push tip its own group so later pushes cannot replace it.
   group: |-
-    ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+    ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.head_ref || github.ref_name }}
   # Running main validations must finish; development pushes still supersede.
   cancel-in-progress: |-
     ${{ github.event_name == 'push' && github.ref_name != 'main' }}

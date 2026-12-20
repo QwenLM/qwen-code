@@ -8,7 +8,7 @@ Desktop turns with multiple model follow-ups rendered only a chip list, while si
 
 ## Scope
 
-Client-only change in Web Shell. Generation, model calls, settings, the default suggestion count and the visible-remainder acceptance rule from the follow-up interaction design stay unchanged. Status actions suppress only the ranked reply list of model suggestions while leaving the composer's single completion available (panel actions appear as intent chips above the composer and prompt/draft actions appear below the reply); hiding the list remains UI-only and never clears cached groups.
+Client-only change in Web Shell. Generation, model calls, settings, the default suggestion count and the visible-remainder acceptance rule from the follow-up interaction design stay unchanged. Status actions suppress only the ranked reply list of model suggestions while leaving the composer's single completion available (panel actions appear as intent chips above the composer, PR prompts appear in the compact composer bar, and subtask draft actions appear below the reply); hiding the list remains UI-only and never clears cached groups.
 
 ## Decisions
 

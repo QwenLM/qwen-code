@@ -109,6 +109,7 @@ export function useStatusTail(options: Options) {
       : undefined,
     options.language,
     options.prOptions,
+    (button) => setTrigger(button),
   );
   const items =
     visible && !blocked
@@ -126,7 +127,7 @@ export function useStatusTail(options: Options) {
         })
       : [];
   const deadline = Math.min(
-    quick?.expires ?? Infinity,
+    quick?.staleAt ?? Infinity,
     ...items.map((item) => item.expires),
   );
   useEffect(() => {
@@ -138,7 +139,10 @@ export function useStatusTail(options: Options) {
     return () => clearTimeout(timer);
   }, [deadline]);
   const pr = items.find((item) => item.number !== undefined);
-  useEffect(() => setTrigger(null), [sessionKey, pr?.number, pr?.kind]);
+  useEffect(
+    () => setTrigger(null),
+    [sessionKey, pr?.number, pr?.kind, quick?.prNumber],
+  );
   const drafts = items.filter(({ kind }) => statusDraftKinds.has(kind));
   const views = items.filter(({ kind }) => !statusDraftKinds.has(kind));
   const dismiss = (
@@ -158,7 +162,6 @@ export function useStatusTail(options: Options) {
       aria-label={text.title}
       className="group/status relative mt-3 flex min-w-0 flex-col items-start gap-1.5 pe-8 *:mt-0 pointer-coarse:pe-[44px]"
     >
-      {quick?.tail}
       {drafts.map((action) => {
         const { kind, expires } = action;
         return (
@@ -179,9 +182,7 @@ export function useStatusTail(options: Options) {
       })}
       {!views.length && dismiss}
     </div>
-  ) : (
-    quick?.tail
-  );
+  ) : undefined;
   const intents = views.length
     ? {
         title: text.title,
@@ -200,7 +201,7 @@ export function useStatusTail(options: Options) {
         })),
       }
     : undefined;
-  const sheet = pr && summary && trigger && (
+  const sheet = (pr || quick) && summary && trigger && (
     <SessionActionSheet
       open
       onOpenChange={(open) => {
@@ -228,7 +229,8 @@ export function useStatusTail(options: Options) {
         leading
       ),
     intents,
+    prBar: quick?.bar,
     prDetails: quick?.details,
-    hasStatusActions: !!quick || items.length > 0,
+    hasStatusActions: items.length > 0,
   };
 }

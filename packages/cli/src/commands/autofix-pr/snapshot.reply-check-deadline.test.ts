@@ -28,10 +28,15 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ensureLocalAuth: () => {},
 }));
 
-vi.mock('./state.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./state.js')>()),
-  resolveWatchRoot: () => mocks.root,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/state.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/autofix-pr/state.js')
+    >()),
+    resolveWatchRoot: () => mocks.root,
+  }),
+);
 
 import { fetchPrData, roundReplyCheck } from './snapshot.js';
 import type { AutofixPrState } from './state.js';
