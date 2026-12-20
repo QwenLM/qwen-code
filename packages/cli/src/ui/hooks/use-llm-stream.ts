@@ -107,7 +107,6 @@ import {
   finishHeldTurnTiming,
   getActiveTurnTiming,
 } from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
-import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import {
   startInkSharedLoopRound,
   type SharedLoopRound,
@@ -463,7 +462,7 @@ interface SharedToolBatchHandle {
 
 /**
  * A shared model round's tool calls, which run as one batch of the shared
- * loop on the TUI's scheduler (`experimental.unifiedAgentLoop`).
+ * loop on the TUI's scheduler.
  */
 interface SharedToolBatch {
   calls: ToolCallRequestInfo[];
@@ -538,11 +537,11 @@ function backgroundSlotsSpent(config: Config): boolean {
 }
 
 /**
- * A round on the shared agent loop (`experimental.unifiedAgentLoop`): the
- * round and its tool batch run in one `runAgentLoop` call, which collects
- * the round's tool calls and turns the client's terminal events into a stop
- * reason. `loop` is the call once the processor started it; the caller
- * closes it, so a processor that leaves without the batch skips it.
+ * A round on the shared agent loop: the round and its tool batch run in one
+ * `runAgentLoop` call, which collects the round's tool calls and turns the
+ * client's terminal events into a stop reason. `loop` is the call once the
+ * processor started it; the caller closes it, so a processor that leaves
+ * without the batch skips it.
  */
 interface SharedModelRound {
   client: LlmClient;
@@ -5040,7 +5039,6 @@ export const useLlmStream = (
                   }
                 : {}),
           };
-          logAgentLoopEntry(config, 'ink');
           const source: SharedModelRound = {
             client: llmClient,
             signal: providerSignal,
@@ -7480,9 +7478,7 @@ export const useLlmStream = (
       const ranCallIds = new Set<string>();
       let planModeEntryCallId: string | undefined;
       let batchEnded = false;
-      const abandonment = config.isEventBusAgentLoopEnabled?.('ink')
-        ? new AbortController()
-        : undefined;
+      const abandonment = new AbortController();
       let finishBatch!: () => void;
       const batchFinished = new Promise<void>((resolve) => {
         finishBatch = resolve;
@@ -7549,7 +7545,7 @@ export const useLlmStream = (
           return waitForModelStreamsIdle(batchFinished);
         },
         schedulerHold,
-        abandonment?.signal,
+        abandonment.signal,
       );
       const backgroundLaunchCallIds = new Set<string>();
       // Failed or abandoned batches roll back only their own replay answers.
@@ -7613,7 +7609,7 @@ export const useLlmStream = (
         }
         if (result.stop === 'cancelled' && settled.length === 0) {
           batchEnded = true;
-          if (!result.responses) abandonment?.abort();
+          if (!result.responses) abandonment.abort();
           let continuationOwner: ToolContinuationOwner | undefined;
           let goalBinding: GoalTurnBinding | undefined;
           for (const { callId, goalContext } of batch.calls) {

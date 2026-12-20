@@ -997,6 +997,20 @@ describe('formatDateForContext', () => {
     );
   });
 
+  it('matches the en-US long date of Intl for every day of a leap cycle', () => {
+    for (let day = 0; day < 4 * 366; day++) {
+      const date = new Date(2024, 0, 1 + day, 12);
+      expect(formatDateForContext(date)).toBe(
+        date.toLocaleDateString('en-US', {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+        }),
+      );
+    }
+  });
+
   it('should use current date when no date provided', () => {
     const result = formatDateForContext();
     expect(typeof result).toBe('string');

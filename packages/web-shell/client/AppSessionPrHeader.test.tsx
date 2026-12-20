@@ -344,14 +344,18 @@ describe('App conversation header PR entry', () => {
     return { refreshSessionPr };
   }
 
+  // A plain click on the desktop summary opens the in-app PR decision console,
+  // so the details popover (and its refresh affordance) is reached by hovering.
   async function openDetailsFromSummary(container: HTMLElement) {
     const summary = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-session-pr-summary]',
     );
     expect(summary).not.toBeNull();
     await act(async () => {
-      summary!.click();
-      await Promise.resolve();
+      summary!.dispatchEvent(
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 350));
     });
     await flush();
     const details = document.querySelector<HTMLElement>(
@@ -676,20 +680,8 @@ describe('App conversation header PR entry', () => {
     resolveNextSummary(nextSummaryValue);
     await flush();
     await flush();
-    const summary = view.container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-session-pr-summary]',
-    );
-    expect(summary).not.toBeNull();
-    await act(async () => {
-      summary!.click();
-      await Promise.resolve();
-    });
-    await flush();
-    const details = document.querySelector<HTMLElement>(
-      '[data-web-shell-session-details-content]',
-    );
-    expect(details).not.toBeNull();
-    const refreshButton = details!.querySelector<HTMLButtonElement>(
+    const details = await openDetailsFromSummary(view.container);
+    const refreshButton = details.querySelector<HTMLButtonElement>(
       '[data-web-shell-session-pr-refresh]',
     );
     expect(refreshButton).not.toBeNull();

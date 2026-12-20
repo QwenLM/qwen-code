@@ -25,7 +25,13 @@ import nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  getServeHost,
+  resetServeHost,
+  type ServeHost,
+} from '@qwen-code/serve/host.js';
 import { AlreadyReportedError } from './utils/errors.js';
+import { cliServeHost } from './serve-host.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
 import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
@@ -893,6 +899,10 @@ describe('runCliEntry', () => {
     ],
     ['managed-runtime-worker', '--container-boot', '/boot.json', 'extra'],
     ['managed-runtime-worker', '/boot.json', '--container-boot'],
+    ['managed-runtime-worker', '--standby', '--standby'],
+    ['managed-runtime-worker', '--standby', '--container-boot', '/boot.json'],
+    ['managed-runtime-worker', '--standby', '--port', '4096'],
+    ['managed-runtime-worker', '--standby', 'extra'],
   ])('rejects invalid hidden Runtime worker arguments: %j', async (...argv) => {
     await runCliEntry(argv);
 
@@ -902,6 +912,16 @@ describe('runCliEntry', () => {
     );
     expect(mocks.main).not.toHaveBeenCalled();
     expect(mocks.runManagedRuntimeAttestationWorker).not.toHaveBeenCalled();
+  });
+
+  it('starts the Runtime worker in standby mode without starting the CLI', async () => {
+    await runCliEntry(['managed-runtime-worker', '--standby']);
+    expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
+      undefined,
+      undefined,
+      { standby: true },
+    );
+    expect(mocks.main).not.toHaveBeenCalled();
   });
 
   it('passes the boot file to the container worker without starting the CLI', async () => {
@@ -2489,6 +2509,18 @@ describe('bootstrap error handling', () => {
     expect(output).toContain('run failed');
     expect(output).toContain('Error handler failed:');
     expect(output).toContain('handler failed');
+  });
+
+  it('installs the CLI serve host before the CLI runs', async () => {
+    resetServeHost();
+    let host: ServeHost | undefined;
+
+    await runCliEntryPoint(async () => {
+      host = getServeHost();
+    });
+
+    expect(host).toBe(cliServeHost);
+    resetServeHost();
   });
 
   it('wires stampCliEntryEnv into the entry point', () => {
