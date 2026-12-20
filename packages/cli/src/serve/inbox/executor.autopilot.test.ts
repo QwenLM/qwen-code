@@ -445,4 +445,118 @@ describe('createInboxActionExecutor autopilot guards', () => {
     resolveGate();
     await undoPromise;
   });
+
+  it('rejects retrying a superseded pending undo after a manual re-archive', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-superseded-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    let resolveGate!: () => void;
+    const gate = new Promise<void>((r) => {
+      resolveGate = r;
+    });
+    const unarchiveCalls: string[] = [];
+    const ex = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        unarchiveSession: vi.fn(async (_rt: unknown, sid: string) => {
+          unarchiveCalls.push(sid);
+          await gate;
+          return { ok: true as const };
+        }),
+      }),
+    );
+    ex.registerCandidates([c('a1', 's1', { source: 'autopilot' })]);
+    const [e1] = await ex.execute({ actionIds: ['a1'], confirmed: true });
+    const undoPromise = ex.undo(e1.executionId);
+    fs.chmodSync(dir, 0o555);
+    resolveGate();
+    await expect(undoPromise).rejects.toMatchObject({ status: 502 });
+    fs.chmodSync(dir, 0o755);
+    expect(unarchiveCalls).toHaveLength(1);
+
+    ex.registerCandidates([
+      c('a2', 's1', { source: 'manual', eventId: 'evt-2' }),
+    ]);
+    const [e2] = await ex.execute({ actionIds: ['a2'], confirmed: true });
+    expect(e2.canUndo).toBe(true);
+    const before = unarchiveCalls.length;
+    await expect(ex.undo(e1.executionId)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(unarchiveCalls).toHaveLength(before);
+
+    const restored = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        unarchiveSession: vi.fn(async () => ({ ok: true as const })),
+      }),
+    );
+    expect(
+      restored.listAudit().find((e) => e.executionId === e1.executionId)
+        ?.canUndo,
+    ).toBe(false);
+    await expect(restored.undo(e1.executionId)).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+
+  it('keeps a pending undo visible and retryable after history rotation and restart', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-rotate-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    let resolveGate!: () => void;
+    const gate = new Promise<void>((r) => {
+      resolveGate = r;
+    });
+    const ex = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        maxAuditEntries: 200,
+        maxSuppressionEntries: 200,
+        unarchiveSession: vi.fn(async () => {
+          await gate;
+          return { ok: true as const };
+        }),
+      }),
+    );
+    ex.registerCandidates([c('a1', 's1', { source: 'autopilot' })]);
+    const [e1] = await ex.execute({ actionIds: ['a1'], confirmed: true });
+    const undoPromise = ex.undo(e1.executionId);
+    for (let i = 0; i < 200; i++) {
+      ex.registerCandidates([
+        c(`o-${i}`, `other-${i}`, {
+          source: 'autopilot',
+          eventId: `evt-o-${i}`,
+        }),
+      ]);
+      await ex.execute({ actionIds: [`o-${i}`], confirmed: true });
+    }
+    expect(ex.listAudit().some((e) => e.executionId === e1.executionId)).toBe(
+      true,
+    );
+    expect(
+      ex.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's1',
+        eventId: 'evt-1',
+        eventVersion: 'ver-1',
+      }),
+    ).toBe(true);
+
+    const restored = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        maxAuditEntries: 200,
+        maxSuppressionEntries: 200,
+        unarchiveSession: vi.fn(async () => ({ ok: true as const })),
+      }),
+    );
+    expect(
+      restored.listAudit().some((e) => e.executionId === e1.executionId),
+    ).toBe(true);
+    const retried = await restored.undo(e1.executionId);
+    expect(retried.status).toBe('undone');
+    resolveGate();
+    await undoPromise;
+  });
 });

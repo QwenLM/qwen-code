@@ -446,6 +446,9 @@ function restoreAudit(
       JSON.parse(bytes.toString('utf8')),
     );
     if (!parsed.success) return empty;
+    const pendingIds = new Set(
+      (parsed.data.pending ?? []).map((entry) => entry.executionId),
+    );
     const seen = new Set<string>();
     const seenArchiveTargets = new Set<string>();
     const restored: InboxAuditEntry[] = [];
@@ -464,7 +467,18 @@ function restoreAudit(
         }
       }
       restored.push(entry);
-      if (restored.length >= maxAuditEntries) break;
+    }
+    for (
+      let i = restored.length - 1;
+      i >= 0 && restored.length > maxAuditEntries;
+      i--
+    ) {
+      if (!pendingIds.has(restored[i].executionId)) {
+        restored.splice(i, 1);
+      }
+    }
+    if (restored.length > maxAuditEntries) {
+      restored.length = maxAuditEntries;
     }
     const suppressionSource =
       parsed.data.suppressions ??
@@ -626,6 +640,38 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     if (index >= 0) suppressionEntries.splice(index, 1);
   }
 
+  function removePendingForTarget(
+    workspaceId: string,
+    sessionId: string,
+  ): void {
+    for (let i = pendingUndos.length - 1; i >= 0; i--) {
+      const pending = pendingUndos[i];
+      if (
+        pending.workspaceId === workspaceId &&
+        pending.sessionId === sessionId
+      ) {
+        pendingUndos.splice(i, 1);
+      }
+    }
+  }
+
+  function trimAuditHistory(): void {
+    if (auditEntries.length <= maxAuditEntries) return;
+    const pendingIds = new Set(pendingUndos.map((p) => p.executionId));
+    for (
+      let i = auditEntries.length - 1;
+      i >= 0 && auditEntries.length > maxAuditEntries;
+      i--
+    ) {
+      if (!pendingIds.has(auditEntries[i].executionId)) {
+        auditEntries.splice(i, 1);
+      }
+    }
+    if (auditEntries.length > maxAuditEntries) {
+      auditEntries.length = maxAuditEntries;
+    }
+  }
+
   function recordAudit(entry: InboxAuditEntry): InboxAuditEntry {
     if (entry.kind === 'archive_session' && entry.status === 'succeeded') {
       for (const existing of auditEntries) {
@@ -638,6 +684,8 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           existing.canUndo = false;
         }
       }
+      // A newer successful archive supersedes any pending undo for the session.
+      removePendingForTarget(entry.workspaceId, entry.sessionId);
       const key = makeTargetKey(entry.workspaceId, entry.sessionId);
       if (
         suppressionEntries.some(
@@ -649,9 +697,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       }
     }
     auditEntries.unshift(entry);
-    if (auditEntries.length > maxAuditEntries) {
-      auditEntries.length = maxAuditEntries;
-    }
+    trimAuditHistory();
     pruneLifts();
     persistAudit();
     return { ...entry };
@@ -1053,12 +1099,12 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       if (entry.status === 'undone') {
         throw new InboxExecutionError('Execution has already been undone', 409);
       }
+      if (entry.status !== 'succeeded' || !entry.canUndo) {
+        throw new InboxExecutionError('Execution cannot be undone', 409);
+      }
       const alreadyPending = pendingUndos.some(
         (pending) => pending.executionId === executionId,
       );
-      if (!alreadyPending && (entry.status !== 'succeeded' || !entry.canUndo)) {
-        throw new InboxExecutionError('Execution cannot be undone', 409);
-      }
       const targetKey = makeTargetKey(entry.workspaceId, entry.sessionId);
       if (inFlightTargets.has(targetKey)) {
         throw new InboxExecutionError(
