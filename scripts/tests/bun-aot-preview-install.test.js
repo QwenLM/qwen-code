@@ -596,7 +596,9 @@ cp "${releaseDir}/$name" "$out"
     it('names the displaced build left by an interrupted activation', () => {
       const root = makeRoot();
       const home = path.join(root, 'home');
-      const installDir = path.join(root, 'aot-dir');
+      // A spaced prefix is a supported install location, so the recovery
+      // command the installer prints has to survive being pasted into a shell.
+      const installDir = path.join(root, 'prefix with spaces');
       const target = supportsHostTarget ? hostTarget : 'linux-x64';
       const archive = buildArchive(root, 'aot', {
         version: '0.30.8-preview.0',
@@ -613,8 +615,8 @@ cp "${releaseDir}/$name" "$out"
       execFileSync('tar', ['-xzf', archive, '-C', stage]);
       renameSync(path.join(stage, 'qwen-code'), displaced);
       const before = tree(installDir);
-      const restore = `mv ${displaced} ${path.join(installDir, 'qwen-code')} && rmdir ${lock}`;
 
+      let restore = '';
       for (const args of [
         ['--archive', archive, '--target', target, '--dir', installDir],
         ['--rollback', '--dir', installDir],
@@ -625,13 +627,24 @@ cp "${releaseDir}/$name" "$out"
           'another AOT preview operation is in progress',
         );
         expect(res.stderr).toContain('this activation was interrupted');
-        expect(res.stderr).toContain(restore);
+        restore = res.stderr
+          .split('\n')
+          .find((line) => line.startsWith('  mv '))
+          .trim();
         expect(tree(installDir)).toEqual(before);
       }
 
+      // The printed command is the only way out of this state, so it has to
+      // actually work rather than merely look right.
+      execFileSync('sh', ['-c', restore]);
+      expect(existsSync(path.join(installDir, 'qwen-code'))).toBe(true);
+      expect(existsSync(lock)).toBe(false);
+
       // The same lock held over a live tree is a plain concurrent operation:
-      // claiming the tree is missing there would be a false diagnosis.
-      mkdirSync(path.join(installDir, 'qwen-code'), { recursive: true });
+      // a kill during the rollback's post-activation cleanup looks like this,
+      // and claiming the tree is missing there would be a false diagnosis.
+      mkdirSync(lock, { recursive: true });
+      mkdirSync(path.join(stage, 'replaced'), { recursive: true });
       const live = runInstaller(['--rollback', '--dir', installDir], {
         HOME: home,
       });

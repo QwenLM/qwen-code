@@ -230,7 +230,7 @@ report_interrupted_activation() {
         [ -d "${kept}" ] || continue
         printf 'note: %s/qwen-code is missing and a displaced build is at %s\n' "${dir}" "${kept}" >&2
         printf 'note: if no operation is running, this activation was interrupted; restore it with:\n' >&2
-        printf '  mv %s %s/qwen-code && rmdir %s\n' "${kept}" "${dir}" "${lock}" >&2
+        printf "  mv '%s' '%s/qwen-code' && rmdir '%s'\n" "${kept}" "${dir}" "${lock}" >&2
     done
 }
 
