@@ -138,9 +138,14 @@ helper 返回最新页与实时流续传所需的覆盖序列号。
   `assistant_delta` → `agent_message_chunk`；`assistant_thought` →
   `agent_thought_chunk`；`tool_requested` → `tool_call`（status `pending`）；
   `tool_started` → `tool_call_update`（`in_progress`）；`tool_completed` →
-  `tool_call_update`（`completed`/`failed`/`cancelled`）。`tool_result_updated`、
-  `user_shell`、生命周期与上下文事件不产生块帧（结果文本归 S6 面；shell 归
-  S8；轮次边界由 user 行推导）。
+  `tool_call_update`（`completed`/`failed`/`cancelled`）。已完成的 `user_shell`
+  事件/物化 item 展开为 SDK 的用户 shell 事件序列：`user_shell_command`、输出
+  非空时附带 `shell_output`（`source: 'user-shell'`）、以及携带 `exitCode`、
+  `timedOut`、`aborted`、`error` 的 `user_shell_result`；三者共享
+  `executionId`（取 `executionId` 或 item `id`）、`serverTimestamp = event.at`
+  与 item 身份，使共享 reducer 生成一条按 `segmentId` 键控的轨迹 `other` 行。
+  `tool_result_updated`、生命周期与上下文事件不产生块帧（结果文本归 S6 面；
+  轮次边界由 user 行推导）。
 - **纯附件提问仍然开启轮次。** 只要存在 image/resource 块，服务端就把规范化
   后的原始 input 存为 `attributes.inputAttachments`，TS 投影器把该数组原样
   当作 prompt——因此仅图片或仅文件的提问不带任何文本块。对没有文本块的
@@ -190,6 +195,9 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
 
 - `tool_started` → `_meta.toolLifecycle` started 帧
   （`executionId = callId`、`startedAt = event.at`——服务端记录的起点）。
+- `user_shell` 不发实时生命周期帧；feed 通过
+  `onTurnSettled({ resetLiveOverlays: false })` 请求窗口刷新，使已完成的命令
+  从转录 item 页加载，同时不扰动运行中的工具 overlay。
 - 轮次落定（`completed`/`failed`/`cancelled`）触发**一次**有界活动读取；对每个
   已观测到起点且测量可用的待决调用发 ended 帧（`executionStatus`/`outcome` 取
   记录的执行状态，`endedAt` 取落定事件，`executionDurationMs` 取测量值）。

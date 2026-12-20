@@ -442,6 +442,43 @@ describe('ManagedTrajectoryView', () => {
     expect(executions!.textContent).toContain('glob');
   });
 
+  it('refreshes the window to show a completed user shell command', async () => {
+    let events = [...HISTORY_EVENTS];
+    const { provider, getTranscript, streams } = stubProvider(events);
+    getTranscript.mockImplementation(async () => ({
+      events,
+      lastEventId: events.at(-1)?.id ?? 0,
+      history: 'items',
+    }));
+    const container = await render(provider);
+    await flush();
+    const before = getTranscript.mock.calls.length;
+    const shell = event(
+      4,
+      'user_shell',
+      {
+        itemId: 'cmd-1',
+        id: 'cmd-1',
+        command: 'make test',
+        output: 'failed',
+        exitCode: 7,
+        timedOut: false,
+        aborted: false,
+        truncated: false,
+      },
+      6000,
+    );
+    await act(async () => {
+      events = [...events, shell];
+      streams[0]!.established();
+      streams[0]!.push(shell);
+    });
+    await flush();
+    await flush();
+    expect(getTranscript.mock.calls.length).toBeGreaterThan(before);
+    expect(container.textContent).toContain('make test · exit 7');
+  });
+
   it('drops frames for another session', async () => {
     const { provider, streams } = stubProvider(HISTORY_EVENTS);
     const container = await render(provider);

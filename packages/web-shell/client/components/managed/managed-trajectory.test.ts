@@ -279,6 +279,72 @@ describe('createManagedTrajectoryTranscriptClient', () => {
     );
   });
 
+  it('projects a user shell command into a trajectory row with stable identity', async () => {
+    const events = [
+      event(1, 'user_shell', {
+        itemId: 'cmd-1',
+        id: 'cmd-1',
+        command: 'make test',
+        output: 'test failed',
+        exitCode: 7,
+        timedOut: false,
+        aborted: false,
+        truncated: false,
+      }),
+      event(2, 'user_shell', {
+        itemId: 'cmd-2',
+        id: 'cmd-2',
+        command: 'sleep 10',
+        output: '',
+        exitCode: 124,
+        timedOut: true,
+        aborted: false,
+        truncated: false,
+      }),
+      event(3, 'user_shell', {
+        itemId: 'cmd-invalid',
+        command: 'echo ignored',
+        output: null,
+        exitCode: 0,
+      }),
+    ];
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+      }),
+      REQUEST,
+      { toolTiming: false },
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    expect(trajectory.rows).toHaveLength(2);
+    const shellBlock = (key: string) => {
+      const row = trajectory.rows.find((candidate) => candidate.key === key);
+      if (row?.kind !== 'other' || row.block.kind !== 'user_shell') {
+        throw new Error(`expected a user_shell row for ${key}`);
+      }
+      return row.block;
+    };
+    expect(shellBlock('other:cmd-1')).toMatchObject({
+      kind: 'user_shell',
+      command: 'make test',
+      text: 'test failed',
+      status: 'failed',
+      exitCode: 7,
+      executionId: 'cmd-1',
+      segmentId: 'cmd-1',
+    });
+    expect(shellBlock('other:cmd-2')).toMatchObject({
+      command: 'sleep 10',
+      text: '',
+      status: 'timed_out',
+      exitCode: 124,
+      executionId: 'cmd-2',
+    });
+  });
+
   it('clamps the page limit to the server hard cap', async () => {
     const getTranscript = vi.fn(async () => transcript([]));
     const client = createManagedTrajectoryTranscriptClient(
@@ -1384,6 +1450,31 @@ describe('createManagedTrajectoryLiveFeed', () => {
     for await (const frame of feed) frames.push(frame);
     return frames;
   }
+
+  it('asks for a window refresh when a user shell command completes', async () => {
+    const onTurnSettled = vi.fn();
+    const listActivity = vi.fn(async () => toolsPage([]));
+    const { provider } = feedProvider(
+      [
+        event(11, 'user_shell', {
+          itemId: 'cmd-1',
+          command: 'pwd',
+          output: '/workspace\n',
+          exitCode: 0,
+        }),
+      ],
+      listActivity,
+    );
+    await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+        onTurnSettled,
+      }),
+    );
+    expect(listActivity).not.toHaveBeenCalled();
+    expect(onTurnSettled).toHaveBeenCalledTimes(1);
+    expect(onTurnSettled).toHaveBeenCalledWith({ resetLiveOverlays: false });
+  });
 
   it('signals establishment, starts tools, and settles them from one activity read', async () => {
     const onTurnSettled = vi.fn();

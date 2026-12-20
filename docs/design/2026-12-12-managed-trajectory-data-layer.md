@@ -158,9 +158,15 @@ sequence the live stream resumes after.
   text block; `assistant_delta` → `agent_message_chunk`; `assistant_thought` →
   `agent_thought_chunk`; `tool_requested` → `tool_call` (status `pending`);
   `tool_started` → `tool_call_update` (`in_progress`); `tool_completed` →
-  `tool_call_update` (`completed`/`failed`/`cancelled`). `tool_result_updated`,
-  `user_shell`, lifecycle and context events produce no block frames (result
-  text is S6's surface; shell is S8's; turn boundaries derive from user rows).
+  `tool_call_update` (`completed`/`failed`/`cancelled`). A completed `user_shell`
+  event/materialized item expands into the SDK's user-shell event sequence:
+  `user_shell_command`, optional `shell_output` (`source: 'user-shell'`) when
+  output is non-empty, and `user_shell_result` carrying `exitCode`, `timedOut`,
+  `aborted`, and `error`; all three share `executionId` (from `executionId` or
+  item `id`), `serverTimestamp = event.at`, and the item identity so the shared
+  reducer produces one trajectory `other` row keyed by its `segmentId`.
+  `tool_result_updated`, lifecycle and context events produce no block frames
+  (result text is S6's surface; turn boundaries derive from user rows).
 - **Attachment-only prompts still open their turn.** When any image/resource
   block is present, the server stores the raw normalized input as
   `attributes.inputAttachments` and the TS projector hands that array over
@@ -222,6 +228,10 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
 
 - `tool_started` → `_meta.toolLifecycle` started frame
   (`executionId = callId`, `startedAt = event.at` — the server-recorded start).
+- `user_shell` emits no live lifecycle frame; the feed asks for a window
+  refresh through `onTurnSettled({ resetLiveOverlays: false })` so the
+  completed command loads from the transcript item page without disturbing
+  running tool overlays.
 - Turn settlement (`completed`/`failed`/`cancelled`) triggers **one** bounded
   activity read; for each pending call with an observed start and an available
   measurement it emits an ended frame (`executionStatus`/`outcome` from the
