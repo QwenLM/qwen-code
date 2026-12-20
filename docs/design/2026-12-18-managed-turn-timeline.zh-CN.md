@@ -30,8 +30,9 @@ Managed Agent 会话目前已提供聚合的 token/耗时统计（`ManagedSessio
   - `ManagedTurnTimelineService` 与 `ManagedTurnTimelineController`（暴露 `POST /api/agent/web-shell/v1/session-turn-timeline/query` 与 `GET /v1/agents/sessions/{sessionId}/turn-timeline`，响应头带 `Cache-Control: no-store, private`）。
   - Web Shell 独立文件：`managed-usage-timeline-types.ts`、`managed-usage-timeline-client.ts`、`managed-usage-timeline.ts` 及其单元测试。
   - Java 单元测试（`ManagedTurnTimelineServiceTest`）、Spring Boot + H2 MockMvc 集成测试（`ManagedTurnTimelineControllerTest`）、`ModuleArchitectureTest`、双套 Checkstyle 与 SpotBugs。
-- **本切片范围外（已在同一 PR 中由父端集成完成）**：
-  - 数据库 DDL 变更（`V1__managed_schema.sql`）。
+- **无需数据库 DDL 变更**：
+  - 时间线完全基于既有持久化记录合成，不涉及 `V1__managed_schema.sql` 或任何 Flyway 迁移修改。
+- **在同一 PR 中由父端集成完成（位于独立 S4 切片之外）**：
   - 共享契约文件更新（`managed-agent-public-api.openapi.json`、`ApiModels.java`、`SurfaceRegistry.java`、`capability-parity/managed-surface.txt`）。
   - `ManagedUsageTab.tsx`、`TokenUsagePanel.tsx` 与国际化文案表的界面接线。
 
