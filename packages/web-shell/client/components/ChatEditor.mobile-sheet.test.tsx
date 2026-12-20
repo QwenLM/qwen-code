@@ -176,6 +176,8 @@ const composerCoreState = vi.hoisted(() => ({
   hasContent: false,
   pendingImageBatchCount: 0,
   shellMode: false,
+  shellHistoryQuickItems: [] as string[],
+  fillShellHistoryCommand: vi.fn(),
   setShellMode: vi.fn(),
   toggleShellMode: vi.fn(),
   submitText: vi.fn(),
@@ -300,6 +302,8 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
         retryLast: vi.fn(),
         replaceEditorText: vi.fn(),
         shellMode: composerCoreState.shellMode,
+        shellHistoryQuickItems: composerCoreState.shellHistoryQuickItems,
+        fillShellHistoryCommand: composerCoreState.fillShellHistoryCommand,
         setShellMode: composerCoreState.setShellMode,
         toggleShellMode: composerCoreState.toggleShellMode,
         currentMode: 'default',
@@ -458,6 +462,8 @@ afterEach(() => {
   composerCoreState.clearImageDragState.mockReset();
   composerCoreState.addTags.mockReset();
   composerCoreState.setShellMode.mockReset();
+  composerCoreState.shellHistoryQuickItems = [];
+  composerCoreState.fillShellHistoryCommand.mockReset();
   composerCoreState.toggleShellMode.mockReset();
   composerCoreState.submitText.mockReset();
   composerCoreState.submitPreparing = false;
@@ -974,6 +980,38 @@ describe('ChatEditor mobile sheet and context placement', () => {
       });
       restoreMedia();
     }
+  });
+
+  it('mounts the shell history quick strip and fills a command on click', () => {
+    composerCoreState.shellMode = true;
+    composerCoreState.shellHistoryQuickItems = ['ls -la', 'npm test'];
+    const container = renderChatEditor({});
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-shell-history-quick-command]',
+      ),
+    );
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      '!ls -la',
+      '!npm test',
+    ]);
+
+    act(() => buttons[1]!.click());
+    expect(composerCoreState.fillShellHistoryCommand).toHaveBeenCalledWith(
+      'npm test',
+    );
+    expect(composerCoreState.submitText).not.toHaveBeenCalled();
+  });
+
+  it('hides the shell history quick strip while the composer is disabled', () => {
+    composerCoreState.shellMode = true;
+    composerCoreState.shellHistoryQuickItems = ['ls -la'];
+    const container = renderChatEditor({ disabled: true });
+    expect(
+      container.querySelectorAll(
+        '[data-web-shell-shell-history-quick-command]',
+      ),
+    ).toHaveLength(0);
   });
 
   it('keeps pinned models in the picker without a composer strip', () => {

@@ -67,6 +67,7 @@ import {
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
+import { useSettingsModelActions } from './hooks/use-settings-model-actions';
 import { useSettingsModelManagementProps } from './settings/use-settings-model-management';
 import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
 import { getSourceEntries } from './components/sources/sourceEntries';
@@ -643,6 +644,7 @@ import {
 } from './components/messages/SettingsMessage';
 import { SecondaryWorkspaceSettingsBridge } from './settings/SecondaryWorkspaceSettingsBridge';
 import {
+  buildFallbackModelOptions,
   buildModelDialogCatalogs,
   matchAuxSlashModelCommand,
   readCurrentModelSettings,
@@ -740,6 +742,7 @@ import {
 } from './constants/localCommands';
 import { mergeCommands } from './hooks/daemonSessionMappers';
 import { useBackgroundTasks } from './hooks/useBackgroundTasks';
+import { useLiveBackgroundTaskFlag } from './hooks/use-live-background-task-flag';
 import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
@@ -836,12 +839,13 @@ import {
 import { decideEscapeIntent } from './utils/escapeIntent';
 import type { SkillInfo } from './completions/slashCompletion';
 import { collectSystemInfo } from './utils/systemInfo';
-import {
-  encodeVisionModelForSetting,
-  extractBareModelId,
-} from './utils/modelEncoding';
+import { encodeVisionModelForSetting } from './utils/modelEncoding';
 import { appendOrDeferLocalUserMessage } from './utils/localCommandQueue';
 import { useQueuedPrompts } from './hooks/useQueuedPrompts';
+import {
+  useEditQueuedShellCommand,
+  useQueuedShellCommands,
+} from './hooks/use-queued-shell-commands';
 import {
   useContinuationDraft,
   useLongSessionReminder,
@@ -9820,6 +9824,13 @@ export function App({
     ],
   );
   const [taskSnapshotAt, setTaskSnapshotAt] = useState(0);
+  const liveBgTasks = useLiveBackgroundTaskFlag(
+    workspace.client,
+    connection.sessionId,
+    connection.sessionContext?.kind === 'live'
+      ? trustedLiveWorkspaces.map((entry) => entry.cwd)
+      : activePromptWorkspaceCwd,
+  );
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,
@@ -9831,6 +9842,7 @@ export function App({
     scheduledTaskActivityKey,
     setTaskSnapshotAt,
     connection.freshEmptySession === true,
+    (liveBgTasks ?? currentSessionSummary?.hasRunningBackgroundTasks) === true,
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
@@ -10384,19 +10396,25 @@ export function App({
   // The session-switch effect exempts the lazy-creation transition (into
   // preparingSessionIdRef.current) so a submit's own session creation does
   // not cancel the command.
-  const queuedShellCommandsRef = useRef<string[]>([]);
+  const {
+    queuedCommands: queuedShellCommands,
+    enqueue: enqueueQueuedShellCommand,
+    takeAll: takeQueuedShellCommands,
+    dropAll: dropQueuedShellCommands,
+    remove: removeQueuedShellCommand,
+    getCount: getShellCount,
+  } = useQueuedShellCommands();
   const drainGenerationRef = useRef(0);
   const shellSubmitInFlightRef = useRef(false);
   const isDrainingRef = useRef(false);
   useEffect(() => {
     if (!connection.runtimeStopped) return;
-    const dropped = queuedShellCommandsRef.current.length;
-    queuedShellCommandsRef.current = [];
+    const dropped = dropQueuedShellCommands();
     drainGenerationRef.current++;
     isDrainingRef.current = false;
     if (dropped > 0)
       pushToast('warning', t('queue.shellDropped', { count: dropped }));
-  }, [connection.runtimeStopped, pushToast, t]);
+  }, [connection.runtimeStopped, dropQueuedShellCommands, pushToast, t]);
   const localStreamingStartedAtRef = useRef(Date.now());
   const previousStreamingStateRef =
     useRef<DaemonStreamingState>(streamingState);
@@ -15810,7 +15828,7 @@ export function App({
           sessionHasActivePromptRef.current ||
           isGoalGateBlocked() ||
           mcpAppQueueBusyRef.current ||
-          queuedShellCommandsRef.current.length > 0 ||
+          getShellCount() > 0 ||
           isDrainingRef.current ||
           shellSubmitInFlightRef.current
         ) {
@@ -15855,7 +15873,7 @@ export function App({
         onAdmitted: submission.onAdmitted,
       });
     },
-    [getComposerWorkspaceCwd, isGoalGateBlocked, sendPrompt, t],
+    [getComposerWorkspaceCwd, getShellCount, isGoalGateBlocked, sendPrompt, t],
   );
   const mcpAppModelContext = useMemo<McpAppModelContext | undefined>(
     () =>
@@ -16650,23 +16668,31 @@ export function App({
     providers: connection.providers ?? providersState.data,
     loadDaemonModelHealth: workspace?.actions?.loadDaemonModelHealth,
   });
-  // Model management adds/deletes in the session workspace, so it keeps the
-  // session catalog above. Only a workspace-scope pick may follow the Settings
-  // selection: a user-scope write is global, so its catalog must stay the
-  // session's or it would offer a model the session can never resolve.
   const scopedCatalogActive =
     modelSettingWorkspaceCwd !== undefined && modelSettingScope === 'workspace';
-  const settingsCatalogEnabled = providersEnabled && scopedCatalogActive;
+  const settingsCatalogWorkspaceCwd =
+    secondarySettingsWorkspaceCwd ?? modelSettingWorkspaceCwd;
+  const settingsCatalogEnabled =
+    projectFeaturesAvailable &&
+    settingsCatalogWorkspaceCwd !== undefined &&
+    (activePanel === 'settings' || (providersEnabled && scopedCatalogActive));
   const settingsCatalogProviders = useProviders({
     autoLoad: settingsCatalogEnabled,
     enabled: settingsCatalogEnabled,
-    workspaceCwd: modelSettingWorkspaceCwd,
+    workspaceCwd: settingsCatalogWorkspaceCwd,
   });
   const pickerProvidersState = scopedCatalogActive
     ? settingsCatalogProviders
     : providersState;
   const modelConfigurations = useModelConfigurations(projectFeaturesAvailable);
+  const secondaryModelConfigurations = useModelConfigurations(
+    projectFeaturesAvailable &&
+      activePanel === 'settings' &&
+      secondarySettingsWorkspaceCwd !== undefined,
+    secondarySettingsWorkspaceCwd,
+  );
   const reloadModelConfigurations = modelConfigurations.reload;
+  const [modelCatalogVersion, setModelCatalogVersion] = useState(0);
   const imageModelConfigurations = useImageModelConfigurations(
     projectFeaturesAvailable && modelDialogMode === 'image',
     scopedCatalogActive ? modelSettingWorkspaceCwd : activeWorkspaceCwd,
@@ -17025,6 +17051,7 @@ export function App({
     currentVoiceModel,
     currentVisionModel,
     currentFastModel,
+    fastUserScopeSet,
     currentCompactionModel,
     compactionUserScopeSet,
     currentAdvisorModel,
@@ -17080,6 +17107,7 @@ export function App({
         compactionCanUseMain:
           modelSettingScope === 'user' || !compactionUserScopeSet,
         useMainLabel: t('model.useMain'),
+        disabledLabel: t('model.disabled'),
         roleModelsReady,
         providers: providersState.providers,
         providersReady: !providersState.loading && !providersState.error,
@@ -17195,32 +17223,20 @@ export function App({
     reportError,
     t,
   });
-  // Fallback candidates are the selectable (non-runtime) models, keyed by their
-  // base id — the same value shape the modelFallbacks setting stores.
-  const fallbackModelOptions = useMemo(() => {
-    // modelFallbacks stores bare ids and the dialog keys rows by baseId, so
-    // dedupe here — multiple endpoints can expose the same base model id.
-    const seen = new Set<string>();
-    const options: Array<{ baseId: string; label: string }> = [];
-    // Pinned rows are placeholders for a value the catalog no longer offers;
-    // they are not selectable candidates and their id may carry an aux
-    // selector's `\0<baseUrl>` suffix, which modelFallbacks must never store.
-    const source = scopedCatalogActive
-      ? scopedWorkspaceCatalog
-      : (connection.models ?? [])
-          .filter(isVisibleComposerModel)
-          .filter((m) => !m.isRuntime);
-    for (const m of source) {
-      const baseId = m.baseModelId ?? extractBareModelId(m.id);
-      if (seen.has(baseId)) continue;
-      seen.add(baseId);
-      options.push({
-        baseId,
-        label: getModelDisplayName(m.label || m.baseModelId || m.id),
-      });
-    }
-    return options;
-  }, [connection.models, scopedCatalogActive, scopedWorkspaceCatalog]);
+  // Fallback candidates are selectable (non-runtime) models deduped by base id,
+  // carrying a provider/host summary so multi-route entries stay disambiguated.
+  const fallbackModelOptions = useMemo(
+    () =>
+      buildFallbackModelOptions(
+        scopedCatalogActive
+          ? scopedWorkspaceCatalog
+          : (connection.models ?? [])
+              .filter(isVisibleComposerModel)
+              .filter((m) => !m.isRuntime),
+        getModelDisplayName,
+      ),
+    [connection.models, scopedCatalogActive, scopedWorkspaceCatalog],
+  );
 
   // Settings-resolved values are reported to the host through refs, keyed on
   // the setting value itself — an inline host handler must not re-fire the
@@ -17649,8 +17665,7 @@ export function App({
   useEffect(() => {
     if (prevQueueSessionIdRef.current === logicalSessionKey) return;
     prevQueueSessionIdRef.current = logicalSessionKey;
-    const dropped = queuedShellCommandsRef.current.length;
-    queuedShellCommandsRef.current = [];
+    const dropped = dropQueuedShellCommands();
     // Skip the bump when the transition is into the session that
     // ensureSessionForPrompt is preparing — that is the submit's own lazy
     // creation, not a user-initiated switch.
@@ -17661,7 +17676,13 @@ export function App({
     if (dropped > 0) {
       pushToast('warning', t('queue.shellDropped', { count: dropped }));
     }
-  }, [connection.sessionId, logicalSessionKey, pushToast, t]);
+  }, [
+    connection.sessionId,
+    logicalSessionKey,
+    dropQueuedShellCommands,
+    pushToast,
+    t,
+  ]);
 
   // Declared after the session-switch wipe effect above: React runs effects in
   // declaration order, so the queue is already cleared before this drain sees it.
@@ -17677,9 +17698,8 @@ export function App({
     // mid-drain are picked up by it. Starting a second drain here would bump the
     // generation and cancel the in-flight batch, silently dropping commands.
     if (isDrainingRef.current) return;
-    const cmds = queuedShellCommandsRef.current;
+    const cmds = takeQueuedShellCommands();
     if (cmds.length === 0) return;
-    queuedShellCommandsRef.current = [];
     isDrainingRef.current = true;
     const generation = ++drainGenerationRef.current;
     const drainSessionId = connectionRef.current.sessionId;
@@ -17704,8 +17724,7 @@ export function App({
                 // after the drop and is fresh user intent. A disconnect has no
                 // such wipe — clear it so a reconnect cannot resurrect a newer
                 // command behind an already-dropped older one.
-                dropped += queuedShellCommandsRef.current.length;
-                queuedShellCommandsRef.current = [];
+                dropped += dropQueuedShellCommands();
               }
               console.warn(
                 '[web-shell] dropping %d queued shell command(s)',
@@ -17715,11 +17734,11 @@ export function App({
               return;
             }
             try {
-              await sessionActions.sendShellCommand(batch[i]);
+              await sessionActions.sendShellCommand(batch[i].command);
             } catch (error: unknown) {
               reportError(
                 error,
-                `Failed to execute shell command: !${batch[i]}`,
+                `Failed to execute shell command: !${batch[i].command}`,
               );
             } finally {
               if (drainWorkspaceCwd) {
@@ -17727,8 +17746,7 @@ export function App({
               }
             }
           }
-          batch = queuedShellCommandsRef.current;
-          queuedShellCommandsRef.current = [];
+          batch = takeQueuedShellCommands();
         }
       } finally {
         // Release the lock only if this IIFE is still the active drainer; a
@@ -17740,6 +17758,7 @@ export function App({
       }
     })();
   }, [
+    dropQueuedShellCommands,
     getComposerWorkspaceCwd,
     pushToast,
     reportError,
@@ -17748,6 +17767,7 @@ export function App({
     sessionOwnerGuard,
     streamingState,
     t,
+    takeQueuedShellCommands,
   ]);
 
   useEffect(() => {
@@ -24178,7 +24198,7 @@ export function App({
           return false;
         }
         if (streamingStateRef.current !== 'idle') {
-          queuedShellCommandsRef.current.push(cmd);
+          enqueueQueuedShellCommand(cmd);
           pushToast('info', t('queue.shellQueued'));
           return true;
         }
@@ -24282,6 +24302,7 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       store,
+      enqueueQueuedShellCommand,
       enqueuePrompt,
       echoOrDeferLocalCommand,
       echoLocalCommandIfIdle,
@@ -24588,8 +24609,7 @@ export function App({
   const hasQueuedPrompts = queuedPrompts.length > 0;
   const handleCancel = useCallback(() => {
     const owner = sessionOwnerGuard.capture();
-    const dropped = queuedShellCommandsRef.current.length;
-    queuedShellCommandsRef.current = [];
+    const dropped = dropQueuedShellCommands();
     drainGenerationRef.current++;
     isDrainingRef.current = false;
     shellSubmitInFlightRef.current = false;
@@ -24622,6 +24642,7 @@ export function App({
     t,
     transcriptHistoryComplete,
     hasQueuedPrompts,
+    dropQueuedShellCommands,
   ]);
 
   const userShellActions = useMemo(
@@ -25556,80 +25577,40 @@ export function App({
     [setPendingReasoningIntent],
   );
 
-  const handleDeleteModel = useCallback(
-    (target: { authType: string; modelId: string; baseUrl?: string }) => {
-      if (!modelManagementRef.current.allowDelete) return;
-      const owner = sessionOwnerGuard.capture();
-      const modelActionToken = ++modelActionTokenRef.current;
-      setModelActionBusy(true);
-      workspaceActions
-        .deleteModel(target)
-        .then((result) => {
-          if (owner.isCurrent() && result?.runtimeSync?.status === 'failed') {
-            store.dispatch([
-              {
-                type: 'status',
-                promptId: `local-command:${randomUUID()}`,
-                text: t('settings.models.runtimeSyncFailed'),
-              },
-            ]);
-          }
-          // A scrubbed fallback requires a restart — surface it like the
-          // settings panel does.
-          if (owner.isCurrent() && result?.requiresRestart) {
-            store.dispatch([
-              {
-                type: 'status',
-                promptId: `local-command:${randomUUID()}`,
-                text: t('settings.requiresRestart'),
-              },
-            ]);
-          }
-          // A transient reload failure shouldn't surface as "delete failed" —
-          // the model was already removed. Just log it. Reload settings too so a
-          // cleared active model / scrubbed fallback isn't shown stale.
-          void reloadModelConfigurations().catch((error: unknown) =>
-            console.warn(
-              '[web-shell] failed to reload model configurations',
-              error,
-            ),
-          );
-          reloadProviders().catch((err: unknown) => {
-            console.warn(
-              '[web-shell] failed to reload providers after delete',
-              err,
-            );
-          });
-          reloadWorkspaceSettings().catch((err: unknown) => {
-            console.warn(
-              '[web-shell] failed to reload settings after delete',
-              err,
-            );
-          });
-        })
-        .catch((error: unknown) => {
-          if (!owner.isCurrent()) return;
-          reportError(error, t('settings.models.deleteFailed'));
-        })
-        .finally(() => {
-          if (modelActionTokenRef.current === modelActionToken) {
-            setModelActionBusy(false);
-          }
-        });
-    },
-    // Depend on the stable `reload` fn, not the whole providersState object,
-    // which useProviders returns fresh each render (would defeat the memo).
-    [
-      workspaceActions,
-      reloadProviders,
-      reloadModelConfigurations,
-      reloadWorkspaceSettings,
-      reportError,
-      sessionOwnerGuard,
-      store,
-      t,
-    ],
+  const bumpModelCatalogVersion = useCallback(
+    () => setModelCatalogVersion((v) => v + 1),
+    [],
   );
+  const dispatchStatusMessage = useCallback(
+    (msg: { type: 'status'; promptId: string; text: string }) => {
+      store.dispatch([msg]);
+    },
+    [store],
+  );
+  const {
+    reloadModelManagementCatalogs,
+    handleDeleteModel,
+    handleModelConfigurationUpdate,
+    handleTestModelConnection,
+  } = useSettingsModelActions({
+    client: workspace.client,
+    deletePrimaryModel: workspaceActions.deleteModel,
+    modelManagementRef,
+    modelActionTokenRef,
+    secondarySettingsWorkspaceCwdRef,
+    secondarySettingsReloadRef,
+    setModelActionBusy,
+    bumpCatalogVersion: bumpModelCatalogVersion,
+    reloadModelConfigurations,
+    reloadProviders,
+    reloadWorkspaceSettings,
+    reloadSecondaryModelConfigurations: secondaryModelConfigurations.reload,
+    reloadSecondaryProviders: settingsCatalogProviders.reload,
+    sessionOwnerGuard,
+    dispatchStatus: dispatchStatusMessage,
+    reportError,
+    t,
+  });
 
   const handleCloseAuthDialog = useCallback(() => {
     setShowAuthDialog(false);
@@ -25637,18 +25618,8 @@ export function App({
       items.filter((item) => item.message !== t('auth.required')),
     );
     if (!projectFeaturesAvailable) return;
-    void reloadModelConfigurations().catch((error: unknown) =>
-      console.warn('[web-shell] failed to reload model configurations', error),
-    );
-    // Refresh visible Settings after provider installation; hidden Settings
-    // reloads when opened.
-    reloadProviders().catch((err: unknown) => {
-      console.warn(
-        '[web-shell] failed to reload providers after auth dialog close',
-        err,
-      );
-    });
-  }, [reloadProviders, reloadModelConfigurations, projectFeaturesAvailable, t]);
+    void reloadModelManagementCatalogs(false, true);
+  }, [reloadModelManagementCatalogs, projectFeaturesAvailable, t]);
 
   const writeScopedModelSetting = useCallback(
     (
@@ -25741,12 +25712,16 @@ export function App({
           pickerModels.some((m) => m.id === modelId && m.disabled))
       )
         return;
+      const invokedFromSettings = settingsDialogKeyRef.current === settingKey;
       if (
+        invokedFromSettings ||
         !workspaceContextActive ||
-        (modelSettingWorkspaceCwd && modelSettingScope === 'workspace')
+        (modelSettingWorkspaceCwd && modelSettingScope === 'workspace') ||
+        (kind === 'fast' && modelId === '')
       ) {
+        const owner = sessionOwnerGuard.capture();
         const write =
-          kind === 'compaction' && modelId === ''
+          modelId === ''
             ? unsetModelSettingForTarget({
                 client: workspace.client,
                 scope: modelSettingScope,
@@ -25756,17 +25731,35 @@ export function App({
               })
             : writeScopedModelSetting(settingKey, modelId);
         void write
-          .then(() => {
-            void reloadAfterModelWrite().catch((error: unknown) => {
+          .then((result) => {
+            if (owner.isCurrent() && result?.requiresRestart) {
+              store.dispatch([
+                {
+                  type: 'status',
+                  promptId: `local-command:${randomUUID()}`,
+                  text: t('settings.requiresRestart'),
+                },
+              ]);
+            }
+            const reloads: Array<Promise<unknown>> = [reloadAfterModelWrite()];
+            if (kind === 'fast') {
+              reloads.push(
+                (scopedCatalogActive
+                  ? settingsCatalogProviders.reload
+                  : reloadProviders)(),
+              );
+            }
+            void Promise.all(reloads).catch((error: unknown) => {
               console.warn(
-                `[web-shell] failed to reload settings after ${label} save`,
+                `[web-shell] failed to reload after ${label} save`,
                 error,
               );
             });
           })
-          .catch((error: unknown) =>
-            reportError(error, `Failed to switch ${label}`),
-          );
+          .catch((error: unknown) => {
+            if (owner.isCurrent())
+              reportError(error, `Failed to switch ${label}`);
+          });
         return;
       }
       if (
@@ -25814,12 +25807,16 @@ export function App({
       sendPrompt,
       streamingState,
       reportError,
+      reloadProviders,
       reloadWorkspaceSettings,
       reloadAfterModelWrite,
       modelSettingScope,
       modelSettingWorkspaceCwd,
       scopedCatalogActive,
       sessionOwnerGuard,
+      settingsCatalogProviders.reload,
+      store,
+      t,
       isGoalGateBlocked,
       projectFeaturesAvailable,
       unsetWorkspaceSetting,
@@ -25927,31 +25924,24 @@ export function App({
       });
   };
 
-  const handleModelContextWindowUpdate = async (
-    key: string,
-    size: number | null,
-  ) => {
-    const token = ++modelActionTokenRef.current;
-    setModelActionBusy(true);
-    try {
-      const result = await workspace.client.updateModelContextWindow(key, size);
-      await Promise.allSettled([
-        reloadModelConfigurations(),
-        reloadProviders(),
-      ]);
-      return result;
-    } finally {
-      if (modelActionTokenRef.current === token) setModelActionBusy(false);
-    }
-  };
   const settingsModelProps = useSettingsModelManagementProps({
-    enabled: projectFeaturesAvailable && activePanel === 'settings',
-    secondaryWorkspaceCwd: secondarySettingsWorkspaceCwd,
+    enabled: projectFeaturesAvailable,
     policy: modelManagementPolicy,
-    providersState,
-    modelConfigurations,
+    providersState: secondarySettingsWorkspaceCwd
+      ? settingsCatalogProviders
+      : providersState,
+    modelConfigurations: secondarySettingsWorkspaceCwd
+      ? secondaryModelConfigurations
+      : modelConfigurations,
     connection,
-    onUpdateContextWindow: handleModelContextWindowUpdate,
+    isSecondaryWorkspace: Boolean(secondarySettingsWorkspaceCwd),
+    secondaryWorkspaceCwdRef: secondarySettingsWorkspaceCwdRef,
+    sessionWriteBlocked,
+    t,
+    catalogVersion: modelCatalogVersion,
+    bumpCatalogVersion: bumpModelCatalogVersion,
+    onUpdateConfiguration: handleModelConfigurationUpdate,
+    onTestConnection: handleTestModelConnection,
     currentModel,
     busy: modelActionBusy,
     onSelectModel: handleModelSelect,
@@ -25988,10 +25978,16 @@ export function App({
         ]
       : [],
   };
+  const fastCanUseMain = modelSettingScope === 'user' || !fastUserScopeSet;
+  const modelDialogDefaultLabel: Partial<Record<ModelDialogMode, string>> = {
+    fast: fastCanUseMain ? t('model.useMain') : undefined,
+    vision: t('model.autoVision'),
+    voice: t('model.disabled'),
+  };
   const modelDialogCurrent: Partial<Record<ModelDialogMode, string>> = {
-    voice: currentVoiceModel,
-    vision: currentVisionModel,
-    fast: currentFastModel,
+    voice: currentVoiceModel ?? '',
+    vision: currentVisionModel ?? '',
+    fast: currentFastModel ?? (fastCanUseMain ? '' : undefined),
     compaction: currentCompactionModel ?? '',
     advisor:
       typeof currentAdvisorModel === 'string'
@@ -26323,6 +26319,7 @@ export function App({
     workspaceContextActive,
     hasComposerAttachments,
     queuedPromptsCount: queuedPrompts.length,
+    queuedShellCommandsCount: queuedShellCommands.length,
     liveVoiceSlot,
     liveVoicePageSlot,
     showBottomPanels,
@@ -26348,6 +26345,11 @@ export function App({
     }
     return edited;
   }, [editLastQueuedPrompt, expandMobileComposerIfCollapsed]);
+  const handleEditQueuedShellCommand = useEditQueuedShellCommand({
+    remove: removeQueuedShellCommand,
+    editorRef,
+    onBeforeEdit: expandMobileComposerIfCollapsed,
+  });
   // Custom header renderers require a session. The built-in empty-state
   // header exposes only configured workspace actions with a resolved owner.
   const emptyStateChatHeader =
@@ -26673,44 +26675,45 @@ export function App({
     editorRef,
     effectiveComposerCollapsed ? expandMobileComposerIfCollapsed : undefined,
   );
-  const { leadingTail, intents, prDetails, hasStatusActions } = useStatusTail({
-    language: selectedLanguage,
-    prOptions:
-      sessionIsStandalone ||
-      hasQueuedPrompts ||
-      !canStartAutofixInWorkspace(activeWorkspaceCwd)
-        ? undefined
-        : {
-            watch: autofixPrContextValue,
-            preparing:
-              isPreparingPrompt && connected && !sessionHasActivePrompt,
-            fill: fillFollowup,
-            submit: (prompt, commit) =>
-              editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
-            clear: clearFollowup,
-          },
-    leading: sessionAgentTail,
-    blocked: tailDisabled || !connected || sessionHasActivePrompt,
-    idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
-    connection,
-    primary: mainVoiceTarget?.route === 'legacy-primary',
-    workspaceSettingsState,
-    qualifiedWorkspaceSettings,
-    sessionKey: logicalSessionKey,
-    workspaceCwd: activeWorkspaceCwd,
-    summary: currentSessionSummary,
-    worktreeResolvedSessionId,
-    gitDiffWorkspaceCwd,
-    worktreePath: sessionWorktree?.path,
-    git: selectedWorkspaceGitStatus,
-    tasks: subSessions.currentTasks,
-    showTasks: environmentPanelItems.includes('subSessions'),
-    onTasks: subSessions.fleet.onOpenPanel,
-    onGit: handleOpenGitDiff,
-    empty: !hasComposerText && !hasComposerAttachments,
-    editorRef,
-    expand: expandMobileComposerIfCollapsed,
-  });
+  const { leadingTail, intents, prBar, prDetails, hasStatusActions } =
+    useStatusTail({
+      language: selectedLanguage,
+      prOptions:
+        sessionIsStandalone ||
+        hasQueuedPrompts ||
+        !canStartAutofixInWorkspace(activeWorkspaceCwd)
+          ? undefined
+          : {
+              watch: autofixPrContextValue,
+              preparing:
+                isPreparingPrompt && connected && !sessionHasActivePrompt,
+              fill: fillFollowup,
+              submit: (prompt, commit) =>
+                editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
+              clear: clearFollowup,
+            },
+      leading: sessionAgentTail,
+      blocked: tailDisabled || !connected || sessionHasActivePrompt,
+      idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
+      connection,
+      primary: mainVoiceTarget?.route === 'legacy-primary',
+      workspaceSettingsState,
+      qualifiedWorkspaceSettings,
+      sessionKey: logicalSessionKey,
+      workspaceCwd: activeWorkspaceCwd,
+      summary: currentSessionSummary,
+      worktreeResolvedSessionId,
+      gitDiffWorkspaceCwd,
+      worktreePath: sessionWorktree?.path,
+      git: selectedWorkspaceGitStatus,
+      tasks: subSessions.currentTasks,
+      showTasks: environmentPanelItems.includes('subSessions'),
+      onTasks: subSessions.fleet.onOpenPanel,
+      onGit: handleOpenGitDiff,
+      empty: !hasComposerText && !hasComposerAttachments,
+      editorRef,
+      expand: expandMobileComposerIfCollapsed,
+    });
   const longSession = useLongSessionReminder({
     connection,
     workspace,
@@ -27877,7 +27880,12 @@ export function App({
               isDesktopShell() ? <DesktopConversationsSection /> : undefined
             }
             modelPreferencesWorkspaceCwd={modelPreferencesWorkspaceCwd}
-            modelManagementSectionProps={settingsModelProps}
+            modelManagementSectionProps={
+              settingsModelProps && {
+                ...settingsModelProps,
+                workspaceSettings: panelSettingsState.settings,
+              }
+            }
             onSubDialog={(key, scope) =>
               dispatchSettingsSubDialog(key, scope, {
                 presentation: settingsPresentation,
@@ -28348,6 +28356,7 @@ export function App({
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined
                 }
+                defaultOptionLabel={modelDialogDefaultLabel[modelDialogMode]}
                 currentModelId={modelDialogCurrent[modelDialogMode]}
                 onSelect={(modelId) => {
                   if (modelDialogMode) {
@@ -31168,13 +31177,16 @@ export function App({
                             />
                           )}
                         </div>
+                        {prBar}
                         {(queuedPrompts.length > 0 ||
+                          queuedShellCommands.length > 0 ||
                           liveGoalSnapshot?.goal ||
                           Boolean(compression.controls)) && (
                           <ComposerStatusStack
                             compression={compression}
                             queued={{
                               prompts: queuedPrompts,
+                              shellCommands: queuedShellCommands,
                               t,
                               canMutateMidTurn,
                               canInsertMidTurn:
@@ -31186,6 +31198,8 @@ export function App({
                               onSendNow: sendQueuedPromptNow,
                               onReorder: reorderQueuedPrompts,
                               onEdit: handleEditQueuedPrompt,
+                              onShellCommandDelete: removeQueuedShellCommand,
+                              onShellCommandEdit: handleEditQueuedShellCommand,
                               onImagePreview: openImagePanel,
                               onAttachmentPreview: openAttachmentPanel,
                             }}

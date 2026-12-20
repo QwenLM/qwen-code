@@ -31,9 +31,12 @@ import {
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import { getWritableScopes } from '@qwen-code/settings/config/modelProvidersScope.js';
-import { publicProviderBaseUrl } from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import {
+  getModelConfigurationPurpose,
+  publicProviderBaseUrl,
+} from '@qwen-code/serve/support/utils/acpModelUtils.js';
 
-function modelKey(
+export function modelKey(
   scope: SettingScope,
   provider: string,
   model: ProviderModelConfig,
@@ -52,7 +55,25 @@ function modelKey(
     .digest('hex');
 }
 
-function modelEntries(loaded: LoadedSettings) {
+export function resolveModelWireApi(
+  model: ProviderModelConfig,
+  authType: string,
+): 'chat-completions' | 'responses' | undefined {
+  if (
+    authType !== AuthType.USE_OPENAI &&
+    authType !== AuthType.USE_OPENAI_RESPONSES
+  ) {
+    return undefined;
+  }
+  if (model.wireApi === 'responses' || model.wireApi === 'chat-completions') {
+    return model.wireApi;
+  }
+  return authType === AuthType.USE_OPENAI_RESPONSES
+    ? 'responses'
+    : 'chat-completions';
+}
+
+export function modelEntries(loaded: LoadedSettings) {
   const seenProviders = new Set<string>();
   return [
     SettingScope.System,
@@ -199,7 +220,7 @@ export function listModelConfigurations(loaded: LoadedSettings) {
   return entries
     .filter((entry) => writableScopes.includes(entry.scope))
     .map((entry) => {
-      const { model, authType, key } = entry;
+      const { scope, model, authType, key } = entry;
       const uniqueRoute = counts.get(routeKey(entry)) === 1;
       let imageModel: string | undefined;
       let advisorModel: string | undefined;
@@ -227,6 +248,7 @@ export function listModelConfigurations(loaded: LoadedSettings) {
             ? `${authType}:${model.id}`
             : `${authType}:${model.id}\0${model.baseUrl}`;
       }
+      const wireApi = resolveModelWireApi(model, authType);
       return {
         key,
         authType,
@@ -243,6 +265,11 @@ export function listModelConfigurations(loaded: LoadedSettings) {
             (authType === AuthType.USE_OPENAI ? DEFAULT_OPENAI_BASE_URL : ''),
           typeof model.envKey === 'string' ? model.envKey : undefined,
         ),
+        ...(wireApi ? { wireApi } : {}),
+        scope:
+          scope === SettingScope.Workspace
+            ? ('workspace' as const)
+            : ('user' as const),
         contextWindowSize:
           typeof model.generationConfig?.contextWindowSize === 'number' &&
           Number.isInteger(model.generationConfig.contextWindowSize) &&
@@ -250,14 +277,7 @@ export function listModelConfigurations(loaded: LoadedSettings) {
             ? model.generationConfig.contextWindowSize
             : undefined,
         canEditContextWindow: uniqueRoute,
-        purpose:
-          model.imageOnly === true
-            ? ('image' as const)
-            : model.voiceOnly === true
-              ? ('voice' as const)
-              : model.realtimeOnly === true
-                ? ('realtime' as const)
-                : ('chat' as const),
+        purpose: getModelConfigurationPurpose(model),
         ...(imageModel ? { imageModel } : {}),
         ...(advisorModel ? { advisorModel } : {}),
       };

@@ -26,7 +26,7 @@ import {
   vouchedScanRootsAsync,
   type AutofixPrState,
   type AutofixPrWatchOptions,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
