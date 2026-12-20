@@ -162,7 +162,7 @@ describe('managed-local diagnostics routes & helpers', () => {
     await rm(rootDir, { recursive: true, force: true });
   });
 
-  it('requires bearer auth and is absent on plain non-managed daemons and standalone managedOnly apps', async () => {
+  it('requires bearer auth, stays absent on plain daemons and external managed-web gateways, and mounts for local managedOnly with localOps & dataDirectory', async () => {
     const plainUrl = await startFrontDoor(undefined);
     const plainStatus = await fetch(`${plainUrl}/managed/local/ops/status`, {
       headers: { Authorization: `Bearer ${SECRETS.publicToken}` },
@@ -178,27 +178,73 @@ describe('managed-local diagnostics routes & helpers', () => {
     await closeApp?.();
     closeApp = undefined;
 
-    // Standalone managedOnly gateway never mounts local ops routes.
-    const standaloneApp = express();
+    // External --managed-web-config gateway (no localOps / dataDirectory) never mounts local ops routes.
+    for (const unownedOverrides of [
+      { managedOnly: true, localOps: undefined, dataDirectory: undefined },
+      { managedOnly: true, localOps: undefined },
+      { managedOnly: true, dataDirectory: undefined },
+    ] as Array<Partial<ManagedLocalWebOptions>>) {
+      const externalApp = express();
+      mountManagedLocalDiagnostics(externalApp, makeOptions(unownedOverrides));
+      const externalServer = createServer(externalApp);
+      await new Promise<void>((resolve) =>
+        externalServer.listen(0, '127.0.0.1', resolve),
+      );
+      try {
+        const sAddr = externalServer.address();
+        if (!sAddr || typeof sAddr === 'string')
+          throw new Error('Missing port');
+        const statusRes = await fetch(
+          `http://127.0.0.1:${sAddr.port}/managed/local/ops/status`,
+        );
+        const logsRes = await fetch(
+          `http://127.0.0.1:${sAddr.port}/managed/local/ops/logs?source=server`,
+        );
+        expect(statusRes.status).toBe(404);
+        expect(logsRes.status).toBe(404);
+      } finally {
+        externalServer.closeAllConnections();
+        await new Promise<void>((resolve) =>
+          externalServer.close(() => resolve()),
+        );
+      }
+    }
+
+    // Local --managed --managed-only owns localOps and dataDirectory, so diagnostics mount normally.
+    await writeFile(
+      path.join(dataDir, 'logs', 'server.log'),
+      `managed-only boot ${SECRETS.signingKey}\n`,
+    );
+    const localManagedOnlyApp = express();
     mountManagedLocalDiagnostics(
-      standaloneApp,
+      localManagedOnlyApp,
       makeOptions({ managedOnly: true }),
     );
-    const standaloneServer = createServer(standaloneApp);
+    const localManagedOnlyServer = createServer(localManagedOnlyApp);
     await new Promise<void>((resolve) =>
-      standaloneServer.listen(0, '127.0.0.1', resolve),
+      localManagedOnlyServer.listen(0, '127.0.0.1', resolve),
     );
     try {
-      const sAddr = standaloneServer.address();
+      const sAddr = localManagedOnlyServer.address();
       if (!sAddr || typeof sAddr === 'string') throw new Error('Missing port');
-      const res = await fetch(
+      const statusRes = await fetch(
         `http://127.0.0.1:${sAddr.port}/managed/local/ops/status`,
       );
-      expect(res.status).toBe(404);
+      expect(statusRes.status).toBe(200);
+      const statusBody = await statusRes.json();
+      expect(statusBody.java.status).toBe('up');
+      expect(statusBody.dataDirectory).toBe(dataDir);
+
+      const logsRes = await fetch(
+        `http://127.0.0.1:${sAddr.port}/managed/local/ops/logs?source=server`,
+      );
+      expect(logsRes.status).toBe(200);
+      const logsBody = await logsRes.json();
+      expect(logsBody.lines.join('\n')).not.toContain(SECRETS.signingKey);
     } finally {
-      standaloneServer.closeAllConnections();
+      localManagedOnlyServer.closeAllConnections();
       await new Promise<void>((resolve) =>
-        standaloneServer.close(() => resolve()),
+        localManagedOnlyServer.close(() => resolve()),
       );
     }
 
