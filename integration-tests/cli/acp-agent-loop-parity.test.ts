@@ -51,6 +51,11 @@ interface Scenario {
   /** The model requests the run sends, retries included. */
   requests: number;
   /**
+   * The session's rounds. A dropped stream's retry, an output-limit
+   * continuation and a Stop hook's continuation stay in their round.
+   */
+  rounds: number;
+  /**
    * Each prompt's stop reason, or the error it failed with; `end_turn` by
    * default.
    */
@@ -534,7 +539,7 @@ const allowOnce = () => ({
       expect(result.permissions).toHaveLength(scenario.permissionRequests ?? 0);
       // Each of the session's rounds runs in its own `runAgentLoop` call on
       // the kernel.
-      expect(result.rounds).toBeGreaterThan(0);
+      expect(result.rounds).toBe(scenario.rounds);
       expect(result.kernelRounds).toBe(result.rounds);
       return result;
     }
@@ -557,12 +562,14 @@ const allowOnce = () => ({
         name: 'plain text',
         prompts: ['Say hello.'],
         requests: 1,
+        rounds: 1,
         reply: () => ({ content: 'Hello there.' }),
       },
       {
         name: 'streamed text and a thought',
         prompts: ['Think, then answer.'],
         requests: 1,
+        rounds: 1,
         reply: () => ({
           reasoningChunks: ['Weighing ', 'the options.'],
           contentChunks: ['Hel', 'lo ', 'there.'],
@@ -573,6 +580,7 @@ const allowOnce = () => ({
         name: 'one tool',
         prompts: ['Read the readme.'],
         requests: 2,
+        rounds: 2,
         prepare: (r) => r.createFile('readme.txt', 'readme body\n'),
         reply: (messages, dir) =>
           toolResults(messages) === 0
@@ -583,6 +591,7 @@ const allowOnce = () => ({
         name: 'two reads in one response',
         prompts: ['Read both files.'],
         requests: 2,
+        rounds: 2,
         prepare: (r) => {
           r.createFile('a.txt', 'alpha\n');
           r.createFile('b.txt', 'beta\n');
@@ -601,6 +610,7 @@ const allowOnce = () => ({
         name: 'reads past the per-turn tool-call cap',
         prompts: ['Read the files one by one.'],
         requests: 3,
+        rounds: 3,
         stopReasons: [
           { error: expect.stringContaining('"loopType":"turn_tool_call_cap"') },
         ],
@@ -626,6 +636,7 @@ const allowOnce = () => ({
         name: 'an approved write between reads',
         prompts: ['Read, write, read.'],
         requests: 2,
+        rounds: 2,
         permissionRequests: 1,
         settings: { tools: { approvalMode: 'default' } },
         prepare: (r) => r.createFile('in.txt', 'input\n'),
@@ -644,6 +655,7 @@ const allowOnce = () => ({
         name: 'a denied write',
         prompts: ['Write the file.'],
         requests: 1,
+        rounds: 1,
         permissionRequests: 1,
         settings: { tools: { approvalMode: 'default' } },
         permission: () => ({ outcome: { outcome: 'cancelled' } }),
@@ -656,6 +668,7 @@ const allowOnce = () => ({
         name: 'an edit cut off by the output limit',
         prompts: ['Write the notes.'],
         requests: 3,
+        rounds: 2,
         reply: (messages, dir) =>
           toolResults(messages) === 0
             ? {
@@ -677,6 +690,7 @@ const allowOnce = () => ({
         name: 'a stream that drops and is retried',
         prompts: ['Tell me a story.'],
         requests: 2,
+        rounds: 1,
         reply: (_messages, _dir, index) =>
           index === 0
             ? {
@@ -689,12 +703,14 @@ const allowOnce = () => ({
         name: 'two prompts in one session',
         prompts: ['First question.', 'Second question.'],
         requests: 2,
+        rounds: 2,
         reply: (messages) => ({ content: `Answer ${userTurns(messages)}.` }),
       },
       {
         name: 'a retry after a model error',
         prompts: ['Answer, please.', 'Answer, please.'],
         requests: 2,
+        rounds: 2,
         stopReasons: [MODEL_ERROR, 'end_turn'],
         // The client retries the prompt the error ended.
         promptMeta: [undefined, { 'qwen.daemon.retry': true }],
@@ -707,6 +723,7 @@ const allowOnce = () => ({
         name: 'a retry that fails again',
         prompts: ['Answer, please.', 'Answer, please.', 'Answer, please.'],
         requests: 3,
+        rounds: 3,
         stopReasons: [MODEL_ERROR, MODEL_ERROR, 'end_turn'],
         // The second error comes after the retry's request reached history.
         promptMeta: [
@@ -723,6 +740,7 @@ const allowOnce = () => ({
         name: 'a channel prompt that reads a file',
         prompts: ['Read the readme.'],
         requests: 2,
+        rounds: 2,
         promptMeta: [{ 'qwen.channel.prompt': true }],
         trustedParent: true,
         prepare: (r) => r.createFile('readme.txt', 'readme body\n'),
@@ -735,6 +753,7 @@ const allowOnce = () => ({
         name: 'a Goal its second continuation completes',
         prompts: ['/goal Report the weather.'],
         requests: 2,
+        rounds: 2,
         goalTurns: 2,
         // The first continuation stops on its own; the second proposes that
         // the Goal is complete, which ends its turn for the verifier.
@@ -758,6 +777,7 @@ const allowOnce = () => ({
         name: 'a background shell whose result starts a notification turn',
         prompts: ['Run the job in the background.'],
         requests: 3,
+        rounds: 3,
         permissionRequests: 1,
         backgroundTurns: 1,
         // The job outlasts the prompt, so its result starts a turn of its
@@ -785,6 +805,7 @@ const allowOnce = () => ({
         name: 'a model error',
         prompts: ['Fail please.'],
         requests: 1,
+        rounds: 1,
         stopReasons: [MODEL_ERROR],
         reply: () => ({ errorContent: 'upstream exploded' }),
       },
@@ -792,6 +813,7 @@ const allowOnce = () => ({
         name: 'a UserPromptSubmit hook that blocks',
         prompts: ['Do the blocked thing.'],
         requests: 0,
+        rounds: 1,
         settings: { hooks: hooks('UserPromptSubmit', 'block-prompt.mjs') },
         prepare: (r) =>
           r.createFile(
@@ -804,6 +826,7 @@ const allowOnce = () => ({
         name: 'a Stop hook that blocks once',
         prompts: ['Answer, then keep going once.'],
         requests: 2,
+        rounds: 1,
         settings: { hooks: hooks('Stop', 'stop-once.mjs') },
         prepare: (r) =>
           r.createFile(
@@ -825,6 +848,7 @@ const allowOnce = () => ({
         name: 'the Todo Stop Guard continuing past unfinished todos',
         prompts: ['Plan it, then stop.'],
         requests: 4,
+        rounds: 2,
         settings: {
           experimental: { todoStopGuard: true },
           tools: { todoWrite: { enabled: true } },
@@ -854,6 +878,7 @@ const allowOnce = () => ({
         name: 'a Stop hook that blocks up to the cap',
         prompts: ['Answer, then keep going.'],
         requests: 2,
+        rounds: 1,
         settings: {
           hooks: hooks('Stop', 'stop-always.mjs'),
           stopHookBlockingCap: 2,
@@ -899,6 +924,7 @@ const allowOnce = () => ({
         name: 'a background result during a Goal',
         prompts: ['/goal Run the job, then report it.'],
         requests: 4,
+        rounds: 4,
         permissionRequests: 1,
         // The first two continuations; the result's turn completes the Goal.
         goalTurns: 2,
@@ -992,6 +1018,7 @@ const allowOnce = () => ({
         name: 'UserPromptSubmit on new messages',
         prompts: ['Read the two files.', 'Summarize them.'],
         requests: 4,
+        rounds: 4,
         settings: {
           hooks: {
             ...hooks('UserPromptSubmit', 'count-prompts.mjs'),
@@ -1042,6 +1069,7 @@ const allowOnce = () => ({
         name: 'cancel during user prompt admission',
         prompts: ['Read the readme.'],
         requests: 0,
+        rounds: 0,
         settings: { hooks: hooks('UserPromptSubmit', 'slow-hook.mjs') },
         cancelOnFile: 'hook-waiting',
         prepare: (r) => {
@@ -1063,7 +1091,8 @@ const allowOnce = () => ({
       const result = await run(scenario);
       expect(result.stopReasons).toEqual(['cancelled']);
       expect(result.requests).toHaveLength(0);
-      expect(result.rounds).toBe(0);
+      expect(result.permissions).toHaveLength(0);
+      expect(result.rounds).toBe(scenario.rounds);
       expect(Date.now() - started).toBeLessThan(30_000);
     }, 120_000);
 
@@ -1073,6 +1102,7 @@ const allowOnce = () => ({
         name: 'a write in plan mode',
         prompts: ['Write the file.'],
         requests: 2,
+        rounds: 2,
         settings: { tools: { approvalMode: 'plan' } },
         reply: (messages, dir) => {
           if (toolResults(messages) === 0)
@@ -1115,6 +1145,7 @@ const allowOnce = () => ({
         name: 'date reminder',
         prompts: ['Say hello.'],
         requests: 1,
+        rounds: 1,
         reply: () => ({ content: 'Hello there.' }),
       });
 
