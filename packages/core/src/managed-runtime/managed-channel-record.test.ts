@@ -62,8 +62,8 @@ describe('managed-channel-record/1 shared contract', () => {
   it('registers both bodies as enabled, adapter-scoped domains, and projects only a delivery as a task', () => {
     // H5b/H5c: both domains are submittable, and the route policy's adapter
     // is the gate — only the enabled adapters (email, DingTalk, GitHub, WeCom,
-    // Feishu) are admitted. A delivery is a task of its route Session (#13746
-    // F3); a route is not.
+    // Feishu, Telegram) are admitted. A delivery is a task of its route Session
+    // (#13746 F3); a route is not.
     for (const domain of ['channel_route', 'channel_delivery'] as const) {
       expect(MANAGED_SESSION_ENABLED_DOMAINS).toContain(domain);
     }
@@ -79,6 +79,7 @@ describe('managed-channel-record/1 shared contract', () => {
       'github',
       'wecom',
       'feishu',
+      'telegram',
     ]);
   });
 

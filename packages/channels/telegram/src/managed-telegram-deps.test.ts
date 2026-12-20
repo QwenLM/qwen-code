@@ -1,0 +1,430 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createServer, type Server } from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  TELEGRAM_MESSAGE_LIMIT,
+  isDefinitiveTelegramError,
+  isTelegramHtmlParseError,
+  stripTelegramHtmlToPlainText,
+} from './telegram-protocol.js';
+import { createManagedTelegramClient } from './managed-telegram-deps.js';
+import type { TelegramSendFailure } from './managed-telegram-adapter.js';
+
+const TOKEN_SECRET = 'SECRET_TOKEN_98765_XYZ';
+const TEST_TOKEN = `555123:${TOKEN_SECRET}`;
+
+interface RecordedRequest {
+  url: string;
+  method: string;
+  headers: Record<string, string | string[] | undefined>;
+  body: Record<string, unknown>;
+}
+
+type FakeReply =
+  | { status: number; body: Record<string, unknown>; rawBody?: undefined }
+  | { status: number; rawBody: string; body?: undefined }
+  | { dropConnection: true };
+
+describe('telegram-protocol error helpers', () => {
+  it('classifies HTML parse errors and definitive vs non-definitive Telegram errors accurately', () => {
+    expect(
+      isTelegramHtmlParseError(
+        400,
+        400,
+        "Bad Request: can't parse entities: Unsupported start tag",
+      ),
+    ).toBe(true);
+    expect(
+      isDefinitiveTelegramError(
+        400,
+        400,
+        "Bad Request: can't parse entities: Unsupported start tag",
+      ),
+    ).toBe(false);
+    expect(
+      isDefinitiveTelegramError(400, 400, 'Bad Request: chat not found'),
+    ).toBe(true);
+    expect(
+      isDefinitiveTelegramError(
+        403,
+        403,
+        'Forbidden: bot was blocked by the user',
+      ),
+    ).toBe(true);
+    expect(isDefinitiveTelegramError(401, 401, 'Unauthorized')).toBe(false);
+    expect(isDefinitiveTelegramError(407, 400, 'Proxy Auth Required')).toBe(
+      false,
+    );
+    expect(isDefinitiveTelegramError(408, 400, 'Request Timeout')).toBe(false);
+    expect(isDefinitiveTelegramError(429, 429, 'Too Many Requests')).toBe(
+      false,
+    );
+    expect(isDefinitiveTelegramError(400, 429, 'Too Many Requests')).toBe(
+      false,
+    );
+    expect(
+      isDefinitiveTelegramError(400, 400, 'Too Many Requests: retry after 5'),
+    ).toBe(false);
+    expect(isDefinitiveTelegramError(500, 500, 'Internal Server Error')).toBe(
+      false,
+    );
+    expect(isDefinitiveTelegramError(400, undefined, undefined)).toBe(false);
+    expect(isDefinitiveTelegramError(200, 400, 'Bad Request')).toBe(false);
+
+    expect(
+      stripTelegramHtmlToPlainText('<b>a &lt; b &amp; c &amp;lt; d</b>'),
+    ).toBe('a < b & c &lt; d');
+  });
+});
+
+describe('createManagedTelegramClient against real local HTTP server', () => {
+  const servers: Server[] = [];
+
+  afterEach(async () => {
+    while (servers.length > 0) {
+      const server = servers.pop()!;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  async function startFakeTelegram(
+    handler: (req: RecordedRequest, seq: number) => FakeReply,
+  ) {
+    const requests: RecordedRequest[] = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        const recorded: RecordedRequest = {
+          url: req.url ?? '',
+          method: req.method ?? '',
+          headers: req.headers,
+          body: parsed,
+        };
+        requests.push(recorded);
+        const reply = handler(recorded, requests.length);
+        if ('dropConnection' in reply) {
+          res.socket?.destroy();
+          return;
+        }
+        res.writeHead(reply.status, { 'content-type': 'application/json' });
+        res.end(
+          reply.rawBody !== undefined
+            ? reply.rawBody
+            : JSON.stringify(reply.body),
+        );
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const port = (server.address() as { port: number }).port;
+    return { apiBaseUrl: `http://127.0.0.1:${port}`, requests };
+  }
+
+  it('calls getMe, getUpdates with offset/timeout=0, and sendMessage with HTML parse_mode returning message_id', async () => {
+    const { apiBaseUrl, requests } = await startFakeTelegram((req) => {
+      if (req.url.endsWith('/getMe')) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            result: { id: 555123, is_bot: true, username: 'tg_bot' },
+          },
+        };
+      }
+      if (req.url.endsWith('/getUpdates')) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            result: [
+              {
+                update_id: 42,
+                message: {
+                  message_id: 7,
+                  from: { id: 2002, is_bot: false },
+                  chat: { id: 1001, type: 'private' },
+                  text: 'hi',
+                },
+              },
+            ],
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: { ok: true, result: { message_id: 9001 } },
+      };
+    });
+
+    const client = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl,
+    });
+
+    const me = await client.getMe();
+    expect(me.id).toBe(555123);
+
+    const updates = await client.getUpdates(41);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.update_id).toBe(42);
+    expect(requests[1]?.body).toEqual({
+      offset: 41,
+      timeout: 0,
+      allowed_updates: ['message'],
+    });
+
+    const sent = await client.sendMessage('1001', '**bold** reply');
+    expect(sent).toEqual({ messageId: '9001' });
+    expect(requests[2]?.body).toEqual({
+      chat_id: '1001',
+      text: '<b>bold</b> reply',
+      parse_mode: 'HTML',
+    });
+  });
+
+  it('falls back to plain text on HTTP 400 parse-entities refusal before classifying', async () => {
+    const { apiBaseUrl, requests } = await startFakeTelegram((_req, seq) => {
+      if (seq === 1) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error_code: 400,
+            description:
+              "Bad Request: can't parse entities: Can't find end tag",
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: { ok: true, result: { message_id: 777 } },
+      };
+    });
+
+    const client = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl,
+    });
+    const res = await client.sendMessage('1001', '**hello** <tag>');
+    expect(res).toEqual({ messageId: '777' });
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.body['parse_mode']).toBe('HTML');
+    expect(requests[1]?.body['parse_mode']).toBeUndefined();
+    expect(requests[1]?.body['text']).toBe('hello <tag>');
+  });
+
+  it('classifies truncated 200, ok!==true 200, 401/407/408/429/5xx, empty/HTML/truncated 4xx, and socket drops as unknown', async () => {
+    const replies: FakeReply[] = [
+      // 1. Truncated HTTP 200 JSON -> unknown (never accepted!)
+      { status: 200, rawBody: '{"ok":true,"result":{"message_id":1' },
+      // 2. Non-JSON HTML HTTP 200 -> unknown
+      { status: 200, rawBody: '<html>OK</html>' },
+      // 3. HTTP 200 with ok: false -> unknown
+      {
+        status: 200,
+        body: { ok: false, error_code: 400, description: 'Bad Request' },
+      },
+      // 4. HTTP 429 rate limit -> unknown
+      {
+        status: 429,
+        body: {
+          ok: false,
+          error_code: 429,
+          description: 'Too Many Requests',
+          parameters: { retry_after: 5 },
+        },
+      },
+      // 5. HTTP 400 carrying error_code 429 -> unknown
+      {
+        status: 400,
+        body: { ok: false, error_code: 429, description: 'Rate limit' },
+      },
+      // 6. HTTP 401 unauthorized -> unknown
+      {
+        status: 401,
+        body: { ok: false, error_code: 401, description: 'Unauthorized' },
+      },
+      // 7. HTTP 407 proxy auth -> unknown
+      {
+        status: 407,
+        body: { ok: false, error_code: 400, description: 'Proxy auth' },
+      },
+      // 8. HTTP 408 timeout -> unknown
+      {
+        status: 408,
+        body: { ok: false, error_code: 400, description: 'Timeout' },
+      },
+      // 9. HTTP 502 gateway -> unknown
+      { status: 502, rawBody: 'Bad Gateway' },
+      // 10. Empty 400 body -> unknown
+      { status: 400, rawBody: '' },
+      // 11. HTML 403 body -> unknown
+      { status: 403, rawBody: '<html>Forbidden</html>' },
+      // 12. Truncated 400 JSON body -> unknown
+      { status: 400, rawBody: '{"ok":false,"error_co' },
+      // 13. Premature socket close -> unknown
+      { dropConnection: true },
+    ];
+    const { apiBaseUrl } = await startFakeTelegram(
+      (_req, seq) => replies[seq - 1]!,
+    );
+    const client = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl,
+    });
+
+    for (let i = 0; i < replies.length; i++) {
+      await expect(
+        client.sendMessage('1001', `case ${i}`),
+      ).rejects.toMatchObject({ definitive: false });
+    }
+  });
+
+  it('classifies permanent chunk-0 400/403 JSON errors as definitive, rejects invalid chat_id upfront, and scrubs token from errors', async () => {
+    const { apiBaseUrl, requests } = await startFakeTelegram((_req, seq) => {
+      if (seq === 1) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error_code: 400,
+            description: `Bad Request: chat not found (${TEST_TOKEN})`,
+          },
+        };
+      }
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          error_code: 403,
+          description: 'Forbidden: bot was blocked by the user',
+        },
+      };
+    });
+
+    const client = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl,
+    });
+
+    await expect(client.sendMessage('../bad', 'hi')).rejects.toMatchObject({
+      definitive: true,
+    });
+    expect(requests).toHaveLength(0);
+
+    let err400: TelegramSendFailure | undefined;
+    try {
+      await client.sendMessage('1001', 'first');
+    } catch (err) {
+      err400 = err as TelegramSendFailure;
+    }
+    expect(err400?.definitive).toBe(true);
+    expect(err400?.message).not.toContain(TOKEN_SECRET);
+    expect(err400?.message).toContain('[REDACTED]');
+
+    await expect(client.sendMessage('1001', 'second')).rejects.toMatchObject({
+      definitive: true,
+    });
+  });
+
+  it('downgrades permanent errors on chunk > 0 of a multi-chunk send to unknown', async () => {
+    const { apiBaseUrl, requests } = await startFakeTelegram((_req, seq) => {
+      if (seq === 1) {
+        return { status: 200, body: { ok: true, result: { message_id: 501 } } };
+      }
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error_code: 400,
+          description: 'Bad Request: chat not found',
+        },
+      };
+    });
+
+    const client = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl,
+    });
+    const longText = `${'a'.repeat(TELEGRAM_MESSAGE_LIMIT - 20)}\n\n${'b'.repeat(500)}`;
+
+    await expect(client.sendMessage('1001', longText)).rejects.toMatchObject({
+      definitive: false,
+    });
+    expect(requests).toHaveLength(2);
+  });
+
+  it('routes requests through an HTTP proxy when proxyUrl is configured', async () => {
+    const proxyHits: Array<{
+      url: string;
+      host?: string;
+      proxyAuth?: string;
+    }> = [];
+    const proxyServer = createServer((req, res) => {
+      proxyHits.push({
+        url: req.url ?? '',
+        host: req.headers['host'],
+        proxyAuth: req.headers['proxy-authorization'],
+      });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, result: { message_id: 888 } }));
+    });
+    servers.push(proxyServer);
+    await new Promise<void>((resolve) =>
+      proxyServer.listen(0, '127.0.0.1', resolve),
+    );
+    const proxyPort = (proxyServer.address() as { port: number }).port;
+
+    const client = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl: 'http://telegram.internal.test:8081',
+      proxyUrl: `http://user:pass@127.0.0.1:${proxyPort}`,
+    });
+
+    const res = await client.sendMessage('1001', 'via proxy');
+    expect(res).toEqual({ messageId: '888' });
+    expect(proxyHits).toHaveLength(1);
+    expect(proxyHits[0]?.url).toBe(
+      `http://telegram.internal.test:8081/bot${TEST_TOKEN}/sendMessage`,
+    );
+    expect(proxyHits[0]?.host).toBe('telegram.internal.test:8081');
+    expect(proxyHits[0]?.proxyAuth).toBe(
+      `Basic ${Buffer.from('user:pass').toString('base64')}`,
+    );
+
+    // Invalid proxy URLs and unsupported proxy schemes fail cleanly as unknown
+    // (never ReferenceError or definitive rejection).
+    const badProxyClient = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl: 'http://telegram.internal.test:8081',
+      proxyUrl: 'not a valid url',
+    });
+    await expect(
+      badProxyClient.sendMessage('1001', 'bad proxy'),
+    ).rejects.toMatchObject({
+      message: 'Telegram proxy URL is invalid.',
+      definitive: false,
+    });
+
+    const socksProxyClient = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl: 'http://telegram.internal.test:8081',
+      proxyUrl: 'socks5://127.0.0.1:1080',
+    });
+    await expect(
+      socksProxyClient.sendMessage('1001', 'socks proxy'),
+    ).rejects.toMatchObject({
+      message: 'Unsupported Telegram proxy protocol: socks5:',
+      definitive: false,
+    });
+  });
+});

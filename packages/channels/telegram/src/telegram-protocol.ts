@@ -1,0 +1,296 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import { splitHtmlForTelegram } from 'telegram-markdown-formatter';
+
+/**
+ * Shared Telegram Bot API constants, wire types, error classifiers, and HTML
+ * formatting/splitting helpers with zero dependency on ChannelBase, shared by
+ * both Legacy TelegramChannel and the managed Telegram path.
+ */
+
+export const TELEGRAM_API_BASE_URL = 'https://api.telegram.org';
+export const TELEGRAM_API_TIMEOUT_MS = 15_000;
+export const TELEGRAM_MESSAGE_LIMIT = 4096;
+export const TELEGRAM_CHAT_ID_RE = /^-?\d+$/;
+
+const NON_DEFINITIVE_TELEGRAM_CODES: ReadonlySet<number> = new Set([
+  401, 407, 408, 429,
+]);
+
+export interface TelegramUser {
+  id: number;
+  is_bot?: boolean;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+}
+
+export interface TelegramChat {
+  id: number;
+  type: string;
+  title?: string;
+  username?: string;
+}
+
+export interface TelegramMessage {
+  message_id: number;
+  from?: TelegramUser;
+  chat: TelegramChat;
+  date?: number;
+  text?: string;
+  message_thread_id?: number;
+}
+
+export interface TelegramUpdate {
+  update_id: number;
+  message?: TelegramMessage;
+}
+
+export interface TelegramApiResponse<T> {
+  ok: boolean;
+  result?: T;
+  error_code?: number;
+  description?: string;
+  parameters?: {
+    retry_after?: number;
+    migrate_to_chat_id?: number;
+  };
+}
+
+/**
+ * Extract the numeric bot ID prefix from a Telegram Bot API token formatted as
+ * `<digits>:<secret>`. Returns undefined when the token does not match.
+ */
+export function extractTelegramBotIdFromToken(
+  token: string,
+): string | undefined {
+  const match = /^(\d+):.+$/.exec(token.trim());
+  return match?.[1];
+}
+
+/**
+ * Derive a stable non-secret identity key for state directory scoping without
+ * ever persisting or logging the plaintext bot token.
+ */
+export function deriveTelegramBotIdentityKey(token: string): string {
+  const botId = extractTelegramBotIdFromToken(token);
+  if (botId) return botId;
+  return createHash('sha256').update(token.trim()).digest('hex').slice(0, 16);
+}
+
+/**
+ * Scrub any literal or URL-encoded copy of the bot token before surfacing an
+ * error message to logs or callers.
+ */
+export function redactTelegramToken(message: string, token: string): string {
+  const trimmed = token.trim();
+  if (!trimmed) return message;
+  let redacted = message.replaceAll(trimmed, '[REDACTED]');
+  const encoded = encodeURIComponent(trimmed);
+  if (encoded !== trimmed) {
+    redacted = redacted.replaceAll(encoded, '[REDACTED]');
+  }
+  return redacted;
+}
+
+/**
+ * Whether a Telegram Bot API error indicates an HTML entity parsing failure
+ * that should be retried as plain text before classifying the send.
+ */
+export function isTelegramHtmlParseError(
+  status: number,
+  errorCode: number | undefined,
+  description?: string,
+): boolean {
+  const effectiveCode = errorCode ?? status;
+  return (
+    effectiveCode === 400 &&
+    typeof description === 'string' &&
+    /parse entities/i.test(description)
+  );
+}
+
+/**
+ * Whether a Telegram Bot API error is a definitive permanent client refusal
+ * (e.g. 400/403 with parsed numeric error_code, excluding 401/407/408/429 and
+ * fallback-recoverable HTML parse-entity refusals).
+ */
+export function isDefinitiveTelegramError(
+  status: number,
+  errorCode: number | undefined,
+  description?: string,
+): boolean {
+  if (
+    status < 400 ||
+    status >= 500 ||
+    NON_DEFINITIVE_TELEGRAM_CODES.has(status)
+  ) {
+    return false;
+  }
+  if (
+    typeof errorCode !== 'number' ||
+    !Number.isSafeInteger(errorCode) ||
+    errorCode < 400 ||
+    errorCode >= 500 ||
+    NON_DEFINITIVE_TELEGRAM_CODES.has(errorCode)
+  ) {
+    return false;
+  }
+  if (isTelegramHtmlParseError(status, errorCode, description)) {
+    return false;
+  }
+  if (
+    typeof description === 'string' &&
+    /too many requests/i.test(description)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function escapeTelegramHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+export function stripTelegramHtmlToPlainText(html: string): string {
+  const stripped = html
+    .replace(/<[^>]*>/g, '')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&amp;', '&');
+  return stripped.trim().length > 0 ? stripped : html;
+}
+
+export function splitAttributedTelegramHtml(
+  html: string,
+  prefix: string | undefined,
+  sourceLabel: string | undefined,
+): Array<{ text: string; isHtml: boolean }> {
+  const chunks = splitHtmlForTelegram(html);
+  const contentLimit = TELEGRAM_MESSAGE_LIMIT - (prefix?.length ?? 0);
+  if (contentLimit <= 0) {
+    throw new Error('Telegram source label exceeds the message limit.');
+  }
+
+  const attributed: Array<{ text: string; isHtml: boolean }> = [];
+  for (const chunk of chunks) {
+    const split = splitTelegramHtmlAtLimit(chunk, contentLimit);
+    if (split) {
+      attributed.push(
+        ...split.map((part) => ({
+          text: `${prefix ?? ''}${part}`,
+          isHtml: true,
+        })),
+      );
+      continue;
+    }
+    attributed.push(
+      ...splitAttributedTelegramText(
+        chunk.replace(/<[^>]*>/g, ''),
+        sourceLabel,
+      ).map((text) => ({ text, isHtml: false })),
+    );
+  }
+  return attributed;
+}
+
+export function splitTelegramHtmlAtLimit(
+  html: string,
+  limit: number,
+): string[] | undefined {
+  const tokens = html.match(
+    /<[^>]+>|&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);|[\s\S]/giu,
+  );
+  if (!tokens) return [];
+
+  const chunks: string[] = [];
+  const openTags: Array<{ name: string; html: string }> = [];
+  let current = '';
+  let hasContent = false;
+  const closingTags = () =>
+    [...openTags]
+      .reverse()
+      .map(({ name }) => `</${name}>`)
+      .join('');
+  const reopenedTags = () => openTags.map(({ html }) => html).join('');
+  const flush = () => {
+    if (!hasContent) return false;
+    chunks.push(`${current}${closingTags()}`);
+    current = reopenedTags();
+    hasContent = false;
+    return true;
+  };
+
+  for (const token of tokens) {
+    const closingMatch = token.match(/^<\/([a-z\d]+)/iu);
+    if (closingMatch) {
+      current += token;
+      const index = openTags.findLastIndex(
+        ({ name }) => name === closingMatch[1]?.toLowerCase(),
+      );
+      if (index !== -1) openTags.splice(index, 1);
+      continue;
+    }
+
+    const openingMatch = token.match(/^<([a-z\d]+)/iu);
+    const isSelfClosing = /^<br\b|\/>$/iu.test(token);
+    if (openingMatch && !isSelfClosing) {
+      const tag = { name: openingMatch[1].toLowerCase(), html: token };
+      const required = `${current}${token}</${tag.name}>${closingTags()}`;
+      if (required.length > limit && !flush()) return undefined;
+      if (`${current}${token}</${tag.name}>${closingTags()}`.length > limit) {
+        return undefined;
+      }
+      current += token;
+      openTags.push(tag);
+      continue;
+    }
+
+    if (`${current}${token}${closingTags()}`.length > limit && !flush()) {
+      return undefined;
+    }
+    if (`${current}${token}${closingTags()}`.length > limit) return undefined;
+    current += token;
+    hasContent = true;
+  }
+
+  if (hasContent) chunks.push(`${current}${closingTags()}`);
+  return chunks;
+}
+
+export function splitAttributedTelegramText(
+  text: string,
+  sourceLabel: string | undefined,
+): string[] {
+  if (text.length === 0) return [];
+  const prefix = sourceLabel ? `${sourceLabel} ` : '';
+  const contentLimit = TELEGRAM_MESSAGE_LIMIT - prefix.length;
+  if (contentLimit <= 0) {
+    throw new Error('Telegram source label exceeds the message limit.');
+  }
+
+  const chunks: string[] = [];
+  for (let offset = 0; offset < text.length; ) {
+    let end = Math.min(offset + contentLimit, text.length);
+    if (
+      end < text.length &&
+      /[\uD800-\uDBFF]/u.test(text[end - 1] ?? '') &&
+      /[\uDC00-\uDFFF]/u.test(text[end] ?? '')
+    ) {
+      end--;
+    }
+    chunks.push(`${prefix}${text.slice(offset, end)}`);
+    offset = end;
+  }
+  return chunks;
+}

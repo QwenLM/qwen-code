@@ -5,10 +5,7 @@ import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Bot } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import {
-  telegramFormat,
-  splitHtmlForTelegram,
-} from 'telegram-markdown-formatter';
+import { telegramFormat } from 'telegram-markdown-formatter';
 import {
   ChannelBase,
   isTerminalTaskLifecycleType,
@@ -21,6 +18,11 @@ import type {
   Envelope,
   SessionTarget,
 } from '@qwen-code/channel-base';
+import {
+  TELEGRAM_API_BASE_URL,
+  escapeTelegramHtml,
+  splitAttributedTelegramHtml,
+} from './telegram-protocol.js';
 
 const TELEGRAM_BOT_COMMANDS = [
   { command: 'start', description: 'Show quick-start help' },
@@ -29,7 +31,6 @@ const TELEGRAM_BOT_COMMANDS = [
   { command: 'cancel', description: 'Cancel the running request' },
   { command: 'status', description: 'Show session info' },
 ] as const;
-const TELEGRAM_MESSAGE_LIMIT = 4096;
 
 export class TelegramChannel extends ChannelBase {
   private bot: Bot;
@@ -76,7 +77,7 @@ export class TelegramChannel extends ChannelBase {
   }
 
   private getFileUrl(filePath: string): string {
-    return `https://api.telegram.org/file/bot${this.bot.token}/${filePath}`;
+    return `${TELEGRAM_API_BASE_URL}/file/bot${this.bot.token}/${filePath}`;
   }
 
   private reportInboundError(
@@ -556,135 +557,4 @@ export class TelegramChannel extends ChannelBase {
       referencedText,
     };
   }
-}
-
-function splitAttributedTelegramHtml(
-  html: string,
-  prefix: string | undefined,
-  sourceLabel: string | undefined,
-): Array<{ text: string; isHtml: boolean }> {
-  const chunks = splitHtmlForTelegram(html);
-  const contentLimit = TELEGRAM_MESSAGE_LIMIT - (prefix?.length ?? 0);
-  if (contentLimit <= 0) {
-    throw new Error('Telegram source label exceeds the message limit.');
-  }
-
-  const attributed: Array<{ text: string; isHtml: boolean }> = [];
-  for (const chunk of chunks) {
-    const split = splitTelegramHtmlAtLimit(chunk, contentLimit);
-    if (split) {
-      attributed.push(
-        ...split.map((part) => ({
-          text: `${prefix ?? ''}${part}`,
-          isHtml: true,
-        })),
-      );
-      continue;
-    }
-    attributed.push(
-      ...splitAttributedTelegramText(
-        chunk.replace(/<[^>]*>/g, ''),
-        sourceLabel,
-      ).map((text) => ({ text, isHtml: false })),
-    );
-  }
-  return attributed;
-}
-
-function splitTelegramHtmlAtLimit(
-  html: string,
-  limit: number,
-): string[] | undefined {
-  const tokens = html.match(
-    /<[^>]+>|&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);|[\s\S]/giu,
-  );
-  if (!tokens) return [];
-
-  const chunks: string[] = [];
-  const openTags: Array<{ name: string; html: string }> = [];
-  let current = '';
-  let hasContent = false;
-  const closingTags = () =>
-    [...openTags]
-      .reverse()
-      .map(({ name }) => `</${name}>`)
-      .join('');
-  const reopenedTags = () => openTags.map(({ html }) => html).join('');
-  const flush = () => {
-    if (!hasContent) return false;
-    chunks.push(`${current}${closingTags()}`);
-    current = reopenedTags();
-    hasContent = false;
-    return true;
-  };
-
-  for (const token of tokens) {
-    const closingMatch = token.match(/^<\/([a-z\d]+)/iu);
-    if (closingMatch) {
-      current += token;
-      const index = openTags.findLastIndex(
-        ({ name }) => name === closingMatch[1]?.toLowerCase(),
-      );
-      if (index !== -1) openTags.splice(index, 1);
-      continue;
-    }
-
-    const openingMatch = token.match(/^<([a-z\d]+)/iu);
-    const isSelfClosing = /^<br\b|\/>$/iu.test(token);
-    if (openingMatch && !isSelfClosing) {
-      const tag = { name: openingMatch[1].toLowerCase(), html: token };
-      const required = `${current}${token}</${tag.name}>${closingTags()}`;
-      if (required.length > limit && !flush()) return undefined;
-      if (`${current}${token}</${tag.name}>${closingTags()}`.length > limit) {
-        return undefined;
-      }
-      current += token;
-      openTags.push(tag);
-      continue;
-    }
-
-    if (`${current}${token}${closingTags()}`.length > limit && !flush()) {
-      return undefined;
-    }
-    if (`${current}${token}${closingTags()}`.length > limit) return undefined;
-    current += token;
-    hasContent = true;
-  }
-
-  if (hasContent) chunks.push(`${current}${closingTags()}`);
-  return chunks;
-}
-
-function splitAttributedTelegramText(
-  text: string,
-  sourceLabel: string | undefined,
-): string[] {
-  if (text.length === 0) return [];
-  const prefix = sourceLabel ? `${sourceLabel} ` : '';
-  const contentLimit = TELEGRAM_MESSAGE_LIMIT - prefix.length;
-  if (contentLimit <= 0) {
-    throw new Error('Telegram source label exceeds the message limit.');
-  }
-
-  const chunks: string[] = [];
-  for (let offset = 0; offset < text.length; ) {
-    let end = Math.min(offset + contentLimit, text.length);
-    if (
-      end < text.length &&
-      /[\uD800-\uDBFF]/u.test(text[end - 1] ?? '') &&
-      /[\uDC00-\uDFFF]/u.test(text[end] ?? '')
-    ) {
-      end--;
-    }
-    chunks.push(`${prefix}${text.slice(offset, end)}`);
-    offset = end;
-  }
-  return chunks;
-}
-
-function escapeTelegramHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;');
 }

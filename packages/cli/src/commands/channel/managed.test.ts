@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   feishuConnect: vi.fn(async () => undefined),
   feishuDisconnect: vi.fn(async () => undefined),
   createManagedFeishuDeps: vi.fn(() => ({})),
+  telegramConnect: vi.fn(async () => undefined),
+  telegramDisconnect: vi.fn(async () => undefined),
+  createManagedTelegramDeps: vi.fn(() => ({})),
 }));
 
 vi.mock('./runtime.js', () => ({
@@ -51,6 +54,18 @@ vi.mock('@qwen-code/channel-feishu', () => ({
   feishuSettings: vi.fn(() => ({
     clientId: 'cli_a',
     clientSecret: 'sec_a',
+    pollInterval: 2000,
+  })),
+}));
+vi.mock('@qwen-code/channel-telegram', () => ({
+  ManagedTelegramAdapter: vi.fn().mockImplementation(() => ({
+    connect: mocks.telegramConnect,
+    disconnect: mocks.telegramDisconnect,
+    generation: 1,
+  })),
+  createManagedTelegramDeps: mocks.createManagedTelegramDeps,
+  telegramSettings: vi.fn(() => ({
+    token: '123456:secret_token',
     pollInterval: 2000,
   })),
 }));
@@ -120,12 +135,40 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     expect(mocks.feishuDisconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('dispatches telegram channels with resolved proxy and token through the unified entry', async () => {
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      {
+        name: 'tg',
+        config: {
+          type: 'telegram',
+          token: '123456:secret_token',
+          cwd: '/workspace',
+        },
+      },
+    ]);
+    const running = handler(argv('tg'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+    expect(mocks.loadSettings).toHaveBeenCalledWith('/workspace');
+    expect(mocks.resolveProxyUrl).toHaveBeenCalledWith(
+      undefined,
+      'http://proxy.internal:8080',
+    );
+    expect(mocks.createManagedTelegramDeps).toHaveBeenCalledWith({
+      token: '123456:secret_token',
+      proxyUrl: 'http://proxy.internal:8080',
+    });
+    expect(mocks.telegramConnect).toHaveBeenCalledTimes(1);
+    expect(mocks.telegramDisconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects channel types that are not enabled on the managed path', async () => {
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
-      { name: 'tg', config: { type: 'telegram', cwd: '/workspace' } },
+      { name: 'wx', config: { type: 'weixin', cwd: '/workspace' } },
     ]);
-    await expect(handler(argv('tg'))).rejects.toThrow(
-      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu/,
+    await expect(handler(argv('wx'))).rejects.toThrow(
+      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, telegram/,
     );
   });
 });

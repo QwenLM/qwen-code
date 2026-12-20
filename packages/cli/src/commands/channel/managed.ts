@@ -9,6 +9,11 @@ import {
   createManagedFeishuDeps,
   feishuSettings,
 } from '@qwen-code/channel-feishu';
+import {
+  ManagedTelegramAdapter,
+  createManagedTelegramDeps,
+  telegramSettings,
+} from '@qwen-code/channel-telegram';
 import { loadSettings } from '../../config/settings.js';
 import {
   createManagedChannelDispatcherCommand,
@@ -47,6 +52,33 @@ const managedFeishuSpec: ManagedChannelCommandSpec = {
   },
 };
 
+const managedTelegramSpec: ManagedChannelCommandSpec = {
+  command: 'managed-telegram <name>',
+  adapterType: 'telegram',
+  label: 'Telegram',
+  nameDescribe: 'The configured Telegram channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane, cwd) => {
+    const settings = loadSettings(cwd);
+    const proxy = resolveProxyUrl(
+      undefined,
+      settings.merged.proxy as string | undefined,
+    );
+    const credentials = telegramSettings(channel.config);
+    return new ManagedTelegramAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      controlPlane,
+      deps: createManagedTelegramDeps({
+        token: credentials.token,
+        proxyUrl: proxy,
+      }),
+    });
+  },
+};
+
 // Adding a platform to the managed path is one entry here: the dispatcher resolves
 // the configured channel type against these specs, so no new per-platform command
 // file is needed.
@@ -56,6 +88,7 @@ const specs: readonly ManagedChannelCommandSpec[] = [
   managedGithubSpec,
   managedWecomSpec,
   managedFeishuSpec,
+  managedTelegramSpec,
 ];
 
 export const managedChannelCommand =
