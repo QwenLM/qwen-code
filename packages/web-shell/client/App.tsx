@@ -744,6 +744,7 @@ import {
 } from './constants/localCommands';
 import { mergeCommands } from './hooks/daemonSessionMappers';
 import { useBackgroundTasks } from './hooks/useBackgroundTasks';
+import { useLiveBackgroundTaskFlag } from './hooks/use-live-background-task-flag';
 import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
@@ -846,6 +847,10 @@ import {
 } from './utils/modelEncoding';
 import { appendOrDeferLocalUserMessage } from './utils/localCommandQueue';
 import { useQueuedPrompts } from './hooks/useQueuedPrompts';
+import {
+  useEditQueuedShellCommand,
+  useQueuedShellCommands,
+} from './hooks/use-queued-shell-commands';
 import {
   useContinuationDraft,
   useLongSessionReminder,
@@ -9824,6 +9829,13 @@ export function App({
     ],
   );
   const [taskSnapshotAt, setTaskSnapshotAt] = useState(0);
+  const liveBgTasks = useLiveBackgroundTaskFlag(
+    workspace.client,
+    connection.sessionId,
+    connection.sessionContext?.kind === 'live'
+      ? trustedLiveWorkspaces.map((entry) => entry.cwd)
+      : activePromptWorkspaceCwd,
+  );
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,
@@ -9835,6 +9847,7 @@ export function App({
     scheduledTaskActivityKey,
     setTaskSnapshotAt,
     connection.freshEmptySession === true,
+    (liveBgTasks ?? currentSessionSummary?.hasRunningBackgroundTasks) === true,
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
@@ -10388,19 +10401,25 @@ export function App({
   // The session-switch effect exempts the lazy-creation transition (into
   // preparingSessionIdRef.current) so a submit's own session creation does
   // not cancel the command.
-  const queuedShellCommandsRef = useRef<string[]>([]);
+  const {
+    queuedCommands: queuedShellCommands,
+    enqueue: enqueueQueuedShellCommand,
+    takeAll: takeQueuedShellCommands,
+    dropAll: dropQueuedShellCommands,
+    remove: removeQueuedShellCommand,
+    getCount: getShellCount,
+  } = useQueuedShellCommands();
   const drainGenerationRef = useRef(0);
   const shellSubmitInFlightRef = useRef(false);
   const isDrainingRef = useRef(false);
   useEffect(() => {
     if (!connection.runtimeStopped) return;
-    const dropped = queuedShellCommandsRef.current.length;
-    queuedShellCommandsRef.current = [];
+    const dropped = dropQueuedShellCommands();
     drainGenerationRef.current++;
     isDrainingRef.current = false;
     if (dropped > 0)
       pushToast('warning', t('queue.shellDropped', { count: dropped }));
-  }, [connection.runtimeStopped, pushToast, t]);
+  }, [connection.runtimeStopped, dropQueuedShellCommands, pushToast, t]);
   const localStreamingStartedAtRef = useRef(Date.now());
   const previousStreamingStateRef =
     useRef<DaemonStreamingState>(streamingState);
@@ -15813,7 +15832,7 @@ export function App({
           sessionHasActivePromptRef.current ||
           isGoalGateBlocked() ||
           mcpAppQueueBusyRef.current ||
-          queuedShellCommandsRef.current.length > 0 ||
+          getShellCount() > 0 ||
           isDrainingRef.current ||
           shellSubmitInFlightRef.current
         ) {
@@ -15858,7 +15877,7 @@ export function App({
         onAdmitted: submission.onAdmitted,
       });
     },
-    [getComposerWorkspaceCwd, isGoalGateBlocked, sendPrompt, t],
+    [getComposerWorkspaceCwd, getShellCount, isGoalGateBlocked, sendPrompt, t],
   );
   const mcpAppModelContext = useMemo<McpAppModelContext | undefined>(
     () =>
@@ -17651,8 +17670,7 @@ export function App({
   useEffect(() => {
     if (prevQueueSessionIdRef.current === logicalSessionKey) return;
     prevQueueSessionIdRef.current = logicalSessionKey;
-    const dropped = queuedShellCommandsRef.current.length;
-    queuedShellCommandsRef.current = [];
+    const dropped = dropQueuedShellCommands();
     // Skip the bump when the transition is into the session that
     // ensureSessionForPrompt is preparing — that is the submit's own lazy
     // creation, not a user-initiated switch.
@@ -17663,7 +17681,13 @@ export function App({
     if (dropped > 0) {
       pushToast('warning', t('queue.shellDropped', { count: dropped }));
     }
-  }, [connection.sessionId, logicalSessionKey, pushToast, t]);
+  }, [
+    connection.sessionId,
+    logicalSessionKey,
+    dropQueuedShellCommands,
+    pushToast,
+    t,
+  ]);
 
   // Declared after the session-switch wipe effect above: React runs effects in
   // declaration order, so the queue is already cleared before this drain sees it.
@@ -17679,9 +17703,8 @@ export function App({
     // mid-drain are picked up by it. Starting a second drain here would bump the
     // generation and cancel the in-flight batch, silently dropping commands.
     if (isDrainingRef.current) return;
-    const cmds = queuedShellCommandsRef.current;
+    const cmds = takeQueuedShellCommands();
     if (cmds.length === 0) return;
-    queuedShellCommandsRef.current = [];
     isDrainingRef.current = true;
     const generation = ++drainGenerationRef.current;
     const drainSessionId = connectionRef.current.sessionId;
@@ -17706,8 +17729,7 @@ export function App({
                 // after the drop and is fresh user intent. A disconnect has no
                 // such wipe — clear it so a reconnect cannot resurrect a newer
                 // command behind an already-dropped older one.
-                dropped += queuedShellCommandsRef.current.length;
-                queuedShellCommandsRef.current = [];
+                dropped += dropQueuedShellCommands();
               }
               console.warn(
                 '[web-shell] dropping %d queued shell command(s)',
@@ -17717,11 +17739,11 @@ export function App({
               return;
             }
             try {
-              await sessionActions.sendShellCommand(batch[i]);
+              await sessionActions.sendShellCommand(batch[i].command);
             } catch (error: unknown) {
               reportError(
                 error,
-                `Failed to execute shell command: !${batch[i]}`,
+                `Failed to execute shell command: !${batch[i].command}`,
               );
             } finally {
               if (drainWorkspaceCwd) {
@@ -17729,8 +17751,7 @@ export function App({
               }
             }
           }
-          batch = queuedShellCommandsRef.current;
-          queuedShellCommandsRef.current = [];
+          batch = takeQueuedShellCommands();
         }
       } finally {
         // Release the lock only if this IIFE is still the active drainer; a
@@ -17742,6 +17763,7 @@ export function App({
       }
     })();
   }, [
+    dropQueuedShellCommands,
     getComposerWorkspaceCwd,
     pushToast,
     reportError,
@@ -17750,6 +17772,7 @@ export function App({
     sessionOwnerGuard,
     streamingState,
     t,
+    takeQueuedShellCommands,
   ]);
 
   useEffect(() => {
@@ -24179,7 +24202,7 @@ export function App({
           return false;
         }
         if (streamingStateRef.current !== 'idle') {
-          queuedShellCommandsRef.current.push(cmd);
+          enqueueQueuedShellCommand(cmd);
           pushToast('info', t('queue.shellQueued'));
           return true;
         }
@@ -24283,6 +24306,7 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       store,
+      enqueueQueuedShellCommand,
       enqueuePrompt,
       echoOrDeferLocalCommand,
       echoLocalCommandIfIdle,
@@ -24588,8 +24612,7 @@ export function App({
   const hasQueuedPrompts = queuedPrompts.length > 0;
   const handleCancel = useCallback(() => {
     const owner = sessionOwnerGuard.capture();
-    const dropped = queuedShellCommandsRef.current.length;
-    queuedShellCommandsRef.current = [];
+    const dropped = dropQueuedShellCommands();
     drainGenerationRef.current++;
     isDrainingRef.current = false;
     shellSubmitInFlightRef.current = false;
@@ -24622,6 +24645,7 @@ export function App({
     t,
     transcriptHistoryComplete,
     hasQueuedPrompts,
+    dropQueuedShellCommands,
   ]);
 
   const userShellActions = useMemo(
@@ -26331,6 +26355,7 @@ export function App({
     workspaceContextActive,
     hasComposerAttachments,
     queuedPromptsCount: queuedPrompts.length,
+    queuedShellCommandsCount: queuedShellCommands.length,
     liveVoiceSlot,
     liveVoicePageSlot,
     showBottomPanels,
@@ -26356,6 +26381,11 @@ export function App({
     }
     return edited;
   }, [editLastQueuedPrompt, expandMobileComposerIfCollapsed]);
+  const handleEditQueuedShellCommand = useEditQueuedShellCommand({
+    remove: removeQueuedShellCommand,
+    editorRef,
+    onBeforeEdit: expandMobileComposerIfCollapsed,
+  });
   // Custom header renderers require a session. The built-in empty-state
   // header exposes only configured workspace actions with a resolved owner.
   const emptyStateChatHeader =
@@ -31183,12 +31213,14 @@ export function App({
                           )}
                         </div>
                         {(queuedPrompts.length > 0 ||
+                          queuedShellCommands.length > 0 ||
                           liveGoalSnapshot?.goal ||
                           Boolean(compression.controls)) && (
                           <ComposerStatusStack
                             compression={compression}
                             queued={{
                               prompts: queuedPrompts,
+                              shellCommands: queuedShellCommands,
                               t,
                               canMutateMidTurn,
                               canInsertMidTurn:
@@ -31200,6 +31232,8 @@ export function App({
                               onSendNow: sendQueuedPromptNow,
                               onReorder: reorderQueuedPrompts,
                               onEdit: handleEditQueuedPrompt,
+                              onShellCommandDelete: removeQueuedShellCommand,
+                              onShellCommandEdit: handleEditQueuedShellCommand,
                               onImagePreview: openImagePanel,
                               onAttachmentPreview: openAttachmentPanel,
                             }}

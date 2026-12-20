@@ -92,6 +92,12 @@ import {
   canonicalSessionPrUrl,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  reconcileSessionPrList,
+  recordSessionPrWrite,
+  resolveMetadataPrSource,
+  seedSessionPrList,
+} from './session-pr-merge.js';
 import { validateSessionSourceInput } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
@@ -14286,6 +14292,7 @@ export function createSessionControlPlane(
             {
               number: bound.number,
               url: bound.url,
+              source: resolveMetadataPrSource(known?.source, bound.source),
               ...((bound.state ?? known?.state)
                 ? {
                     state: (bound.state ??
@@ -14302,6 +14309,7 @@ export function createSessionControlPlane(
               ...(known?.issues ? { issues: known.issues } : {}),
             },
           ].slice(-SESSION_PR_LIST_LIMIT);
+          recordSessionPrWrite(entry, 'bind', bound);
           markSessionCatalogChanged();
           writeStderrLine(
             `qwen serve: updated session metadata ${JSON.stringify(sessionId)} ` +
@@ -14340,6 +14348,7 @@ export function createSessionControlPlane(
         if (removed) {
           removedLivePr = removed;
           entry.prs = next;
+          recordSessionPrWrite(entry, 'unbind', removed);
           markSessionCatalogChanged();
           writeStderrLine(
             `qwen serve: updated session metadata ${JSON.stringify(sessionId)} ` +
@@ -14380,9 +14389,11 @@ export function createSessionControlPlane(
     },
 
     seedSessionPrs(sessionId, prs) {
-      const entry = byId.get(sessionId);
-      if (!entry || (entry.prs && entry.prs.length > 0)) return;
-      entry.prs = prs.map(toSessionPrInfo).slice(-SESSION_PR_LIST_LIMIT);
+      seedSessionPrList(byId.get(sessionId), prs);
+    },
+
+    reconcileSessionPrs(sessionId, prs) {
+      reconcileSessionPrList(byId.get(sessionId), prs);
     },
 
     setSessionPrs(sessionId, prs, options) {
@@ -14411,6 +14422,7 @@ export function createSessionControlPlane(
             sameIssueList(p.issues, next[index]!.issues),
         );
       entry.prs = next;
+      recordSessionPrWrite(entry, 'persisted');
       if (unchanged && !options?.forceNotify) return;
       // The reconciled list DIVERGES from what the caller's mutation
       // already published: past the cap the positional merge above and the
