@@ -17,7 +17,7 @@ import {
   isNumber,
   isString,
   isShellToolExecutionData,
-  type ShellProgressSnapshot,
+  type ShellProgressMetrics,
   type ShellToolExecutionData,
   type UserShellCommandOutcome,
   type UserShellProgress,
@@ -56,8 +56,8 @@ export function normalizeUserShellProgress(
 }
 
 function progressFromData(
-  data: ShellProgressSnapshot,
-): ShellProgressSnapshot | undefined {
+  data: ShellProgressMetrics,
+): ShellProgressMetrics | undefined {
   if (data.totalLines === undefined && data.totalBytes === undefined) {
     return undefined;
   }
@@ -114,7 +114,7 @@ function mapExecutionDataToOutcome(
       kind: 'backgrounded',
       command,
       pid: data.pid,
-      displayOutput: `Command moved to background (PID: ${data.pid}). Output hidden. Use /tasks to view.`,
+      displayOutput: `Command moved to background (PID: ${data.processId ?? data.pid}). Output hidden. Use /tasks to view.`,
       modelOutput: {
         stdout: data.initialOutput,
         stderr: '',
@@ -169,6 +169,7 @@ interface PowerShellToolExecutionData extends Record<string, unknown> {
   backgroundTaskId?: string;
   timedOutAfterMs?: number;
   pid?: number;
+  processId?: number;
   initialOutput?: string;
   totalLines?: number;
   totalBytes?: number;
@@ -217,7 +218,7 @@ function mapPowerShellDataToOutcome(
       kind: 'backgrounded',
       command,
       pid: data.pid,
-      displayOutput: `Command moved to background (PID: ${data.pid}). Output hidden. Use /tasks to view.`,
+      displayOutput: `Command moved to background (PID: ${data.processId ?? data.pid}). Output hidden. Use /tasks to view.`,
       modelOutput: {
         stdout: data.initialOutput ?? data.stdout,
         stderr: data.stderr,

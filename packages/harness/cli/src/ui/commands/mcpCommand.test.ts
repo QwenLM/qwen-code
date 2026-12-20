@@ -6,6 +6,7 @@
  */
 
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { mcpCommand } from './mcpCommand.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import * as cliConfig from '../../config/config.js';
@@ -13,18 +14,22 @@ import * as cliConfig from '../../config/config.js';
 describe('mcpCommand', () => {
   let mockContext: ReturnType<typeof createMockCommandContext>;
   let mockConfig: {
-    getToolRegistry: ReturnType<typeof vi.fn>;
-    getMcpServers: ReturnType<typeof vi.fn>;
-    getDiskMcpServers: ReturnType<typeof vi.fn>;
-    getMcpSettingsSourcesEnabled: ReturnType<typeof vi.fn>;
-    getBlockedMcpServers: ReturnType<typeof vi.fn>;
-    getPromptRegistry: ReturnType<typeof vi.fn>;
-    getMcpClientManager: ReturnType<typeof vi.fn>;
-    getResourceRegistry: ReturnType<typeof vi.fn>;
-    setUserInteractedWithMcp: ReturnType<typeof vi.fn>;
-    refreshMcpContext: ReturnType<typeof vi.fn>;
-    reloadManagedMcpServers: ReturnType<typeof vi.fn>;
-    getSessionArtifactProjectRoot: ReturnType<typeof vi.fn>;
+    getToolRegistry: ReturnType<typeof vi.fn<Procedure>>;
+    getMcpServers: ReturnType<typeof vi.fn<Procedure>>;
+    getDiskMcpServers: ReturnType<typeof vi.fn<Procedure>>;
+    getMcpSettingsSourcesEnabled: ReturnType<
+      typeof vi.fn<Procedure>
+    >;
+    getBlockedMcpServers: ReturnType<typeof vi.fn<Procedure>>;
+    getPromptRegistry: ReturnType<typeof vi.fn<Procedure>>;
+    getSessionMcpManager: ReturnType<typeof vi.fn<Procedure>>;
+    getResourceRegistry: ReturnType<typeof vi.fn<Procedure>>;
+    setUserInteractedWithMcp: ReturnType<typeof vi.fn<Procedure>>;
+    refreshMcpContext: ReturnType<typeof vi.fn<Procedure>>;
+    reloadManagedMcpServers: ReturnType<typeof vi.fn<Procedure>>;
+    getSessionArtifactProjectRoot: ReturnType<
+      typeof vi.fn<Procedure>
+    >;
   };
 
   beforeEach(() => {
@@ -43,7 +48,7 @@ describe('mcpCommand', () => {
         getAllPrompts: vi.fn().mockReturnValue([]),
         getPromptsByServer: vi.fn().mockReturnValue([]),
       }),
-      getMcpClientManager: vi.fn().mockImplementation(() => ({
+      getSessionMcpManager: vi.fn().mockImplementation(() => ({
         getBlockedMcpServers: vi.fn().mockReturnValue([]),
         getMcpServers: vi.fn().mockReturnValue({}),
         getLastError: vi.fn().mockReturnValue(undefined),

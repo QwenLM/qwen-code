@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -44,8 +44,9 @@ test.beforeEach(async ({ page }, testInfo) => {
         sessionId: `${workspace.id}-${index}`,
         workspaceCwd: workspace.cwd,
         displayName: `${workspace.id} session ${index + 1}`,
-        createdAt: new Date(2026, 0, 1, 0, index).toISOString(),
-        updatedAt: new Date(2026, 0, 1, 0, index).toISOString(),
+        // The preview widens to reveal the active session. Keep it first.
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 15 - index)).toISOString(),
+        updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 15 - index)).toISOString(),
         clientCount: 0,
         hasActivePrompt: false,
       })),

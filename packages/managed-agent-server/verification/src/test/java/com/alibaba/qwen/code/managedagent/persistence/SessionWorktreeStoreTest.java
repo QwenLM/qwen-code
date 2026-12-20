@@ -257,8 +257,7 @@ class SessionWorktreeStoreTest {
             assertThat(store.cleanup("tenant", "actor", workspace, id, "remove").operationId()).isEqualTo(removal.operationId());
             var execution = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new JdbcWorkspaceExecutionStore(jdbc, new DataSourceTransactionManager(jdbc.getDataSource())));
             var service = VerificationFixtures.configure(new com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService(store, execution,
-                    new ManagedAgentProperties(), org.mockito.Mockito.mock(ManagedAgentStore.class),
-                    org.mockito.Mockito.mock(com.alibaba.qwen.code.managedagent.session.HarnessCoordinator.class)));
+                    new ManagedAgentProperties(), org.mockito.Mockito.mock(ManagedAgentStore.class)));
             try {
                 service.drive(removal);
             } finally {

@@ -23,6 +23,18 @@ const mockQuery = vi.hoisted(() =>
   vi.fn<(params: QueryParams) => AsyncGenerator<QueryEvent, Terminal>>(),
 );
 const mockExecuteUserInput = vi.hoisted(() => vi.fn());
+const mockReportTelemetry = vi.hoisted(() => vi.fn());
+vi.mock('../../../../../core/src/utils/runLogger.js', () => ({
+  runLogger: {
+    log: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: (tag: string, fields?: Record<string, unknown>) => {
+      if (tag === '[timing]' && fields)
+        mockReportTelemetry(fields['event'], fields);
+    },
+  },
+}));
 
 vi.mock(
   '../../../../../core/src/core/agent-loop.js',
@@ -65,6 +77,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mockQuery.mockReset();
+  mockReportTelemetry.mockReset();
   mockExecuteUserInput
     .mockReset()
     .mockResolvedValue({ messages: [], shouldQuery: true });
@@ -86,6 +99,7 @@ function createRunnerConfig(
         getProjectTempDir: () => os.tmpdir(),
         getPlansDir: () => os.tmpdir(),
       },
+      noteGoalHumanInput: vi.fn(),
       getPermissionMode: () => 'acceptEdits',
       getModel: () => MODEL_KEY,
       getModelProviderManager: () => {
@@ -120,7 +134,6 @@ function createRunnerConfig(
     hookCoordinator: {
       fireBefore: vi.fn().mockResolvedValue(null),
       fireAfter: vi.fn().mockResolvedValue(null),
-      drainPendingAsyncContext: vi.fn().mockReturnValue(undefined),
       fireStopFailure: vi.fn().mockResolvedValue(undefined),
       dispose: vi.fn(),
     },
@@ -175,7 +188,14 @@ async function runTurn(
   return events;
 }
 
-describe('SessionQueryRunner turn timing', () => {
+type ReportCall = [string, Record<string, unknown>];
+// 事件名带品牌前缀（开源构建与商业构建不同），这里只认后缀。
+const callsFor = (suffix: string) =>
+  mockReportTelemetry.mock.calls.filter(
+    ([event]) => typeof event === 'string' && event.endsWith(suffix),
+  ) as ReportCall[];
+
+describe('SessionQueryRunner turn timing telemetry', () => {
   it('passes arbitrary features to the SDK input hook without firing it again in the loop', async () => {
     const { executeUserInput } = await vi.importActual<
       typeof import('../../../../../core/src/input/executor.js')
@@ -207,7 +227,7 @@ describe('SessionQueryRunner turn timing', () => {
     expect(params.skipBeforeHook).toBe(true);
   });
 
-  it('passes the submission timestamp to query() for a user prompt', async () => {
+  it('reports one started/finished pair and shares the timing with query()', async () => {
     mockExecuteUserInput.mockImplementation(
       async (inputs: Array<{ uuid: string }>) => ({
         messages: [
@@ -228,11 +248,28 @@ describe('SessionQueryRunner turn timing', () => {
     await runTurn(createRunnerConfig());
 
     expect(mockQuery).toHaveBeenCalledOnce();
+    const started = callsFor('turn_started');
+    const finished = callsFor('turn_finished');
+    expect(started).toHaveLength(1);
+    expect(finished).toHaveLength(1);
+    const [, payload] = finished[0]!;
+    expect(payload).toMatchObject({
+      outcome: 'completed',
+      trigger: 'user_prompt',
+      query_source: 'sdk',
+      timing_complete: true,
+    });
+    expect(payload['duration_ms']).toEqual(expect.any(Number));
+    expect(started[0]![1]['request_set_id']).toBe(payload['request_set_id']);
+    expect(JSON.parse(payload['phase_timing_json'] as string)).toMatchObject({
+      clock: 'submit_relative_monotonic_ms',
+    });
+
     const params = mockQuery.mock.calls[0]![0];
+    expect(params.requestPreparationTiming).toBeInstanceOf(
+      core.RequestPreparationTiming,
+    );
     expect(params.userMessageSubmittedAtMs).toEqual(expect.any(Number));
-    const snapshot = params.requestPreparationTiming!.turn.snapshot();
-    expect(snapshot.submittedAtMs).toBe(params.userMessageSubmittedAtMs);
-    expect(Object.isFrozen(snapshot)).toBe(true);
   });
 
   it('keeps continuations off the submission-timestamp path', async () => {
@@ -244,11 +281,21 @@ describe('SessionQueryRunner turn timing', () => {
     await runTurn(createRunnerConfig());
 
     expect(mockQuery).toHaveBeenCalledOnce();
+    const finished = callsFor('turn_finished');
+    expect(finished).toHaveLength(1);
+    expect(finished[0]![1]).toMatchObject({
+      outcome: 'completed',
+      trigger: 'continuation',
+    });
+
     const params = mockQuery.mock.calls[0]![0];
+    expect(params.requestPreparationTiming).toBeInstanceOf(
+      core.RequestPreparationTiming,
+    );
     expect(params.userMessageSubmittedAtMs).toBeUndefined();
   });
 
-  it('surfaces a cancelled turn as an error result', async () => {
+  it('reports a cancelled turn exactly once when the loop aborts', async () => {
     mockQuery.mockImplementation(async function* () {
       yield* [];
       throw Object.assign(new Error('aborted'), { name: 'AbortError' });
@@ -256,6 +303,10 @@ describe('SessionQueryRunner turn timing', () => {
 
     const events = await runTurn(createRunnerConfig());
 
+    expect(callsFor('turn_started')).toHaveLength(1);
+    const finished = callsFor('turn_finished');
+    expect(finished).toHaveLength(1);
+    expect(finished[0]![1]).toMatchObject({ outcome: 'cancelled' });
     expect(events.at(-1)).toMatchObject({ type: 'result', is_error: true });
   });
 });

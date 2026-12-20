@@ -10,6 +10,7 @@ import {
   expandMcpEnvVars,
   Storage,
   mcpServerKeyId,
+  runLogger,
   type McpServerRegistration,
   type McpServerKey,
   type McpServerGate,
@@ -55,7 +56,7 @@ export class EnterpriseMcpAdmin {
   async initialize(
     context: DaemonMcpContext,
     identity: EnterpriseIdentity,
-    onChanged: () => void,
+    onChanged: () => Promise<void>,
   ): Promise<void> {
     if (!identity.provider) return;
     if (!this.gateReady) {
@@ -82,7 +83,14 @@ export class EnterpriseMcpAdmin {
     identity.assertCurrent();
     if (identity.provider !== this.identity?.provider) {
       this.unsubscribe?.();
-      this.unsubscribe = identity.provider?.subscribeMcpChanges?.(onChanged);
+      this.unsubscribe = identity.provider?.subscribeMcpChanges?.(() => {
+        void onChanged().catch((error) =>
+          runLogger.warn(
+            '[daemon-mcp] enterprise refresh failed',
+            enterpriseMcpError(error),
+          ),
+        );
+      });
     }
   }
 

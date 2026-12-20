@@ -7,21 +7,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getGitWorkingTreeStatus,
+  type GitWorkingTreeStatus,
+} from '@qwen-code/qwen-code-core/utils/gitDiff.js';
+import {
   resolveBranchName,
   watchRepoBranch,
-  type GitWorkingTreeStatus,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/gitDirect.js';
 import type { WorkspaceEventPublisher } from './acp-session-bridge.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { WorkspaceGitState } from './workspace-git-state.js';
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/utils/gitDiff.js', () => ({
   getGitWorkingTreeStatus: vi.fn(),
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/gitDirect.js', () => ({
   resolveBranchName: vi.fn(),
   watchRepoBranch: vi.fn(),
 }));
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
   writeStderrLineSafe: vi.fn(),
 }));

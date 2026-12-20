@@ -769,6 +769,7 @@ function projectReadFileResultDisplay(
     switch (toolUseResult.type) {
       case 'text': {
         const { startLine, numLines, totalLines } = toolUseResult.file;
+        if (numLines === 0 && startLine > totalLines) return 'Read 0 lines';
         const endLine = startLine + numLines - 1;
         return startLine > 1 || endLine < totalLines
           ? `Read lines ${startLine}-${endLine} of ${totalLines}`

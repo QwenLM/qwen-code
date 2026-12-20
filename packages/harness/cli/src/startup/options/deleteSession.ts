@@ -13,7 +13,7 @@ import type { ConfiguredStartupContext } from '../startupContext.js';
 
 export async function runDeleteSessionOption(
   context: ConfiguredStartupContext,
-  _startupCoordinator: StartupCoordinator,
+  startupCoordinator: StartupCoordinator,
   sessionToDelete: string | undefined,
 ): Promise<never> {
   logRouteEntered(context, 'deleteSession');
@@ -21,6 +21,8 @@ export async function runDeleteSessionOption(
   if (!sessionToDelete) {
     writeToStderr('Error: --delete-session requires a session identifier.\n');
     return exitWithInputError(
+      config,
+      startupCoordinator,
       '--delete-session requires a session identifier',
       'gemini.deleteSession',
     );
@@ -29,6 +31,8 @@ export async function runDeleteSessionOption(
   const { deleteSession } = await import('../../utils/sessions.js');
   await deleteSession(config, sessionToDelete);
   return exitSuccessfully(
+    config,
+    startupCoordinator,
     'Deleted session successfully',
     'gemini.deleteSession',
   );

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.catalog;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionPolicyStore;
@@ -111,7 +112,7 @@ public class ManagedMcpManagementService {
 
     private JsonNode invoke(Supplier<Map<String, Object>> request) {
         try {
-            JsonNode result = json.valueToTree(request.get());
+            JsonNode result = json.valueToTree(HarnessClaimWait.awaiting(request));
             requireSnapshot(result);
             return result;
         } catch (HarnessHttpFailure refusal) {
@@ -123,7 +124,7 @@ public class ManagedMcpManagementService {
             }
             throw new ManagedAgentException(status.value(), code, "hosted_mcp_session_load_required".equals(code)
                     ? "Continue or recover the Session before managing MCP servers." : "MCP management was refused.");
-        } catch (HarnessFailure unavailable) {
+        } catch (HarnessFailure | HarnessClaimWait unavailable) {
             throw new ManagedAgentException(503, "managed_mcp_management_unavailable",
                     "The original MCP operation cannot be confirmed.");
         }

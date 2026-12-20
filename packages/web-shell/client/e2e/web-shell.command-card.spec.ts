@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -266,7 +266,9 @@ test('running shell renders snapshots and follows output until the reader scroll
   const daemon = await installMockDaemon(page, scenario);
   await page.goto('/session/test-session?language=zh-CN&theme=light');
   await daemon.sse.waitForConnection('test-session');
-  await page.getByRole('button', { name: /正在执行 运行命令/ }).click();
+  await page
+    .getByRole('button', { name: /正在执行.*long-running-check/ })
+    .click();
   const card = page.locator('[data-shell-command-card]');
   await expect(card).toBeVisible();
   await expect(card).toContainText('运行中');

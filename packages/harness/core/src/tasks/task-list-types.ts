@@ -18,7 +18,7 @@ export const TaskMetadataSchema = z.record(z.string(), z.unknown());
 export const TaskListItemSchema = z.object({
   businessInfo: z
     .object({
-      version: z.string(),
+      version: z.string().optional(),
       id: z.string().optional(),
       model_key: z.string().optional(),
     })

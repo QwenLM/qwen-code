@@ -12,7 +12,9 @@ import type {
 } from './DaemonTransport.js';
 import { DaemonTransportClosedError } from './DaemonTransport.js';
 import {
+  allocateSyntheticEventId,
   denormalizeAcpNotification,
+  permissionRequestToEvent,
   type JsonRpcNotification,
 } from './AcpEventDenormalizer.js';
 import {
@@ -57,6 +59,21 @@ const MAX_GENERATOR_QUEUE_SIZE = 256;
 /** Default timeout for the initialize handshake (ms). */
 const INIT_TIMEOUT_MS = 30_000;
 
+/** Options for {@link AcpWsTransport}. */
+export interface AcpWsTransportOptions {
+  /**
+   * Optional WebSocket subprotocol provider invoked before every connect
+   * attempt (for example, minting a single-use Managed Agent `/acp` ticket and
+   * returning `['qwen-ws', 'qwen-bearer.<ticket>']`).
+   */
+  getProtocols?: () => readonly string[] | Promise<readonly string[]>;
+  /**
+   * Optional handler for non-JSON-RPC Client-MCP frames (`mcp_registered`,
+   * `mcp_unregistered`, `mcp_message`, `mcp_error`) multiplexed on `/acp`.
+   */
+  onMcpFrame?: (frame: Record<string, unknown>) => void;
+}
+
 // ---------------------------------------------------------------------------
 // AcpWsTransport
 // ---------------------------------------------------------------------------
@@ -70,17 +87,15 @@ const INIT_TIMEOUT_MS = 30_000;
  * capabilities use REST discovery, with the initialize result retained only
  * as a fallback for ACP-only deployments.
  *
- * **Browser limitation**: The browser WebSocket API does not support
- * custom headers on the upgrade request. In Node (>=22), the token
- * is passed via an `Authorization` header. In browser environments,
- * the transport connects without auth headers — callers must rely on
- * token-less loopback access or a proxy that injects auth. A future
- * enhancement may use a subprotocol or query-param based token
- * exchange for browser contexts.
+ * **Browser authentication**: Because browser `WebSocket` cannot attach custom
+ * headers, callers in browser contexts can supply `options.getProtocols` (e.g.
+ * single-use Managed Agent ticket subprotocols `['qwen-ws', 'qwen-bearer.<ticket>']`
+ * or Daemon bearer subprotocols). Without it, browser connections omit auth headers.
  */
 export class AcpWsTransport implements DaemonTransport {
   private readonly wsUrl: string;
   private readonly token: string | undefined;
+  private readonly options: AcpWsTransportOptions | undefined;
 
   private ws: WebSocket | null = null;
   private _connected = false;
@@ -116,9 +131,11 @@ export class AcpWsTransport implements DaemonTransport {
     wsUrl: string,
     token?: string,
     restFetch?: typeof globalThis.fetch,
+    options?: AcpWsTransportOptions,
   ) {
     this.wsUrl = wsUrl;
     this.token = token;
+    this.options = options;
     // Resolve globalThis.fetch lazily so the transport still constructs in
     // environments where fetch only exists later (or is injected per call).
     this.restFetch =
@@ -127,6 +144,18 @@ export class AcpWsTransport implements DaemonTransport {
 
   get connected(): boolean {
     return this._connected && !this._disposed;
+  }
+
+  /**
+   * Send a non-JSON-RPC Client-MCP frame (`mcp_register`, `mcp_unregister`,
+   * `mcp_message`) over the active WebSocket connection.
+   */
+  sendMcpFrame(frame: Record<string, unknown>): boolean {
+    if (this._disposed || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.ws.send(JSON.stringify(frame));
+    return true;
   }
 
   async fetch(
@@ -258,7 +287,8 @@ export class AcpWsTransport implements DaemonTransport {
       });
     }
 
-    return synthesizeResponse(200, response.result);
+    const status = mapping.responseStatus ?? 200;
+    return synthesizeResponse(status, status === 204 ? null : response.result);
   }
 
   async *subscribeEvents(
@@ -338,6 +368,7 @@ export class AcpWsTransport implements DaemonTransport {
     genAbort.signal.addEventListener('abort', onAbort, { once: true });
 
     try {
+      opts.onEventStreamReady?.();
       while (!done && !this._disposed) {
         // Check if the generator was aborted (WS close).
         if (genAbort.signal.aborted) {
@@ -388,12 +419,17 @@ export class AcpWsTransport implements DaemonTransport {
 
     // Close the WebSocket.
     if (this.ws) {
+      const ws = this.ws;
+      this.ws = null;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
       try {
-        this.ws.close(1000, 'transport disposed');
+        ws.close(1000, 'transport disposed');
       } catch {
         /* already closed */
       }
-      this.ws = null;
     }
   }
 
@@ -416,18 +452,45 @@ export class AcpWsTransport implements DaemonTransport {
   }
 
   private async connect(): Promise<void> {
+    let customProtocols: readonly string[] | undefined;
+    if (this.options?.getProtocols) {
+      let protocolTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        customProtocols = await Promise.race([
+          Promise.resolve(this.options.getProtocols()),
+          new Promise<never>((_resolve, reject) => {
+            protocolTimer = setTimeout(() => {
+              reject(
+                new DaemonTransportClosedError(
+                  `WebSocket protocol resolution timed out after ${INIT_TIMEOUT_MS}ms`,
+                ),
+              );
+            }, INIT_TIMEOUT_MS);
+          }),
+        ]);
+      } finally {
+        if (protocolTimer !== undefined) {
+          clearTimeout(protocolTimer);
+        }
+      }
+    }
+    if (this._disposed) {
+      throw new DaemonTransportClosedError();
+    }
+
     return new Promise<void>((resolveConnect, rejectConnect) => {
-      // Pass token via Authorization header on the upgrade request.
-      // Node >=22 supports an options object as the second argument:
-      //   new WebSocket(url, { headers: { ... } })
-      // The browser WebSocket API does NOT support custom headers —
-      // in browser environments we connect without auth and rely on
-      // loopback/proxy auth (see class JSDoc).
+      // Subprotocol auth works identically in browsers and Node (e.g. Managed
+      // Agent single-use tickets `['qwen-ws', 'qwen-bearer.<ticket>']`).
+      // Otherwise in Node >=22 we pass `Authorization: Bearer <token>` on the
+      // upgrade request; in browsers without `getProtocols`, connect without
+      // custom headers.
       const isBrowser =
         typeof globalThis.window !== 'undefined' &&
         typeof globalThis.window.document !== 'undefined';
       let ws: WebSocket;
-      if (isBrowser || !this.token) {
+      if (customProtocols && customProtocols.length > 0) {
+        ws = new WebSocket(this.wsUrl, [...customProtocols]);
+      } else if (isBrowser || !this.token) {
         ws = new WebSocket(this.wsUrl);
       } else {
         // Node: cast through unknown because DOM typings only declare
@@ -440,10 +503,31 @@ export class AcpWsTransport implements DaemonTransport {
         });
       }
       this.ws = ws;
+      let initId: number | undefined;
+      const detachSocket = (reason: string) => {
+        if (initId !== undefined) {
+          this.pending.delete(initId);
+          initId = undefined;
+        }
+        if (this.ws === ws) {
+          this._connected = false;
+          this.ws = null;
+        }
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try {
+          ws.close(1000, reason);
+        } catch {
+          /* already closed */
+        }
+      };
 
       // Timeout for the initialize handshake.
       const initTimeout = setTimeout(() => {
-        ws.close(1002, 'Initialize timeout');
+        if (this.ws !== ws) return;
+        detachSocket('Initialize timeout');
         rejectConnect(
           new DaemonTransportClosedError(
             `WebSocket initialize timed out after ${INIT_TIMEOUT_MS}ms`,
@@ -452,9 +536,10 @@ export class AcpWsTransport implements DaemonTransport {
       }, INIT_TIMEOUT_MS);
 
       ws.onopen = () => {
+        if (this.ws !== ws) return;
         this._connected = true;
         // Send initialize request.
-        const initId = this.nextId++;
+        initId = this.nextId++;
         const initReq: JsonRpcRequest = {
           jsonrpc: '2.0',
           id: initId,
@@ -466,11 +551,23 @@ export class AcpWsTransport implements DaemonTransport {
         this.pending.set(initId, {
           resolve: (response) => {
             clearTimeout(initTimeout);
+            initId = undefined;
+            if (this.ws !== ws) return;
+            if (response.error) {
+              detachSocket('Initialize failed');
+              rejectConnect(
+                new DaemonTransportClosedError(
+                  `WebSocket initialize failed: ${response.error.message}`,
+                ),
+              );
+              return;
+            }
             this.initResult = response.result;
             resolveConnect();
           },
           reject: (err) => {
             clearTimeout(initTimeout);
+            initId = undefined;
             rejectConnect(err);
           },
         });
@@ -478,6 +575,7 @@ export class AcpWsTransport implements DaemonTransport {
       };
 
       ws.onmessage = (event) => {
+        if (this.ws !== ws) return;
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(
@@ -487,8 +585,28 @@ export class AcpWsTransport implements DaemonTransport {
           return; // ignore non-JSON messages
         }
 
-        // JSON-RPC response (has `id` field).
-        if ('id' in msg && typeof msg['id'] === 'number') {
+        // Non-JSON-RPC Client-MCP frames multiplexed over `/acp` WebSocket.
+        if (
+          !('jsonrpc' in msg) &&
+          typeof msg['type'] === 'string' &&
+          msg['type'].startsWith('mcp_')
+        ) {
+          if (this.options?.onMcpFrame) {
+            try {
+              this.options.onMcpFrame(msg);
+            } catch {
+              /* swallow listener errors */
+            }
+          }
+          return;
+        }
+
+        // JSON-RPC response (has numeric `id` field and no `method`).
+        if (
+          'id' in msg &&
+          typeof msg['id'] === 'number' &&
+          typeof msg['method'] !== 'string'
+        ) {
           const pending = this.pending.get(msg['id'] as number);
           if (pending) {
             this.pending.delete(msg['id'] as number);
@@ -497,8 +615,30 @@ export class AcpWsTransport implements DaemonTransport {
           return;
         }
 
+        // Agent→client permission request (has `method: 'session/request_permission'`).
+        if (
+          msg['method'] === 'session/request_permission' &&
+          msg['jsonrpc'] === '2.0'
+        ) {
+          const daemonEvent = permissionRequestToEvent(
+            msg,
+            allocateSyntheticEventId(),
+          );
+          if (daemonEvent) {
+            for (const listener of this.notificationListeners) {
+              try {
+                listener(daemonEvent);
+              } catch {
+                /* swallow listener errors */
+              }
+            }
+          }
+          return;
+        }
+
         // JSON-RPC notification (no `id` field, has `method`).
         if (
+          !('id' in msg) &&
           'method' in msg &&
           typeof msg['method'] === 'string' &&
           msg['jsonrpc'] === '2.0'
@@ -518,11 +658,13 @@ export class AcpWsTransport implements DaemonTransport {
       };
 
       ws.onerror = () => {
+        if (this.ws !== ws) return;
         // Node WebSocket may only fire 'error' without 'close' on
         // connection refused / unreachable. Reject the connect
         // promise so the caller doesn't hang forever.
         if (!this._connected) {
           clearTimeout(initTimeout);
+          detachSocket('Connection failed');
           rejectConnect(
             new DaemonTransportClosedError('WebSocket connection failed'),
           );
@@ -531,6 +673,7 @@ export class AcpWsTransport implements DaemonTransport {
 
       ws.onclose = (event) => {
         clearTimeout(initTimeout);
+        if (this.ws !== ws) return;
         this._connected = false;
         this.ws = null;
         this.initPromise = undefined;

@@ -30,7 +30,10 @@
  */
 
 export { AcpHttpTransport } from './AcpHttpTransport.js';
-export { AcpWsTransport } from './AcpWsTransport.js';
+export {
+  AcpWsTransport,
+  type AcpWsTransportOptions,
+} from './AcpWsTransport.js';
 export {
   AutoReconnectTransport,
   type TransportFactory,

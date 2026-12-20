@@ -359,6 +359,7 @@ it('does not turn a disappeared unseeded transcript into an empty writer and rel
 
 it('rereads an invalidated seed with the same admission while another attempt waits', async () => {
   const { options, data, attempt } = await createColdResumeFixture();
+  await Promise.all(Array.from({ length: 3 }, () => startAttempt()));
   await fs.appendFile(
     options.filePath,
     JSON.stringify(persisted(user('concurrent', 'concurrent'), 'first')) + '\n',
@@ -404,6 +405,7 @@ it('rereads an invalidated seed with the same admission while another attempt wa
 
 it('fails final validation without publishing prepared data and releases a waiting attempt', async () => {
   const { options, data, attempt } = await createColdResumeFixture();
+  await Promise.all(Array.from({ length: 3 }, () => startAttempt()));
   await fs.appendFile(
     options.filePath,
     JSON.stringify(persisted(user('concurrent', 'concurrent'), 'first')) + '\n',

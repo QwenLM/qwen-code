@@ -59,7 +59,7 @@ describe('useAtCompletion', () => {
       })),
       getEnableRecursiveFileSearch: () => true,
       getFileFilteringEnableFuzzySearch: () => true,
-      getMcpClientManager: vi.fn().mockReturnValue({
+      getSessionMcpManager: vi.fn().mockReturnValue({
         getResources: () => [],
       }),
     } as unknown as Config;
@@ -213,7 +213,7 @@ describe('useAtCompletion', () => {
   describe('MCP resource suggestions', () => {
     // skip: 现存失败
     it.skip('should include MCP resources in the suggestion list using fuzzy matching', async () => {
-      mockConfig.getMcpClientManager = vi.fn().mockReturnValue({
+      mockConfig.getSessionMcpManager = vi.fn().mockReturnValue({
         getResources: () => [
           {
             serverName: 'server-1',
@@ -468,7 +468,7 @@ describe('useAtCompletion', () => {
         })),
         getEnableRecursiveFileSearch: () => true,
         getFileFilteringEnableFuzzySearch: () => true,
-        getMcpClientManager: vi.fn().mockReturnValue({
+        getSessionMcpManager: vi.fn().mockReturnValue({
           getResources: () => [],
         }),
       } as unknown as Config;

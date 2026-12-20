@@ -47,6 +47,7 @@ it.each(
   async (scenario) => {
     const fixture = await createProviderHttpFixture();
     const { config, manager, requests } = fixture;
+    let permission: { mockRestore(): void } | undefined;
     try {
       const parentSelection = scenario.noParent
         ? undefined
@@ -70,6 +71,10 @@ it.each(
           ? { [RESOLVED_AGENT_REASONING]: scenario.reasoning }
           : {}),
       };
+      // The fixture Config is never initialized, so it has no session permission manager.
+      permission = vi.spyOn(config, 'permission', 'get').mockReturnValue({
+        releaseAutoClassifier: vi.fn(),
+      } as unknown as NonNullable<typeof config.permission>);
       const context = { config } as AgentLoopContext;
       const model = await resolveAgentModel(
         context,
@@ -111,6 +116,7 @@ it.each(
       expect(host.mock.calls[0][5]).toMatchObject({ resolvedModel: model });
       expect(manager.getMainModelKey()).toBe('fixture/model-a');
     } finally {
+      permission?.mockRestore();
       await fixture.dispose();
     }
   },

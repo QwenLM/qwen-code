@@ -87,6 +87,29 @@ function goalCardRecord(
 }
 
 describe('createTranscriptReplayMachine', () => {
+  it.each(['user', undefined, 'unknown'])(
+    'replays only explicit user cancellation from turn_result (%s)',
+    (cancelReason) => {
+      const item = record('cancelled', 'system', {
+        subtype: 'turn_result',
+        systemPayload: {
+          state: 'cancelled',
+          promptId: 'p1',
+          startedAt: 100,
+          cancelledAt: 125,
+          cancelReason,
+        },
+      });
+      const [update] = updates(createTranscriptReplayMachine(), item);
+      expect(update?._meta?.['promptCancelled']).toEqual({
+        promptId: 'p1',
+        cancelledAt: 125,
+        elapsedMs: 25,
+        ...(cancelReason === 'user' ? { reason: 'user' } : {}),
+      });
+    },
+  );
+
   it('replays exported artifact descriptors with the slash command result', () => {
     const sessionArtifacts = [
       {
@@ -2998,6 +3021,23 @@ describe('ui_telemetry timing frames', () => {
     expect(projectedWith).toEqual(projectedWithout);
     expect(withTelemetry.snapshot()).toEqual(withoutTelemetry.snapshot());
   });
+
+  it.each([EVENT_API_RESPONSE, EVENT_API_ERROR])(
+    'keeps classifier stats out of request timing frames for %s',
+    (eventName) => {
+      expect(
+        updates(
+          timingMachine(),
+          telemetry('classifier-timing', {
+            ...API_RESPONSE_EVENT,
+            'event.name': eventName,
+            call_id: 'tool-call',
+            permission_classifier: true,
+          }),
+        ),
+      ).toEqual([]);
+    },
+  );
 
   it('projects a model request as an inert empty-text frame', () => {
     const projected = updates(

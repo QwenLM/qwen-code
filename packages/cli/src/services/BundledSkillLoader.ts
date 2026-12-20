@@ -6,13 +6,15 @@
 
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
-  createDebugLogger,
-  appendToLastTextPart,
-  buildSkillLlmContent,
   getTurnSkillSnapshot,
   getSkillSource,
+} from '@qwen-code/qwen-code-core/skills/turn-skill-snapshot.js';
+import {
+  buildSkillLlmContent,
   applySkillSideEffects,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/skill-utils.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { appendToLastTextPart } from '@qwen-code/qwen-code-core/utils/partUtils.js';
 import { dirname } from 'node:path';
 import type { ICommandLoader } from './types.js';
 import type {
@@ -96,7 +98,6 @@ export class BundledSkillLoader implements ICommandLoader {
         skillDetail: {
           name: skill.name,
           description: skill.description,
-          body: skill.body,
           level: skill.level,
         },
         action: async (context, _args): Promise<SlashCommandActionReturn> => {
@@ -161,6 +162,8 @@ export class BundledSkillLoader implements ICommandLoader {
           const skillPrompt = buildSkillLlmContent(
             dirname(selected.filePath),
             body,
+            selected,
+            this.config,
           );
 
           // Write the arguments down before the model gets a say in them. A

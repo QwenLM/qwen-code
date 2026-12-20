@@ -88,10 +88,20 @@ export interface ConvertMessagesOptions {
 const SYNTHETIC_TOOL_RESULT_PLACEHOLDER =
   'Error: tool execution was interrupted (stream truncated)';
 
+const MAX_BREAKDOWN = 5;
+
+/** 各协议都拒绝空工具名；出站副本改用占位名，调用与其错误结果保持配对。 */
+export const MISSING_TOOL_NAME = 'tool_name_missing';
+
+function hasToolName(name: unknown): name is string {
+  return typeof name === 'string' && name.trim().length > 0;
+}
+
 /**
  * 单次遍历修复标准工具调用及紧随其后的独立工具结果。
  * 跨轮复用的调用 ID 生成唯一后缀，同轮重复调用和孤立结果仅保留首个匹配。
  * 缺失结果补为中断错误消息，不修改用户正文或创建虚构用户轮次。
+ * 无名调用改用占位名，不删除调用或结果。
  */
 export function ensureToolResultPairing(
   messages: readonly ModelStreamMessage[],
@@ -99,6 +109,7 @@ export function ensureToolResultPairing(
   const result: ModelStreamMessage[] = [];
   const allSeenToolUseIds = new Set<string>();
   const rewriteStates = new Map<string, ToolUseIdRewriteState>();
+  const namelessIds: string[] = [];
 
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
@@ -128,7 +139,11 @@ export function ensureToolResultPairing(
         : call.id;
       emittedIds.set(call.id, id);
       allSeenToolUseIds.add(id);
-      toolCalls.push(id === call.id ? call : { ...call, id });
+      const name = hasToolName(call.name) ? call.name : MISSING_TOOL_NAME;
+      if (name !== call.name) namelessIds.push(call.id);
+      toolCalls.push(
+        id === call.id && name === call.name ? call : { ...call, id, name },
+      );
     }
     result.push(msg.toolCalls ? { ...msg, toolCalls } : msg);
 
@@ -163,6 +178,7 @@ export function ensureToolResultPairing(
     result.push(...toolResults);
   }
   logToolUseIdRewrites(rewriteStates);
+  logNamelessToolCalls(namelessIds);
   return result;
 }
 
@@ -218,7 +234,6 @@ function logToolUseIdRewrites(
 ): void {
   if (rewriteStates.size === 0) return;
 
-  const MAX_BREAKDOWN = 5;
   let total = 0;
   const breakdown: string[] = [];
   for (const [id, { count }] of rewriteStates) {
@@ -231,6 +246,16 @@ function logToolUseIdRewrites(
     `[RequestConverter] Rewrote ${total} tool_use id(s) reused across turns to keep tool history intact ` +
       `(${breakdown.join(', ')}${elided}); ` +
       `upstream should return globally unique tool_call ids`,
+  );
+}
+
+function logNamelessToolCalls(ids: readonly string[]): void {
+  if (ids.length === 0) return;
+
+  const elided = ids.length > MAX_BREAKDOWN ? ', …' : '';
+  runLogger.warn(
+    `[RequestConverter] Sent ${ids.length} nameless tool_use block(s) as '${MISSING_TOOL_NAME}' ` +
+      `(${ids.slice(0, MAX_BREAKDOWN).join(', ')}${elided})`,
   );
 }
 
@@ -418,7 +443,9 @@ function convertAssistantMessage(
       case 'tool_use':
         toolCalls.push({
           id: block.id,
-          name: sanitizeToolName(block.name),
+          ...(block.callId !== undefined ? { callId: block.callId } : {}),
+          // 无名调用留空，由 ensureToolResultPairing 统一改用占位名并记录。
+          name: hasToolName(block.name) ? sanitizeToolName(block.name) : '',
           arguments: replayableToolArguments(
             block.inputJson,
             block.input,

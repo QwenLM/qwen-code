@@ -756,11 +756,15 @@ export async function loadSkillsFromCommandsDir(
           );
           return null;
         }
-        return loadSkillFromFile(
+        const skill = await loadSkillFromFile(
           filePath,
           derived.identity,
           derived.displayBase,
         );
+        const separator = derived.identity.indexOf(':');
+        if (skill && separator !== -1)
+          skill.unqualifiedName = derived.identity.slice(separator + 1);
+        return skill;
       }),
     );
 

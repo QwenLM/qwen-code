@@ -48,6 +48,7 @@ export function splitAssistantMessage(
     capturedMcpIdentities?: Map<string, McpInfo>;
     interrupted: boolean;
     includeEmpty: boolean;
+    assistantBlockUuids: ReadonlyMap<number, string>;
     streamedToolAssistantMessages?: ReadonlyMap<string, AssistantMessage>;
   },
 ): AssistantMessage[] {
@@ -98,6 +99,7 @@ export function splitAssistantMessage(
         identities,
         usage,
         options.responseGroupId,
+        options.assistantBlockUuids.get(index),
       );
     }
     if (options.interrupted) assistant.partialStreamIndex = index;

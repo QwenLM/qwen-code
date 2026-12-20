@@ -88,23 +88,48 @@ describe.each<Protocol>(['openai', 'openai-responses', 'anthropic'])(
   },
 );
 
+it('上游拒绝 developer 角色时连接检查返回该错误', async () => {
+  const h = await harness('openai-responses', { rejectDeveloper: true });
+
+  await expect(
+    checkCustomProviderConnection(h.runtime, new SettingsService()),
+  ).rejects.toMatchObject({ status: 400, code: 'unsupported_role' });
+});
+
 async function harness(
   protocol: Protocol,
-  options: { thinking?: boolean; truncate?: boolean; status?: number } = {},
+  options: {
+    thinking?: boolean;
+    truncate?: boolean;
+    status?: number;
+    rejectDeveloper?: boolean;
+  } = {},
 ) {
   const requests: Array<Record<string, unknown>> = [];
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
-    requests.push(JSON.parse(raw));
-    if (options.status) {
-      res.writeHead(options.status, { 'Content-Type': 'application/json' });
+    const body = JSON.parse(raw) as Record<string, unknown>;
+    requests.push(body);
+    const developerRejected =
+      options.rejectDeveloper &&
+      Array.isArray(body['input']) &&
+      body['input'].some((item: { role?: string }) => item.role === 'developer');
+    if (options.status || developerRejected) {
+      res.writeHead(options.status ?? 400, {
+        'Content-Type': 'application/json',
+      });
       res.end(
         JSON.stringify({
-          error: {
-            code: 'invalid_output_budget',
-            message: 'Output budget must be at least 32',
-          },
+          error: developerRejected
+            ? {
+                code: 'unsupported_role',
+                message: 'Developer role is unsupported',
+              }
+            : {
+                code: 'invalid_output_budget',
+                message: 'Output budget must be at least 32',
+              },
         }),
       );
       return;

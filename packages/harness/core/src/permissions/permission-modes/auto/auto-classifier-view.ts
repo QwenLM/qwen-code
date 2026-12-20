@@ -87,7 +87,7 @@ export class AutoClassifierView
     );
 
     // Every result below preserves ask.extra, including failures and the
-    // circuit breaker. Keep the guarded check on this path, never on session state.
+    // circuit breaker. Keep telemetry on this check, never on session state.
     ask = {
       ...ask,
       extra: {

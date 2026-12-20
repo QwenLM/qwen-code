@@ -200,6 +200,8 @@
         "../packages/channels/generic-webhook/src/index.ts"
       ],
       "@qwen-code/network-policy": ["../packages/network-policy/src/index.ts"],
+      "@qwen-code/serve/*": ["../packages/serve/src/*"],
+      "@qwen-code/settings/*": ["../packages/settings/src/*"],
       "@qwen-code/channel-qqbot": ["../packages/channels/qqbot/src/index.ts"],
       "@qwen-code/channel-github": ["../packages/channels/github/src/index.ts"],
       "@qwen-code/channel-gitlab": ["../packages/channels/gitlab/src/index.ts"],
@@ -212,5 +214,9 @@
       "@lydell/node-pty": ["../node_modules/@lydell/node-pty/node-pty.d.ts"]
     }
   },
-  "include": ["**/*.ts", "**/*.tsx"]
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    "../packages/web-shell/client/vite-env.d.ts"
+  ]
 }

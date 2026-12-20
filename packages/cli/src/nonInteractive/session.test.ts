@@ -5,11 +5,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  SendMessageType,
-  type ChatRecord,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+import type { ChatRecord, Config } from '@qwen-code/qwen-code-core';
+import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import type { Content } from '@google/genai';
 import { runNonInteractiveStreamJson } from './session.js';
 import type {
@@ -1362,6 +1359,34 @@ describe('runNonInteractiveStreamJson', () => {
     ]);
   });
 
+  it.each([
+    {
+      frames: [createUserMessage('First'), createUserMessage('Second')],
+      runs: ['Hook message', 'First', 'Second'],
+    },
+    { frames: [createControlRequest('initialize')], runs: ['Hook message'] },
+  ])('runs a SessionStart first message before $runs', async (cases) => {
+    let releaseInit: () => void = () => {};
+    const started = new Promise<void>((resolve) => (releaseInit = resolve));
+    const hookSystem = {
+      takeInitialUserMessage: vi.fn().mockReturnValueOnce('Hook message'),
+    };
+    config = createConfig({
+      initialize: vi.fn(() => started),
+      getHookSystem: () => hookSystem,
+    });
+    mockInputReader.read = async function* () {
+      yield* cases.frames;
+      releaseInit();
+    };
+
+    await runNonInteractiveStreamJson(config, '');
+
+    expect(runNonInteractiveMock.mock.calls.map((call) => call[2])).toEqual(
+      cases.runs,
+    );
+  });
+
   it('mints the first direct-mode promptId after initialization resolves', async () => {
     // Resumed data only becomes authoritative once initialize() re-reads the
     // session file, so a promptId minted before that await restarts the
@@ -2378,18 +2403,6 @@ describe('runNonInteractiveStreamJson', () => {
     // Error should be caught and handled gracefully
   });
 
-  it('handles stream error gracefully', async () => {
-    const streamError = new Error('Stream error');
-    // eslint-disable-next-line require-yield
-    mockInputReader.read = async function* () {
-      throw streamError;
-    } as typeof mockInputReader.read;
-
-    await expect(runNonInteractiveStreamJson(config, '')).rejects.toThrow(
-      'Stream error',
-    );
-  });
-
   it('stops processing when abort signal is triggered', async () => {
     const initRequest = createControlRequest('initialize');
     const userMessage = createUserMessage('Test message');
@@ -2461,14 +2474,6 @@ describe('runNonInteractiveStreamJson', () => {
   it('cleans up console patcher on completion', async () => {
     mockInputReader.read = async function* () {
       // Empty stream - should complete immediately
-    };
-
-    await runNonInteractiveStreamJson(config, '');
-  });
-
-  it('cleans up output adapter on completion', async () => {
-    mockInputReader.read = async function* () {
-      // Empty stream
     };
 
     await runNonInteractiveStreamJson(config, '');

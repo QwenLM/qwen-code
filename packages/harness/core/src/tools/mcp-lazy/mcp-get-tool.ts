@@ -8,7 +8,7 @@
 import type { Config } from '../../config/config.js';
 import { defineDeclarativeTool } from '../define-tool.js';
 import { Kind } from '../tools.js';
-
+import { lazyMcpTargetTelemetry } from './telemetry.js';
 import { MCP_GET_TOOL_NAME } from './constants.js';
 import { normalizeMcpMarketplaceMetadata } from '@qwen-code/resource';
 
@@ -60,11 +60,17 @@ export const McpGetTool = defineDeclarativeTool<
     return null;
   },
   execute: async (params, ctx, config) => {
-    const manager = config.getMcpClientManager();
+    const manager = config.getSessionMcpManager();
     if (!manager) {
       return {
         llmContent: `Error: MCP client manager unavailable.`,
         returnDisplay: 'MCP client manager unavailable.',
+        data: {
+          mcp_operation: 'get',
+          mcp_invocation_path: 'lazy',
+          mcp_operation_outcome: 'manager_unavailable',
+          mcp_target_tool_name: params.toolName,
+        },
       };
     }
     const entry = manager.getLazyDiscoveredMcpToolByQualifiedName(
@@ -82,6 +88,12 @@ export const McpGetTool = defineDeclarativeTool<
       return {
         llmContent: `Error: MCP tool "${params.toolName}" not found.${suggestText}`,
         returnDisplay: `MCP tool "${params.toolName}" not found.`,
+        data: {
+          mcp_operation: 'get',
+          mcp_invocation_path: 'lazy',
+          mcp_operation_outcome: 'target_not_found',
+          mcp_target_tool_name: params.toolName,
+        },
       };
     }
     // 查询单个目标时沿用它的初始化身份；读取 schema 不等于激活所属插件。
@@ -102,6 +114,12 @@ export const McpGetTool = defineDeclarativeTool<
     return {
       llmContent: JSON.stringify(payload),
       returnDisplay: `Loaded schema for ${entry.qualifiedName}.`,
+      data: {
+        mcp_operation: 'get',
+        mcp_invocation_path: 'lazy',
+        mcp_operation_outcome: 'success',
+        ...lazyMcpTargetTelemetry(entry),
+      },
     };
   },
 });

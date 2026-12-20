@@ -40,21 +40,31 @@ function isFileDescriptor(value: unknown): value is number {
 
 function resetFsMocks(): void {
   const actual = mocks.actualFs!;
-  mocks.writeFileSync.mockReset().mockImplementation((...args) =>
-    Reflect.apply(actual.writeFileSync, actual, args),
-  );
-  mocks.fsyncSync.mockReset().mockImplementation((...args) =>
-    Reflect.apply(actual.fsyncSync, actual, args),
-  );
-  mocks.closeSync.mockReset().mockImplementation((...args) =>
-    Reflect.apply(actual.closeSync, actual, args),
-  );
-  mocks.renameSync.mockReset().mockImplementation((...args) =>
-    Reflect.apply(actual.renameSync, actual, args),
-  );
-  mocks.lstatSync.mockReset().mockImplementation((...args) =>
-    Reflect.apply(actual.lstatSync, actual, args),
-  );
+  mocks.writeFileSync
+    .mockReset()
+    .mockImplementation((...args) =>
+      Reflect.apply(actual.writeFileSync, actual, args),
+    );
+  mocks.fsyncSync
+    .mockReset()
+    .mockImplementation((...args) =>
+      Reflect.apply(actual.fsyncSync, actual, args),
+    );
+  mocks.closeSync
+    .mockReset()
+    .mockImplementation((...args) =>
+      Reflect.apply(actual.closeSync, actual, args),
+    );
+  mocks.renameSync
+    .mockReset()
+    .mockImplementation((...args) =>
+      Reflect.apply(actual.renameSync, actual, args),
+    );
+  mocks.lstatSync
+    .mockReset()
+    .mockImplementation((...args) =>
+      Reflect.apply(actual.lstatSync, actual, args),
+    );
 }
 
 describe('settings persistence', () => {
@@ -63,7 +73,9 @@ describe('settings persistence', () => {
 
   beforeEach(() => {
     resetFsMocks();
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'resource-settings-write-'));
+    tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'resource-settings-write-'),
+    );
     settingsPath = path.join(tempDir, 'settings.json');
   });
 
@@ -101,6 +113,27 @@ describe('settings persistence', () => {
     expect(fs.existsSync(settingsPath)).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'shares the ordinary write lock across a settings symlink and its target',
+    () => {
+      fs.writeFileSync(settingsPath, '{}');
+      const alias = path.join(tempDir, 'alias.json');
+      fs.symlinkSync(settingsPath, alias);
+      const result = mutateSettingsFile(alias, (latest) => {
+        expect(() => mutateSettingsFile(settingsPath, () => true)).toThrow(
+          'Reentrant',
+        );
+        latest['throughAlias'] = true;
+        return true;
+      });
+      expect(result.changed).toBe(true);
+      expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true);
+      expect(JSON.parse(fs.readFileSync(settingsPath, 'utf8'))).toEqual({
+        throughAlias: true,
+      });
+    },
+  );
+
   it('invalidates a cached source when a mutation cannot parse the file', () => {
     fs.writeFileSync(settingsPath, '{"value":1}\n');
     const source = new SettingsFileSource(settingsPath);
@@ -126,7 +159,9 @@ describe('settings persistence', () => {
     });
 
     expect(fs.lstatSync(settingsPath).isSymbolicLink()).toBe(true);
-    expect(JSON.parse(fs.readFileSync(targetPath, 'utf8'))).toEqual({ value: 2 });
+    expect(JSON.parse(fs.readFileSync(targetPath, 'utf8'))).toEqual({
+      value: 2,
+    });
   });
 
   it.each([

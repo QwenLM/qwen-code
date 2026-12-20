@@ -33,6 +33,7 @@ const baseParams: ConfigParameters = {
   userMemory: '',
   sessionId: 'mcp-source-test',
   model: 'qwen-max',
+  usageStatisticsEnabled: false,
 };
 
 describe('Config MCP source buckets', () => {

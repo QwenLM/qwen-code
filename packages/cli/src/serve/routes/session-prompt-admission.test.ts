@@ -24,7 +24,7 @@ import {
   registerChannelWorkerPromptAuthorization,
   revokeChannelWorkerPromptAuthorization,
 } from '../channel-worker-prompt-authorization.js';
-import { CHANNEL_DELIVERY_IPC_TIMEOUT_MS } from '../../runtime/channel-delivery-ipc.js';
+import { CHANNEL_DELIVERY_IPC_TIMEOUT_MS } from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
 import { bindSessionPrsFromPromptCommand } from './session-pr-backfill.js';
@@ -299,6 +299,22 @@ describe('classifyPromptRequest', () => {
     },
   );
 
+  it('removes the history-recording opt-out from the forwarded request', () => {
+    const prompt = [{ type: 'text', text: 'machine command' }];
+    const body = { prompt, suppressInputHistory: true };
+    const { classification, forwardedBody } = classifyPromptRequest(
+      body,
+      runtime,
+    );
+
+    expect(classification).toEqual({
+      channelPrompt: false,
+      requestedChannelPrompt: false,
+    });
+    expect(forwardedBody).toEqual({ prompt });
+    expect(body).toHaveProperty('suppressInputHistory', true);
+  });
+
   it('drops a display text that is not a string, even from the worker', () => {
     registerChannelWorkerPromptAuthorization('worker-token', '/ws');
     const { classification } = classifyPromptRequest(
@@ -368,6 +384,32 @@ describe('classifyPromptRequest', () => {
 });
 
 describe('admitSessionPrompt', () => {
+  it('isolates a private CI receipt from copied client keys and other workspaces', () => {
+    const { runtime, calls } = fakeRuntime();
+    const input = {
+      runtime,
+      sessionId: freshSessionId(),
+      prompt: [{ type: 'text', text: 'failure' }],
+      request: {},
+      classification: { channelPrompt: true, requestedChannelPrompt: true },
+      idempotencyKey: `pr-ci:${'a'.repeat(64)}`,
+    };
+    admitSessionPrompt(deps, { ...input, classification: plain });
+    const first = admitSessionPrompt(deps, input);
+    expect(first.deduplicated).toBe(false);
+    expect(admitSessionPrompt(deps, input)).toMatchObject({
+      deduplicated: true,
+      promptId: first.promptId,
+    });
+    expect(
+      admitSessionPrompt(deps, {
+        ...input,
+        runtime: { ...runtime, workspaceCwd: '/another' },
+      }).deduplicated,
+    ).toBe(false);
+    expect(calls).toHaveLength(3);
+  });
+
   it('admits a prompt and dedupes a repeated key into the first admission', () => {
     const { runtime, calls } = fakeRuntime();
     const sessionId = freshSessionId();
@@ -491,39 +533,48 @@ describe('admitSessionPrompt', () => {
     expect(mockBind).not.toHaveBeenCalled();
   });
 
-  it('forgets the key of a prompt rejected before admission, keeps that of a failed turn', async () => {
-    const sessionId = freshSessionId();
-    let admit = false;
-    const { runtime } = fakeRuntime({
-      sendPrompt: (_id, _request, _signal, context) => {
-        if (admit) context.onPromptAdmitted?.();
-        return Promise.reject(new Error('nope'));
-      },
-    });
-    const input = {
-      runtime,
-      sessionId,
-      prompt: [{ type: 'text', text: 'hi' }],
-      request: {},
-      classification: plain,
-      idempotencyKey: 'event-1',
-    };
+  it.each([
+    { classification: plain, idempotencyKey: 'event-1' },
+    {
+      classification: { channelPrompt: true, requestedChannelPrompt: true },
+      idempotencyKey: `pr-ci:${'b'.repeat(64)}`,
+    },
+  ])(
+    'forgets the key of a prompt rejected before admission, keeps that of a failed turn %#',
+    async ({ classification, idempotencyKey }) => {
+      const sessionId = freshSessionId();
+      let admit = false;
+      const { runtime } = fakeRuntime({
+        sendPrompt: (_id, _request, _signal, context) => {
+          if (admit) context.onPromptAdmitted?.();
+          return Promise.reject(new Error('nope'));
+        },
+      });
+      const input = {
+        runtime,
+        sessionId,
+        prompt: [{ type: 'text', text: 'hi' }],
+        request: {},
+        classification,
+        idempotencyKey,
+      };
 
-    const rejected = admitSessionPrompt(deps, input);
-    if (rejected.deduplicated) throw new Error('unexpected dedupe');
-    await rejected.settled;
-    // Never admitted: a retry is a fresh admission, not a phantom dedupe.
-    admit = true;
-    const retried = admitSessionPrompt(deps, input);
-    expect(retried.deduplicated).toBe(false);
-    if (retried.deduplicated) return;
-    await retried.settled;
-    // Admitted, then the turn failed: the key stays.
-    expect(admitSessionPrompt(deps, input)).toMatchObject({
-      deduplicated: true,
-      promptId: retried.promptId,
-    });
-  });
+      const rejected = admitSessionPrompt(deps, input);
+      if (rejected.deduplicated) throw new Error('unexpected dedupe');
+      await rejected.settled;
+      // Never admitted: a retry is a fresh admission, not a phantom dedupe.
+      admit = true;
+      const retried = admitSessionPrompt(deps, input);
+      expect(retried.deduplicated).toBe(false);
+      if (retried.deduplicated) return;
+      await retried.settled;
+      // Admitted, then the turn failed: the key stays.
+      expect(admitSessionPrompt(deps, input)).toMatchObject({
+        deduplicated: true,
+        promptId: retried.promptId,
+      });
+    },
+  );
 
   it('revokes the delivery authorization and remembers nothing on a synchronous rejection', () => {
     const sessionId = freshSessionId();

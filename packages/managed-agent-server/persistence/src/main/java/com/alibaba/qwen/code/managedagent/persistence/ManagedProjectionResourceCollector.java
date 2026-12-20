@@ -2,13 +2,21 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** Reclaims released public projection bodies, including those of still-live Sessions. */
-final class ManagedProjectionResourceCollector {
+@Component
+public class ManagedProjectionResourceCollector {
+    private static final Logger LOG = LoggerFactory.getLogger(ManagedProjectionResourceCollector.class);
     private static final int BATCH = 32;
     private static final String KINDS = "X'6d616e616765642d6d6573736167652d7061727473',"
             + "X'6d616e616765642d736964652d71756572792d696e707574',"
@@ -16,10 +24,22 @@ final class ManagedProjectionResourceCollector {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
 
-    ManagedProjectionResourceCollector(JdbcTemplate jdbc, PlatformTransactionManager manager) {
+    @Autowired
+    public ManagedProjectionResourceCollector(
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         transactions = new TransactionTemplate(manager);
         transactions.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+    }
+
+    @Scheduled(scheduler = "managedAgentScheduler", initialDelay = 5000, fixedDelay = 5000)
+    public void tick() {
+        try {
+            runOnce();
+        } catch (RuntimeException error) {
+            LOG.warn("Projection resource collection will retry", error);
+        }
     }
 
     static void release(JdbcTemplate jdbc, String tenant, String session, String kind, String owner) {
@@ -39,7 +59,7 @@ final class ManagedProjectionResourceCollector {
                 ManagedSchemaKeys.identity(owner));
     }
 
-    boolean runOnce() {
+    public boolean runOnce() {
         boolean changed = false;
         var candidates = jdbc.queryForList(
                         "SELECT resource_id, tenant_id, session_id FROM ma_resource WHERE retention_until <= " + ManagedSchemaTime.SQL_NOW + " ORDER BY retention_until, tenant_id, session_id, resource_id LIMIT "
@@ -54,9 +74,7 @@ final class ManagedProjectionResourceCollector {
     }
 
     private boolean collect(String tenant, String session, String resourceId) {
-        JdbcManagedSessionStore.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(
-                jdbc, tenant, JdbcManagedSessionStore.GUARD_ACQUIRE_TIMEOUT_SECONDS));
-        ToolPublicationRetentionStore.lockSessionHead(jdbc, tenant, session);
+        ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
         var rows =
                 jdbc.queryForList(
                         "SELECT resource_id FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ? AND kind"

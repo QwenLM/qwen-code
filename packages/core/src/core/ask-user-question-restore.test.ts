@@ -37,6 +37,46 @@ describe('parseAskUserQuestionParams', () => {
     expect(parseAskUserQuestionParams(AUQ_ARGS)).toEqual(AUQ_ARGS);
   });
 
+  it('accepts optional boolean recommended and rejects non-boolean values', () => {
+    const withRecommended = {
+      questions: [
+        {
+          question: 'Which approach?',
+          header: 'Approach',
+          options: [
+            {
+              label: 'Polling',
+              description: 'Poll the API',
+              recommended: true,
+            },
+            {
+              label: 'Webhook',
+              description: 'Use a webhook',
+              recommended: false,
+            },
+          ],
+        },
+      ],
+    };
+    expect(parseAskUserQuestionParams(withRecommended)).toEqual(
+      withRecommended,
+    );
+    expect(
+      parseAskUserQuestionParams({
+        questions: [
+          {
+            question: 'Which approach?',
+            header: 'Approach',
+            options: [
+              { label: 'Polling', description: 'Poll', recommended: 'true' },
+              { label: 'Webhook', description: 'Hook' },
+            ],
+          },
+        ],
+      }),
+    ).toBeUndefined();
+  });
+
   it('rejects empty or mixed invalid payloads', () => {
     expect(parseAskUserQuestionParams(undefined)).toBeUndefined();
     expect(parseAskUserQuestionParams({ questions: [] })).toBeUndefined();

@@ -285,6 +285,16 @@ public class JdbcChildWorkspaceStore
             throw new IllegalArgumentException("Unknown child Workspace finish " + finish);
         }
         return transaction.execute(status -> {
+            // Lock ma_operation before ma_workspace to match transition/retry lock order.
+            String childId = ChildWorkspaceStore.childWorkspaceId(tenantId, parentSessionId, childRunId);
+            byte[] operationRef = ManagedSchemaKeys.identity(WorkspaceOperations.key(KIND, tenantId, childId));
+            if (jdbc.queryForList("SELECT operation_ref FROM ma_operation WHERE operation_ref = ? FOR UPDATE",
+                    byte[].class, operationRef).isEmpty()) {
+                throw new ManagedAgentException(404, "child_workspace_not_found",
+                        "The child run has no child Workspace.");
+            }
+            jdbc.queryForList("SELECT workspace_id FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ? FOR UPDATE",
+                    String.class, tenantId, childId);
             List<Row> rows = jdbc.query(select() + " WHERE w.tenant_id = ? AND w.parent_session_id = ?"
                     + " AND w.child_run_id = ? FOR UPDATE", this::row, tenantId, parentSessionId, childRunId);
             if (rows.isEmpty()) {

@@ -37,13 +37,13 @@ public class ManagedSchemaBusinessStoreTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:business-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         manager = new DataSourceTransactionManager(source);
         tenant = UUID.randomUUID().toString();
@@ -400,11 +400,11 @@ public class ManagedSchemaBusinessStoreTest {
     }
 
     @Test
-    void schedulePagesMatchExactUnicodeCaseTrailingSpaceAndSentinelIdentities() {
+    void schedulePagesMatchExactUnicodeCaseInteriorSpaceAndSentinelIdentities() {
         String scopedTenant = tenant.substring(0, 26) + "-identity";
         List<String> tenants = List.of(scopedTenant, scopedTenant + ":", scopedTenant + "_",
                 scopedTenant.toUpperCase(java.util.Locale.ROOT));
-        List<String> roots = List.of("工作区", "工作区 ", "工作区!", "Workspace", "workspace");
+        List<String> roots = List.of("工作区", "工作 区", "工作区!", "Workspace", "workspace");
         JdbcAutomationLedgerStore automation = new JdbcAutomationLedgerStore(jdbc);
         for (int tenantIndex = 0; tenantIndex < tenants.size(); tenantIndex++) {
             String ownerTenant = tenants.get(tenantIndex);

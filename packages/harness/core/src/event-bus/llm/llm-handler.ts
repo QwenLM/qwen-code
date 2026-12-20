@@ -286,6 +286,7 @@ function assembleModelResult(
     config,
     capturedMcpIdentities,
     interrupted: !!interrupted,
+    assistantBlockUuids: inference.assistantBlockUuids,
     // Accepted empty completions still carry the final stop reason and usage to hosts.
     includeEmpty:
       malformedToolUse || (!interrupted && modelMessage.stopReason === 'end_turn'),

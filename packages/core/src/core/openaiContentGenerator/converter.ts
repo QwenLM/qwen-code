@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import type {
   GenerateContentParameters,
   Part,
@@ -17,12 +18,17 @@ import type {
   PartUnion,
   Candidate,
 } from '@google/genai';
-import { GenerateContentResponse, FinishReason } from '@google/genai';
+import { GenerateContentResponse, FinishReason } from '../genai-compat.js';
 import type OpenAI from 'openai';
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js';
 import { createOpenAIReasoningThoughtPart } from '../../utils/thoughtUtils.js';
+import {
+  normalizeMediaMimeType,
+  resolveAudioMimeAndFormat,
+  stripBase64DataUriPrefix,
+} from '../../utils/media-mime.js';
 import {
   estimateTextTokens,
   estimateTextTokenUnits,
@@ -381,7 +387,12 @@ export function convertLlmToolParametersToOpenAI(
  * Handles both Gemini tools (using 'parameters' field) and MCP tools
  * (using 'parametersJsonSchema' field).
  */
-const grammarSchemaValidationCache = new WeakMap<object, boolean>();
+const grammarSchemaValidationCache = new Map<
+  string,
+  { schema: object; valid: boolean }
+>();
+const MAX_CACHED_TOOL_SCHEMAS = 128;
+const MAX_SCHEMA_CHARS = 16 * 1024;
 
 const PARAMETERLESS_SCHEMA_KEYS = new Set([
   '$comment',
@@ -397,13 +408,30 @@ const PARAMETERLESS_SCHEMA_KEYS = new Set([
   'writeOnly',
 ]);
 
-function isStrictlyValidSchema(schema: object): boolean {
-  const cached = grammarSchemaValidationCache.get(schema);
-  if (cached !== undefined) {
-    return cached;
+function isStrictlyValidSchema(name: string, schema: object): boolean {
+  const cached = grammarSchemaValidationCache.get(name);
+  if (cached && isDeepStrictEqual(cached.schema, schema)) {
+    return cached.valid;
   }
   const valid = SchemaValidator.compileStrict(schema) === null;
-  grammarSchemaValidationCache.set(schema, valid);
+  // Tool lists are rebuilt between turns. Keep one detached JSON snapshot
+  // per name so a reload or an in-place edit cannot reuse a stale verdict.
+  grammarSchemaValidationCache.delete(name);
+  if (name.length > 256) return valid;
+  try {
+    const json = JSON.stringify(schema);
+    if (json.length > MAX_SCHEMA_CHARS) return valid;
+    const snapshot: object = JSON.parse(json);
+    if (!isDeepStrictEqual(snapshot, schema)) return valid;
+    if (grammarSchemaValidationCache.size >= MAX_CACHED_TOOL_SCHEMAS) {
+      grammarSchemaValidationCache.delete(
+        grammarSchemaValidationCache.keys().next().value!,
+      );
+    }
+    grammarSchemaValidationCache.set(name, { schema: snapshot, valid });
+  } catch {
+    // Cyclic or otherwise non-JSON schemas are never cached.
+  }
   return valid;
 }
 
@@ -456,7 +484,7 @@ export async function convertLlmToolsToOpenAI(
             const canValidateLocally =
               sourceSchema !== undefined &&
               !('$id' in sourceSchema) &&
-              isStrictlyValidSchema(sourceSchema);
+              isStrictlyValidSchema(func.name, sourceSchema);
             const sourceProperties = sourceSchema?.['properties'];
             const sourceAdditionalProperties =
               sourceSchema?.['additionalProperties'];
@@ -1030,17 +1058,21 @@ function createMediaContentPart(
   const { modalities, imageDetail } = requestContext;
 
   if (part.inlineData?.mimeType && part.inlineData?.data) {
-    const mimeType = part.inlineData.mimeType;
+    const rawMimeType = part.inlineData.mimeType;
+    const mimeType = normalizeMediaMimeType(rawMimeType) ?? rawMimeType;
     const mediaType = getMediaType(mimeType);
-    const displayName = part.inlineData.displayName || mimeType;
+    const displayName = part.inlineData.displayName || rawMimeType;
 
     if (mediaType === 'image') {
-      if (!modalities.image) {
-        return unsupportedModalityPlaceholder(
-          'image',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'image',
+        modalities.image,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       const dataUrl = `data:${mimeType};base64,${part.inlineData.data}`;
       return {
@@ -1053,12 +1085,15 @@ function createMediaContentPart(
     }
 
     if (mimeType === 'application/pdf') {
-      if (!modalities.pdf) {
-        return unsupportedModalityPlaceholder(
-          'pdf',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'pdf',
+        modalities.pdf,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       const filename = part.inlineData.displayName || 'document.pdf';
       return {
@@ -1080,11 +1115,29 @@ function createMediaContentPart(
       }
       const format = getAudioFormat(mimeType);
       if (format) {
+        const rejected = maybeRejectMediaPart(
+          'audio',
+          displayName,
+          part,
+          requestContext,
+        );
+        if (rejected) {
+          return rejected;
+        }
+        const rawData = part.inlineData.data;
+        let data: string;
+        if (requestContext.useAudioDataUri !== false) {
+          data = rawData.startsWith('data:')
+            ? rawData
+            : `data:${mimeType};base64,${rawData}`;
+        } else {
+          data = stripBase64DataUriPrefix(rawData);
+        }
         return {
           type: 'input_audio' as const,
           input_audio: {
-            data: `data:${mimeType};base64,${part.inlineData.data}`,
-            // DashScope accepts flac/ogg/m4a beyond the OpenAI SDK's
+            data,
+            // DashScope accepts flac/ogg/m4a/aac beyond the OpenAI SDK's
             // wav|mp3 union; the request wire format is identical.
             format: format as 'wav' | 'mp3',
           },
@@ -1093,12 +1146,15 @@ function createMediaContentPart(
     }
 
     if (mediaType === 'video') {
-      if (!modalities.video) {
-        return unsupportedModalityPlaceholder(
-          'video',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'video',
+        modalities.video,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'video_url' as const,
@@ -1110,23 +1166,27 @@ function createMediaContentPart(
 
     return {
       type: 'text' as const,
-      text: `Unsupported inline media type: ${mimeType} (${displayName}).`,
+      text: `Unsupported inline media type: ${rawMimeType} (${displayName}).`,
     };
   }
 
   if (part.fileData?.mimeType && part.fileData?.fileUri) {
     const filename = part.fileData.displayName || 'file';
     const fileUri = part.fileData.fileUri;
-    const mimeType = part.fileData.mimeType;
+    const rawMimeType = part.fileData.mimeType;
+    const mimeType = normalizeMediaMimeType(rawMimeType) ?? rawMimeType;
     const mediaType = getMediaType(mimeType);
 
     if (mediaType === 'image') {
-      if (!modalities.image) {
-        return unsupportedModalityPlaceholder(
-          'image',
-          filename,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'image',
+        modalities.image,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'image_url' as const,
@@ -1138,8 +1198,15 @@ function createMediaContentPart(
     }
 
     if (mimeType === 'application/pdf') {
-      if (!modalities.pdf) {
-        return unsupportedModalityPlaceholder('pdf', filename, requestContext);
+      const degraded = maybeDegradeMediaPart(
+        'pdf',
+        modalities.pdf,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'file' as const,
@@ -1151,12 +1218,15 @@ function createMediaContentPart(
     }
 
     if (mediaType === 'video') {
-      if (!modalities.video) {
-        return unsupportedModalityPlaceholder(
-          'video',
-          filename,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'video',
+        modalities.video,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'video_url' as const,
@@ -1176,6 +1246,15 @@ function createMediaContentPart(
       }
       const format = getAudioFormat(mimeType);
       if (format) {
+        const rejected = maybeRejectMediaPart(
+          'audio',
+          filename,
+          part,
+          requestContext,
+        );
+        if (rejected) {
+          return rejected;
+        }
         // Unlike the inline branch (data: URI), the upload channel passes
         // the bare URL — DashScope's input_audio.data accepts either, and
         // oss:// references are resolved server-side via the
@@ -1203,6 +1282,63 @@ function createMediaContentPart(
   }
 
   return null;
+}
+
+function maybeRejectMediaPart(
+  modality: string,
+  displayName: string,
+  part: Part,
+  requestContext: RequestContext,
+): OpenAIContentPart | null {
+  const rejection = requestContext.mediaRejection;
+  if (!rejection) return null;
+  const reason =
+    rejection.degradedParts && !rejection.degradedParts.has(part)
+      ? rejection.fallbackReason
+      : rejection.reason;
+  return reason
+    ? rejectedMediaPlaceholder(modality, displayName, reason, requestContext)
+    : null;
+}
+
+function maybeDegradeMediaPart(
+  modality: string,
+  supported: boolean | undefined,
+  displayName: string,
+  part: Part,
+  requestContext: RequestContext,
+): OpenAIContentPart | null {
+  if (!supported) {
+    return unsupportedModalityPlaceholder(
+      modality,
+      displayName,
+      requestContext,
+    );
+  }
+  return maybeRejectMediaPart(modality, displayName, part, requestContext);
+}
+
+function rejectedMediaPlaceholder(
+  modality: string,
+  displayName: string,
+  reason: string,
+  requestContext: RequestContext,
+): OpenAIContentPart {
+  debugLogger.warn(
+    `Provider rejected ${modality} input for model '${requestContext.model}' (400: ${reason}). ` +
+      `Replacing with text placeholder: ${displayName}`,
+  );
+  const recoveryHint =
+    modality === 'pdf'
+      ? ' To extract text from the PDF file, try using skills if applicable, or guide user to install pdf skill by running this slash command:\n/extensions install https://github.com/anthropics/skills:document-skills'
+      : '';
+  return {
+    type: 'text' as const,
+    text:
+      `[Omitted ${modality} file: "${displayName}". ` +
+      `The model endpoint rejected the request with HTTP 400 (${reason}), ` +
+      `so this ${modality} was omitted to let the request continue.${recoveryHint}]`,
+  };
 }
 
 /**
@@ -1238,26 +1374,23 @@ function getMediaType(mimeType: string): 'image' | 'audio' | 'video' | 'file' {
 }
 
 /**
- * Audio formats the DashScope input_audio channel accepts. Kept in
+ * Audio formats accepted on the Chat Completions `input_audio` channel. Kept in
  * lockstep with the omni recognizer's audio sniff set — an upload the
  * recognizer accepts must never textify here after paying for transfer.
  *
- * flac/ogg/m4a are a DashScope acceptance extension beyond the OpenAI
- * SDK's wav|mp3 union, applied unconditionally because RequestContext
- * carries no provider identity to scope on. The trade is deliberate:
- * a non-DashScope endpoint that rejects the format returns an explicit
- * 400, whereas textifying would silently drop the audio. Revisit if a
- * provider flag ever lands on RequestContext.
+ * `flac`/`ogg`/`m4a`/`aac` extend beyond the OpenAI SDK's `wav|mp3` union and
+ * remain accepted regardless of `RequestContext.useAudioDataUri`, because many
+ * OpenAI-compatible servers (DashScope, SGLang, vLLM) support wider audio
+ * codecs. The trade is deliberate: a stricter endpoint that rejects an extended
+ * format returns an explicit 400, whereas textifying would silently drop the
+ * user's audio.
  */
 function getAudioFormat(
   mimeType: string,
-): 'wav' | 'mp3' | 'flac' | 'ogg' | 'm4a' | null {
-  if (mimeType.includes('wav')) return 'wav';
-  if (mimeType.includes('mp3') || mimeType.includes('mpeg')) return 'mp3';
-  if (mimeType.includes('flac')) return 'flac';
-  if (mimeType.includes('ogg')) return 'ogg';
-  if (mimeType === 'audio/mp4' || mimeType.includes('m4a')) return 'm4a';
-  return null;
+): 'wav' | 'mp3' | 'flac' | 'ogg' | 'm4a' | 'aac' | null {
+  const resolved = resolveAudioMimeAndFormat(mimeType);
+  if (!resolved || resolved.format === 'webm') return null;
+  return resolved.format;
 }
 
 function isContentObject(
@@ -1605,6 +1738,12 @@ export function convertOpenAIResponseToLlm(
   return response;
 }
 
+function getVisibleText(part: Part): string {
+  return part.thought !== true && typeof part.text === 'string'
+    ? part.text
+    : '';
+}
+
 /**
  * Convert OpenAI stream chunk to Gemini format.
  *
@@ -1850,8 +1989,6 @@ export function convertOpenAIChunkToLlm(
       }
     }
 
-    const getVisibleText = (part: Part): string =>
-      part.thought !== true && typeof part.text === 'string' ? part.text : '';
     let visibleText = parts.map(getVisibleText).join('');
 
     const pendingTagCandidate = requestContext.pendingThinkingTagCandidate;

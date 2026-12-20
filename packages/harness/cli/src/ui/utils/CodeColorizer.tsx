@@ -135,8 +135,7 @@ function renderHastNode(
 
   // Handle Root Node: Start recursion with initially inherited color
   if (node.type === 'root') {
-    // Check if children array is empty - this happens when lowlight can't detect language – fall back to plain text
-    if (!node.children || node.children.length === 0) {
+    if (node.children.length === 0) {
       return null;
     }
 
@@ -160,14 +159,11 @@ function highlightAndRenderLine(
   linkUrls: boolean,
 ): React.ReactNode {
   const strippedLine = stripAnsi(line);
-  try {
-    const getHighlightedLine = () =>
-      !language || !lowlight.registered(language)
-        ? lowlight.highlightAuto(strippedLine)
-        : lowlight.highlight(language, strippedLine);
+  if (!language) return renderPlainLine(strippedLine, linkUrls);
 
+  try {
     const renderedNode = renderHastNode(
-      getHighlightedLine(),
+      lowlight.highlight(language, strippedLine),
       theme,
       undefined,
       linkUrls
@@ -183,6 +179,56 @@ function highlightAndRenderLine(
   }
 }
 
+interface CodeLineProps {
+  line: string;
+  language: string | null;
+  theme: Theme;
+  disableColor: boolean;
+  linkUrls: boolean;
+  lineNumber?: number;
+  lineNumberWidth: number;
+}
+
+function renderCodeLine(
+  {
+    line,
+    language,
+    theme,
+    disableColor,
+    linkUrls,
+    lineNumber,
+    lineNumberWidth,
+  }: CodeLineProps,
+  key?: number,
+): React.ReactElement {
+  const content = disableColor
+    ? renderPlainLine(line, linkUrls)
+    : highlightAndRenderLine(line, language, theme, linkUrls);
+  return (
+    <Box key={key} minHeight={1}>
+      {lineNumber !== undefined && (
+        <Box
+          minWidth={lineNumberWidth}
+          flexShrink={0}
+          paddingRight={1}
+          alignItems="flex-start"
+          justifyContent="flex-end"
+        >
+          <Text color={disableColor ? undefined : theme.colors.Gray}>
+            {String(lineNumber)}
+          </Text>
+        </Box>
+      )}
+      <Text color={disableColor ? undefined : theme.defaultColor} wrap="wrap">
+        {content}
+      </Text>
+    </Box>
+  );
+}
+
+const CodeLine = React.memo((props: CodeLineProps) => renderCodeLine(props));
+CodeLine.displayName = 'CodeLine';
+
 export interface ColorizeCodeOptions {
   code: string;
   language?: string | null;
@@ -195,6 +241,7 @@ export interface ColorizeCodeOptions {
   returnLines?: boolean;
   paddingX?: number;
   linkUrls?: boolean;
+  memoizeLines?: boolean;
 }
 
 /**
@@ -221,6 +268,7 @@ export function colorizeCode({
   returnLines = false,
   paddingX = 0,
   linkUrls = false,
+  memoizeLines = false,
 }: ColorizeCodeOptions): React.ReactNode | React.ReactNode[] {
   const codeToHighlight = code.replace(/\n$/, '');
   const activeTheme = theme || themeManager.getActiveTheme();
@@ -248,35 +296,28 @@ export function colorizeCode({
       }
     }
 
-    const padWidth = String(finalLines.length + hiddenLinesCount).length;
-
+    const lineNumberWidth = showLineNumbers
+      ? String(finalLines.length + hiddenLinesCount).length + 1
+      : 0;
+    const highlightLanguage =
+      !disableColor && language && lowlight.registered(language)
+        ? language
+        : null;
     const renderedLines = finalLines.map((line, index) => {
-      const contentToRender = disableColor
-        ? renderPlainLine(line, linkUrls)
-        : highlightAndRenderLine(line, language, activeTheme, linkUrls);
+      const props = {
+        line,
+        language: highlightLanguage,
+        theme: activeTheme,
+        disableColor,
+        linkUrls,
+        lineNumber: showLineNumbers ? index + 1 + hiddenLinesCount : undefined,
+        lineNumberWidth,
+      };
 
-      return (
-        <Box key={index} minHeight={1}>
-          {showLineNumbers && (
-            <Box
-              minWidth={padWidth + 1}
-              flexShrink={0}
-              paddingRight={1}
-              alignItems="flex-start"
-              justifyContent="flex-end"
-            >
-              <Text color={disableColor ? undefined : activeTheme.colors.Gray}>
-                {`${index + 1 + hiddenLinesCount}`}
-              </Text>
-            </Box>
-          )}
-          <Text
-            color={disableColor ? undefined : activeTheme.defaultColor}
-            wrap="wrap"
-          >
-            {contentToRender}
-          </Text>
-        </Box>
+      return memoizeLines ? (
+        <CodeLine key={index} {...props} />
+      ) : (
+        renderCodeLine(props, index)
       );
     });
 

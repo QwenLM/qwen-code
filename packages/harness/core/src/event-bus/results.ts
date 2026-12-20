@@ -6,16 +6,12 @@
  */
 
 import type { HandlerName } from './events.js';
-import type { TaskStartedFacts } from './task-start.js';
-
-export interface ConversationResult {
-  readonly taskStarted?: TaskStartedFacts;
-}
+import type { ToolHandleResult } from './tool/tool-handle-result.js';
 
 export interface HandlerResultMap {
-  conversation: ConversationResult | void;
+  conversation: void;
   llm: void;
-  tool: void;
+  tool: ToolHandleResult;
   query: void;
 }
 

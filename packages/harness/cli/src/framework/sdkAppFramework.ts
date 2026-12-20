@@ -219,7 +219,7 @@ export class SdkAppFramework extends AppFramework {
       create: async () => {
         const registry = new AppPluginRegistry(this.createAppPlugins(), {
           signal: this.signal,
-          mode: 'headless',
+          mode: 'sdk',
           localSession: this.isLocalSession(),
           getLaunchSetting: (section) =>
             (

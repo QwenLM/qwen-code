@@ -7,6 +7,7 @@
 
 import { setPkillSelfProtectionEnabled } from '@qwen-code/core';
 import type { HeadlessAppFramework } from '../../framework/headlessAppFramework.js';
+import { endCliStartup } from '../../utils/processStartClock.js';
 import { logRouteEntered } from '../route/routeLogging.js';
 import type { StartupCoordinator } from '../startupCoordinator.js';
 import type { ConfiguredStartupContext } from '../startupContext.js';
@@ -26,10 +27,10 @@ export async function runHeadlessOption(
   const { argv } = settings;
   logRouteEntered(
     context,
-    argv.inputFormat === 'stream-json'
-      ? 'headlessStreamJson'
-      : 'headlessText',
+    argv.inputFormat === 'stream-json' ? 'headlessStreamJson' : 'headlessText',
   );
+  endCliStartup();
+
   setPkillSelfProtectionEnabled(true);
   startupCoordinator.startAfterModeEntryCleanup(config);
 

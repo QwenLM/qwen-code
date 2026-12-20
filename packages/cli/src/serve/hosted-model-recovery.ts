@@ -10,6 +10,7 @@ import { hasImagePayloadReferences } from '@qwen-code/qwen-code-core/services/im
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
   HOSTED_MODEL_REQUEST_BYTES,
+  hostedRecoveryReferences,
   parseHostedRecoveryResource,
 } from '@qwen-code/qwen-code-core/managed-runtime/hosted-recovery-records.js';
 import {
@@ -73,7 +74,12 @@ export async function publishHostedModelRequest(
 ): Promise<ManagedSessionDurableRef | undefined> {
   const bytes = Buffer.from(JSON.stringify(request));
   if (bytes.length > HOSTED_MODEL_REQUEST_BYTES) return undefined;
-  return session.resources.publish('hosted-model-request', bytes);
+  return session.resources.publish(
+    'hosted-model-request',
+    bytes,
+    undefined,
+    hostedRecoveryReferences(request),
+  );
 }
 
 async function readHostedModelRequest(

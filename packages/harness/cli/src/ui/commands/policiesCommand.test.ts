@@ -28,6 +28,7 @@ function permissionStub() {
     autoClassifier: new AutoClassifier(),
     getRules: () => ({ allow: {}, deny: {}, ask: {} }),
     getAdditionalDirectories: () => [],
+    getSessionId: () => 'test-session',
   };
 }
 

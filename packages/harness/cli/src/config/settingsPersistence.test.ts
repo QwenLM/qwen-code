@@ -380,8 +380,10 @@ describe('LoadedSettings transactional updates', () => {
     const hook = { type: 'command' as const, command: 'echo remove' };
     const initial: Settings = {
       enabledPlugins: { 'remove.v1@market': true },
-      skills: { disabled: ['existing'] },
-      hooks: { PreToolUse: [{ hooks: [hook] }] } as unknown as Settings['hooks'],
+      skillOverrides: { existing: 'off' },
+      hooks: {
+        PreToolUse: [{ hooks: [hook] }],
+      } as unknown as Settings['hooks'],
     };
     const loaded = makeLoadedSettings(settingsPath, initial);
     const latest = {
@@ -416,7 +418,7 @@ describe('LoadedSettings transactional updates', () => {
       'keep@market': true,
       'add.v2@market': true,
     });
-    expect(saved.skills.disabled).toEqual(['existing', 'new']);
+    expect(saved.skillOverrides).toEqual({ existing: 'off', new: 'off' });
     expect(saved.hooks).toEqual({ PostToolUse: latest.hooks.PostToolUse });
   });
 

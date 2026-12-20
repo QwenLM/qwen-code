@@ -138,13 +138,24 @@ const registrations = new WeakMap<
   ManagedSession,
   HostedActionParkRegistration
 >();
+const registrationListeners = new WeakMap<ManagedSession, () => void>();
+
+export function setHostedActionParkListener(
+  session: ManagedSession,
+  listener?: () => void,
+): void {
+  if (listener) registrationListeners.set(session, listener);
+  else registrationListeners.delete(session);
+}
 
 export function registerHostedActionPark(
   session: ManagedSession,
   registration?: HostedActionParkRegistration,
 ): void {
+  const had = registrations.has(session);
   if (registration) registrations.set(session, registration);
   else registrations.delete(session);
+  if (registration || had) registrationListeners.get(session)?.();
 }
 
 export function hostedActionParkRegistration(

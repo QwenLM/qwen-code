@@ -46,10 +46,11 @@ export function createAssistantMessage(
   mcpToolIdentities?: Readonly<Record<string, McpInfo>>,
   usage?: NonNullableUsage,
   responseGroupId?: string,
+  uuid: string = randomUUID(),
 ): AssistantMessage {
   return {
     type: 'assistant',
-    uuid: randomUUID(),
+    uuid,
     timestamp: new Date().toISOString(),
     message: modelMessageToAssistantPayload(result, mcpToolIdentities, usage),
     requestId,
@@ -111,6 +112,7 @@ export function modelMessageToAssistantPayload(
           return {
             type: block.type,
             id: block.id,
+            ...(block.callId !== undefined ? { callId: block.callId } : {}),
             name: block.name,
             input: structuredClone(block.input),
             ...(block.inputJson !== undefined

@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Application, RequestHandler, Response } from 'express';
-import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  GitWorktreeService,
+  isStandbyWorktreeName,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import {
   commitIsReachable,
@@ -15,8 +18,8 @@ import {
   listGitWorktrees,
   lockGitWorktree,
   pruneGitWorktrees,
-  realpathOnDiskOrSelf,
-  realpathOrSelf,
+  realpathOnDiskOrSelfAsync,
+  realpathOrSelfAsync,
   removeGitWorktree,
   unlockGitWorktree,
   worktreeAdminHoldsModules,
@@ -29,7 +32,7 @@ import {
   readWorktreeSessionStrict,
   type StrictWorktreeSession,
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { isValidSessionId } from '../../config/session-id.js';
+import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { safeBody } from '../server/request-helpers.js';
@@ -41,12 +44,28 @@ import {
   resolveTrustedRuntime,
   sendGenerationClosedError,
 } from '../workspace-route-runtime.js';
+import {
+  resolveContainedWorktreeRoot,
+  tryReadRuntimeWorktreeRoot,
+} from '../server/worktree-root.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 import {
   gitErrorText,
   redactGitMessage,
   sendGitError,
 } from './workspace-git-branches.js';
+import {
+  resolveWorktreesOwnership,
+  type WorktreeOwnershipInfo,
+} from './workspace-git-worktrees-ownership.js';
+import {
+  registerWorkspaceGitWorktreeStatusesRoute,
+  worktreeStatusWireFields,
+} from './workspace-git-worktrees-status-batch.js';
+import {
+  detectWorktreeArtifactMarkers,
+  type WorktreeArtifactMarkers,
+} from './workspace-git-worktrees-artifacts.js';
 
 /**
  * The reason written on the locks that shield other stale registrations for
@@ -98,22 +117,22 @@ function takePruneTurn<T>(repo: string, work: () => Promise<T>): Promise<T> {
   return queued;
 }
 
-/** Whether two spellings name the same directory, as the filesystem has it. */
-function samePlace(a: string, b: string): boolean {
-  return realpathOnDiskOrSelf(a) === realpathOnDiskOrSelf(b);
-}
-
 /**
  * Whether two paths agree as git recorded them.
  *
  * For comparing one git-recorded path against another, where git's own
  * spelling is what has to match on both sides. Deciding whether a path the
- * daemon holds is the same place as one git listed is {@link samePlace}:
+ * daemon holds is the same place as one git listed uses
+ * `realpathOnDiskOrSelfAsync` (see `workspace-git-worktrees-ownership.ts`):
  * those two can be different spellings of one directory, and every gate
  * that exists to stop a removal has to see through that.
  */
-function samePath(a: string, b: string): boolean {
-  return realpathOrSelf(a) === realpathOrSelf(b);
+async function samePath(a: string, b: string): Promise<boolean> {
+  const [ra, rb] = await Promise.all([
+    realpathOrSelfAsync(a),
+    realpathOrSelfAsync(b),
+  ]);
+  return ra === rb;
 }
 
 /**
@@ -125,9 +144,9 @@ function samePath(a: string, b: string): boolean {
  * found, because this answers what git's removal will do and the daemon not
  * being able to look does not stop git.
  */
-function pathIsAbsent(target: string): boolean {
+async function pathIsAbsent(target: string): Promise<boolean> {
   try {
-    fs.lstatSync(target);
+    await fsPromises.lstat(target);
     return false;
   } catch {
     return true;
@@ -143,9 +162,9 @@ function pathIsAbsent(target: string): boolean {
  * on the strength of not being able to see it is how a whole checkout
  * survives a removal in silence.
  */
-function somethingRemainsAt(target: string): boolean {
+async function somethingRemainsAt(target: string): Promise<boolean> {
   try {
-    fs.lstatSync(target);
+    await fsPromises.lstat(target);
     return true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
@@ -178,9 +197,12 @@ function somethingRemainsAt(target: string): boolean {
  * removal of such an entry at every force level, so what is at stake is a
  * wrong answer and a wrong refusal, never a deletion.
  */
-function isReadableCheckout(entry: GitWorktreeEntry): boolean {
+async function isReadableCheckout(entry: GitWorktreeEntry): Promise<boolean> {
   try {
-    return fs.statSync(path.join(entry.path, '.git')).isFile() || entry.isMain;
+    return (
+      (await fsPromises.stat(path.join(entry.path, '.git'))).isFile() ||
+      entry.isMain
+    );
   } catch {
     return false;
   }
@@ -195,9 +217,9 @@ function isReadableCheckout(entry: GitWorktreeEntry): boolean {
  * hold plenty — and saying nothing about it is the same as saying there is
  * none.
  */
-function checkoutIsUnseeable(entry: GitWorktreeEntry): boolean {
+async function checkoutIsUnseeable(entry: GitWorktreeEntry): Promise<boolean> {
   try {
-    fs.statSync(path.join(entry.path, '.git'));
+    await fsPromises.stat(path.join(entry.path, '.git'));
     return false;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
@@ -220,32 +242,43 @@ function staysInside(relative: string): boolean {
   return relative.split(path.sep)[0] !== '..';
 }
 
-function managedSlug(
+async function managedSlug(
   entry: GitWorktreeEntry,
-  managedDir: string,
-): string | undefined {
-  const relative = path.relative(
-    realpathOnDiskOrSelf(managedDir),
-    realpathOnDiskOrSelf(entry.path),
-  );
+  managedDir: string | undefined,
+): Promise<string | undefined> {
+  if (!managedDir) return undefined;
+  const [realManagedDir, realEntryPath] = await Promise.all([
+    realpathOnDiskOrSelfAsync(managedDir),
+    realpathOnDiskOrSelfAsync(entry.path),
+  ]);
+  const relative = path.relative(realManagedDir, realEntryPath);
   return relative && staysInside(relative)
     ? relative.split(path.sep)[0]
     : undefined;
 }
 
-function toWire(
+async function toWire(
   entry: GitWorktreeEntry,
   runtime: WorkspaceRuntime,
-  managedDir: string,
-): Record<string, unknown> {
-  const slug = managedSlug(entry, managedDir);
-  // `git worktree lock --reason` text: written by anyone who can run git in
-  // this repository, unbounded, and free to quote absolute paths. It goes to
-  // a browser, so it is redacted and bounded like any other git prose.
-  const locked =
+  ownership: WorktreeOwnershipInfo,
+  artifacts?: WorktreeArtifactMarkers,
+): Promise<Record<string, unknown>> {
+  const [locked, prunable] = await Promise.all([
+    // `git worktree lock --reason` text: written by anyone who can run git in
+    // this repository, unbounded, and free to quote absolute paths. It goes to
+    // a browser, so it is redacted and bounded like any other git prose.
     entry.locked !== undefined
       ? redactGitMessage(entry.locked, runtime.workspaceCwd)
-      : undefined;
+      : Promise.resolve(undefined),
+    entry.prunable !== undefined
+      ? // git's own sentence, so bounded and redacted like the lock reason
+        // beside it rather than passed through because today's wordings
+        // happen to be short and path-free.
+        redactGitMessage(entry.prunable, runtime.workspaceCwd).then((msg) =>
+          msg.slice(0, 512),
+        )
+      : Promise.resolve(undefined),
+  ]);
   return {
     path: entry.path,
     head: entry.head,
@@ -253,20 +286,20 @@ function toWire(
     detached: entry.detached,
     bare: entry.bare,
     ...(locked !== undefined ? { locked } : {}),
-    ...(entry.prunable !== undefined
-      ? // git's own sentence, so bounded and redacted like the lock reason
-        // beside it rather than passed through because today's wordings
-        // happen to be short and path-free.
-        {
-          prunable: redactGitMessage(
-            entry.prunable,
-            runtime.workspaceCwd,
-          ).slice(0, 512),
+    ...(prunable !== undefined ? { prunable } : {}),
+    isMain: entry.isMain,
+    isWorkspace: ownership.isWorkspace,
+    ...(ownership.ownerWorkspaceCwd !== undefined
+      ? { ownerWorkspaceCwd: ownership.ownerWorkspaceCwd }
+      : {}),
+    sessionSummary: ownership.sessionSummary,
+    ...(ownership.slug ? { slug: ownership.slug } : {}),
+    ...(artifacts !== undefined
+      ? {
+          hasNodeModules: artifacts.hasNodeModules,
+          hasDist: artifacts.hasDist,
         }
       : {}),
-    isMain: entry.isMain,
-    isWorkspace: samePlace(entry.path, runtime.workspaceCwd),
-    ...(slug ? { slug } : {}),
   };
 }
 
@@ -324,11 +357,12 @@ async function countLiveSessionsIn(
   registry: WorkspaceRegistry,
   worktreePath: string,
 ): Promise<{ sessions: number; unknown: number }> {
-  const target = realpathOnDiskOrSelf(worktreePath);
+  const target = await realpathOnDiskOrSelfAsync(worktreePath);
   // Sessions usually carry the very path git listed, so compare the strings
   // before spending a `realpath` syscall on each one.
-  const names = (candidate: string) =>
-    candidate === worktreePath || realpathOnDiskOrSelf(candidate) === target;
+  const names = async (candidate: string): Promise<boolean> =>
+    candidate === worktreePath ||
+    (await realpathOnDiskOrSelfAsync(candidate)) === target;
   const sessionIds = new Set<string>();
   const unknownIds = new Set<string>();
   for (const runtime of registry.listManaged()) {
@@ -336,7 +370,10 @@ async function countLiveSessionsIn(
     for (const session of runtime.bridge.listWorkspaceSessions(
       runtime.workspaceCwd,
     )) {
-      if (session.worktree !== undefined && names(session.worktree.path)) {
+      if (
+        session.worktree !== undefined &&
+        (await names(session.worktree.path))
+      ) {
         sessionIds.add(session.sessionId);
         continue;
       }
@@ -390,7 +427,10 @@ async function countLiveSessionsIn(
       // Superseded or not: a worktree reset that could not stop the old
       // session leaves it live inside the checkout, and the tab still shows
       // its chip on this row.
-      if (recorded.state === 'valid' && names(recorded.session.worktreePath)) {
+      if (
+        recorded.state === 'valid' &&
+        (await names(recorded.session.worktreePath))
+      ) {
         sessionIds.add(session.sessionId);
       }
     }
@@ -424,7 +464,7 @@ async function repositoryKey(runtime: WorkspaceRuntime): Promise<string> {
     runtime.workspaceCwd,
     runtime.env.effectiveEnv,
   );
-  return realpathOrSelf(entries[0]?.path ?? runtime.workspaceCwd);
+  return realpathOrSelfAsync(entries[0]?.path ?? runtime.workspaceCwd);
 }
 
 /**
@@ -468,9 +508,41 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
         });
         return;
       }
-      const managedDir = new GitWorktreeService(
-        runtime.workspaceCwd,
-      ).getUserWorktreesDir();
+      const ownershipByPath = await resolveWorktreesOwnership({
+        entries,
+        currentRuntime: runtime,
+        workspaceRegistry: deps.workspaceRegistry,
+      });
+      const worktrees = (
+        await Promise.all(
+          entries.map(async (entry) => {
+            if (
+              !entry.isMain &&
+              isStandbyWorktreeName(path.basename(entry.path))
+            ) {
+              return null;
+            }
+            const ownership = ownershipByPath.get(entry.path) ?? {
+              isWorkspace: false,
+              sessionSummary: {
+                totalCount: 0,
+                activeCount: 0,
+                archivedCount: 0,
+                runningCount: 0,
+              },
+            };
+            const artifacts =
+              !entry.isMain && !entry.bare && entry.prunable === undefined
+                ? await detectWorktreeArtifactMarkers(entry.path)
+                : undefined;
+            const wire = await toWire(entry, runtime, ownership, artifacts);
+            const slug = wire['slug'];
+            return typeof slug === 'string' && isStandbyWorktreeName(slug)
+              ? null
+              : wire;
+          }),
+        )
+      ).filter((entry): entry is Record<string, unknown> => entry !== null);
       // Listing a repository takes as long as git takes, and the workspace
       // can be replaced meanwhile. Answering then would describe a
       // repository this connection no longer owns.
@@ -479,11 +551,17 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
         v: 1,
         workspaceCwd: runtime.workspaceCwd,
         available: true,
-        worktrees: entries.map((entry) => toWire(entry, runtime, managedDir)),
+        worktrees,
       });
     } catch (err) {
       if (sendGenerationClosedError(res, err)) return;
-      sendGitError(res, err, route, deps.sendBridgeError, runtime.workspaceCwd);
+      await sendGitError(
+        res,
+        err,
+        route,
+        deps.sendBridgeError,
+        runtime.workspaceCwd,
+      );
     }
   });
 
@@ -517,36 +595,38 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
       // A broken worktree has no state of its own to report, and probing for
       // it would answer about the main worktree instead — see
       // {@link isReadableCheckout}.
-      const status = isReadableCheckout(entry)
+      const status = (await isReadableCheckout(entry))
         ? await getGitWorkingTreeStatus(entry.path, {
             env: runtime.env.effectiveEnv,
+            lightweight: true,
           })
         : null;
       runtime.generationGuard?.assertOpen();
-      res.status(200).json(
-        status
-          ? {
-              v: 1,
-              path: entry.path,
-              available: true,
-              branch: status.branch,
-              detached: status.detached,
-              hasHead: status.hasHead,
-              staged: status.staged,
-              unstaged: status.unstaged,
-              untracked: status.untracked,
-              conflicted: status.conflicted,
-              ahead: status.ahead,
-              behind: status.behind,
-            }
-          : { v: 1, path: entry.path, available: false },
-      );
+      res
+        .status(200)
+        .json(
+          status
+            ? { v: 1, ...worktreeStatusWireFields(entry.path, status) }
+            : { v: 1, path: entry.path, available: false },
+        );
     } catch (err) {
       if (sendGenerationClosedError(res, err)) return;
       // git's stderr names absolute host paths; the destructive route has
       // always redacted it and these two read routes reach the same git.
-      sendGitError(res, err, route, deps.sendBridgeError, runtime.workspaceCwd);
+      await sendGitError(
+        res,
+        err,
+        route,
+        deps.sendBridgeError,
+        runtime.workspaceCwd,
+      );
     }
+  });
+
+  registerWorkspaceGitWorktreeStatusesRoute(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    isReadableCheckout,
   });
 
   app.post(
@@ -563,9 +643,9 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
         deps.sendBridgeError(res, err, { route });
         return;
       }
-      const failWithGitError = (err: unknown): void => {
+      const failWithGitError = async (err: unknown): Promise<void> => {
         if (sendGenerationClosedError(res, err)) return;
-        sendGitError(
+        await sendGitError(
           res,
           err,
           route,
@@ -579,7 +659,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
       try {
         entry = await findWorktree(runtime, body['path']);
       } catch (err) {
-        failWithGitError(err);
+        await failWithGitError(err);
         return;
       }
       if (entry === undefined) {
@@ -627,7 +707,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
             if (refreshed) prunable = refreshed.prunable;
           });
         } catch (err) {
-          failWithGitError(err);
+          await failWithGitError(err);
           return;
         }
       }
@@ -646,16 +726,20 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
       // At or under: a workspace rooted in a subdirectory of this worktree
       // goes with it just as surely as one rooted at its top, and this is the
       // gate that exists to stop that.
-      const containsWorkspace = (root: string): boolean => {
+      const realEntryPath = await realpathOnDiskOrSelfAsync(entry.path);
+      let blockingWorkspace:
+        | ReturnType<WorkspaceRegistry['listAllEntries']>[number]
+        | undefined;
+      for (const registered of deps.workspaceRegistry.listAllEntries()) {
         const relative = path.relative(
-          realpathOnDiskOrSelf(entry.path),
-          realpathOnDiskOrSelf(root),
+          realEntryPath,
+          await realpathOnDiskOrSelfAsync(registered.workspaceCwd),
         );
-        return relative === '' || staysInside(relative);
-      };
-      const blockingWorkspace = deps.workspaceRegistry
-        .listAllEntries()
-        .find((registered) => containsWorkspace(registered.workspaceCwd));
+        if (relative === '' || staysInside(relative)) {
+          blockingWorkspace = registered;
+          break;
+        }
+      }
       if (blockingWorkspace) {
         sendError(
           res,
@@ -674,11 +758,36 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
           await listGitWorktrees(runtime.workspaceCwd, runtime.env.effectiveEnv)
         ).some((left) => left.path === entry.path);
       try {
+        // A live session is a hard protection, not a refusal the second click
+        // overrides: taking the checkout out from under a running session
+        // strands it, so this gate answers at every force level. It reads
+        // every registered workspace's bridge because the session holding
+        // this worktree may belong to a sibling workspace — the one case the
+        // tab's own session list cannot see.
+        const liveSessions = await countLiveSessionsIn(
+          deps.workspaceRegistry,
+          entry.path,
+        );
+        const inUse = liveSessions.sessions > 0 || liveSessions.unknown > 0;
+        const inUseMessage =
+          liveSessions.sessions > 0
+            ? 'Sessions are still running in this worktree'
+            : 'Could not tell whether a running session is in this worktree';
+        const inUseExtra = {
+          sessions: liveSessions.sessions,
+          ...(liveSessions.unknown > 0
+            ? { sessionsUnknown: liveSessions.unknown }
+            : {}),
+        };
+        if (force && inUse) {
+          sendError(res, 409, 'worktree_in_use', inUseMessage, inUseExtra);
+          return;
+        }
         // Everything the second click would discard is gathered before any of
         // it is reported. Whichever refusal wins, the user answers it once
-        // and `force` then overrides all of them at once — so a lock or a
-        // live session reported on its own would hide the uncommitted work
-        // behind a sentence that never mentions it.
+        // and `force` then overrides the rest at once — so a lock reported on
+        // its own would hide the uncommitted work behind a sentence that
+        // never mentions it.
         if (!force) {
           // A worktree git can no longer reach has no uncommitted work of
           // its own to protect — usually the directory is gone entirely, and
@@ -689,7 +798,8 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
           let changes = 0;
           let statusUnknown = false;
           let operation: string | undefined;
-          if (isReadableCheckout(entry)) {
+          const readableCheckout = await isReadableCheckout(entry);
+          if (readableCheckout) {
             // `countHiddenUntracked`, because a repository that sets
             // `status.showUntrackedFiles = no` hides those files from git's
             // own safety check as well, and this gate is what is left.
@@ -709,7 +819,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
               // lives in the admin directory the removal deletes.
               operation = status.operation;
             }
-          } else if (checkoutIsUnseeable(entry)) {
+          } else if (await checkoutIsUnseeable(entry)) {
             statusUnknown = true;
           }
           // A detached worktree is the only thing pointing at its own HEAD.
@@ -762,7 +872,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
             ),
           );
           const checkoutSide =
-            adminSide === 'present' || !isReadableCheckout(entry)
+            adminSide === 'present' || !readableCheckout
               ? 'absent'
               : await probe(() =>
                   worktreeHoldsSubmodules(entry.path, runtime.env.effectiveEnv),
@@ -791,25 +901,8 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
               ...(nestedUnknown ? { submodulesUnknown: true } : {}),
             });
           };
-          // Reads every registered workspace's bridge, so a forced removal
-          // never pays for an answer it would ignore.
-          const liveSessions = await countLiveSessionsIn(
-            deps.workspaceRegistry,
-            entry.path,
-          );
-          if (liveSessions.sessions > 0 || liveSessions.unknown > 0) {
-            await refuse(
-              'worktree_in_use',
-              liveSessions.sessions > 0
-                ? 'Sessions are still running in this worktree'
-                : 'Could not tell whether a running session is in this worktree',
-              {
-                sessions: liveSessions.sessions,
-                ...(liveSessions.unknown > 0
-                  ? { sessionsUnknown: liveSessions.unknown }
-                  : {}),
-              },
-            );
+          if (inUse) {
+            await refuse('worktree_in_use', inUseMessage, inUseExtra);
             return;
           }
           // git refuses a locked worktree and says so by naming the override
@@ -828,12 +921,13 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
           if (
             !isOwnGuardLock(entry) &&
             entry.locked !== undefined &&
-            (isReadableCheckout(entry) || pathIsAbsent(entry.path))
+            ((await isReadableCheckout(entry)) ||
+              (await pathIsAbsent(entry.path)))
           ) {
             await refuse('worktree_locked', 'The worktree is locked', {
               ...(entry.locked
                 ? {
-                    reason: redactGitMessage(
+                    reason: await redactGitMessage(
                       entry.locked,
                       runtime.workspaceCwd,
                     ),
@@ -928,7 +1022,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
               // refusal. That test is about the gitfile's shape, so the one
               // it does not screen out is a gitfile belonging to another
               // repository, which is offered a force that fails.
-              if (!force && isReadableCheckout(entry)) {
+              if (!force && (await isReadableCheckout(entry))) {
                 // git's usual reason for refusing a checkout it can reach is
                 // a submodule — and the gathering above now asks git's own
                 // trigger for that, so reaching here means it answered no and
@@ -941,8 +1035,9 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
                   'worktree_remove_refused',
                   'git refused to remove this worktree',
                   {
-                    detail: gitErrorText(removeError, runtime.workspaceCwd)
-                      .message,
+                    detail: (
+                      await gitErrorText(removeError, runtime.workspaceCwd)
+                    ).message,
                   },
                 );
                 return;
@@ -967,16 +1062,19 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
                 // the next pass.
                 let covered = false;
                 for (let pass = 0; pass < 3 && !covered; pass += 1) {
-                  const exposed = (
-                    await listGitWorktrees(
-                      runtime.workspaceCwd,
-                      runtime.env.effectiveEnv,
-                    )
-                  ).filter(
-                    (other) =>
-                      other.prunable !== undefined &&
-                      !samePath(other.path, entry.path),
+                  const listed = await listGitWorktrees(
+                    runtime.workspaceCwd,
+                    runtime.env.effectiveEnv,
                   );
+                  const exposed: GitWorktreeEntry[] = [];
+                  for (const other of listed) {
+                    if (
+                      other.prunable !== undefined &&
+                      !(await samePath(other.path, entry.path))
+                    ) {
+                      exposed.push(other);
+                    }
+                  }
                   if (exposed.length === 0) {
                     covered = true;
                     break;
@@ -1014,7 +1112,7 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
                 if (
                   wouldDrop.length !== 1 ||
                   wouldDrop[0].worktreePath === null ||
-                  !samePath(wouldDrop[0].worktreePath, entry.path)
+                  !(await samePath(wouldDrop[0].worktreePath, entry.path))
                 ) {
                   throw removeError;
                 }
@@ -1059,14 +1157,34 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
         // the workspace can be replaced in that time. Answering then would
         // report a deletion to a connection that no longer owns the
         // repository it happened in.
+        const remains = await somethingRemainsAt(entry.path);
+        if (!remains) {
+          const parsedWorktreeRoot = tryReadRuntimeWorktreeRoot(runtime);
+          if (parsedWorktreeRoot && !parsedWorktreeRoot.isDefault) {
+            try {
+              const managedDir = resolveContainedWorktreeRoot(
+                runtime.workspaceCwd,
+                parsedWorktreeRoot,
+              );
+              const removedSlug = await managedSlug(entry, managedDir);
+              if (removedSlug) {
+                await new GitWorktreeService(runtime.workspaceCwd, {
+                  worktreeRoot: parsedWorktreeRoot.normalized,
+                }).removeCustomWorktreeExcludeRule(removedSlug);
+              }
+            } catch {
+              // Best-effort cleanup of the per-checkout exclude entry.
+            }
+          }
+        }
         runtime.generationGuard?.assertOpen();
         res.status(200).json({
           removed: true,
           path: entry.path,
-          ...(somethingRemainsAt(entry.path) ? { directoryRemains: true } : {}),
+          ...(remains ? { directoryRemains: true } : {}),
         });
       } catch (err) {
-        failWithGitError(err);
+        await failWithGitError(err);
       }
     },
   );

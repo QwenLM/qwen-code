@@ -16,8 +16,7 @@ import type { Message } from '../protocol/transcript/message.js';
 import type { ToolResultBlockParam } from '../protocol/transcript/message.js';
 import { runLogger } from '../utils/runLogger.js';
 import { resolveBusinessIdentity } from '../core/agent-lifecycle-state.js';
-import { getVersion } from '../utils/version.js';
-import { getConfiguredBusinessVersion } from '../config/brand.js';
+import { getClientMetadata } from '../config/brand.js';
 import {
   getAssistantTextBlocks,
   getDisplayableUserText,
@@ -418,15 +417,14 @@ export class PromptSuggestionService {
       abortSignal.throwIfAborted();
       const parentBusiness =
         params.businessInfo ?? getBusinessInfoFromContext();
-      const businessVersion =
-        parentBusiness?.version ??
-        getConfiguredBusinessVersion() ??
-        (await getVersion());
+      const businessVersion = parentBusiness
+        ? parentBusiness.version
+        : getClientMetadata().business_version;
       const business = applyBusinessSubTask(
         {
           ...(parentBusiness ?? {
             ...resolveBusinessIdentity(),
-            version: businessVersion,
+            ...(businessVersion !== undefined ? { version: businessVersion } : {}),
             id: randomUUID(),
             model_key: this.config.getModel(),
             name: 'prompt_suggestion',
@@ -453,6 +451,7 @@ export class PromptSuggestionService {
         qoder: {
           identity: { sessionId, requestSetId: getRequestSetIdFromContext() },
           taskRouting: {
+            internalAuxiliary: true,
             taskId: PROMPT_SUGGESTION_TASK_ID,
             policyTaskId: policy?.labels?.taskId,
           },

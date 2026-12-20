@@ -35,7 +35,7 @@ export function detectExistingVersion(binDir: string): string | undefined {
 
     if (versions.length === 0) return undefined;
 
-    // Return the last one alphabetically (imperfect but good enough for diagnostics)
+    // Return the last one alphabetically (imperfect but good enough for telemetry)
     versions.sort();
     return versions[versions.length - 1];
   } catch {
