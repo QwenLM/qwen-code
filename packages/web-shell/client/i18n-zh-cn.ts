@@ -33,6 +33,7 @@ import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-d
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
@@ -3211,6 +3212,12 @@ export const ZH: Messages = {
   'queue.cleared': '队列已清空。',
   'queue.deleteTip': '移出队列',
   'queue.editTip': '移出队列并将内容放回输入框',
+  'queue.shellEdit': '编辑 Shell 命令',
+  'queue.shellEditTip': '移出队列并填回输入框',
+  'queue.shellDelete': '移除 Shell 命令',
+  'queue.shellDeleteTip': '移除这条排队中的 Shell 命令',
+  'shellHistory.quickLabel': '最近的 Shell 命令',
+  'shellHistory.quickHint': '点击填回输入框以编辑',
   'queue.submitting': '提交中...',
   'queue.midTurnQueued': '排队中...',
   'queue.serverQueued': '服务器排队中...',
@@ -5786,6 +5793,9 @@ export const ZH: Messages = {
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
   ...SESSION_STACK_MESSAGES_ZH,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : BACKGROUND_STATUS_MESSAGES_ZH),
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,
