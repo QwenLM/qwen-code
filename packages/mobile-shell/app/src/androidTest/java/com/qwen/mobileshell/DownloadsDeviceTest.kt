@@ -43,11 +43,11 @@ class DownloadsDeviceTest {
             context.checkUriPermission(DownloadsFixtureProvider.URI, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
     }
 
-    private class Fixture(context: android.content.Context) {
+    private class Fixture(context: android.content.Context, writeTimeoutMs: Long = 30_000L) {
         val intents = CopyOnWriteArrayList<Intent>()
         val replies = mutableListOf<JSONObject>()
         var current = true
-        val downloads = NativeDownloads(context) { intents.add(it) }
+        val downloads = NativeDownloads(context, writeTimeoutMs) { intents.add(it) }
         fun send(text: String) { downloads.receive(WebMessageCompat(text), { current }) { replies.add(JSONObject(it)) } }
         fun state() = replies.last().getString("state")
         fun reject(text: String, error: String) {
@@ -99,6 +99,16 @@ class DownloadsDeviceTest {
         assertTrue(it.intents.isEmpty())
         it.send(begin())
         assertEquals("ready", it.state())
+    }
+
+    @Test fun validatesTheDeclaredSizeBeforeAcceptingAnyFrames() = fixture { f ->
+        for (value in listOf(1.5, 4294967296L, "16", JSONObject.NULL, 16_777_217)) {
+            f.reject(JSONObject(begin()).put("size", value).toString(), "Android downloads are limited to 16 MiB.")
+        }
+        f.send(begin(16_777_216))
+        assertEquals("ready", f.state())
+        f.downloads.cancel()
+        assertTrue(f.intents.isEmpty())
     }
 
     @Test fun metadataByteLimitDropsOversizedCommandsWithoutPoisoningTheSlot() = fixture {
@@ -282,7 +292,10 @@ class DownloadsDeviceTest {
     @Test fun successfulProviderWriteReportsSavedOnceForTheMatchingTransfer() =
         providerWriteCompletes(cancel = false)
 
-    private fun providerWriteCompletes(cancel: Boolean) {
+    @Test fun stalledWriterReportsOneTimeoutAndKeepsItsSlotUntilItFinishes() =
+        providerWriteCompletes(cancel = false, timeout = true)
+
+    private fun providerWriteCompletes(cancel: Boolean, timeout: Boolean = false) {
         val uri = DownloadsFixtureProvider.URI
         fun awaitProvider(predicate: (android.os.Bundle) -> Boolean): android.os.Bundle {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
@@ -295,7 +308,7 @@ class DownloadsDeviceTest {
         }
         val bytes = ByteArray(4 * 1024 * 1024) { (it % 251).toByte() }
         lateinit var fixture: Fixture
-        instrumentation.runOnMainSync { fixture = Fixture(context) }
+        instrumentation.runOnMainSync { fixture = if (timeout) Fixture(context, 2_000L) else Fixture(context) }
         provider("grant")
         try {
             instrumentation.runOnMainSync {
@@ -317,6 +330,17 @@ class DownloadsDeviceTest {
                     assertTrue("Cancellation must be tested independently of a stale page", fixture.current)
                 }
             }
+            if (timeout) {
+                awaitProvider {
+                    var expired = false
+                    instrumentation.runOnMainSync { expired = fixture.state() == "error" }
+                    expired
+                }
+                instrumentation.runOnMainSync {
+                    assertTrue(fixture.replies.last().getString("error").contains("stopped responding"))
+                    fixture.reject(begin(0, "e".repeat(32)), "Another download is still active.")
+                }
+            }
             provider("resume")
             val state = awaitProvider { it.getBoolean("done") }
             assertNull("Provider must finish without I/O errors", state.getString("error"))
@@ -336,7 +360,8 @@ class DownloadsDeviceTest {
             instrumentation.runOnMainSync {
                 val terminalStates = fixture.replies.filter { it.getString("id") == id }
                     .map { it.getString("state") }.filter { it in listOf("saved", "cancelled", "error") }
-                assertEquals(listOf(if (cancel) "cancelled" else "saved"), terminalStates)
+                val expected = if (cancel) "cancelled" else if (timeout) "error" else "saved"
+                assertEquals(listOf(expected), terminalStates)
                 fixture.downloads.cancel()
             }
         } finally {

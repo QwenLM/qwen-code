@@ -8,10 +8,12 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
 import android.webkit.WebView
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -19,13 +21,29 @@ import org.json.JSONObject
 
 internal class NativeDownloads(
     private val context: Context,
+    private val writeTimeoutMs: Long = 30_000L,
     private val launch: (Intent) -> Unit,
 ) {
     var awaitingResult = false
         private set
     private val handler = Handler(Looper.getMainLooper())
     private var pending: Request? = null
-    private val timeout = Runnable { pending?.let { fail(it, "Download transfer timed out. Please retry.") } }
+    private val timeout = object : Runnable {
+        override fun run() {
+            val request = pending ?: return
+            val write = request.write
+            if (write != null) {
+                val remaining = writeTimeoutMs - (SystemClock.uptimeMillis() - write.lastProgress)
+                if (remaining > 0) {
+                    handler.postDelayed(this, remaining)
+                    return
+                }
+                fail(request, "The destination stopped responding. Check the file before retrying.")
+            } else {
+                fail(request, "Download transfer timed out. Please retry.")
+            }
+        }
+    }
 
     private class Request(
         val buffer: DownloadBuffer,
@@ -35,7 +53,8 @@ internal class NativeDownloads(
         val reply: (String) -> Unit,
     ) {
         val cancelled = AtomicBoolean(false)
-        var writing = false
+        var write: DownloadWrite? = null
+        val writing get() = write != null
     }
 
     fun restoreAwaitingResult(value: Boolean) { awaitingResult = value }
@@ -118,14 +137,8 @@ internal class NativeDownloads(
 
     fun cancel() {
         val request = pending ?: return
-        if (!request.cancelled.get()) respond(request, "cancelled")
-        request.cancelled.set(true)
-        handler.removeCallbacks(timeout)
-        if (!request.writing) {
-            request.buffer.clear()
-            pending = null
-        }
-        // A cancelled picker still owns its OS result; a writer still owns its memory slot.
+        finish(request, "cancelled")
+        // An outstanding picker still owns its result. Only the worker can release the writer slot.
     }
 
     fun result(code: Int, data: Intent?) {
@@ -136,37 +149,15 @@ internal class NativeDownloads(
         val uri = try { destination(data) } catch (_: RuntimeException) { null }
         if (uri == null) { fail(request, "The selected destination did not grant write access."); return }
         if (!writerBusy.compareAndSet(false, true)) { fail(request, "Another download is still being saved."); return }
-        request.writing = true
-        writer.execute {
-            var error: String? = null
-            try {
-                check(!request.cancelled.get())
-                context.contentResolver.openOutputStream(uri, "wt").use { output ->
-                    checkNotNull(output)
-                    val bytes = request.buffer.bytes
-                    var offset = 0
-                    // Once the destination is open, finish the bounded file even if its page goes away.
-                    while (offset < bytes.size) {
-                        val count = minOf(DownloadBuffer.CHUNK_SIZE, bytes.size - offset)
-                        output.write(bytes, offset, count)
-                        offset += count
-                    }
-                }
-            } catch (_: Exception) { error = "Could not save the download. The destination may contain a partial file." }
-            finally {
-                request.buffer.clear()
-                writerBusy.set(false)
-            }
-            handler.post {
-                request.writing = false
-                if (pending === request) {
-                    if (!request.cancelled.get() && request.isCurrent()) {
-                        respond(request, if (error == null) "saved" else "error", error = error)
-                    }
-                    pending = null
-                }
-            }
-        }
+        val write = DownloadWrite(context.applicationContext, uri, request.buffer, request.cancelled)
+        request.write = write
+        handler.postDelayed(timeout, writeTimeoutMs)
+        startWrite(write, WeakReference(this), handler)
+    }
+
+    private fun completed(write: DownloadWrite, error: String?) {
+        val request = pending ?: return
+        if (request.write === write) finish(request, if (error == null) "saved" else "error", error)
     }
 
     private fun destination(data: Intent?): Uri? {
@@ -179,10 +170,14 @@ internal class NativeDownloads(
         return uri
     }
 
-    private fun fail(request: Request, error: String) {
-        respond(request, "error", error = error)
+    private fun fail(request: Request, error: String) = finish(request, "error", error)
+
+    private fun finish(request: Request, state: String, error: String? = null) {
+        handler.removeCallbacks(timeout)
+        pending = null
         request.cancelled.set(true)
-        cancel()
+        if (!request.writing) request.buffer.clear()
+        respond(request, state, error = error)
     }
 
     private fun respond(request: Request, state: String, offset: Int? = null, error: String? = null) {
@@ -198,6 +193,22 @@ internal class NativeDownloads(
         const val BRIDGE_NAME = "qwenAndroidDownloadV1"
         private val writer = Executors.newSingleThreadExecutor()
         private val writerBusy = AtomicBoolean(false)
+
+        // Never capture the controller or its page callbacks in a provider call.
+        private fun startWrite(write: DownloadWrite, owner: WeakReference<NativeDownloads>, main: Handler) {
+            writer.execute {
+                val error = try {
+                    write.save()
+                    null
+                } catch (_: Exception) {
+                    "Could not save the download. The destination may contain a partial file."
+                } finally {
+                    writerBusy.set(false)
+                }
+                main.post { owner.get()?.completed(write, error) }
+            }
+        }
+
         private fun response(id: String, state: String, offset: Int? = null, error: String? = null): String =
             JSONObject().put("v", 1).put("id", id).put("state", state).apply {
                 if (offset != null) put("offset", offset)

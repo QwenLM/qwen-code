@@ -3,6 +3,10 @@ package com.qwen.mobileshell
 import java.nio.ByteBuffer
 
 internal class DownloadBuffer(val id: String, size: Int) {
+    init {
+        require(size in 0..MAX_SIZE) { "Android downloads are limited to 16 MiB." }
+    }
+
     var bytes = ByteArray(size)
         private set
     var offset = 0

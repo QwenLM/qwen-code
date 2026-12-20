@@ -31,6 +31,13 @@ class DownloadBufferTest {
         assertArrayEquals(byteArrayOf(1, 2), buffer.bytes)
     }
 
+    @Test fun validatesTheDeclaredLengthBeforeAllocating() {
+        val limit = 16 * 1024 * 1024
+        assertThrows(IllegalArgumentException::class.java) { DownloadBuffer(id, -1) }
+        assertThrows(IllegalArgumentException::class.java) { DownloadBuffer(id, limit + 1) }
+        assertEquals(limit, DownloadBuffer(id, limit).bytes.size)
+    }
+
     @Test fun emptyFilesNeedNoChunks() {
         val buffer = DownloadBuffer(id, 0)
         assertEquals(0, buffer.bytes.size)
