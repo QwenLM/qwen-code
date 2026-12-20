@@ -14,8 +14,10 @@ import {
   clearSidechannelFollowupSuggestion,
   followupGroup,
   followupOwner,
+  getRestoredFollowupSuggestion,
   ignoreSidechannelFollowupSuggestion,
   invalidateFollowupOnPrompt,
+  publishRestoredFollowupSuggestion,
   publishSidechannelFollowupSuggestion,
   rememberGroup,
 } from './followupSidechannel';
@@ -109,6 +111,27 @@ it('requires live success, not replay or failure, even with a ranked frame', () 
   push();
   expect(result.followupSuggestions).toEqual([]);
   expect(followupGroup(owner)).toBeUndefined();
+});
+
+it('dismisses a server-restored chip group without reviving or republishing it', () => {
+  const restored = {
+    sessionId: 's',
+    promptId: 'history',
+    daemonPromptId: 'p',
+    suggestion: '',
+    suggestions,
+  };
+  render();
+  act(() => publishRestoredFollowupSuggestion(restored, owner));
+  expect(result.followupSuggestions).toEqual(suggestions);
+
+  act(() => result.onDismissFollowup());
+  expect(getRestoredFollowupSuggestion(owner)).toBeUndefined();
+  expect(result.followupSuggestions).toEqual([]);
+
+  act(() => publishRestoredFollowupSuggestion(restored, owner));
+  expect(getRestoredFollowupSuggestion(owner)).toBeUndefined();
+  expect(result.followupSuggestions).toEqual([]);
 });
 
 it('isolates identical session and turn IDs and verifies history before display', () => {

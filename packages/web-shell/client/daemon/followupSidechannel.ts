@@ -314,6 +314,11 @@ export function publishRestoredFollowupSuggestion(
     typeof suggestion.daemonPromptId === 'string' && suggestion.daemonPromptId
       ? suggestion.daemonPromptId
       : undefined;
+  if (
+    isIgnoredFollowupTurn(owner, suggestion.promptId) ||
+    (daemonPromptId && isIgnoredFollowupTurn(owner, daemonPromptId))
+  )
+    return;
   const snapshot: DaemonFollowupSuggestionData = {
     sessionId: suggestion.sessionId,
     promptId: suggestion.promptId,
@@ -358,6 +363,13 @@ export function ignoreSidechannelFollowupSuggestion(
   const latest = suggestionsBySession.get(sessionId);
   if (latest && turnIds.includes(latest.daemonPromptId ?? latest.promptId))
     suggestionsBySession.delete(sessionId);
+  const restored = restoredByOwner.get(sessionId);
+  if (
+    restored &&
+    (turnIds.includes(restored.promptId) ||
+      (restored.daemonPromptId && turnIds.includes(restored.daemonPromptId)))
+  )
+    restoredByOwner.delete(sessionId);
   for (const id of turnIds) {
     if (id) rankedByTurn.delete(JSON.stringify([sessionId, id]));
   }

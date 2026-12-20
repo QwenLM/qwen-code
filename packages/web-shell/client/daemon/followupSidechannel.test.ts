@@ -8,9 +8,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearSidechannelFollowupSuggestion,
   followupGroup,
+  getRestoredFollowupSuggestion,
   getSidechannelFollowupSuggestion,
   ignoreSidechannelFollowupSuggestion,
   parseSidechannelFollowupSuggestion,
+  publishRestoredFollowupSuggestion,
   publishSidechannelFollowupSuggestion,
   rememberGroup,
 } from './followupSidechannel.js';
@@ -156,5 +158,21 @@ describe('publishSidechannelFollowupSuggestion', () => {
     expect(
       getSidechannelFollowupSuggestion('s-1', 'admitted-turn-1'),
     ).toBeUndefined();
+  });
+
+  it('drops a restored group when its turn is ignored and rejects republishing it', () => {
+    const restored = {
+      sessionId: 's-1',
+      promptId: 'history-turn-1',
+      daemonPromptId: 'admitted-turn-1',
+      suggestion: '',
+      suggestions: ['Next'],
+    };
+    publishRestoredFollowupSuggestion(restored, 's-1');
+    expect(getRestoredFollowupSuggestion('s-1')).toEqual(restored);
+    ignoreSidechannelFollowupSuggestion('s-1', ['admitted-turn-1']);
+    expect(getRestoredFollowupSuggestion('s-1')).toBeUndefined();
+    publishRestoredFollowupSuggestion(restored, 's-1');
+    expect(getRestoredFollowupSuggestion('s-1')).toBeUndefined();
   });
 });

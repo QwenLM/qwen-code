@@ -23,7 +23,7 @@ Client-only change in Web Shell. Generation, model calls, settings, the default 
 
 - `onDismissFollowup` explicitly ignores the whole model suggestion group (ghost and list) instead of only the ghost.
 - Escape closes an open `@` or slash menu before it may dismiss a suggestion group, in the desktop editor keymap, the touch textarea handler and the blurred-composer window path.
-- Explicit dismissal removes the cached group. Keep up to 128 scoped turn digests for 30 minutes to suppress replay, including single suggestions. Restore only on same-tab reload; if session storage is unavailable, protection lasts only in memory. New turns remain eligible.
+- Explicit dismissal removes the cached group and any server-restored suggestion for that turn. Keep up to 128 scoped turn digests for 30 minutes to suppress replay, including single suggestions and restored `/load` payloads. Restore only on same-tab reload; if session storage is unavailable, protection lasts only in memory. New turns remain eligible.
 - A selection or a caret inside a prefix returns the primary to the list. Shell mode suspends predictions and task drafts without dismissing them. With several composers, Escape on the document body must not guess which group to dismiss.
 - Ignoring never edits the draft or attachments. Hiding the list for status actions does not invoke ignore and keeps the cache for later display.
 
