@@ -411,4 +411,155 @@ describe('WebShellSidebar Channels search Managed isolation', () => {
 
     expect(searchSessions).not.toHaveBeenCalled();
   });
+
+  it('closes the search dialog when crossing the Home/Channels boundary so visible input and Managed query stay in sync', async () => {
+    vi.useFakeTimers();
+
+    const searchRequests: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input.toString(),
+        );
+        const body = init?.body
+          ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+          : {};
+        if (url.pathname.endsWith('/sessions/search')) {
+          searchRequests.push(body);
+          return jsonResponse({
+            data: [
+              {
+                session: {
+                  sessionId: 'ms-weekly-triage',
+                  title: 'Weekly triage',
+                  agentId: 'qwen-code',
+                  status: 'active',
+                  createdAt: 4_000,
+                  updatedAt: 5_000,
+                  lastSequence: 2,
+                  workspace: {
+                    workspaceId: 'ws-cloud',
+                    cwdRelative: '.',
+                    contextRevision: 1,
+                    state: 'ready',
+                  },
+                  capabilities: {
+                    actions: false,
+                    artifacts: false,
+                    tasks: false,
+                    workspaceTurns: true,
+                  },
+                },
+                match: {
+                  field: 'content',
+                  snippet: '…tracked remote-marker across workers…',
+                  matchStart: 9,
+                  matchEnd: 22,
+                  role: 'assistant',
+                },
+              },
+            ],
+            truncated: false,
+          });
+        }
+        if (url.pathname.endsWith('/workspaces/query')) {
+          return jsonResponse({
+            data: [{ workspaceId: 'ws-cloud', displayName: 'Cloud' }],
+          });
+        }
+        return jsonResponse({ data: [], hasMore: false });
+      },
+    );
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'http://managed.test',
+      fetch: fetchMock as typeof fetch,
+    });
+
+    // Home -> All workspaces -> remote-marker shows the body-only Managed hit.
+    await act(async () => {
+      root.render(
+        <SidebarManagedHarness provider={provider} activePage="home" />,
+      );
+    });
+    await flush();
+
+    await openSearchDialog();
+    await typeInSearch('remote-marker');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS);
+    });
+    await flush();
+
+    expect(searchRequests).toHaveLength(1);
+    const initialHit = document.querySelector(
+      '[data-managed-search-option="ms-weekly-triage"]',
+    );
+    expect(initialHit).not.toBeNull();
+    expect(
+      initialHit?.querySelector('[data-managed-search-snippet] mark')
+        ?.textContent,
+    ).toBe('remote-marker');
+
+    // Home -> Channels -> Home closes the dialog so visible input cannot desync from host query.
+    await act(async () => {
+      root.render(
+        <SidebarManagedHarness provider={provider} activePage="channels" />,
+      );
+    });
+    await flush();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    await act(async () => {
+      root.render(
+        <SidebarManagedHarness provider={provider} activePage="home" />,
+      );
+    });
+    await flush();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Reopening in Home and searching again fetches cleanly and highlights the hit.
+    await openSearchDialog();
+    await typeInSearch('remote-marker');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS);
+    });
+    await flush();
+
+    expect(searchRequests).toHaveLength(2);
+    expect(
+      document.querySelector('[data-managed-search-option="ms-weekly-triage"]'),
+    ).not.toBeNull();
+
+    // Channels -> Home closes the dialog and keeps text typed in Channels local.
+    await act(async () => {
+      root.render(
+        <SidebarManagedHarness provider={provider} activePage="channels" />,
+      );
+    });
+    await flush();
+    await openSearchDialog();
+    await typeInSearch('channels-only-draft');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(
+        MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS * 2,
+      );
+    });
+    await flush();
+    expect(searchRequests).toHaveLength(2);
+
+    await act(async () => {
+      root.render(
+        <SidebarManagedHarness provider={provider} activePage="home" />,
+      );
+    });
+    await flush();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(
+        MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS * 2,
+      );
+    });
+    await flush();
+    expect(searchRequests).toHaveLength(2);
+  });
 });

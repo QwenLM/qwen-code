@@ -2572,6 +2572,9 @@ export function WebShellSidebar({
     };
   }, []);
   useEffect(() => {
+    setSearchOpen(false);
+  }, [sectionView]);
+  useEffect(() => {
     if (!searchOpen || sectionView) onSearchQueryChange?.('');
   }, [onSearchQueryChange, searchOpen, sectionView]);
   const [completedUnreadIds, setCompletedUnreadIds] = useState<Set<string>>(
