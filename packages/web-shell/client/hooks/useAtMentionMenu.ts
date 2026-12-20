@@ -45,6 +45,12 @@ import type {
   BuiltinProviderCache,
   McpStatus,
 } from './useAtMentionSources';
+import {
+  canInsertShellPath,
+  shellDirectoryInsertText,
+  shellPathInsertText,
+  type ShellKind,
+} from './shell-path-escape';
 
 export {
   FILE_PROVIDER_ID,
@@ -92,10 +98,25 @@ interface LoadMcpResourceOptions {
   validateServer?: boolean;
 }
 
+export interface AtMentionEditor {
+  getText: () => string;
+  getRevision: () => object | number;
+  isCurrent: () => boolean;
+  replace: (change: {
+    from: number;
+    to?: number;
+    insert: string;
+    tag?: WebShellComposerTag;
+    focus?: boolean;
+  }) => void;
+}
+
 export interface UseAtMentionMenuOptions {
   viewRef: RefObject<EditorView | null>;
+  getTouchEditor?: () => AtMentionEditor | null;
   disabledRef: RefObject<boolean>;
   shellModeRef: RefObject<boolean>;
+  shellKind?: ShellKind;
   workspaceActionsRef: RefObject<AtMentionWorkspaceActions | undefined>;
   workspaceKey?: string;
   workspaceClient?: object;
@@ -354,26 +375,33 @@ function parentDirectoryPath(path: string): string {
   return slashIndex < 0 ? '.' : normalized.slice(0, slashIndex);
 }
 
-function parseAtMention(view: EditorView | null) {
-  if (!view) return null;
-  const selection = view.state.selection.main;
-  if (!selection.empty) return null;
-  const line = view.state.doc.lineAt(selection.head);
-  const textBefore = line.text.slice(0, selection.head - line.from);
+function parseAtMention(textBefore: string, lineFrom: number) {
   const match = textBefore.match(AT_PATTERN);
   if (!match) return null;
-  const from = selection.head - match[0].length;
-  if (from > line.from) {
-    const previous = view.state.doc.sliceString(from - 1, from);
-    if (!/[\s([{'"]/.test(previous)) {
-      return null;
-    }
+  const from = textBefore.length - match[0].length;
+  if (from > 0 && !/[\s([{'"]/.test(textBefore.charAt(from - 1))) {
+    return null;
   }
   return {
-    from,
-    to: selection.head,
+    from: lineFrom + from,
+    to: lineFrom + textBefore.length,
     query: match[1] ?? '',
   };
+}
+
+function getShellItemPath(item: AtMentionItem): string | null {
+  if (item.kind === 'upload') return null;
+  if (item.targetPath) {
+    return sanitizeInsertText(item.targetPath);
+  }
+  const insertText = item.insertText;
+  if (!insertText?.startsWith('@')) return null;
+  let body = insertText.slice(1);
+  // fileReferenceInsertText/directoryInsertText append exactly one separator
+  // space; strip only that separator so leading/trailing path spaces survive.
+  if (body.endsWith(' ')) body = body.slice(0, -1);
+  if (!body) return null;
+  return sanitizeInsertText(unescapeAtReferenceText(body));
 }
 
 function nextSelectionIndex(
@@ -388,8 +416,10 @@ function nextSelectionIndex(
 
 export function useAtMentionMenu({
   viewRef,
+  getTouchEditor,
   disabledRef,
   shellModeRef,
+  shellKind,
   workspaceActionsRef,
   workspaceKey,
   workspaceClient,
@@ -411,6 +441,8 @@ export function useAtMentionMenu({
   const lastSelectedProviderIdRef = useRef<string | null>(null);
   const lastSelectedMcpServerNameRef = useRef<string | null>(null);
   const preserveProviderSelectionRef = useRef(false);
+  const shellKindRef = useRef(shellKind);
+  shellKindRef.current = shellKind;
 
   const sessionProviderEnabled =
     Boolean(workspaceActionsRef.current?.listSessionReferences) &&
@@ -720,9 +752,15 @@ export function useAtMentionMenu({
               providerId === FILE_PROVIDER_ID
                 ? FILE_ROOT_ITEM_LIMIT
                 : ITEM_LIMIT;
+            const visibleItems =
+              shellModeRef.current && providerId === FILE_PROVIDER_ID
+                ? items.filter(
+                    (item) => (item as AtMentionItem).kind !== 'upload',
+                  )
+                : items;
             return {
               ...prev,
-              items: items.slice(0, maxItems).map((item) =>
+              items: visibleItems.slice(0, maxItems).map((item) =>
                 sanitizeAtMentionItem(item, {
                   customProvider: !isBuiltinProviderId(
                     providerId,
@@ -754,7 +792,7 @@ export function useAtMentionMenu({
           });
         });
     },
-    [getPreviousProviderItems, sessionProviderEnabled, setMenu],
+    [getPreviousProviderItems, sessionProviderEnabled, setMenu, shellModeRef],
   );
 
   const scheduleLoadItems = useCallback(
@@ -950,19 +988,28 @@ export function useAtMentionMenu({
     [loadMcpResourceItems, setMenu],
   );
 
-  const refreshForView = useCallback(
-    (view: EditorView | null) => {
-      if (disabledRef.current || shellModeRef.current) {
+  const refresh = useCallback(
+    (parsed: ReturnType<typeof parseAtMention>) => {
+      if (!parsed || disabledRef.current) {
         close();
         return false;
       }
-      const parsed = parseAtMention(view);
-      if (!parsed) {
+      const shellMode = shellModeRef.current === true;
+      const activeProviderViews = shellMode
+        ? providerViewsRef.current.filter(
+            (provider) => provider.id === FILE_PROVIDER_ID,
+          )
+        : providerViewsRef.current;
+      if (
+        shellMode &&
+        (shellKindRef.current === undefined || activeProviderViews.length === 0)
+      ) {
         close();
         return false;
       }
       const current = stateRef.current;
       const typedSessionReference =
+        !shellMode &&
         sessionProviderEnabled &&
         parsed.query.startsWith(SESSION_REFERENCE_PREFIX);
       const keepItemsLevel =
@@ -975,7 +1022,7 @@ export function useAtMentionMenu({
         (!typedSessionReference ||
           current.inputMode === 'search' ||
           current.selectedProviderId === SESSION_PROVIDER_ID) &&
-        providerViewsRef.current.some(
+        activeProviderViews.some(
           (provider) => provider.id === current.selectedProviderId,
         );
       if (keepItemsLevel) {
@@ -997,7 +1044,7 @@ export function useAtMentionMenu({
             to: parsed.to,
             query,
             selectedIndex: 0,
-            providers: providerViewsRef.current,
+            providers: activeProviderViews,
           };
           if (
             providerId === MCP_RESOURCES_PROVIDER_ID &&
@@ -1020,11 +1067,11 @@ export function useAtMentionMenu({
           from: parsed.from,
           to: parsed.to,
           query,
-          providers: providerViewsRef.current,
+          providers: activeProviderViews,
         });
         return true;
       }
-      const filteredProviders = providerViewsRef.current
+      const filteredProviders = activeProviderViews
         .filter((provider) => {
           return (
             !typedSessionReference &&
@@ -1050,7 +1097,7 @@ export function useAtMentionMenu({
         );
         if (
           insertedReference &&
-          providerViewsRef.current.some(
+          activeProviderViews.some(
             (provider) => provider.id === insertedReference.providerId,
           )
         ) {
@@ -1069,7 +1116,7 @@ export function useAtMentionMenu({
                 level: 'items',
                 selectedProviderId: MCP_RESOURCES_PROVIDER_ID,
                 selectedIndex: 0,
-                providers: providerViewsRef.current,
+                providers: activeProviderViews,
                 itemMode: 'mcpResources',
                 mcpServerName: insertedReference.serverName,
                 fileDirectory: undefined,
@@ -1090,7 +1137,7 @@ export function useAtMentionMenu({
               level: 'items',
               selectedProviderId: insertedReference.providerId,
               selectedIndex: 0,
-              providers: providerViewsRef.current,
+              providers: activeProviderViews,
               itemMode: 'default',
               mcpServerName: undefined,
               fileDirectory:
@@ -1102,7 +1149,7 @@ export function useAtMentionMenu({
           );
           return true;
         }
-        const prefixedProvider = providerViewsRef.current.find(
+        const prefixedProvider = activeProviderViews.find(
           (provider) =>
             !isBuiltinProviderId(provider.id, sessionProviderEnabled) &&
             parsed.query.startsWith(`${provider.id}:`),
@@ -1116,7 +1163,7 @@ export function useAtMentionMenu({
             level: 'items',
             selectedProviderId: prefixedProvider.id,
             selectedIndex: 0,
-            providers: providerViewsRef.current,
+            providers: activeProviderViews,
             itemMode: 'default',
             mcpServerName: undefined,
             fileDirectory: undefined,
@@ -1124,7 +1171,7 @@ export function useAtMentionMenu({
           });
           return true;
         }
-        const claimingProvider = providerViewsRef.current.find(
+        const claimingProvider = activeProviderViews.find(
           (view) =>
             !isBuiltinProviderId(view.id, sessionProviderEnabled) &&
             view.provider.claimsTypedQuery?.(parsed.query),
@@ -1137,7 +1184,7 @@ export function useAtMentionMenu({
             level: 'items',
             selectedProviderId: claimingProvider.id,
             selectedIndex: 0,
-            providers: providerViewsRef.current,
+            providers: activeProviderViews,
             itemMode: 'default',
             mcpServerName: undefined,
             fileDirectory: undefined,
@@ -1146,7 +1193,7 @@ export function useAtMentionMenu({
           return true;
         }
         if (
-          providerViewsRef.current.some(
+          activeProviderViews.some(
             (provider) => provider.id === FILE_PROVIDER_ID,
           )
         ) {
@@ -1158,7 +1205,7 @@ export function useAtMentionMenu({
             level: 'items',
             selectedProviderId: FILE_PROVIDER_ID,
             selectedIndex: 0,
-            providers: providerViewsRef.current,
+            providers: activeProviderViews,
             itemMode: 'default',
             mcpServerName: undefined,
             fileDirectory: fileDirectoryRef.current,
@@ -1189,6 +1236,32 @@ export function useAtMentionMenu({
       setMenu,
       shellModeRef,
     ],
+  );
+
+  const refreshForView = useCallback(
+    (view: EditorView | null) => {
+      if (!view) return refresh(null);
+      const selection = view.state.selection.main;
+      if (!selection.empty) return refresh(null);
+      const line = view.state.doc.lineAt(selection.head);
+      return refresh(
+        parseAtMention(
+          line.text.slice(0, selection.head - line.from),
+          line.from,
+        ),
+      );
+    },
+    [refresh],
+  );
+
+  const refreshForTextarea = useCallback(
+    (text: string, start: number, end: number, open = false) => {
+      const from = open ? start - 1 : stateRef.current?.from;
+      if (from === undefined) return false;
+      if (from < 0 || start <= from || start !== end) return refresh(null);
+      return refresh(parseAtMention(text.slice(from, start), from));
+    },
+    [refresh],
   );
 
   const moveSelection = useCallback(
@@ -1379,12 +1452,91 @@ export function useAtMentionMenu({
         return enterCategory(index);
       }
       const view = viewRef.current;
-      if (!view) return false;
-      if (current.loading) return true;
+      const editor: AtMentionEditor | null = view
+        ? {
+            getText: () => view.state.doc.toString(),
+            getRevision: () => view.state.doc,
+            isCurrent: () => viewRef.current === view,
+            replace: ({ tag, focus, ...changes }) => {
+              const { from, insert } = changes;
+              const effects =
+                tag && createInlineTagEffect
+                  ? [
+                      createInlineTagEffect({
+                        from,
+                        to: from + insert.trimEnd().length,
+                        tag,
+                      }),
+                    ]
+                  : undefined;
+              view.dispatch({
+                changes,
+                selection: { anchor: from + insert.length },
+                ...(effects ? { effects } : {}),
+                ...(focus ? { scrollIntoView: true } : {}),
+              });
+              if (focus) view.focus();
+            },
+          }
+        : (getTouchEditor?.() ?? null);
+      if (!editor) return false;
+      if (current.loading) {
+        return !shellModeRef.current;
+      }
       const item = current.items[index ?? current.selectedIndex];
       if (!item) return false;
       if (current.selectedProviderId) {
         lastSelectedProviderIdRef.current = current.selectedProviderId;
+      }
+      if (shellModeRef.current) {
+        const activeShellKind = shellKindRef.current;
+        if (!activeShellKind) {
+          close();
+          return true;
+        }
+        const shellPath = getShellItemPath(item);
+        if (!shellPath) {
+          close();
+          return true;
+        }
+        const text = editor.getText();
+        if (
+          current.from < 0 ||
+          current.to < current.from ||
+          current.to > text.length
+        ) {
+          console.warn('[@mention] stale insertion range', {
+            from: current.from,
+            to: current.to,
+            docLength: text.length,
+          });
+          close();
+          return true;
+        }
+        if (!text.slice(current.from, current.to).startsWith('@')) {
+          console.warn('[@mention] stale insertion text', {
+            from: current.from,
+            to: current.to,
+          });
+          close();
+          return true;
+        }
+        if (!canInsertShellPath(shellPath, activeShellKind)) {
+          close();
+          return true;
+        }
+        const isDirectory =
+          item.kind === 'directory' || item.fileKind === 'directory';
+        editor.replace({
+          from: current.from,
+          to: current.to,
+          insert: isDirectory
+            ? shellDirectoryInsertText(shellPath, activeShellKind)
+            : shellPathInsertText(shellPath, activeShellKind),
+          focus: true,
+        });
+        close({ preserveProviderSelection: true });
+        return true;
       }
       if (item.kind === 'upload') {
         // Menu items are not recomputed when upload availability changes,
@@ -1394,12 +1546,13 @@ export function useAtMentionMenu({
           close();
           return true;
         }
-        const removedText = view.state.sliceDoc(current.from, current.to);
-        view.dispatch({
-          changes: { from: current.from, to: current.to, insert: '' },
-          selection: { anchor: current.from },
+        const removedText = editor.getText().slice(current.from, current.to);
+        editor.replace({
+          from: current.from,
+          to: current.to,
+          insert: '',
         });
-        const docAfterRemoval = view.state.doc;
+        const textAfterRemoval = editor.getText();
         // Typed queries (`@src/`) browse a directory derived from the query
         // text without syncing fileDirectoryRef, so re-derive the same
         // directory the panel is displaying.
@@ -1408,31 +1561,32 @@ export function useAtMentionMenu({
           fileDirectoryRef.current,
         );
         onUploadRequest(dirPath, () => {
-          const doc = view.state.doc;
+          const text = editor.getText();
           // Tolerate a pure end-append — the upload flow's own completed
           // `@file` tags land there while the picker is open and never move
           // the insertion point. Whole-doc session swaps flush this callback
           // before the swap, so a foreign doc never reaches here.
           if (
-            current.from > doc.length ||
-            doc.length < docAfterRemoval.length ||
-            doc.sliceString(0, docAfterRemoval.length) !==
-              docAfterRemoval.toString()
+            shellModeRef.current ||
+            !editor.isCurrent() ||
+            current.from > text.length ||
+            !text.startsWith(textAfterRemoval)
           ) {
             return;
           }
-          view.dispatch({
-            changes: { from: current.from, insert: removedText },
-            selection: { anchor: current.from + removedText.length },
+          editor.replace({
+            from: current.from,
+            insert: removedText,
           });
         });
         close();
         return true;
       }
       if (item.onSelect) {
-        view.dispatch({
-          changes: { from: current.from, to: current.to, insert: '' },
-          selection: { anchor: current.from },
+        editor.replace({
+          from: current.from,
+          to: current.to,
+          insert: '',
         });
         close();
         item.onSelect();
@@ -1478,7 +1632,8 @@ export function useAtMentionMenu({
         item.composerTag && !/\s$/.test(rawInsert)
           ? `${rawInsert} `
           : rawInsert;
-      const docLength = view.state.doc.length;
+      const text = editor.getText();
+      const docLength = text.length;
       if (
         current.from < 0 ||
         current.to < current.from ||
@@ -1492,10 +1647,7 @@ export function useAtMentionMenu({
         close();
         return true;
       }
-      const currentMention = view.state.doc.sliceString(
-        current.from,
-        current.to,
-      );
+      const currentMention = text.slice(current.from, current.to);
       if (!currentMention.startsWith('@')) {
         console.warn('[@mention] stale insertion text', {
           from: current.from,
@@ -1511,38 +1663,30 @@ export function useAtMentionMenu({
         insert,
       );
       const insertPrepared = (prepared: WebShellComposerTag | null) => {
-        const tagText = insert.trimEnd();
-        const effects =
-          prepared && createInlineTagEffect
-            ? [
-                createInlineTagEffect({
-                  from: current.from,
-                  to: current.from + tagText.length,
-                  tag: prepared,
-                }),
-              ]
-            : undefined;
-        view.dispatch({
-          changes: { from: current.from, to: current.to, insert },
-          ...(effects ? { effects } : {}),
-          selection: { anchor: current.from + insert.length },
-          scrollIntoView: true,
+        editor.replace({
+          from: current.from,
+          to: current.to,
+          insert,
+          tag: prepared ?? undefined,
+          focus: true,
         });
-        view.focus();
         close({ preserveProviderSelection: true });
       };
       const actions = workspaceActionsRef.current;
       if (tag?.kind === 'file' && actions?.prepareFileReference) {
-        const document = view.state.doc;
+        const revision = editor.getRevision();
         close({ preserveProviderSelection: true });
         void actions
           .prepareFileReference(tag)
           .then((prepared) => {
-            if (
-              viewRef.current === view &&
-              workspaceActionsRef.current === actions
-            ) {
-              if (view.state.doc === document) insertPrepared(prepared);
+            if (shellModeRef.current) {
+              if (workspaceActionsRef.current === actions) {
+                actions.onFileReferenceDiscarded?.();
+              }
+              return;
+            }
+            if (editor.isCurrent() && workspaceActionsRef.current === actions) {
+              if (editor.getRevision() === revision) insertPrepared(prepared);
               else actions.onFileReferenceDiscarded?.();
             }
           })
@@ -1557,9 +1701,11 @@ export function useAtMentionMenu({
       scheduleLoadItems,
       scheduleLoadMcpResourceItems,
       disabledRef,
+      getTouchEditor,
       viewRef,
       onUploadRequest,
       workspaceActionsRef,
+      shellModeRef,
     ],
   );
 
@@ -1568,6 +1714,7 @@ export function useAtMentionMenu({
     close,
     closeIfOpen,
     refreshForView,
+    refreshForTextarea,
     moveSelection,
     select,
     accept,

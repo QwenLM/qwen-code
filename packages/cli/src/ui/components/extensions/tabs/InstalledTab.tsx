@@ -13,22 +13,24 @@ import { useDialogSize } from '../../../contexts/DialogSizeContext.js';
 import { keyMatchers, Command } from '../../../keyMatchers.js';
 import { t } from '../../../../i18n/index.js';
 import { stripUnsafeCharacters } from '../../../utils/textUtils.js';
+import type {
+  Config,
+  Extension,
+  ExtensionScope,
+  MCPServerConfig,
+} from '@qwen-code/qwen-code-core';
+import { SettingScope } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import {
-  type Config,
-  type Extension,
-  type ExtensionScope,
-  type MCPServerConfig,
-  SettingScope,
   MCPServerStatus,
   getMCPServerStatus,
   removeMCPServerStatus,
   addMCPStatusChangeListener,
   removeMCPStatusChangeListener,
-  mcpServerRequiresOAuth,
-  MCPOAuthTokenStorage,
-  createDebugLogger,
-  matchesAnyServerPattern,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import {
   loadSettings,
   SettingScope as CliSettingScope,

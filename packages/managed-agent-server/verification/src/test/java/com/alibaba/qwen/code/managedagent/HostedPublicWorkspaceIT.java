@@ -146,6 +146,7 @@ class HostedPublicWorkspaceIT {
     private volatile CountDownLatch predecessorPollWithoutSlots;
     // A pull-only claim deadline shorter than the default, for a case that waits it out.
     private Duration claimDeadline;
+    private Duration successorIdleTimeout = Duration.ofSeconds(60);
     // P5.3: enable side queries, explicit model config and client-files relay in pull-only mode.
     private boolean pullChannelExtras;
     // P5.6: configure a two-model catalog in pull-only mode to verify startup options and initial model selection.
@@ -633,14 +634,10 @@ class HostedPublicWorkspaceIT {
                 .isEqualTo("hosted_harness_capacity_unavailable");
         assertThat(terminalEvents(waiting, unclaimed)).containsExactly("turn.failed");
         assertThat(placements.get(tenant, waiting)).isNull();
+        assertThat(placements.unclaimedDemandAgeMillis(tenant, waiting)).isNull();
 
-        // A poller that frees a slot claims the demand the failed Turn left, and the next Turn completes.
+        // The failed Turn left no demand. Once a poller frees a slot, it claims the next Turn's, and that completes.
         recoveryClaimsByA = true;
-        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
-            assertThat(modelFailure.get()).isNull();
-            assertThat(placements.get(tenant, waiting)).isNotNull()
-                    .extracting(HarnessPlacementStore.Placement::instanceId).isEqualTo("pool-a");
-        });
         String recovered = request("POST", "/v1/agents/sessions/" + waiting + "/events",
                 Map.of("type", "agent.session.input.message",
                         "input", List.of(Map.of("type", "input_text", "text", "G0_PULL_ONLY_RECOVERED"))),
@@ -666,6 +663,7 @@ class HostedPublicWorkspaceIT {
     void aPoolWithoutMembersClosesAndDeletesSessionsNoHarnessHoldsOnMySql() throws Exception {
         // The Harness advertises its lifecycle v2 profiles, which the close of an active Session requires.
         shellLifecycleV2 = true;
+        successorIdleTimeout = Duration.ofSeconds(5);
         bootPullOnly();
         var placements = spring.getBean(HarnessPlacementStore.class);
         Map<String, String> sessions = new LinkedHashMap<>();
@@ -684,8 +682,7 @@ class HostedPublicWorkspaceIT {
                     });
             sessions.put(kind, session);
         }
-        // B suspends each idle Session after its 60-second idle timeout and releases it, so no Harness holds either
-        // Session when its operation starts.
+        // Both Sessions must actually be released by B before either operation starts.
         await().atMost(Duration.ofSeconds(120)).until(() -> sessions.values().stream()
                 .allMatch(session -> "RELEASED".equals(placements.get(tenant, session).state())));
 
@@ -3912,6 +3909,7 @@ class HostedPublicWorkspaceIT {
         runFiles();
         List<String> sessions = jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id = ?"
                 + " ORDER BY workspace_id", String.class, tenant);
+        assertThat(sessions).hasSize(2);
         for (int index = 0; index < sessions.size(); index++) {
             String session = sessions.get(index);
             String binding = jdbc.queryForObject("SELECT binding_id FROM ma_runtime_binding WHERE tenant_id = ?"
@@ -4246,6 +4244,10 @@ class HostedPublicWorkspaceIT {
             long executions = jdbc.queryForObject("SELECT COUNT(*) FROM ma_tool_execution WHERE harness_session_id = ?",
                     Long.class, session);
             assertThat(executions).isEqualTo(3);
+            // One real file Turn per surface gives close a live worker, history and a file to preserve.
+            if (durableClose) {
+                continue;
+            }
             JsonNode replay = request("POST", route, body, workspace, "actor", 202);
             assertThat(replay.path(webShell ? "sessionId" : "id").asText()).isEqualTo(session);
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE session_id = ?",
@@ -4473,8 +4475,12 @@ class HostedPublicWorkspaceIT {
                     + " WHERE tenant_id = ? AND workspace_id = ? AND actor_id = ?",
                     tenant, workspace, "actor".getBytes(StandardCharsets.UTF_8));
         }
-        assertThat(modelRequests).hasSize(approvals ? 16 : 30);
         assertThat(modelFailure.get()).isNull();
+        if (durableClose) {
+            assertThat(modelRequests).hasSize(8);
+            return;
+        }
+        assertThat(modelRequests).hasSize(approvals ? 16 : 30);
         Map<String, Object> denied = Map.of("agent_id", "qwen-code", "workspace", Map.of("workspace_id", "workspace-0"),
                 "input", List.of(Map.of("type", "input_text", "text", "G0_FILES")));
         request("POST", "/v1/agents/sessions", denied, "missing-actor", null, 401);
@@ -4840,7 +4846,8 @@ class HostedPublicWorkspaceIT {
                 : parkingStore != null ? parkingStore.uri().toString()
                 : "http://127.0.0.1:" + port);
         if (parkedShellOutcome != null || pullQuestion) {
-            environment.put("QWEN_E2E_IDLE_SUSPEND_MS", successor || rolling ? "60000" : "3000");
+            environment.put("QWEN_E2E_IDLE_SUSPEND_MS",
+                    successor || rolling ? Long.toString(successorIdleTimeout.toMillis()) : "3000");
         }
         if (shellLifecycleV2 || confined) {
             environment.remove("QWEN_HOSTED_LIFECYCLE_V2_PROFILES");

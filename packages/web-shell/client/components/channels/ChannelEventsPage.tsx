@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState, type Ref } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
 import {
   ActivityIcon,
   AlertCircleIcon,
@@ -47,6 +54,10 @@ import styles from './ChannelEventsPage.module.css';
 interface ChannelEventsPageProps {
   onClose?: () => void;
   initialFocusRef?: Ref<HTMLHeadingElement>;
+  embedded?: boolean;
+  workspaceCwd?: string;
+  onWorkspaceCwdChange?: (cwd: string) => void;
+  initialChannel?: string;
 }
 
 const EVENT_TYPES = ['inbound', 'outbound', 'task', 'poll'] as const;
@@ -90,6 +101,10 @@ const RECOVERY_REASONS = new Set([
 export function ChannelEventsPage({
   onClose,
   initialFocusRef,
+  embedded = false,
+  workspaceCwd: controlledWorkspaceCwd,
+  onWorkspaceCwdChange,
+  initialChannel,
 }: ChannelEventsPageProps) {
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
@@ -120,17 +135,31 @@ export function ChannelEventsPage({
     registeredWorkspaces[0];
   const [selectedWorkspaceCwd, setSelectedWorkspaceCwd] = useState<
     string | undefined
-  >();
+  >(() => controlledWorkspaceCwd);
+  const effectiveWorkspaceCwd = controlledWorkspaceCwd ?? selectedWorkspaceCwd;
   const activeWorkspace =
-    registeredWorkspaces.find((entry) => entry.cwd === selectedWorkspaceCwd) ??
+    registeredWorkspaces.find((entry) => entry.cwd === effectiveWorkspaceCwd) ??
     defaultWorkspace;
   const workspaceCwd = activeWorkspace?.cwd;
-  const [channel, setChannel] = useState<string>(ALL_CHANNELS);
+  const [channel, setChannel] = useState<string>(
+    () => initialChannel || ALL_CHANNELS,
+  );
   const [type, setType] = useState<EventTypeFilter>('all');
+  const prevWorkspaceCwdRef = useRef<string | undefined>(workspaceCwd);
 
   useEffect(() => {
+    if (prevWorkspaceCwdRef.current === workspaceCwd) return;
+    prevWorkspaceCwdRef.current = workspaceCwd;
     setChannel(ALL_CHANNELS);
   }, [workspaceCwd]);
+
+  const handleSelectWorkspace = useCallback(
+    (cwd: string) => {
+      setSelectedWorkspaceCwd(cwd);
+      onWorkspaceCwdChange?.(cwd);
+    },
+    [onWorkspaceCwdChange],
+  );
 
   const { data, loading, error, reload } = useChannelEvents({
     enabled: supportsChannelEvents && Boolean(workspaceCwd),
@@ -149,8 +178,9 @@ export function ChannelEventsPage({
   const channelOptions = useMemo(() => {
     const names = new Set(Object.keys(channels));
     for (const event of events) names.add(event.channel);
+    if (channel !== ALL_CHANNELS) names.add(channel);
     return [...names].sort((left, right) => left.localeCompare(right));
-  }, [channels, events]);
+  }, [channel, channels, events]);
   const timeFormatter = useMemo(
     () =>
       new Intl.DateTimeFormat(language, {
@@ -170,23 +200,29 @@ export function ChannelEventsPage({
         : outcome;
 
   return (
-    <div className={styles.page}>
-      <header className={styles.pageHeader}>
-        {onClose && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className={styles.backButton}
-            onClick={onClose}
-            aria-label={t('common.back')}
-          >
-            <ArrowLeftIcon className="rtl:-scale-x-100" />
-          </Button>
-        )}
-        <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
-          {t('channelEvents.title')}
-        </h1>
-      </header>
+    <div
+      className={
+        embedded ? `${styles.page} ${styles.pageEmbedded}` : styles.page
+      }
+    >
+      {!embedded ? (
+        <header className={styles.pageHeader}>
+          {onClose && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className={styles.backButton}
+              onClick={onClose}
+              aria-label={t('common.back')}
+            >
+              <ArrowLeftIcon className="rtl:-scale-x-100" />
+            </Button>
+          )}
+          <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
+            {t('channelEvents.title')}
+          </h1>
+        </header>
+      ) : null}
 
       <div className={styles.pageBody}>
         <p className={styles.subtitle}>{t('channelEvents.subtitle')}</p>
@@ -206,7 +242,7 @@ export function ChannelEventsPage({
                 {registeredWorkspaces.length > 0 && (
                   <Select
                     value={workspaceCwd ?? ''}
-                    onValueChange={setSelectedWorkspaceCwd}
+                    onValueChange={handleSelectWorkspace}
                   >
                     <SelectTrigger
                       className={styles.channelSelect}

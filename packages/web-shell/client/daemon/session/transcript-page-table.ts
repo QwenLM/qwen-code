@@ -890,9 +890,9 @@ export class HistoricalTranscriptPageTable {
    * per document before failing per page: retained MCP App HTML is the one
    * payload whose loss renderers absorb via `fallbackText`, and a single
    * 4 MiB App document is estimated at twice its size (UTF-16 code units
-   * times two), so two of them would otherwise push a whole page — up to
-   * `WEB_SHELL_HISTORY_PAGE_SIZE` records — into a permanent, non-retryable
-   * `unavailable`. Only a page with nothing left to degrade fails closed.
+   * times two), so two of them would otherwise make the whole navigation
+   * page permanently `unavailable`. Only a page with nothing left to degrade
+   * fails closed.
    */
   private fitPageWithinBudget(
     page: HistoricalTranscriptPage,

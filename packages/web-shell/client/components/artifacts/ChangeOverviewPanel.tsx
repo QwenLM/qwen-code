@@ -239,7 +239,13 @@ export function ChangeOverviewPanel({
                 )}
               </div>
             ) : selected.files.length === 0 && selected.hiddenCount === 0 ? (
-              <div className={styles.message}>{t('changeOverview.empty')}</div>
+              <div className={styles.message}>
+                {t(
+                  selected.kind === 'uncommitted' && !loading
+                    ? 'changeOverview.emptyUncommitted'
+                    : 'changeOverview.empty',
+                )}
+              </div>
             ) : selected.files.length > 0 ? (
               <div className={styles.fileList}>
                 {selected.files.map((file) => (

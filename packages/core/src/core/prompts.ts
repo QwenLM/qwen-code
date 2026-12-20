@@ -295,12 +295,6 @@ const TOOL_GUIDANCE_LINE_GATES: ReadonlyArray<{
   tools: readonly string[];
 }> = [
   { prefix: '- **Prefer Dedicated Tools:**', tools: [ToolNames.SHELL] },
-  { prefix: '  - To read files use', tools: [ToolNames.READ_FILE] },
-  { prefix: '  - To edit files use', tools: [ToolNames.EDIT] },
-  { prefix: '  - To create files use', tools: [ToolNames.WRITE_FILE] },
-  { prefix: '  - To search for files use', tools: [ToolNames.GLOB] },
-  { prefix: '  - To search the content of files', tools: [ToolNames.GREP] },
-  { prefix: '  - Reserve using the', tools: [ToolNames.SHELL] },
   { prefix: '- **Task Management:**', tools: [ToolNames.TODO_WRITE] },
   {
     prefix: '- **File Paths:**',
@@ -315,8 +309,6 @@ const TOOL_GUIDANCE_LINE_GATES: ReadonlyArray<{
     tools: [ToolNames.AGENT, ToolNames.GREP, ToolNames.GLOB],
   },
 ];
-
-const PREFER_DEDICATED_TOOLS_PREFIX = '- **Prefer Dedicated Tools:**';
 
 /**
  * Drops tool-guidance lines whose tools the session cannot call. Agent policy
@@ -341,32 +333,22 @@ function gateToolGuidance(
   const declared = surface?.declaredTools;
   if (!declared) return section;
 
-  const kept = section.split('\n').filter((line) => {
-    const gate = TOOL_GUIDANCE_LINE_GATES.find((entry) =>
-      line.startsWith(entry.prefix),
-    );
-    return (
-      !gate ||
-      gate.tools.every(
-        (tool) =>
-          declared.has(tool) ||
-          (tool === ToolNames.AGENT && surface?.agentReachable === true),
-      )
-    );
-  });
-  // The "prefer dedicated tools" bullet only introduces its sub-bullets, so it
-  // goes when every tool it was going to recommend is gone.
-  const parentIndex = kept.findIndex((line) =>
-    line.startsWith(PREFER_DEDICATED_TOOLS_PREFIX),
-  );
-  if (
-    parentIndex !== -1 &&
-    !kept[parentIndex + 1]?.startsWith('  - To ') &&
-    !kept[parentIndex + 1]?.startsWith('  - Reserve using the')
-  ) {
-    kept.splice(parentIndex, 1);
-  }
-  return kept.join('\n');
+  return section
+    .split('\n')
+    .filter((line) => {
+      const gate = TOOL_GUIDANCE_LINE_GATES.find((entry) =>
+        line.startsWith(entry.prefix),
+      );
+      return (
+        !gate ||
+        gate.tools.every(
+          (tool) =>
+            declared.has(tool) ||
+            (tool === ToolNames.AGENT && surface?.agentReachable === true),
+        )
+      );
+    })
+    .join('\n');
 }
 
 // Every notation the example blocks use, because `getToolCallExamples` picks a
@@ -486,13 +468,7 @@ ${taskManagementToolGuidance}- **File Paths:** Always use absolute paths when re
   // reached as `tools.<jsName>` inside `exec` and are not declarations at all.
   const directGuidance = `
 ## Using Your Tools
-- **Prefer Dedicated Tools:** Do NOT use the '${ToolNames.SHELL}' to run commands when a relevant dedicated tool is provided. Dedicated tools make actions easier to review:
-  - To read files use '${ToolNames.READ_FILE}' instead of cat, head, tail, or sed
-  - To edit files use '${ToolNames.EDIT}' instead of sed or awk
-  - To create files use '${ToolNames.WRITE_FILE}' instead of cat with heredoc or echo redirection
-  - To search for files use '${ToolNames.GLOB}' instead of find or ls
-  - To search the content of files, use '${ToolNames.GREP}' instead of grep or rg
-  - Reserve using the '${ToolNames.SHELL}' for system commands and terminal operations that require shell execution.
+- **Prefer Dedicated Tools:** Use a dedicated file or search tool when available. Reserve the shell for terminal operations.
 - **Tool Fallback:** If a tool returns empty, unhelpful, or unexpected results, try an alternative tool that can accomplish the same goal before telling the user it cannot be done. Never give up after a single tool failure.
 ${taskManagementToolGuidance}- **Parallel Tool Calls:** Call independent tools in parallel; run dependent calls sequentially, using earlier results to supply later arguments.
 - **File Paths:** Always use absolute paths when referring to files with tools like '${ToolNames.READ_FILE}' or '${ToolNames.WRITE_FILE}'. Relative paths are not supported.
@@ -571,7 +547,7 @@ ${coreIdentity}
 - **Confirm Ambiguity/Expansion:** Do not take significant actions beyond the clear scope of the request without following the active interaction mode's question guidance. If asked *how* to do something, explain first, don't just do it.
 - **Preserve Existing Work:** Treat existing or unexpected changes as user-owned. Do not modify, stage, commit, or revert unrelated changes. If changes overlap files you need to edit, reread them before modifying and stop to clarify if they conflict with the requested work.
 - **Denied Tool Calls:** If a tool call is denied, do not try to complete the denied action through another tool, shell indirection, generated script, alias, symlink, config change, hook, command file, MCP configuration, encoded payload, or equivalent path. If that action is required, stop and request explicit approval only when the current interaction mode can receive it; otherwise report the blocker. You may continue with unrelated safe work or a genuinely safer alternative that does not accomplish the denied action.
-- **Plan before uncertain work:** If the task is not yet clear enough to safely execute, do not make small speculative edits. Continue read-only investigation, make a plan in the current mode, or follow the active interaction mode's question guidance. Do not enter plan mode or call ${ToolNames.ENTER_PLAN_MODE} on your own just because the task involves planning or complexity. Use plan mode only when the user explicitly asks you to switch to plan mode, has already enabled it, or confirms they want it.
+- **Plan before uncertain work:** Investigate read-only and avoid speculative edits. For a single missing detail, follow the active interaction mode's question guidance. In default, auto-edit and auto, use plan mode before making changes when unresolved scope or competing approaches could cause substantial rework and both plan tools are available. Respect a user's decision to skip or leave plan mode. In YOLO, enter plan mode only if the user explicitly requests or confirms the switch.
 
 
 ${taskManagementSection}# Primary Workflows
@@ -1422,7 +1398,7 @@ function getToolCallExamples(model?: string): string {
  */
 export function getPlanModeSystemReminder(planOnly = false): string {
   return `<system-reminder>
-Plan mode is active. The user indicated that they do not want you to execute yet -- you MUST NOT make any edits, run tools classified as state-modifying (including changing configs or making commits), or otherwise make changes to the system. A shell command whose safety cannot be determined may run only after the user explicitly approves that exact invocation once, and only when it is necessary for the investigation. This supersedes any other instructions you have received (for example, to make edits).
+Plan mode is active. You MUST NOT make any edits, run tools classified as state-modifying (including changing configs or making commits), or otherwise make changes to the system. A shell command whose safety cannot be determined may run only after the user explicitly approves that exact invocation once, and only when it is necessary for the investigation. This supersedes any other instructions you have received (for example, to make edits).
 
 ## Iterative Planning Workflow
 

@@ -39,6 +39,22 @@ resuming a saved session, a new successful Summary can generate a fresh hint.
 JSONL may include rewound branches, so a matched record is not necessarily
 part of the current task history.
 
+## When approval is unavailable
+
+Omit the hint when the tool registry excludes `grep_search`. A registered
+tool can still require approval. After a successful summary, if the scheduler
+cannot ask for that approval, the first denied lookup tells the model to
+continue from the summary. Three consecutive denied rounds stop the sequence
+without another compaction. A round counts once if every call was denied
+because approval was unavailable and each targeted the active transcript.
+Reads and searches may be batched together. Compare absolute paths after
+lexical normalization and require the exact filename for a search. Line
+ranges and search patterns do not change the target. The client identifies
+tool-only input before adding runtime context, so an unfinished todo reminder
+does not interrupt the count. A different operation, a successful result,
+caller text or a person's approval decision breaks the streak. No permission
+or filesystem checks change.
+
 ## Verification
 
 Check both Summary success paths, no-op and recorder exclusions, repeated

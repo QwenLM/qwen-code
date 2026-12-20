@@ -1180,6 +1180,7 @@ describe('assertVersionUnreleased', () => {
       '@qwen-code/qwen-code',
       '@qwen-code/native-linux-x64',
       '@qwen-code/native-linux-arm64',
+      '@qwen-code/native-linux-riscv64',
       '@qwen-code/native-darwin-arm64',
       '@qwen-code/native-darwin-x64',
       '@qwen-code/native-win32-x64',

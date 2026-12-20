@@ -14,11 +14,11 @@ import {
 import type { HistoryItem } from '../types.js';
 import type { Content, Part } from '@google/genai';
 import {
-  CompressionStatus,
-  markApiHistoryPrompt,
   SYSTEM_REMINDER_OPEN,
   SYSTEM_REMINDER_CLOSE,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/environmentContext.js';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
+import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/utils/api-history-metadata.js';
 
 // ---------------------------------------------------------------------------
 // Helpers

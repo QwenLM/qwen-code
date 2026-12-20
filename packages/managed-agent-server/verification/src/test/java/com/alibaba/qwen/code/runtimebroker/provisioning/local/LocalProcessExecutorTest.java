@@ -85,12 +85,16 @@ class LocalProcessExecutorTest {
                 assertFalse(Files.exists(marker));
             }
             var lease = provider.provision(request).toCompletableFuture().get(10, TimeUnit.SECONDS);
-            var worker = ProcessHandle.of(Long.parseLong(Files.readString(marker))).orElseThrow();
+            long pid = Long.parseLong(Files.readString(marker));
             try {
                 assertTrue(provider.isUsable(lease));
             } finally {
                 provider.release(request, lease).toCompletableFuture().get(5, TimeUnit.SECONDS);
-                worker.onExit().get(5, TimeUnit.SECONDS);
+                provider.close();
+                for (String name : List.of("executor", "readers", "stops")) {
+                    assertTrue(pool(provider, name).awaitTermination(5, TimeUnit.SECONDS));
+                }
+                assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
             }
         }
     }

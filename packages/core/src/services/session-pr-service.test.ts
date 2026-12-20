@@ -279,7 +279,241 @@ describe('readSessionPrs', () => {
     expect(loggerMocks.warn).not.toHaveBeenCalled();
   });
 
-  it('still fails closed when another entry violates core fields alongside a malformed derived snapshot', async () => {
+  it('drops off-vocabulary source on read so subsequent upserts append and heal instead of replacing', async () => {
+    for (const source of ['manual', 'unknown', 123, null]) {
+      await fs.writeFile(
+        filePath,
+        JSON.stringify({
+          prs: [
+            {
+              ...entry(19452),
+              state: 'merged',
+              source,
+              role: 'fix',
+              issues: [],
+            },
+          ],
+        }),
+        'utf-8',
+      );
+      loggerMocks.warn.mockClear();
+      const detailed = await readSessionPrsDetailed(filePath);
+      expect(detailed).toEqual({
+        status: 'ok',
+        prs: [
+          {
+            ...entry(19452),
+            state: 'merged',
+            role: 'fix',
+            issues: [],
+          },
+        ],
+        droppedSnapshots: [
+          { number: 19452, url: entry(19452).url, fields: ['source'] },
+        ],
+      });
+      expect(detailed.status === 'ok' && 'source' in detailed.prs[0]!).toBe(
+        false,
+      );
+      expect(
+        detailed.status === 'ok' && 'issuesDropped' in detailed.prs[0]!,
+      ).toBe(false);
+      expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+      expect(loggerMocks.warn.mock.calls[0]?.[0]).toContain('#19452 (source)');
+    }
+
+    // Re-binding an already-present PR via upsertSessionPrs (CLI `/pr`) keeps
+    // sibling bindings, upgrades source in place, and heals every dropped
+    // source on disk instead of wiping the list down to the single candidate.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          { ...entry(19452), state: 'merged', source: 'manual' },
+          { ...entry(19461), state: 'open', source: 'manual' },
+        ],
+      }),
+      'utf-8',
+    );
+    const rebind = await upsertSessionPrs(filePath, [
+      {
+        number: 19461,
+        url: entry(19461).url,
+        state: 'open',
+        source: 'create',
+      },
+    ]);
+    expect(rebind.added).toEqual([]);
+    expect(rebind.alreadyBound).toEqual([19461]);
+    expect(rebind.prs.map((pr) => pr.number)).toEqual([19452, 19461]);
+    expect(rebind.prs[1]?.source).toBe('create');
+    expect('source' in rebind.prs[0]!).toBe(false);
+    loggerMocks.warn.mockClear();
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'ok',
+      prs: [
+        { ...entry(19452), state: 'merged' },
+        { ...entry(19461), state: 'open', source: 'create' },
+      ],
+    });
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
+
+    // Appending a new PR via upsertSessionPr (Web Shell `/pr` / metadata PATCH)
+    // likewise preserves existing bindings and clears the bad source on disk.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [{ ...entry(19452), state: 'merged', source: 'manual' }],
+      }),
+      'utf-8',
+    );
+    const appended = await upsertSessionPr(filePath, {
+      number: 19461,
+      url: entry(19461).url,
+      state: 'open',
+      source: 'create',
+    });
+    expect(appended.map((pr) => pr.number)).toEqual([19452, 19461]);
+    const persisted = JSON.parse(await readRaw()) as { prs: SessionPr[] };
+    expect(persisted.prs.map((pr) => pr.number)).toEqual([19452, 19461]);
+    expect('source' in persisted.prs[0]!).toBe(false);
+    expect(persisted.prs[1]?.source).toBe('create');
+  });
+
+  it('drops off-vocabulary state on read while preserving sibling fields and allowing refresh self-heal', async () => {
+    for (const state of ['draft', 'OPEN', 123, null]) {
+      await fs.writeFile(
+        filePath,
+        JSON.stringify({
+          prs: [
+            {
+              ...entry(10),
+              state,
+              source: 'create',
+              role: 'review',
+            },
+          ],
+        }),
+        'utf-8',
+      );
+      loggerMocks.warn.mockClear();
+      const detailed = await readSessionPrsDetailed(filePath);
+      expect(detailed).toEqual({
+        status: 'ok',
+        prs: [{ ...entry(10), source: 'create', role: 'review' }],
+        droppedSnapshots: [
+          { number: 10, url: entry(10).url, fields: ['state'] },
+        ],
+      });
+      expect(detailed.status === 'ok' && 'state' in detailed.prs[0]!).toBe(
+        false,
+      );
+      expect(
+        detailed.status === 'ok' && 'issuesDropped' in detailed.prs[0]!,
+      ).toBe(false);
+      expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+      expect(loggerMocks.warn.mock.calls[0]?.[0]).toContain('#10 (state)');
+    }
+
+    // Refresh sweep rewrites the authoritative state and heals the file.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [{ ...entry(10), state: 'draft', source: 'manual' }],
+      }),
+      'utf-8',
+    );
+    expect(await update([10, { url: entry(10).url, state: 'open' }])).toBe(1);
+    loggerMocks.warn.mockClear();
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(10), state: 'open' }],
+    });
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
+  });
+
+  it('drops combined malformed metadata and snapshot fields while preserving valid identity and role', async () => {
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          {
+            ...entry(11),
+            state: 'draft',
+            source: 'manual',
+            role: 'verify',
+            activity: { observedAt: 'not-a-time' },
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    const detailed = await readSessionPrsDetailed(filePath);
+    expect(detailed).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(11), role: 'verify', issuesDropped: true }],
+      droppedSnapshots: [
+        {
+          number: 11,
+          url: entry(11).url,
+          fields: ['state', 'source', 'activity', 'issues'],
+        },
+      ],
+    });
+    expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+    expect(loggerMocks.warn.mock.calls[0]?.[0]).toContain(
+      '#11 (state, source, activity, issues)',
+    );
+  });
+
+  it('still rejects off-vocabulary state or source at the write boundary', async () => {
+    await seed({ ...entry(1), state: 'open', source: 'create' });
+    const before = await readRaw();
+    expect(
+      await upsertSessionPr(filePath, {
+        number: 2,
+        url: entry(2).url,
+        source: 'manual' as never,
+      }),
+    ).toEqual([{ ...entry(1), state: 'open', source: 'create' }]);
+    expect(
+      await upsertSessionPr(filePath, {
+        number: 2,
+        url: entry(2).url,
+        state: 'draft' as never,
+      }),
+    ).toEqual([{ ...entry(1), state: 'open', source: 'create' }]);
+    const batch = await upsertSessionPrs(filePath, [
+      { number: 2, url: entry(2).url, source: 'manual' as never },
+      { number: 3, url: entry(3).url, state: 'draft' as never },
+    ]);
+    expect(batch.added).toEqual([]);
+    expect(batch.unresolved).toEqual([2, 3]);
+    expect(await readRaw()).toBe(before);
+
+    // Same-URL in-place upgrades in upsertSessionPrs must enforce the same
+    // write boundary (even when a weak persisted source like 'review' has a
+    // lower authority rank than the default rank returned for unknown strings).
+    await seed({ ...entry(4), state: 'open', source: 'review' });
+    const beforeUpgrade = await readRaw();
+    for (const bad of [
+      { number: 4, url: entry(4).url, source: 'manual' as never },
+      { number: 4, url: entry(4).url, state: 'draft' as never },
+      { number: 4, url: entry(4).url, role: 'triage' as never },
+    ]) {
+      const upgraded = await upsertSessionPrs(filePath, [bad]);
+      expect(upgraded.added).toEqual([]);
+      expect(upgraded.alreadyBound).toEqual([4]);
+      expect(await readRaw()).toBe(beforeUpgrade);
+    }
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(4), state: 'open', source: 'review' }],
+    });
+  });
+
+  it('still fails closed when another entry violates identity or role alongside a malformed field', async () => {
     await fs.writeFile(
       filePath,
       JSON.stringify({
@@ -294,6 +528,41 @@ describe('readSessionPrs', () => {
       status: 'invalid',
     });
     expect(loggerMocks.warn).not.toHaveBeenCalled();
+
+    // Off-vocabulary source/state on one entry must not bypass identity/role
+    // fail-closed on a sibling entry either.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          { ...entry(1), source: 'manual', state: 'draft' },
+          { ...entry(2), role: 'triage' },
+        ],
+      }),
+      'utf-8',
+    );
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'invalid',
+    });
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the post-sanitization re-check rejects a surviving strict-only field', async () => {
+    for (const malformed of [
+      { ...entry(1), state: 'draft', issuesDropped: false },
+      { ...entry(1), source: 'manual', issuesDropped: false },
+    ]) {
+      await fs.writeFile(
+        filePath,
+        JSON.stringify({ prs: [malformed] }),
+        'utf-8',
+      );
+      loggerMocks.warn.mockClear();
+      expect(await readSessionPrsDetailed(filePath)).toEqual({
+        status: 'invalid',
+      });
+      expect(loggerMocks.warn).not.toHaveBeenCalled();
+    }
   });
 
   it('overwrites a core-invalid multi-entry sidecar with the new binding on explicit upsert recovery', async () => {
@@ -988,6 +1257,8 @@ describe('updateSessionPrStates', () => {
       mergeable: 'conflicting' as const,
       checks: 'failing' as const,
       failingChecks: ['CI / unit'],
+      pendingChecks: ['CI / e2e'],
+      pendingChecksTotal: 3,
       latestComment: {
         id: 'IC_abc',
         createdAt: '2026-12-01T09:55:00Z',
@@ -1009,6 +1280,56 @@ describe('updateSessionPrStates', () => {
     });
   });
 
+  it('writes pending-only activity changes and rejects malformed pending fields', async () => {
+    const base = {
+      observedAt: '2026-12-01T10:00:00Z',
+      checks: 'failing' as const,
+      failingChecks: ['CI / unit'],
+      pendingChecks: ['CI / e2e'],
+      pendingChecksTotal: 3,
+    };
+    await seed({ ...entry(100), state: 'open', activity: base });
+
+    const renamed = { ...base, pendingChecks: ['CI / browser'] };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: renamed },
+      ]),
+    ).toBe(1);
+
+    const recounted = { ...renamed, pendingChecksTotal: 4 };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: recounted },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(recounted);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: { ...recounted } },
+        ]),
+      ).toBe(0);
+    });
+
+    for (const invalid of [
+      { ...recounted, pendingChecks: ['a', 'b', 'c', 'd', 'e', 'f'] },
+      { ...recounted, pendingChecksTotal: 0 },
+      { ...recounted, pendingChecksTotal: 10_001 },
+    ]) {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: invalid },
+        ]),
+      ).toBe(0);
+      expect((await read())?.[0]?.activity).toEqual(recounted);
+    }
+  });
+
   it('preserves activity when a lifecycle-only refresh omits it', async () => {
     const activity = {
       observedAt: '2026-12-01T10:00:00Z',
@@ -1017,6 +1338,33 @@ describe('updateSessionPrStates', () => {
     await seed({ ...entry(100), state: 'open', activity });
     expect(await update(stamp(100, 'merged'))).toBe(1);
     expect((await read())?.[0]?.activity).toEqual(activity);
+  });
+
+  it('clears historical activity only when a terminal view explicitly supplies null', async () => {
+    await seed({
+      ...entry(100),
+      state: 'closed',
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+      },
+    });
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'closed', activity: null },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]).toEqual({ ...entry(100), state: 'closed' });
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'closed', activity: null },
+        ]),
+      ).toBe(0);
+    });
   });
 
   it('rejects malformed activity updates in updateSessionPrStates without corrupting the sidecar', async () => {
@@ -1049,6 +1397,212 @@ describe('updateSessionPrStates', () => {
       ]),
     ).toBe(0);
     expect(await read()).toEqual([{ ...entry(100), state: 'open' }]);
+  });
+
+  it('round-trips and validates isDraft, mergeStateStatus, and unresolvedReviewThreads', async () => {
+    const base = {
+      observedAt: '2026-12-01T10:00:00Z',
+      commentsObservedAt: '2026-12-01T10:00:00Z',
+      headSha: 'a'.repeat(40),
+      isDraft: true,
+      mergeable: 'mergeable' as const,
+      mergeStateStatus: 'clean' as const,
+      checks: 'passing' as const,
+      unresolvedReviewThreads: 3,
+      unresolvedReviewThreadsTruncated: true as const,
+    };
+    await seed({ ...entry(100), state: 'open' });
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: base },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(base);
+
+    // Repeating the same extended activity is a no-op.
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: { ...base } },
+        ]),
+      ).toBe(0);
+    });
+
+    // Single-field updates pin every new equality clause in sameActivity independently (R2-2).
+    const step1Draft = { ...base, isDraft: false };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: step1Draft },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(step1Draft);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: { ...step1Draft } },
+        ]),
+      ).toBe(0);
+    });
+
+    const step2MergeState = {
+      ...step1Draft,
+      mergeStateStatus: 'blocked' as const,
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: step2MergeState },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(step2MergeState);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          {
+            url: entry(100).url,
+            state: 'open',
+            activity: { ...step2MergeState },
+          },
+        ]),
+      ).toBe(0);
+    });
+
+    const step3ThreadCount = {
+      ...step2MergeState,
+      unresolvedReviewThreads: 2,
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: step3ThreadCount },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(step3ThreadCount);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          {
+            url: entry(100).url,
+            state: 'open',
+            activity: { ...step3ThreadCount },
+          },
+        ]),
+      ).toBe(0);
+    });
+
+    const { unresolvedReviewThreadsTruncated: _drop, ...step4Untruncated } =
+      step3ThreadCount;
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: step4Untruncated },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(step4Untruncated);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          {
+            url: entry(100).url,
+            state: 'open',
+            activity: { ...step4Untruncated },
+          },
+        ]),
+      ).toBe(0);
+    });
+
+    // Every valid mergeStateStatus enum value is accepted and persisted across updates.
+    const allMergeStates = [
+      'behind',
+      'clean',
+      'dirty',
+      'draft',
+      'has_hooks',
+      'unknown',
+      'unstable',
+      'blocked',
+    ] as const;
+    let currentActivity: Omit<typeof step4Untruncated, 'mergeStateStatus'> & {
+      mergeStateStatus: (typeof allMergeStates)[number];
+    } = step4Untruncated;
+    for (const status of allMergeStates) {
+      currentActivity = { ...currentActivity, mergeStateStatus: status };
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: currentActivity },
+        ]),
+      ).toBe(1);
+      expect((await read())?.[0]?.activity?.mergeStateStatus).toBe(status);
+    }
+
+    // Malformed values for new fields are rejected without overwriting valid data.
+    const invalidVariants = [
+      { ...base, isDraft: 'true' as unknown as boolean },
+      { ...base, mergeStateStatus: 'ready' as unknown as 'clean' },
+      { ...base, unresolvedReviewThreads: 0 },
+      { ...base, unresolvedReviewThreads: -1 },
+      { ...base, unresolvedReviewThreads: 1.5 },
+      { ...base, unresolvedReviewThreads: 10_001 },
+      {
+        observedAt: base.observedAt,
+        unresolvedReviewThreadsTruncated: true as const,
+      },
+      {
+        ...base,
+        unresolvedReviewThreadsTruncated: false as unknown as true,
+      },
+    ];
+    for (const bad of invalidVariants) {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: bad },
+        ]),
+      ).toBe(0);
+    }
+    expect((await read())?.[0]?.activity).toEqual(currentActivity);
+
+    // On-disk poisoning of one entry's new activity fields strips only that entry's
+    // activity while preserving the binding itself and sibling entries.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          {
+            ...entry(100),
+            state: 'open',
+            activity: { ...base, unresolvedReviewThreads: 0 },
+          },
+          {
+            ...entry(101),
+            state: 'open',
+            activity: {
+              observedAt: base.observedAt,
+              mergeStateStatus: 'clean',
+              unresolvedReviewThreads: 1,
+            },
+          },
+        ],
+      }),
+    );
+    const recovered = await read();
+    expect(recovered).toHaveLength(2);
+    expect(recovered?.[0]?.number).toBe(100);
+    expect(recovered?.[0]?.activity).toBeUndefined();
+    expect(recovered?.[1]?.number).toBe(101);
+    expect(recovered?.[1]?.activity).toEqual({
+      observedAt: base.observedAt,
+      mergeStateStatus: 'clean',
+      unresolvedReviewThreads: 1,
+    });
   });
 
   it('preserves activity on same-URL re-bind and drops it across a URL change', async () => {
@@ -1571,6 +2125,27 @@ describe('moveSessionPrSidecar', () => {
     await writeSessionPrs(destinationPath, [entry(2)]);
     await moveSessionPrSidecar(sourcePath, destinationPath);
     expect(numbers(await readSessionPrs(destinationPath))).toEqual([2, 1]);
+    await expectSourceGone();
+  });
+
+  it('preserves and heals a split pair when one half carries off-vocabulary source or state', async () => {
+    await fs.mkdir(path.dirname(sourcePath), { recursive: true });
+    await fs.mkdir(path.dirname(destinationPath), { recursive: true });
+    await fs.writeFile(
+      sourcePath,
+      JSON.stringify({
+        prs: [{ ...entry(1), state: 'draft', source: 'manual' }],
+      }),
+      'utf-8',
+    );
+    await writeSessionPrs(destinationPath, [{ ...entry(2), state: 'merged' }]);
+    await moveSessionPrSidecar(sourcePath, destinationPath);
+    loggerMocks.warn.mockClear();
+    expect(await readSessionPrsDetailed(destinationPath)).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(2), state: 'merged' }, entry(1)],
+    });
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
     await expectSourceGone();
   });
 

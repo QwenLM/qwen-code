@@ -6,6 +6,9 @@
 
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { convertToFunctionResponse } from '../core/coreToolScheduler.js';
+import { microcompactHistory } from '../services/microcompaction/microcompact.js';
+import { content, fnCall, fnResponse } from '../test-utils/model-fixtures.js';
+import { getToolOutputRecovery } from './tool-output-recovery.js';
 import { finalizeToolResponses } from './tool-response-finalizer.js';
 import { isPersistedOutputStub } from './truncation.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -718,7 +721,11 @@ describe('WebFetchTool', () => {
     /** Fetches example.com under a fresh controller; `answer` plays the side query. */
     async function runAnswering(
       answer: (
-        options: { abortSignal: AbortSignal; model?: string },
+        options: {
+          abortSignal: AbortSignal;
+          model?: string;
+          promptCacheSystemOnly?: boolean;
+        },
         controller: AbortController,
       ) => Promise<unknown>,
     ) {
@@ -766,6 +773,16 @@ describe('WebFetchTool', () => {
       expect(receivedModel).toBe('qwen-coder');
     });
 
+    it('should mark only the system prompt for prompt caching', async () => {
+      let promptCacheSystemOnly: boolean | undefined;
+      await runAnswering((options) => {
+        promptCacheSystemOnly = options.promptCacheSystemOnly;
+        return Promise.resolve({ text: 'Summary' });
+      });
+
+      expect(promptCacheSystemOnly).toBe(true);
+    });
+
     it('should keep the persisted PDF and its extracted text when processing fails', async () => {
       stubFetch(PDF);
       mockExtractPDFText.mockResolvedValue({
@@ -783,6 +800,7 @@ describe('WebFetchTool', () => {
       expect(result.llmContent).toContain('Content processing failed');
       expect(result.llmContent).toContain('Bid item 24Z010: $1,234.56');
       expect(result.resultFilePaths).toHaveLength(1);
+      expect(isPersistedOutputStub(result.llmContent as string)).toBe(true);
       expect(result.llmContent).toContain('saved to');
     });
 
@@ -1042,6 +1060,8 @@ describe('WebFetchTool', () => {
       expect(sent).toContain('$718.00');
       expect(sent).not.toContain('�');
       expect(result.llmContent).toContain('The rate is $718.00.');
+      expect(isPersistedOutputStub(result.llmContent as string)).toBe(true);
+      expect(result.persistedOutputFiles).toBeUndefined();
       expect(result.llmContent).toMatch(
         /\[Binary content \(application\/pdf, .+\) saved to .+webfetch-.+\.pdf\. Use read_file to examine it \(reads PDFs natively; pass pages for large files\)\.\]/,
       );
@@ -1070,6 +1090,57 @@ describe('WebFetchTool', () => {
       expect(repeat.resultFilePaths).toEqual([savedPath]);
       expect(repeat.llmContent).toContain(`saved to ${savedPath}`);
     });
+
+    it.each(['idle', 'size'])(
+      'keeps a binary download through %s compaction and resume',
+      async (trigger) => {
+        vi.stubEnv('QWEN_MC_KEEP_RECENT', '1');
+        stubFetch(PDF);
+        const result = await run('https://example.com/doc.pdf');
+        const parts = convertToFunctionResponse(
+          'web_fetch',
+          'a',
+          result.llmContent,
+          result,
+        );
+        expect(result.resultFilePaths).toHaveLength(1);
+        expect(getToolOutputRecovery(parts[0]!)?.persistedOutputFiles).toEqual(
+          result.resultFilePaths,
+        );
+        const history = [
+          content('model', fnCall('web_fetch', {}, 'a')),
+          content('user', ...parts),
+          content('model', fnCall('web_fetch', {}, 'b')),
+          content(
+            'user',
+            fnResponse('web_fetch', { output: 'ordinary'.repeat(100) }, 'b'),
+          ),
+          content('model', fnCall('web_fetch', {}, 'c')),
+          content('user', fnResponse('web_fetch', { output: 'newest' }, 'c')),
+        ];
+        const resumed = JSON.parse(JSON.stringify(history)) as typeof history;
+        for (const input of [history, resumed]) {
+          const compacted = microcompactHistory(
+            input,
+            Date.now() - (trigger === 'idle' ? 120_000 : 0),
+            {
+              toolResultsThresholdMinutes: 1,
+              toolResultsNumToKeep: 1,
+              toolResultsTotalCharsThreshold: 100,
+            },
+          );
+          expect(compacted.meta).toMatchObject({
+            triggerReason: trigger,
+            toolsCleared: 1,
+          });
+          expect(
+            compacted.history[1]!.parts![0]!.functionResponse!.response![
+              'output'
+            ],
+          ).toBe(result.llmContent);
+        }
+      },
+    );
 
     it('should skip the side-query when PDF extraction fails, with no mojibake', async () => {
       stubFetch(PDF);

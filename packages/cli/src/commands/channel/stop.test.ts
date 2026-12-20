@@ -17,7 +17,7 @@ const mockDaemonClient = vi.hoisted(() =>
 
 vi.mock('@qwen-code/sdk/daemon', () => ({ DaemonClient: mockDaemonClient }));
 
-vi.mock('./pidfile.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/pidfile.js', () => ({
   readServiceInfo: mockReadServiceInfo,
   signalService: mockSignalService,
   waitForExit: mockWaitForExit,
@@ -25,11 +25,11 @@ vi.mock('./pidfile.js', () => ({
   pidFilePath: mockPidFilePath,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/utils/process-liveness.js', () => ({
   isSameProcess: mockIsSameProcess,
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
 }));

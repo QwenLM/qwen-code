@@ -4,17 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { loadSettings } from '../../config/settings.js';
-import { SUPPORTED_LANGUAGES } from '../../i18n/index.js';
-import { hasConfiguredBatchVoiceTranscriptionModel } from '../../services/voice-service.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import { SUPPORTED_LANGUAGES } from '@qwen-code/serve/support/i18n/index.js';
+import { hasConfiguredBatchVoiceTranscriptionModel } from '@qwen-code/serve/support/services/voice-service.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
-import { getAdvertisedServeFeatures } from '../capabilities.js';
+import {
+  getAdvertisedServeFeatures,
+  isSessionPrRefreshEnabledByEnv,
+} from '../capabilities.js';
 import { isBrowserAutomationMcpAvailable } from '../cdp-mcp-command.js';
+import { invalidateDaemonUpdateSettingsCache } from '../routes/daemon-update.js';
 import type { ServeOptions } from '../types.js';
 
 // Keep in sync with acp-bridge bridge.ts and SDK DaemonClient.ts.
-const DEFAULT_MAX_SESSIONS = 32;
+const DEFAULT_MAX_SESSIONS = 128;
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 
 export const SERVE_LANGUAGE_CODES = [
@@ -61,8 +65,11 @@ interface CreateServeFeaturesDeps {
   persistentWorkspaceRegistrationAvailable: boolean;
   scratchWorkspaceRegistrationAvailable: () => boolean;
   gitWorkspaceCloneAvailable?: boolean;
-  realtimeVoiceEnabled: () => boolean;
+  realtimeVoiceEnabled?: () => boolean;
   realtimeVoiceWebEnabled?: () => boolean;
+  appLocals?: Record<string, unknown>;
+  liveNativeHostAvailable?: boolean;
+  sessionPrRefreshAvailable?: () => boolean;
   standaloneSessionsAvailable?: () => boolean;
   acpHttpEnabled?: boolean;
   workspaceRuntimeRemovalAvailable?: boolean;
@@ -77,6 +84,7 @@ interface CreateServeFeaturesDeps {
   turnSkillFileSnapshotAvailable?: () => boolean;
   turnExtensionStoreLeaseAvailable?: () => boolean;
   sessionRetireIfIdleAvailable?: () => boolean;
+  executionSandboxEnabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   getEnv?: () => Readonly<Record<string, string | undefined>>;
 }
@@ -113,6 +121,9 @@ export function createServeFeatures(
     gitWorkspaceCloneAvailable,
     realtimeVoiceEnabled,
     realtimeVoiceWebEnabled,
+    appLocals,
+    liveNativeHostAvailable,
+    sessionPrRefreshAvailable,
     standaloneSessionsAvailable,
     acpHttpEnabled,
     workspaceRuntimeRemovalAvailable,
@@ -128,6 +139,7 @@ export function createServeFeatures(
   let cachedVoiceTranscriptionAvailable: boolean | undefined;
   const invalidateServeFeaturesCache = () => {
     cachedVoiceTranscriptionAvailable = undefined;
+    invalidateDaemonUpdateSettingsCache();
   };
   const getCachedVoiceTranscriptionAvailable = () => {
     cachedVoiceTranscriptionAvailable ??=
@@ -145,9 +157,11 @@ export function createServeFeatures(
     invalidateServeFeaturesCache,
     currentServeFeatures: () => {
       const env = getEnv();
+      const sandboxed = deps.executionSandboxEnabled === true;
       const currentAcpHttpEnabled =
         acpHttpEnabled ?? resolveAcpHttpEnabled(env as NodeJS.ProcessEnv);
       return getAdvertisedServeFeatures(undefined, {
+        executionSandboxEnabled: sandboxed,
         sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
         hostedHarness: opts.profile === 'hosted-harness',
         requireAuth: opts.requireAuth === true,
@@ -196,8 +210,32 @@ export function createServeFeatures(
         localTerminalOpenAvailable,
         workspaceTrustHotReloadAvailable,
         acpHttpEnabled: currentAcpHttpEnabled,
-        realtimeVoiceEnabled: realtimeVoiceEnabled(),
-        realtimeVoiceWebEnabled: realtimeVoiceWebEnabled?.() === true,
+        realtimeVoiceEnabled:
+          realtimeVoiceEnabled !== undefined
+            ? realtimeVoiceEnabled()
+            : liveNativeHostAvailable === true &&
+              appLocals?.['liveVoiceEnabled'] === true,
+        realtimeVoiceWebEnabled:
+          realtimeVoiceWebEnabled !== undefined
+            ? realtimeVoiceWebEnabled() === true
+            : appLocals?.['liveVoiceEnabled'] === true,
+        sessionPrRefreshAvailable:
+          sessionPrRefreshAvailable !== undefined
+            ? sessionPrRefreshAvailable() === true
+            : (() => {
+                const bound = appLocals?.['sessionPrRefreshBound'] as
+                  | (((...args: unknown[]) => unknown) & {
+                      isAvailable?: () => boolean;
+                    })
+                  | undefined;
+                if (bound) {
+                  return bound.isAvailable ? bound.isAvailable() : true;
+                }
+                if (appLocals?.['sessionPrRefreshBoot'] !== undefined) {
+                  return isSessionPrRefreshEnabledByEnv(env);
+                }
+                return false;
+              })(),
         standaloneSessionsAvailable: standaloneSessionsAvailable?.() === true,
         clientMcpOverWsEnabled: opts.clientMcpOverWs === true,
         cdpTunnelOverWsEnabled: opts.cdpTunnelOverWs === true,
@@ -205,7 +243,9 @@ export function createServeFeatures(
           opts,
           env,
         ),
-        voiceTranscriptionAvailable: getCachedVoiceTranscriptionAvailable(),
+        voiceTranscriptionAvailable: sandboxed
+          ? false
+          : getCachedVoiceTranscriptionAvailable(),
         // Advertised whenever the `/voice/stream` WS endpoint exists (ACP HTTP
         // on). A configured token no longer suppresses it — the browser carries
         // the bearer token via the WS subprotocol, which the upgrade listener
@@ -228,6 +268,7 @@ function isWorkspaceVoiceTranscriptionAvailable(
         skipLoadEnvironment: skipLoadEnvironment || !workspaceTrusted,
         skipWorkspaceSettings: !workspaceTrusted,
         workspaceTrusted,
+        preserveInvalidWorkspaceSettings: true,
       }),
       { env },
     );

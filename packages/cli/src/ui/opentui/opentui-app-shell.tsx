@@ -41,13 +41,10 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import {
-  ApprovalMode,
-  ToolConfirmationOutcome,
-  runOutsideAgentContext,
-  type Config,
-  type Logger,
-} from '@qwen-code/qwen-code-core';
+import type { Config, Logger } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { runOutsideAgentContext } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type { PartListUnion } from '@google/genai';
 import { MessageSenderType } from '@qwen-code/qwen-code-core/core/logger.js';
@@ -1549,9 +1546,14 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
         // stream (live-session), so text queued mid-turn expands too.
         if (isExitInProgress() || sessionId !== config.getSessionId())
           return false;
+        const submittedPrompt =
+          options !== undefined &&
+          ('submittedPrompt' in options || options.hasUnknownInput === true)
+            ? options.submittedPrompt
+            : query || undefined;
         return onSubmitPrompt(query, imagePaths, {
           ...options,
-          submittedPrompt: options?.submittedPrompt ?? (query || undefined),
+          submittedPrompt,
         });
       }
       return applyOutcome(settlement.outcome);
@@ -1669,7 +1671,11 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
             const accepted = onSubmitPrompt(entry.text, entry.imagePaths, {
               ...entry.options,
               submittedPrompt:
-                entry.options?.submittedPrompt ?? (entry.text || undefined),
+                entry.options !== undefined &&
+                ('submittedPrompt' in entry.options ||
+                  entry.options.hasUnknownInput === true)
+                  ? entry.options.submittedPrompt
+                  : entry.text || undefined,
             });
             if (!accepted) {
               deferredCommandsRef.current.unshift(...pending.slice(i));

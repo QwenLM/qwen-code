@@ -212,6 +212,11 @@ export interface ConvertLlmRequestToAnthropicOptions {
    */
   enableCacheControl?: boolean;
   /**
+   * Put no breakpoint on the last user message (the system one stays), for a
+   * request whose conversation no later request resends.
+   */
+  promptCacheSystemOnly?: boolean;
+  /**
    * When `true`, emit `cache_control: { type: 'ephemeral', scope: 'global' }`
    * on the system text and last tool entry so prefixes cache across
    * sessions; when `false` (or omitted), emit the SDK-standard per-session
@@ -397,7 +402,7 @@ export class AnthropicContentConverter {
           ),
         )
       : systemText;
-    if (enableCacheControl) {
+    if (enableCacheControl && !options.promptCacheSystemOnly) {
       this.addCacheControlToMessages(
         messages,
         this.resolveCacheRetention(

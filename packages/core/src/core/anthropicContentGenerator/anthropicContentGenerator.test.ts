@@ -25,17 +25,14 @@ const mockReportAnthropicResponse = vi.hoisted(() => vi.fn());
 const mockReportAnthropicEvent = vi.hoisted(() => vi.fn());
 
 const debugWarn = vi.hoisted(() => vi.fn());
-
 vi.mock('../../utils/debugLogger.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../../utils/debugLogger.js')>();
   return {
     ...actual,
-    createDebugLogger: () => ({
-      debug: () => {},
-      info: () => {},
+    createDebugLogger: (tag?: string) => ({
+      ...actual.createDebugLogger(tag),
       warn: debugWarn,
-      error: () => {},
     }),
   };
 });
@@ -788,6 +785,34 @@ describe('AnthropicContentGenerator', () => {
       );
     });
 
+    it('disables provider retries under a boundedRetries context', async () => {
+      const { retryContext } = await import('../../utils/retryContext.js');
+      const context = {
+        attempt: 1,
+        retryTotalDelayMs: 0,
+        requestSetupMs: 0,
+        boundedRetries: true,
+      };
+      const generator = await newGenerator(cfg());
+      createImpl.mockResolvedValueOnce(reply('claude-test'));
+      await retryContext.run(context, () => generator.generateContent(hello()));
+      createImpl
+        .mockResolvedValueOnce(streamOf(messageDelta('end_turn', 1)))
+        .mockResolvedValueOnce(streamOf({ type: 'message_stop' }))
+        .mockResolvedValueOnce(reply('claude-test'));
+      await retryContext.run(context, async () => {
+        await drain(await generator.generateContentStream(hello()));
+      });
+      await retryContext.run(context, async () => {
+        await drain(await generator.generateContentStream(hello()));
+      });
+      expect(
+        createImpl.mock.calls.map(
+          ([, options]) => (options as { maxRetries?: number })?.maxRetries,
+        ),
+      ).toEqual([0, 0, 0, 0]);
+    });
+
     it('does not retry an unrelated proxy 400', async () => {
       createImpl.mockRejectedValue(
         status400('Invalid signature in thinking block'),
@@ -923,6 +948,19 @@ describe('AnthropicContentGenerator', () => {
       expect(second.req.messages[0].content[0]).not.toHaveProperty(
         'cache_control',
       );
+    });
+
+    it('marks no message when the request asks for system-only caching', async () => {
+      const { req } = await send(base({ reasoning: false }), {
+        ...sysAndTools(),
+        promptCacheSystemOnly: true,
+      });
+      expect(
+        (req.system as Array<{ cache_control?: unknown }>)[0],
+      ).toHaveProperty('cache_control');
+      expect(req.tools?.[0]).toHaveProperty('cache_control');
+      expect(req.messages[0].content[0]).not.toHaveProperty('cache_control');
+      expect(req).not.toHaveProperty('promptCacheSystemOnly');
     });
 
     it('suppresses the cache-scope beta when the body has no scope field (empty system + no tools)', async () => {
@@ -1487,8 +1525,6 @@ describe('AnthropicContentGenerator', () => {
     });
 
     it('omits temperature when the caller set none on a temperature-accepting model (#12928)', async () => {
-      // The other half of the omit-unless-supplied contract: no default of 1
-      // is written back for a model that would accept the parameter.
       const { req } = await send(nativeCfg('claude-opus-4-7'));
       expect(req).not.toHaveProperty('temperature');
     });
@@ -1496,15 +1532,11 @@ describe('AnthropicContentGenerator', () => {
     it('warns once per generator instance when a caller temperature is dropped (#12928)', async () => {
       debugWarn.mockClear();
       const { generator } = await send(nativeCfg('claude-opus-4-8'));
-      // Same instance, second request now carrying a caller temperature: the
-      // warn-once latch must fire exactly once across the two requests.
       createImpl.mockResolvedValue(reply('claude-opus-4-8'));
       await generator.generateContent(hello({ config: { temperature: 0.7 } }));
       expect(debugWarn).toHaveBeenCalledTimes(1);
-      expect(debugWarn).toHaveBeenCalledWith(
-        expect.stringContaining(
-          "temperature=0.7 is not supported by 'claude-opus-4-8'",
-        ),
+      expect(debugWarn.mock.calls[0]?.[0]).toContain(
+        "temperature=0.7 is not supported by 'claude-opus-4-8'",
       );
     });
 
@@ -3524,15 +3556,15 @@ describe('AnthropicContentGenerator', () => {
 
     it('uses the default lifetime cap when nothing overrides it', async () => {
       // Drips every 200s stay inside the 240s default idle window, so only
-      // the 900s default lifetime cap can fire.
+      // the default lifetime cap can fire. This wire has no progress window.
       const { stream, gated } = await openGated({}); // drip-fed, never ends
       const captured = consumeUntilSettled(stream);
       gated.push(messageStart());
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i <= DEFAULT_STREAM_MAX_LIFETIME_MS / 200_000; i++) {
         gated.push(thinkingDelta(0, 't'));
         await vi.advanceTimersByTimeAsync(200_000);
       }
-      // The cap fires at t=900s; the t=800s drip holds the idle timer to 1040s.
+      // The cap fires at the default; the last drip holds the idle timer past it.
       const err = await settledOr(
         captured,
         'default-lifetime-cap-did-not-fire',
@@ -3541,6 +3573,8 @@ describe('AnthropicContentGenerator', () => {
         lifetimeExceeded(DEFAULT_STREAM_MAX_LIFETIME_MS),
       );
       expect((err as Error).message).toContain('QWEN_STREAM_MAX_LIFETIME_MS');
+      // The ceiling, not a progress window, cut this one-character drip.
+      expect((err as { progressChars?: number }).progressChars).toBeUndefined();
     });
 
     it('leaves streams unguarded when both timeouts are disabled (<= 0)', async () => {

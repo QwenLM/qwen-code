@@ -29,6 +29,7 @@ const reporter = parse(
     'utf8',
   ),
 );
+const checkPr = yml.jobs.check_pr;
 const job = yml.jobs.resolve;
 const script = job.steps.find(
   (step) => step.name === 'Close the issues this green run covers',
@@ -55,14 +56,36 @@ describe('main CI failure resolver', () => {
     expect(yml.on.workflow_run.types).toEqual(['completed']);
   });
 
-  it('runs for a green main run or a green pre-merged PR gate', () => {
+  it('checks first-attempt PR gates outside the shared issue queue', () => {
+    expect(checkPr.if).toBe(
+      "${{ github.repository == 'QwenLM/qwen-code' && " +
+        "github.event.workflow_run.conclusion == 'success' && " +
+        "github.event.workflow.name == 'Managed Agent gate' && " +
+        'contains(fromJSON(\'["pull_request","pull_request_review"]\'), github.event.workflow_run.event) && ' +
+        'github.event.workflow_run.run_attempt == 1 }}',
+    );
+    expect(checkPr.permissions).toEqual({ 'pull-requests': 'read' });
+    expect(checkPr.concurrency).toBeUndefined();
+    expect(checkPr.outputs.eligible).toBe('${{ steps.pr.outputs.eligible }}');
+    // The replay harness supplies its own env, so only this pin sees the
+    // workflow's wiring: a rebound RUN_STARTED_AT silently voids the gate.
+    const checkStep = checkPr.steps.find((step) => step.id === 'pr');
+    expect(checkStep.env).toEqual({
+      GH_TOKEN: '${{ github.token }}',
+      RUN_HEAD_SHA: '${{ github.event.workflow_run.head_sha }}',
+      RUN_STARTED_AT: '${{ github.event.workflow_run.run_started_at }}',
+    });
+    expect(job.needs).toBe('check_pr');
+  });
+
+  it('allows main and reruns through when the PR check is skipped', () => {
     // Pin the whole expression so a later arm cannot admit another PR
     // workflow, whose job closure would not prove a main regression resolved.
     // The dispatch arm mirrors the
     // reporter's: SDK Java runs on dispatch and schedule only, so without it
     // that whole family never retires.
     expect(job.if).toBe(
-      "${{ github.repository == 'QwenLM/qwen-code' && " +
+      "${{ !cancelled() && github.repository == 'QwenLM/qwen-code' && " +
         "github.event.workflow_run.conclusion == 'success' && " +
         "((github.event.workflow_run.head_branch == 'main' && " +
         "(github.event.workflow_run.event == 'push' || " +
@@ -73,7 +96,8 @@ describe('main CI failure resolver', () => {
         "github.event.workflow.name == 'SDK Java') || " +
         "((github.event.workflow_run.event == 'pull_request' || " +
         "github.event.workflow_run.event == 'pull_request_review') && " +
-        "github.event.workflow.name == 'Managed Agent gate')) }}",
+        "github.event.workflow.name == 'Managed Agent gate' && " +
+        "needs.check_pr.outputs.eligible != 'false')) }}",
     );
     expect(yml.permissions).toEqual({
       actions: 'read',
@@ -105,9 +129,27 @@ describe('main CI failure resolver', () => {
   });
 
   it('matches the reporter’s title families', () => {
-    expect(script).toContain('(.title == $family)');
-    expect(script).toContain('startswith($family + " — ")');
-    expect(script).toContain('startswith($family + " on ")');
+    expect(script).toContain('(.title | inFamily($family))');
+    expect(script).toContain('startswith($name + " — ")');
+    expect(script).toContain('startswith($name + " on ")');
+  });
+
+  it('routes checkout-free resolver jobs to ecs-qwen with hosted fallback and isolated gh config', () => {
+    const expectedRunsOn =
+      '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\') && fromJSON(\'["self-hosted", "linux", "x64", "ecs-qwen"]\') || fromJSON(\'["ubuntu-latest"]\') }}';
+    for (const [name, target] of [
+      ['check_pr', checkPr],
+      ['resolve', job],
+    ]) {
+      expect(target['runs-on'], name).toBe(expectedRunsOn);
+      expect(
+        target.steps.some((step) => step.uses?.startsWith('actions/checkout@')),
+        name,
+      ).toBe(false);
+      const stepRun = target.steps[0].run;
+      expect(stepRun, name).toContain('export GH_HOST=github.com');
+      expect(stepRun, name).toContain('GH_CONFIG_DIR=');
+    }
   });
 
   function runResolver({
@@ -116,7 +158,11 @@ describe('main CI failure resolver', () => {
     greenJobs,
     runEvent = 'push',
     runHeadSha = '',
+    runStartedAt = '2026-11-26T12:00:00Z',
     prAssociation = true,
+    workflowName = runEvent === 'push' ? 'Qwen Code CI' : 'Managed Agent gate',
+    apiFixtures = {},
+    scriptToRun = script,
   }) {
     const directory = mkdtempSync(join(tmpdir(), 'main-ci-resolve-'));
     const bin = join(directory, 'bin');
@@ -124,12 +170,33 @@ describe('main CI failure resolver', () => {
     const greenFile = join(directory, 'green-jobs.txt');
     const issuesFile = join(directory, 'issues.json');
     const viewDir = join(directory, 'views');
+    const apiDir = join(directory, 'api');
     const scriptPath = join(directory, 'resolver.sh');
+    const output = join(directory, 'output');
     mkdirSync(bin);
     mkdirSync(viewDir);
-    writeFileSync(greenFile, greenJobs.map((job) => `${job}\n`).join(''));
+    mkdirSync(apiDir);
+    writeFileSync(
+      greenFile,
+      JSON.stringify([
+        {
+          total_count: greenJobs.length,
+          jobs: greenJobs.map((job) =>
+            typeof job === 'string'
+              ? { name: job, conclusion: 'success' }
+              : job,
+          ),
+        },
+      ]),
+    );
+    for (const [key, value] of Object.entries(apiFixtures)) {
+      writeFileSync(join(apiDir, key), value);
+    }
     writeFileSync(issuesFile, JSON.stringify(issues));
-    writeFileSync(scriptPath, script, { mode: 0o755 });
+    writeFileSync(scriptPath, scriptToRun, { mode: 0o755 });
+    writeFileSync(output, '');
+    // A replay that defers before any lookup leaves the stub no log to create.
+    writeFileSync(ghLog, '');
     for (const [number, view] of Object.entries(views)) {
       writeFileSync(
         join(viewDir, `issue-${number}.json`),
@@ -141,8 +208,11 @@ describe('main CI failure resolver', () => {
       '#!/bin/sh\n' +
         'printf "%s\\n" "$*" >> "$GH_CALL_LOG"\n' +
         'if [ "$1" = api ]; then\n' +
-        '  case "$2" in */pulls) printf "%s\\n" "$GH_PR_ASSOCIATION"; exit 0;; esac\n' +
-        '  cat "$GH_GREEN_JOBS"; exit 0\n' +
+        '  if [ "$2" = --paginate ]; then shift 2; fi\n' +
+        '  key=$(printf "%s" "$2" | tr / _); if [ -f "$GH_API_DIR/$key" ]; then cat "$GH_API_DIR/$key"; exit 0; fi\n' +
+        '  case "$2" in */pulls*) [ -n "$GH_PR_ASSOCIATION" ] || exit 1; printf "%s\\n" "$GH_PR_ASSOCIATION"; exit 0;; esac\n' +
+        '  case "$2" in */runs/12345/attempts/1/jobs*) cat "$GH_GREEN_JOBS"; exit 0;; esac\n' +
+        '  exit 1\n' +
         'fi\n' +
         'if [ "$1" = issue ] && [ "$2" = list ]; then cat "$GH_ISSUES"; exit 0; fi\n' +
         'if [ "$1" = issue ] && [ "$2" = view ]; then\n' +
@@ -164,24 +234,98 @@ describe('main CI failure resolver', () => {
           GH_GREEN_JOBS: greenFile,
           GH_ISSUES: issuesFile,
           GH_ISSUE_DIR: viewDir,
+          GH_API_DIR: apiDir,
           GH_PR_ASSOCIATION: prAssociation,
           GH_TOKEN: 'workflow-token',
+          GITHUB_OUTPUT: output,
+          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
           CONFIGURED_BOT_LOGIN: 'qwen-code-dev-bot',
           REPO: 'QwenLM/qwen-code',
           RUN_ID: '12345',
-          RUN_STARTED_AT: '2026-11-26T12:00:00Z',
+          RUN_ATTEMPT: '1',
+          RUN_STARTED_AT: runStartedAt,
           RUN_URL: 'https://github.example/run/12345',
           RUN_HEAD_SHA: runHeadSha,
           RUN_EVENT: runEvent,
-          WORKFLOW_NAME:
-            runEvent === 'push' ? 'Qwen Code CI' : 'Managed Agent gate',
+          WORKFLOW_NAME: workflowName,
         },
       });
-      return { result, calls: readFileSync(ghLog, 'utf8') };
+      return {
+        result,
+        calls: readFileSync(ghLog, 'utf8'),
+        output: readFileSync(output, 'utf8'),
+      };
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   }
+
+  it.skipIf(!replayable)(
+    'admits a previously merged head and defers lookup failures to the resolver',
+    () => {
+      const check = (pulls) => {
+        const { result, calls, output } = runResolver({
+          scriptToRun: checkPr.steps.find((step) => step.id === 'pr').run,
+          issues: [],
+          views: {},
+          greenJobs: [],
+          runEvent: 'pull_request',
+          runHeadSha: 'tested-head',
+          prAssociation: pulls ? JSON.stringify(pulls) : '',
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(calls.trim()).toBe(
+          'api repos/QwenLM/qwen-code/commits/tested-head/pulls?per_page=100',
+        );
+        return { output: output.trim(), stdout: result.stdout };
+      };
+      const merged = {
+        base: { ref: 'main' },
+        head: { sha: 'tested-head' },
+        merged_at: '2026-11-26T11:59:59Z',
+      };
+      expect(
+        check([
+          { ...merged, merged_at: null },
+          { ...merged, merged_at: '2026-11-26T12:00:01Z' },
+          { ...merged, head: { sha: 'other-head' } },
+          { ...merged, base: { ref: 'release' } },
+        ]).output,
+      ).toBe('eligible=false');
+      expect(check([merged]).output).toBe('eligible=true');
+      const failedLookup = check(null);
+      expect(failedLookup.output).toBe('');
+      expect(failedLookup.stdout).toContain('Could not check the merge time');
+    },
+  );
+
+  it.skipIf(!replayable)(
+    'defers without a lookup when the run inputs are missing',
+    () => {
+      const { result, calls, output } = runResolver({
+        scriptToRun: checkPr.steps.find((step) => step.id === 'pr').run,
+        issues: [],
+        views: {},
+        greenJobs: [],
+        runEvent: 'pull_request',
+        runHeadSha: 'tested-head',
+        runStartedAt: '',
+        // A merged head, so losing the guard would write eligible=false
+        // ('merged_at < ""' is false for every timestamp) and skip resolve.
+        prAssociation: JSON.stringify([
+          {
+            base: { ref: 'main' },
+            head: { sha: 'tested-head' },
+            merged_at: '2026-11-26T11:59:59Z',
+          },
+        ]),
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(output.trim()).toBe('');
+      expect(calls.trim()).toBe('');
+      expect(result.stdout).toContain('Missing the head SHA or run start time');
+    },
+  );
 
   function listedIssue(number, author, updatedAt = '2026-11-26T11:00:00Z') {
     return {
@@ -241,6 +385,105 @@ describe('main CI failure resolver', () => {
   );
 
   it.skipIf(!replayable)(
+    'retires a Managed Agent review failure only when the main Java nightly ran the failed steps on the merged tree',
+    () => {
+      const head = '1'.repeat(40);
+      const merge = '2'.repeat(40);
+      const tip = '3'.repeat(40);
+      const lane = 'Managed Agent unit and H2 tests / Java 21';
+      const step =
+        'Install and verify Managed Agent dependencies, tests, Checkstyle, and MySQL integration';
+      const title = 'Main CI failed: Managed Agent gate — sample failure';
+      const repo = 'repos_QwenLM_qwen-code_';
+      const compare = `${repo}compare_${merge}...${tip}?per_page=1`;
+      const sourceJobs = [
+        {
+          name: `SDK Java (full) / ${lane}`,
+          conclusion: 'failure',
+          steps: [{ name: step, conclusion: 'failure' }],
+        },
+        {
+          name: 'Managed Agent full suite',
+          conclusion: 'failure',
+          steps: [{ name: 'Report the tier result', conclusion: 'failure' }],
+        },
+      ];
+      const run = (
+        stepConclusion,
+        comparison = 'ahead',
+        runEvent = 'schedule',
+        comments = [],
+      ) =>
+        runResolver({
+          issues: [{ ...listedIssue(601, 'qwen-code-dev-bot'), title }],
+          views: {
+            601: issueView(601, '', {
+              title,
+              body: `<!-- qwen-managed-agent-ci-failure:50253399119 -->\n\n- [\`SDK Java (full) / ${lane}\`](https://github.example/job/1)\n\nRun attempt: 1`,
+              comments,
+            }),
+          },
+          greenJobs: [
+            {
+              name: lane,
+              conclusion: 'success',
+              steps: [{ name: step, conclusion: stepConclusion }],
+            },
+          ],
+          runEvent,
+          runHeadSha: tip,
+          workflowName: 'SDK Java',
+          apiFixtures: {
+            [`${repo}actions_runs_50253399119_attempts_1`]: JSON.stringify({
+              path: '.github/workflows/managed-agent-gate.yml',
+              event: 'pull_request_review',
+              conclusion: 'failure',
+              head_sha: head,
+              referenced_workflows: [
+                {
+                  path: `QwenLM/qwen-code/.github/workflows/sdk-java.yml@${tip}`,
+                  ref: 'refs/pull/20934/merge',
+                },
+              ],
+            }),
+            [`${repo}pulls_20934`]: JSON.stringify({
+              base: { repo: { full_name: 'QwenLM/qwen-code' }, ref: 'main' },
+              head: { sha: head },
+              merged_at: '2026-11-26T10:00:00Z',
+              merge_commit_sha: merge,
+            }),
+            [compare]: JSON.stringify({
+              status: comparison,
+              merge_base_commit: { sha: merge },
+            }),
+            [`${repo}actions_runs_50253399119_attempts_1_jobs?per_page=100`]:
+              JSON.stringify([
+                { total_count: sourceJobs.length, jobs: sourceJobs },
+              ]),
+          },
+        });
+      const covered = run('success');
+      expect(covered.result.status, covered.result.stderr).toBe(0);
+      expect(covered.calls, covered.result.stdout).toContain('issue close 601');
+      for (const notCovered of [
+        run('skipped'),
+        run('success', 'behind'),
+        run('success', 'ahead', 'workflow_dispatch'),
+        run('success', 'ahead', 'schedule', [
+          {
+            author: { login: 'github-actions' },
+            createdAt: '2026-11-26T11:00:00Z',
+            body: '<!-- qwen-managed-agent-ci-failure:50253399120 -->',
+          },
+        ]),
+      ]) {
+        expect(notCovered.result.status, notCovered.result.stderr).toBe(0);
+        expect(notCovered.calls).not.toContain('issue close 601');
+      }
+    },
+  );
+
+  it.skipIf(!replayable)(
     'keeps a legacy indented job list open when that job was not green',
     () => {
       const body =
@@ -256,6 +499,8 @@ describe('main CI failure resolver', () => {
         greenJobs: ['Linux unit tests'],
       });
       expect(result.status, result.stderr).toBe(0);
+      expect(calls).toContain('actions/runs/12345/attempts/1/jobs');
+      expect(calls).toContain('issue view 201');
       expect(calls).not.toContain('issue close 201');
     },
   );
@@ -372,6 +617,8 @@ describe('main CI failure resolver', () => {
         greenJobs: ['Linux unit tests'],
       });
       expect(result.status, result.stderr).toBe(0);
+      expect(calls).toContain('actions/runs/12345/attempts/1/jobs');
+      expect(calls).toContain('issue view 301');
       expect(calls).not.toContain('issue close 301');
     },
   );

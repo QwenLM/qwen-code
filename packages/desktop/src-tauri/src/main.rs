@@ -7,8 +7,10 @@ use command_group::GroupChild;
 use desktop_state::{default_window_size, restore_window, zoom_after, SettingsStore, DEFAULT_ZOOM};
 use runtime::{resolve_workspace, stop_runtime_handle, DesktopRuntime};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,9 +40,14 @@ const DEFAULT_WORKSPACE_DIRECTORY: &str = "Qwen";
 const DESKTOP_DOWNLOAD_URL: &str =
     "https://github.com/QwenLM/qwen-code/releases/tag/desktop-latest";
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+const UPDATE_FEED_URLS: [&str; 2] = [
+    "https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/desktop/latest/desktop-latest.json",
+    "https://github.com/QwenLM/qwen-code/releases/download/desktop-latest/desktop-latest.json",
+];
 // Managed deployments pin the app version and apply updates themselves; this
 // is their hard off-switch for the startup update check (#12575).
 const DISABLE_UPDATES_ENV: &str = "QWEN_DESKTOP_DISABLE_UPDATES";
+const MAX_PREVIEW_ORIGINS: usize = 64;
 // The webview engines expose no zoom UI, and the daemon-served Web Shell has
 // no zoom setting of its own, so the shortcuts are captured in the page and
 // handed to the shell, which owns and persists the factor. Tauri's own
@@ -131,6 +138,15 @@ struct BootstrapState {
     error_kind: Option<ErrorKind>,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationsDirState {
+    /// The persisted Desktop choice; `None` means the daemon default root.
+    configured_dir: Option<String>,
+    /// The root the current runtime actually uses, for display only.
+    effective_dir: Option<String>,
+}
+
 // The wire names are the strings ZOOM_HOTKEY_SCRIPT sends.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -170,8 +186,10 @@ struct ApplicationState {
     settings: SettingsStore,
     log_path: PathBuf,
     origin: Arc<Mutex<Option<Url>>>,
+    preview_origins: Arc<Mutex<HashMap<String, Url>>>,
     last_error: Mutex<Option<RuntimeFailure>>,
     last_workspace: Mutex<Option<(PathBuf, bool)>>,
+    last_conversations_dir: Mutex<Option<PathBuf>>,
     window_dirty: AtomicBool,
     start_generation: AtomicU64,
     starting: AtomicU64,
@@ -189,10 +207,14 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bootstrap_state,
             change_zoom,
+            choose_conversations_dir,
             choose_workspace,
+            conversations_dir_state,
             open_download_page,
             open_logs,
+            reset_conversations_dir,
             restart_runtime,
+            set_web_preview_origin,
             install_update,
         ])
         .setup(setup_app);
@@ -286,6 +308,8 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let _ = fs::write(&log_path, b"");
     let origin = Arc::new(Mutex::new(None));
     let navigation_origin = Arc::clone(&origin);
+    let preview_origins = Arc::new(Mutex::new(HashMap::new()));
+    let navigation_preview_origins = Arc::clone(&preview_origins);
     let runtime_exit_handle = handle.clone();
     handle.listen("runtime-process-stopped", move |event| {
         let Ok(stopped) = serde_json::from_str::<RuntimeStopped>(event.payload()) else {
@@ -297,6 +321,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
         stop_runtime(&runtime_exit_handle);
         *lock(&state.origin) = None;
+        lock(&state.preview_origins).clear();
         let failure = RuntimeFailure {
             message: format!("Qwen Code stopped: {}", stopped.status),
             kind: classify_failure(state.is_rosetta, false),
@@ -329,7 +354,9 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = webview.set_zoom(state.settings.zoom().unwrap_or(DEFAULT_ZOOM));
             }
         })
-        .on_navigation(move |url| is_allowed_navigation(url, &navigation_origin))
+        .on_navigation(move |url| {
+            is_allowed_navigation(url, &navigation_origin, &navigation_preview_origins)
+        })
         .on_new_window(|url, _features| {
             if is_safe_external_url(&url) {
                 let _ = open::that_detached(url.as_str());
@@ -367,8 +394,10 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         settings,
         log_path,
         origin,
+        preview_origins,
         last_error: Mutex::new(None),
         last_workspace: Mutex::new(None),
+        last_conversations_dir: Mutex::new(None),
         window_dirty: AtomicBool::new(false),
         start_generation: AtomicU64::new(0),
         starting: AtomicU64::new(0),
@@ -481,6 +510,105 @@ async fn choose_workspace(
     Ok(Some(workspace.to_string_lossy().into_owned()))
 }
 
+// Reachable from the daemon-served Web Shell (Settings panel) as well as the
+// bootstrap page; capabilities/ lists both origins. Picking a folder persists
+// the choice and restarts the runtime, because the daemon pins the
+// Conversations root for its whole lifetime (#15298). Nothing is moved or
+// deleted: existing conversations stay under the previous root.
+#[tauri::command]
+async fn choose_conversations_dir(
+    webview: WebviewWindow,
+    app: AppHandle,
+) -> Result<Option<String>, String> {
+    require_desktop_origin(&webview)?;
+    let folder = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        move || {
+            app.dialog()
+                .file()
+                .set_title("Choose a Conversations folder")
+                .blocking_pick_folder()
+        }
+    })
+    .await
+    .map_err(|error| format!("Failed to show Conversations folder picker: {error}"))?;
+    let Some(folder) = folder else {
+        return Ok(None);
+    };
+    let dir = folder
+        .into_path()
+        .map_err(|error| format!("Failed to read selected Conversations folder: {error}"))?;
+    if apply_conversations_dir(&app, Some(dir.clone()))? {
+        return Ok(Some(dir.to_string_lossy().into_owned()));
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+fn reset_conversations_dir(webview: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    require_desktop_origin(&webview)?;
+    apply_conversations_dir(&app, None).map(|_| ())
+}
+
+#[tauri::command]
+fn conversations_dir_state(
+    webview: WebviewWindow,
+    state: State<'_, ApplicationState>,
+) -> Result<ConversationsDirState, String> {
+    require_desktop_origin(&webview)?;
+    let configured_dir = state.settings.conversations_dir();
+    let effective_dir = lock(&state.last_conversations_dir).clone();
+    Ok(ConversationsDirState {
+        configured_dir: configured_dir.map(|path| path.to_string_lossy().into_owned()),
+        effective_dir: effective_dir.map(|path| path.to_string_lossy().into_owned()),
+    })
+}
+
+// Live Web Preview tabs in Web Shell render an outer `about:srcdoc` iframe
+// containing an inner `<iframe src="<preview url>">`. WebKitGTK and WKWebView
+// invoke `on_navigation` for subframe loads too, so Web Shell registers each
+// open preview tab's origin here before mounting the frame and clears it on
+// change or unmount.
+#[tauri::command]
+fn set_web_preview_origin(
+    webview: WebviewWindow,
+    state: State<'_, ApplicationState>,
+    id: String,
+    url: Option<String>,
+) -> Result<(), String> {
+    let runtime_origin = require_runtime_origin(&webview)?;
+    let mut origins = lock(&state.preview_origins);
+    update_web_preview_origin(&mut origins, &id, url.as_deref(), &runtime_origin)
+}
+
+// Persists the selection before restarting so a failed start cannot lose the
+// choice, then restarts the current runtime against the new root. The daemon
+// creates the root lazily on first use; the shell must not pre-create it.
+fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<bool, String> {
+    let state = app.state::<ApplicationState>();
+    if state.settings.conversations_dir() == dir {
+        // Re-selecting the current folder (or resetting when already on the
+        // default) must not restart the runtime and interrupt live sessions.
+        return Ok(false);
+    }
+    match &dir {
+        Some(dir) => state.settings.set_conversations_dir(dir.clone())?,
+        None => state.settings.clear_conversations_dir()?,
+    }
+    // The running daemon is about to be superseded, so its root is now stale.
+    // Clear it so the panel reports the transition (the pending choice for
+    // select, "Daemon default" for reset) instead of the old path until the
+    // new runtime reaches runtime-ready.
+    *lock(&state.last_conversations_dir) = None;
+    let last_workspace = lock(&state.last_workspace).clone();
+    let (workspace, create_if_missing) = match last_workspace {
+        Some(workspace) => workspace,
+        None => initial_workspace(app)?,
+    };
+    start_runtime_async(app.clone(), workspace, create_if_missing);
+    Ok(true)
+}
+
 #[tauri::command]
 fn restart_runtime(webview: WebviewWindow, app: AppHandle) -> Result<(), String> {
     require_bootstrap_origin(&webview)?;
@@ -570,6 +698,9 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
     let _ = app.emit("runtime-starting", workspace.to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<ApplicationState>();
+        // Read the persisted root inside the start task so a restart always
+        // uses the latest choice, even when several restarts race.
+        let conversations_dir = state.settings.conversations_dir();
         // Creating the default workspace touches ~/Documents, which can raise
         // the macOS TCC prompt, so it runs here (off the main thread) instead
         // of during setup.
@@ -591,21 +722,27 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
             return;
         }
         let registered = app.clone();
-        match DesktopRuntime::start(&app, &canonical, &state.log_path, move |child, stopping| {
-            let state = registered.state::<ApplicationState>();
-            let pending = PendingRuntime {
-                generation,
-                child,
-                stopping,
-            };
-            let mut slot = lock(&state.pending_runtime);
-            if state.start_generation.load(Ordering::SeqCst) == generation {
-                *slot = Some(pending);
-            } else {
-                drop(slot);
-                pending.stop();
-            }
-        }) {
+        match DesktopRuntime::start(
+            &app,
+            &canonical,
+            conversations_dir.as_deref(),
+            &state.log_path,
+            move |child, stopping| {
+                let state = registered.state::<ApplicationState>();
+                let pending = PendingRuntime {
+                    generation,
+                    child,
+                    stopping,
+                };
+                let mut slot = lock(&state.pending_runtime);
+                if state.start_generation.load(Ordering::SeqCst) == generation {
+                    *slot = Some(pending);
+                } else {
+                    drop(slot);
+                    pending.stop();
+                }
+            },
+        ) {
             Ok(runtime) => {
                 if state.start_generation.load(Ordering::SeqCst) != generation {
                     runtime.stop();
@@ -659,6 +796,10 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
                     .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
+                    // Only a runtime that actually reached "ready" becomes the
+                    // effective Conversations root; a failed start must not
+                    // report the pending choice as in use.
+                    *lock(&state.last_conversations_dir) = conversations_dir.clone();
                     let _ = app.emit("runtime-ready", canonical.to_string_lossy().into_owned());
                 }
             }
@@ -688,6 +829,8 @@ fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, is_runt
         .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst)
         .ok();
     *lock(&state.origin) = None;
+    lock(&state.preview_origins).clear();
+    *lock(&state.last_conversations_dir) = None;
     let failure = RuntimeFailure {
         message: error,
         kind: classify_failure(state.is_rosetta, is_runtime_failure),
@@ -701,6 +844,7 @@ fn stop_runtime(app: &AppHandle) {
     let state = app.state::<ApplicationState>();
     state.start_generation.fetch_add(1, Ordering::SeqCst);
     state.starting.store(0, Ordering::SeqCst);
+    lock(&state.preview_origins).clear();
     let runtime = lock(&state.runtime).take();
     if let Some(runtime) = runtime {
         runtime.stop();
@@ -849,15 +993,122 @@ fn require_bootstrap_origin(webview: &WebviewWindow) -> Result<(), String> {
     }
 }
 
-fn is_allowed_navigation(url: &Url, origin: &Mutex<Option<Url>>) -> bool {
+// Desktop-owned settings commands accept the bootstrap page and the
+// daemon-served Web Shell (the Settings panel lives there). The capability
+// files already restrict which origins may invoke them; this guards against
+// any other document loaded into the window.
+fn require_desktop_origin(webview: &WebviewWindow) -> Result<(), String> {
+    let url = webview
+        .url()
+        .map_err(|error| format!("Failed to read calling webview URL: {error}"))?;
+    if is_bootstrap_url(&url) {
+        return Ok(());
+    }
+    let state = webview.app_handle().state::<ApplicationState>();
+    if lock(&state.origin)
+        .as_ref()
+        .is_some_and(|allowed| is_same_origin(&url, allowed))
+    {
+        Ok(())
+    } else {
+        Err("This command is only available from the desktop shell.".to_string())
+    }
+}
+
+fn require_runtime_origin(webview: &WebviewWindow) -> Result<Url, String> {
+    let url = webview
+        .url()
+        .map_err(|error| format!("Failed to read calling webview URL: {error}"))?;
+    let state = webview.app_handle().state::<ApplicationState>();
+    if let Some(allowed) = lock(&state.origin).clone() {
+        if is_same_origin(&url, &allowed) {
+            return Ok(allowed);
+        }
+    }
+    Err("This command is only available from the daemon-served Web Shell.".to_string())
+}
+
+fn is_allowed_navigation(
+    url: &Url,
+    origin: &Mutex<Option<Url>>,
+    preview_origins: &Mutex<HashMap<String, Url>>,
+) -> bool {
+    let runtime_origin = lock(origin).clone();
     is_bootstrap_url(url)
         // Untrusted srcdoc previews in packages/web-shell rely on CSP and
         // sandbox="allow-scripts" without allow-same-origin; keep their origin
         // isolated from the daemon-served shell.
         || url.as_str() == "about:srcdoc"
-        || lock(origin)
+        || runtime_origin
             .as_ref()
             .is_some_and(|allowed| is_same_origin(url, allowed))
+        // `on_navigation` receives only the target URL, so registered preview
+        // origins cannot be confined to subframes here; the preview frame's own
+        // sandbox omits allow-top-navigation, which is the real guard.
+        || (runtime_origin.is_some()
+            && lock(preview_origins)
+                .values()
+                .any(|allowed| is_same_origin(url, allowed)))
+}
+
+fn is_loopback_preview_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    host.eq_ignore_ascii_case("localhost")
+        || host == "[::1]"
+        || host == "0.0.0.0"
+        || host.eq_ignore_ascii_case("host.docker.internal")
+        || host.to_ascii_lowercase().ends_with(".localhost")
+        || host.starts_with("127.")
+}
+
+fn preview_origin_of(raw: &str, runtime_origin: &Url) -> Result<Url, String> {
+    let parsed =
+        Url::parse(raw.trim()).map_err(|error| format!("Invalid preview URL: {error}"))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("Preview URL must be an http or https URL without credentials.".to_string());
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("Preview URL must include a host.".to_string());
+    };
+    if host.ends_with('.') {
+        return Err("Preview URL host must not end with a trailing dot.".to_string());
+    }
+    // Reject the daemon's own origin (including loopback aliases and HTTPS
+    // upgrades on the same port), matching web-preview.ts's protectedOrigin().
+    if is_loopback_preview_host(host)
+        && parsed.port_or_known_default() == runtime_origin.port_or_known_default()
+    {
+        return Err("Refusing to preview the daemon origin.".to_string());
+    }
+    let mut origin = parsed;
+    origin.set_path("/");
+    origin.set_query(None);
+    origin.set_fragment(None);
+    Ok(origin)
+}
+
+fn update_web_preview_origin(
+    origins: &mut HashMap<String, Url>,
+    id: &str,
+    url: Option<&str>,
+    runtime_origin: &Url,
+) -> Result<(), String> {
+    if id.is_empty() || id.len() > 128 {
+        return Err("Invalid preview tab id.".to_string());
+    }
+    let Some(raw) = url.map(str::trim).filter(|value| !value.is_empty()) else {
+        origins.remove(id);
+        return Ok(());
+    };
+    let preview_origin = preview_origin_of(raw, runtime_origin)?;
+    if !origins.contains_key(id) && origins.len() >= MAX_PREVIEW_ORIGINS {
+        return Err("Too many active preview origins.".to_string());
+    }
+    origins.insert(id.to_string(), preview_origin);
+    Ok(())
 }
 
 fn is_bootstrap_url(url: &Url) -> bool {
@@ -946,14 +1197,107 @@ fn check_updates_silently(app: AppHandle) {
     });
 }
 
+fn configured_updater_endpoints(app: &AppHandle) -> Option<Vec<String>> {
+    let updater = app.config().plugins.0.get("updater")?;
+    let endpoints = updater.get("endpoints")?.as_array()?;
+    Some(
+        endpoints
+            .iter()
+            .filter_map(|endpoint| endpoint.as_str().map(|url| url.to_string()))
+            .collect(),
+    )
+}
+
+fn configured_updater_target_from_plugins(
+    plugins: &HashMap<String, serde_json::Value>,
+) -> Option<String> {
+    let target = plugins
+        .get("qwenDesktop")?
+        .get("updaterTarget")?
+        .as_str()?
+        .trim();
+    if target.is_empty() {
+        None
+    } else {
+        Some(target.to_string())
+    }
+}
+
+fn configured_updater_target(app: &AppHandle) -> Option<String> {
+    configured_updater_target_from_plugins(&app.config().plugins.0)
+}
+
+fn resolve_update_endpoints(configured: Option<Vec<String>>) -> Vec<String> {
+    match configured {
+        Some(endpoints) => endpoints,
+        None => UPDATE_FEED_URLS
+            .iter()
+            .map(|feed| (*feed).to_string())
+            .collect(),
+    }
+}
+
 async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
-    app.updater_builder()
-        .timeout(UPDATE_CHECK_TIMEOUT)
-        .build()
-        .map_err(|error| format!("Failed to initialize updater: {error}"))?
-        .check()
-        .await
-        .map_err(|error| format!("Failed to check for updates: {error}"))
+    let app = app.clone();
+    let endpoints = resolve_update_endpoints(configured_updater_endpoints(&app));
+    if endpoints.is_empty() {
+        // A branded build that ships no updater feed must not check updates.
+        return Ok(None);
+    }
+    let target = configured_updater_target(&app);
+    let endpoint_refs: Vec<&str> = endpoints.iter().map(String::as_str).collect();
+    check_update_feeds(&endpoint_refs, |endpoint| {
+        let app = app.clone();
+        let endpoint = endpoint.to_string();
+        let target = target.clone();
+        async move {
+            let endpoint = Url::parse(&endpoint)
+                .map_err(|error| format!("Invalid updater endpoint {endpoint}: {error}"))?;
+            let builder = app.updater_builder().timeout(UPDATE_CHECK_TIMEOUT);
+            let builder = match target {
+                Some(target) => builder.target(target),
+                None => builder,
+            };
+            builder
+                .endpoints(vec![endpoint])
+                .map_err(|error| format!("Failed to configure updater: {error}"))?
+                .build()
+                .map_err(|error| format!("Failed to initialize updater: {error}"))?
+                .check()
+                .await
+                .map_err(|error| error.to_string())
+        }
+    })
+    .await
+}
+
+async fn check_update_feeds<T, F, Fut>(
+    endpoints: &[&str],
+    mut check: F,
+) -> Result<Option<T>, String>
+where
+    F: FnMut(&str) -> Fut,
+    Fut: Future<Output = Result<Option<T>, String>>,
+{
+    let mut successful_check = false;
+    let mut errors = Vec::new();
+    // Tauri stops at the first valid manifest, even when that feed has no
+    // update. Check each feed independently: a feed reporting no update no
+    // longer ends the search, and the first feed that offers an update wins.
+    for endpoint in endpoints {
+        match check(endpoint).await {
+            Ok(Some(update)) => return Ok(Some(update)),
+            Ok(None) => successful_check = true,
+            Err(error) => errors.push(error),
+        }
+    }
+    if successful_check {
+        return Ok(None);
+    }
+    Err(format!(
+        "Failed to check for updates: {}",
+        errors.join("; ")
+    ))
 }
 
 fn is_safe_external_url(url: &Url) -> bool {
@@ -989,18 +1333,22 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        bootstrap_workspace, check_update_feeds, classify_failure,
+        configured_updater_target_from_plugins, default_workspace_override_dir,
+        default_workspace_path, ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url,
+        is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
+        preview_origin_of, resolve_update_endpoints, update_web_preview_origin,
+        updates_disabled_value, BootstrapState, ErrorKind,
+        RuntimeFailure, BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL, UPDATE_FEED_URLS,
+    };
     #[cfg(target_os = "macos")]
     use super::{
         cancel_pending_fullscreen_hide, should_restore_main_window, take_pending_fullscreen_hide,
         FULLSCREEN_HIDE_GENERATION, FULLSCREEN_HIDE_PENDING,
     };
-    use super::{
-        bootstrap_workspace, classify_failure, default_workspace_override_dir,
-        default_workspace_path, ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url,
-        is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
-        updates_disabled_value, BootstrapState, ErrorKind, RuntimeFailure, BOOTSTRAP_URL,
-        DESKTOP_DOWNLOAD_URL,
-    };
+    use serde_json::json;
+    use std::collections::HashMap;
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::path::PathBuf;
@@ -1008,6 +1356,115 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
     use url::Url;
+
+    #[test]
+    fn updater_continues_after_a_stale_feed() {
+        let mut checked = Vec::new();
+        let result: Result<Option<&str>, String> =
+            tauri::async_runtime::block_on(check_update_feeds(&["oss", "github"], |endpoint| {
+                checked.push(endpoint.to_string());
+                std::future::ready(match endpoint {
+                    "oss" => Ok(None),
+                    "github" => Ok(Some("0.29.5")),
+                    _ => unreachable!(),
+                })
+            }));
+
+        assert_eq!(result, Ok(Some("0.29.5")));
+        assert_eq!(checked, ["oss", "github"]);
+    }
+
+    #[test]
+    fn updater_returns_current_when_another_feed_answers() {
+        let result: Result<Option<&str>, String> =
+            tauri::async_runtime::block_on(check_update_feeds(&["oss", "github"], |endpoint| {
+                std::future::ready(match endpoint {
+                    "oss" => Err("OSS unavailable".to_string()),
+                    "github" => Ok(None),
+                    _ => unreachable!(),
+                })
+            }));
+
+        assert_eq!(result, Ok(None));
+    }
+
+    #[test]
+    fn updater_stops_at_the_first_feed_with_an_update() {
+        let mut checked = Vec::new();
+        let result =
+            tauri::async_runtime::block_on(check_update_feeds(&["oss", "github"], |endpoint| {
+                checked.push(endpoint.to_string());
+                std::future::ready::<Result<Option<&str>, String>>(Ok(Some("0.29.5")))
+            }));
+
+        assert_eq!(result, Ok(Some("0.29.5")));
+        assert_eq!(checked, ["oss"]);
+    }
+
+    #[test]
+    fn updater_surfaces_errors_when_every_feed_fails() {
+        let result = tauri::async_runtime::block_on(check_update_feeds::<(), _, _>(
+            &["oss", "github"],
+            |endpoint| std::future::ready(Err(format!("{endpoint} unavailable"))),
+        ));
+
+        assert_eq!(
+            result,
+            Err("Failed to check for updates: oss unavailable; github unavailable".to_string())
+        );
+    }
+
+    #[test]
+    fn updater_uses_configured_endpoints_over_the_default_feeds() {
+        assert_eq!(
+            resolve_update_endpoints(Some(vec![
+                "https://brand.example/feed.json".to_string()
+            ])),
+            vec!["https://brand.example/feed.json".to_string()]
+        );
+    }
+
+    #[test]
+    fn updater_disables_the_check_when_no_endpoints_are_configured() {
+        assert!(resolve_update_endpoints(Some(Vec::new())).is_empty());
+    }
+
+    #[test]
+    fn updater_falls_back_to_the_default_feeds_when_unconfigured() {
+        assert_eq!(
+            resolve_update_endpoints(None),
+            UPDATE_FEED_URLS
+                .iter()
+                .map(|feed| (*feed).to_string())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn updater_reads_configured_target_from_plugin_config() {
+        let mut plugins = HashMap::new();
+        plugins.insert(
+            "qwenDesktop".to_string(),
+            json!({ "updaterTarget": " linux-x86_64-rpm-fedora44 " }),
+        );
+        assert_eq!(
+            configured_updater_target_from_plugins(&plugins),
+            Some("linux-x86_64-rpm-fedora44".to_string())
+        );
+    }
+
+    #[test]
+    fn updater_ignores_absent_or_blank_configured_target() {
+        assert_eq!(configured_updater_target_from_plugins(&HashMap::new()), None);
+
+        let mut blank = HashMap::new();
+        blank.insert("qwenDesktop".to_string(), json!({ "updaterTarget": "   " }));
+        assert_eq!(configured_updater_target_from_plugins(&blank), None);
+
+        let mut non_string = HashMap::new();
+        non_string.insert("qwenDesktop".to_string(), json!({ "updaterTarget": 42 }));
+        assert_eq!(configured_updater_target_from_plugins(&non_string), None);
+    }
 
     #[test]
     fn bootstrap_prefers_the_workspace_being_started() {
@@ -1214,13 +1671,16 @@ mod tests {
     #[test]
     fn allows_bootstrap_but_not_a_runtime_url_before_origin_is_set() {
         let origin = Mutex::new(None);
+        let preview_origins = Mutex::new(HashMap::new());
         assert!(is_allowed_navigation(
             &Url::parse(BOOTSTRAP_URL).expect("bootstrap"),
             &origin,
+            &preview_origins,
         ));
         assert!(!is_allowed_navigation(
             &Url::parse("http://127.0.0.1:49152/").expect("runtime"),
             &origin,
+            &preview_origins,
         ));
     }
 
@@ -1229,17 +1689,21 @@ mod tests {
         let origin = Mutex::new(Some(
             Url::parse("http://127.0.0.1:49152/").expect("origin"),
         ));
+        let preview_origins = Mutex::new(HashMap::new());
         assert!(is_allowed_navigation(
             &Url::parse("http://127.0.0.1:49152/session/123").expect("same origin"),
             &origin,
+            &preview_origins,
         ));
         assert!(!is_allowed_navigation(
             &Url::parse("http://127.0.0.1:49153/").expect("different port"),
             &origin,
+            &preview_origins,
         ));
         assert!(!is_allowed_navigation(
             &Url::parse("https://example.com/").expect("external"),
             &origin,
+            &preview_origins,
         ));
     }
 
@@ -1248,14 +1712,17 @@ mod tests {
         let origin = Mutex::new(Some(
             Url::parse("http://127.0.0.1:49152/").expect("origin"),
         ));
+        let preview_origins = Mutex::new(HashMap::new());
         assert!(is_allowed_navigation(
             &Url::parse(BOOTSTRAP_URL).expect("bootstrap"),
             &origin,
+            &preview_origins,
         ));
     }
 
     #[test]
     fn allows_saved_preview_srcdoc_frames() {
+        let preview_origins = Mutex::new(HashMap::new());
         for runtime_origin in [
             None,
             Some(Url::parse("http://127.0.0.1:49152/").expect("origin")),
@@ -1263,6 +1730,7 @@ mod tests {
             assert!(is_allowed_navigation(
                 &Url::parse("about:srcdoc").expect("srcdoc"),
                 &Mutex::new(runtime_origin),
+                &preview_origins,
             ));
         }
     }
@@ -1270,6 +1738,7 @@ mod tests {
     #[test]
     fn srcdoc_exception_does_not_allow_other_navigation() {
         let origin = Mutex::new(Some(Url::parse("http://127.0.0.1:49152/").expect("origin")));
+        let preview_origins = Mutex::new(HashMap::new());
         for url in [
             "about:blank",
             "about:config",
@@ -1280,10 +1749,122 @@ mod tests {
             "javascript:alert(1)",
         ] {
             assert!(
-                !is_allowed_navigation(&Url::parse(url).expect("url"), &origin),
+                !is_allowed_navigation(&Url::parse(url).expect("url"), &origin, &preview_origins),
                 "unexpectedly allowed {url}",
             );
         }
+    }
+
+    #[test]
+    fn allows_registered_live_web_preview_origins_per_tab() {
+        let runtime = Url::parse("http://127.0.0.1:49152/").expect("runtime");
+        let origin = Mutex::new(Some(runtime.clone()));
+        let preview_origins = Mutex::new(HashMap::new());
+
+        update_web_preview_origin(
+            &mut preview_origins.lock().expect("lock"),
+            "tab-1",
+            Some("http://localhost:3000/dashboard?q=1#top"),
+            &runtime,
+        )
+        .expect("register tab-1");
+        update_web_preview_origin(
+            &mut preview_origins.lock().expect("lock"),
+            "tab-2",
+            Some("http://localhost:5173/"),
+            &runtime,
+        )
+        .expect("register tab-2");
+
+        assert!(is_allowed_navigation(
+            &Url::parse("http://localhost:3000/login").expect("tab-1 route"),
+            &origin,
+            &preview_origins,
+        ));
+        assert!(is_allowed_navigation(
+            &Url::parse("http://localhost:5173/app").expect("tab-2 route"),
+            &origin,
+            &preview_origins,
+        ));
+        assert!(!is_allowed_navigation(
+            &Url::parse("http://localhost:3001/").expect("unregistered port"),
+            &origin,
+            &preview_origins,
+        ));
+        assert!(!is_allowed_navigation(
+            &Url::parse("https://localhost:3000/").expect("different scheme"),
+            &origin,
+            &preview_origins,
+        ));
+
+        update_web_preview_origin(
+            &mut preview_origins.lock().expect("lock"),
+            "tab-1",
+            None,
+            &runtime,
+        )
+        .expect("clear tab-1");
+        assert!(!is_allowed_navigation(
+            &Url::parse("http://localhost:3000/").expect("cleared tab-1"),
+            &origin,
+            &preview_origins,
+        ));
+        assert!(is_allowed_navigation(
+            &Url::parse("http://localhost:5173/").expect("tab-2 still allowed"),
+            &origin,
+            &preview_origins,
+        ));
+    }
+
+    #[test]
+    fn live_web_preview_origins_require_a_recorded_runtime_origin() {
+        let runtime = Url::parse("http://127.0.0.1:49152/").expect("runtime");
+        let origin = Mutex::new(None);
+        let preview_origins = Mutex::new(HashMap::new());
+        update_web_preview_origin(
+            &mut preview_origins.lock().expect("lock"),
+            "tab-1",
+            Some("http://localhost:3000/"),
+            &runtime,
+        )
+        .expect("register preview");
+
+        assert!(!is_allowed_navigation(
+            &Url::parse("http://localhost:3000/").expect("preview"),
+            &origin,
+            &preview_origins,
+        ));
+    }
+
+    #[test]
+    fn preview_origin_rejects_daemon_origin_and_unsafe_urls() {
+        let runtime = Url::parse("http://127.0.0.1:49152/").expect("runtime");
+        for rejected in [
+            "http://127.0.0.1:49152/",
+            "http://localhost:49152/",
+            "https://localhost:49152/",
+            "http://[::1]:49152/",
+            "http://sub.localhost:49152/",
+            "http://0.0.0.0:49152/",
+            "http://host.docker.internal:49152/",
+            "http://localhost.:3000/",
+            "http://user:pass@localhost:3000/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "about:blank",
+            "data:text/html,<p>hi</p>",
+        ] {
+            assert!(
+                preview_origin_of(rejected, &runtime).is_err(),
+                "unexpectedly accepted {rejected}",
+            );
+        }
+        assert_eq!(
+            preview_origin_of("http://localhost:3000/app?a=1#b", &runtime)
+                .expect("valid preview")
+                .as_str(),
+            "http://localhost:3000/",
+        );
     }
 
     #[test]

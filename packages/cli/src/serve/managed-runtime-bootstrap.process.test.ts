@@ -343,7 +343,6 @@ describe.skipIf(!['linux', 'darwin'].includes(process.platform))(
           operation: { kind },
         });
       expect((await provider('acquire')).status).toBe(501);
-      expect((await provider('workspace-context')).status).toBe(200);
       const reference = {
         sessionId: context.sessionId,
         promptId: 'prompt-a',

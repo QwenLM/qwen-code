@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.preflight;
 
 import com.alibaba.qwen.code.managedagent.config.BrokerSecurity;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.ManagedDataSourceDefaults;
 import com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry;
 import com.alibaba.qwen.code.managedagent.preflight.ServerEnvironment.Format;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -1660,12 +1661,15 @@ public final class ManagedAgentPreflight {
                 + " at " + (StringUtils.isBlank(managedAgentOrigin)
                         ? "the Managed Agent internal origin" : managedAgentOrigin);
         HarnessBrokerUrl.Result read = HarnessBrokerUrl.read(url);
+        if (read.verdict() == HarnessBrokerUrl.Verdict.PLAIN_OUTSIDE_LOOPBACK) {
+            return new Check("broker-url", Status.WARN,
+                    url + " uses remote HTTP; preflight cannot see the Hosted Harness startup arguments",
+                    "use HTTPS or pass --managed-runtime-broker-require-tls=false to the Hosted Harness");
+        }
         String refusal = switch (read.verdict()) {
             case INVALID -> ", which is not a valid URL";
             case NOT_ORIGIN -> ", which is not an http or https origin";
-            case PLAIN_OUTSIDE_LOOPBACK -> ", because it uses plain http"
-                    + " outside the loopback interface";
-            case ACCEPTED, UNCLASSIFIED -> null;
+            case ACCEPTED, UNCLASSIFIED, PLAIN_OUTSIDE_LOOPBACK -> null;
         };
         if (refusal != null) {
             return new Check("broker-url", Status.FAIL,
@@ -1890,9 +1894,19 @@ public final class ManagedAgentPreflight {
                 String.valueOf(TIMEOUT_MILLIS));
         credentials.setProperty("socketTimeout",
                 String.valueOf(TIMEOUT_MILLIS));
-        return DriverManager.getConnection(
-                environment.getRequiredProperty("spring.datasource.url"),
-                credentials);
+        String url = environment.getRequiredProperty("spring.datasource.url");
+        Connection connection = DriverManager.getConnection(url, credentials);
+        try {
+            ManagedDataSourceDefaults.applyMySqlSessionDefaults(connection, url);
+            return connection;
+        } catch (SQLException | RuntimeException error) {
+            try {
+                connection.close();
+            } catch (SQLException closeError) {
+                error.addSuppressed(closeError);
+            }
+            throw error;
+        }
     }
 
     private static void requirePerformanceSchemaGrant(Connection connection)

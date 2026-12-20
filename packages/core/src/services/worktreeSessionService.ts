@@ -96,6 +96,14 @@ export interface WorktreeSession {
    */
   worktreeBase?: string;
   /**
+   * Read-only stack metadata recorded at creation: the sessions this one
+   * builds on (a `baseSessionId` upstream and any explicitly declared ids).
+   * The session list lifts it onto the summary so a stacked sub-session keeps
+   * its dependency links across a daemon restart. It never orders execution.
+   * Absent on sidecars written before the field existed.
+   */
+  dependsOnSessionIds?: string[];
+  /**
    * Set on the superseded session's sidecar by a worktree reset: the
    * replacement session this session's worktree ownership moved to. Readers
    * redirect to it (and self-heal their registry) instead of restoring the
@@ -162,6 +170,9 @@ function isValidWorktreeSession(value: unknown): value is WorktreeSession {
     typeof v['originalHeadCommit'] === 'string' &&
     (v['worktreeBase'] === undefined ||
       typeof v['worktreeBase'] === 'string') &&
+    (v['dependsOnSessionIds'] === undefined ||
+      (Array.isArray(v['dependsOnSessionIds']) &&
+        v['dependsOnSessionIds'].every((id) => typeof id === 'string'))) &&
     (v['supersededBy'] === undefined ||
       typeof v['supersededBy'] === 'string') &&
     (v['supersedes'] === undefined || typeof v['supersedes'] === 'string') &&

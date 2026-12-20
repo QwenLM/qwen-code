@@ -9,7 +9,7 @@
 当前发布的 `@qwen-code/qwen-code` npm tarball 将 `packages/core/vendor/` 下所有受支持平台的原生可执行文件全部打包进同一个压缩包：
 
 - `vendor/ripgrep/`（覆盖 5 个平台：`x64-linux`、`arm64-linux`、`arm64-darwin`、`x64-darwin`、`x64-win32`，合计约 24.0 MiB）
-- `vendor/session-scan/`（覆盖 3 个平台：`x64-linux`、`arm64-linux`、`arm64-darwin`，合计约 1.91 MiB）
+- `vendor/session-scan/`（拆包时覆盖 3 个平台：`x64-linux`、`arm64-linux`、`arm64-darwin`，合计约 1.91 MiB；后续随 `riscv64-linux` 包扩展至 4 个平台、合计约 2.56 MiB）
 - `vendor/landlock-run/`（覆盖 2 个 Linux 平台：`x64-linux`、`arm64-linux`，约 77 KiB，外加 `src/` 下约 14 KiB 的 C 源码）
 
 每个用户下载安装的二进制中有 75%–80% 属于异平台文件，永远不会执行；同时 `@qwen-code/qwen-code` 的解包总大小已经突破 `scripts/prepare-package.js` 中的 `160 MiB`（`167,772,160` 字节）发版硬上限（Release run `47546941740` 为 `167,995,783` 字节，`dce687714a5` 为 `167,996,084` 字节）。即便在 PR #19206 排除了 `vendor/session-scan/src` 之后，#19163 合入前的余量也仅剩约 `14.7 KiB`。
@@ -29,17 +29,18 @@
 
 ## 方案设计
 
-### 1. 五个统一的按平台分发包
+### 1. 六个统一的按平台分发包
 
-在 `scripts/prepare-package.js` 执行期间，于 `dist-native/<id>/` 下生成五个轻量级分发包（与 `dist/` 生成 `@qwen-code/qwen-code` 的方式一致，不新增 workspace，不改动 `pnpm-lock.yaml`）：
+在 `scripts/prepare-package.js` 执行期间，于 `dist-native/<id>/` 下生成六个轻量级分发包（与 `dist/` 生成 `@qwen-code/qwen-code` 的方式一致，不新增 workspace，不改动 `pnpm-lock.yaml`）：
 
-| 包名                             | `os`         | `cpu`       | Vendor 目录    | 包含二进制                                                                                                           |
-| -------------------------------- | ------------ | ----------- | -------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `@qwen-code/native-linux-x64`    | `["linux"]`  | `["x64"]`   | `x64-linux`    | `ripgrep/x64-linux/rg`、`session-scan/x64-linux/qwen-session-scan`、`landlock-run/x64-linux/qwen-landlock-run`       |
-| `@qwen-code/native-linux-arm64`  | `["linux"]`  | `["arm64"]` | `arm64-linux`  | `ripgrep/arm64-linux/rg`、`session-scan/arm64-linux/qwen-session-scan`、`landlock-run/arm64-linux/qwen-landlock-run` |
-| `@qwen-code/native-darwin-arm64` | `["darwin"]` | `["arm64"]` | `arm64-darwin` | `ripgrep/arm64-darwin/rg`、`session-scan/arm64-darwin/qwen-session-scan`                                             |
-| `@qwen-code/native-darwin-x64`   | `["darwin"]` | `["x64"]`   | `x64-darwin`   | `ripgrep/x64-darwin/rg`（后续补齐 `session-scan` 后自动纳入）                                                        |
-| `@qwen-code/native-win32-x64`    | `["win32"]`  | `["x64"]`   | `x64-win32`    | `ripgrep/x64-win32/rg.exe`（后续补齐 `session-scan` 后自动纳入）                                                     |
+| 包名                              | `os`         | `cpu`         | Vendor 目录     | 包含二进制                                                                                                           |
+| --------------------------------- | ------------ | ------------- | --------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `@qwen-code/native-linux-x64`     | `["linux"]`  | `["x64"]`     | `x64-linux`     | `ripgrep/x64-linux/rg`、`session-scan/x64-linux/qwen-session-scan`、`landlock-run/x64-linux/qwen-landlock-run`       |
+| `@qwen-code/native-linux-arm64`   | `["linux"]`  | `["arm64"]`   | `arm64-linux`   | `ripgrep/arm64-linux/rg`、`session-scan/arm64-linux/qwen-session-scan`、`landlock-run/arm64-linux/qwen-landlock-run` |
+| `@qwen-code/native-linux-riscv64` | `["linux"]`  | `["riscv64"]` | `riscv64-linux` | `session-scan/riscv64-linux/qwen-session-scan`（经 `rust-lld` 静态链接的 `riscv64gc-unknown-linux-musl` 二进制）     |
+| `@qwen-code/native-darwin-arm64`  | `["darwin"]` | `["arm64"]`   | `arm64-darwin`  | `ripgrep/arm64-darwin/rg`、`session-scan/arm64-darwin/qwen-session-scan`                                             |
+| `@qwen-code/native-darwin-x64`    | `["darwin"]` | `["x64"]`     | `x64-darwin`    | `ripgrep/x64-darwin/rg`（后续补齐 `session-scan` 后自动纳入）                                                        |
+| `@qwen-code/native-win32-x64`     | `["win32"]`  | `["x64"]`     | `x64-win32`     | `ripgrep/x64-win32/rg.exe`（后续补齐 `session-scan` 后自动纳入）                                                     |
 
 每个生成的平台包：
 
@@ -53,9 +54,9 @@
 - `scripts/copy_bundle_assets.js` 将跳过规则泛化为排除 `packages/core/vendor/<helper>/src`（同时覆盖 `session-scan/src` 与 `landlock-run/src`），但在 `npm run bundle` 阶段仍照常将二进制复制到 `dist/vendor/`，保障本地运行与 `--host-runtime` 消费方不受影响。
 - `scripts/prepare-package.js`：
   - 当 `npmDistribution: true`（默认发布 / Docker 打包模式）：
-    - 从 `packages/core/vendor/`（若合成测试夹具中不存在则回退至 `dist/vendor/`）向 `<root>/dist-native/<id>/` 暂存五个平台包，确保重复执行 `prepare:package` 幂等。
+    - 从 `packages/core/vendor/`（若合成测试夹具中不存在则回退至 `dist/vendor/`）向 `<root>/dist-native/<id>/` 暂存六个平台包，确保重复执行 `prepare:package` 幂等。
     - 从 `dist/` 中移除 `dist/vendor/ripgrep`、`dist/vendor/session-scan` 和 `dist/vendor/landlock-run`，仅保留跨平台的 `dist/vendor/tree-sitter/`。
-    - 向 `dist/package.json` 的 `optionalDependencies` 写入全部五个 `@qwen-code/native-<id>: rootPackageJson.version`。
+    - 向 `dist/package.json` 的 `optionalDependencies` 写入全部六个 `@qwen-code/native-<id>: rootPackageJson.version`。
     - 保持 `dist/` 干净无残留文件，满足 `integration-tests/installed/npm-opentui.test.ts` 对 `preparedMap` 与 `tarMap` 的严格一致性断言。
   - 当 `npmDistribution: false`（`--host-runtime`，供 Desktop 与 VS Code 扩展使用）：
     - 保留 `dist/vendor/` 原样，且不在 `optionalDependencies` 中声明 `@qwen-code/native-*`。
@@ -65,8 +66,8 @@
   - 当 `QWEN_DESKTOP_SKIP_BUILD=1` 复用 npm 准备好的 `dist/` 时，Desktop 从 `dist-native/<target>/vendor/`（缺失时回退至 `packages/core/vendor/`）补回所选目标平台的原生工具、裁剪异平台目录、写入 `checksums.json`，并在缺少必需工具时直接报错。
   - `copy-bundled-cli.js` 在复用的 `dist/` 已被 `prepare:package` 裁剪时同样从 `packages/core/vendor/`（跳过 `*/src`）补回拆出的原生工具。
 - `packages/sdk-typescript/scripts/bundle-cli.js`、`packages/sdk-typescript/scripts/bundle-cli-from-npm.js`、`.github/workflows/release-sdk.yml` 与 `.github/scripts/sdk-release-package.mjs`：
-  - `bundle-cli.js`（`build_from_source`）即使在 `build:sandbox`/`prepare:package` 裁剪 `dist/vendor/` 后，也从 `dist-native/<id>/vendor/` 或 `packages/core/vendor/` 补齐全部五个平台的必需原生工具。
-  - `release-sdk.yml`（`npm_latest`）按 CLI tarball 声明的 `@qwen-code/native-*` 可选依赖下载并解压至 `${CLI_TMP_DIR}/native/<id>/package`，`bundle-cli-from-npm.js` 将其（或同级 `dist-native/<id>/`）按精确版本校验合并进 `packages/sdk-typescript/dist/cli/vendor/`，缺失时 fail-closed。
+  - `bundle-cli.js`（`build_from_source`）即使在 `build:sandbox`/`prepare:package` 裁剪 `dist/vendor/` 后，也从 `dist-native/<id>/vendor/` 或 `packages/core/vendor/` 补齐全部六个平台的必需原生工具。
+  - `release-sdk.yml`（`npm_latest`）按 CLI tarball 声明的 `@qwen-code/native-*` 可选依赖下载并解压至 `${CLI_TMP_DIR}/native/<id>/package`，`bundle-cli-from-npm.js` 将其（或同级 `dist-native/<id>/`）按精确版本校验合并进 `packages/sdk-typescript/dist/cli/vendor/`，缺失时 fail-closed（既向后兼容早于 `@qwen-code/native-linux-riscv64` 的 5 包拆包 CLI 清单，也通过 `{ strict: false }` 向前兼容旧 SDK 提交打包包含更新平台包且已由工作流预合并的新版 CLI）。
   - `validateSdkTarball` 校验最终 `sdk.tgz` 包含全部必需的多平台原生二进制并保留 POSIX 可执行位。
 
 ### 3. 运行时安全解析
@@ -88,18 +89,18 @@
 ### 4. 发布流水线、权限位门禁与 Docker 镜像
 
 - **`.github/scripts/run-release-step.sh`**：
-  - `pack-build`：当 `dist-native` 目录存在时将其打入 `release-build.tgz`，确保 `Publish Release` 完整收到五个带 POSIX 权限位的平台包。
-  - `publish-packages`：在 `publish_package 'dist'` **之前**，依次通过 `publish_package`（执行 `npm publish --provenance`，规避 `pnpm publish` 将非 `bin` 文件改成 `0644` 的 #12668 缺陷，且重试时自动跳过已发布版本）发布全部五个 `dist-native/<id>` 包。
-- **`scripts/assert-release-version.mjs`**：将 `NATIVE_PLATFORM_PACKAGES` 纳入 `PUBLISHED_PACKAGES`，让 `--assert-unreleased` 与 `--assert-channel-resumable` 同时保护五个平台包。
-- **`scripts/check-release-tarball-exec-bits.mjs`**：校验 `dist-native/` 下所有 Unix 平台包在 `npm pack` 后每个预期可执行文件均保留 `0111` 权限位，拒绝空转通过，并在 `dist` 声明了 `@qwen-code/native-*` 可选依赖时拒绝主包内残留 `vendor/{ripgrep,landlock-run,session-scan}`。
+  - `pack-build`：当 `dist-native` 目录存在时将其打入 `release-build.tgz`，确保 `Publish Release` 完整收到所有暂存平台包及 POSIX 权限位。
+  - `publish-packages`：通过共享选择器 `scripts/release-packages.mjs --native-ids dist/package.json` 从待发布 `dist/package.json` 推导本次应发布的平台包列表（拆包发布始终要求五个核心含 `ripgrep` 平台，并按 `dist/package.json` 是否声明决定是否纳入 `linux-riscv64` 等增量平台），在执行任何发布前先预检每个选中 `dist-native/<id>/package.json` 均存在，随后在 `publish_package 'dist'` **之前**依次通过 `publish_package`（执行 `npm publish --provenance`，规避 `pnpm publish` 将非 `bin` 文件改成 `0644` 的 #12668 缺陷，且重试时自动跳过已发布版本）发布。这样既保留从旧 5 包提交手动发版的能力，又在 6 包产物缺失 `dist-native/linux-riscv64` 时提前拒绝。
+- **`scripts/assert-release-version.mjs`**：将 `NATIVE_PLATFORM_PACKAGES` 纳入 `PUBLISHED_PACKAGES`，让 `--assert-unreleased` 与 `--assert-channel-resumable` 同时保护六个平台包。
+- **`scripts/check-release-tarball-exec-bits.mjs`**：与发布脚本共用同一 `selectNativePlatformSpecsForManifest` 选择规则，校验 `dist-native/` 下每个选中平台包在 `npm pack` 后所有预期可执行文件均保留 `0111` 权限位，拒绝空转通过、未知 `@qwen-code/native-*` 键或核心五包缺失，并在 `dist` 声明了 `@qwen-code/native-*` 可选依赖时拒绝主包内残留 `vendor/{ripgrep,landlock-run,session-scan}`。
 - **`Dockerfile` 与 Kubernetes harness `Dockerfile`**：在 builder 阶段同时打包 `dist` 与当前 Linux 架构对应的 `dist-native/linux-${arch}` tarball 到 `dist/*.tgz`，使 runtime 阶段的 `npm install -g /tmp/*.tgz` 直接从本地安装两者，避免向 npm registry 请求尚未发布的版本。
 
 ## 约束与运维前置条件
 
 1. **npm OIDC Trusted Publishing 首次初始化（发版前必需）**：
-   `release.yml` 全程使用 npm OIDC Trusted Publishing（`id-token: write`，无 `NPM_TOKEN`）。由于 npm 要求包先存在后才能配置 Trusted Publishing，具有 `@qwen-code` npm 组织权限的维护者需在下一次发版执行 `publish-packages` 之前，对五个新包名（`@qwen-code/native-linux-x64`、`@qwen-code/native-linux-arm64`、`@qwen-code/native-darwin-arm64`、`@qwen-code/native-darwin-x64`、`@qwen-code/native-win32-x64`）完成**一次性手动 bootstrap 发布**，并在 npmjs.com 上将每个包绑定至 `QwenLM/qwen-code` / `.github/workflows/release.yml` / `production-release` 环境。
+   `release.yml` 全程使用 npm OIDC Trusted Publishing（`id-token: write`，无 `NPM_TOKEN`）。由于 npm 要求包先存在后才能配置 Trusted Publishing，具有 `@qwen-code` npm 组织权限的维护者需在下一次发版执行 `publish-packages` 之前，对六个新包名（`@qwen-code/native-linux-x64`、`@qwen-code/native-linux-arm64`、`@qwen-code/native-linux-riscv64`、`@qwen-code/native-darwin-arm64`、`@qwen-code/native-darwin-x64`、`@qwen-code/native-win32-x64`）完成**一次性手动 bootstrap 发布**，并在 npmjs.com 上将每个包绑定至 `QwenLM/qwen-code` / `.github/workflows/release.yml` / `production-release` 环境。
 2. **Musl Linux**：
-   本次不新增独立 `-musl` 包；`os: ["linux"]` 包沿用当前二进制形态（`rg` 为 musl 静态链接，`landlock-run` 与 `session-scan` 保留既有运行时探活与 JS 降级路径）。
+   本次不新增独立 `-musl` 包；`os: ["linux"]` 包按需提供静态 musl 二进制（`rg`、`landlock-run` 以及 `riscv64-linux` 的 `session-scan`），`x64-linux`/`arm64-linux` 的 `session-scan` 保持现有 glibc 构建及不兼容时的 JS 降级路径。
 3. **`--omit=optional`**：
    若用户安装时显式传 `--omit=optional` 跳过平台可选包，`ripgrepUtils` 会回退到系统 `rg` 或 JS grep，`session-scanner` 会回退到 JS 扫描，`landlock-runner-path` 会干净上报不可用。
 
@@ -120,7 +121,7 @@
    - `packages/cli/src/utils/managed-npm-update.test.ts`
    - `packages/desktop/scripts/test-release.js`
    - `scripts/tests/package-assets.test.js`、`scripts/tests/package-scripts.test.js`、`scripts/tests/release-workflow.test.js`、`scripts/tests/release-handoff.test.js`、`scripts/tests/get-release-version.test.js`、`scripts/tests/install-script.test.js`、`scripts/tests/sdk-release-package.test.js`、`scripts/tests/release-sdk-workflow.test.js`
-2. 本地全量运行 `npm run build && npm run bundle && npm run prepare:package` 通过，`dist/` 解包体积显著低于 `160 MiB`（预期 `< 145 MiB`，缩减约 `26 MiB`），且五个 `dist-native/<id>/` 平台包均正确产出。
+2. 本地全量运行 `npm run build && npm run bundle && npm run prepare:package` 通过，`dist/` 解包体积显著低于 `160 MiB`（预期 `< 145 MiB`，缩减约 `26 MiB`），且六个 `dist-native/<id>/` 平台包均正确产出。
 3. 在真实构建产物上运行 `node scripts/check-release-tarball-exec-bits.mjs dist` 通过，确认全部 Unix 平台包保留 `0111` 权限位且主包不含已拆出的原生可执行文件。
 4. 真实 `npm pack` + `npm install --prefix <tmp> --ignore-scripts <main.tgz> <native-linux-x64.tgz>` 端到端验证通过：安装后的 CLI 从 `node_modules/@qwen-code/native-linux-x64/vendor/...` 解析并真实执行 `rg`、`qwen-session-scan`、`qwen-landlock-run`。
 5. `npm run typecheck` 与 `npm run lint` 零错误通过。

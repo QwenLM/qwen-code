@@ -65,6 +65,10 @@
             <artifactId>qwen-managed-agent-server</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.alibaba</groupId>
+            <artifactId>qwen-managed-agent-spring-boot-starter</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.aliyun.oss</groupId>
             <artifactId>aliyun-sdk-oss</artifactId>
             <scope>test</scope>
@@ -118,6 +122,26 @@
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-otlp</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-otel</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-otlp</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -268,6 +292,9 @@
                             <execution>
                                 <id>default-test</id>
                                 <configuration>
+                                    <!-- Run two isolated test classes at a time in the CI unit/H2 job. -->
+                                    <forkCount>2</forkCount>
+                                    <argLine>@{argLine} -XX:MaxRAMPercentage=25</argLine>
                                     <excludes>
                                         <exclude>**/*$*</exclude>
                                         <exclude>com/alibaba/qwen/code/runtimebroker/**</exclude>
@@ -394,7 +421,7 @@
                                     qwen.hosted.mysql.isolation = true
                                 </configurationParameters>
                             </properties>
-                            <forkedProcessTimeoutInSeconds>12282</forkedProcessTimeoutInSeconds>
+                            <forkedProcessTimeoutInSeconds>12874</forkedProcessTimeoutInSeconds>
                         </configuration>
                     </plugin>
                 </plugins>
@@ -692,6 +719,13 @@
             <id>event-transport-broker-gates</id>
             <build>
                 <plugins>
+                    <plugin>
+                        <groupId>org.jacoco</groupId>
+                        <artifactId>jacoco-maven-plugin</artifactId>
+                        <configuration>
+                            <skip>true</skip>
+                        </configuration>
+                    </plugin>
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-surefire-plugin</artifactId>

@@ -1043,7 +1043,7 @@ describe('ci.yml capture tooling', () => {
     // The run script's own guards cannot save the check from a step-level
     // failure or a hang. Dropping continue-on-error reds the required Test
     // check when the 5-minute bound fires on a stalled mirror; dropping
-    // timeout-minutes lets a dpkg lock block toward the job's 60-minute cap
+    // timeout-minutes lets a dpkg lock block toward the job's 75-minute cap
     // with no test run. Both shipped 3/3 green before this pin.
     const install = steps[nameIndex(INSTALL)];
     expect(install['continue-on-error']).toBe(true);

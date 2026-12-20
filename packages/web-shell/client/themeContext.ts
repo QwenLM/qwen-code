@@ -1,4 +1,16 @@
-import { createContext, useContext } from 'react';
+import {
+  createContext,
+  createElement,
+  useContext,
+  useMemo,
+  type ReactNode,
+} from 'react';
+import {
+  resolvePreset,
+  type ThemeEdits,
+  type WebShellPresetId,
+  type WebShellThemePresets,
+} from './themes/presets';
 
 export const WebShellThemeId = {
   Dark: 'dark',
@@ -15,7 +27,45 @@ export const WEB_SHELL_THEMES: readonly WebShellTheme[] = [
 
 const ThemeContext = createContext<WebShellTheme>(WebShellThemeId.Dark);
 
-export const ThemeProvider = ThemeContext.Provider;
+export interface ThemePresetOptions {
+  themePresets?: WebShellThemePresets;
+  onThemePresetChange?: (mode: WebShellTheme, id: WebShellPresetId) => void;
+}
+
+interface PresetContextValue extends ThemePresetOptions {
+  careMode?: boolean;
+  edits?: ThemeEdits;
+}
+
+const PresetContext = createContext<PresetContextValue>({});
+
+export function ThemeProvider({
+  value,
+  children,
+  themePresets,
+  onThemePresetChange,
+  careMode,
+  edits,
+}: PresetContextValue & { value: WebShellTheme; children: ReactNode }) {
+  const options = useMemo(
+    () => ({ themePresets, onThemePresetChange, careMode, edits }),
+    [themePresets, onThemePresetChange, careMode, edits],
+  );
+  return createElement(
+    ThemeContext.Provider,
+    { value },
+    createElement(PresetContext.Provider, { value: options }, children),
+  );
+}
+
+export function useThemePresets() {
+  return useContext(PresetContext);
+}
+
+export function usePresetId() {
+  const mode = useTheme();
+  return resolvePreset(mode, useThemePresets().themePresets?.[mode]);
+}
 
 export function useTheme(): WebShellTheme {
   return useContext(ThemeContext);

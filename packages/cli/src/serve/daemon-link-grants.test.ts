@@ -18,7 +18,9 @@ import {
   revokeDaemonLinkGrant,
 } from './daemon-link-grants.js';
 
-vi.mock('../utils/stdioHelpers.js', () => ({ writeStderrLine: vi.fn() }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: vi.fn(),
+}));
 vi.mock('@qwen-code/qwen-code-core/atomicFileWrite', async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -165,7 +167,7 @@ describe('daemon link grants', () => {
       );
 
       await expect(createDaemonLinkGrant(filePath, 'next')).rejects.toThrow(
-        'grant lock expired',
+        'file lock expired',
       );
       expect(await readDaemonLinkGrants(filePath)).toEqual([grant]);
       if (lockState === 'replaced') {

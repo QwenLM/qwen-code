@@ -28,7 +28,7 @@ class ManagedSchemaTimeContractTest {
             "ma_session_head=writer_lease_until,gmt_create,gmt_modified,"
                     + "activation_expires_at,claim_lease_until,wake_retry_at",
             "ma_session_journal_tx=gmt_create",
-            "ma_event_stream=gmt_modified",
+            "ma_event_stream=projection_due_at,gmt_modified",
             "ma_public_event=gmt_create",
             "ma_message=gmt_create,gmt_modified",
             "ma_session_record=gmt_create,started_at,settled_at",
@@ -59,11 +59,14 @@ class ManagedSchemaTimeContractTest {
             "ma_terminal_ticket=expires_at,gmt_create",
             "ma_harness_request=deadline,delivered_at,gmt_create,gmt_modified",
             "ma_harness_contract=lease_until,gmt_create,gmt_modified",
+            "ma_harness_boot=lease_until,gmt_create,gmt_modified",
             "ma_acp_connection=control_lease_until,closed_at,expires_at,gmt_create,gmt_modified",
             "ma_acp_session_binding=stream_lease_until,stream_closed_at,prompt_admitted_at,gmt_create,gmt_modified",
-            "ma_acp_control_request=gmt_create,gmt_modified",
+            "ma_acp_control_request=deadline_at,gmt_create,gmt_modified",
+            "ma_acp_ticket=expires_at,gmt_create",
             "ma_hosted_cleanup_retry=claim_lease_until,gmt_create,gmt_modified",
-            "ma_wake_recovery_proof=deferred_until,gmt_create,gmt_modified");
+            "ma_wake_recovery_proof=deferred_until,gmt_create,gmt_modified",
+            "ma_recovery_image=gmt_create");
 
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
@@ -89,7 +92,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(117, count);
+        assertEquals(125, count);
         assertAll(checks);
     }
 

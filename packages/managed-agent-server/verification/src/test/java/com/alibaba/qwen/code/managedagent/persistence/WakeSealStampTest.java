@@ -41,13 +41,13 @@ class WakeSealStampTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:wake-seal-stamp-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setUp() throws Exception {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
         store = VerificationFixtures.managedSessionStore(jdbc);

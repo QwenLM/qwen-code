@@ -153,6 +153,51 @@ function indexPage(
 }
 
 describe('createDaemonTurnNavigationStore', () => {
+  it('uses only chapter directories that cover the entire turn index', async () => {
+    const { client, getTurnIndexPage } = createClient();
+    const turns = ['a', 'b', 'c'];
+    const first = {
+      start: 0,
+      endExclusive: 1,
+      firstTurnId: 'a',
+      lastTurnId: 'a',
+      closed: true,
+    };
+    const last = {
+      start: 1,
+      endExclusive: 3,
+      firstTurnId: 'b',
+      lastTurnId: 'c',
+      closed: false,
+    };
+    getTurnIndexPage.mockResolvedValue(
+      turnPage(0, turns, { chapters: [first, last] }),
+    );
+    const store = createDaemonTurnNavigationStore();
+    await ready(store, client);
+    expect(store.getSnapshot().chapters).toEqual([first, last]);
+
+    for (const chapters of [[first], [first, { ...last, start: 2 }]]) {
+      getTurnIndexPage.mockResolvedValue(turnPage(0, turns, { chapters }));
+      await store.refreshHead();
+      expect(store.getSnapshot().chapters).toBeUndefined();
+    }
+  });
+
+  it('discards a chapter title returned by a previous session client', async () => {
+    const { client, getTurnIndexPage } = createClient();
+    getTurnIndexPage.mockResolvedValue(turnPage(0, ['a']));
+    const title = Promise.withResolvers<string | null>();
+    client.getChapterTitle = vi.fn(() => title.promise);
+    const store = createDaemonTurnNavigationStore();
+    await ready(store, client);
+    const pending = store.getChapterTitle('a', 'a');
+    expect(client.getChapterTitle).toHaveBeenCalledWith('a', 'a');
+    await ready(store, { ...client, owner: {} });
+    title.resolve('Old chapter');
+    await expect(pending).resolves.toBeNull();
+  });
+
   it('protects the legacy selected page when opening a sequential viewport', async () => {
     const { client, getTurnIndexPage, getTranscriptPage } = createClient();
     getTurnIndexPage.mockResolvedValue(turnPage(0, ['turn-0']));
@@ -336,6 +381,7 @@ describe('createDaemonTurnNavigationStore', () => {
     'searches across a trimmed live boundary only when it can reopen (reachable=%s)',
     async (reachable) => {
       const { client, getTurnIndexPage, getTranscriptPage } = createClient();
+      client.chapterTimeZone = 'UTC';
       const originalMaterialize = client.materializeTranscriptEvents;
       client.materializeTranscriptEvents = (...args) => {
         const result = originalMaterialize(...args);
@@ -360,6 +406,9 @@ describe('createDaemonTurnNavigationStore', () => {
         }),
       });
       await ready(store, client);
+      expect(getTurnIndexPage).toHaveBeenCalledWith(
+        expect.objectContaining({ chapterTimeZone: 'UTC' }),
+      );
       store.observeLiveBlocks([assistantBlock('live-one', 'a1')]);
       await store.locateOrdinal(0);
       expect(store.getViewportSnapshot().ranges[0]?.newer.kind).toBe('live');
@@ -372,9 +421,14 @@ describe('createDaemonTurnNavigationStore', () => {
           { targetRecordId: 'turn' },
         ),
       );
+      getTurnIndexPage.mockClear();
       const hit = (
         await store.scanConversation('a1', { isCurrent: () => true })
       ).hits[0]!;
+      expect(getTurnIndexPage).toHaveBeenCalled();
+      expect(getTurnIndexPage.mock.calls[0]?.[0]).not.toHaveProperty(
+        'chapterTimeZone',
+      );
       expect(hit).toMatchObject({
         recordId: 'a1',
         turnId: 'turn',
