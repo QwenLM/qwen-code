@@ -45,6 +45,7 @@ import {
   type TrackedChildProcess,
 } from '@qwen-code/acp-bridge/processRegistry';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { resolveWindowsAcpCommand } from './windows-acp-command.js';
 
 const INIT_TIMEOUT_MS = 10_000;
 const debugLogger = createDebugLogger('EXTERNAL_AGENT');
@@ -94,29 +95,6 @@ export function describeExternalAction(
   return rendered.length > EXTERNAL_ACTION_PROMPT_MAX
     ? `${rendered.slice(0, EXTERNAL_ACTION_PROMPT_MAX)}…`
     : rendered;
-}
-
-/**
- * R3-1: the executor spawn is POSIX-only in this release. On Windows an
- * npm-installed launcher resolves to a `.cmd`/`.bat`, which libuv's PATH search
- * never finds (bare name + `.exe` only) and which Node >= 18.20.2 refuses to
- * spawn without a shell — and the process-tree reaping (detached process-group
- * SIGTERM/SIGKILL) is POSIX-specific. Rather than let the spawn fail with a
- * misleading `spawn <cmd> ENOENT` (reporting an installed adapter as missing),
- * fail closed here with a clear, actionable message. Windows support (a
- * cross-spawn-style PATHEXT resolution + quoted `cmd.exe` arm) is a tracked
- * follow-up.
- */
-export function assertExternalAgentSpawnPlatformSupported(
-  platform: NodeJS.Platform = process.platform,
-): void {
-  if (platform === 'win32') {
-    throw new Error(
-      'External agents are not supported on Windows in this release: the executor spawn is POSIX-only. ' +
-        'An npm-installed adapter resolves to a `.cmd` launcher that cannot be spawned without a shell, and the process-tree reaping is POSIX-specific. ' +
-        'Run the external agent on macOS/Linux (or WSL). Windows support is a tracked follow-up.',
-    );
-  }
 }
 
 /**
@@ -250,8 +228,8 @@ export function selectRejectOption(
 
 /**
  * The peer's own exit status, raised by acp-bridge as `exited uncleanly during
- * shutdown (code=…, signal=…)` ONLY after it has driven every owned process
- * group to empty (`survivingGroups` empty). So it reports that a foreign agent
+ * shutdown (code=…, signal=…)` after POSIX group cleanup or a successful
+ * Windows tree kill. It reports that a foreign agent
  * we do not own exited — a non-zero code from an uncaught exception, an OOM
  * kill, a wrapper turning SIGTERM into 143, or the signal we sent — which
  * `terminateMode` has already classified, not a cleanup failure. `dispose()`
@@ -335,6 +313,7 @@ class AcpSubagentExecutor implements SubagentExecutor {
   private executing = false;
   private started = false;
   private disposed = false;
+  private exitedBeforeDisposal = false;
   private cancelled = false;
   private disposePromise?: Promise<void>;
   private provider?: () => AgentExternalInput[];
@@ -358,7 +337,10 @@ class AcpSubagentExecutor implements SubagentExecutor {
       },
     };
     void child.exited.then(
-      () => this.fail(new Error(`external agent "${params.name}" exited`)),
+      (exitInfo) => {
+        this.exitedBeforeDisposal = exitInfo !== undefined && !this.disposed;
+        this.fail(new Error(`external agent "${params.name}" exited`));
+      },
       (error: unknown) => this.fail(error),
     );
   }
@@ -366,12 +348,6 @@ class AcpSubagentExecutor implements SubagentExecutor {
   static async create(
     params: ExternalAgentExecutorParams,
   ): Promise<AcpSubagentExecutor> {
-    // Fail closed with a clear message on Windows rather than letting the spawn
-    // below fail with a misleading `spawn <cmd> ENOENT` (an npm-installed
-    // launcher resolves to a `.cmd`, which libuv's PATH search never finds and
-    // Node refuses to spawn without a shell). The executor's spawn and its
-    // process-tree reaping are POSIX-only in this release. (R3-1)
-    assertExternalAgentSpawnPlatformSupported();
     if (params.runConfig.max_turns !== undefined) {
       throw new Error('External ACP agents cannot enforce max_turns.');
     }
@@ -386,12 +362,18 @@ class AcpSubagentExecutor implements SubagentExecutor {
         'External ACP max_time_minutes must be positive, finite, and within the Node timer range.',
       );
     }
-    const child = spawn(params.spec.command, params.spec.args ?? [], {
-      cwd: params.runtimeContext.getTargetDir(),
+    const cwd = params.runtimeContext.getTargetDir();
+    const env = sanitizeChildEnv(process.env);
+    const { command, args } =
+      process.platform === 'win32'
+        ? await resolveWindowsAcpCommand(params.spec, cwd, env)
+        : params.spec;
+    const child = spawn(command, args ?? [], {
+      cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
       windowsHide: true,
-      env: sanitizeChildEnv(process.env),
+      env,
     });
     const tracked = new ProcessRegistry()
       .reserve()
@@ -882,30 +864,35 @@ class AcpSubagentExecutor implements SubagentExecutor {
   dispose(): Promise<void> {
     this.disposed = true;
     this.fail(new Error('External ACP agent disposed'));
-    return (this.disposePromise ??= this.child
-      .terminate()
-      .catch((error: unknown) => {
-        if (isUnprovenExternalAgentTreeExit(error)) {
-          // The peer's root exited before its process tree was enumerated, so a
-          // detached descendant may survive. Report it — do NOT rethrow:
-          // dispose() is awaited between the turn's terminal-state classification
-          // and its return, so rethrowing would replace a classified
-          // TIMEOUT/CANCELLED with a thrown ERROR.
-          const detail = error instanceof Error ? error.message : String(error);
-          debugLogger.warn(
-            `External ACP agent process tree was not proven gone after disposal: ${detail}`,
-          );
-          if (this.emitter.rawListeners(AgentEventType.ERROR).length > 0) {
-            this.emitter.emit(AgentEventType.ERROR, {
-              subagentId: this.id,
-              error: `External agent process tree not proven gone after disposal: ${detail}`,
-              timestamp: Date.now(),
-            });
-          }
-          return;
-        }
-        if (!isExpectedExternalAgentCleanupExit(error)) throw error;
-      }));
+    return (this.disposePromise ??= this.terminate());
+  }
+
+  private async terminate(): Promise<void> {
+    let detail: string;
+    try {
+      await this.child.terminate();
+      if (process.platform !== 'win32' || !this.exitedBeforeDisposal) return;
+      // The registry releases an exited Windows root. Running taskkill on
+      // its old PID would risk killing a different process.
+      detail = 'The Windows peer exited before tree cleanup could start.';
+    } catch (error) {
+      if (isExpectedExternalAgentCleanupExit(error)) return;
+      if (!isUnprovenExternalAgentTreeExit(error)) throw error;
+      detail = error instanceof Error ? error.message : String(error);
+    }
+
+    // Surface an unverified tree without replacing an already classified
+    // timeout or cancellation. Actual termination failures still propagate.
+    debugLogger.warn(
+      `External ACP agent process tree was not proven gone after disposal: ${detail}`,
+    );
+    if (this.emitter.rawListeners(AgentEventType.ERROR).length > 0) {
+      this.emitter.emit(AgentEventType.ERROR, {
+        subagentId: this.id,
+        error: `External agent process tree not proven gone after disposal: ${detail}`,
+        timestamp: Date.now(),
+      });
+    }
   }
 
   private drainPermissions(): void {

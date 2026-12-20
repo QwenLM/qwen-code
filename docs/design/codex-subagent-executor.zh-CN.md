@@ -46,7 +46,8 @@ worktree 启动沿用公共隔离生命周期，并在派生的工作目录中�
 ## 权限和生命周期
 
 原生内置代理要求可信工作目录，safe mode 下不可用。两个执行器均支持
-macOS/Linux（包括 WSL）；原生 Windows 启动会在创建进程前失败并给出平台指引。
+macOS/Linux（包括 WSL）。在原生 Windows 上，[ACP 代理](windows-acp-subagents.zh-CN.md)
+可以直接启动。Codex 仍会在创建进程前给出平台指引并停止启动。
 
 Agent 在 manager 构造执行器前解析 Codex 权限。穿过派生 Config 层读取实时会话
 模式，包括嵌套、worktree 和恢复的代理；中间 Qwen 代理的 auto-edit 或 fork 的

@@ -16,7 +16,9 @@ Subagents are independent AI assistants that:
 
 The built-in `claude-code` and `codex` agents delegate to separately installed native tools. Install and authenticate Claude Code with its `claude-agent-acp` adapter, or Codex with its `codex` executable, and make the executable available on `PATH`. These agents use their native model and authentication settings. Qwen Code does not fall back to its own model when the executable is missing.
 
-Both agents default to foreground execution; set `run_in_background: true` to receive a background completion notification. They require a trusted workspace and are unavailable in safe mode. Both executors support macOS/Linux (including WSL); native Windows launches are rejected before startup with platform guidance.
+Both agents run in the foreground by default. Set `run_in_background: true` to receive a background completion notification. They require a trusted workspace and are unavailable in safe mode. Both executors support macOS and Linux, including WSL.
+
+On native Windows, ACP agents such as `claude-code` can use an executable or a standard npm or pnpm Node launcher on `PATH`. For a custom batch wrapper, set `executor.command` to `node.exe` and put the adapter's JavaScript entry point first in `executor.args`. Qwen Code passes arguments literally without invoking a shell. Run Codex in WSL on Windows.
 
 Claude Code uses the ACP executor and supports continued input while its session is retained. Codex uses an ephemeral app-server thread for a single task and returns the final answer. Codex tasks cannot receive messages or resume; start a new task instead. Native tool progress, token counts, and cost are not reported for Codex. Native sessions cannot be restored after restarting Qwen Code.
 

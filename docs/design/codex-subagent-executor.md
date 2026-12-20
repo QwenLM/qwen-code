@@ -55,8 +55,9 @@ transcripts and user-facing task controls keep the baseline implementation.
 ## Permissions and lifecycle
 
 Native builtins require a trusted workspace and are unavailable in safe mode.
-Both executors support macOS/Linux (including WSL); native Windows launches fail
-before spawning with platform guidance.
+Both executors support macOS/Linux (including WSL). On native Windows,
+[ACP agents](windows-acp-subagents.md) can launch directly. Codex still reports
+platform guidance before spawning.
 
 Agent resolves Codex permissions before the manager constructs the executor.
 Read the live session mode through derived Config layers, including nested,
