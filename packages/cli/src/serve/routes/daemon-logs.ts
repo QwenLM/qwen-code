@@ -84,12 +84,29 @@ const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
 // `jwtSecretKey`) must match from their sensitive suffix, keeping the prefix in
 // the key name. Over-redacting a word that merely ends in a sensitive token is
 // the fail-safe direction; leaking the value is not.
+// A JSON-encoded log field keeps the key bare while the value's quotes are
+// escaped (`error: 'upstream password="v" refused'` serialized as
+// `password=\"v\"`). Match that escaped-quoted value as a unit so the raw
+// pattern cannot settle for its leading backslash.
+const ESCAPED_JSON_DOUBLE_QUOTED_VALUE = `\\\\"(?:[^"\\\\]|\\\\.)*\\\\"`;
+const ESCAPED_JSON_SINGLE_QUOTED_VALUE = `\\\\'(?:[^'\\\\]|\\\\.)*\\\\'`;
+const SENSITIVE_KV_ESCAPED_DOUBLE_QUOTED_RE = new RegExp(
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)${ESCAPED_JSON_DOUBLE_QUOTED_VALUE}`,
+  'gi',
+);
+const SENSITIVE_KV_ESCAPED_SINGLE_QUOTED_RE = new RegExp(
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)${ESCAPED_JSON_SINGLE_QUOTED_VALUE}`,
+  'gi',
+);
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
   `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)${ESCAPED_QUOTED_VALUE}`,
   'gi',
 );
+// Quoted keys (`"token":674829135`) reach the unquoted pass when their value is
+// not a string; the lookahead keeps an escaped-quoted value from being split
+// into its leading backslash.
 const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
-  `(${SENSITIVE_KEY_ALT_FLEX}\\s*[:=]\\s*)(?!\\[REDACTED\\])([^\\s,;"'&}\\]]+)`,
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?!\\[REDACTED\\]|\\\\+["'])([^\\s,;"'&}\\]]+)`,
   'gi',
 );
 // JSON-escaped pairs (`{\"password\":\"v\"}`, deeper `\\\"…\\\"`, `\u0022…`)
@@ -339,6 +356,8 @@ function redactSingleLogLine(line: string): string {
     .replace(DIGEST_AUTH_RE, '$1[REDACTED]')
     .replace(AUTH_HEADER_UNQUOTED_RE, '$1[REDACTED]')
     .replace(COOKIE_HEADER_UNQUOTED_RE, '$1[REDACTED]')
+    .replace(SENSITIVE_KV_ESCAPED_DOUBLE_QUOTED_RE, '$1\\"[REDACTED]\\"')
+    .replace(SENSITIVE_KV_ESCAPED_SINGLE_QUOTED_RE, "$1\\'[REDACTED]\\'")
     .replace(SENSITIVE_KV_QUOTED_RE, '$1"[REDACTED]"')
     .replace(SENSITIVE_KV_UNQUOTED_RE, '$1[REDACTED]')
     .replace(SK_TOKEN_RE, '[REDACTED]')

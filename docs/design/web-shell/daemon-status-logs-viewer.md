@@ -27,7 +27,7 @@ When the daemon reports `daemon_log_degraded` or an operator is triaging runtime
 
 - **Route**: `GET /daemon/logs`
 - **Ownership**: `process-global` (serves the shared daemon process log).
-- **Access control**: Uses `createPrimaryRuntimeCredentialGate(deps.runtimeToken)`, matching `/daemon/cleanup` and `/daemon/update`. Non-primary listeners (`remote-access`, `local-control`) and missing or invalid runtime bearer tokens are rejected with `403` and `code: "logs_connection_unsupported"`.
+- **Access control**: Uses `createPrimaryRuntimeCredentialGate(deps.runtimeToken)`, matching `/daemon/cleanup` and `/daemon/update`. Non-primary listeners (`remote-access`, `local-control`) and missing or invalid runtime bearer tokens are rejected with `403` and `code: "logs_connection_unsupported"`. When a runtime token is configured, a missing or wrong bearer token is rejected earlier by the global auth middleware with `401`; the Web Shell shows the same primary-connection/credential notice for both statuses.
 - **Caching**: Every response sets `Cache-Control: no-store`.
 
 ### 2. Query Parameters and Strict Validation
@@ -69,11 +69,11 @@ Non-sensitive fields such as `tokens=1500`, `max_tokens=4096`, `maxTokens=4096`,
 
 - `DaemonLogsViewerCard` mounts directly below `LogsAndStartupCard` inside `data-daemon-section="logs"`, outside the `fullReport?.full` gate so operators can inspect logs even when `detail=full` times out or fails.
 - **Collapsed by default, zero polling**: No request is sent until the user clicks **View recent logs**. Collapsing or unmounting aborts any in-flight request.
-- **Controls**: Horizontally scrollable level chips (`All` / `INFO` / `WARN` / `ERROR`), debounced/Enter-submittable keyword search with a clear button, manual **Refresh**, and **Copy logs** (`writeClipboardText` + `useCopiedFlash`).
+- **Controls**: Horizontally scrollable level chips (`All` / `INFO` / `WARN` / `ERROR`), debounced/Enter-submittable keyword search with a clear button, manual **Refresh**, and **Copy logs** (`writeClipboardText` + `useCopiedFlash`); Copy is disabled while a request is in flight or while the visible entries came from a different filter than the current one, so a pending filter change can never copy stale levels.
 - **Concurrency guard**: Each query aborts the previous `AbortController` and increments a sequence counter so stale responses never overwrite newer filter results.
 - **Graceful degradation**:
   - Older daemon `404` or missing client method → friendly unsupported notice (no crash).
-  - `403 logs_connection_unsupported` → primary-connection/credential notice.
+  - `403 logs_connection_unsupported`, or `401` from the global auth middleware when the runtime token is missing or wrong → primary-connection/credential notice.
   - `403 log_path_rejected` → safety-verification error notice.
   - `200 { available: false, reason: 'stderr_only' | 'log_unavailable' }` → clear mode/availability notice.
 - **Styling & i18n**: Dedicated CSS module using only `--web-shell-text-*` scale tokens (zero raw-px font-size declarations) and an isolated horizontally/vertically scrollable monospace viewport (`max-height: 360px`) safe at `390px` mobile width. Strings live in `daemon-logs-messages.ts` across all 5 locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) with a transcript stub registered in `vite.lib.config.ts`.

@@ -81,7 +81,11 @@ function classifyLogsError(error: unknown): LogsErrorState {
   if (status === 403 && code === 'log_path_rejected') {
     return { kind: 'path_rejected' };
   }
-  if (status === 403 || code === 'logs_connection_unsupported') {
+  if (
+    status === 403 ||
+    status === 401 ||
+    code === 'logs_connection_unsupported'
+  ) {
     return { kind: 'permission_denied' };
   }
   return {
@@ -119,6 +123,7 @@ export function DaemonLogsViewerCard({
   const [refreshTick, setRefreshTick] = useState(0);
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState<DaemonLogsResponse | null>(null);
+  const [responseQueryKey, setResponseQueryKey] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<LogsErrorState | null>(null);
   const [copied, flashCopied] = useCopiedFlash();
 
@@ -140,6 +145,7 @@ export function DaemonLogsViewerCard({
     if (prevClientRef.current === client) return;
     prevClientRef.current = client;
     setResponse(null);
+    setResponseQueryKey(null);
     setErrorState(null);
   }, [client]);
 
@@ -174,12 +180,14 @@ export function DaemonLogsViewerCard({
       ...(level !== 'ALL' ? { level } : {}),
       ...(committedSearch.length > 0 ? { search: committedSearch } : {}),
     };
+    const queryKey = `${level}\u0000${committedSearch}`;
 
     void Promise.resolve()
       .then(() => fetchLogs.call(client, query, controller.signal))
       .then((data) => {
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
         setResponse(data);
+        setResponseQueryKey(queryKey);
         setErrorState(null);
         setLoading(false);
       })
@@ -237,6 +245,8 @@ export function DaemonLogsViewerCard({
 
   const entries = !errorState && response?.available ? response.entries : [];
   const hasActiveFilter = level !== 'ALL' || committedSearch.length > 0;
+  const currentQueryKey = `${level}\u0000${committedSearch}`;
+  const copyStale = loading || responseQueryKey !== currentQueryKey;
 
   const handleToggleExpanded = (): void => {
     clearDebounce();
@@ -248,7 +258,7 @@ export function DaemonLogsViewerCard({
   };
 
   const handleCopy = (): void => {
-    if (entries.length === 0) return;
+    if (entries.length === 0 || copyStale) return;
     const text = entries.map((entry) => entry.raw).join('\n');
     void writeClipboardText(text).then(flashCopied, warnClipboardWriteFailure);
   };
@@ -382,7 +392,7 @@ export function DaemonLogsViewerCard({
               <button
                 type="button"
                 className={styles.actionButton}
-                disabled={entries.length === 0}
+                disabled={entries.length === 0 || copyStale}
                 onClick={handleCopy}
               >
                 {copied

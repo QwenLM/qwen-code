@@ -27,7 +27,7 @@
 
 - **路由**：`GET /daemon/logs`
 - **所有权**：`process-global`（读取共享 Daemon 进程日志）。
-- **访问控制**：复用 `createPrimaryRuntimeCredentialGate(deps.runtimeToken)`，与 `/daemon/cleanup`、`/daemon/update` 一致。非主监听器（`remote-access`、`local-control`）及缺少/错误运行时 Bearer 凭据的请求统一返回 `403` 与 `code: "logs_connection_unsupported"`。
+- **访问控制**：复用 `createPrimaryRuntimeCredentialGate(deps.runtimeToken)`，与 `/daemon/cleanup`、`/daemon/update` 一致。非主监听器（`remote-access`、`local-control`）及缺少/错误运行时 Bearer 凭据的请求统一返回 `403` 与 `code: "logs_connection_unsupported"`。配置运行时令牌时，缺少或错误的 Bearer 凭据会先被全局认证中间件以 `401` 拒绝；Web Shell 对两种状态展示同一「需主 Daemon 连接与运行时凭据」提示。
 - **缓存控制**：所有响应均设置 `Cache-Control: no-store`。
 
 ### 2. 查询参数与严格校验
@@ -69,11 +69,11 @@
 
 - `DaemonLogsViewerCard` 挂载于 `data-daemon-section="logs"` 内 `LogsAndStartupCard` 下方，且位于 `fullReport?.full` 门控之外，确保 `detail=full` 超时或失败时依然能在线查看日志。
 - **默认折叠、零常驻轮询**：仅在用户点击「查看最近日志」展开后才发请求；收起或卸载时中止在途请求。
-- **工具栏交互**：窄屏单行横向可滚的级别芯片（`All` / `INFO` / `WARN` / `ERROR`）、防抖且支持回车提交的关键词搜索框（带清空按钮）、手动「刷新」按钮，以及「复制当前日志」按钮（复用 `writeClipboardText` + `useCopiedFlash`）。
+- **工具栏交互**：窄屏单行横向可滚的级别芯片（`All` / `INFO` / `WARN` / `ERROR`）、防抖且支持回车提交的关键词搜索框（带清空按钮）、手动「刷新」按钮，以及「复制当前日志」按钮（复用 `writeClipboardText` + `useCopiedFlash`）；请求在途或当前可见条目与当前筛选不一致时禁用复制，避免筛选切换期间复制到旧级别的日志。
 - **并发与竞态守卫**：每次新请求先 `abort()` 前一个 `AbortController` 并递增请求序号，防止旧响应覆盖新筛选结果。
 - **优雅降级**：
   - 老版本 Daemon 返回 `404` 或客户端缺失该方法 → 展示升级/本地查看提示（不崩溃）。
-  - `403 logs_connection_unsupported` → 提示需主 Daemon 连接与运行时凭据。
+  - `403 logs_connection_unsupported`，或配置运行时令牌后由全局认证中间件返回的 `401` → 提示需主 Daemon 连接与运行时凭据。
   - `403 log_path_rejected` → 提示日志路径安全校验未通过。
   - `200 { available: false, reason: 'stderr_only' | 'log_unavailable' }` → 清晰展示对应状态说明。
 - **样式与多语言**：独立 CSS Module 全部采用 `--web-shell-text-*` 字号缩放 token（零裸 `px` 字号），日志等宽视口独立横纵滚动（`max-height: 360px`），在 `390px` 移动端无外层横向溢出。文案独立存放于 `daemon-logs-messages.ts`（覆盖 `en` / `zh-CN` / `zh-TW` / `ru` / `ar` 5 套语言），并在 `vite.lib.config.ts` 注册 transcript stub。

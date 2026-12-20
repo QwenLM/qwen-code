@@ -351,6 +351,72 @@ describe('DaemonLogsViewerCard', () => {
     );
   });
 
+  it('disables Copy while a filter request is pending so stale levels cannot be copied', async () => {
+    const resolvers: Array<{
+      query?: DaemonLogsQuery;
+      resolve: (value: DaemonLogsResponse) => void;
+    }> = [];
+    const getDaemonLogs = vi.fn(
+      (query?: DaemonLogsQuery) =>
+        new Promise<DaemonLogsResponse>((resolve) => {
+          resolvers.push({ query, resolve });
+        }),
+    );
+    const writeSpy = vi
+      .spyOn(clipboard, 'writeClipboardText')
+      .mockResolvedValue(undefined);
+
+    await render(<DaemonLogsViewerCard client={{ getDaemonLogs }} />);
+    await act(async () => {
+      clickButton('View recent logs').click();
+    });
+    await act(async () => {
+      resolvers[0]!.resolve(makeResponse());
+    });
+    expect(clickButton('Copy logs').disabled).toBe(false);
+
+    // Switch to ERROR while its request stays pending: stale ALL entries must
+    // not be copied.
+    await act(async () => {
+      clickButton('ERROR').click();
+    });
+    expect(resolvers).toHaveLength(2);
+    expect(resolvers[1]!.query).toEqual({ tailLines: 200, level: 'ERROR' });
+    expect(clickButton('Copy logs').disabled).toBe(true);
+    await act(async () => {
+      clickButton('Copy logs').click();
+    });
+    expect(writeSpy).not.toHaveBeenCalled();
+
+    // The matching ERROR response re-enables Copy for ERROR entries only.
+    const errorOnly = makeResponse({
+      totalMatched: 1,
+      returnedCount: 1,
+      entries: [makeResponse().entries[1]!],
+    });
+    await act(async () => {
+      resolvers[1]!.resolve(errorOnly);
+    });
+    expect(clickButton('Copy logs').disabled).toBe(false);
+    await act(async () => {
+      clickButton('Copy logs').click();
+    });
+    expect(writeSpy).toHaveBeenCalledWith(errorOnly.entries[0]!.raw);
+  });
+
+  it('maps a 401 credential rejection to the permission notice', async () => {
+    const err401 = Object.assign(new Error('Unauthorized'), { status: 401 });
+    const getDaemonLogs = vi.fn().mockRejectedValue(err401);
+    await render(<DaemonLogsViewerCard client={{ getDaemonLogs }} />);
+    await act(async () => {
+      clickButton('View recent logs').click();
+    });
+    expect(
+      container.querySelector('[data-daemon-logs-state="permission-denied"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('primary daemon connection');
+  });
+
   it('renders localized strings in non-English locales (zh-CN)', async () => {
     const getDaemonLogs = vi.fn(async () => makeResponse());
     await render(<DaemonLogsViewerCard client={{ getDaemonLogs }} />, 'zh-CN');

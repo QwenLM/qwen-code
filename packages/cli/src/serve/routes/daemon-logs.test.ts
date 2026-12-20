@@ -17,6 +17,7 @@ import type {
   DaemonLogMode,
   DaemonLogger,
 } from '../daemon-logger.js';
+import { initDaemonLogger } from '../daemon-logger.js';
 import { tagListener } from '../local-control/listener-identity.js';
 import {
   MAX_DAEMON_LOG_READ_BYTES,
@@ -966,6 +967,55 @@ describe('registerDaemonLogsRoutes', () => {
     ).toBe(1);
   });
 
+  it('redacts writer-encoded error quotes and numeric tokens before the route serves them', async () => {
+    const dir = await makeTempDir();
+    const logger = await initDaemonLogger({
+      boundWorkspace: dir,
+      baseDir: dir,
+      runId: 'run-redact-writer',
+      stderr: () => {},
+    });
+    logger.warn('failed', {
+      error: 'upstream password="writerCtxSecret" refused',
+      status: 403,
+    });
+    logger.warn('numeric', { token: 674829135, code: 401 });
+    logger.warn('numeric-json', { raw: '{"token":674829136,"code":401}' });
+    logger.warn('benign', { user: 'writerBenignAlice' });
+    await logger.flush();
+    const logPath = logger.getLogPath();
+    await logger.close();
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs?tailLines=50`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries
+      .map((entry) => `${entry.message}\n${entry.raw}`)
+      .join('\n');
+
+    for (const secret of ['writerCtxSecret', '674829135', '674829136']) {
+      expect(combined).not.toContain(secret);
+      const probeRes = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      expect(
+        ((await probeRes.json()) as DaemonLogsResponse).returnedCount,
+      ).toBe(0);
+    }
+    expect(combined).toContain('password=\\"[REDACTED]\\"');
+    expect(combined).toContain('status=403');
+    expect(combined).toContain('"token":[REDACTED]');
+    expect(combined).toContain('"code":401');
+
+    const benignProbe = await fetch(
+      `${url}/daemon/logs?search=writerBenignAlice`,
+    );
+    expect(
+      ((await benignProbe.json()) as DaemonLogsResponse).returnedCount,
+    ).toBe(1);
+  });
+
   it('runs redaction in linear time on adversarial inputs without ReDoS', () => {
     const backslashRun = `${'\\'.repeat(50_000)}x`;
     const adversarial = [
@@ -980,6 +1030,8 @@ describe('registerDaemonLogsRoutes', () => {
       `${'a-'.repeat(25_000)}notauri`,
       `sk-${'a'.repeat(50_000)}!`,
       `api${' '.repeat(50_000)}key${' '.repeat(50_000)}novalue`,
+      String.raw`password=\"${'a'.repeat(50_000)}`,
+      `"token":${'a'.repeat(50_000)}`,
     ].join('\n');
 
     const started = performance.now();
