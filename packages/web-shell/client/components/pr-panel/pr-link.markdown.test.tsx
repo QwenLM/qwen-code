@@ -149,6 +149,16 @@ describe.each([
       section: 'summary',
       fragment: 'discussion_r42',
     });
+
+    const legacyEl = renderTree(renderUrl(`${PR_URL}#r77`), { opener });
+    clickAnchor(legacyEl.querySelector('a')!);
+    expect(opener).toHaveBeenLastCalledWith({
+      prNumber: 21419,
+      prUrl: PR_URL,
+      repo: 'github.com/QwenLM/qwen-code',
+      section: 'summary',
+      fragment: 'discussion_r77',
+    });
   });
 
   it('falls through on modifier/middle clicks, false opener, missing context, readonly/document mode, and non-PR URLs', () => {

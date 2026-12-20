@@ -266,6 +266,138 @@ describe('PrPanelView', () => {
     );
   });
 
+  it('resets the load-older latch when a refresh supersedes an in-flight older page', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    let resolveOlderPage!: (
+      value: ReturnType<typeof makeSampleDiscussionResponse>,
+    ) => void;
+    const olderPage = new Promise<
+      ReturnType<typeof makeSampleDiscussionResponse>
+    >((resolve) => {
+      resolveOlderPage = resolve;
+    });
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValueOnce(makeSampleDiscussionResponse())
+      .mockReturnValueOnce(olderPage)
+      .mockResolvedValueOnce(
+        makeSampleDiscussionResponse({
+          comments: [
+            {
+              id: 'IC_FRESH',
+              kind: 'issue_comment',
+              author: 'alice',
+              createdAt: new Date(
+                (SAMPLE_NOW_SECONDS - 300) * 1000,
+              ).toISOString(),
+              body: 'Fresh first page comment.',
+            },
+          ],
+          commentsHasMore: true,
+          commentsBeforeCursor: 'cursor-2',
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeSampleDiscussionResponse({
+          comments: [
+            {
+              id: 'IC_OLDER_2',
+              kind: 'issue_comment',
+              author: 'carol',
+              createdAt: new Date(
+                (SAMPLE_NOW_SECONDS - 7200) * 1000,
+              ).toISOString(),
+              body: 'Older page after refresh.',
+            },
+          ],
+          commentsHasMore: false,
+          commentsBeforeCursor: undefined,
+        }),
+      );
+    mount({ discussionSupported: true, fetchDiscussion });
+    await flush();
+    expect(fetchDiscussion).toHaveBeenCalledTimes(1);
+
+    await act(async () => byId('pr-discussion-load-older')!.click());
+    expect(fetchDiscussion).toHaveBeenCalledTimes(2);
+
+    await clickId('pr-panel-refresh');
+    expect(fetchDiscussion).toHaveBeenCalledTimes(3);
+    expect(byId('pr-discussion-comment-IC_FRESH')?.textContent).toContain(
+      'Fresh first page comment.',
+    );
+
+    await act(async () => {
+      resolveOlderPage(
+        makeSampleDiscussionResponse({
+          commentsHasMore: false,
+          commentsBeforeCursor: undefined,
+        }),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+
+    const loadOlder = byId<HTMLButtonElement>('pr-discussion-load-older');
+    expect(loadOlder).not.toBeNull();
+    expect(loadOlder!.disabled).toBe(false);
+    expect(loadOlder!.textContent).not.toContain('Loading older comments');
+
+    await clickId('pr-discussion-load-older');
+    expect(fetchDiscussion).toHaveBeenCalledTimes(4);
+    expect(byId('pr-discussion-comment-IC_OLDER_2')?.textContent).toContain(
+      'Older page after refresh.',
+    );
+  });
+
+  it('tracks loaded discussion outside the state updater when posting a comment', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    let resolveComment!: (value: PrCreateCommentResult) => void;
+    const commentPromise = new Promise<PrCreateCommentResult>((resolve) => {
+      resolveComment = resolve;
+    });
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValue(makeSampleDiscussionResponse());
+    const createComment = vi.fn().mockReturnValue(commentPromise);
+    mount({ discussionSupported: true, fetchDiscussion, createComment });
+    await flush();
+    expect(fetchDiscussion).toHaveBeenCalledTimes(1);
+
+    act(() =>
+      setControlValue(
+        byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
+        'Ship it!',
+      ),
+    );
+    await act(async () => byId('pr-discussion-composer-submit')!.click());
+
+    // A pending refresh before the comment resolves used to defer the old
+    // state updater; the ref-backed append must still see the loaded
+    // discussion and skip a second refresh.
+    await act(async () => {
+      byId('pr-panel-refresh')!.click();
+      resolveComment({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 108,
+        comment: {
+          id: 'IC_POSTED',
+          author: 'maintainer-a',
+          createdAt: new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
+          body: 'Ship it!',
+          url: `${SAMPLE_PR_URL}#issuecomment-999`,
+        },
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(fetchDiscussion).toHaveBeenCalledTimes(2);
+    expect(byId('pr-discussion-comment-IC_POSTED')?.textContent).toContain(
+      'Ship it!',
+    );
+  });
+
   it('respects permissions, shows Mark ready on draft PRs, confirms Close PR, and handles triage/legacy/repo selectors', async () => {
     const openOverflow = async () => {
       const trigger = byId<HTMLButtonElement>('pr-panel-overflow-trigger')!;

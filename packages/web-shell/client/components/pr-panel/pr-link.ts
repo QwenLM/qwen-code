@@ -43,7 +43,8 @@ export type PrChatInserter = (text: string) => void;
 const SLUG_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
 const PR_NUMBER_RE = /^[1-9]\d{0,9}$/;
 const SAFE_FRAGMENT_RE =
-  /^(?:issuecomment-\d+|discussion_r\d+|pullrequestreview-\d+|r\d+)$/;
+  /^(?:issuecomment-\d+|discussion_r\d+|pullrequestreview-\d+)$/;
+const LEGACY_REVIEW_COMMENT_FRAGMENT_RE = /^r(\d+)$/;
 
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -118,7 +119,12 @@ export function parseGitHubPrUrl(href: string): ParsedGitHubPrLink | null {
   const url = `https://${host}/${owner}/${repo}/pull/${number}`;
 
   const rawFragment = parsed.hash.startsWith('#') ? parsed.hash.slice(1) : '';
-  const fragment = SAFE_FRAGMENT_RE.test(rawFragment) ? rawFragment : undefined;
+  const legacyFragment = LEGACY_REVIEW_COMMENT_FRAGMENT_RE.exec(rawFragment);
+  const fragment = legacyFragment
+    ? `discussion_r${legacyFragment[1]}`
+    : SAFE_FRAGMENT_RE.test(rawFragment)
+      ? rawFragment
+      : undefined;
 
   return {
     host,

@@ -66,16 +66,18 @@ describe('pr-link', () => {
       parseGitHubPrUrl('https://github.com:443/org/repo/pull/9'),
     ).toMatchObject({ host: 'github.com', repoSlug: 'github.com/org/repo' });
 
-    for (const f of [
-      'issuecomment-12345',
-      'discussion_r999',
-      'pullrequestreview-777',
-      'r42',
-    ]) {
+    for (const [f, expected] of [
+      ['issuecomment-12345', 'issuecomment-12345'],
+      ['discussion_r999', 'discussion_r999'],
+      ['pullrequestreview-777', 'pullrequestreview-777'],
+      // Legacy review-comment anchors point at the same comment as
+      // #discussion_r<id>, which is the anchor daemon comment URLs carry.
+      ['r42', 'discussion_r42'],
+    ] as const) {
       expect(
         parseGitHubPrUrl(`https://github.com/QwenLM/qwen-code/pull/21419#${f}`)
           ?.fragment,
-      ).toBe(f);
+      ).toBe(expected);
     }
     for (const f of [
       'diff-abc123',

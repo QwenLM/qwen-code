@@ -442,6 +442,7 @@ export function PrPanelView({
   const discussionAbortRef = useRef<AbortController | null>(null);
   const olderAbortRef = useRef<AbortController | null>(null);
   const loadingOlderRef = useRef(false);
+  const discussionRef = useRef<PrDiscussionData | null>(null);
   const filesGenRef = useRef(0);
   const aliveRef = useRef(true);
   const clientRef = useRef(client);
@@ -521,6 +522,9 @@ export function PrPanelView({
       const controller = new AbortController();
       discussionAbortRef.current = controller;
       const gen = ++discussionGenRef.current;
+      olderAbortRef.current?.abort();
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
       setDiscussionLoading(true);
       setDiscussionError(null);
       try {
@@ -528,6 +532,7 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
+        discussionRef.current = res.discussion;
         setDiscussion(res.discussion);
       } catch (err) {
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
@@ -581,6 +586,7 @@ export function PrPanelView({
     setLoadingOlder(false);
     setDecisionResponse(null);
     setDecisionError(null);
+    discussionRef.current = null;
     setDiscussion(null);
     setDiscussionError(null);
     setFilesState({ kind: 'idle' });
@@ -632,21 +638,22 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
-        setDiscussion((prev) =>
-          prev
-            ? {
-                ...prev,
-                comments: mergeCommentsById(
-                  res.discussion.comments,
-                  prev.comments,
-                ),
-                commentsHasMore: res.discussion.commentsHasMore,
-                commentsBeforeCursor: res.discussion.commentsBeforeCursor,
-                commentsTotalCount:
-                  res.discussion.commentsTotalCount ?? prev.commentsTotalCount,
-              }
-            : res.discussion,
-        );
+        const prev = discussionRef.current;
+        const next = prev
+          ? {
+              ...prev,
+              comments: mergeCommentsById(
+                res.discussion.comments,
+                prev.comments,
+              ),
+              commentsHasMore: res.discussion.commentsHasMore,
+              commentsBeforeCursor: res.discussion.commentsBeforeCursor,
+              commentsTotalCount:
+                res.discussion.commentsTotalCount ?? prev.commentsTotalCount,
+            }
+          : res.discussion;
+        discussionRef.current = next;
+        setDiscussion(next);
       })
       .catch((err) => {
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
@@ -671,11 +678,9 @@ export function PrPanelView({
         ...result.comment,
         kind: 'issue_comment',
       };
-      let hadDiscussion = false;
-      setDiscussion((prev) => {
-        if (!prev) return prev;
-        hadDiscussion = true;
-        return {
+      const prev = discussionRef.current;
+      if (prev) {
+        const next: PrDiscussionData = {
           ...prev,
           comments: mergeCommentsById(prev.comments, [appended]),
           commentsTotalCount:
@@ -683,8 +688,9 @@ export function PrPanelView({
               ? prev.commentsTotalCount + 1
               : undefined,
         };
-      });
-      if (!hadDiscussion && fetchDiscussionRef.current) {
+        discussionRef.current = next;
+        setDiscussion(next);
+      } else if (fetchDiscussionRef.current) {
         void loadDiscussion(true);
       }
     },
