@@ -134,7 +134,7 @@ describe('ManagedWorkerToolConfig and createManagedToolSet', () => {
 
     const shellRes = await toolSet.tools
       .get('run_shell_command')!
-      .build({ command: 'printf ok' })
+      .build({ command: 'echo ok' })
       .execute(signal);
     expect(shellRes.error).toBeUndefined();
     expect(JSON.stringify(shellRes.llmContent)).toContain('ok');
@@ -541,39 +541,66 @@ describe('lazy MCP and Hook runtime proxies', () => {
 });
 
 describe('ManagedToolExecutor close race during lazy background/monitor imports', () => {
+  function createStubSupervisor(pid: number) {
+    let starts = 0;
+    let terminates = 0;
+    const supervisor = {
+      start: async (opts: { readonly unitName: string }) => {
+        starts++;
+        const child = new EventEmitter() as EventEmitter & {
+          pid: number;
+          stdout: PassThrough;
+          stderr: PassThrough;
+        };
+        child.pid = pid;
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        const exitEvidence = {
+          exitCode: null,
+          signal: 'SIGKILL',
+          cgroupEmpty: true,
+          terminatedBySignal: true,
+        };
+        const proc = {
+          unitName: opts.unitName,
+          child: child as unknown as import('node:child_process').ChildProcess,
+          exited: false,
+          evidence: null as unknown,
+          settleOnEmpty: async () => exitEvidence,
+          terminate: async () => {
+            terminates++;
+            proc.exited = true;
+            proc.evidence = exitEvidence;
+            child.stdout.resume();
+            child.stderr.resume();
+            child.stdout.end();
+            child.stderr.end();
+            child.emit('exit', null, 'SIGKILL');
+            return exitEvidence as never;
+          },
+        };
+        return proc as never;
+      },
+    } as unknown as ManagedChildRunSupervisor;
+    return {
+      supervisor,
+      get starts() {
+        return starts;
+      },
+      get terminates() {
+        return terminates;
+      },
+    };
+  }
+
   it.each(['shell', 'monitor'] as const)(
     'does not spawn or leak a %s unit when close() runs during post-prepare dynamic import',
     async (kind) => {
       const workspace = makeTempDir(`managed-close-race-${kind}-`);
       const bgRegistry = new ManagedBackgroundShellRegistry();
       const monitorRegistry = new ManagedMonitorRegistry();
-      let startCalls = 0;
-      let terminateCalls = 0;
       let discardCalls = 0;
-
-      const supervisor = {
-        start: async (opts: { readonly unitName: string }) => {
-          startCalls++;
-          const child = new EventEmitter() as EventEmitter & {
-            pid: number;
-            stdout: PassThrough;
-            stderr: PassThrough;
-          };
-          child.pid = 42424;
-          child.stdout = new PassThrough();
-          child.stderr = new PassThrough();
-          return {
-            unitName: opts.unitName,
-            child:
-              child as unknown as import('node:child_process').ChildProcess,
-            done: new Promise(() => {}),
-            terminate: async () => {
-              terminateCalls++;
-              return { evidence: 'killed' } as never;
-            },
-          } as never;
-        },
-      } as unknown as ManagedChildRunSupervisor;
+      const raceSup = createStubSupervisor(42424);
 
       let closePromise: Promise<void> | undefined;
       let preparedDone = false;
@@ -616,7 +643,7 @@ describe('ManagedToolExecutor close race during lazy background/monitor imports'
         undefined,
         undefined,
         undefined,
-        supervisor,
+        raceSup.supervisor,
         bgRegistry,
         monitorRegistry,
       );
@@ -642,18 +669,17 @@ describe('ManagedToolExecutor close race during lazy background/monitor imports'
       await closePromise;
 
       expect(view.result?.executionStatus).toBe('not_started');
-      expect(startCalls).toBe(0);
+      expect(raceSup.starts).toBe(0);
       expect(discardCalls).toBe(1);
       expect(bgRegistry.countBySession('s1')).toBe(0);
       expect(monitorRegistry.countBySession('s1')).toBe(0);
-      expect(terminateCalls).toBe(0);
+      expect(raceSup.terminates).toBe(0);
 
       // Control arm (no close during import): same fixture starts and later
       // drains cleanly via close().
       const controlBg = new ManagedBackgroundShellRegistry();
       const controlMon = new ManagedMonitorRegistry();
-      let controlStarts = 0;
-      let controlTerminates = 0;
+      const ctrlSup = createStubSupervisor(42425);
       const controlExecutor = new ManagedToolExecutor(
         async () => ({
           sessionId: 's1',
@@ -675,45 +701,7 @@ describe('ManagedToolExecutor close race during lazy background/monitor imports'
         undefined,
         undefined,
         undefined,
-        {
-          start: async (opts: { readonly unitName: string }) => {
-            controlStarts++;
-            const child = new EventEmitter() as EventEmitter & {
-              pid: number;
-              stdout: PassThrough;
-              stderr: PassThrough;
-            };
-            child.pid = 42425;
-            child.stdout = new PassThrough();
-            child.stderr = new PassThrough();
-            const exitEvidence = {
-              exitCode: null,
-              signal: 'SIGKILL',
-              cgroupEmpty: true,
-              terminatedBySignal: true,
-            };
-            const proc = {
-              unitName: opts.unitName,
-              child:
-                child as unknown as import('node:child_process').ChildProcess,
-              exited: false,
-              evidence: null as unknown,
-              settleOnEmpty: async () => exitEvidence,
-              terminate: async () => {
-                controlTerminates++;
-                proc.exited = true;
-                proc.evidence = exitEvidence;
-                child.stdout.resume();
-                child.stderr.resume();
-                child.stdout.end();
-                child.stderr.end();
-                child.emit('exit', null, 'SIGKILL');
-                return exitEvidence as never;
-              },
-            };
-            return proc as never;
-          },
-        } as unknown as ManagedChildRunSupervisor,
+        ctrlSup.supervisor,
         controlBg,
         controlMon,
       );
@@ -732,9 +720,9 @@ describe('ManagedToolExecutor close race during lazy background/monitor imports'
         } as never,
       });
       expect(ctrlView.result?.executionStatus).toBe('success');
-      expect(controlStarts).toBe(1);
+      expect(ctrlSup.starts).toBe(1);
       await controlExecutor.close();
-      expect(controlTerminates).toBe(1);
+      expect(ctrlSup.terminates).toBe(1);
       expect(controlBg.countBySession('s1')).toBe(0);
       expect(controlMon.countBySession('s1')).toBe(0);
     },
@@ -742,25 +730,7 @@ describe('ManagedToolExecutor close race during lazy background/monitor imports'
 });
 
 describe('ManagedWorkerToolConfig PR session binding and isolated shell model env', () => {
-  it('matches core SessionService PR binding placement for active, archived, empty active sibling, and mismatched heads', async () => {
-    const root = makeTempDir('managed-pr-bind-');
-    const workspace = path.join(root, 'ws');
-    const otherWorkspace = path.join(root, 'other-ws');
-    const fakeBin = path.join(root, 'bin');
-    fs.mkdirSync(path.join(workspace, '.git'), { recursive: true });
-    fs.mkdirSync(otherWorkspace, { recursive: true });
-    fs.mkdirSync(fakeBin, { recursive: true });
-
-    const fakeGh = path.join(fakeBin, 'gh');
-    fs.writeFileSync(
-      fakeGh,
-      '#!/bin/sh\nprintf \'{"number":4242,"url":"https://github.com/acme/demo/pull/4242","state":"OPEN","headRefName":"feat/worker-pr"}\'\n',
-      { mode: 0o755 },
-    );
-    const ghEnv = {
-      ...process.env,
-      PATH: `${fakeBin}:${process.env['PATH'] ?? ''}`,
-    };
+  const buildPrLocationCases = (workspace: string, otherWorkspace: string) => {
     const makeHead = (sid: string, cwdPath: string) =>
       JSON.stringify({
         uuid: 'head-1',
@@ -769,27 +739,24 @@ describe('ManagedWorkerToolConfig PR session binding and isolated shell model en
         type: 'user',
         timestamp: '2026-12-21T00:00:00Z',
       }) + '\n';
-
-    const cases: Array<{
-      name: string;
-      sid: string;
-      expectedLocation: 'active' | 'archived' | 'conflict' | undefined;
-      expectedTarget: 'active' | 'archived';
-      setup: (chatsDir: string, archiveDir: string, sid: string) => void;
-    }> = [
+    return [
       {
         name: 'active-only',
         sid: '11111111-1111-1111-1111-111111111111',
-        expectedLocation: undefined,
-        expectedTarget: 'active',
-        setup: () => {},
+        expectedLocation: undefined as
+          | 'active'
+          | 'archived'
+          | 'conflict'
+          | undefined,
+        expectedTarget: 'active' as 'active' | 'archived',
+        setup: (_chatsDir: string, _archiveDir: string, _sid: string) => {},
       },
       {
         name: 'valid-archived',
         sid: '22222222-2222-2222-2222-222222222222',
-        expectedLocation: 'archived',
-        expectedTarget: 'archived',
-        setup: (_chatsDir, archiveDir, sid) => {
+        expectedLocation: 'archived' as const,
+        expectedTarget: 'archived' as const,
+        setup: (_chatsDir: string, archiveDir: string, sid: string) => {
           fs.writeFileSync(
             path.join(archiveDir, `${sid}.jsonl`),
             makeHead(sid, workspace),
@@ -799,9 +766,9 @@ describe('ManagedWorkerToolConfig PR session binding and isolated shell model en
       {
         name: 'valid-archived-with-empty-active-sibling',
         sid: '33333333-3333-3333-3333-333333333333',
-        expectedLocation: 'archived',
-        expectedTarget: 'archived',
-        setup: (chatsDir, archiveDir, sid) => {
+        expectedLocation: 'archived' as const,
+        expectedTarget: 'archived' as const,
+        setup: (chatsDir: string, archiveDir: string, sid: string) => {
           fs.writeFileSync(
             path.join(archiveDir, `${sid}.jsonl`),
             makeHead(sid, workspace),
@@ -813,8 +780,8 @@ describe('ManagedWorkerToolConfig PR session binding and isolated shell model en
         name: 'archived-mismatched-cwd',
         sid: '44444444-4444-4444-4444-444444444444',
         expectedLocation: undefined,
-        expectedTarget: 'active',
-        setup: (_chatsDir, archiveDir, sid) => {
+        expectedTarget: 'active' as const,
+        setup: (_chatsDir: string, archiveDir: string, sid: string) => {
           fs.writeFileSync(
             path.join(archiveDir, `${sid}.jsonl`),
             makeHead(sid, otherWorkspace),
@@ -825,8 +792,8 @@ describe('ManagedWorkerToolConfig PR session binding and isolated shell model en
         name: 'archived-mismatched-sessionId',
         sid: '55555555-5555-5555-5555-555555555555',
         expectedLocation: undefined,
-        expectedTarget: 'active',
-        setup: (_chatsDir, archiveDir, sid) => {
+        expectedTarget: 'active' as const,
+        setup: (_chatsDir: string, archiveDir: string, sid: string) => {
           fs.writeFileSync(
             path.join(archiveDir, `${sid}.jsonl`),
             makeHead('ffffffff-ffff-ffff-ffff-ffffffffffff', workspace),
@@ -834,72 +801,143 @@ describe('ManagedWorkerToolConfig PR session binding and isolated shell model en
         },
       },
     ];
+  };
 
-    for (const c of cases) {
-      for (const arm of ['core', 'worker'] as const) {
-        const runtimeDir = path.join(root, `rt-${c.name}-${arm}`);
-        fs.mkdirSync(runtimeDir, { recursive: true });
-        vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir);
-        try {
-          const config = new ManagedWorkerToolConfig(
-            workspace,
-            c.sid,
-            workspace,
-          );
-          const chatsDir = path.join(config.storage.getProjectDir(), 'chats');
-          const archiveDir = path.join(chatsDir, 'archive');
-          fs.mkdirSync(archiveDir, { recursive: true });
-          c.setup(chatsDir, archiveDir, c.sid);
+  it('matches core SessionService getSessionLocation and PR path formulas for active, archived, empty active sibling, and mismatched heads', async () => {
+    const root = makeTempDir('managed-pr-loc-');
+    const workspace = path.join(root, 'ws');
+    const otherWorkspace = path.join(root, 'other-ws');
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.mkdirSync(otherWorkspace, { recursive: true });
 
-          const sessionService =
-            arm === 'core'
-              ? new SessionService(config.storage.getProjectRoot(), {
-                  runtimeBaseDir: runtimeDir,
-                  worktreeRoot: undefined,
-                })
-              : (config.getSessionService() as unknown as SessionService);
+    for (const c of buildPrLocationCases(workspace, otherWorkspace)) {
+      const runtimeDir = path.join(root, `rt-loc-${c.name}`);
+      fs.mkdirSync(runtimeDir, { recursive: true });
+      vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir);
+      try {
+        const config = new ManagedWorkerToolConfig(workspace, c.sid, workspace);
+        const chatsDir = path.join(config.storage.getProjectDir(), 'chats');
+        const archiveDir = path.join(chatsDir, 'archive');
+        fs.mkdirSync(archiveDir, { recursive: true });
+        c.setup(chatsDir, archiveDir, c.sid);
 
-          expect(await sessionService.getSessionLocation(c.sid)).toBe(
-            c.expectedLocation,
-          );
-          await bindGhPrCreateOutcomes({
-            output: 'https://github.com/acme/demo/pull/4242\n',
-            cwd: workspace,
-            sessionId: c.sid,
-            sessionService,
-            preRunPrSnapshot: { status: 'none' },
-            preRunBranch: 'feat/worker-pr',
-            preRunRepoKeys: { resolved: 'github.com/acme/demo' },
-            ghCreateEnv: ghEnv,
-            invocations: [{}],
-            preRunHeadSnapshots: new Map(),
-          });
+        const coreService = new SessionService(
+          config.storage.getProjectRoot(),
+          {
+            runtimeBaseDir: runtimeDir,
+            worktreeRoot: undefined,
+          },
+        );
+        const workerService = config.getSessionService();
 
-          const activePrPath = path.join(chatsDir, `${c.sid}.pr.json`);
-          const archivedPrPath = path.join(archiveDir, `${c.sid}.pr.json`);
-          expect(fs.existsSync(activePrPath)).toBe(
-            c.expectedTarget === 'active',
-          );
-          expect(fs.existsSync(archivedPrPath)).toBe(
-            c.expectedTarget === 'archived',
-          );
-          const writtenPath =
-            c.expectedTarget === 'archived' ? archivedPrPath : activePrPath;
-          const saved = JSON.parse(fs.readFileSync(writtenPath, 'utf8'));
-          expect(saved.prs).toEqual([
-            expect.objectContaining({
-              number: 4242,
-              url: 'https://github.com/acme/demo/pull/4242',
-              state: 'open',
-              source: 'create',
-            }),
-          ]);
-        } finally {
-          vi.unstubAllEnvs();
-        }
+        expect(await coreService.getSessionLocation(c.sid)).toBe(
+          c.expectedLocation,
+        );
+        expect(await workerService.getSessionLocation(c.sid)).toBe(
+          c.expectedLocation,
+        );
+        expect(
+          workerService.getPrSessionPathForArchiveState(c.sid, 'active'),
+        ).toBe(coreService.getPrSessionPathForArchiveState(c.sid, 'active'));
+        expect(
+          workerService.getPrSessionPathForArchiveState(c.sid, 'archived'),
+        ).toBe(coreService.getPrSessionPathForArchiveState(c.sid, 'archived'));
+      } finally {
+        vi.unstubAllEnvs();
       }
     }
   });
+
+  // The gh stand-in is a POSIX #!/bin/sh script executed directly via execFile,
+  // matching the Windows skip guard in shell.pr-binding-directory.test.ts.
+  it.skipIf(process.platform === 'win32')(
+    'persists gh pr create session binding to the same PR sidecar path as core SessionService across all archive cases',
+    async () => {
+      const root = makeTempDir('managed-pr-bind-');
+      const workspace = path.join(root, 'ws');
+      const otherWorkspace = path.join(root, 'other-ws');
+      const fakeBin = path.join(root, 'bin');
+      fs.mkdirSync(path.join(workspace, '.git'), { recursive: true });
+      fs.mkdirSync(otherWorkspace, { recursive: true });
+      fs.mkdirSync(fakeBin, { recursive: true });
+
+      const fakeGh = path.join(fakeBin, 'gh');
+      fs.writeFileSync(
+        fakeGh,
+        '#!/bin/sh\nprintf \'{"number":4242,"url":"https://github.com/acme/demo/pull/4242","state":"OPEN","headRefName":"feat/worker-pr"}\'\n',
+        { mode: 0o755 },
+      );
+      const ghEnv = {
+        ...process.env,
+        PATH: `${fakeBin}${path.delimiter}${process.env['PATH'] ?? ''}`,
+      };
+
+      for (const c of buildPrLocationCases(workspace, otherWorkspace)) {
+        for (const arm of ['core', 'worker'] as const) {
+          const runtimeDir = path.join(root, `rt-${c.name}-${arm}`);
+          fs.mkdirSync(runtimeDir, { recursive: true });
+          vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir);
+          try {
+            const config = new ManagedWorkerToolConfig(
+              workspace,
+              c.sid,
+              workspace,
+            );
+            const chatsDir = path.join(config.storage.getProjectDir(), 'chats');
+            const archiveDir = path.join(chatsDir, 'archive');
+            fs.mkdirSync(archiveDir, { recursive: true });
+            c.setup(chatsDir, archiveDir, c.sid);
+
+            const sessionService =
+              arm === 'core'
+                ? new SessionService(config.storage.getProjectRoot(), {
+                    runtimeBaseDir: runtimeDir,
+                    worktreeRoot: undefined,
+                  })
+                : (config.getSessionService() as unknown as SessionService);
+
+            expect(await sessionService.getSessionLocation(c.sid)).toBe(
+              c.expectedLocation,
+            );
+            await bindGhPrCreateOutcomes({
+              output: 'https://github.com/acme/demo/pull/4242\n',
+              cwd: workspace,
+              sessionId: c.sid,
+              sessionService,
+              preRunPrSnapshot: { status: 'none' },
+              preRunBranch: 'feat/worker-pr',
+              preRunRepoKeys: { resolved: 'github.com/acme/demo' },
+              ghCreateEnv: ghEnv,
+              invocations: [{}],
+              preRunHeadSnapshots: new Map(),
+            });
+
+            const activePrPath = path.join(chatsDir, `${c.sid}.pr.json`);
+            const archivedPrPath = path.join(archiveDir, `${c.sid}.pr.json`);
+            expect(fs.existsSync(activePrPath)).toBe(
+              c.expectedTarget === 'active',
+            );
+            expect(fs.existsSync(archivedPrPath)).toBe(
+              c.expectedTarget === 'archived',
+            );
+            const writtenPath =
+              c.expectedTarget === 'archived' ? archivedPrPath : activePrPath;
+            const saved = JSON.parse(fs.readFileSync(writtenPath, 'utf8'));
+            expect(saved.prs).toEqual([
+              expect.objectContaining({
+                number: 4242,
+                url: 'https://github.com/acme/demo/pull/4242',
+                state: 'open',
+                source: 'create',
+              }),
+            ]);
+          } finally {
+            vi.unstubAllEnvs();
+          }
+        }
+      }
+    },
+  );
 
   it('exposes both QWEN_CODE_MODEL and QWEN_CODE_MODEL_IDENTITY to foreground Shell in an isolated subprocess', () => {
     const workspace = makeTempDir('managed-iso-model-env-');
