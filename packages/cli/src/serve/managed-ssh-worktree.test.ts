@@ -535,6 +535,64 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
       ),
     ).toBe('v3-trunk\n');
 
+    // 7. Locked origin/HEAD rejects default-dependent requests after rename
+    git(seedClone, ['checkout', '-b', 'next']);
+    await fs.writeFile(path.join(seedClone, 'app.txt'), 'v4-next\n', 'utf8');
+    git(seedClone, ['commit', '-am', 'next v4']);
+    git(seedClone, ['push', '-u', 'origin', 'next']);
+    const nextV4 = git(seedClone, ['rev-parse', 'HEAD']);
+    git(bareUpstream, ['symbolic-ref', 'HEAD', 'refs/heads/next']);
+    git(seedClone, ['push', 'origin', ':trunk']);
+    const originRefs = path.join(
+      mirrorDir,
+      '.git',
+      'refs',
+      'remotes',
+      'origin',
+    );
+    await fs.mkdir(originRefs, { recursive: true });
+    const headLock = path.join(originRefs, 'HEAD.lock');
+    await fs.writeFile(headLock, 'lock', 'utf8');
+    await expect(
+      executeSshBootstrap({
+        protocolVersion: 1,
+        operation: 'mirror-fetch',
+        nodeId: 'build-01',
+        stateDirectory: stateDir,
+        root: mirrorDir,
+        allowedRoots: [rootsDir],
+        identity,
+        marker,
+        repoUrl: bareUpstream,
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_remote_default_unresolved' });
+    await expect(
+      executeSshBootstrap({
+        ...mirrorRequest,
+        operation: 'worktree-source',
+        preferRemoteRef: true,
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_remote_default_unresolved' });
+    await fs.rm(headLock, { force: true });
+    const fetchedNext = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'mirror-fetch',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+      repoUrl: bareUpstream,
+    });
+    expect(fetchedNext['headCommit']).toBe(nextV4);
+    const sourceNext = await executeSshBootstrap({
+      ...mirrorRequest,
+      operation: 'worktree-source',
+      preferRemoteRef: true,
+    });
+    expect(sourceNext['commit']).toBe(nextV4);
+
     // Deliberately dropping origin/HEAD rejects default-branch resolution
     git(mirrorDir, ['symbolic-ref', '-d', 'refs/remotes/origin/HEAD']);
     await expect(
@@ -634,6 +692,42 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
       preferRemoteRef: true,
     });
     expect(source['commit']).toBe(releaseV2);
+
+    // Missing remote default branch must not block explicitly requested branches
+    git(bareUpstream, ['symbolic-ref', 'HEAD', 'refs/heads/master']);
+    const explicitRequest = {
+      protocolVersion: 1,
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+      repoUrl: bareUpstream,
+    };
+    const fetchedExplicit = await executeSshBootstrap({
+      ...explicitRequest,
+      operation: 'mirror-fetch',
+      baseRef: 'release',
+    });
+    expect(fetchedExplicit['fetched']).toBe(true);
+    expect(fetchedExplicit['headCommit']).toBe(releaseV2);
+    const sourceExplicit = await executeSshBootstrap({
+      ...explicitRequest,
+      operation: 'worktree-source',
+      cwdRelative: '.',
+      baseRef: 'release',
+      preferRemoteRef: true,
+    });
+    expect(sourceExplicit['commit']).toBe(releaseV2);
+    await expect(
+      executeSshBootstrap({
+        ...explicitRequest,
+        operation: 'worktree-source',
+        cwdRelative: '.',
+        preferRemoteRef: true,
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_remote_default_unresolved' });
   });
 
   it('handles large indexes in the streaming index flag check (P2)', async () => {
