@@ -10,7 +10,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
-import { setBoundedLru, statSigAsync, touchLru } from '../stat-cache-utils.js';
+import {
+  setBoundedLru,
+  statSigAsync,
+  touchLru,
+} from '@qwen-code/serve/support/serve/stat-cache-utils.js';
 
 /**
  * Hard ceiling before a fingerprint-validated `check-ignore` bucket is
