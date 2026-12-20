@@ -3,9 +3,12 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { expect, it } from 'vitest';
+import { standaloneArchiveName } from '../create-standalone-package.js';
 
 const workflow = parse(
   readFileSync(
@@ -30,4 +33,32 @@ it('uploads only a candidate that reports the built version', () => {
   expect(steps.at(-2).run).toContain(
     '[ "$candidate_version" = "$expected_version" ]',
   );
+});
+
+it('passes accepted AOT packager options and extracts standaloneArchiveName', () => {
+  const run = steps.at(-2).run;
+  const expectedArchive = standaloneArchiveName('linux-x64', 'bun', true);
+  expect(run).toContain(`tar xzf ${expectedArchive} `);
+
+  const packager = fileURLToPath(
+    new URL('../create-standalone-package.js', import.meta.url),
+  );
+  const probe = spawnSync(
+    process.execPath,
+    [
+      packager,
+      '--runtime',
+      'bun',
+      '--bun-aot',
+      '--target',
+      'linux-x64',
+      '--node-archive',
+      '/tmp/does-not-exist-bun.tgz',
+      '--out-dir',
+      '/tmp/qwen-probe-out',
+    ],
+    { encoding: 'utf8', timeout: 15_000 },
+  );
+  expect(probe.status).not.toBe(0);
+  expect(probe.stderr).not.toContain('Unknown option:');
 });
