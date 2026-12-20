@@ -15,7 +15,10 @@ import {
 } from '../services/execution-environment.js';
 import { SchemaValidator } from '../utils/schemaValidator.js';
 import { ToolNames } from './tool-names.js';
-import { WRITE_FILE_ARTIFACT_DESCRIPTION } from './write-file.js';
+import {
+  ARTIFACT_REGISTRATION_UNAVAILABLE,
+  WRITE_FILE_ARTIFACT_DESCRIPTION,
+} from './artifact/workspace-auto-record.js';
 import {
   isModifiableDeclarativeTool,
   type ModifyContext,
@@ -289,19 +292,16 @@ class ExecutionTool extends DeclarativeTool<object, ToolResult> {
     readonly environment: ExecutionEnvironment,
     readonly config: Config,
   ) {
-    const artifactLimit =
-      'Automatic session artifact registration is unavailable in this session. Omit record_as_artifact.';
+    const properties = (
+      original.parameterSchema as { properties?: object } | undefined
+    )?.properties;
     let description = original.description;
-    if (original.name === ToolNames.WRITE_FILE) {
+    if (properties && Object.hasOwn(properties, 'record_as_artifact')) {
       description = description.replace(
-        WRITE_FILE_ARTIFACT_DESCRIPTION,
-        artifactLimit,
+        `\n\n${WRITE_FILE_ARTIFACT_DESCRIPTION}`,
+        '',
       );
-    } else if (
-      original.name === ToolNames.EDIT ||
-      original.name === ToolNames.NOTEBOOK_EDIT
-    ) {
-      description += `\n\n${artifactLimit}`;
+      description += `\n\n${ARTIFACT_REGISTRATION_UNAVAILABLE}`;
     }
     super(
       original.name,

@@ -106,16 +106,17 @@
 
 | 事件                                                   | Store 行为                                                    | status    | 事件              |
 | ------------------------------------------------------ | ------------------------------------------------------------- | --------- | ----------------- |
-| Agent 写入匹配策略且未登记的文件                       | 新建，建立基线                                                | available | created           |
+| 未登记文件满足条件，`record_as_artifact=true`          | 任意扩展名均可新建，建立基线                                  | available | created           |
+| 未登记文件，省略参数，扩展名在默认范围内               | 新建，建立基线                                                | available | created           |
 | Agent 写入**已登记**的文件（任意扩展名、任意登记来源） | 更新，同步内容基线，`toolCallId` 推进到本次调用               | available | updated           |
-| Agent 写入未登记且不匹配策略的文件                     | 忽略（不 stat、不 hash）                                      | –         | –                 |
+| 未登记文件，省略参数，扩展名在默认范围外               | 忽略（不 stat、不 hash）                                      | –         | –                 |
 | Agent 写入**被用户删除过**的路径                       | 按 `updateOnly` 处理，不复活；显式 `record_artifact` 仍可重建 | –         | –                 |
 | 写入后、登记前文件又被改动                             | 与今天一致，被吸收为基线（见 4.3）                            | available | created / updated |
 | `write_file` 写入与原内容相同的内容                    | 与普通写入相同处理（不比较内容）                              | available | created / updated |
 | 真正的 no-op edit / 写入失败                           | 不产生候选                                                    | –         | –                 |
 | 用户或其他方式修改（包括 agent 的 shell 命令）         | 懒刷新时发现                                                  | changed   | 无（不变）        |
 | 文件被删除                                             | 自动登记的产物被遗忘；显式登记的标为 missing                  | missing   | removed / 无      |
-| `write_file` 设置 `record_as_artifact=false`           | 只阻止新建；已登记的产物仍同步                                | –         | –                 |
+| 文件工具写入时设置 `record_as_artifact=false`          | 只阻止新建；已登记的产物仍同步                                | –         | –                 |
 
 语义：`changed` 只表示"偏离了最近一次 agent 文件工具写入的内容"。
 

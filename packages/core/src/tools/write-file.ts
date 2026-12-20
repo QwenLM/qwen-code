@@ -79,6 +79,7 @@ import {
   buildWorkspaceArtifactCandidate,
   formatRecordArtifactReminder,
   RECORD_AS_ARTIFACT_DESCRIPTION,
+  WRITE_FILE_ARTIFACT_DESCRIPTION,
 } from './artifact/workspace-auto-record.js';
 import { backgroundFixHolding } from './autofix-pr-grants.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
@@ -822,9 +823,6 @@ class WriteFileToolInvocation extends BaseToolInvocation<
     };
   }
 }
-
-export const WRITE_FILE_ARTIFACT_DESCRIPTION =
-  'By default, HTML, PDF, images, notebooks, office documents, CSV, Markdown, JSON, SQL, and Python files are automatically registered as session artifacts only inside the current workspace. Files under .qwen/tmp/ are not registered. Delete intermediates when done.';
 
 /**
  * Implementation of the WriteFile tool logic

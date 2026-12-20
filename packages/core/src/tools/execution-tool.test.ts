@@ -199,6 +199,12 @@ describe('execution tool facade', () => {
     },
   );
 
+  it('shows the registration limit based on the schema even for a renamed tool', () => {
+    const tool = new EditTool(config);
+    Object.defineProperty(tool, 'name', { value: 'custom_edit' });
+    expect(wrap(tool).schema.description).toContain('Omit record_as_artifact');
+  });
+
   it('preserves schema and classifier metadata while never calling host build or filesystem', async () => {
     const file = await writeWorkspaceFile('file.txt', 'before\n');
     const original = new ReadFileTool(config);

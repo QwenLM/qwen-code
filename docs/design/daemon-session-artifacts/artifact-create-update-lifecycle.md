@@ -106,16 +106,17 @@ Non-goals:
 
 | Event                                                                | Store behavior                                                                          | status    | Event             |
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | --------- | ----------------- |
-| Agent writes an unrecorded file matching the policy                  | Create and set the baseline                                                             | available | created           |
+| Eligible unrecorded file, `record_as_artifact=true` (any extension)  | Create and set the baseline                                                             | available | created           |
+| Unrecorded file, flag omitted, built-in extension                    | Create and set the baseline                                                             | available | created           |
 | Agent writes a **recorded** file (any extension, any source)         | Update, sync the content baseline, advance `toolCallId` to this call                    | available | updated           |
-| Agent writes an unrecorded file outside the policy                   | Ignore (no stat, no hash)                                                               | –         | –                 |
+| Unrecorded file, flag omitted, other extension                       | Ignore (no stat, no hash)                                                               | –         | –                 |
 | Agent writes a path the **user deleted**                             | Treated as `updateOnly`, not resurrected; explicit `record_artifact` still recreates it | –         | –                 |
 | File changes again between write and registration                    | Absorbed into the baseline, as today (see 4.3)                                          | available | created / updated |
 | `write_file` rewrites identical content                              | Handled like any other write (no content comparison)                                    | available | created / updated |
 | True no-op edit / failed write                                       | No candidate                                                                            | –         | –                 |
 | User or other means modify the file (including agent shell commands) | Detected on lazy refresh                                                                | changed   | None (as today)   |
 | File deleted                                                         | Auto-recorded artifacts are forgotten; explicit ones become missing                     | missing   | removed / none    |
-| `write_file` with `record_as_artifact=false`                         | Blocks creation only; recorded artifacts still sync                                     | –         | –                 |
+| File tool write with `record_as_artifact=false`                      | Blocks creation only; recorded artifacts still sync                                     | –         | –                 |
 
 Semantics: `changed` only means "drifted from the content most recently written by an agent file tool".
 

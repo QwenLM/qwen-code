@@ -3478,6 +3478,34 @@ describe.skipIf(process.platform === 'win32')(
       }
     });
 
+    it.each([
+      ['notes.txt', true, undefined],
+      ['reports/summary.md', false, true],
+    ] as const)(
+      'respects record_as_artifact for %s on write and edit',
+      async (file_path, record_as_artifact, updateOnly) => {
+        const exec = ManagedToolExecutor.forWorkspace(
+          workspace,
+          'session-deliv',
+        );
+        try {
+          const params = { file_path, record_as_artifact };
+          for (const [tool, input] of [
+            ['write_file', { ...params, content: 'first' }],
+            ['edit', { ...params, old_string: 'first', new_string: 'second' }],
+          ] as const) {
+            const result = await exec.execute(ref(tool, input), tool, input);
+            expect(result.executionStatus).toBe('success');
+            const { artifacts } = result;
+            expect(artifacts).toMatchObject([{ workspacePath: file_path }]);
+            expect.soft(artifacts?.[0]?.updateOnly, tool).toBe(updateOnly);
+          }
+        } finally {
+          await exec.close();
+        }
+      },
+    );
+
     it('executes record_artifact, scrubs physical host directory, and enforces containment', async () => {
       await writeFile(path.join(workspace, 'report.csv'), 'a,b\n1,2\n');
       await writeFile(path.join(outside, 'secret.csv'), 'x,y\n9,9\n');
