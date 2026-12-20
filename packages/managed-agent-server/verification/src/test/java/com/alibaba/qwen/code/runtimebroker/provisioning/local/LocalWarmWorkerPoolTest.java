@@ -490,6 +490,83 @@ class LocalWarmWorkerPoolTest {
         assertNoNewChildren(before);
     }
 
+    @DisabledOnOs(OS.WINDOWS)
+    @Test
+    void silentStandbyPipeReadsDoNotStarveVirtualThreadCarriers() throws Exception {
+        String javaBin = ProcessHandle.current().info().command().orElse("java");
+        String classpath = System.getProperty("java.class.path");
+        Set<Long> before = childPids();
+        Process probe = new ProcessBuilder(
+                javaBin,
+                "-Djdk.virtualThreadScheduler.parallelism=2",
+                "-Djdk.virtualThreadScheduler.maxPoolSize=2",
+                "-cp", classpath,
+                CarrierIsolationProbeMain.class.getName())
+                .redirectErrorStream(true)
+                .start();
+        try {
+            String output = new String(probe.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(probe.waitFor(20, TimeUnit.SECONDS), "carrier probe timed out: " + output);
+            assertEquals(0, probe.exitValue(), "carrier probe failed: " + output);
+            assertTrue(output.contains("CARRIER_ISOLATION_OK"), output);
+        } finally {
+            if (probe.isAlive()) {
+                probe.destroyForcibly();
+                probe.waitFor(2, TimeUnit.SECONDS);
+            }
+        }
+        assertNoNewChildren(before);
+    }
+
+    public static final class CarrierIsolationProbeMain {
+        private CarrierIsolationProbeMain() {
+            // Utility entry point for constrained-carrier JVM test.
+        }
+
+        public static void main(String[] args) throws Exception {
+            AtomicBoolean spawnOnPlatformDaemon = new AtomicBoolean(true);
+            LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
+                    () -> {
+                        Thread current = Thread.currentThread();
+                        if (current.isVirtual() || !current.isDaemon()
+                                || !current.getName().startsWith("runtime-warm-pool-")) {
+                            spawnOnPlatformDaemon.set(false);
+                        }
+                        return new ProcessBuilder("/bin/sh", "-c", "exec sleep 60", "--")
+                                .redirectError(ProcessBuilder.Redirect.DISCARD);
+                    },
+                    2, Duration.ofMinutes(5), Duration.ofSeconds(30));
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (ProcessHandle.current().children().count() < 2 && System.nanoTime() < deadline) {
+                    Thread.sleep(20);
+                }
+                Thread.sleep(200);
+                long silentChildren = ProcessHandle.current().children().count();
+                if (silentChildren < 2) {
+                    throw new IllegalStateException("Expected 2 live silent children, got " + silentChildren);
+                }
+                CountDownLatch virtualRan = new CountDownLatch(1);
+                long start = System.nanoTime();
+                Thread unrelatedVirtual = Thread.ofVirtual().name("coordination-probe").start(virtualRan::countDown);
+                boolean completed = virtualRan.await(2, TimeUnit.SECONDS);
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                unrelatedVirtual.join(500);
+                if (!completed) {
+                    throw new IllegalStateException(
+                            "Virtual thread scheduler starved under 2 silent standby pipe reads");
+                }
+                if (!spawnOnPlatformDaemon.get()) {
+                    throw new IllegalStateException("Expected standby spawns to run on daemon platform threads");
+                }
+                System.out.println("CARRIER_ISOLATION_OK silentChildren=" + silentChildren
+                        + " virtualLatencyMs=" + elapsedMs);
+            } finally {
+                pool.close();
+            }
+        }
+    }
+
     private static long countWarnEvents(ListAppender<ILoggingEvent> appender) {
         return appender.list.stream()
                 .filter(event -> event.getLevel() == Level.WARN)

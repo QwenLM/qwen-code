@@ -21,9 +21,11 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
@@ -117,10 +119,13 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         this.standbyTimeout = standbyTimeout;
         this.failureBackoffNanos = failureBackoff.toNanos();
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
-        this.refillExecutor = Executors.newThreadPerTaskExecutor(
-                Thread.ofVirtual().name("runtime-warm-pool-", 0).factory());
-        this.retireExecutor = Executors.newThreadPerTaskExecutor(
-                Thread.ofVirtual().name("runtime-warm-pool-retire-", 0).factory());
+        // Standby handshake reads a blocking pipe (FileInputStream.read) and retirement
+        // calls Process.waitFor; both occupy/pin JDK 21 virtual-thread carriers. Use
+        // bounded daemon platform pools with core timeout so idle pools hold zero threads
+        // and hung workers can never starve unrelated virtual threads.
+        this.refillExecutor = boundedPlatformPool("runtime-warm-pool-", poolSize, poolSize);
+        this.retireExecutor = boundedPlatformPool(
+                "runtime-warm-pool-retire-", poolSize, Math.max(poolSize * 2, 8));
         this.scheduler = Executors.newSingleThreadScheduledExecutor(
                 Thread.ofPlatform().daemon().name("runtime-warm-pool-timer-", 0).factory());
         this.exitHook = new Thread(this::shutdownOnVmExit, "runtime-warm-pool-exit");
@@ -227,8 +232,18 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         shutdown(false);
     }
 
+    private static ExecutorService boundedPlatformPool(String name, int maximum, int queueCapacity) {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                maximum, maximum, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(queueCapacity),
+                Thread.ofPlatform().daemon().name(name, 0).factory(),
+                new ThreadPoolExecutor.AbortPolicy());
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
     private void shutdown(boolean removeHook) {
-        List<Process> toKill = new ArrayList<>();
+        List<Process> toKill;
         ScheduledFuture<?> retryToCancel;
         lifecycle.lock();
         try {
@@ -237,13 +252,7 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
             retryGeneration++;
             retryToCancel = pendingRetry;
             pendingRetry = null;
-            while (!ready.isEmpty()) {
-                toKill.add(ready.pollFirst().process());
-            }
-            toKill.addAll(spawning);
-            spawning.clear();
-            toKill.addAll(retiring);
-            retiring.clear();
+            toKill = drainTrackedProcessesLocked();
         } finally {
             lifecycle.unlock();
         }
@@ -251,22 +260,24 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
             retryToCancel.cancel(false);
         }
         scheduler.shutdownNow();
-        refillExecutor.shutdownNow();
+        List<Runnable> droppedRefills = refillExecutor.shutdownNow();
+        if (!droppedRefills.isEmpty()) {
+            lifecycle.lock();
+            try {
+                inFlight = Math.max(0, inFlight - droppedRefills.size());
+            } finally {
+                lifecycle.unlock();
+            }
+        }
         retireExecutor.shutdownNow();
         terminateProcesses(toKill);
         awaitExecutorTermination(refillExecutor);
         awaitExecutorTermination(retireExecutor);
         awaitExecutorTermination(scheduler);
-        List<Process> stragglers = new ArrayList<>();
+        List<Process> stragglers;
         lifecycle.lock();
         try {
-            while (!ready.isEmpty()) {
-                stragglers.add(ready.pollFirst().process());
-            }
-            stragglers.addAll(spawning);
-            spawning.clear();
-            stragglers.addAll(retiring);
-            retiring.clear();
+            stragglers = drainTrackedProcessesLocked();
         } finally {
             lifecycle.unlock();
         }
@@ -280,6 +291,18 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                 // JVM shutdown is already in progress.
             }
         }
+    }
+
+    private List<Process> drainTrackedProcessesLocked() {
+        List<Process> drained = new ArrayList<>(ready.size() + spawning.size() + retiring.size());
+        while (!ready.isEmpty()) {
+            drained.add(ready.pollFirst().process());
+        }
+        drained.addAll(spawning);
+        spawning.clear();
+        drained.addAll(retiring);
+        retiring.clear();
+        return drained;
     }
 
     private boolean isExpired(WarmWorker worker, long now) {
