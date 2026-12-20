@@ -107,9 +107,34 @@ export function makeApp(
       overrides.afterPersist?.(workspace, scope, key, value);
     },
   );
+  const persistSettings = vi.fn(
+    async (
+      workspace: string,
+      writes: Array<{ scope: SettingScope; key: string; value: unknown }>,
+    ) => {
+      for (const write of writes) {
+        overrides.afterPersist?.(
+          workspace,
+          write.scope,
+          write.key,
+          write.value,
+        );
+      }
+    },
+  );
   const syncImageModel = vi
     .fn()
     .mockResolvedValue({ status: overrides.imageSyncStatus ?? 'applied' });
+  const syncAuxModel = vi.fn(
+    async (
+      key: 'imageModel' | 'fastModel' | 'compactionModel' | 'visionModel',
+      scope: SettingScope,
+      _mode?: 'set' | 'unset',
+    ) => {
+      if (key === 'imageModel') return syncImageModel(scope);
+      return { status: overrides.imageSyncStatus ?? 'applied' };
+    },
+  );
   const updateSessionWorkflow = vi.fn().mockResolvedValue(undefined);
   const broadcastSettingsChanged = vi.fn();
   const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
@@ -173,6 +198,8 @@ export function makeApp(
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
     persistSetting,
+    persistSettings,
+    syncAuxModel,
     syncImageModel,
     updateSessionWorkflow,
     updateSiblingSessionWorkflows,
@@ -188,6 +215,8 @@ export function makeApp(
     mutate,
     strictMutateHits,
     persistSetting,
+    persistSettings,
+    syncAuxModel,
     syncImageModel,
     updateSessionWorkflow,
     updateSiblingSessionWorkflows,

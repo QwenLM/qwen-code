@@ -1612,6 +1612,135 @@ it.each(['failed', 'deferred', 'rejected', 'closed'] as const)(
   },
 );
 
+describe('live-reload auxiliary models (fastModel, compactionModel, visionModel)', () => {
+  it.each([
+    ['fastModel', 'user', 'openai:qwen-turbo'],
+    ['fastModel', 'workspace', 'openai:qwen-turbo'],
+    ['compactionModel', 'user', 'openai:qwen-plus'],
+    ['compactionModel', 'workspace', 'openai:qwen-plus'],
+    ['visionModel', 'user', 'openai:qwen-vl'],
+    ['visionModel', 'workspace', 'openai:qwen-vl'],
+  ] as const)(
+    'syncs %s (%s scope) on POST /workspace/settings after persistence',
+    async (key, scope, value) => {
+      const { app, persistSetting, syncAuxModel } = makeApp();
+      const response = await request(app)
+        .post('/workspace/settings')
+        .send({ scope, key, value });
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ value, requiresRestart: false });
+      expect(syncAuxModel).toHaveBeenCalledWith(
+        key,
+        scope === 'user' ? SettingScope.User : SettingScope.Workspace,
+        'set',
+      );
+      expect(persistSetting.mock.invocationCallOrder[0]).toBeLessThan(
+        syncAuxModel.mock.invocationCallOrder[0]!,
+      );
+    },
+  );
+
+  it.each(['fastModel', 'compactionModel', 'visionModel'] as const)(
+    'marks requiresRestart=true when primary sync fails for %s',
+    async (key) => {
+      const { app } = makeApp({ imageSyncStatus: 'failed' });
+      const response = await request(app)
+        .post('/workspace/settings')
+        .send({ scope: 'workspace', key, value: 'openai:qwen-turbo' });
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ requiresRestart: true });
+    },
+  );
+
+  it.each(['fastModel', 'compactionModel', 'visionModel'] as const)(
+    'reloads only the resolved runtime for qualified %s writes',
+    async (key) => {
+      const { app, reloadModelProviders } = makeQualifiedApp({
+        workspaceCwd: '/selected-workspace',
+      });
+      const response = await request(app)
+        .post('/workspaces/primary/settings')
+        .send({ scope: 'workspace', key, value: 'openai:qwen-turbo' });
+      expect(response.status).toBe(200);
+      expect(response.body.requiresRestart).toBe(false);
+      expect(reloadModelProviders).toHaveBeenCalledExactlyOnceWith({
+        route: `POST /workspaces/:workspace/settings ${key}`,
+        workspaceCwd: '/selected-workspace',
+      });
+    },
+  );
+
+  it('reloads the resolved runtime when POST /workspaces/:workspace/settings/vision-bridge writes visionModel', async () => {
+    const { app, reloadModelProviders } = makeQualifiedApp({
+      workspaceCwd: '/selected-workspace',
+    });
+    const response = await request(app)
+      .post('/workspaces/primary/settings/vision-bridge')
+      .send({ model: 'openai:qwen-vl', timeoutMs: 45_000 });
+    expect(response.status).toBe(200);
+    expect(reloadModelProviders).toHaveBeenCalledExactlyOnceWith({
+      route: 'POST /workspaces/:workspace/settings/vision-bridge visionModel',
+      workspaceCwd: '/selected-workspace',
+    });
+  });
+
+  it('atomically persists companion modelProviders.qwen-subscription when selecting a subscription fastModel', async () => {
+    const subModel = {
+      id: 'qwen-sub-fast',
+      name: 'Sub Fast',
+      subscriptionScenes: ['fast'],
+    };
+    const userSettings = {
+      modelProviders: {
+        'qwen-subscription': [subModel],
+      },
+    };
+    const { app, persistSetting, persistSettings, syncAuxModel } = makeApp();
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: userSettings,
+      user: { settings: userSettings, originalSettings: userSettings },
+      workspace: { settings: {}, originalSettings: {} },
+      forScope: vi.fn((s: SettingScope) => ({
+        settings: s === SettingScope.User ? userSettings : {},
+        originalSettings: s === SettingScope.User ? userSettings : {},
+      })),
+    } as never);
+    const response = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'fastModel',
+      value: 'qwen-sub-fast(qwen-subscription)',
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      key: 'fastModel',
+      scope: 'user',
+      value: expect.stringMatching(/^qwen-subscription:qwen-sub-fast\0/),
+      requiresRestart: false,
+    });
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect(persistSettings).toHaveBeenCalledExactlyOnceWith(
+      '/workspace',
+      [
+        expect.objectContaining({
+          scope: SettingScope.User,
+          key: 'modelProviders.qwen-subscription',
+        }),
+        {
+          scope: SettingScope.User,
+          key: 'fastModel',
+          value: expect.stringMatching(/^qwen-subscription:qwen-sub-fast\0/),
+        },
+      ],
+      undefined,
+    );
+    expect(syncAuxModel).toHaveBeenCalledWith(
+      'fastModel',
+      SettingScope.User,
+      'set',
+    );
+  });
+});
+
 // The web shell settings panel (`packages/web-shell/client`) hides rows behind
 // the stable public aliases in client/settings.ts, while the served key set
 // drifts whenever the schema gains a showInDialog key — omni.enabled shipped

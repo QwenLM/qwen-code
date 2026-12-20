@@ -1159,16 +1159,30 @@ describe('Session', () => {
   });
 
   it('reloads model providers from the session-owned settings', async () => {
+    const setFastModel = vi.fn();
+    const setCompactionModel = vi.fn();
+    const setVisionModel = vi.fn();
+    Object.assign(mockConfig, {
+      setFastModel,
+      setCompactionModel,
+      setVisionModel,
+    });
     const modelProviders = {
       idealab: [{ id: 'qwen3', baseUrl: 'https://idealab.example/v1' }],
     };
     Object.assign(mockSettings.merged, {
       modelProviders,
       providerProtocol: { idealab: 'openai' },
+      fastModel: 'openai:qwen-turbo',
+      compactionModel: 'openai:qwen-plus',
+      visionModel: 'openai:qwen-vl',
       imageModel: 'openai:image-01\0https://images.example/v1',
     });
 
     await session.reloadModelProvidersFromDisk();
+    expect(setFastModel).toHaveBeenCalledWith('openai:qwen-turbo');
+    expect(setCompactionModel).toHaveBeenCalledWith('openai:qwen-plus');
+    expect(setVisionModel).toHaveBeenCalledWith('openai:qwen-vl');
     expect(mockConfig.setImageModel).toHaveBeenCalledWith(
       'openai:image-01\0https://images.example/v1',
     );

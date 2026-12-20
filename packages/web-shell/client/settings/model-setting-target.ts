@@ -134,14 +134,14 @@ export function readCurrentModelSettings(params: {
       ? resolveVisionModelForPicker(visionRaw.trim(), pickerModels)
       : undefined;
 
-  const fastRaw = readScopedModelSetting(baseSource, scope, 'fastModel');
+  const fastRaw = readScopedModelSetting(visionSource, scope, 'fastModel');
   const currentFastModel =
     typeof fastRaw === 'string' && fastRaw.trim()
       ? resolveFastModelForPicker(fastRaw.trim(), pickerModels)
       : undefined;
 
   const compactionRaw = readScopedModelSetting(
-    baseSource,
+    visionSource,
     scope,
     'compactionModel',
   );
@@ -419,35 +419,88 @@ export type AuxSlashModelAction =
       kind: 'open-picker';
       mode: 'fast' | 'compaction';
       settingKey: 'fastModel' | 'compactionModel';
+      scope: 'workspace' | 'user';
     }
-  | { kind: 'submit-prompt'; mode: 'fast' | 'compaction' };
+  | {
+      kind: 'set';
+      mode: 'fast' | 'compaction';
+      settingKey: 'fastModel' | 'compactionModel';
+      scope: 'workspace' | 'user';
+      modelId: string;
+    }
+  | {
+      kind: 'unset';
+      mode: 'fast' | 'compaction';
+      settingKey: 'fastModel' | 'compactionModel';
+      scope: 'workspace' | 'user';
+    }
+  | {
+      kind: 'invalid-option';
+      option: string;
+    };
 
 export function matchAuxSlashModelCommand(
   modelArg: string,
 ): AuxSlashModelAction | null {
-  if (modelArg === '--fast') {
-    return { kind: 'open-picker', mode: 'fast', settingKey: 'fastModel' };
-  }
-  if (modelArg === '--compaction') {
-    return {
-      kind: 'open-picker',
-      mode: 'compaction',
-      settingKey: 'compactionModel',
-    };
-  }
-  if (
-    /^--fast\s/.test(modelArg) ||
-    /^(?:--global|--project)\s+--fast(?:\s|$)/.test(modelArg)
+  const tokens = modelArg.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+
+  let mode: 'fast' | 'compaction' | undefined;
+  if (tokens[0] === '--fast') mode = 'fast';
+  else if (tokens[0] === '--compaction') mode = 'compaction';
+  else if (
+    (tokens[0] === '--global' || tokens[0] === '--project') &&
+    (tokens[1] === '--fast' || tokens[1] === '--compaction')
   ) {
-    return { kind: 'submit-prompt', mode: 'fast' };
+    mode = tokens[1] === '--fast' ? 'fast' : 'compaction';
   }
-  if (
-    /^--compaction\s/.test(modelArg) ||
-    /^(?:--global|--project)\s+--compaction(?:\s|$)/.test(modelArg)
-  ) {
-    return { kind: 'submit-prompt', mode: 'compaction' };
+  if (!mode) return null;
+
+  const settingKey = mode === 'fast' ? 'fastModel' : 'compactionModel';
+  let sawProject = false;
+  let sawGlobal = false;
+  let sawMode = false;
+  const positional: string[] = [];
+
+  for (const token of tokens) {
+    if (token === '--fast' || token === '--compaction') {
+      const tokenMode = token === '--fast' ? 'fast' : 'compaction';
+      if (sawMode || tokenMode !== mode) {
+        return { kind: 'invalid-option', option: token };
+      }
+      sawMode = true;
+      continue;
+    }
+    if (token === '--project') {
+      sawProject = true;
+      continue;
+    }
+    if (token === '--global') {
+      sawGlobal = true;
+      continue;
+    }
+    if (token.startsWith('--')) {
+      return { kind: 'invalid-option', option: token };
+    }
+    positional.push(token);
   }
-  return null;
+
+  if (sawProject && sawGlobal) {
+    return { kind: 'invalid-option', option: '--project/--global' };
+  }
+  if (positional.length > 1) {
+    return { kind: 'invalid-option', option: positional[1]! };
+  }
+
+  const scope: 'workspace' | 'user' = sawGlobal ? 'user' : 'workspace';
+  const modelSpec = positional[0];
+  if (!modelSpec) {
+    return { kind: 'open-picker', mode, settingKey, scope };
+  }
+  if (modelSpec === 'clear') {
+    return { kind: 'unset', mode, settingKey, scope };
+  }
+  return { kind: 'set', mode, settingKey, scope, modelId: modelSpec };
 }
 
 export function unsetModelSettingForTarget(params: {
@@ -489,6 +542,36 @@ export function writeModelSettingForTarget(params: {
       .setWorkspaceSetting('workspace', key, value);
   }
   return fallbackWrite(scope, key, value);
+}
+
+export function runAuxModelSettingWrite(params: {
+  mode: 'fast' | 'compaction';
+  write: Promise<DaemonSettingUpdateResult>;
+  isOwnerCurrent: () => boolean;
+  onRequiresRestart: () => void;
+  reload: () => Promise<unknown>;
+  onError: (error: unknown) => void;
+}): void {
+  const { mode, write, isOwnerCurrent, onRequiresRestart, reload, onError } =
+    params;
+  const label = mode === 'fast' ? 'fast model' : 'compaction model';
+  void write
+    .then((result) => {
+      if (isOwnerCurrent() && result?.requiresRestart) {
+        onRequiresRestart();
+      }
+      void reload().catch((error: unknown) => {
+        console.warn(
+          `[web-shell] failed to reload settings after ${label} save`,
+          error,
+        );
+      });
+    })
+    .catch((error: unknown) => {
+      if (isOwnerCurrent()) {
+        onError(error);
+      }
+    });
 }
 
 export async function reloadModelSettingsAfterWrite(params: {

@@ -7,7 +7,6 @@
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
-import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
   getOperatorTrustSettings,
@@ -72,10 +71,10 @@ import {
   type WorkspaceSettingsWrite,
 } from '../workspace-service/types.js';
 import {
-  ACP_ROUTE_ID_PREFIX,
-  parseAcpModelOption,
-  resolveAcpFastModelSelector,
-} from '@qwen-code/serve/support/utils/acpModelUtils.js';
+  isLiveReloadAuxModelKey,
+  resolveAuxModelSettingWrites,
+  type LiveReloadAuxModelKey,
+} from '../aux-model-setting-write.js';
 import {
   AUTOFIX_PR_OPERATOR_SETTING_KEYS,
   isAutofixPrOperatorSettingKey,
@@ -554,43 +553,26 @@ const SCOPE_MAP: Record<string, SettingScope> = {
   workspace: SettingScope.Workspace,
 };
 
-export function prepareSettingWrite(
+export function prepareSettingWrites(
   workspace: string,
   scope: SettingScope,
   key: string,
   value: unknown,
   mcpServerMutation?: McpServerSettingMutation,
   workspaceTrusted = true,
-): { persistedValue: unknown; publicValue: unknown } {
+): {
+  persistedValue: unknown;
+  publicValue: unknown;
+  companionWrites: WorkspaceSettingsWrite[];
+} {
   if (key !== 'mcpServers') {
-    let persistedValue = value;
-    if (
-      (key === 'fastModel' || key === 'compactionModel') &&
-      typeof value === 'string' &&
-      (value.startsWith(ACP_ROUTE_ID_PREFIX) ||
-        parseAcpModelOption(value).authType)
-    ) {
-      const { merged } = loadSettings(workspace, {
-        skipLoadEnvironment: true,
-        skipWorkspaceSettings: !workspaceTrusted,
-        workspaceTrusted,
-      });
-      const models = new ModelsConfig({
-        modelProvidersConfig: merged.modelProviders,
-        providerProtocolConfig: merged.providerProtocol,
-      });
-      persistedValue = resolveAcpFastModelSelector(
-        value,
-        models.getAllConfiguredModels(),
-      );
-      if (persistedValue === null) {
-        throw new Error(
-          key === 'compactionModel'
-            ? 'Compaction model ACP route is unavailable'
-            : 'Fast model ACP route is unavailable',
-        );
-      }
-    }
+    const { persistedValue, companionWrites } = resolveAuxModelSettingWrites({
+      workspace,
+      scope,
+      key,
+      value,
+      workspaceTrusted,
+    });
     return {
       persistedValue,
       // Aux-model selectors persist with their endpoint suffix (runtime
@@ -600,6 +582,7 @@ export function prepareSettingWrite(
         typeof persistedValue === 'string' && isAuxModelSelectorSettingKey(key)
           ? publicAuxModelSelectorValue(persistedValue)
           : persistedValue,
+      companionWrites,
     };
   }
   const existing =
@@ -622,7 +605,27 @@ export function prepareSettingWrite(
   return {
     persistedValue,
     publicValue: redactMcpServersSetting(persistedValue),
+    companionWrites: [],
   };
+}
+
+export function prepareSettingWrite(
+  workspace: string,
+  scope: SettingScope,
+  key: string,
+  value: unknown,
+  mcpServerMutation?: McpServerSettingMutation,
+  workspaceTrusted = true,
+): { persistedValue: unknown; publicValue: unknown } {
+  const { persistedValue, publicValue } = prepareSettingWrites(
+    workspace,
+    scope,
+    key,
+    value,
+    mcpServerMutation,
+    workspaceTrusted,
+  );
+  return { persistedValue, publicValue };
 }
 
 function parseMcpServerMutation(
@@ -690,7 +693,7 @@ function settingUpdateResponse(params: {
     requiresRestart: boolean;
     restartCheckCoversAllWorkspaces?: boolean;
   };
-  imageSyncFailed: boolean;
+  auxSyncFailed: boolean;
 }): DaemonSettingUpdateResult {
   const {
     key,
@@ -699,7 +702,7 @@ function settingUpdateResponse(params: {
     publicValue,
     def,
     generatedUiReload,
-    imageSyncFailed,
+    auxSyncFailed,
   } = params;
   return {
     key,
@@ -707,10 +710,61 @@ function settingUpdateResponse(params: {
     ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
     requiresRestart:
       (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
-      imageSyncFailed,
+      auxSyncFailed,
     restartCheckCoversAllWorkspaces:
       generatedUiReload?.restartCheckCoversAllWorkspaces,
   };
+}
+
+async function persistSettingWithCompanions(params: {
+  workspace: string;
+  scope: SettingScope;
+  key: string;
+  value: unknown;
+  companionWrites: readonly WorkspaceSettingsWrite[];
+  persistSetting: WorkspaceSettingsRouteDeps['persistSetting'];
+  persistSettings?: WorkspaceSettingsRouteDeps['persistSettings'];
+  assertGenerationOpen?: () => void;
+}): Promise<void> {
+  const {
+    workspace,
+    scope,
+    key,
+    value,
+    companionWrites,
+    persistSetting,
+    persistSettings,
+    assertGenerationOpen,
+  } = params;
+  if (companionWrites.length > 0) {
+    const writes: WorkspaceSettingsWrite[] = [
+      ...companionWrites,
+      { scope, key, value },
+    ];
+    if (persistSettings) {
+      await persistSettings(workspace, writes, assertGenerationOpen);
+      return;
+    }
+    for (const write of writes) {
+      if (assertGenerationOpen) {
+        await persistSetting(
+          workspace,
+          write.scope,
+          write.key,
+          write.value,
+          assertGenerationOpen,
+        );
+      } else {
+        await persistSetting(workspace, write.scope, write.key, write.value);
+      }
+    }
+    return;
+  }
+  if (assertGenerationOpen) {
+    await persistSetting(workspace, scope, key, value, assertGenerationOpen);
+  } else {
+    await persistSetting(workspace, scope, key, value);
+  }
 }
 
 export async function withMcpServerMutationLock<T>(
@@ -848,6 +902,16 @@ export interface WorkspaceSettingsRouteDeps {
     value: unknown,
     assertGenerationOpen?: () => void,
   ) => Promise<void>;
+  persistSettings?: (
+    workspace: string,
+    writes: WorkspaceSettingsWrite[],
+    assertGenerationOpen?: () => void,
+  ) => Promise<void>;
+  syncAuxModel?: (
+    key: LiveReloadAuxModelKey,
+    scope: SettingScope,
+    mode?: 'set' | 'unset',
+  ) => Promise<{ status: 'applied' | 'deferred' | 'failed' }>;
   syncImageModel?: (
     scope: SettingScope,
   ) => Promise<{ status: 'applied' | 'deferred' | 'failed' }>;
@@ -1147,8 +1211,9 @@ export function registerWorkspaceSettingsRoutes(
         try {
           const persist = async () => {
             let persistedValue: unknown;
+            let companionWrites: WorkspaceSettingsWrite[] = [];
             if (effectiveMode === 'set') {
-              const prepared = prepareSettingWrite(
+              const prepared = prepareSettingWrites(
                 boundWorkspace,
                 settingScope,
                 key,
@@ -1158,26 +1223,23 @@ export function registerWorkspaceSettingsRoutes(
               );
               publicValue = prepared.publicValue;
               persistedValue = prepared.persistedValue;
+              companionWrites = prepared.companionWrites;
             } else {
               publicValue = undefined;
               persistedValue = undefined;
             }
-            if (deps.captureGenerationAssertion) {
-              await persistSetting(
-                boundWorkspace,
-                settingScope,
-                key,
-                persistedValue,
-                assertGenerationOpen,
-              );
-            } else {
-              await persistSetting(
-                boundWorkspace,
-                settingScope,
-                key,
-                persistedValue,
-              );
-            }
+            await persistSettingWithCompanions({
+              workspace: boundWorkspace,
+              scope: settingScope,
+              key,
+              value: persistedValue,
+              companionWrites,
+              persistSetting,
+              persistSettings: deps.persistSettings,
+              ...(deps.captureGenerationAssertion
+                ? { assertGenerationOpen }
+                : {}),
+            });
           };
           if (needsMcpServerMutationLock(mcpServerMutation, mode, key)) {
             await withMcpServerMutationLock(
@@ -1189,7 +1251,11 @@ export function registerWorkspaceSettingsRoutes(
             await persist();
           }
         } catch (err) {
-          if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
+          const cause =
+            err instanceof WorkspaceSettingsPartialPersistError
+              ? err.cause
+              : err;
+          if (sendGenerationClosedError(res, cause)) return 'unchanged_failure';
           writeStderrLine(
             `qwen serve: ${routeLabel} persist error (key=${key}, scope=${scope}, workspace=${boundWorkspace}): ${
               err instanceof Error ? err.message : String(err)
@@ -1336,15 +1402,18 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
-    let imageSyncFailed = false;
-    if (key === 'imageModel') {
+    let auxSyncFailed = false;
+    if (isLiveReloadAuxModelKey(key)) {
+      const syncFn = deps.syncAuxModel
+        ? () => deps.syncAuxModel!(key, settingScope, effectiveMode)
+        : key === 'imageModel' && deps.syncImageModel
+          ? () => deps.syncImageModel!(settingScope)
+          : undefined;
       try {
-        imageSyncFailed =
-          !deps.syncImageModel ||
-          (await deps.syncImageModel(settingScope)).status === 'failed';
+        auxSyncFailed = !syncFn || (await syncFn()).status === 'failed';
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
-        imageSyncFailed = true;
+        auxSyncFailed = true;
       }
       try {
         assertGenerationOpen();
@@ -1361,7 +1430,7 @@ export function registerWorkspaceSettingsRoutes(
         publicValue,
         def,
         generatedUiReload,
-        imageSyncFailed,
+        auxSyncFailed,
       }),
     );
   };
@@ -1397,15 +1466,10 @@ export function registerWorkspaceQualifiedSettingsRoutes(
   app: Application,
   deps: Pick<
     WorkspaceSettingsRouteDeps,
-    'mutate' | 'safeBody' | 'persistSetting'
+    'mutate' | 'safeBody' | 'persistSetting' | 'persistSettings'
   > & {
     workspaceRegistry: WorkspaceRegistry;
     invalidateServeFeaturesCache: () => void;
-    persistSettings?: (
-      workspace: string,
-      writes: WorkspaceSettingsWrite[],
-      assertGenerationOpen: () => void,
-    ) => Promise<void>;
   },
 ): void {
   const allowedKeys = getAllowedKeys(false);
@@ -1599,8 +1663,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         try {
           const persist = async () => {
             let persistedValue: unknown;
+            let companionWrites: WorkspaceSettingsWrite[] = [];
             if (effectiveMode === 'set') {
-              const prepared = prepareSettingWrite(
+              const prepared = prepareSettingWrites(
                 runtime.workspaceCwd,
                 settingScope,
                 key,
@@ -1610,17 +1675,21 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               );
               publicValue = prepared.publicValue;
               persistedValue = prepared.persistedValue;
+              companionWrites = prepared.companionWrites;
             } else {
               publicValue = undefined;
               persistedValue = undefined;
             }
-            await deps.persistSetting(
-              runtime.workspaceCwd,
-              settingScope,
+            await persistSettingWithCompanions({
+              workspace: runtime.workspaceCwd,
+              scope: settingScope,
               key,
-              persistedValue,
+              value: persistedValue,
+              companionWrites,
+              persistSetting: deps.persistSetting,
+              persistSettings: deps.persistSettings,
               assertGenerationOpen,
-            );
+            });
           };
           if (needsMcpServerMutationLock(mcpServerMutation, mode, key)) {
             await withMcpServerMutationLock(
@@ -1632,7 +1701,11 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             await persist();
           }
         } catch (err) {
-          if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
+          const cause =
+            err instanceof WorkspaceSettingsPartialPersistError
+              ? err.cause
+              : err;
+          if (sendGenerationClosedError(res, cause)) return 'unchanged_failure';
           writeStderrLine(
             `qwen serve: ${routeLabel} persist error (key=${key}, scope=${scope}, workspace=${runtime.workspaceCwd}): ${
               err instanceof Error ? err.message : String(err)
@@ -1736,19 +1809,19 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         }
       }
     }
-    let imageSyncFailed = false;
-    if (key === 'imageModel') {
+    let auxSyncFailed = false;
+    if (isLiveReloadAuxModelKey(key)) {
       try {
-        imageSyncFailed =
+        auxSyncFailed =
           (
             await runtime.workspaceService.reloadModelProviders({
-              route: `${routeLabel} imageModel`,
+              route: `${routeLabel} ${key}`,
               workspaceCwd: runtime.workspaceCwd,
             })
           ).status === 'failed';
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
-        imageSyncFailed = true;
+        auxSyncFailed = true;
       }
       try {
         assertGenerationOpen();
@@ -1765,7 +1838,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         publicValue,
         def,
         generatedUiReload,
-        imageSyncFailed,
+        auxSyncFailed,
       }),
     );
   };
@@ -1862,11 +1935,32 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           ...(clientId ? { originatorClientId: clientId } : {}),
         });
       }
+      let visionSyncFailed = false;
+      try {
+        visionSyncFailed =
+          (
+            await runtime.workspaceService.reloadModelProviders({
+              route:
+                'POST /workspaces/:workspace/settings/vision-bridge visionModel',
+              workspaceCwd: runtime.workspaceCwd,
+            })
+          ).status === 'failed';
+      } catch (error) {
+        if (sendGenerationClosedError(res, error)) return;
+        visionSyncFailed = true;
+      }
+      try {
+        assertGenerationOpen();
+      } catch (error) {
+        if (sendGenerationClosedError(res, error)) return;
+        throw error;
+      }
       res.status(200).json({
         key: 'visionBridgeTimeoutMs',
         scope: 'workspace',
         value: timeoutMs,
-        requiresRestart: schema.visionBridgeTimeoutMs.requiresRestart,
+        requiresRestart:
+          schema.visionBridgeTimeoutMs.requiresRestart || visionSyncFailed,
       });
     },
   );

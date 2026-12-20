@@ -647,6 +647,7 @@ import {
   matchAuxSlashModelCommand,
   readCurrentModelSettings,
   reloadModelSettingsAfterWrite,
+  runAuxModelSettingWrite,
   settingsKeyToModelDialogMode,
   unsetModelSettingForTarget,
   writeModelSettingForTarget,
@@ -16922,10 +16923,22 @@ export function App({
     if (mainView !== 'split' && mainVoiceTarget?.route === 'legacy-primary') {
       return workspaceSettings;
     }
+    const stripPrimaryAuxModels =
+      mainView !== 'split' &&
+      !sessionIsStandalone &&
+      mainVoiceTarget?.route === 'workspace-qualified';
+    const qualifiedAuxOverrides = stripPrimaryAuxModels
+      ? (qualifiedWorkspaceSettings?.settings.filter(
+          (setting) =>
+            setting.key === 'fastModel' || setting.key === 'compactionModel',
+        ) ?? [])
+      : [];
     const replaceRecapSetting = recapUsesUserSetting || !!qualifiedRecapSetting;
     const settings = workspaceSettings.filter(
       (setting) =>
         setting.key !== 'voiceModel' &&
+        (!stripPrimaryAuxModels ||
+          (setting.key !== 'fastModel' && setting.key !== 'compactionModel')) &&
         (setting.key !== SESSION_RECAP_SETTING_KEY || !replaceRecapSetting) &&
         (setting.key !== 'imageModel' || sessionIsStandalone) &&
         (!isVisionBridgeSetting(setting.key) ||
@@ -16954,6 +16967,7 @@ export function App({
       settings.push(qualifiedVoiceSetting);
     }
     settings.push(
+      ...qualifiedAuxOverrides,
       ...(qualifiedWorkspaceSettings?.settings.filter(
         (setting) =>
           isVisionBridgeSetting(setting.key) || setting.key === 'imageModel',
@@ -23293,9 +23307,17 @@ export function App({
               return true;
             }
             const auxSlashAction = matchAuxSlashModelCommand(modelArg);
+            if (auxSlashAction?.kind === 'invalid-option') {
+              pushToast(
+                'error',
+                t('model.invalidOption', { option: auxSlashAction.option }),
+              );
+              return true;
+            }
             if (
               !workspaceContextActive &&
-              (auxSlashAction !== null ||
+              ((auxSlashAction !== null &&
+                auxSlashAction.scope === 'workspace') ||
                 /^(?:--voice|--vision)(?:\s|$)/.test(modelArg))
             ) {
               pushToast('info', t('session.workspaceActionUnavailable'));
@@ -23305,17 +23327,51 @@ export function App({
               if (settingsDialogKeyRef.current === auxSlashAction.settingKey) {
                 settingsDialogKeyRef.current = undefined;
               }
+              setModelSettingScope(auxSlashAction.scope);
+              setModelSettingWorkspaceCwd(undefined);
               setModelDialogMode(auxSlashAction.mode);
               return true;
             }
-            if (auxSlashAction?.kind === 'submit-prompt') {
-              if (commandBlocked) return enqueueBlockedCommand(text);
-              return submitPromptFromEditor(
-                text,
-                images,
-                files,
-                `Failed to send /model --${auxSlashAction.mode}`,
+            if (
+              auxSlashAction?.kind === 'set' ||
+              auxSlashAction?.kind === 'unset'
+            ) {
+              if (!projectFeaturesAvailable) {
+                pushToast('info', t('session.workspaceActionUnavailable'));
+                return true;
+              }
+              const owner = sessionOwnerGuard.capture();
+              const title = t(
+                auxSlashAction.mode === 'fast'
+                  ? 'model.setFast'
+                  : 'model.setCompaction',
               );
+              runAuxModelSettingWrite({
+                mode: auxSlashAction.mode,
+                write:
+                  auxSlashAction.kind === 'unset'
+                    ? unsetTargetedSettingValue(
+                        auxSlashAction.scope,
+                        auxSlashAction.settingKey,
+                      )
+                    : writeModelSetting(
+                        auxSlashAction.scope,
+                        auxSlashAction.settingKey,
+                        auxSlashAction.modelId,
+                      ),
+                isOwnerCurrent: () => owner.isCurrent(),
+                onRequiresRestart: () =>
+                  store.dispatch([
+                    {
+                      type: 'status',
+                      promptId: `local-command:${randomUUID()}`,
+                      text: t('settings.requiresRestart'),
+                    },
+                  ]),
+                reload: reloadTargetedWorkspaceSettings,
+                onError: (error) => reportError(error, title),
+              });
+              return true;
             }
             if (modelArg === '--voice') {
               if (echoOrDeferLocalCommand(text, images)) return true;
@@ -24353,10 +24409,13 @@ export function App({
       openVoiceModelPicker,
       writeVoiceModelForTarget,
       writeModelSetting,
+      unsetTargetedSettingValue,
+      projectFeaturesAvailable,
       mainVoiceTarget,
       mainVoiceTargetRef,
       voiceFeaturesRef,
       reloadQualifiedWorkspaceSettings,
+      reloadTargetedWorkspaceSettings,
       showContextUsage,
       resolvedBackendCaps,
       backendCompressContext,
@@ -25754,7 +25813,6 @@ export function App({
   const handleAuxCommandModelSelect = useCallback(
     (kind: 'fast' | 'compaction', modelId: string) => {
       const settingKey = kind === 'fast' ? 'fastModel' : 'compactionModel';
-      const label = kind === 'fast' ? 'fast model' : 'compaction model';
       const pickerModels =
         kind === 'fast' ? fastPickerModels : compactionPickerModels;
       if (
@@ -25763,91 +25821,59 @@ export function App({
           pickerModels.some((m) => m.id === modelId && m.disabled))
       )
         return;
-      if (
-        !workspaceContextActive ||
-        (modelSettingWorkspaceCwd && modelSettingScope === 'workspace')
-      ) {
-        const write =
-          kind === 'compaction' && modelId === ''
+      const owner = sessionOwnerGuard.capture();
+      runAuxModelSettingWrite({
+        mode: kind,
+        write:
+          modelId === ''
             ? unsetModelSettingForTarget({
                 client: workspace.client,
                 scope: modelSettingScope,
                 key: settingKey,
                 targetWorkspaceCwd: modelSettingWorkspaceCwd,
-                fallbackUnset: unsetWorkspaceSetting,
+                fallbackUnset: unsetTargetedSettingValue,
               })
-            : writeScopedModelSetting(settingKey, modelId);
-        void write
-          .then(() => {
-            void reloadAfterModelWrite().catch((error: unknown) => {
-              console.warn(
-                `[web-shell] failed to reload settings after ${label} save`,
-                error,
-              );
-            });
-          })
-          .catch((error: unknown) =>
-            reportError(error, `Failed to switch ${label}`),
-          );
-        return;
-      }
-      if (
-        streamingState !== 'idle' ||
-        sessionHasActivePromptRef.current ||
-        isGoalGateBlocked()
-      ) {
-        blockCommand();
-        return;
-      }
-      // Close the panel before sending: `/model --fast` and `/model --compaction`
-      // run a real turn whose response lands in the message list.
-      closePanel();
-      const scopeFlag =
-        modelSettingScope === 'user' ? ' --global' : ' --project';
-      const command =
-        kind === 'compaction' && modelId === ''
-          ? `/model --compaction clear${scopeFlag}`
-          : `/model --${kind} ${modelId}${scopeFlag}`;
-      const owner = { current: sessionOwnerGuard.capture() };
-      sendPrompt(command, undefined, undefined, {
-        ownerRef: owner,
-        suppressSessionTitle: true,
-        suppressInputHistory: true,
-      })
-        .then(() => {
-          if (!owner.current.isCurrent()) return;
-          reloadWorkspaceSettings().catch((err: unknown) => {
-            console.warn(
-              `[web-shell] failed to reload workspace settings after ${label} switch`,
-              err,
-            );
-          });
-        })
-        .catch((error: unknown) => {
-          if (!owner.current.isCurrent()) return;
-          reportError(error, `Failed to switch ${label}`);
-        });
+            : writeScopedModelSetting(settingKey, modelId, (scope, key, val) =>
+                writeModelSetting(
+                  scope,
+                  key as 'fastModel' | 'compactionModel',
+                  val,
+                ),
+              ),
+        isOwnerCurrent: () => owner.isCurrent(),
+        onRequiresRestart: () =>
+          store.dispatch([
+            {
+              type: 'status',
+              promptId: `local-command:${randomUUID()}`,
+              text: t('settings.requiresRestart'),
+            },
+          ]),
+        reload: () => reloadAfterModelWrite(reloadTargetedWorkspaceSettings),
+        onError: (error) =>
+          reportError(
+            error,
+            t(kind === 'fast' ? 'model.setFast' : 'model.setCompaction'),
+          ),
+      });
     },
     [
-      blockCommand,
-      closePanel,
       compactionPickerModels,
       fastPickerModels,
-      sendPrompt,
-      streamingState,
-      reportError,
-      reloadWorkspaceSettings,
-      reloadAfterModelWrite,
       modelSettingScope,
       modelSettingWorkspaceCwd,
+      projectFeaturesAvailable,
+      reloadAfterModelWrite,
+      reloadTargetedWorkspaceSettings,
+      reportError,
       scopedCatalogActive,
       sessionOwnerGuard,
-      isGoalGateBlocked,
-      projectFeaturesAvailable,
-      unsetWorkspaceSetting,
+      store,
+      t,
+      unsetTargetedSettingValue,
       workspace.client,
+      writeModelSetting,
       writeScopedModelSetting,
-      workspaceContextActive,
     ],
   );
 

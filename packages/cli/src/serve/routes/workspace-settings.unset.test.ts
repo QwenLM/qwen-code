@@ -768,7 +768,47 @@ describe('DELETE /workspaces/:workspace/settings', () => {
       type: 'settings_changed',
       data: { key: 'imageModel', value: undefined, scope: 'workspace' },
     });
+
+    for (const auxKey of ['fastModel', 'compactionModel', 'visionModel']) {
+      reloadModelProviders.mockClear();
+      const auxRes = await request(app).delete(
+        `/workspaces/secondary/settings?scope=workspace&key=${auxKey}`,
+      );
+      expect(auxRes.status).toBe(200);
+      expect(auxRes.body).toEqual({
+        key: auxKey,
+        scope: 'workspace',
+        unset: true,
+        requiresRestart: false,
+      });
+      expect(reloadModelProviders).toHaveBeenCalledExactlyOnceWith({
+        route: `DELETE /workspaces/:workspace/settings ${auxKey}`,
+        workspaceCwd: '/selected-workspace',
+      });
+    }
   });
+
+  it.each(['fastModel', 'compactionModel', 'visionModel'] as const)(
+    'syncs %s on primary DELETE /workspace/settings and surfaces requiresRestart on sync failure',
+    async (auxKey) => {
+      const { app, syncAuxModel } = makeApp({ imageSyncStatus: 'failed' });
+      const res = await request(app).delete(
+        `/workspace/settings?scope=user&key=${auxKey}`,
+      );
+      expect(res.status).toBe(200);
+      expect(syncAuxModel).toHaveBeenCalledWith(
+        auxKey,
+        SettingScope.User,
+        'unset',
+      );
+      expect(res.body).toMatchObject({
+        key: auxKey,
+        scope: 'user',
+        unset: true,
+        requiresRestart: true,
+      });
+    },
+  );
 
   it('serializes qualified DELETE mcpServers with concurrent same-scope POST writes', async () => {
     const wsSettings = { mcpServers: { existing: { command: 'node' } } };

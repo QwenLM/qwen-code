@@ -11,10 +11,13 @@ import {
   mockConnection,
   mockSessionActions,
   mockWorkspace,
+  qualifiedSetWorkspaceSetting,
+  qualifiedUnsetWorkspaceSetting,
   renderApp,
   secondarySettingsReload,
   settingsReload,
   settingsSetValue,
+  settingsUnsetValue,
   testState,
 } from './test/app-fixture';
 import { describe, expect, it, vi } from 'vitest';
@@ -37,10 +40,21 @@ function makeCompactionSetting(
 }
 
 describe('App compactionModel settings and /model --compaction', () => {
-  it('opens the compaction model picker for /model --compaction without switching the main model', async () => {
+  const setupPrimaryWorkspace = () => {
     mockWorkspace.workspaceCwd = '/work/primary';
     mockConnection.workspaceCwd = '/work/primary';
     mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/primary' };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/work/primary',
+      features: ['workspace_settings', 'workspace_qualified_rest_core'],
+      workspaces: [
+        { id: 'primary', cwd: '/work/primary', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+  };
+
+  it('opens the compaction model picker for /model --compaction and persists via REST without sending a prompt', async () => {
+    setupPrimaryWorkspace();
     mockConnection.models = [
       { id: 'qwen-plus(openai)', baseModelId: 'qwen-plus', authType: 'openai' },
       {
@@ -78,42 +92,102 @@ describe('App compactionModel settings and /model --compaction', () => {
     });
     await flush();
 
-    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
-      '/model --compaction qwen-plus(openai) --project',
-      expect.objectContaining({
-        suppressInputHistory: true,
-      }),
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'compactionModel',
+      'qwen-plus(openai)',
     );
     expect(settingsReload).toHaveBeenCalled();
   });
 
-  it('forwards parameterized /model --compaction invocations to ACP instead of setModel', async () => {
+  it('persists parameterized /model --compaction and /model --fast commands via REST without sending chat turns', async () => {
+    setupPrimaryWorkspace();
+    const { container } = renderApp();
+    await flush();
+
+    testState.prompt = '/model --compaction openai:qwen-plus';
+    await clickSubmit(container);
+    await flush();
+    expect(settingsSetValue).toHaveBeenLastCalledWith(
+      'workspace',
+      'compactionModel',
+      'openai:qwen-plus',
+    );
+
+    testState.prompt = '/model --compaction clear';
+    await clickSubmit(container);
+    await flush();
+    expect(settingsUnsetValue).toHaveBeenLastCalledWith(
+      'workspace',
+      'compactionModel',
+    );
+
+    testState.prompt = '/model --global --compaction qwen-plus';
+    await clickSubmit(container);
+    await flush();
+    expect(settingsSetValue).toHaveBeenLastCalledWith(
+      'user',
+      'compactionModel',
+      'qwen-plus',
+    );
+
+    testState.prompt = '/model --fast --global qwen-turbo';
+    await clickSubmit(container);
+    await flush();
+    expect(settingsSetValue).toHaveBeenLastCalledWith(
+      'user',
+      'fastModel',
+      'qwen-turbo',
+    );
+
+    expect(mockSessionActions.setModel).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('routes workspace-scoped /model --fast and --compaction commands to the active secondary workspace runtime', async () => {
     mockWorkspace.workspaceCwd = '/work/primary';
-    mockConnection.workspaceCwd = '/work/primary';
-    mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/primary' };
+    mockConnection.workspaceCwd = '/work/secondary';
+    mockConnection.sessionContext = {
+      kind: 'workspace',
+      cwd: '/work/secondary',
+    };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/work/primary',
+      features: ['workspace_settings', 'workspace_qualified_rest_core'],
+      workspaces: [
+        { id: 'primary', cwd: '/work/primary', primary: true, trusted: true },
+        {
+          id: 'secondary',
+          cwd: '/work/secondary',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
 
     const { container } = renderApp();
     await flush();
 
-    for (const command of [
-      '/model --compaction openai:qwen-plus',
-      '/model --compaction clear',
-      '/model --global --compaction qwen-plus',
-    ]) {
-      mockSessionActions.sendPrompt.mockClear();
-      mockSessionActions.setModel.mockClear();
-      testState.prompt = command;
-      await clickSubmit(container);
-      await flush();
+    testState.prompt = '/model --fast openai:qwen-turbo';
+    await clickSubmit(container);
+    await flush();
+    expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'openai:qwen-turbo',
+    );
+    expect(settingsSetValue).not.toHaveBeenCalled();
 
-      expect(mockSessionActions.setModel).not.toHaveBeenCalled();
-      expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
-        command,
-        expect.objectContaining({
-          submittedPrompt: command,
-        }),
-      );
-    }
+    testState.prompt = '/model --compaction clear';
+    await clickSubmit(container);
+    await flush();
+    expect(qualifiedUnsetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'compactionModel',
+    );
+    expect(settingsUnsetValue).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
   });
 
   it('blocks /model --compaction with a notice when workspace context is unavailable', async () => {
@@ -131,10 +205,8 @@ describe('App compactionModel settings and /model --compaction', () => {
     expect(container.querySelector('[data-testid="model-select"]')).toBeNull();
   });
 
-  it('clears compactionModel via /model --compaction clear --global when Use main model is selected in user scope', async () => {
-    mockWorkspace.workspaceCwd = '/work/primary';
-    mockConnection.workspaceCwd = '/work/primary';
-    mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/primary' };
+  it('unsets compactionModel via REST in user scope when Use main model is selected without closing Settings', async () => {
+    setupPrimaryWorkspace();
     mockConnection.models = [
       { id: 'qwen-plus(openai)', baseModelId: 'qwen-plus', authType: 'openai' },
     ];
@@ -167,7 +239,7 @@ describe('App compactionModel settings and /model --compaction', () => {
     ) as { id: string }[];
     expect(wsOffered.map((m) => m.id)).toEqual(['qwen-plus(openai)']);
 
-    // Reopen in user scope: "Use main model" is offered first and sends clear --global.
+    // Reopen in user scope: "Use main model" is offered first and unsets via REST.
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>(
@@ -195,12 +267,11 @@ describe('App compactionModel settings and /model --compaction', () => {
     });
     await flush();
 
-    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
-      '/model --compaction clear --global',
-      expect.objectContaining({
-        suppressInputHistory: true,
-      }),
-    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(settingsUnsetValue).toHaveBeenCalledWith('user', 'compactionModel');
+    expect(
+      container.querySelector('[data-testid="inline-panel"]'),
+    ).not.toBeNull();
   });
 
   it('writes and unsets compactionModel on a selected secondary workspace without sending chat prompts', async () => {

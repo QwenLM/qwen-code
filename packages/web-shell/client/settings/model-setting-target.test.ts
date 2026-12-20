@@ -209,31 +209,84 @@ describe('model-setting-target compactionModel helpers', () => {
       kind: 'open-picker',
       mode: 'compaction',
       settingKey: 'compactionModel',
+      scope: 'workspace',
     });
     expect(matchAuxSlashModelCommand('--fast')).toEqual({
       kind: 'open-picker',
       mode: 'fast',
       settingKey: 'fastModel',
+      scope: 'workspace',
     });
-    for (const arg of [
-      '--compaction qwen-plus',
-      '--compaction\tclear',
-      '--compaction clear',
-      '--compaction clear --global',
-      '--global --compaction qwen-plus',
-      '--project --compaction',
-    ]) {
-      expect(matchAuxSlashModelCommand(arg)).toEqual({
-        kind: 'submit-prompt',
-        mode: 'compaction',
-      });
-    }
-    for (const arg of ['--fast qwen-turbo', '--global --fast qwen-turbo']) {
-      expect(matchAuxSlashModelCommand(arg)).toEqual({
-        kind: 'submit-prompt',
-        mode: 'fast',
-      });
-    }
+    expect(matchAuxSlashModelCommand('--project --compaction')).toEqual({
+      kind: 'open-picker',
+      mode: 'compaction',
+      settingKey: 'compactionModel',
+      scope: 'workspace',
+    });
+    expect(matchAuxSlashModelCommand('--global --fast')).toEqual({
+      kind: 'open-picker',
+      mode: 'fast',
+      settingKey: 'fastModel',
+      scope: 'user',
+    });
+    expect(matchAuxSlashModelCommand('--compaction qwen-plus')).toEqual({
+      kind: 'set',
+      mode: 'compaction',
+      settingKey: 'compactionModel',
+      scope: 'workspace',
+      modelId: 'qwen-plus',
+    });
+    expect(
+      matchAuxSlashModelCommand('--global --compaction qwen-plus'),
+    ).toEqual({
+      kind: 'set',
+      mode: 'compaction',
+      settingKey: 'compactionModel',
+      scope: 'user',
+      modelId: 'qwen-plus',
+    });
+    expect(matchAuxSlashModelCommand('--compaction\tclear')).toEqual({
+      kind: 'unset',
+      mode: 'compaction',
+      settingKey: 'compactionModel',
+      scope: 'workspace',
+    });
+    expect(matchAuxSlashModelCommand('--compaction clear --global')).toEqual({
+      kind: 'unset',
+      mode: 'compaction',
+      settingKey: 'compactionModel',
+      scope: 'user',
+    });
+    expect(matchAuxSlashModelCommand('--fast qwen-turbo')).toEqual({
+      kind: 'set',
+      mode: 'fast',
+      settingKey: 'fastModel',
+      scope: 'workspace',
+      modelId: 'qwen-turbo',
+    });
+    expect(matchAuxSlashModelCommand('--global --fast qwen-turbo')).toEqual({
+      kind: 'set',
+      mode: 'fast',
+      settingKey: 'fastModel',
+      scope: 'user',
+      modelId: 'qwen-turbo',
+    });
+    expect(matchAuxSlashModelCommand('--fast clear --global')).toEqual({
+      kind: 'unset',
+      mode: 'fast',
+      settingKey: 'fastModel',
+      scope: 'user',
+    });
+    expect(
+      matchAuxSlashModelCommand('--fast --project --global qwen-turbo'),
+    ).toEqual({
+      kind: 'invalid-option',
+      option: '--project/--global',
+    });
+    expect(matchAuxSlashModelCommand('--fast --bogus')).toEqual({
+      kind: 'invalid-option',
+      option: '--bogus',
+    });
     for (const arg of [
       '',
       'qwen-plus',

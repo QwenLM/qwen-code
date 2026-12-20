@@ -3812,8 +3812,12 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSetting,
-      syncImageModel: (scope) =>
-        syncModelProvidersRuntime('POST /workspace/settings imageModel', scope),
+      persistSettings: deps.persistSettings,
+      syncAuxModel: (key, scope, mode) =>
+        syncModelProvidersRuntime(
+          `${mode === 'unset' ? 'DELETE' : 'POST'} /workspace/settings ${key}`,
+          scope,
+        ),
       updateSessionWorkflow: (enabled) =>
         primaryBridge.invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,

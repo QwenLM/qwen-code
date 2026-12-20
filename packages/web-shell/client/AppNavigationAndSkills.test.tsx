@@ -10,6 +10,7 @@ import {
   mockFollowup,
   testState,
   rawEnqueuePrompt,
+  settingsSetValue,
   editorClear,
   editorCommit,
   editorFocus,
@@ -3676,7 +3677,6 @@ describe('App session callbacks', () => {
       '/internal deploy',
       { hiddenSlashCommands: ['internal'] },
     ],
-    ['fast model command', '/model --fast qwen-max', {}],
     ['skill command', '/skills deployer', {}],
     ['delegated rename', '/rename --auto', {}],
   ])(
@@ -3702,6 +3702,32 @@ describe('App session callbacks', () => {
       );
     },
   );
+
+  it('persists /model --fast via REST without enqueueing a prompt while a Goal owns the session', async () => {
+    const onToast = vi.fn();
+    mockConnection.workspaceCwd = '/workspace';
+    mockConnection.goalState = activeGoalSnapshot('keep working');
+    renderApp({ onToast });
+    await flush();
+
+    let accepted: boolean | undefined;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit(
+        '/model --fast qwen-max',
+      );
+      await flush();
+    });
+
+    expect(accepted).toBe(true);
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'qwen-max',
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+  });
 
   it.each(['idle', 'responding'] as const)(
     'does not enqueue a forwarded command while Goal state is hydrating (%s)',

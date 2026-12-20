@@ -1306,4 +1306,108 @@ describe('sessionLanguage multi-session propagation', () => {
       }
     },
   );
+
+  it('syncs fastModel, compactionModel, visionModel, and imageModel on workspaceModelProvidersReload and workspaceReload', async () => {
+    const hostConfig = makeConfig();
+    const sessionConfig = makeConfig({
+      getSessionId: vi.fn().mockReturnValue('s-aux-sync'),
+      setDisabledTools: vi.fn(),
+      getBareMode: vi.fn().mockReturnValue(false),
+      getFolderTrustFeature: vi.fn().mockReturnValue(false),
+      getFolderTrust: vi.fn().mockReturnValue(true),
+    });
+    const reloadModelProvidersFromDisk = vi.fn().mockResolvedValue(undefined);
+    let currentMerged: Record<string, unknown> = {
+      fastModel: 'openai:qwen-turbo',
+      compactionModel: 'openai:qwen-plus',
+      visionModel: 'openai:qwen-vl',
+      imageModel: 'openai:qwen-image',
+    };
+    const settings = {
+      get merged() {
+        return currentMerged;
+      },
+      getSystemHooks: () => undefined,
+      getUserHooks: () => ({}),
+      getProjectHooks: () => ({}),
+      user: { settings: {} },
+      workspace: { settings: {} },
+      forScope: vi.fn().mockReturnValue({ settings: {} }),
+      reloadScopeFromDisk: vi.fn().mockReturnValue(true),
+      reloadScopesFromDiskAtomically: vi.fn().mockReturnValue(true),
+    } as unknown as LoadedSettings;
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    vi.mocked(loadCliConfig).mockResolvedValue(
+      sessionConfig as unknown as Config,
+    );
+    vi.mocked(Session).mockImplementation(
+      () =>
+        ({
+          getDefaultReasoningConfig: vi.fn(),
+          getId: vi.fn().mockReturnValue('s-aux-sync'),
+          shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
+          getConfig: vi.fn().mockReturnValue(sessionConfig),
+          isIdle: vi.fn().mockReturnValue(true),
+          reloadModelProvidersFromDisk,
+          sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
+          clearActiveTodoPlanRevision: vi.fn(),
+          clearTodoStopGuardTrust: vi.fn(),
+          installMods: vi.fn(),
+          startCronScheduler: vi.fn(),
+          dispose: vi.fn(),
+          takeQueuedPeerDeliveries: () => [],
+        }) as unknown as InstanceType<typeof Session>,
+    );
+    vi.mocked(buildAvailableCommandsSnapshot).mockResolvedValue({
+      availableCommands: [],
+      availableSkills: [],
+    });
+
+    const agentPromise = runAcpAgent(
+      hostConfig as unknown as Config,
+      settings,
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    });
+    try {
+      await agent.newSession({ cwd: '/reload', mcpServers: [] });
+      hostConfig.setFastModel.mockClear();
+      hostConfig.setCompactionModel.mockClear();
+      hostConfig.setVisionModel.mockClear();
+      hostConfig.setImageModel.mockClear();
+      sessionConfig.setFastModel.mockClear();
+      sessionConfig.setCompactionModel.mockClear();
+      sessionConfig.setVisionModel.mockClear();
+      sessionConfig.setImageModel.mockClear();
+
+      await agent.extMethod(
+        SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
+        {},
+      );
+      expect(hostConfig.setFastModel).toHaveBeenCalledWith('openai:qwen-turbo');
+      expect(hostConfig.setCompactionModel).toHaveBeenCalledWith(
+        'openai:qwen-plus',
+      );
+      expect(hostConfig.setVisionModel).toHaveBeenCalledWith('openai:qwen-vl');
+      expect(hostConfig.setImageModel).toHaveBeenCalledWith(
+        'openai:qwen-image',
+      );
+      expect(reloadModelProvidersFromDisk).toHaveBeenCalledOnce();
+
+      currentMerged = {};
+      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
+      expect(sessionConfig.setFastModel).toHaveBeenCalledWith(undefined);
+      expect(sessionConfig.setCompactionModel).toHaveBeenCalledWith(undefined);
+      expect(sessionConfig.setVisionModel).toHaveBeenCalledWith(undefined);
+      expect(sessionConfig.setImageModel).toHaveBeenCalledWith(undefined);
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
 });

@@ -334,7 +334,13 @@ export async function unsetTargetedModelSetting(params: {
   features: readonly string[];
   sessionIsStandalone: boolean;
   scope: 'workspace' | 'user';
-  key: 'visionModel' | 'visionBridgeTimeoutMs' | 'imageModel' | 'voiceModel';
+  key:
+    | 'visionModel'
+    | 'visionBridgeTimeoutMs'
+    | 'imageModel'
+    | 'fastModel'
+    | 'compactionModel'
+    | 'voiceModel';
   unsetWorkspaceSetting: (
     scope: 'workspace' | 'user',
     key: string,
@@ -374,7 +380,11 @@ export async function unsetTargetedModelSetting(params: {
   if (
     scope === 'user' ||
     target?.route === 'legacy-primary' ||
-    (sessionIsStandalone && (key === 'visionModel' || key === 'imageModel'))
+    (sessionIsStandalone &&
+      (key === 'visionModel' ||
+        key === 'imageModel' ||
+        key === 'fastModel' ||
+        key === 'compactionModel'))
   ) {
     return await unsetWorkspaceSetting(scope, key);
   }

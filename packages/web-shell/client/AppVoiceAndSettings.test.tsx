@@ -439,7 +439,8 @@ describe('App session callbacks', () => {
     },
   );
 
-  it('closes the panel, sends /model --fast, and reloads settings on fast-model pick', async () => {
+  it('keeps Settings open, persists fastModel via REST, and reloads settings on fast-model pick', async () => {
+    mockConnection.workspaceCwd = '/workspace';
     const { container } = renderApp();
     await flush();
     testState.prompt = '/settings';
@@ -465,18 +466,15 @@ describe('App session callbacks', () => {
     });
     await flush();
 
-    expect(
-      mockSessionActions.sendPrompt.mock.calls.some(
-        // Workspace tab → the command carries the --project scope flag so the
-        // fast-model choice persists to workspace settings, not the default.
-        (c) => c[0] === '/model --fast fast-model-x --project',
-      ),
-    ).toBe(true);
-    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
-      '/model --fast fast-model-x --project',
-      expect.objectContaining({ suppressInputHistory: true }),
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'fast-model-x',
     );
-    expect(container.querySelector('[data-testid="inline-panel"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="inline-panel"]'),
+    ).not.toBeNull();
     expect(settingsReload).toHaveBeenCalled();
   });
 
@@ -658,9 +656,10 @@ describe('App session callbacks', () => {
   );
 
   it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
-    'shows the Goal-specific rejection for a blocked %s',
+    'persists %s via REST even while a Goal owns the session',
     async (_label, actions) => {
       const onToast = vi.fn();
+      mockConnection.workspaceCwd = '/workspace';
       mockConnection.goalState = activeGoalSnapshot('keep working');
       const { container } = renderApp({ onToast });
       await flush();
@@ -676,19 +675,23 @@ describe('App session callbacks', () => {
           await Promise.resolve();
         });
       }
+      await flush();
 
       expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
-      expect(onToast).toHaveBeenCalledWith(
-        'error',
-        'Slash commands are unavailable while a Goal owns the session or its state is loading.',
+      expect(settingsSetValue).toHaveBeenCalledWith(
+        'workspace',
+        'fastModel',
+        'fast-model-x',
       );
+      expect(onToast).not.toHaveBeenCalled();
     },
   );
 
   it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
-    'blocks %s before the first stream event reaches the client',
+    'persists %s via REST even while a prompt is in flight',
     async (_label, actions) => {
       const onToast = vi.fn();
+      mockConnection.workspaceCwd = '/workspace';
       testState.sessionHasActivePrompt = true;
       const { container } = renderApp({ onToast });
       await flush();
@@ -704,12 +707,15 @@ describe('App session callbacks', () => {
           await Promise.resolve();
         });
       }
+      await flush();
 
       expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
-      expect(onToast).toHaveBeenCalledWith(
-        'error',
-        "Slash commands can't be queued while a turn is running.",
+      expect(settingsSetValue).toHaveBeenCalledWith(
+        'workspace',
+        'fastModel',
+        'fast-model-x',
       );
+      expect(onToast).not.toHaveBeenCalled();
     },
   );
 
@@ -1020,7 +1026,8 @@ describe('App session callbacks', () => {
     consoleError.mockRestore();
   });
 
-  it('sends /model --fast with --global when the fast-model picker is opened from the User tab', async () => {
+  it('persists fastModel at user scope via REST when the fast-model picker is opened from the User tab', async () => {
+    mockConnection.workspaceCwd = '/workspace';
     const { container } = renderApp();
     await flush();
     testState.prompt = '/settings';
@@ -1043,11 +1050,12 @@ describe('App session callbacks', () => {
     });
     await flush();
 
-    expect(
-      mockSessionActions.sendPrompt.mock.calls.some(
-        (c) => c[0] === '/model --fast fast-model-x --global',
-      ),
-    ).toBe(true);
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'user',
+      'fastModel',
+      'fast-model-x',
+    );
   });
 
   it('keeps a secondary Voice user-scope write on the shared legacy setting route', async () => {
@@ -1653,11 +1661,12 @@ describe('App session callbacks', () => {
   });
 
   it.each([
-    ['open-fast-model', '--project'],
-    ['open-fast-model-user', '--global'],
+    ['open-fast-model', 'workspace'],
+    ['open-fast-model-user', 'user'],
   ] as const)(
-    'does not name a session created by a fast-model change (%s)',
-    async (openTestId, scopeFlag) => {
+    'persists a fast-model change via REST without spawning a throwaway session (%s)',
+    async (openTestId, scope) => {
+      mockConnection.workspaceCwd = '/workspace';
       mockConnection.sessionId = undefined;
       mockConnection.displayName = undefined;
       const { container } = renderApp();
@@ -1678,15 +1687,15 @@ describe('App session callbacks', () => {
           ?.click();
         await Promise.resolve();
       });
-      await vi.waitFor(() => {
-        expect(
-          mockSessionActions.sendPrompt.mock.calls.some(
-            (c) => c[0] === `/model --fast fast-model-x ${scopeFlag}`,
-          ),
-        ).toBe(true);
-      });
+      await flush();
 
-      expect(mockSessionActions.createSession).toHaveBeenCalled();
+      expect(settingsSetValue).toHaveBeenCalledWith(
+        scope,
+        'fastModel',
+        'fast-model-x',
+      );
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(mockSessionActions.createSession).not.toHaveBeenCalled();
       expect(mockSessionActions.renameSession).not.toHaveBeenCalled();
     },
   );
