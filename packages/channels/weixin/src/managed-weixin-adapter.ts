@@ -771,7 +771,7 @@ export class ManagedWeixinAdapter {
       pass++
     ) {
       let lastOutcome: 'accepted' | 'rejected' | 'unknown' | undefined;
-      let receiptReported = false;
+      let lastSegmentReceiptReported = false;
       const claimed = await this.driver.pullOutbox<
         { readonly toUserId: string; readonly contextToken: string },
         { readonly messageId: string }
@@ -829,14 +829,15 @@ export class ManagedWeixinAdapter {
         },
         onSegmentOutcome: (_delivery, _segment, outcome) => {
           lastOutcome = outcome.outcome;
+          lastSegmentReceiptReported = false;
         },
         onSegmentReported: () => {
-          receiptReported = true;
+          lastSegmentReceiptReported = true;
         },
       });
       if (claimed === 0 || this.sessionExpired) return;
       if (lastOutcome !== undefined && lastOutcome !== 'accepted') return;
-      if (!receiptReported) return;
+      if (!lastSegmentReceiptReported) return;
     }
   }
 

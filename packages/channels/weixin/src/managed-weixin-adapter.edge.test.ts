@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -103,6 +103,86 @@ class StrictIdentityControlPlane implements ManagedChannelControlPlane {
     }
     this.receipts.push({ deliveryId, receipt });
     return { state: 'delivered' };
+  }
+}
+
+interface PartialServerDelivery {
+  deliveryId: string;
+  replyContext: Record<string, unknown>;
+  segments: Array<{ ordinal: number; segmentId: string; text: string }>;
+  receivedOrdinals: Set<number>;
+  state: 'planned' | 'partial' | 'delivered' | 'rejected' | 'unknown';
+}
+
+/**
+ * Mimics JdbcChannelInstanceStore's partial/resume protocol: claiming a
+ * `partial` delivery again returns only the segments without a receipt, so a
+ * receipt failure lets the adapter re-claim the remaining segment.
+ */
+class PartialReclaimControlPlane extends StrictIdentityControlPlane {
+  readonly deliveries = new Map<string, PartialServerDelivery>();
+  failReceipt?: (deliveryId: string, receipt: ManagedReceipt) => boolean;
+
+  addDelivery(delivery: {
+    deliveryId: string;
+    replyContext: Record<string, unknown>;
+    segments: Array<{ ordinal: number; segmentId: string; text: string }>;
+  }): void {
+    this.deliveries.set(delivery.deliveryId, {
+      ...delivery,
+      receivedOrdinals: new Set(),
+      state: 'planned',
+    });
+  }
+
+  override async claimDeliveries(
+    limit: number,
+  ): Promise<ManagedClaimedDelivery[]> {
+    this.claimCalls += 1;
+    const claimed: ManagedClaimedDelivery[] = [];
+    for (const delivery of this.deliveries.values()) {
+      if (claimed.length >= limit) break;
+      if (delivery.state !== 'planned' && delivery.state !== 'partial') {
+        continue;
+      }
+      // A partial delivery stays claimable after a failed receipt so repeated
+      // ticks exercise the full re-claim path until a receipt settles it.
+      claimed.push({
+        deliveryId: delivery.deliveryId,
+        replyContext: delivery.replyContext,
+        segments: delivery.segments
+          .filter((segment) => !delivery.receivedOrdinals.has(segment.ordinal))
+          .map((segment) => ({ ...segment })),
+      });
+    }
+    return claimed;
+  }
+
+  override async receipt(
+    deliveryId: string,
+    receipt: ManagedReceipt,
+  ): Promise<{ state: string }> {
+    const delivery = this.deliveries.get(deliveryId);
+    if (!delivery) {
+      throw Object.assign(new Error('HTTP 404'), {
+        status: 404,
+        code: 'delivery_not_found',
+      });
+    }
+    if (this.failReceipt?.(deliveryId, receipt)) {
+      throw Object.assign(new Error('HTTP 503'), { status: 503 });
+    }
+    if (receipt.outcome === 'accepted') {
+      delivery.receivedOrdinals.add(receipt.ordinal);
+      delivery.state =
+        delivery.receivedOrdinals.size >= delivery.segments.length
+          ? 'delivered'
+          : 'partial';
+    } else {
+      delivery.state = receipt.outcome;
+    }
+    this.receipts.push({ deliveryId, receipt });
+    return { state: delivery.state };
   }
 }
 
@@ -512,12 +592,17 @@ describe('ManagedWeixinAdapter review edge cases', () => {
 
     await adapter.connect();
 
-    // Fail the very first poll persist to prove batchProgress rolls back cleanly too.
-    vi.spyOn(ManagedWeixinStateStore.prototype, 'save').mockImplementationOnce(
-      () => {
-        throw new Error('ENOSPC');
-      },
-    );
+    // Fail the very first poll persist to prove batchProgress rolls back cleanly too,
+    // then keep the ledger synchronous but fsync-free so the 289-message drain does
+    // not approach the 5s timeout under parallel suite load.
+    const saveSpy = vi
+      .spyOn(ManagedWeixinStateStore.prototype, 'save')
+      .mockImplementation((state) => {
+        writeFileSync(adapter.stateFile, JSON.stringify(state), 'utf8');
+      });
+    saveSpy.mockImplementationOnce(() => {
+      throw new Error('ENOSPC');
+    });
     await adapter.tick();
     expect(plane.admitted).toHaveLength(0);
     const afterFailedPersist = JSON.parse(
@@ -628,6 +713,164 @@ describe('ManagedWeixinAdapter review edge cases', () => {
     const finalState = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
     expect(finalState.cursor).toBe('buf-echo-final');
     expect(finalState.batchProgress).toBeUndefined();
+
+    await adapter.disconnect();
+  });
+
+  it('reclaims a partial delivery after a single receipt failure without re-sending the accepted segment', async () => {
+    const plane = new PartialReclaimControlPlane();
+    const attempts: Array<{ text: string; messageId: string }> = [];
+    plane.addDelivery({
+      deliveryId: 'd-partial-once',
+      replyContext: {
+        toUserId: 'wx_alice@im.wechat',
+        contextToken: 'ctx-1',
+      },
+      segments: [
+        { ordinal: 0, segmentId: 's0', text: 'first' },
+        { ordinal: 1, segmentId: 's1', text: 'END' },
+      ],
+    });
+    let failOrdinalOneOnce = true;
+    plane.failReceipt = (_deliveryId, receipt) => {
+      if (
+        failOrdinalOneOnce &&
+        receipt.outcome === 'accepted' &&
+        receipt.ordinal === 1
+      ) {
+        failOrdinalOneOnce = false;
+        return true;
+      }
+      return false;
+    };
+    const adapter = new ManagedWeixinAdapter({
+      name: 'wx-partial-once',
+      cwd,
+      config: {
+        type: 'weixin',
+        token: 'tok-partial',
+        userId: 'bot-partial@im.bot',
+        allowedUsers: ['wx_alice@im.wechat'],
+      },
+      controlPlane: plane,
+      deps: {
+        getUpdates: async (cursor) => ({
+          ret: 0,
+          msgs: [],
+          get_updates_buf: cursor,
+        }),
+        sendMessage: async (_to, text, messageId) => {
+          attempts.push({ text, messageId });
+        },
+        lock: async () => async () => {},
+        now: () => 1700000000000,
+        log: () => {},
+      },
+      pollLoop: false,
+    });
+
+    await adapter.connect();
+    await adapter.tick();
+    expect(attempts.map((a) => a.text)).toEqual(['first', 'END']);
+    expect(plane.claimCalls).toBe(1);
+    const afterFailedReceipt = JSON.parse(
+      readFileSync(adapter.stateFile, 'utf8'),
+    );
+    expect(afterFailedReceipt.outbound).toEqual([
+      expect.objectContaining({
+        deliveryId: 'd-partial-once',
+        ordinal: 1,
+        receipt: expect.objectContaining({ outcome: 'accepted' }),
+      }),
+    ]);
+    expect(plane.deliveries.get('d-partial-once')?.state).toBe('partial');
+
+    // Next tick: orphan receipt replay settles segment 1; no segment is re-sent.
+    await adapter.tick();
+    expect(attempts.map((a) => a.text)).toEqual(['first', 'END']);
+    expect(plane.claimCalls).toBe(2); // one terminating empty claim
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).outbound,
+    ).toEqual([]);
+    expect(
+      plane.receipts.flatMap((entry) =>
+        entry.receipt.outcome === 'accepted' ? [entry.receipt.ordinal] : [],
+      ),
+    ).toEqual([0, 1]);
+    expect(plane.deliveries.get('d-partial-once')?.state).toBe('delivered');
+
+    await adapter.disconnect();
+  });
+
+  it('does not resend an accepted segment across ticks when receipt reporting keeps failing and the partial delivery is reclaimed', async () => {
+    const plane = new PartialReclaimControlPlane();
+    const attempts: Array<{ text: string; messageId: string }> = [];
+    plane.addDelivery({
+      deliveryId: 'd-partial-persist',
+      replyContext: {
+        toUserId: 'wx_alice@im.wechat',
+        contextToken: 'ctx-1',
+      },
+      segments: [
+        { ordinal: 0, segmentId: 's0', text: 'first' },
+        { ordinal: 1, segmentId: 's1', text: 'END' },
+      ],
+    });
+    let failOrdinalOne = true;
+    plane.failReceipt = (_deliveryId, receipt) =>
+      failOrdinalOne && receipt.outcome === 'accepted' && receipt.ordinal === 1;
+    const adapter = new ManagedWeixinAdapter({
+      name: 'wx-partial-persist',
+      cwd,
+      config: {
+        type: 'weixin',
+        token: 'tok-partial',
+        userId: 'bot-partial@im.bot',
+        allowedUsers: ['wx_alice@im.wechat'],
+      },
+      controlPlane: plane,
+      deps: {
+        getUpdates: async (cursor) => ({
+          ret: 0,
+          msgs: [],
+          get_updates_buf: cursor,
+        }),
+        sendMessage: async (_to, text, messageId) => {
+          attempts.push({ text, messageId });
+        },
+        lock: async () => async () => {},
+        now: () => 1700000000000,
+        log: () => {},
+      },
+      pollLoop: false,
+    });
+
+    await adapter.connect();
+    await adapter.tick();
+    expect(attempts.map((a) => a.text)).toEqual(['first', 'END']);
+    const endMessageId = attempts[1]?.messageId;
+    expect(endMessageId).toBeTruthy();
+    expect(plane.deliveries.get('d-partial-persist')?.state).toBe('partial');
+
+    // Two more ticks while the receipt keeps failing: orphan replay is
+    // contained and pullOutbox reclaims the partial delivery, but the existing
+    // ledger receipt must be replayed instead of sending segment 1 again.
+    await adapter.tick();
+    await adapter.tick();
+    expect(attempts.map((a) => a.text)).toEqual(['first', 'END']);
+    expect(attempts[1]?.messageId).toBe(endMessageId);
+    expect(plane.claimCalls).toBe(3);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).outbound,
+    ).toHaveLength(1);
+
+    failOrdinalOne = false;
+    await adapter.tick();
+    expect(attempts.map((a) => a.text)).toEqual(['first', 'END']);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).outbound,
+    ).toEqual([]);
+    expect(plane.deliveries.get('d-partial-persist')?.state).toBe('delivered');
 
     await adapter.disconnect();
   });

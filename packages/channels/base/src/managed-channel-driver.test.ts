@@ -415,4 +415,74 @@ describe('ManagedChannelDriver', () => {
     await expect(defaultDriver.pullOutbox(state, callbacks)).resolves.toBe(0);
     expect(defaultClaimDeliveries).toHaveBeenCalledWith(16);
   });
+
+  it('replays an existing outbound receipt on re-claim instead of sending the segment again', async () => {
+    const delivery: ManagedClaimedDelivery = {
+      deliveryId: 'd-partial',
+      replyContext: { chatId: 'c1' },
+      segments: [{ ordinal: 1, segmentId: 's1', text: 'END' }],
+    };
+    const receipts: ManagedReceipt[] = [];
+    const controlPlane = makeControlPlane({
+      claimDeliveries: vi.fn(async () => [delivery]),
+      receipt: vi.fn(async (_id, receipt) => {
+        receipts.push(receipt);
+        return { state: 'delivered' };
+      }),
+    });
+    const existingReceipt: ManagedReceipt = {
+      outcome: 'accepted',
+      ordinal: 1,
+      providerMessageId: 'm-original',
+      acceptedAt: 100,
+    };
+    const state: ManagedLedgerState = {
+      version: 1,
+      generation: 1,
+      pending: [],
+      outbound: [
+        {
+          deliveryId: 'd-partial',
+          ordinal: 1,
+          messageId: 'm-original',
+          receipt: existingReceipt,
+        },
+      ],
+      recent: [],
+    };
+    let sendCalls = 0;
+    const driver = new ManagedChannelDriver({
+      label: 'Demo',
+      controlPlane,
+      policy: {
+        adapter: 'wecom',
+        senderPolicy: 'open',
+        allowedSenders: [],
+        dispatchMode: 'followup',
+      },
+      log: () => {},
+      isRunning: () => true,
+      persist: () => {},
+    });
+
+    await driver.pullOutbox(state, {
+      resolveTarget: () => ({ ok: true, target: 'c1' }),
+      prepareSegment: () => {
+        sendCalls += 1;
+        return { messageId: 'm-new' };
+      },
+      sendSegment: async (_d, seg) => {
+        sendCalls += 1;
+        return {
+          outcome: 'accepted',
+          ordinal: seg.ordinal,
+          providerMessageId: 'm-new',
+          acceptedAt: 200,
+        };
+      },
+    });
+    expect(sendCalls).toBe(0);
+    expect(receipts).toEqual([existingReceipt]);
+    expect(state.outbound).toEqual([]);
+  });
 });

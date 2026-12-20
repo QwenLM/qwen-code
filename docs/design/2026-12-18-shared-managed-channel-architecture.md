@@ -74,6 +74,7 @@ Each channel package places protocol constants, URL/config validation, markdown 
 
 - All existing file paths, ledger filenames, error messages, and wire contracts with the Java control plane remain unchanged (zero Java changes required).
 - Pre-send ledger persistence and rollback on persist failure remain mandatory before every provider send.
+- Re-claiming a `partial` delivery consults the outbound ledger first: a segment that already has a recorded ledger entry replays its receipt (or settles `unknown` when no receipt was recorded) instead of sending the message again.
 - Lock ownership loss (`ownershipLost`) and WeCom server kicks (`displaced`) continue to prevent post-loss writes and channel row deregistration.
 
 ## Validation Plan and Acceptance Criteria

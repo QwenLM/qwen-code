@@ -790,6 +790,34 @@ export class ManagedChannelDriver<
         (callbacks.canSendSegment && !callbacks.canSendSegment())
       )
         return;
+      const existing = state.outbound.find(
+        (candidate) =>
+          candidate.deliveryId === delivery.deliveryId &&
+          candidate.ordinal === segment.ordinal,
+      );
+      if (existing) {
+        // This segment was already attempted on an earlier claim whose receipt
+        // could not be reported (for example a partial re-claim after a 503).
+        // The ledger entry is the double-send guard: replay the recorded
+        // receipt instead of sending the message again. An entry persisted
+        // before any outcome settles unknown, matching orphan replay.
+        const replay: ManagedReceipt = existing.receipt ?? {
+          outcome: 'unknown',
+        };
+        callbacks.onSegmentOutcome?.(delivery, segment, replay);
+        if (
+          !(await this.reportSegmentReceipt(
+            state,
+            delivery,
+            segment,
+            replay,
+            callbacks,
+          ))
+        ) {
+          return;
+        }
+        continue;
+      }
       const prepared = callbacks.prepareSegment(delivery, segment, target);
       const previousOutbound = state.outbound;
       state.outbound = [
@@ -840,39 +868,62 @@ export class ManagedChannelDriver<
           `Managed ${this.label} could not persist the receipt for ${delivery.deliveryId}: ${this.formatPersistError(error)}; it is still reported and re-driven locally.`,
         );
       }
-      let settled: unknown;
-      try {
-        settled = await this.controlPlane.receipt(delivery.deliveryId, outcome);
-      } catch (error) {
-        // One delivery's unreportable receipt never aborts the claimed batch:
-        // the entry stays outbound with the outcome persisted, so every later
-        // tick re-drives exactly this receipt — never the send. Its remaining
-        // segments wait behind the settled one, the same ordering the !accepted
-        // arm already owns.
-        this.log(
-          `Managed ${this.label} receipt for ${delivery.deliveryId} could not be reported (${String(error)}); it re-drives on the next tick.`,
-        );
+      if (
+        !(await this.reportSegmentReceipt(
+          state,
+          delivery,
+          segment,
+          outcome,
+          callbacks,
+        ))
+      ) {
         return;
       }
-      callbacks.onSegmentReported?.(delivery, segment, outcome, settled);
-      state.outbound = state.outbound.filter(
-        (candidate) =>
-          !(
-            candidate.deliveryId === delivery.deliveryId &&
-            candidate.ordinal === segment.ordinal
-          ),
-      );
-      try {
-        this.persist();
-      } catch (error) {
-        // The receipt is already reported; disk keeps the entry, so the next
-        // tick's orphan re-drive replays the receipt and removes it again.
-        this.log(
-          `Managed ${this.label} could not persist the settled segment of ${delivery.deliveryId}: ${this.formatPersistError(error)}; the orphan re-drive removes it on the next tick.`,
-        );
-      }
-      if (outcome.outcome !== 'accepted') return;
     }
+  }
+
+  private async reportSegmentReceipt<
+    TTarget,
+    TPrepared extends ManagedPreparedSegment = ManagedPreparedSegment,
+  >(
+    state: ManagedLedgerState<TPending, TOutbound>,
+    delivery: ManagedClaimedDelivery,
+    segment: ManagedClaimedDelivery['segments'][number],
+    outcome: ManagedReceipt,
+    callbacks: ManagedOutboxCallbacks<TTarget, TPrepared>,
+  ): Promise<boolean> {
+    let settled: unknown;
+    try {
+      settled = await this.controlPlane.receipt(delivery.deliveryId, outcome);
+    } catch (error) {
+      // One delivery's unreportable receipt never aborts the claimed batch:
+      // the entry stays outbound with the outcome persisted, so every later
+      // tick re-drives exactly this receipt — never the send. Its remaining
+      // segments wait behind the settled one, the same ordering the !accepted
+      // arm already owns.
+      this.log(
+        `Managed ${this.label} receipt for ${delivery.deliveryId} could not be reported (${String(error)}); it re-drives on the next tick.`,
+      );
+      return false;
+    }
+    callbacks.onSegmentReported?.(delivery, segment, outcome, settled);
+    state.outbound = state.outbound.filter(
+      (candidate) =>
+        !(
+          candidate.deliveryId === delivery.deliveryId &&
+          candidate.ordinal === segment.ordinal
+        ),
+    );
+    try {
+      this.persist();
+    } catch (error) {
+      // The receipt is already reported; disk keeps the entry, so the next
+      // tick's orphan re-drive replays the receipt and removes it again.
+      this.log(
+        `Managed ${this.label} could not persist the settled segment of ${delivery.deliveryId}: ${this.formatPersistError(error)}; the orphan re-drive removes it on the next tick.`,
+      );
+    }
+    return outcome.outcome === 'accepted';
   }
 
   async reportOrphanedOutbound(
