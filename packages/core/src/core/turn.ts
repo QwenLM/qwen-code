@@ -767,6 +767,8 @@ function getDisplayContentParts(
 // A turn manages the agentic loop turn within the server context.
 /** Options for one {@link Turn.run} a surface sends on its own `LlmChat`. */
 export interface TurnRunOptions {
+  /** The caller supplied only tool results before runtime context was added. */
+  toolResultsOnly?: boolean;
   /** Request fields the round sends, such as its tools. */
   requestConfig?: Pick<GenerateContentConfig, 'tools' | 'maxOutputTokens'>;
   /**
@@ -827,6 +829,7 @@ export class Turn {
       // inferred from "went through Turn": background rounds built on Turn
       // (turnModelRound) leave it unset. The remaining fields stay conditional.
       const sendOptions = {
+        ...(runOptions?.toolResultsOnly ? { toolResultsOnly: true } : {}),
         ...(this.isSessionTurn ? { isSessionTurn: true } : {}),
         ...(this.onPreparedRequest
           ? { onPreparedRequest: this.onPreparedRequest }

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
@@ -31,6 +31,7 @@ const HEAD = 'a'.repeat(40);
 
 describe('runStatus', () => {
   let repo: string;
+  let testQwenDir: string;
   let savedCwd: string;
   let savedSession: string | undefined;
 
@@ -63,6 +64,9 @@ describe('runStatus', () => {
   };
 
   beforeEach(() => {
+    testQwenDir = mkdtempSync(join(tmpdir(), 'autofix-status-qwen-'));
+    vi.stubEnv('QWEN_HOME', testQwenDir);
+    vi.stubEnv('QWEN_AUTOFIX_ANCHOR_DIR', join(testQwenDir, 'anchors'));
     repo = realpathSync(mkdtempSync(join(tmpdir(), 'autofix-status-')));
     execFileSync('git', ['init', '-q', '-b', 'main', repo]);
     savedCwd = process.cwd();
@@ -75,6 +79,8 @@ describe('runStatus', () => {
     process.chdir(savedCwd);
     if (savedSession === undefined) delete process.env['QWEN_CODE_SESSION_ID'];
     else process.env['QWEN_CODE_SESSION_ID'] = savedSession;
+    vi.unstubAllEnvs();
+    rmSync(testQwenDir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   });
 

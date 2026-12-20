@@ -24,20 +24,24 @@ export async function observe(
   history: Content[],
   pending: Content,
   recorder?: Pick<ChatRecordingService, 'getExistingTranscriptPath'>,
+  toolResultsOnly?: boolean,
 ) {
-  // Resolve the live transcript only when confirmation was unavailable
-  // for the entire batch and this conversation has a summary.
+  // The guard checks the whole batch after excluding runtime reminders.
   const transcriptPath =
     recorder &&
-    pending.parts?.length &&
-    pending.parts.every(
+    pending.parts?.some(
       (part) => getToolOutputProvenance(part)?.approvalRequired,
     ) &&
     getStartupContextLength(history, { includeCompressed: true }) >
       getStartupContextLength(history)
       ? await recorder.getExistingTranscriptPath?.()
       : undefined;
-  const decision = guard.observe(history.at(-1), pending, transcriptPath);
+  const decision = guard.observe(
+    history.at(-1),
+    pending,
+    transcriptPath,
+    toolResultsOnly,
+  );
   if (decision?.action !== 'stop') return decision;
 
   // Include the reminder in the prompt estimate before checking the window.

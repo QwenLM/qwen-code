@@ -27,6 +27,7 @@ const reasons = {
 };
 
 type Pattern = keyof typeof reasons;
+
 type Decision =
   | { action: 'warn'; reason: string }
   | { action: 'stop'; reason: string }
@@ -196,9 +197,15 @@ export class StalledToolGuard {
     last: Content | undefined,
     pending: Content,
     transcriptPath?: string,
+    toolResultsOnly = false,
   ): Decision | undefined {
     const calls = last?.parts?.flatMap((p) => p.functionCall ?? []) ?? [];
-    const parts = pending.parts ?? [];
+    const allParts = pending.parts ?? [];
+    // Only exclude context the runtime added to a pure tool-result turn.
+    // Keep every part in the actual request, including the warning below.
+    const parts = toolResultsOnly
+      ? allParts.filter((part) => part.functionResponse)
+      : allParts;
     if (
       last?.role !== 'model' ||
       !calls.length ||
@@ -222,10 +229,13 @@ export class StalledToolGuard {
         if (!result?.id || !call?.name || call.name !== result.name)
           return false;
         byId.delete(result.id);
+        const source = getToolOutputProvenance(part);
         return (
           !result.parts?.length &&
           result.response?.['error'] !== undefined &&
-          getToolOutputProvenance(part)?.approvalRequired &&
+          source?.approvalRequired &&
+          source.toolType === 'native' &&
+          source.callId === result.id &&
           targetsTranscript(canonicalToolName(call.name), call.args ?? {}, path)
         );
       });
@@ -247,6 +257,7 @@ export class StalledToolGuard {
         !result?.id ||
         !call?.name ||
         call.name !== result.name ||
+        result.response?.['error'] !== undefined ||
         result.parts?.length
       ) {
         this.reset();
@@ -256,12 +267,7 @@ export class StalledToolGuard {
       const name = canonicalToolName(call.name);
       const args = call.args ?? {};
       const output = result.response?.['output'];
-      if (
-        result.response?.['error'] !== undefined ||
-        typeof output !== 'string' ||
-        !output ||
-        output.length > 256_000
-      ) {
+      if (typeof output !== 'string' || !output || output.length > 256_000) {
         this.reset();
         return;
       }

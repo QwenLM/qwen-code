@@ -8,6 +8,8 @@ In [#21214](https://github.com/QwenLM/qwen-code/issues/21214), overlapping file 
 
 ## Evidence and decisions
 
+The client marks pure tool results before attaching runtime context. A runtime reminder stays visible to the model without resetting the streak. Caller text still interrupts it.
+
 The shared chat checks a completed batch before automatic compaction. It pairs calls and results by ID and name, ignoring call IDs when comparing evidence. Only a whole batch of redundant results advances the count once. A fresh user message, visible assistant text, errors, unmatched results or unsupported operations clear the sequence. The evidence stays in memory and survives the targeted compaction within a live turn. See [transcript lookups](compaction-transcript-hint.md) for the exception when confirmation is unavailable.
 
 - Reads must match the file, position and text of every line previously returned. New positions and changed lines break the streak. Changing a line or proving that the file grew or shrank invalidates earlier coverage. Streaming reads report a lower bound (“at least N”) that can vary with the window. Keep coverage unless the counts contradict each other, such as an exact total below an earlier lower bound. The cache resets at a weighted size of 2,000,000 characters, charging 64 per line in addition to text and path. Individual outputs over 256,000 characters are skipped.

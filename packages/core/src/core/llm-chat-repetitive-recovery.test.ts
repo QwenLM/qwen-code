@@ -328,8 +328,19 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
               },
             ),
           );
+        if (n === 1) {
+          message.push({
+            text: '<system-reminder>unfinished todo</system-reminder>',
+          });
+        }
         const response = collect(
-          await chat.sendMessageStream('qwen3.7-plus', { message }, 'lookup'),
+          await chat.sendMessageStream(
+            'qwen3.7-plus',
+            { message },
+            'lookup',
+            undefined,
+            n === 1 ? { toolResultsOnly: true } : undefined,
+          ),
         );
         if (n === 2 && outcome !== 'text') {
           if (outcome === 'upstream error') {
@@ -359,6 +370,7 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
       expect(
         JSON.stringify((requests[0].contents as Content[]).at(-1)),
       ).toContain('Continue from the summary');
+      expect(JSON.stringify(requests[1].contents)).toContain('unfinished todo');
       expect(requests[1].config?.tools).toEqual(tools);
       expect(requests[2].config?.tools).toEqual([]);
       expect(chat.getHistoryShallow().at(-1)?.parts?.[0]?.text).toBe(
@@ -428,9 +440,12 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
                     response: { output },
                   },
                 },
+                { text: '<system-reminder>unfinished todo</system-reminder>' },
               ],
             },
             'compare',
+            undefined,
+            { toolResultsOnly: true },
           ),
         );
       }
