@@ -28,7 +28,8 @@ const reasons = {
 
 type Pattern = keyof typeof reasons;
 type Decision =
-  | { action: 'warn' | 'stop'; reason: string }
+  | { action: 'warn'; reason: string }
+  | { action: 'stop'; reason: string }
   | {
       action: 'compact';
       reason: string;

@@ -33,11 +33,7 @@ import type {
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
 import { isDeepStrictEqual } from 'node:util';
-import {
-  createUserContent,
-  FinishReason,
-  GenerateContentResponse as ModelResponse,
-} from './genai-compat.js';
+import { createUserContent, FinishReason } from './genai-compat.js';
 import {
   finalizeToolResponses,
   enforceFunctionResponseBudget,
@@ -91,6 +87,7 @@ import {
   tryRecoverXmlToolCalls,
 } from './xml-tool-call-fallback.js';
 import * as rr from './llm-chat-repetitive-recovery.js';
+import * as stalled from './llm-chat-stalled-recovery.js';
 import { StalledToolError, StalledToolGuard } from './stalled-tool-guard.js';
 import { statusFilePathFor } from '../services/backgroundShellRegistry.js';
 import {
@@ -4194,43 +4191,19 @@ export class LlmChat {
         // Thresholds gate on the full window: the output clamp guarantees the
         // response fits, so nothing needs to be pre-reserved for it.
         // Restoring startup context replaces the history after compaction.
-        // Resolve the live transcript only for an unavailable approval.
-        const transcriptPath =
-          !exactRoute &&
-          !this.isForkedChat &&
-          userContent.parts?.length &&
-          userContent.parts.every(
-            (part) => getToolOutputProvenance(part)?.approvalRequired,
-          ) &&
-          getStartupContextLength(this.history, { includeCompressed: true }) >
-            getStartupContextLength(this.history)
-            ? await this.chatRecordingService?.getExistingTranscriptPath?.()
-            : undefined;
         const stall = exactRoute
           ? undefined
-          : this.toolProgress.observe(
-              this.history.at(-1),
+          : await stalled.observe(
+              this.toolProgress,
+              this.history,
               userContent,
-              transcriptPath,
+              this.isForkedChat ? undefined : this.chatRecordingService,
             );
         const recover = stall?.action === 'compact';
-        if (stall?.action === 'stop') {
-          stalledError = new StalledToolError(
-            `Stopped repeated tool calls after automatic compaction. ${stall.reason}`,
-          );
-          // The tool budget for this sequence is exhausted. Give the model one
-          // chance to answer without dispatching, retrying or replaying a tool.
-          answerOnly = true;
-          userContent.parts = [
-            ...(userContent.parts ?? []),
-            {
-              text: `<system-reminder>Tool use has ended for this turn. ${stall.reason} Answer the user's original request now from the available evidence. State any remaining blocker honestly. Do not call tools.</system-reminder>`,
-            },
-          ];
-        }
+        if (stall?.action === 'stop') stalledError = stall.error;
         const effectiveTokens = estimatePendingPrompt(userContent);
         const isHardTier = effectiveTokens >= hard;
-        if (isHardTier) answerOnly = false;
+        answerOnly = !!stalledError && !isHardTier;
         const forceRescue =
           recover ||
           (!exactRoute &&
@@ -4628,12 +4601,7 @@ export class LlmChat {
       );
       try {
         if (stalledError && !answerOnly) throw stalledError;
-        if (answerOnly) {
-          params = {
-            ...params,
-            config: { ...params.config, tools: [], toolConfig: undefined },
-          };
-        }
+        if (answerOnly) params = stalled.withoutTools(params);
         // Surface a successful auto-compression to the caller as the first
         // event in the stream. Failed/skipped compaction attempts are silent.
         // Must be inside the try so that a consumer abandoning the stream
@@ -7729,16 +7697,7 @@ export class LlmChat {
     try {
       for await (const chunk of streamResponse) {
         const preparations = getToolCallPreparations(chunk);
-        // A provider can still emit calls with an empty tool list. Stop before
-        // exposing a preparation, scheduling a call or recording an orphan.
-        if (
-          stalledError &&
-          (preparations.length ||
-            chunk.functionCalls?.length ||
-            chunk.candidates?.some((c) =>
-              c.content?.parts?.some((p) => p.functionCall),
-            ))
-        )
+        if (stalledError && stalled.attemptsTool(chunk, preparations.length))
           throw stalledError;
         if (preparations.length > 0) {
           setToolCallPreparations(
@@ -8623,11 +8582,7 @@ export class LlmChat {
     // close the generator immediately after receiving a tool call.
     if (stalledError) {
       abortSignal?.throwIfAborted();
-      const answer = new ModelResponse();
-      answer.candidates = [
-        { content: { role: 'model', parts: acceptedTurnParts } },
-      ];
-      yield answer;
+      yield stalled.answerChunk(acceptedTurnParts);
     } else if (pendingProtocolChunk) yield pendingProtocolChunk;
     if (recoveredChunk) yield recoveredChunk;
     abortSignal?.throwIfAborted();
