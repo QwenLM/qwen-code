@@ -24,6 +24,7 @@ import {
 import {
   describeEdit,
   planFileRewind,
+  projectRewind,
   type RecordFileEdit,
   type TurnEdits,
 } from './file-rewind.js';
@@ -1278,6 +1279,85 @@ export class FileHistoryService {
     return result;
   }
 
+  private rewindSteps(key: string, history: FileHistorySnapshot[]) {
+    return history.map((turn) => {
+      const edit = turn.edits?.[key];
+      const backup = turn.trackedFileBackups[key];
+      const output = turn.diffAfterBackups?.[key];
+      if (!backup || backup.failed || edit === null)
+        throw new Error('Missing edit or backup');
+      return {
+        edit,
+        afterPath:
+          output?.backupFileName && !output.failed
+            ? resolveBackupPath(output.backupFileName, this.sessionId)
+            : null,
+        backupPath:
+          backup.backupFileName === null
+            ? null
+            : resolveBackupPath(backup.backupFileName, this.sessionId),
+      };
+    });
+  }
+
+  private async rewindEndpoint(
+    key: string,
+    history: FileHistorySnapshot[],
+    {
+      change,
+      projected,
+    }: { change: NonNullable<TurnEdits[string]>; projected: Buffer | null },
+  ) {
+    if (change.before === change.after)
+      return history[0].trackedFileBackups[key];
+    return (
+      history.find((t) => t.edits?.[key]?.before === change.after)
+        ?.trackedFileBackups[key] ??
+      this.saveOutput(this.maybeExpandFilePath(key), key, projected)
+    );
+  }
+
+  // Carry only explicit code-only restores into the retained branch. Ordinary
+  // writes in discarded turns must stay outside future file rewinds.
+  async retainSnapshots(retained: FileHistorySnapshot[]): Promise<void> {
+    const latest = retained.at(-1);
+    if (latest?.edits && this.restoreMode === 'edits') {
+      const pending: TurnEdits = Object.create(null);
+      for (const removed of this.state.snapshots.slice(retained.length)) {
+        for (const [key, edit] of Object.entries(removed.edits ?? {})) {
+          if (edit?.codeOnly) pending[key] = edit;
+        }
+      }
+      for (const [key, edit] of Object.entries(pending)) {
+        const codeOnly = edit?.codeOnly;
+        if (!codeOnly || !latest.trackedFileBackups[key]) continue;
+        const index = retained.findIndex(
+          (t) => t.promptId === codeOnly.targetPromptId,
+        );
+        if (index < 0) continue;
+        const history = retained
+          .slice(index)
+          .reverse()
+          .filter((t) => t === latest || t.edits?.[key] !== undefined);
+        try {
+          const projection = await projectRewind(
+            this.rewindSteps(key, history),
+          );
+          const endpoint = await this.rewindEndpoint(key, history, projection);
+          latest.diffAfterBackups ??= { ...latest.trackedFileBackups };
+          latest.diffAfterBackups[key] = endpoint;
+          latest.edits[key] = { ...projection.change, codeOnly };
+        } catch (error) {
+          latest.edits[key] = null;
+          debugLogger.error(
+            `FileHistory: cannot retain rewind for ${key}: ${error}`,
+          );
+        }
+      }
+    }
+    this.restoreFromSnapshots(retained);
+  }
+
   private async planEdits(target: FileHistorySnapshot) {
     const turns = this.state.snapshots
       .slice(this.state.snapshots.indexOf(target))
@@ -1302,33 +1382,9 @@ export class FileHistoryService {
     for (const [key, history] of byFile) {
       const path = this.maybeExpandFilePath(key);
       try {
-        const steps = history.map((turn) => {
-          const edit = turn.edits?.[key];
-          const backup = turn.trackedFileBackups[key];
-          const output = turn.diffAfterBackups?.[key];
-          if (!backup || backup.failed || edit === null)
-            throw new Error('Missing edit or backup');
-          return {
-            edit,
-            afterPath:
-              output?.backupFileName && !output.failed
-                ? resolveBackupPath(output.backupFileName, this.sessionId)
-                : null,
-            backupPath:
-              backup.backupFileName === null
-                ? null
-                : resolveBackupPath(backup.backupFileName, this.sessionId),
-          };
-        });
+        const steps = this.rewindSteps(key, history);
         const plan = await planFileRewind(path, steps);
-        if (plan)
-          plans.push({
-            key,
-            ...plan,
-            endpoint: history.find(
-              (t) => t.edits?.[key]?.before === plan.change?.after,
-            )?.trackedFileBackups[key],
-          });
+        if (plan) plans.push({ key, history, ...plan });
       } catch (error) {
         debugLogger.error(`FileHistory: rewind refused for ${path}: ${error}`);
         conflicts.add(path);
@@ -1350,17 +1406,23 @@ export class FileHistoryService {
       replaced.push(...Object.values(target.diffAfterBackups ?? {}));
     for (const plan of plans) {
       try {
-        const endpoint = !plan.change
-          ? latest.trackedFileBackups[plan.key]
-          : (plan.endpoint ??
-            (await this.saveOutput(plan.filePath, plan.key, plan.projected)));
+        const endpoint = await this.rewindEndpoint(
+          plan.key,
+          plan.history,
+          plan,
+        );
         await plan.apply();
         filesChanged.push(plan.filePath);
         if (latest.edits) {
           latest.diffAfterBackups ??= { ...latest.trackedFileBackups };
           latest.diffAfterBackups[plan.key] = endpoint;
-          if (plan.change) latest.edits[plan.key] = plan.change;
-          else delete latest.edits[plan.key];
+          latest.edits[plan.key] = {
+            ...plan.change,
+            codeOnly: {
+              targetPromptId: target.promptId,
+              resultHash: plan.resultHash,
+            },
+          };
         }
       } catch (error) {
         debugLogger.error(`FileHistory: restore failed: ${error}`);
@@ -1524,9 +1586,9 @@ export class FileHistoryService {
     // in different orders (e.g. a session resumed from disk vs. one that
     // grew live), which matters for both reviewer reproducibility and
     // for the truncation log line below.
-    const candidatePaths = Object.keys(target.trackedFileBackups).sort((a, b) =>
-      a.localeCompare(b),
-    );
+    const candidatePaths = Object.keys(target.trackedFileBackups)
+      .filter((key) => !target.edits || !!target.edits[key])
+      .sort((a, b) => a.localeCompare(b));
 
     // Cap concurrent file reads. Each candidate reads up to two backups,
     // so a 250-file turn would issue ~500 simultaneous opens — enough to

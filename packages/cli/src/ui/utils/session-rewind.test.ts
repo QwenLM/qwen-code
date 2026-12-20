@@ -42,7 +42,7 @@ function setup() {
     { promptId: 'p3' },
   ];
   const getSnapshots = vi.fn(() => snapshots);
-  const restoreFromSnapshots = vi.fn();
+  const retainSnapshots = vi.fn();
   const getRewindTurnIndex = vi.fn((promptId: string) =>
     snapshots.findIndex((snapshot) => snapshot.promptId === promptId),
   );
@@ -55,7 +55,7 @@ function setup() {
     getFileHistoryService: () => ({
       rewind,
       getSnapshots,
-      restoreFromSnapshots,
+      retainSnapshots,
     }),
     getChatRecordingService: vi.fn(() => ({
       rewindRecording,
@@ -74,7 +74,7 @@ function setup() {
     truncateHistory,
     rewindRecording,
     getSnapshots,
-    restoreFromSnapshots,
+    retainSnapshots,
     getRewindTurnIndex,
     getRejectedPromptSuccessor,
     snapshots,
@@ -137,7 +137,7 @@ describe('shared rewind transaction', () => {
       { truncatedCount: 1 },
       h.snapshots.slice(0, 2),
     );
-    expect(h.restoreFromSnapshots).not.toHaveBeenCalled();
+    expect(h.retainSnapshots).not.toHaveBeenCalled();
     expect(h.order).toEqual(['files', 'core', 'ui', 'record']);
     expect(result).toEqual({
       stale: false,
@@ -277,7 +277,7 @@ describe('shared rewind transaction', () => {
       { truncatedCount: 7 },
       h.snapshots.slice(0, 2),
     );
-    expect(h.restoreFromSnapshots).toHaveBeenCalledExactlyOnceWith(
+    expect(h.retainSnapshots).toHaveBeenCalledExactlyOnceWith(
       h.snapshots.slice(0, 2),
     );
     expect(h.rewind).not.toHaveBeenCalled();

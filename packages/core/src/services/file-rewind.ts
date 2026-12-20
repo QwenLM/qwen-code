@@ -19,6 +19,8 @@ import {
 interface Edit {
   before: string | null;
   after: string | null;
+  // The actual result can include outside edits that must never become ours.
+  codeOnly?: { targetPromptId: string; resultHash: string | null };
 }
 
 export type TurnEdits = Record<string, Edit | null>;
@@ -153,59 +155,61 @@ function same(a: Buffer | null, b: Buffer | null) {
   return a === b || (a !== null && b !== null && a.equals(b));
 }
 
-export async function planFileRewind(
-  filePath: string,
-  [latest, ...earlier]: RewindStep[],
-) {
+// Adjacent tool writes cancel or combine. A gap belongs to another writer,
+// so never merge across it or match an arbitrary intermediate version.
+async function undoWrites(current: Buffer | null, steps: RewindStep[]) {
+  for (let i = 0; i < steps.length; i++) {
+    const newest = steps[i];
+    if (!newest.edit) continue;
+    let oldest = newest;
+    while (
+      steps[i + 1]?.edit &&
+      steps[i + 1].edit?.after === oldest.edit?.before
+    )
+      oldest = steps[++i];
+    const original = await readOriginal(oldest);
+    current = await undo(current, original, {
+      ...newest,
+      edit: { before: digest(original), after: newest.edit.after },
+    });
+  }
+  return current;
+}
+
+// Compute what this session owns independently of the live workspace.
+// This also works when conversation truncation removes the last checkpoint.
+export async function projectRewind([latest, ...earlier]: RewindStep[]) {
+  const base = await readOriginal(latest);
+  const projected = await undoWrites(base, earlier);
+  return {
+    base,
+    projected,
+    change: { before: digest(base), after: digest(projected) },
+  };
+}
+
+export async function planFileRewind(filePath: string, steps: RewindStep[]) {
   const current = await readRegular(filePath).catch(
     (err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') return null;
       throw err;
     },
   );
-  const target = earlier.at(-1) ?? latest;
-  const live = digest(current);
-  if (target.edit?.before === live) return;
-  const base = await readOriginal(latest);
-  // A conversation-only cut may leave the file at an intermediate checkpoint.
-  // Skip the undone suffix only when every write connects to the next.
-  const continuous = earlier.every(
-    (step, i) =>
-      step.edit?.after === (i ? earlier[i - 1].edit?.before : digest(base)),
-  );
-  const exact =
-    continuous &&
-    (latest.edit?.after === live ||
-      (live !== null && earlier.some((step) => step.edit?.after === live)));
-  let result;
-  let projected;
-  if (exact) {
-    result = projected = target === latest ? base : await readOriginal(target);
-  } else {
+  const latest = steps[0];
+  if (steps.at(-1)?.edit?.before === digest(current)) return;
+  const result = await undoWrites(current, steps);
+  if (same(current, result)) return;
+  const { base, projected, change } = await projectRewind(steps);
+  if (!same(result, projected)) {
     const start = await undo(current, base, latest);
-    result = start;
-    projected = base;
-    // A later code-only rewind must never claim external edits as our own.
-    for (const step of earlier) {
-      const original = await readOriginal(step);
-      const matches = same(projected, result);
-      result = await undo(result, original, step);
-      projected = matches ? result : await undo(projected, original, step);
-    }
-    if (same(current, result)) return;
     const restored = same(base, projected)
       ? result
-      : same(result, projected)
-        ? base
-        : result && base && projected
-          ? reverse(result, base, projected)
-          : undefined;
+      : result && base && projected
+        ? reverse(result, base, projected)
+        : undefined;
     if (restored === undefined || !same(restored, start))
       throw new Error('Cannot preserve independent file changes');
   }
-  const change = same(base, projected)
-    ? undefined
-    : { before: digest(base), after: digest(projected) };
 
   const createMode =
     !current && latest.backupPath
@@ -223,6 +227,7 @@ export async function planFileRewind(
     filePath,
     change,
     projected,
+    resultHash: digest(result),
     // Execution only needs the verified bytes, not preview statistics.
     diff: () =>
       diffLines(result?.toString() ?? '', current?.toString() ?? '', {

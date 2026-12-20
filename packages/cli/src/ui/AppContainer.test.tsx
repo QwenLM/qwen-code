@@ -1383,11 +1383,11 @@ describe('AppContainer State Management', () => {
       { promptId: 'prompt-3' },
     ];
     const getSnapshots = vi.fn(() => snapshots);
-    const restoreFromSnapshots = vi.fn();
+    const retainSnapshots = vi.fn();
     vi.spyOn(mockConfig, 'getFileHistoryService').mockReturnValue({
       rewind,
       getSnapshots,
-      restoreFromSnapshots,
+      retainSnapshots,
     } as unknown as ReturnType<Config['getFileHistoryService']>);
 
     const rewindRecording = vi.fn();
@@ -1435,7 +1435,7 @@ describe('AppContainer State Management', () => {
       truncateHistory,
       rewindRecording,
       getRewindTurnIndex,
-      restoreFromSnapshots,
+      retainSnapshots,
       snapshots,
     };
   };
@@ -9959,7 +9959,7 @@ describe('AppContainer State Management', () => {
       await runRewind(harness.target, 'conversation');
 
       expect(harness.rewind).not.toHaveBeenCalled();
-      expect(harness.restoreFromSnapshots).toHaveBeenCalledExactlyOnceWith(
+      expect(harness.retainSnapshots).toHaveBeenCalledExactlyOnceWith(
         harness.snapshots.slice(0, 2),
       );
       expect(harness.truncateHistory).toHaveBeenCalledWith(2);

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -366,11 +367,97 @@ describe('local file rewind', () => {
     await edit(other, other.replace('line 6', 'fourth'));
     await service.rewind('B', false);
     expect(await readFile(file, 'utf8')).toBe(original);
-    const saved = service.getSnapshots().slice(0, 3).map(serializeSnapshot);
+    await service.retainSnapshots(service.getSnapshots().slice(0, 3));
+    const saved = service.getSnapshots().map(serializeSnapshot);
     service = create();
     service.restoreFromSnapshots(deserializeSnapshots(saved));
     expect((await service.rewind('first', false)).filesFailed).toEqual([]);
     expect(await readFile(file, 'utf8')).toBe(initial);
+  });
+
+  it.each([2, 3])(
+    'preserves a manual save matching an intermediate state after %i writes cancel',
+    async (count) => {
+      await edit(original, after);
+      if (count === 3) {
+        await service.makeSnapshot('middle');
+        await edit(after, after.replace('dark', 'blue'));
+      }
+      await service.makeSnapshot('last');
+      await edit(await readFile(file, 'utf8'), original);
+      await writeFile(file, after);
+      expect((await service.getDiffStats('first'))?.filesChanged).toEqual([]);
+      expect(await service.rewind('first', false)).toEqual({
+        filesChanged: [],
+        filesFailed: [],
+      });
+      expect(await readFile(file, 'utf8')).toBe(after);
+    },
+  );
+
+  it('refuses a manual save matching an older output when the net edit overlaps it', async () => {
+    await edit(original, after);
+    await service.makeSnapshot('second');
+    await edit(after, after.replace('dark', 'blue'));
+    await writeFile(file, after);
+    expect((await service.rewind('first', false)).filesFailed).toEqual([file]);
+    expect(await readFile(file, 'utf8')).toBe(after);
+  });
+
+  it.each([false, true])(
+    'retains the code-only target across a conversation cut and resume (outside save before D: %s)',
+    async (outside) => {
+      const first = original.replace('line 4', 'A');
+      const second = first.replace('light', 'dark');
+      const third = second.replace('line 8', 'C');
+      const withTitle = (value: string) => value.replace('Home', 'Dashboard');
+      await edit(original, first);
+      await service.makeSnapshot('B');
+      await edit(first, second);
+      await service.makeSnapshot('C');
+      await edit(second, third);
+      if (outside) await writeFile(file, withTitle(third));
+      await service.makeSnapshot('D');
+      const input = await readFile(file, 'utf8');
+      await edit(input, input.replace('line 6', 'D'));
+      expect((await service.rewind('first', false)).filesFailed).toEqual([]);
+      const result = outside ? withTitle(original) : original;
+      expect(await readFile(file, 'utf8')).toBe(result);
+      await service.retainSnapshots(service.getSnapshots().slice(0, 3));
+      expect(await readFile(file, 'utf8')).toBe(result);
+      expect((await service.getDiffStats('B'))?.filesChanged).toEqual([file]);
+      const saved = service.getSnapshots().map(serializeSnapshot);
+      expect(saved.at(-1)?.edits?.['file.txt']?.codeOnly).toEqual({
+        targetPromptId: 'first',
+        resultHash: createHash('sha256').update(result).digest('hex'),
+      });
+      service = create();
+      service.restoreFromSnapshots(
+        deserializeSnapshots(JSON.parse(JSON.stringify(saved))),
+      );
+      await service.validateRestoredSnapshots();
+      if (!outside) await writeFile(file, withTitle(original));
+      for (const [turn, expected] of [
+        ['B', first],
+        ['first', original],
+        ['C', second],
+      ]) {
+        expect((await service.rewind(turn, false)).filesFailed).toEqual([]);
+        expect(await readFile(file, 'utf8')).toBe(withTitle(expected));
+      }
+    },
+  );
+
+  it('does not attribute a save during C to read-only B', async () => {
+    await edit(original, after);
+    await service.makeSnapshot('B');
+    await service.makeSnapshot('C');
+    await edit(other, other.replace('line 5', 'C'));
+    expect((await service.getTurnDiff('B'))?.files).toEqual([]);
+    expect((await service.getTurnDiff('C'))?.stats).toMatchObject({
+      linesAdded: 1,
+      linesRemoved: 1,
+    });
   });
 
   it('preserves original LF bytes when Windows normalizes batch output to CRLF', async () => {

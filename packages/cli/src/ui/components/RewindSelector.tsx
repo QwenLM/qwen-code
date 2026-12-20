@@ -15,8 +15,12 @@ import { truncateText } from '../utils/sessionPickerUtils.js';
 import { isRewindableUserTurn } from '../utils/historyMapping.js';
 import { t } from '../../i18n/index.js';
 import type { FileHistoryService, DiffStats } from '@qwen-code/qwen-code-core';
+import {
+  buildRestoreOptions,
+  type RestoreOptionItem,
+} from '../utils/rewind-options.js';
 
-export type RestoreOption = 'both' | 'conversation' | 'code' | 'cancel';
+export type RestoreOption = RestoreOptionItem['key'];
 
 export interface RewindSelectorProps {
   history: HistoryItem[];
@@ -94,65 +98,6 @@ function TurnItemView({
   );
 }
 
-interface RestoreOptionItem {
-  key: RestoreOption;
-  label: string;
-  detail?: string;
-}
-
-function getRestoreOptions(
-  diffStats: DiffStats | undefined,
-): RestoreOptionItem[] {
-  const hasChanges = !!diffStats && diffStats.filesChanged.length > 0;
-
-  const options: RestoreOptionItem[] = [];
-
-  if (hasChanges) {
-    const fileCount = diffStats!.filesChanged.length;
-    const detail = t(
-      fileCount === 1
-        ? '(+{{insertions}} -{{deletions}} in {{count}} file)'
-        : '(+{{insertions}} -{{deletions}} in {{count}} files)',
-      {
-        insertions: String(diffStats!.insertions),
-        deletions: String(diffStats!.deletions),
-        count: String(fileCount),
-      },
-    );
-    options.push({
-      key: 'both',
-      label: t('Restore code and conversation'),
-      detail: diffStats?.lineCountsUnavailable
-        ? t(
-            fileCount === 1
-              ? '{{count}} file changed'
-              : '{{count}} files changed',
-            { count: String(fileCount) },
-          )
-        : detail,
-    });
-  }
-
-  options.push({
-    key: 'conversation',
-    label: t('Restore conversation only'),
-  });
-
-  if (hasChanges) {
-    options.push({
-      key: 'code',
-      label: t('Restore code only'),
-    });
-  }
-
-  options.push({
-    key: 'cancel',
-    label: t('Never mind'),
-  });
-
-  return diffStats?.conflicts?.length ? options.reverse() : options;
-}
-
 /**
  * Multi-phase rewind selector:
  * 1. Pick list — choose which user turn to rewind to
@@ -207,7 +152,7 @@ export function RewindSelector({
   const showScrollDown = scrollOffset + maxVisibleItems < userTurns.length;
 
   const restoreOptions = useMemo(
-    () => getRestoreOptions(diffStats),
+    () => buildRestoreOptions(diffStats),
     [diffStats],
   );
 
