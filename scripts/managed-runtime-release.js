@@ -87,6 +87,67 @@ export async function checkManagedRuntimeAsset(url, file, fetchImpl = fetch) {
   return 'present';
 }
 
+const MAX_WAIT_SECONDS = 600;
+const INITIAL_RETRY_DELAY_MS = 2_000;
+const MAX_RETRY_DELAY_MS = 15_000;
+
+function parseWaitSeconds(raw) {
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new Error(
+      `--wait-seconds must be an integer between 1 and ${MAX_WAIT_SECONDS}.`,
+    );
+  }
+  const seconds = Number(raw);
+  if (!Number.isSafeInteger(seconds) || seconds > MAX_WAIT_SECONDS) {
+    throw new Error(
+      `--wait-seconds must be an integer between 1 and ${MAX_WAIT_SECONDS}.`,
+    );
+  }
+  return seconds;
+}
+
+export async function waitForManagedRuntimeAsset(
+  url,
+  file,
+  {
+    waitSeconds,
+    fetchImpl = fetch,
+    sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    nowImpl = () => performance.now(),
+    logger = console.error,
+  } = {},
+) {
+  if (
+    !Number.isInteger(waitSeconds) ||
+    waitSeconds < 1 ||
+    waitSeconds > MAX_WAIT_SECONDS
+  ) {
+    throw new Error(
+      `--wait-seconds must be an integer between 1 and ${MAX_WAIT_SECONDS}.`,
+    );
+  }
+  const deadlineMs = nowImpl() + waitSeconds * 1000;
+  let nextDelayMs = INITIAL_RETRY_DELAY_MS;
+  for (let attempt = 1; ; attempt += 1) {
+    const state = await checkManagedRuntimeAsset(url, file, fetchImpl);
+    if (state === 'present') {
+      return 'present';
+    }
+    const remainingMs = deadlineMs - nowImpl();
+    if (remainingMs <= 0) {
+      throw new Error(
+        `Release artifact not available (HTTP 404) at ${url} after waiting ${waitSeconds}s.`,
+      );
+    }
+    const delayMs = Math.min(nextDelayMs, remainingMs);
+    logger(
+      `Waiting for ${url} (HTTP 404 on attempt ${attempt}; retrying in ${Math.ceil(delayMs / 1000)}s)...`,
+    );
+    await sleepImpl(delayMs);
+    nextDelayMs = Math.min(nextDelayMs * 2, MAX_RETRY_DELAY_MS);
+  }
+}
+
 export async function checkManagedRuntimeOssAsset(
   url,
   file,
@@ -178,13 +239,14 @@ if (isMainModule(import.meta.url)) {
       '--version': { key: 'version', type: 'value' },
       '--out-dir': { key: 'outDir', type: 'value' },
       '--check-url': { key: 'url', type: 'value' },
+      '--wait-seconds': { key: 'waitSeconds', type: 'value' },
       '--check-oss': { key: 'oss', type: 'value' },
       '--config': { key: 'config', type: 'value' },
       '--file': { key: 'file', type: 'value' },
     });
     if (args.help) {
       console.log(
-        'Stage: --jar PATH --version VERSION --out-dir DIR\nVerify without replacing: --check-url HTTPS_URL --file PATH (prints present or missing).\nAuthenticated OSS: --check-oss OSS_URL --config PATH --file PATH.',
+        'Stage: --jar PATH --version VERSION --out-dir DIR\nVerify without replacing: --check-url HTTPS_URL --file PATH [--wait-seconds SECONDS] (prints present or missing).\nAuthenticated OSS: --check-oss OSS_URL --config PATH --file PATH.',
       );
     } else if (
       args.url &&
@@ -195,12 +257,18 @@ if (isMainModule(import.meta.url)) {
       !args.version &&
       !args.outDir
     ) {
-      console.log(await checkManagedRuntimeAsset(args.url, args.file));
+      const result = args.waitSeconds
+        ? await waitForManagedRuntimeAsset(args.url, args.file, {
+            waitSeconds: parseWaitSeconds(args.waitSeconds),
+          })
+        : await checkManagedRuntimeAsset(args.url, args.file);
+      console.log(result);
     } else if (
       args.oss &&
       args.config &&
       args.file &&
       !args.url &&
+      !args.waitSeconds &&
       !args.jar &&
       !args.version &&
       !args.outDir
@@ -213,6 +281,7 @@ if (isMainModule(import.meta.url)) {
       args.version &&
       args.outDir &&
       !args.url &&
+      !args.waitSeconds &&
       !args.oss &&
       !args.config &&
       !args.file
