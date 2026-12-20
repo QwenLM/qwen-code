@@ -720,6 +720,48 @@ describe('managed-trajectory-stats edge coverage (R1-12..R1-14)', () => {
     // Partial window must never import full-session totals.
     expect(caseA.partialSummary.tokens?.inputReports).toBe(0);
 
+    // Case B2: two requests, one reporting only input and the other only output.
+    // Per-row complete is 0; the supplement's min(inputReports, outputReports)=1
+    // must not claim a request reported both.
+    const inputOnly = makeAttempt({
+      executionId: '00000000-0000-4000-8000-000000000064',
+      startedAt: 1_100,
+      at: 1_500,
+      inputTokens: 100,
+      outputTokens: null,
+      cachedTokens: null,
+      thoughtsTokens: null,
+      totalTokens: null,
+    });
+    const outputOnly = makeAttempt({
+      executionId: '00000000-0000-4000-8000-000000000065',
+      startedAt: 1_600,
+      at: 2_000,
+      inputTokens: null,
+      outputTokens: 7,
+      cachedTokens: null,
+      thoughtsTokens: null,
+      totalTokens: null,
+    });
+    const splitBucket = makeBucket(2, 100, 7, 0);
+    splitBucket.usageKnown.prompt = 1;
+    splitBucket.usageKnown.candidates = 1;
+    splitBucket.usageKnown.total = 2;
+    splitBucket.usageKnown.cached = 0;
+    const splitStats = makeUpgradedStats(splitBucket);
+    splitStats.statistics!.sources.main = splitBucket;
+    splitStats.statistics!.totals = splitBucket;
+    const splitCase = await runCase([outputOnly, inputOnly], splitStats);
+    expect(splitCase.fullSummary.tokens).toMatchObject({
+      input: 100,
+      output: 7,
+      reports: 2,
+      inputReports: 1,
+      outputReports: 1,
+      complete: 0,
+    });
+    expect(splitCase.fullSummary.mostTokens).toEqual([]);
+
     // Case B: +1 new v2 main request (300 -> 30, cached 60) -> 600 -> 60, cached 120.
     const caseB = await runCase(
       [newer, old2, old1],

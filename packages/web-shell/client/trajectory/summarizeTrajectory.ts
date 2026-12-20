@@ -197,7 +197,10 @@ export function applyTrajectorySummarySupplement(
         outputReports: useSupOutput
           ? supplement.tokens.outputReports
           : base.tokens.outputReports,
-        complete: Math.max(base.tokens.complete, supplement.tokens.complete),
+        complete:
+          useSupInput || useSupOutput
+            ? Math.max(base.tokens.complete, supplement.tokens.complete)
+            : base.tokens.complete,
       };
     }
   }
