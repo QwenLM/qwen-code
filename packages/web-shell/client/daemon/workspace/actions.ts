@@ -99,16 +99,11 @@ function normalizePrWatchDiagnosticEntry(
   const rec = raw as Record<string, unknown>;
   const key = typeof rec['key'] === 'string' ? rec['key'].trim() : '';
   if (!key) return null;
-  const stateRaw = rec['state'];
-  const checksRaw = rec['checks'];
   let evalOut: DaemonPrWatchDiagnosticEntry['eval'];
   const evalRaw = rec['eval'];
   if (evalRaw && typeof evalRaw === 'object' && !Array.isArray(evalRaw)) {
     const e = evalRaw as Record<string, unknown>;
-    const awaiting =
-      e['awaitingBaseline'] === 'all' || e['awaitingBaseline'] === 'checks'
-        ? e['awaitingBaseline']
-        : undefined;
+    const awaiting = e['awaitingBaseline'] === 'checks' ? 'checks' : undefined;
     const checksPending =
       typeof e['checksPending'] === 'boolean' ? e['checksPending'] : undefined;
     const since =
@@ -116,19 +111,15 @@ function normalizePrWatchDiagnosticEntry(
       typeof e['checksAwaitedSince'] === 'string'
         ? (e['checksAwaitedSince'] as string | null)
         : undefined;
-    const conflicting =
-      typeof e['conflicting'] === 'boolean' ? e['conflicting'] : undefined;
     if (
       awaiting !== undefined ||
       checksPending !== undefined ||
-      since !== undefined ||
-      conflicting !== undefined
+      since !== undefined
     ) {
       evalOut = {
         ...(awaiting !== undefined ? { awaitingBaseline: awaiting } : {}),
         ...(checksPending !== undefined ? { checksPending } : {}),
         ...(since !== undefined ? { checksAwaitedSince: since } : {}),
-        ...(conflicting !== undefined ? { conflicting } : {}),
       };
     }
   }
@@ -139,15 +130,6 @@ function normalizePrWatchDiagnosticEntry(
       : {}),
     ...(typeof rec['detailObservedAt'] === 'string'
       ? { detailObservedAt: rec['detailObservedAt'] }
-      : {}),
-    ...(stateRaw === 'open' || stateRaw === 'merged' || stateRaw === 'closed'
-      ? { state: stateRaw }
-      : {}),
-    ...(checksRaw === 'passing' ||
-    checksRaw === 'failing' ||
-    checksRaw === 'pending' ||
-    checksRaw === 'none'
-      ? { checks: checksRaw }
       : {}),
     ...(evalOut ? { eval: evalOut } : {}),
     ended: rec['ended'] === true,

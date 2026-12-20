@@ -8,6 +8,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { BridgeEvent } from './eventBus.js';
 import type { BridgeSessionTranscriptPage } from './bridgeTypes.js';
@@ -16,6 +17,7 @@ import {
   createSessionAttachFastPath,
   resolveGeneratedUiRefreshCacheTtlMs,
 } from './session-attach-fast-path.js';
+import { SessionArtifactStore } from './sessionArtifacts.js';
 import {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
@@ -770,6 +772,30 @@ describe('session attach fast path', () => {
     expect(fetchCount).toBe(2);
     expect(r2.replayFields.rev).toBe(2);
 
+    // In-place same-size rewrite with mtime restored: dev, ino, size, and mtimeNs
+    // all match, so only kernel-set ctimeNs discriminates and must invalidate.
+    const statBeforeInPlace = await fs.stat(transcriptPath, { bigint: true });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await fs.writeFile(transcriptPath, '{"v":3}\n', 'utf8');
+    await fs.utimes(transcriptPath, fixedTime, fixedTime);
+    const statAfterInPlace = await fs.stat(transcriptPath, { bigint: true });
+    expect(statAfterInPlace.dev).toBe(statBeforeInPlace.dev);
+    expect(statAfterInPlace.ino).toBe(statBeforeInPlace.ino);
+    expect(statAfterInPlace.size).toBe(statBeforeInPlace.size);
+    expect(statAfterInPlace.mtimeNs).toBe(statBeforeInPlace.mtimeNs);
+    expect(statAfterInPlace.ctimeNs).not.toBe(statBeforeInPlace.ctimeNs);
+
+    const rCtime = await fastPath.resolveReplay(
+      entry,
+      40,
+      'full',
+      fetchPersisted,
+      buildInMemory,
+      async () => undefined,
+    );
+    expect(fetchCount).toBe(3);
+    expect(rCtime.replayFields.rev).toBe(3);
+
     // Bumping rewindGeneration invalidates immediately even before file/event changes.
     entry.rewindGeneration = 1;
     const r3 = await fastPath.resolveReplay(
@@ -780,8 +806,8 @@ describe('session attach fast path', () => {
       buildInMemory,
       async () => undefined,
     );
-    expect(fetchCount).toBe(3);
-    expect(r3.replayFields.rev).toBe(3);
+    expect(fetchCount).toBe(4);
+    expect(r3.replayFields.rev).toBe(4);
 
     // Verify artifacts.listRestored() and refreshGeneratedUi run concurrently in finishAttachTail.
     let uiRefreshCount = 0;
@@ -828,5 +854,88 @@ describe('session attach fast path', () => {
     statusCache.invalidate(entry.events, 'stats');
     await fastPath.finishAttachTail(entry, mockRefreshUi, undefined);
     expect(uiRefreshCount).toBe(3);
+
+    // Reject double instrumentation over the same statusCache coordinator.
+    expect(() =>
+      createSessionAttachFastPath<typeof entry>({
+        statusCache,
+        hasLocalTranscriptReader: true,
+        runtimeBaseDir,
+        generatedUiRefreshCacheTtlMs: 15_000,
+        isEntryLive: () => true,
+      }),
+    ).toThrow(/cannot instrument the same statusCache twice/u);
+  });
+
+  it('rolls back approvalMode and client registration when artifacts.listRestored rejects on warm attach', async () => {
+    const sessionId = '91000000-0000-4000-8000-000000000006';
+    let currentMode = 'default';
+    const modeCalls: string[] = [];
+    const handle = makeChannel({
+      loadSessionImpl: () => ({
+        modes: {
+          currentModeId: 'default',
+          availableModes: [
+            { id: 'default', name: 'Default' },
+            { id: 'plan', name: 'Plan' },
+          ],
+        },
+      }),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionApprovalMode) {
+          const nextMode = String(params['mode']);
+          const previous = currentMode;
+          currentMode = nextMode;
+          modeCalls.push(nextMode);
+          return { previous, current: currentMode };
+        }
+        return {};
+      },
+    });
+
+    const bridge = makeBridge({
+      boundWorkspace: workspaceDir,
+      channelFactory: async () => handle.channel,
+      artifactSnapshotRuntimeBaseDir: runtimeBaseDir,
+    });
+    const listRestoredSpy = vi.spyOn(
+      SessionArtifactStore.prototype,
+      'listRestored',
+    );
+    try {
+      const initial = await bridge.loadSession({
+        sessionId,
+        workspaceCwd: workspaceDir,
+      });
+      expect(bridge.getSessionSummary(sessionId).clientCount).toBe(1);
+
+      listRestoredSpy.mockRejectedValueOnce(
+        new Error('artifact restore failed'),
+      );
+      await expect(
+        bridge.loadSession({
+          sessionId,
+          workspaceCwd: workspaceDir,
+          approvalMode: ApprovalMode.PLAN,
+        }),
+      ).rejects.toThrow('artifact restore failed');
+
+      // Failed warm attach rolled back both client registration and approvalMode.
+      expect(bridge.getSessionSummary(sessionId).clientCount).toBe(1);
+      expect(modeCalls).toEqual(['plan', 'default']);
+      expect(currentMode).toBe('default');
+
+      // Subsequent warm attach succeeds cleanly.
+      const recovered = await bridge.loadSession({
+        sessionId,
+        workspaceCwd: workspaceDir,
+      });
+      expect(recovered.attached).toBe(true);
+      expect(recovered.clientId).not.toBe(initial.clientId);
+      expect(bridge.getSessionSummary(sessionId).clientCount).toBe(2);
+    } finally {
+      listRestoredSpy.mockRestore();
+      await bridge.shutdown();
+    }
   });
 });

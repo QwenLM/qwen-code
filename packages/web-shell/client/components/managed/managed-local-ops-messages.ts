@@ -18,6 +18,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.title': 'Local Managed runtime',
   'managedLocalOps.subtitle':
     'Java control plane, Hosted Harness, H2 storage, and restart lease takeover',
+  'managedLocalOps.openDialogButton': 'Local service status',
+  'managedLocalOps.dialogDescription':
+    'Read-only status, storage, durable workers, and redacted logs for this Managed Local instance.',
   'managedLocalOps.refresh': 'Refresh',
   'managedLocalOps.refreshing': 'Refreshing…',
   'managedLocalOps.loading': 'Loading local Managed diagnostics…',
@@ -121,12 +124,40 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.workers.rss': 'Workers RSS',
   'managedLocalOps.workers.rssValue': (v) =>
     `${v?.['rss'] ?? ''} (${v?.['sampled'] ?? 0} sampled)`,
+  'managedLocalOps.java.jvmHeap': 'JVM heap',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} threads · GC ${v?.['gcCount'] ?? 0} (${v?.['gcTimeMs'] ?? 0} ms)`,
+  'managedLocalOps.java.dbPool': 'DB pool',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `${v?.['active'] ?? 0} active · ${v?.['idle'] ?? 0} idle / ${v?.['max'] ?? 0} max`,
+  'managedLocalOps.java.dbPoolAlerts': 'DB pool pressure',
+  'managedLocalOps.workload.title': 'Control plane workload',
+  'managedLocalOps.workload.sessions': 'Active sessions',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `${v?.['active'] ?? 0} active · ${v?.['placed'] ?? 0} on Harness`,
+  'managedLocalOps.workload.turns': 'Active turns',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `${v?.['active'] ?? 0} active · ${v?.['parked'] ?? 0} parked`,
+  'managedLocalOps.workload.pendingActions': 'Pending actions',
+  'managedLocalOps.workload.claimQueue': 'Claim queue',
+  'managedLocalOps.workload.claimQueueEmpty': '0 waiting',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} waiting (oldest ${v?.['seconds'] ?? 0}s)`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `Recovery blocked: ${v?.['turns'] ?? 0} turn(s), ${v?.['heads'] ?? 0} session head(s)`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Harness claim queue delayed: ${v?.['count'] ?? 0} waiting (oldest ${v?.['seconds'] ?? 0}s)`,
+  'managedLocalOps.workload.unavailable':
+    'Control-plane workload SQL query failed (JVM & DB pool metrics still live)',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.title': '本地 Managed 运行态运维',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 存储与重启租约接管状态',
+  'managedLocalOps.openDialogButton': '本地服务状态',
+  'managedLocalOps.dialogDescription':
+    '查看当前本地托管实例的只读状态、存储占用、持久 Worker 与脱敏日志。',
   'managedLocalOps.refresh': '刷新',
   'managedLocalOps.refreshing': '刷新中…',
   'managedLocalOps.loading': '正在加载本地 Managed 诊断信息…',
@@ -228,12 +259,40 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.workers.rss': 'Worker 总内存',
   'managedLocalOps.workers.rssValue': (v) =>
     `${v?.['rss'] ?? ''}（已采样 ${v?.['sampled'] ?? 0} 个）`,
+  'managedLocalOps.java.jvmHeap': 'JVM 堆内存',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} 线程 · GC ${v?.['gcCount'] ?? 0} 次（${v?.['gcTimeMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.java.dbPool': '数据库连接池',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `活跃 ${v?.['active'] ?? 0} · 空闲 ${v?.['idle'] ?? 0} / 上限 ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': '连接池压力',
+  'managedLocalOps.workload.title': '控制面业务负载',
+  'managedLocalOps.workload.sessions': '活跃会话',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `活跃 ${v?.['active'] ?? 0} · 已挂 Harness ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': '活跃轮次',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `活跃 ${v?.['active'] ?? 0} · 审批挂起 ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': '待处理审批',
+  'managedLocalOps.workload.claimQueue': '认领队列',
+  'managedLocalOps.workload.claimQueueEmpty': '0 个等待',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} 个等待（最长 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `恢复阻塞：${v?.['turns'] ?? 0} 个轮次、${v?.['heads'] ?? 0} 个会话头`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Harness 认领队列积压：${v?.['count'] ?? 0} 个等待（最长 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.unavailable':
+    '控制面业务负载查询失败（JVM 与数据库连接池指标仍可用）',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.title': '本機 Managed 執行態維運',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 儲存與重啟租約接管狀態',
+  'managedLocalOps.openDialogButton': '本機服務狀態',
+  'managedLocalOps.dialogDescription':
+    '檢視目前本機託管執行個體的唯讀狀態、儲存空間、持久 Worker 與脫敏日誌。',
   'managedLocalOps.refresh': '重新整理',
   'managedLocalOps.refreshing': '重新整理中…',
   'managedLocalOps.loading': '正在載入本機 Managed 診斷資訊…',
@@ -336,12 +395,40 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.workers.rss': 'Worker 總記憶體',
   'managedLocalOps.workers.rssValue': (v) =>
     `${v?.['rss'] ?? ''}（已取樣 ${v?.['sampled'] ?? 0} 個）`,
+  'managedLocalOps.java.jvmHeap': 'JVM 堆積記憶體',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} 執行緒 · GC ${v?.['gcCount'] ?? 0} 次（${v?.['gcTimeMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.java.dbPool': '資料庫連線池',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `使用中 ${v?.['active'] ?? 0} · 閒置 ${v?.['idle'] ?? 0} / 上限 ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': '連線池壓力',
+  'managedLocalOps.workload.title': '控制面業務負載',
+  'managedLocalOps.workload.sessions': '活躍工作階段',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `活躍 ${v?.['active'] ?? 0} · 已掛 Harness ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': '活躍輪次',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `活躍 ${v?.['active'] ?? 0} · 審批掛起 ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': '待處理審批',
+  'managedLocalOps.workload.claimQueue': '認領佇列',
+  'managedLocalOps.workload.claimQueueEmpty': '0 個等待',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} 個等待（最長 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `復原阻塞：${v?.['turns'] ?? 0} 個輪次、${v?.['heads'] ?? 0} 個工作階段頭`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Harness 認領佇列積壓：${v?.['count'] ?? 0} 個等待（最長 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.unavailable':
+    '控制面業務負載查詢失敗（JVM 與資料庫連線池指標仍可用）',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.title': 'Локальная среда Managed',
   'managedLocalOps.subtitle':
     'Контрольная плоскость Java, Hosted Harness, хранилище H2 и перехват аренды при перезапуске',
+  'managedLocalOps.openDialogButton': 'Состояние локальной службы',
+  'managedLocalOps.dialogDescription':
+    'Статус только для чтения, хранилище, постоянные воркеры и очищенные журналы этого локального управляемого экземпляра.',
   'managedLocalOps.refresh': 'Обновить',
   'managedLocalOps.refreshing': 'Обновление…',
   'managedLocalOps.loading': 'Загрузка локальной диагностики Managed…',
@@ -448,12 +535,40 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.workers.rss': 'Память воркеров',
   'managedLocalOps.workers.rssValue': (v) =>
     `${v?.['rss'] ?? ''} (измерено: ${v?.['sampled'] ?? 0})`,
+  'managedLocalOps.java.jvmHeap': 'Куча JVM',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `потоков: ${v?.['threads'] ?? 0} · GC ${v?.['gcCount'] ?? 0} (${v?.['gcTimeMs'] ?? 0} мс)`,
+  'managedLocalOps.java.dbPool': 'Пул БД',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `акт.: ${v?.['active'] ?? 0} · своб.: ${v?.['idle'] ?? 0} / макс. ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': 'Нагрузка пула БД',
+  'managedLocalOps.workload.title': 'Нагрузка контрольной плоскости',
+  'managedLocalOps.workload.sessions': 'Активные сессии',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `активных: ${v?.['active'] ?? 0} · в Harness: ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': 'Активные ходы',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `активных: ${v?.['active'] ?? 0} · ожидают: ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': 'Ожидающие действия',
+  'managedLocalOps.workload.claimQueue': 'Очередь захвата',
+  'managedLocalOps.workload.claimQueueEmpty': '0 в очереди',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `в очереди: ${v?.['count'] ?? 0} (макс. ${v?.['seconds'] ?? 0} с)`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `Блокировка восстановления: ходов ${v?.['turns'] ?? 0}, голов сессий ${v?.['heads'] ?? 0}`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Задержка очереди захвата Harness: ${v?.['count'] ?? 0} (макс. ${v?.['seconds'] ?? 0} с)`,
+  'managedLocalOps.workload.unavailable':
+    'Ошибка SQL-запроса нагрузки контрольной плоскости (метрики JVM и пула БД доступны)',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.title': 'تشغيل Managed المحلي',
   'managedLocalOps.subtitle':
     'مستوى تحكم Java وHosted Harness وتخزين H2 وتولي عقد الإيجار بعد إعادة التشغيل',
+  'managedLocalOps.openDialogButton': 'حالة الخدمة المحلية',
+  'managedLocalOps.dialogDescription':
+    'حالة للقراءة فقط والتخزين والعمّال الدائمون والسجلات المنقّحة لهذا المثيل المحلي المُدار.',
   'managedLocalOps.refresh': 'تحديث',
   'managedLocalOps.refreshing': 'جارٍ التحديث…',
   'managedLocalOps.loading': 'جارٍ تحميل تشخيصات Managed المحلية…',
@@ -557,4 +672,29 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.workers.rss': 'ذاكرة العمّال',
   'managedLocalOps.workers.rssValue': (v) =>
     `${v?.['rss'] ?? ''} (تم قياس ${v?.['sampled'] ?? 0})`,
+  'managedLocalOps.java.jvmHeap': 'كومة JVM',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} خيط · GC ${v?.['gcCount'] ?? 0} (${v?.['gcTimeMs'] ?? 0} مللي ثانية)`,
+  'managedLocalOps.java.dbPool': 'تجمع قاعدة البيانات',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `نشط ${v?.['active'] ?? 0} · خامل ${v?.['idle'] ?? 0} / الحد الأقصى ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': 'ضغط تجمع قاعدة البيانات',
+  'managedLocalOps.workload.title': 'حمل عمل مستوى التحكم',
+  'managedLocalOps.workload.sessions': 'الجلسات النشطة',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `نشطة ${v?.['active'] ?? 0} · على Harness ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': 'الأدوار النشطة',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `نشطة ${v?.['active'] ?? 0} · متوقفة مؤقتاً ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': 'إجراءات معلقة',
+  'managedLocalOps.workload.claimQueue': 'قائمة انتظار المطالبة',
+  'managedLocalOps.workload.claimQueueEmpty': '0 في الانتظار',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} في الانتظار (الأقدم ${v?.['seconds'] ?? 0} ثانية)`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `الاسترداد محجوب: ${v?.['turns'] ?? 0} دور، ${v?.['heads'] ?? 0} رأس جلسة`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `تأخر قائمة مطالبة Harness: ${v?.['count'] ?? 0} في الانتظار (الأقدم ${v?.['seconds'] ?? 0} ثانية)`,
+  'managedLocalOps.workload.unavailable':
+    'تعذر استعلام حمل عمل مستوى التحكم (لا تزال مقاييس JVM وتجمع قاعدة البيانات متاحة)',
 };

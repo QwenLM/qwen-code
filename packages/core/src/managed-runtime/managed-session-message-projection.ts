@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import type { ChatRecord } from '../services/chatRecordingService.js';
+import { isApiHistoryCompressionCandidate } from '../services/session-api-history.js';
 import { parsePositiveIntegerEnv } from '../utils/env.js';
 import {
   getManagedExecutionDiagnostics,
@@ -451,8 +452,15 @@ export class ManagedSessionMessageProjection {
     this.bodies.remember(this.resources, ref, body);
   }
 
-  async projectModelRecords(throughSequence?: number): Promise<ChatRecord[]> {
-    return this.projectRecords(throughSequence, true);
+  async projectModelRecords(
+    throughSequence?: number,
+    options?: { fromLastCompaction?: ManagedCompactionSkipOption },
+  ): Promise<ChatRecord[]> {
+    return this.projectRecords(
+      throughSequence,
+      true,
+      options?.fromLastCompaction,
+    );
   }
 
   /**
@@ -466,6 +474,7 @@ export class ManagedSessionMessageProjection {
   async projectTurnRecords(
     throughSequence?: number,
     events?: readonly ManagedSessionEvent[],
+    options?: { fromLastCompaction?: ManagedCompactionSkipOption },
   ): Promise<ProjectedManagedTurnRecords> {
     const sequence = throughSequence ?? this.authority.committedSequence;
     return projectManagedTurnRecords(
@@ -473,6 +482,7 @@ export class ManagedSessionMessageProjection {
       this.resources,
       sequence,
       {
+        fromLastCompaction: options?.fromLastCompaction,
         readBody: (ref) => this.bodies.read(this.resources, ref),
         readInlineBodies: this.resources.readMessageBodies
           ? (refs) => this.bodies.readInlineBodies(this.resources, refs)
@@ -484,6 +494,7 @@ export class ManagedSessionMessageProjection {
   private async projectRecords(
     throughSequence: number | undefined,
     includeCompactions: boolean,
+    fromLastCompaction?: ManagedCompactionSkipOption,
   ): Promise<ChatRecord[]> {
     const sequence = throughSequence ?? this.authority.committedSequence;
     return projectManagedModelRecords(
@@ -492,6 +503,7 @@ export class ManagedSessionMessageProjection {
       sequence,
       {
         includeCompactions,
+        fromLastCompaction,
         readBody: (ref) => this.bodies.read(this.resources, ref),
         readInlineBodies: this.resources.readMessageBodies
           ? (refs) => this.bodies.readInlineBodies(this.resources, refs)
@@ -500,6 +512,10 @@ export class ManagedSessionMessageProjection {
     );
   }
 }
+
+export type ManagedCompactionSkipOption =
+  | boolean
+  | ((summaryRecord: ChatRecord, compactionSequence: number) => boolean);
 
 export interface ProjectedManagedTurnRecords {
   readonly records: ChatRecord[];
@@ -512,6 +528,7 @@ async function scanManagedModelEvents(
   throughSequence: number,
   options: {
     includeCompactions: boolean;
+    fromLastCompaction?: ManagedCompactionSkipOption;
     readBody?: (ref: ManagedSessionDurableRef) => Promise<Buffer>;
     readInlineBodies?: (
       refs: readonly ManagedSessionDurableRef[],
@@ -539,8 +556,58 @@ async function scanManagedModelEvents(
     }
     pending.length = 0;
   };
-  for (const event of events) {
+  const eventList =
+    options.includeCompactions && options.fromLastCompaction
+      ? Array.isArray(events)
+        ? events
+        : [...events]
+      : events;
+  let skipBeforeSequence = 0;
+  let predecodedCompaction:
+    | { sequence: number; record: ChatRecord }
+    | undefined;
+  if (options.includeCompactions && options.fromLastCompaction) {
+    let lastCompaction: ManagedSessionEvent | undefined;
+    for (const event of eventList as readonly ManagedSessionEvent[]) {
+      if (event.sequence > throughSequence) break;
+      if (event.kind === 'context.compacted') lastCompaction = event;
+    }
+    if (lastCompaction !== undefined) {
+      const ref = assertManagedSessionDurableRef(
+        lastCompaction.payload['summaryRef'],
+        `${lastCompaction.kind} event ${lastCompaction.eventId} body`,
+      );
+      const body =
+        readInlineBodies &&
+        ref.kind === MANAGED_MESSAGE_KIND &&
+        ref.byteLength <= MANAGED_MESSAGE_INLINE_BYTES
+          ? (await readInlineBodies([ref]))[0]!
+          : await readBody(ref);
+      const summaryRecord = JSON.parse(body.toString('utf8')) as ChatRecord;
+      predecodedCompaction = {
+        sequence: lastCompaction.sequence,
+        record: summaryRecord,
+      };
+      if (
+        isApiHistoryCompressionCandidate(summaryRecord) &&
+        (options.fromLastCompaction === true ||
+          options.fromLastCompaction(summaryRecord, lastCompaction.sequence))
+      ) {
+        skipBeforeSequence = lastCompaction.sequence;
+      }
+    }
+  }
+  for (const event of eventList) {
     if (event.sequence > throughSequence) break;
+    if (event.sequence < skipBeforeSequence) {
+      if (event.kind === 'checkpoint.committed') {
+        checkpoints.set(
+          event.payload['checkpointId'] as string,
+          event.sequence,
+        );
+      }
+      continue;
+    }
     const branch = await readManagedBranchCheckpoint(
       event,
       resources,
@@ -552,6 +619,12 @@ async function scanManagedModelEvents(
     if (branch !== undefined) {
       await flush();
       onRecord(branch, false);
+    } else if (
+      predecodedCompaction !== undefined &&
+      event.sequence === predecodedCompaction.sequence
+    ) {
+      await flush();
+      onRecord(predecodedCompaction.record, true);
     } else if (
       event.kind === 'message.committed' ||
       (options.includeCompactions && event.kind === 'context.compacted')
@@ -587,6 +660,7 @@ export async function projectManagedModelRecords(
   throughSequence: number,
   options: {
     includeCompactions?: boolean;
+    fromLastCompaction?: ManagedCompactionSkipOption;
     readBody?: (ref: ManagedSessionDurableRef) => Promise<Buffer>;
     readInlineBodies?: (
       refs: readonly ManagedSessionDurableRef[],
@@ -616,6 +690,7 @@ export async function projectManagedTurnRecords(
   resources: ManagedSessionResourceStore,
   throughSequence: number,
   options: {
+    fromLastCompaction?: ManagedCompactionSkipOption;
     readBody?: (ref: ManagedSessionDurableRef) => Promise<Buffer>;
     readInlineBodies?: (
       refs: readonly ManagedSessionDurableRef[],

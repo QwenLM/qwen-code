@@ -47,10 +47,16 @@ vi.mock('./managed-local-web.js', () => ({
 vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
+// The gateway reaches managed-local-process-rss, which promisifies execFile at
+// module scope — unavailable under the spawn-only child_process mock above.
+vi.mock('./managed-local-gateway.js', () => ({
+  startManagedLocalGateway: vi.fn(),
+}));
 vi.mock('./run-qwen-serve.js', async () => {
   const fs = await import('node:fs');
   const nodePath = await import('node:path');
   return {
+    prewarmServeRuntimeModules: vi.fn(),
     runQwenServe: mocks.startWeb,
     validateAndCanonicalizeWorkspaceInput: (raw: string) => {
       if (!nodePath.isAbsolute(raw)) {
