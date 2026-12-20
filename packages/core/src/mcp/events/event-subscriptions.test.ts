@@ -269,6 +269,20 @@ describe('McpEventSubscriptions', () => {
       expect(streams[0].cancel).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(UNREAD_NOTICE_INTERVAL_MS);
       expect(notified).toHaveBeenCalledTimes(2);
+
+      if (stillConfigured) {
+        const ids: string[] = [];
+        while (ids.length < MAX_UNREAD_EVENTS) {
+          const { groups, remaining } = subscriptions.read();
+          expect(groups[0]?.events).toHaveLength(MAX_READ_EVENTS);
+          ids.push(...groups[0].events.map((event) => event.eventId));
+          expect(remaining).toBe(MAX_UNREAD_EVENTS - ids.length);
+        }
+        expect(ids).toEqual(
+          Array.from({ length: MAX_UNREAD_EVENTS }, (_, i) => `e${i + 1}`),
+        );
+      }
+      expect(subscriptions.read()).toEqual({ groups: [], remaining: 0 });
     },
   );
 

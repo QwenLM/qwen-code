@@ -72,6 +72,7 @@ interface Subscription {
   /** Continues the loop that a full buffer paused. */
   resume?: () => void;
   changes: number;
+  lostEventsSupport?: boolean;
   wake?: () => void;
   noticeTimer?: ReturnType<typeof setInterval>;
   deadline?: ReturnType<typeof setTimeout>;
@@ -90,7 +91,7 @@ export interface UnreadEvents {
 export class McpEventSubscriptions {
   private readonly subscriptions = new Map<string, Subscription>();
   private pending = new AbortController();
-  // A completed task owns its last batch until it is read or the registry
+  // A stopped task owns its last batch until it is read or the registry
   // drops the task (including on a session reset).
   private readonly completed = new WeakMap<
     MonitorTask,
@@ -305,6 +306,7 @@ export class McpEventSubscriptions {
       return 'The MCP server changed. A new approval is required.';
     }
     if (status === MCPServerStatus.CONNECTED && !connection?.client.supported) {
+      subscription.lostEventsSupport = true;
       return `MCP server "${server}" reconnected without events.`;
     }
     return undefined;
@@ -418,7 +420,11 @@ export class McpEventSubscriptions {
   private release(subscription: Subscription): void {
     this.subscriptions.delete(subscription.id);
     const task = this.host.monitors.get(subscription.id);
-    if (task?.status === 'completed' && subscription.unread.length) {
+    if (
+      task &&
+      (task.status === 'completed' || subscription.lostEventsSupport) &&
+      subscription.unread.length
+    ) {
       const { request, unread, gap } = subscription;
       this.completed.set(task, { request, unread, gap });
     }
