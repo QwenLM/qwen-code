@@ -10,16 +10,20 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  DAEMON_DETAIL_AUTH_REQUIRED,
   MANAGED_STOP_TIMEOUT_MS,
   buildManagedLocalRestartPlan,
   canonicalizeManagedDataDirForMatch,
+  fetchManagedLocalOpsDetail,
   findConflictingManagedDaemon,
+  formatManagedLocalOpsDetail,
   formatManagedStartSummary,
   openNoFollowRegularFile,
   resolveDaemonManagedDataDir,
   resolveManagedLocalLogFile,
   validateManagedStartOptions,
 } from './daemon-managed.js';
+import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import { readTailText, tailLines } from './daemon.js';
 import { MANAGED_CHILD_STOP_GRACE_MS } from '../serve/managed-local-serve.js';
 import type {
@@ -569,6 +573,255 @@ describe('daemon-managed helpers', () => {
       } finally {
         await opened.handle.close();
       }
+    });
+  });
+
+  describe('fetchManagedLocalOpsDetail & formatManagedLocalOpsDetail', () => {
+    function makeOpsPayload(
+      overrides: Partial<ManagedLocalOpsStatusResponse> = {},
+    ): ManagedLocalOpsStatusResponse {
+      return {
+        schemaVersion: 1,
+        generatedAt: '2026-12-20T00:00:00.000Z',
+        overallStatus: 'ok',
+        dataDirectory: '/tmp/managed-local-data',
+        runtime: { totalManagedRssBytes: 768 * 1024 * 1024 },
+        controlPlane: {
+          sessions: { active: 3, harnessPlaced: 2 },
+          turns: { active: 2, actionParked: 1, recoveryBlocked: 1 },
+          pendingActions: 1,
+          recoveryBlockedHeads: 2,
+          claimBacklog: { count: 2, oldestAgeMs: 25_000 },
+          jvm: {
+            uptimeMs: 120_000,
+            heapUsedBytes: 128 * 1024 * 1024,
+            heapCommittedBytes: 256 * 1024 * 1024,
+            heapMaxBytes: 1024 * 1024 * 1024,
+            nonHeapUsedBytes: 48 * 1024 * 1024,
+            liveThreads: 40,
+            gcCount: 5,
+            gcTimeMs: 30,
+          },
+          dataSource: {
+            active: 18,
+            idle: 2,
+            maxActive: 20,
+            waitThreads: 2,
+            connectErrors: 1,
+          },
+        },
+        java: {
+          status: 'up',
+          ready: true,
+          httpStatus: 200,
+          pid: 1001,
+          pidAlive: true,
+          actuatorStatus: 'UP',
+          components: { readinessState: 'UP', db: 'UP' },
+          checkedAt: '2026-12-20T00:00:00.000Z',
+          latencyMs: 4,
+        },
+        harness: {
+          status: 'ok',
+          pid: 1002,
+          pidAlive: true,
+          instanceId: 'local-1',
+          state: 'ACCEPTING',
+          pollStatus: 'ok',
+          startedAt: '2026-12-20T00:00:00.000Z',
+          lastPollAt: '2026-12-20T00:00:00.000Z',
+          updatedAt: '2026-12-20T00:00:00.000Z',
+          stale: false,
+        },
+        storage: {
+          status: 'ok',
+          dataDirectoryBytes: 4096,
+          dataDirectoryBytesTruncated: false,
+          databaseBytes: 2048,
+          logsBytes: 1024,
+          diskFreeBytes: 100_000,
+          diskTotalBytes: 200_000,
+          diskUsedPercent: 50,
+        },
+        workers: {
+          status: 'ok',
+          total: 2,
+          alive: 1,
+          ready: 1,
+          retiring: 0,
+          retired: 0,
+          stale: 1,
+          truncated: false,
+          itemsTruncated: false,
+          items: [],
+        },
+        takeover: {
+          startedAt: '2026-12-20T00:00:00.000Z',
+          uptimeMs: 20_000,
+          writerLeaseDurationMs: 60_000,
+          leaseTakeoverRemainingMs: 40_000,
+          leaseTakeoverActive: true,
+          phase: 'settling',
+          adoptableWorkers: 1,
+        },
+        logs: { sources: [] },
+        ...overrides,
+      };
+    }
+
+    it('sends bearer token when identity is verified and parses valid v1 status', async () => {
+      const seen: Array<{ url: string; auth: string | null }> = [];
+      const payload = makeOpsPayload();
+      const result = await fetchManagedLocalOpsDetail(
+        makeManagedRecord(),
+        true,
+        'secret-tok',
+        1_500,
+        async (input, init) => {
+          seen.push({
+            url: String(input),
+            auth: new Headers(init?.headers).get('authorization'),
+          });
+          return new Response(JSON.stringify(payload), { status: 200 });
+        },
+      );
+      expect(seen).toEqual([
+        {
+          url: 'http://127.0.0.1:4170/managed/local/ops/status',
+          auth: 'Bearer secret-tok',
+        },
+      ]);
+      expect(result).toEqual(payload);
+    });
+
+    it('refuses to send bearer token when listener identity is unverified', async () => {
+      let called = false;
+      const result = await fetchManagedLocalOpsDetail(
+        makeManagedRecord(),
+        false,
+        'secret-tok',
+        1_500,
+        async () => {
+          called = true;
+          return new Response('', { status: 200 });
+        },
+      );
+      expect(called).toBe(false);
+      expect(result).toBe(
+        'listener identity unverified; not sending QWEN_SERVER_TOKEN',
+      );
+    });
+
+    it('returns undefined on 404, auth-required on 401/403, and rejects oversized or malformed bodies', async () => {
+      expect(
+        await fetchManagedLocalOpsDetail(
+          makeManagedRecord(),
+          true,
+          'tok',
+          1_500,
+          async () => new Response('not found', { status: 404 }),
+        ),
+      ).toBeUndefined();
+
+      expect(
+        await fetchManagedLocalOpsDetail(
+          makeManagedRecord(),
+          true,
+          undefined,
+          1_500,
+          async () => new Response('unauthorized', { status: 401 }),
+        ),
+      ).toBe(DAEMON_DETAIL_AUTH_REQUIRED);
+
+      expect(
+        await fetchManagedLocalOpsDetail(
+          makeManagedRecord(),
+          true,
+          'tok',
+          1_500,
+          async () =>
+            new Response(JSON.stringify({ schemaVersion: 2 }), { status: 200 }),
+        ),
+      ).toBe('invalid managed ops status response');
+
+      expect(
+        await fetchManagedLocalOpsDetail(
+          makeManagedRecord(),
+          true,
+          'tok',
+          1_500,
+          async () => new Response('x'.repeat(130 * 1024), { status: 200 }),
+        ),
+      ).toContain('exceeded 128 KiB limit');
+    });
+
+    it('formats concise control-plane, JVM, pool, RSS, worker, takeover, and error summaries', () => {
+      const record = makeManagedRecord({ port: 4170 });
+      const line = formatManagedLocalOpsDetail(
+        record,
+        makeOpsPayload({ overallStatus: 'degraded' }),
+        (v) => v,
+      );
+      expect(line).toBe(
+        'qwen daemon: port 4170: managed=degraded java=up(UP) harness=ok(ACCEPTING) ' +
+          'sessions=3(2placed) turns=2(parked=1,blocked=1) pendingActions=1 ' +
+          'blockedHeads=2 claimQueue=2(25s) jvm=128MiB/1.0GiB ' +
+          'pool=18/20(wait=2,err=1) rss=768MiB workers=1/2(stale=1) takeover=40s',
+      );
+
+      const workloadFailed = formatManagedLocalOpsDetail(
+        record,
+        makeOpsPayload({
+          overallStatus: 'degraded',
+          controlPlane: {
+            workloadUnavailable: true,
+            jvm: {
+              uptimeMs: 1_000,
+              heapUsedBytes: 64 * 1024 * 1024,
+              heapCommittedBytes: 128 * 1024 * 1024,
+              heapMaxBytes: null,
+              nonHeapUsedBytes: 32 * 1024 * 1024,
+              liveThreads: 20,
+              gcCount: 1,
+              gcTimeMs: 5,
+            },
+          },
+          workers: {
+            status: 'ok',
+            total: 0,
+            alive: 0,
+            ready: 0,
+            retiring: 0,
+            retired: 0,
+            stale: 0,
+            truncated: false,
+            itemsTruncated: false,
+            items: [],
+          },
+          takeover: {
+            startedAt: '2026-12-20T00:00:00.000Z',
+            uptimeMs: 70_000,
+            writerLeaseDurationMs: 60_000,
+            leaseTakeoverRemainingMs: 0,
+            leaseTakeoverActive: false,
+            phase: 'steady',
+            adoptableWorkers: 0,
+          },
+        }),
+        (v) => v,
+      );
+      expect(workloadFailed).toContain('workload=unavailable');
+      expect(workloadFailed).toContain('jvm=64.0MiB/unbounded');
+      expect(workloadFailed).not.toContain('workers=');
+      expect(workloadFailed).not.toContain('takeover=');
+
+      expect(
+        formatManagedLocalOpsDetail(record, DAEMON_DETAIL_AUTH_REQUIRED, (v) =>
+          v.replace(/\n/g, ' '),
+        ),
+      ).toBe(
+        `qwen daemon: port 4170: managed detail unavailable: ${DAEMON_DETAIL_AUTH_REQUIRED}`,
+      );
     });
   });
 });

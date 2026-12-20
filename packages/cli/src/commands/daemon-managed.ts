@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
+import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import {
   getGlobalQwenDirLite,
   isFullyQualifiedPath,
@@ -601,4 +602,237 @@ export function buildManagedLocalRestartPlan(
     ...(workspaces !== undefined ? { workspaces } : {}),
     env,
   };
+}
+
+const MANAGED_OPS_DETAIL_TIMEOUT_MS = 2_500;
+const MAX_MANAGED_OPS_DETAIL_BYTES = 128 * 1024;
+
+function formatCompactBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0B';
+  if (bytes < 1024) return `${Math.round(bytes)}B`;
+  const kib = bytes / 1024;
+  if (kib < 1024) return `${kib.toFixed(kib >= 100 ? 0 : 1)}KiB`;
+  const mib = kib / 1024;
+  if (mib < 1024) return `${mib.toFixed(mib >= 100 ? 0 : 1)}MiB`;
+  return `${(mib / 1024).toFixed(1)}GiB`;
+}
+
+async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      return {
+        ok: false,
+        error: `managed ops response exceeded ${Math.round(maxBytes / 1024)} KiB limit`,
+      };
+    }
+    return { ok: true, text };
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return {
+          ok: false,
+          error: `managed ops response exceeded ${Math.round(maxBytes / 1024)} KiB limit`,
+        };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
+}
+
+function isManagedLocalOpsStatus(
+  value: unknown,
+): value is ManagedLocalOpsStatusResponse {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  if (obj['schemaVersion'] !== 1) return false;
+  if (
+    obj['overallStatus'] !== 'ok' &&
+    obj['overallStatus'] !== 'degraded' &&
+    obj['overallStatus'] !== 'error'
+  ) {
+    return false;
+  }
+  const java = obj['java'];
+  const harness = obj['harness'];
+  return Boolean(
+    java &&
+      typeof java === 'object' &&
+      !Array.isArray(java) &&
+      typeof (java as Record<string, unknown>)['status'] === 'string' &&
+      harness &&
+      typeof harness === 'object' &&
+      !Array.isArray(harness) &&
+      typeof (harness as Record<string, unknown>)['status'] === 'string',
+  );
+}
+
+/**
+ * Fetches `/managed/local/ops/status` for a running managed-local daemon.
+ * Returns `undefined` on 404 (older runtime without the route), the parsed
+ * snapshot on 200, or a short error string on auth/transport/schema failure.
+ */
+export async function fetchManagedLocalOpsDetail(
+  record: DaemonDiscoveryRecord,
+  allowToken: boolean,
+  tokenOverride?: string,
+  timeoutMs: number = MANAGED_OPS_DETAIL_TIMEOUT_MS,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ManagedLocalOpsStatusResponse | string | undefined> {
+  const token =
+    record.auth === 'bearer'
+      ? tokenOverride?.trim() || process.env['QWEN_SERVER_TOKEN']?.trim()
+      : undefined;
+  if (token && !allowToken) {
+    return 'listener identity unverified; not sending QWEN_SERVER_TOKEN';
+  }
+  try {
+    const response = await fetchImpl(
+      new URL('/managed/local/ops/status', record.url),
+      {
+        signal: AbortSignal.timeout(timeoutMs),
+        redirect: 'manual',
+        ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+      },
+    );
+    if (response.status === 404) {
+      await response.body?.cancel().catch(() => {});
+      return undefined;
+    }
+    if (response.status === 401 || response.status === 403) {
+      await response.body?.cancel().catch(() => {});
+      return DAEMON_DETAIL_AUTH_REQUIRED;
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return `managed ops endpoint returned HTTP ${response.status}`;
+    }
+    const body = await readBoundedText(response, MAX_MANAGED_OPS_DETAIL_BYTES);
+    if (!body.ok) return body.error;
+    const parsed: unknown = JSON.parse(body.text);
+    return isManagedLocalOpsStatus(parsed)
+      ? parsed
+      : 'invalid managed ops status response';
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+export function formatManagedLocalOpsDetail(
+  record: DaemonDiscoveryRecord,
+  ops: ManagedLocalOpsStatusResponse | string,
+  sanitize: (value: string) => string,
+): string {
+  if (typeof ops === 'string') {
+    return `qwen daemon: port ${record.port}: managed detail unavailable: ${sanitize(ops)}`;
+  }
+  const parts: string[] = [
+    `managed=${sanitize(ops.overallStatus)}`,
+    typeof ops.java.actuatorStatus === 'string' && ops.java.actuatorStatus
+      ? `java=${sanitize(ops.java.status)}(${sanitize(ops.java.actuatorStatus)})`
+      : `java=${sanitize(ops.java.status)}`,
+    typeof ops.harness.state === 'string' && ops.harness.state
+      ? `harness=${sanitize(ops.harness.status)}(${sanitize(ops.harness.state)})`
+      : `harness=${sanitize(ops.harness.status)}`,
+  ];
+
+  const cp = ops.controlPlane;
+  if (cp) {
+    if (cp.workloadUnavailable) {
+      parts.push('workload=unavailable');
+    } else {
+      if (cp.sessions) {
+        parts.push(
+          `sessions=${cp.sessions.active}(${cp.sessions.harnessPlaced}placed)`,
+        );
+      }
+      if (cp.turns) {
+        const flags: string[] = [];
+        if (cp.turns.actionParked > 0) {
+          flags.push(`parked=${cp.turns.actionParked}`);
+        }
+        if (cp.turns.recoveryBlocked > 0) {
+          flags.push(`blocked=${cp.turns.recoveryBlocked}`);
+        }
+        parts.push(
+          flags.length > 0
+            ? `turns=${cp.turns.active}(${flags.join(',')})`
+            : `turns=${cp.turns.active}`,
+        );
+      }
+      if ((cp.pendingActions ?? 0) > 0) {
+        parts.push(`pendingActions=${cp.pendingActions}`);
+      }
+      if ((cp.recoveryBlockedHeads ?? 0) > 0) {
+        parts.push(`blockedHeads=${cp.recoveryBlockedHeads}`);
+      }
+      if (cp.claimBacklog && cp.claimBacklog.count > 0) {
+        const oldestSec = Math.max(
+          0,
+          Math.round(cp.claimBacklog.oldestAgeMs / 1_000),
+        );
+        parts.push(`claimQueue=${cp.claimBacklog.count}(${oldestSec}s)`);
+      }
+    }
+    if (cp.jvm) {
+      const maxStr =
+        cp.jvm.heapMaxBytes !== null
+          ? formatCompactBytes(cp.jvm.heapMaxBytes)
+          : 'unbounded';
+      parts.push(`jvm=${formatCompactBytes(cp.jvm.heapUsedBytes)}/${maxStr}`);
+    }
+    if (cp.dataSource) {
+      const dsFlags: string[] = [];
+      if (cp.dataSource.waitThreads > 0) {
+        dsFlags.push(`wait=${cp.dataSource.waitThreads}`);
+      }
+      if (cp.dataSource.connectErrors > 0) {
+        dsFlags.push(`err=${cp.dataSource.connectErrors}`);
+      }
+      parts.push(
+        dsFlags.length > 0
+          ? `pool=${cp.dataSource.active}/${cp.dataSource.maxActive}(${dsFlags.join(',')})`
+          : `pool=${cp.dataSource.active}/${cp.dataSource.maxActive}`,
+      );
+    }
+  }
+
+  if (ops.runtime?.totalManagedRssBytes !== undefined) {
+    parts.push(`rss=${formatCompactBytes(ops.runtime.totalManagedRssBytes)}`);
+  }
+  if (ops.workers && ops.workers.total > 0) {
+    parts.push(
+      ops.workers.stale > 0
+        ? `workers=${ops.workers.alive}/${ops.workers.total}(stale=${ops.workers.stale})`
+        : `workers=${ops.workers.alive}/${ops.workers.total}`,
+    );
+  }
+  if (
+    ops.takeover &&
+    ops.takeover.phase === 'settling' &&
+    ops.takeover.leaseTakeoverActive
+  ) {
+    const remainingSec = Math.max(
+      1,
+      Math.ceil(ops.takeover.leaseTakeoverRemainingMs / 1_000),
+    );
+    parts.push(`takeover=${remainingSec}s`);
+  }
+
+  return `qwen daemon: port ${record.port}: ${parts.join(' ')}`;
 }

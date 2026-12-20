@@ -20,9 +20,12 @@ import {
   warnClipboardWriteFailure,
   writeClipboardText,
 } from '../../utils/clipboard';
+import { redactDiagnosticText } from '../dialogs/daemon-status-export';
 import {
   CONTROL_PLANE_CLAIM_BACKLOG_WARN_MS,
+  deriveManagedLocalOpsIssues,
   formatManagedBytes,
+  formatManagedLocalOpsExportLines,
   useManagedLocalOps,
   type ManagedLocalOpsControllerState,
 } from './managed-local-ops-diagnostics';
@@ -40,9 +43,16 @@ export interface ManagedLocalOpsCardProps {
   request?: (path: string, init?: RequestInit) => Promise<Response>;
   refreshKey?: number;
   controller?: ManagedLocalOpsControllerState;
+  /**
+   * Enables standalone-dialog controls when rendered outside `DaemonStatusDialog`
+   * (e.g. `--managed-only` mode): 5s live auto-refresh with Pause/Resume, a top
+   * derived Issues summary, and a Copy diagnostics button.
+   */
+  standalone?: boolean;
 }
 
 const DEFAULT_TAIL_LINES = 200;
+const STANDALONE_POLL_INTERVAL_MS = 5_000;
 const formatBytes = formatManagedBytes;
 
 function overallBadgeClass(status: ManagedLocalOpsStatus['overallStatus']) {
@@ -68,6 +78,7 @@ export function ManagedLocalOpsCard({
   request: injectedRequest,
   refreshKey = 0,
   controller: externalController,
+  standalone = false,
 }: ManagedLocalOpsCardProps) {
   if (injectedRequest) {
     return (
@@ -75,6 +86,7 @@ export function ManagedLocalOpsCard({
         requester={injectedRequest}
         refreshKey={refreshKey}
         externalController={externalController}
+        standalone={standalone}
       />
     );
   }
@@ -82,6 +94,7 @@ export function ManagedLocalOpsCard({
     <ManagedLocalOpsDaemonCard
       refreshKey={refreshKey}
       externalController={externalController}
+      standalone={standalone}
     />
   );
 }
@@ -89,9 +102,11 @@ export function ManagedLocalOpsCard({
 function ManagedLocalOpsDaemonCard({
   refreshKey,
   externalController,
+  standalone,
 }: {
   refreshKey: number;
   externalController?: ManagedLocalOpsControllerState;
+  standalone: boolean;
 }) {
   const workspace = useWorkspace();
   const daemonClient = (workspace as { client?: DaemonClient }).client;
@@ -109,6 +124,7 @@ function ManagedLocalOpsDaemonCard({
       requester={requester}
       refreshKey={refreshKey}
       externalController={externalController}
+      standalone={standalone}
     />
   );
 }
@@ -117,17 +133,22 @@ function ManagedLocalOpsCardBody({
   requester,
   refreshKey,
   externalController,
+  standalone,
 }: {
   requester: (path: string, init?: RequestInit) => Promise<Response>;
   refreshKey: number;
   externalController?: ManagedLocalOpsControllerState;
+  standalone: boolean;
 }) {
   const { t } = useI18n();
+  const [paused, setPaused] = useState(false);
+  const [standalonePollKey, setStandalonePollKey] = useState(0);
 
   const internalController = useManagedLocalOps({
     enabled: !externalController,
     requester,
     refreshKey,
+    pollKey: standalone && !externalController ? standalonePollKey : undefined,
   });
   const activeController = externalController ?? internalController;
   const {
@@ -147,6 +168,64 @@ function ManagedLocalOpsCardBody({
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [logsCopied, flashLogsCopied] = useCopiedFlash();
+  const [diagnosticsCopied, flashDiagnosticsCopied] = useCopiedFlash();
+
+  const shouldAutoPoll =
+    standalone && !externalController && !paused && !unavailable;
+
+  useEffect(() => {
+    if (!shouldAutoPoll) return undefined;
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setStandalonePollKey((k) => k + 1);
+    }, STANDALONE_POLL_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setStandalonePollKey((k) => k + 1);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [shouldAutoPoll]);
+
+  const handleTogglePause = useCallback(() => {
+    if (paused) {
+      setPaused(false);
+      setStandalonePollKey((k) => k + 1);
+    } else {
+      setPaused(true);
+    }
+  }, [paused]);
+
+  const handleCopyDiagnostics = useCallback(() => {
+    if (!status && !error) return;
+    const lines = [
+      'Managed Local Runtime Diagnostics',
+      `Exported: ${new Date().toISOString()}`,
+      ...formatManagedLocalOpsExportLines(status, error, redactDiagnosticText),
+    ];
+    void writeClipboardText(lines.join('\n')).then(
+      flashDiagnosticsCopied,
+      warnClipboardWriteFailure,
+    );
+  }, [status, error, flashDiagnosticsCopied]);
+
+  const standaloneIssues = useMemo(
+    () =>
+      standalone
+        ? deriveManagedLocalOpsIssues(status, error).filter(
+            (issue) => issue.code !== 'managed_local_ops_fetch_failed',
+          )
+        : [],
+    [standalone, status, error],
+  );
 
   const logsAbortRef = useRef<AbortController | null>(null);
 
@@ -321,22 +400,85 @@ function ManagedLocalOpsCardBody({
           </div>
           <p className={styles.subtitle}>{t('managedLocalOps.subtitle')}</p>
         </div>
-        <button
-          type="button"
-          className={styles.button}
-          data-managed-local-ops-refresh="true"
-          disabled={loading}
-          onClick={() => void loadStatus()}
-        >
-          {loading
-            ? t('managedLocalOps.refreshing')
-            : t('managedLocalOps.refresh')}
-        </button>
+        <div className={styles.headerActions}>
+          {standalone && (
+            <>
+              <button
+                type="button"
+                className={styles.button}
+                data-managed-local-copy-diagnostics="true"
+                disabled={!status && !error}
+                onClick={handleCopyDiagnostics}
+              >
+                {diagnosticsCopied
+                  ? t('managedLocalOps.copiedDiagnostics')
+                  : t('managedLocalOps.copyDiagnostics')}
+              </button>
+              {!externalController && (
+                <button
+                  type="button"
+                  className={`${styles.button} ${paused ? styles.buttonActive : ''}`}
+                  data-managed-local-pause-toggle="true"
+                  aria-pressed={paused}
+                  onClick={handleTogglePause}
+                >
+                  {paused
+                    ? t('managedLocalOps.resumeRefresh')
+                    : t('managedLocalOps.pauseRefresh')}
+                </button>
+              )}
+            </>
+          )}
+          <button
+            type="button"
+            className={styles.button}
+            data-managed-local-ops-refresh="true"
+            disabled={loading}
+            onClick={() => void loadStatus()}
+          >
+            {loading
+              ? t('managedLocalOps.refreshing')
+              : t('managedLocalOps.refresh')}
+          </button>
+        </div>
       </div>
 
       {error && (
         <div className={styles.errorBanner} role="alert">
           {t('managedLocalOps.loadFailed')}: {error}
+        </div>
+      )}
+
+      {standalone && standaloneIssues.length > 0 && (
+        <div
+          className={styles.issuesPanel}
+          role="region"
+          aria-label={t('managedLocalOps.issues.title')}
+          data-managed-local-issues="true"
+        >
+          <div className={styles.issuesTitle}>
+            {t('managedLocalOps.issues.title')}
+          </div>
+          <ul className={styles.issuesList}>
+            {standaloneIssues.map((issue) => (
+              <li
+                key={issue.code}
+                className={styles.issueItem}
+                data-managed-local-issue={issue.code}
+              >
+                <span
+                  className={`${styles.badge} ${
+                    issue.severity === 'error'
+                      ? styles.badgeError
+                      : styles.badgeDegraded
+                  }`}
+                >
+                  {t(`managedLocalOps.issues.severity.${issue.severity}`)}
+                </span>
+                <span className={styles.issueMessage}>{issue.message}</span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

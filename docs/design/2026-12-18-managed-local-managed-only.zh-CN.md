@@ -107,10 +107,13 @@
 
 - `ManagedStandaloneApp.tsx`：
   - 严格校验 `/managed/boot` 的可选字段 `localOpsAvailable`（存在时必须为 boolean）。
-  - 当 `boot.managedOnly && boot.localOpsAvailable` 为 `true` 时，在 `<ManagedGatewaySurface />` 外层提供 `ManagedLocalOpsContext`，传入渲染 `<ManagedLocalOpsCard request={localOpsRequest} />` 的回调；`localOpsRequest` 使用带当前 Bearer Token 的同源 `fetch(..., { cache: 'no-store', redirect: 'error' })`。
+  - 当 `boot.managedOnly && boot.localOpsAvailable` 为 `true` 时，在 `<ManagedGatewaySurface />` 外层提供 `ManagedLocalOpsContext`，传入渲染 `<ManagedLocalOpsCard request={localOpsRequest} standalone />` 的回调；`localOpsRequest` 使用带当前 Bearer Token 的同源 `fetch(..., { cache: 'no-store', redirect: 'error' })`。
   - 当 `localOpsAvailable` 缺省或为 `false`（`--managed-web-config`）时传入 `undefined`，外部网关 UI 零变化。
 - `ManagedLocalOpsCard.tsx`：
   - 将依赖 `useWorkspace()` 的 Daemon 包装层与纯 `request` 驱动展示视图分离：当显式传入 `request` 时不调用 `useWorkspace()`，在无 `DaemonWorkspaceProvider` 的纯 Managed 页面下稳定工作；`DaemonStatusDialog` 中的 `<ManagedLocalOpsCard refreshKey={...} />` 保持原样不变。
+  - 启用 `standalone` 模式（纯 Managed 弹窗）时与融合模式 `DaemonStatusDialog` 保持能力齐平：5 秒自动定时刷新（带暂停/恢复开关与 `document.hidden` 抑制）、复用 `deriveManagedLocalOpsIssues` 的顶部异常与警告汇总区，以及复用 `formatManagedLocalOpsExportLines` + `redactDiagnosticText` 的一键「复制诊断信息」按钮。
+- CLI 齐平（`qwen daemon status --detail` / `--detail --json`）：
+  - 对运行中的 `managedLocal.enabled === true` 实例，在相同的监听器身份核验与 Bearer Token 门控及 128 KiB 响应体上限下并发探测 `GET /managed/local/ops/status`，在文本模式输出精简脱敏的 Managed 运行态摘要行（控制面负载、JVM 堆、数据库连接池压力、栈总 RSS、持久 worker、租约接管阶段），并在 `--json` 中输出 `managedOps` 字段（旧版服务返回 404 时静默省略）。
 - `ManagedStandaloneSidebar.tsx`：
   - 通过 `ManagedLocalOpsContext` 消费槽位，不直接 import `ManagedLocalOpsCard` 或任何 daemon 模块，完整守住 `chat-core/boundary.test.ts` 对 `managed-host.tsx` 零 daemon 依赖的边界门禁。
   - 仅在槽位存在时于侧栏顶部图标操作行（及折叠态底部）渲染一个低占屏图标按钮（`ActivityIcon`），点击打开共享 `Dialog` 原语（`packages/web-shell/client/components/ui/dialog.tsx`，走 `useWebShellPortalRoot()` 且基于 `React.forwardRef` 兼容 React 18/19）。

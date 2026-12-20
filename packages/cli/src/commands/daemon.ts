@@ -58,7 +58,9 @@ import {
   MANAGED_START_TIMEOUT_MS,
   MANAGED_STOP_TIMEOUT_MS,
   buildManagedLocalRestartPlan,
+  fetchManagedLocalOpsDetail,
   findConflictingManagedDaemon,
+  formatManagedLocalOpsDetail,
   formatManagedStartSummary,
   openNoFollowRegularFile,
   probeManagedLocalFrontDoorReady,
@@ -66,6 +68,7 @@ import {
   validateManagedStartOptions,
   type DaemonLogSource,
 } from './daemon-managed.js';
+import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 
 const HEALTH_TIMEOUT_MS = 1_000;
 const DETAIL_TIMEOUT_MS = 1_500;
@@ -1220,6 +1223,10 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
   }
 
   const details = new Map<number, DaemonDetailSummary | string>();
+  const managedOpsDetails = new Map<
+    number,
+    ManagedLocalOpsStatusResponse | string
+  >();
   if (argv.detail === true) {
     await Promise.all(
       rows
@@ -1228,13 +1235,23 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
           const record = row.entry.record;
           const allowToken =
             record.auth === 'bearer' && listenerIdentityVerified(record);
-          details.set(record.port, await fetchDaemonDetail(record, allowToken));
+          const [detail, managedOps] = await Promise.all([
+            fetchDaemonDetail(record, allowToken),
+            record.managedLocal?.enabled === true
+              ? fetchManagedLocalOpsDetail(record, allowToken)
+              : Promise.resolve(undefined),
+          ]);
+          details.set(record.port, detail);
+          if (managedOps !== undefined) {
+            managedOpsDetails.set(record.port, managedOps);
+          }
         }),
     );
   }
 
   if (argv.json === true) {
     for (const row of rows) {
+      const managedOps = managedOpsDetails.get(row.entry.record.port);
       writeStdoutLine(
         JSON.stringify({
           status: row.health,
@@ -1248,6 +1265,9 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
           ageMs: age(row.entry.record.startedAt),
           ...(argv.detail === true
             ? { detail: details.get(row.entry.record.port) ?? null }
+            : {}),
+          ...(argv.detail === true && managedOps !== undefined
+            ? { managedOps }
             : {}),
           ...(row.entry.record.managedLocal
             ? { managedLocal: row.entry.record.managedLocal }
@@ -1292,6 +1312,12 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
       } else {
         writeStdoutLine(
           `qwen daemon: port ${row.entry.record.port}: detail unavailable (${row.health})`,
+        );
+      }
+      const managedOps = managedOpsDetails.get(row.entry.record.port);
+      if (managedOps !== undefined) {
+        writeStdoutLine(
+          formatManagedLocalOpsDetail(row.entry.record, managedOps, sanitize),
         );
       }
     }

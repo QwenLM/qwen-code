@@ -58,7 +58,7 @@ export function ManagedStandaloneApp({
     [daemonToken],
   );
   const renderLocalOps = useCallback(
-    () => <ManagedLocalOpsCard request={localOpsRequest} />,
+    () => <ManagedLocalOpsCard request={localOpsRequest} standalone />,
     [localOpsRequest],
   );
   useEffect(() => {

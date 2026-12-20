@@ -603,4 +603,169 @@ describe('ManagedLocalOpsCard', () => {
       '/external/controller/managed-local',
     );
   });
+
+  it('supports standalone auto-refresh with Pause/Resume, visibility gate, derived Issues summary, and redacted Copy diagnostics', async () => {
+    vi.useFakeTimers();
+    const clipboardSpy = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: clipboardSpy },
+    });
+    const originalHidden = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      'hidden',
+    );
+    let docHidden = false;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => docHidden,
+    });
+
+    try {
+      let fetchCalls = 0;
+      const degradedPayload = makeStatus({
+        overallStatus: 'degraded',
+        java: {
+          ...makeStatus().java,
+          status: 'down',
+          ready: false,
+          actuatorStatus: 'DOWN',
+          components: { readinessState: 'DOWN', db: 'DOWN' },
+          error: 'token=super-secret-value failed',
+        },
+        controlPlane: {
+          sessions: { active: 2, harnessPlaced: 1 },
+          turns: { active: 1, actionParked: 0, recoveryBlocked: 1 },
+          pendingActions: 0,
+          recoveryBlockedHeads: 1,
+          claimBacklog: { count: 2, oldestAgeMs: 25_000 },
+          jvm: {
+            uptimeMs: 120_000,
+            heapUsedBytes: 128 * 1024 * 1024,
+            heapCommittedBytes: 256 * 1024 * 1024,
+            heapMaxBytes: 1024 * 1024 * 1024,
+            nonHeapUsedBytes: 48 * 1024 * 1024,
+            liveThreads: 40,
+            gcCount: 5,
+            gcTimeMs: 30,
+          },
+          dataSource: {
+            active: 20,
+            idle: 0,
+            maxActive: 20,
+            waitThreads: 2,
+            connectErrors: 1,
+          },
+        },
+      });
+      const request = vi.fn(async () => {
+        fetchCalls += 1;
+        return new Response(JSON.stringify(degradedPayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <ManagedLocalOpsCard request={request} standalone />
+          </I18nProvider>,
+        );
+      });
+      expect(fetchCalls).toBe(1);
+
+      // Derived Issues summary surfaces Java DOWN, recovery blocked, claim backlog, and DB pool pressure.
+      const issuesRegion = container.querySelector(
+        '[data-managed-local-issues="true"]',
+      );
+      expect(issuesRegion).not.toBeNull();
+      expect(
+        issuesRegion?.querySelector(
+          '[data-managed-local-issue="managed_local_java_unhealthy"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        issuesRegion?.querySelector(
+          '[data-managed-local-issue="managed_local_recovery_blocked"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        issuesRegion?.querySelector(
+          '[data-managed-local-issue="managed_local_claim_backlog"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        issuesRegion?.querySelector(
+          '[data-managed-local-issue="managed_local_datasource_pressure"]',
+        ),
+      ).not.toBeNull();
+
+      // Copy diagnostics exports redacted lines and flashes Copied feedback.
+      const copyBtn = container.querySelector<HTMLButtonElement>(
+        '[data-managed-local-copy-diagnostics="true"]',
+      )!;
+      expect(copyBtn.textContent).toBe('Copy diagnostics');
+      await act(async () => {
+        copyBtn.click();
+      });
+      expect(clipboardSpy).toHaveBeenCalledTimes(1);
+      const exported = (clipboardSpy.mock.calls[0] as unknown as [string])[0];
+      expect(exported).toContain('Managed Local Runtime Diagnostics');
+      expect(exported).toContain('Control plane workload: sessions=2 active');
+      expect(exported).toContain('DB pool: active=20/20');
+      expect(exported).not.toContain('super-secret-value');
+      expect(copyBtn.textContent).toBe('Copied');
+
+      // 5s interval polls silently while visible.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(fetchCalls).toBe(2);
+
+      // Hidden document suppresses timer polls; returning to visible triggers a catch-up poll.
+      docHidden = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(fetchCalls).toBe(2);
+
+      docHidden = false;
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(fetchCalls).toBe(3);
+
+      // Pause refresh stops polling; Resume refresh re-enables it.
+      const pauseBtn = container.querySelector<HTMLButtonElement>(
+        '[data-managed-local-pause-toggle="true"]',
+      )!;
+      expect(pauseBtn.textContent).toBe('Pause refresh');
+      await act(async () => {
+        pauseBtn.click();
+      });
+      expect(pauseBtn.textContent).toBe('Resume refresh');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(fetchCalls).toBe(3);
+
+      // Resuming immediately catches up and restarts the 5s timer.
+      await act(async () => {
+        pauseBtn.click();
+      });
+      expect(fetchCalls).toBe(4);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(fetchCalls).toBe(5);
+    } finally {
+      if (originalHidden) {
+        Object.defineProperty(document, 'hidden', originalHidden);
+      } else {
+        delete (document as { hidden?: boolean }).hidden;
+      }
+      vi.useRealTimers();
+    }
+  });
 });
