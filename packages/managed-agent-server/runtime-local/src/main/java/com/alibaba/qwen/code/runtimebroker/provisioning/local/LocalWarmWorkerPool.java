@@ -3,6 +3,8 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -19,9 +21,11 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
@@ -43,7 +47,11 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
     public static final int MAX_POOL_SIZE = ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE;
     public static final Duration DEFAULT_IDLE_TTL = Duration.ofMinutes(5);
     public static final Duration DEFAULT_STANDBY_TIMEOUT = Duration.ofSeconds(30);
+    public static final Duration DEFAULT_FAILURE_BACKOFF = Duration.ofSeconds(1);
 
+    private static final Logger LOG = LoggerFactory.getLogger(LocalWarmWorkerPool.class);
+    private static final Duration MAX_FAILURE_BACKOFF = Duration.ofSeconds(60);
+    private static final int MAX_BACKOFF_SHIFT = 10;
     private static final Duration GRACE_BEFORE_FORCE = Duration.ofSeconds(2);
     private static final Duration FORCE_REAP_WAIT = Duration.ofSeconds(1);
     private static final Duration SHUTDOWN_EXECUTOR_WAIT = Duration.ofSeconds(5);
@@ -55,6 +63,7 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
     private final int poolSize;
     private final long idleTtlNanos;
     private final Duration standbyTimeout;
+    private final long failureBackoffNanos;
     private final LongSupplier nanoClock;
     private final ExecutorService refillExecutor;
     private final ExecutorService retireExecutor;
@@ -65,21 +74,33 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
     private final Set<Process> retiring = new HashSet<>();
     private final Thread exitHook;
     private int inFlight;
+    private long spawnFailureCount;
+    private boolean failureStreakWarned;
+    private int consecutiveRetryRounds;
+    private boolean retryScheduled;
+    private long retryGeneration;
+    private ScheduledFuture<?> pendingRetry;
     private boolean closed;
 
     private record WarmWorker(Process process, long readyNanos) {}
 
     public LocalWarmWorkerPool(Supplier<ProcessBuilder> processFactory, int poolSize) {
-        this(processFactory, poolSize, DEFAULT_IDLE_TTL, DEFAULT_STANDBY_TIMEOUT, System::nanoTime);
+        this(processFactory, poolSize, DEFAULT_IDLE_TTL, DEFAULT_STANDBY_TIMEOUT,
+                DEFAULT_FAILURE_BACKOFF, System::nanoTime);
     }
 
     LocalWarmWorkerPool(Supplier<ProcessBuilder> processFactory, int poolSize,
             Duration idleTtl, Duration standbyTimeout) {
-        this(processFactory, poolSize, idleTtl, standbyTimeout, System::nanoTime);
+        this(processFactory, poolSize, idleTtl, standbyTimeout, DEFAULT_FAILURE_BACKOFF, System::nanoTime);
     }
 
     LocalWarmWorkerPool(Supplier<ProcessBuilder> processFactory, int poolSize,
             Duration idleTtl, Duration standbyTimeout, LongSupplier nanoClock) {
+        this(processFactory, poolSize, idleTtl, standbyTimeout, DEFAULT_FAILURE_BACKOFF, nanoClock);
+    }
+
+    LocalWarmWorkerPool(Supplier<ProcessBuilder> processFactory, int poolSize,
+            Duration idleTtl, Duration standbyTimeout, Duration failureBackoff, LongSupplier nanoClock) {
         this.processFactory = Objects.requireNonNull(processFactory, "processFactory");
         if (poolSize < 1 || poolSize > MAX_POOL_SIZE) {
             throw new IllegalArgumentException(
@@ -91,14 +112,21 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         if (standbyTimeout == null || standbyTimeout.isZero() || standbyTimeout.isNegative()) {
             throw new IllegalArgumentException("Warm worker standby timeout must be positive");
         }
+        if (failureBackoff == null || failureBackoff.isZero() || failureBackoff.isNegative()) {
+            throw new IllegalArgumentException("Warm worker failure backoff must be positive");
+        }
         this.poolSize = poolSize;
         this.idleTtlNanos = idleTtl.toNanos();
         this.standbyTimeout = standbyTimeout;
+        this.failureBackoffNanos = failureBackoff.toNanos();
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
-        this.refillExecutor = Executors.newThreadPerTaskExecutor(
-                Thread.ofVirtual().name("runtime-warm-pool-", 0).factory());
-        this.retireExecutor = Executors.newThreadPerTaskExecutor(
-                Thread.ofVirtual().name("runtime-warm-pool-retire-", 0).factory());
+        // Standby handshake reads a blocking pipe (FileInputStream.read) and retirement
+        // calls Process.waitFor; both occupy/pin JDK 21 virtual-thread carriers. Use
+        // bounded daemon platform pools with core timeout so idle pools hold zero threads
+        // and hung workers can never starve unrelated virtual threads.
+        this.refillExecutor = boundedPlatformPool("runtime-warm-pool-", poolSize, poolSize);
+        this.retireExecutor = boundedPlatformPool(
+                "runtime-warm-pool-retire-", poolSize, Math.max(poolSize * 2, 8));
         this.scheduler = Executors.newSingleThreadScheduledExecutor(
                 Thread.ofPlatform().daemon().name("runtime-warm-pool-timer-", 0).factory());
         this.exitHook = new Thread(this::shutdownOnVmExit, "runtime-warm-pool-exit");
@@ -138,7 +166,7 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                 discarded.add(process);
                 retiring.add(process);
             }
-            needRefill = ready.size() + inFlight < poolSize;
+            needRefill = !retryScheduled && ready.size() + inFlight < poolSize;
         } finally {
             lifecycle.unlock();
         }
@@ -151,10 +179,42 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         return acquired;
     }
 
+    /**
+     * Returns the cumulative number of standby worker pre-warm failures
+     * observed since this pool was created (excluding cancellations during
+     * pool shutdown).
+     */
+    public long spawnFailureCount() {
+        lifecycle.lock();
+        try {
+            return spawnFailureCount;
+        } finally {
+            lifecycle.unlock();
+        }
+    }
+
     int readyCount() {
         lifecycle.lock();
         try {
             return ready.size();
+        } finally {
+            lifecycle.unlock();
+        }
+    }
+
+    int inFlightCount() {
+        lifecycle.lock();
+        try {
+            return inFlight;
+        } finally {
+            lifecycle.unlock();
+        }
+    }
+
+    int activeSlotCount() {
+        lifecycle.lock();
+        try {
+            return ready.size() + inFlight;
         } finally {
             lifecycle.unlock();
         }
@@ -173,38 +233,52 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         shutdown(false);
     }
 
+    private static ExecutorService boundedPlatformPool(String name, int maximum, int queueCapacity) {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                maximum, maximum, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(queueCapacity),
+                Thread.ofPlatform().daemon().name(name, 0).factory(),
+                new ThreadPoolExecutor.AbortPolicy());
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
     private void shutdown(boolean removeHook) {
-        List<Process> toKill = new ArrayList<>();
+        List<Process> toKill;
+        ScheduledFuture<?> retryToCancel;
         lifecycle.lock();
         try {
             closed = true;
-            while (!ready.isEmpty()) {
-                toKill.add(ready.pollFirst().process());
-            }
-            toKill.addAll(spawning);
-            spawning.clear();
-            toKill.addAll(retiring);
-            retiring.clear();
+            retryScheduled = false;
+            retryGeneration++;
+            retryToCancel = pendingRetry;
+            pendingRetry = null;
+            toKill = drainTrackedProcessesLocked();
         } finally {
             lifecycle.unlock();
         }
+        if (retryToCancel != null) {
+            retryToCancel.cancel(false);
+        }
         scheduler.shutdownNow();
-        refillExecutor.shutdownNow();
+        List<Runnable> droppedRefills = refillExecutor.shutdownNow();
+        if (!droppedRefills.isEmpty()) {
+            lifecycle.lock();
+            try {
+                inFlight = Math.max(0, inFlight - droppedRefills.size());
+            } finally {
+                lifecycle.unlock();
+            }
+        }
         retireExecutor.shutdownNow();
         terminateProcesses(toKill);
         awaitExecutorTermination(refillExecutor);
         awaitExecutorTermination(retireExecutor);
         awaitExecutorTermination(scheduler);
-        List<Process> stragglers = new ArrayList<>();
+        List<Process> stragglers;
         lifecycle.lock();
         try {
-            while (!ready.isEmpty()) {
-                stragglers.add(ready.pollFirst().process());
-            }
-            stragglers.addAll(spawning);
-            spawning.clear();
-            stragglers.addAll(retiring);
-            retiring.clear();
+            stragglers = drainTrackedProcessesLocked();
         } finally {
             lifecycle.unlock();
         }
@@ -218,6 +292,18 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                 // JVM shutdown is already in progress.
             }
         }
+    }
+
+    private List<Process> drainTrackedProcessesLocked() {
+        List<Process> drained = new ArrayList<>(ready.size() + spawning.size() + retiring.size());
+        while (!ready.isEmpty()) {
+            drained.add(ready.pollFirst().process());
+        }
+        drained.addAll(spawning);
+        spawning.clear();
+        drained.addAll(retiring);
+        retiring.clear();
+        return drained;
     }
 
     private boolean isExpired(WarmWorker worker, long now) {
@@ -265,7 +351,7 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         int toStart;
         lifecycle.lock();
         try {
-            if (closed) {
+            if (closed || retryScheduled) {
                 return;
             }
             int missing = poolSize - (ready.size() + inFlight);
@@ -295,6 +381,12 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
     private void spawnStandby() {
         Process process = null;
         boolean addedToReady = false;
+        boolean inFlightAccounted = false;
+        boolean failed = false;
+        String failureReason = null;
+        Throwable failureCause = null;
+        ScheduledFuture<?> retryToCancel = null;
+        boolean needRefillAfterSuccess = false;
         try {
             lifecycle.lock();
             try {
@@ -329,7 +421,10 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                 return;
             }
 
-            if (!awaitStandbySignal(process)) {
+            String standbyError = awaitStandbySignal(process);
+            if (standbyError != null) {
+                failed = true;
+                failureReason = standbyError;
                 return;
             }
 
@@ -340,12 +435,30 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                 if (!closed && ready.size() < poolSize && process.isAlive()) {
                     ready.addLast(new WarmWorker(process, readyAt));
                     addedToReady = true;
+                    failureStreakWarned = false;
+                    consecutiveRetryRounds = 0;
+                    retryScheduled = false;
+                    retryGeneration++;
+                    retryToCancel = pendingRetry;
+                    pendingRetry = null;
+                } else if (!closed && !process.isAlive()) {
+                    failed = true;
+                    failureReason = "standby process exited before pool admission";
+                }
+                // Decrement inFlight atomically with ready.addLast so a concurrent acquire()
+                // never double-counts the newly published worker and skips replenishment.
+                inFlight--;
+                inFlightAccounted = true;
+                if (addedToReady && ready.size() + inFlight < poolSize) {
+                    needRefillAfterSuccess = true;
                 }
             } finally {
                 lifecycle.unlock();
             }
-        } catch (IOException | RuntimeException ignored) {
-            // Pre-warming is best-effort; callers fall back to cold start on miss.
+        } catch (IOException | RuntimeException error) {
+            failed = true;
+            failureCause = error;
+            failureReason = "standby process startup failed";
         } finally {
             if (process != null && !addedToReady) {
                 lifecycle.lock();
@@ -356,16 +469,122 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                 }
                 destroyAndReap(process);
             }
+            boolean shouldLogWarn = false;
+            long totalFailures = 0L;
+            long retryDelayNanos = 0L;
+            long scheduledGeneration = 0L;
             lifecycle.lock();
             try {
-                inFlight--;
+                if (!inFlightAccounted) {
+                    inFlight--;
+                    inFlightAccounted = true;
+                }
+                if (failed && !closed) {
+                    spawnFailureCount++;
+                    totalFailures = spawnFailureCount;
+                    if (!failureStreakWarned) {
+                        failureStreakWarned = true;
+                        shouldLogWarn = true;
+                    }
+                    if (!retryScheduled && ready.size() + inFlight < poolSize) {
+                        retryScheduled = true;
+                        scheduledGeneration = ++retryGeneration;
+                        consecutiveRetryRounds = Math.min(consecutiveRetryRounds + 1, MAX_BACKOFF_SHIFT + 1);
+                        retryDelayNanos = computeRetryBackoffNanos(consecutiveRetryRounds);
+                    }
+                }
             } finally {
                 lifecycle.unlock();
+            }
+            if (retryToCancel != null) {
+                retryToCancel.cancel(false);
+            }
+            if (shouldLogWarn) {
+                logFirstConsecutiveFailure(failureReason, totalFailures, retryDelayNanos, failureCause);
+            }
+            if (retryDelayNanos > 0L) {
+                scheduleFailureRetry(scheduledGeneration, retryDelayNanos);
+            } else if (needRefillAfterSuccess) {
+                triggerRefill();
             }
         }
     }
 
-    private boolean awaitStandbySignal(Process process) {
+    private long computeRetryBackoffNanos(int retryRound) {
+        int shift = Math.min(Math.max(0, retryRound - 1), MAX_BACKOFF_SHIFT);
+        long multiplier = 1L << shift;
+        long maxNanos = Math.max(failureBackoffNanos, MAX_FAILURE_BACKOFF.toNanos());
+        if (failureBackoffNanos > maxNanos / multiplier) {
+            return maxNanos;
+        }
+        return Math.min(maxNanos, failureBackoffNanos * multiplier);
+    }
+
+    private void scheduleFailureRetry(long generation, long delayNanos) {
+        ScheduledFuture<?> future;
+        try {
+            future = scheduler.schedule(() -> {
+                boolean shouldRefill = false;
+                lifecycle.lock();
+                try {
+                    if (!closed && retryGeneration == generation) {
+                        retryScheduled = false;
+                        pendingRetry = null;
+                        shouldRefill = true;
+                    }
+                } finally {
+                    lifecycle.unlock();
+                }
+                if (shouldRefill) {
+                    triggerRefill();
+                }
+            }, delayNanos, TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException closedScheduler) {
+            lifecycle.lock();
+            try {
+                if (retryGeneration == generation) {
+                    retryScheduled = false;
+                    pendingRetry = null;
+                }
+            } finally {
+                lifecycle.unlock();
+            }
+            return;
+        }
+        boolean cancelNow = false;
+        lifecycle.lock();
+        try {
+            if (closed || retryGeneration != generation) {
+                cancelNow = true;
+            } else {
+                pendingRetry = future;
+            }
+        } finally {
+            lifecycle.unlock();
+        }
+        if (cancelNow) {
+            future.cancel(false);
+        }
+    }
+
+    private static void logFirstConsecutiveFailure(String reason, long totalFailures,
+            long retryDelayNanos, Throwable cause) {
+        String effectiveReason = reason != null ? reason : "standby pre-warm failed";
+        String retryDetail = retryDelayNanos > 0L
+                ? "next retry in " + TimeUnit.NANOSECONDS.toMillis(retryDelayNanos) + "ms"
+                : "retry already scheduled";
+        if (cause != null) {
+            LOG.warn("Pre-warmed standby worker failed ({}); total failures={}, {} "
+                    + "(subsequent consecutive failures are suppressed until a standby worker succeeds)",
+                    effectiveReason, totalFailures, retryDetail, cause);
+        } else {
+            LOG.warn("Pre-warmed standby worker failed ({}); total failures={}, {} "
+                    + "(subsequent consecutive failures are suppressed until a standby worker succeeds)",
+                    effectiveReason, totalFailures, retryDetail);
+        }
+    }
+
+    private String awaitStandbySignal(Process process) {
         AtomicBoolean timedOut = new AtomicBoolean();
         ScheduledFuture<?> watchdog;
         try {
@@ -374,18 +593,47 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                 process.destroyForcibly();
             }, standbyTimeout.toNanos(), TimeUnit.NANOSECONDS);
         } catch (RejectedExecutionException closedScheduler) {
-            return false;
+            return "pool scheduler closed";
         }
         try {
             byte[] line = readSingleLineUnbuffered(process.getInputStream());
             if (timedOut.get()) {
-                return false;
+                return "standby handshake timed out after " + standbyTimeout.toMillis() + "ms";
             }
-            return isValidStandbySignal(line) && process.isAlive();
+            if (line == null) {
+                waitBrieflyForExit(process);
+                if (!process.isAlive()) {
+                    return "standby worker exited before signaling ready (exitCode="
+                            + process.exitValue() + ")";
+                }
+                return "standby worker closed stdout or exceeded standby record limit";
+            }
+            if (!isValidStandbySignal(line)) {
+                return "invalid standby signal";
+            }
+            if (!process.isAlive()) {
+                return "standby worker exited immediately after signaling ready (exitCode="
+                        + process.exitValue() + ")";
+            }
+            return null;
         } catch (IOException readFailed) {
-            return false;
+            if (timedOut.get()) {
+                return "standby handshake timed out after " + standbyTimeout.toMillis() + "ms";
+            }
+            return "standby stdout read failed: " + readFailed.getMessage();
         } finally {
             watchdog.cancel(false);
+        }
+    }
+
+    private static void waitBrieflyForExit(Process process) {
+        if (!process.isAlive()) {
+            return;
+        }
+        try {
+            process.waitFor(200L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
