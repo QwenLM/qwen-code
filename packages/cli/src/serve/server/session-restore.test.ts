@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  sessionFollowupSidecarPathForTranscript,
+  writeSessionFollowupSidecar,
+} from '@qwen-code/qwen-code-core/services/session-followup-sidecar.js';
 import type { SessionArchiveCoordinator } from './session-archive.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
@@ -32,6 +39,7 @@ const mocks = vi.hoisted(() => ({
   sessionService: {
     getWorktreeSessionPath: vi.fn((id: string) => `/store/${id}.worktree.json`),
     readCreationMetadata: vi.fn(),
+    getSessionTranscriptPath: vi.fn((id: string) => `/store/${id}.jsonl`),
   },
 }));
 
@@ -344,6 +352,101 @@ describe('restoreSessionCore', () => {
     expect(result.kind).toBe('restored');
     expect(bridge.loadSession).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  describe('restored follow-up suggestion', () => {
+    const STORAGE_ID = '11111111-2222-4333-8444-55555555555A';
+    let dir: string;
+
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-restore-followup-'));
+      const transcriptPath = path.join(dir, `${STORAGE_ID}.jsonl`);
+      fs.writeFileSync(
+        transcriptPath,
+        `${JSON.stringify({
+          type: 'system',
+          subtype: 'turn_result',
+          systemPayload: {
+            promptId: 'dp-1',
+            state: 'completed',
+            stopReason: 'end_turn',
+          },
+        })}\n`,
+      );
+      writeSessionFollowupSidecar(
+        sessionFollowupSidecarPathForTranscript(transcriptPath),
+        {
+          sessionId: STORAGE_ID,
+          promptId: `${STORAGE_ID}########1`,
+          daemonPromptId: 'dp-1',
+          suggestion: 'Run the tests',
+          suggestions: [],
+          updatedAt: Date.now(),
+        },
+      );
+      mocks.resolveSessionIdForRestore.mockResolvedValue(STORAGE_ID);
+      mocks.sessionService.getSessionTranscriptPath.mockImplementation(
+        (id: string) => path.join(dir, `${id}.jsonl`),
+      );
+    });
+
+    afterEach(() => {
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    function restoredSessionOf(
+      result: Awaited<ReturnType<typeof restoreSessionCore>>,
+    ): Record<string, unknown> {
+      if (result.kind !== 'restored') throw new Error(`got ${result.kind}`);
+      return result.session as unknown as Record<string, unknown>;
+    }
+
+    it('attaches the suggestion keyed to the transport id on an idle load with a different storage id', async () => {
+      const { options } = coreOptions(fakeRuntime(fakeBridge()));
+
+      const result = await restoreSessionCore(options);
+
+      expect(result.kind).toBe('restored');
+      expect(restoredSessionOf(result)['followupSuggestion']).toEqual({
+        sessionId: SESSION_ID,
+        promptId: `${STORAGE_ID}########1`,
+        daemonPromptId: 'dp-1',
+        suggestion: 'Run the tests',
+      });
+      expect(
+        mocks.sessionService.getSessionTranscriptPath,
+      ).toHaveBeenCalledWith(STORAGE_ID);
+    });
+
+    it('omits the suggestion when the restored session has an active prompt', async () => {
+      const bridge = fakeBridge({
+        loadSession: vi.fn(async () => ({
+          ...restoredSession(),
+          hasActivePrompt: true,
+        })),
+      });
+      const { options } = coreOptions(fakeRuntime(bridge));
+
+      const result = await restoreSessionCore(options);
+
+      expect(result.kind).toBe('restored');
+      expect(restoredSessionOf(result)).not.toHaveProperty(
+        'followupSuggestion',
+      );
+    });
+
+    it('omits the suggestion on resume', async () => {
+      const { options } = coreOptions(fakeRuntime(fakeBridge()), {
+        action: 'resume',
+      });
+
+      const result = await restoreSessionCore(options);
+
+      expect(result.kind).toBe('restored');
+      expect(restoredSessionOf(result)).not.toHaveProperty(
+        'followupSuggestion',
+      );
+    });
   });
 
   it('cancels before the worktree reconcile without awaiting the cleanup', async () => {

@@ -81,6 +81,20 @@ function result(overrides: Record<string, unknown> = {}) {
 }
 
 describe('shell result presentation', () => {
+  it('renders a lightweight background-shell summary in document mode', () => {
+    const container = render(
+      tool('', {
+        rawOutput: [
+          'Background shell started.',
+          'id: bg_watch01',
+          'To inspect: /tasks',
+        ].join('\n'),
+      }),
+      true,
+    );
+    expect(container.textContent).toBe('Shell · bg_watch01');
+  });
+
   it.each([
     { text: 'health OK', dir: 'ltr' },
     { text: '', dir: null },
