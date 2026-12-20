@@ -88,12 +88,31 @@ export function enrichGitHubPullRequestsWithActivity(
   activityByPrUrl?: ReadonlyMap<string, DaemonSessionPrActivity>,
 ): FilterableGitHubPullRequest[] {
   if (!activityByPrUrl || activityByPrUrl.size === 0) {
-    return [...prs];
+    return prs.map((pr) => {
+      if (
+        pr.verification &&
+        pr.headSha &&
+        !matchesHexShaPrefix(pr.verification.headSha, pr.headSha)
+      ) {
+        const { verification: _verification, ...rest } = pr;
+        return rest;
+      }
+      return pr;
+    });
   }
   return prs.map((pr) => {
+    const { verification: prVerification, ...prWithoutVerification } = pr;
     const key = canonicalSessionPrUrl(pr.url);
     const activity = key ? activityByPrUrl.get(key) : undefined;
-    if (!activity) return pr;
+    if (!activity) {
+      if (
+        prVerification &&
+        !(pr.headSha && matchesHexShaPrefix(prVerification.headSha, pr.headSha))
+      ) {
+        return { ...prWithoutVerification };
+      }
+      return pr;
+    }
 
     const prHead = pr.headSha;
     const activityMatchesHead =
@@ -115,13 +134,13 @@ export function enrichGitHubPullRequestsWithActivity(
       activityMatchesHead &&
       typeof activity.unresolvedReviewThreads === 'number'
         ? activity.unresolvedReviewThreads
-        : pr.unresolvedReviewThreads;
+        : undefined;
 
     const existingVerification =
-      pr.verification &&
+      prVerification &&
       effectiveHead &&
-      matchesHexShaPrefix(pr.verification.headSha, effectiveHead)
-        ? pr.verification
+      matchesHexShaPrefix(prVerification.headSha, effectiveHead)
+        ? prVerification
         : undefined;
     const candidateVerification =
       activity.verification &&
@@ -144,7 +163,7 @@ export function enrichGitHubPullRequestsWithActivity(
     })();
 
     return {
-      ...pr,
+      ...prWithoutVerification,
       ...(effectiveHead ? { headSha: effectiveHead } : {}),
       ...(mergeable ? { mergeable } : {}),
       ...(unresolvedReviewThreads !== undefined

@@ -45,6 +45,7 @@ import {
   enrichPullRequestsWithPrWatchState,
   resolvePrWatchLookupDirs,
 } from './workspace-github-prs-enrichment.js';
+import type { PrWatchUiDirOptions } from '../server/pr-watch-store.js';
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
 const MAX_PR_LIST_CACHE_ENTRIES = 64;
@@ -228,6 +229,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     maxCacheEntries?: number;
     /** Optional override for the PR watch state directory used to enrich open PR rows. */
     prWatchDir?: string;
+    /** Observation-only UI watch dir options (managed-local scopes use baseDir + scopeKey). */
+    prWatchUiDirOptions?: PrWatchUiDirOptions;
   },
 ): { invalidatePrsCache: (cwd: string) => void } {
   const ttlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
@@ -460,6 +463,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             explicitDir: deps.prWatchDir,
             sessionRuntimeBaseDir: runtime.sessionRuntimeBaseDir,
             primaryWorkspaceCwd: primaryCwd,
+            uiWatchDirOptions: deps.prWatchUiDirOptions,
           });
           const pullRequests = await enrichPullRequestsWithPrWatchState(
             result.pullRequests,

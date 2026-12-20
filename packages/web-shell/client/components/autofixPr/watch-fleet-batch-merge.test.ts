@@ -534,4 +534,34 @@ describe('watch-fleet-batch-merge', () => {
     expect(client.enableAutoMerge).not.toHaveBeenCalled();
     expect(summary.results[0]?.reason).toContain('does not allow Auto-Merge');
   });
+
+  it('enables Auto-Merge fallback for a blocked-only merge error message', async () => {
+    const client: BatchMergeClient = {
+      getMergeInfo: vi.fn(async () =>
+        makeMergeInfo({
+          prNumber: 620,
+          headSha: HEAD_1,
+          mergeStateStatus: 'clean',
+          autoMergeAllowed: true,
+        }),
+      ),
+      merge: vi.fn(async () => {
+        throw new Error('Merge is currently blocked');
+      }),
+      enableAutoMerge: vi.fn(async (_target, opts) => ({
+        autoMergeEnabled: true,
+        method: opts.method,
+      })),
+    };
+
+    const summary = await runWatchFleetBatchMerge(
+      [makeTarget(620, HEAD_1)],
+      client,
+      { method: 'squash', allowAutoMergeFallback: true },
+    );
+
+    expect(summary.autoMerged).toBe(1);
+    expect(summary.failed).toBe(0);
+    expect(client.enableAutoMerge).toHaveBeenCalledTimes(1);
+  });
 });

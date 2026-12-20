@@ -14,6 +14,7 @@ import {
   defaultPrWatchUiDir,
   readPrWatchState,
   type PrWatchState,
+  type PrWatchUiDirOptions,
 } from '../server/pr-watch-store.js';
 
 export type EnrichedGitHubPullRequest = GitHubPullRequest & {
@@ -39,12 +40,16 @@ export function resolvePrWatchLookupDirs(options: {
   explicitDir?: string;
   sessionRuntimeBaseDir?: string;
   primaryWorkspaceCwd?: string;
+  uiWatchDirOptions?: PrWatchUiDirOptions;
 }): string[] {
   if (options.explicitDir) return [options.explicitDir];
   const collect = (): string[] => {
     const dirs: string[] = [defaultPrWatchDir()];
     if (options.primaryWorkspaceCwd) {
-      const uiDir = defaultPrWatchUiDir(options.primaryWorkspaceCwd);
+      const uiDir = defaultPrWatchUiDir(
+        options.primaryWorkspaceCwd,
+        options.uiWatchDirOptions,
+      );
       if (!dirs.includes(uiDir)) dirs.push(uiDir);
     }
     return dirs;

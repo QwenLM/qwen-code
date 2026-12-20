@@ -8,6 +8,7 @@ import type { Application, RequestHandler } from 'express';
 import { fetchGitHubPrAutomationReports } from '@qwen-code/qwen-code-core/utils/github-pr-automation-reports.js';
 import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import type { SendBridgeError } from '../server/error-response.js';
+import type { PrWatchUiDirOptions } from '../server/pr-watch-store.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { registerWorkspaceGitHubPrActionsRoutes } from './workspace-github-pr-actions.js';
 import {
@@ -38,6 +39,7 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     workspaceRegistry: WorkspaceRegistry;
     sendBridgeError: SendBridgeError;
     mutate: (opts?: { strict?: boolean }) => RequestHandler;
+    prWatchUiDirOptions?: PrWatchUiDirOptions;
   },
 ): void {
   const { invalidatePrsCache } = registerWorkspaceQualifiedGitHubPrsRoutes(

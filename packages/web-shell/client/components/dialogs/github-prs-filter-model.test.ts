@@ -547,4 +547,145 @@ describe('github-prs-filter-model', () => {
       baseRefName: 'develop',
     });
   });
+
+  it('drops stale server verification fields and compares server vs activity verification freshness', () => {
+    const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    const staleVerification = {
+      status: 'failed' as const,
+      headSha: 'bbbbbbb',
+      updatedAt: '2026-12-19T00:00:00Z',
+    };
+    const stalePr = makePr({
+      number: 410,
+      url: 'https://github.com/o/r/pull/410',
+      headSha: HEAD_A,
+      verification: staleVerification,
+    });
+    const serverThreadsPr = makePr({
+      number: 413,
+      url: 'https://github.com/o/r/pull/413',
+      headSha: HEAD_A,
+      unresolvedReviewThreads: 4,
+    });
+    const activityByUrl = new Map([
+      [
+        'https://github.com/o/r/pull/410',
+        {
+          observedAt: '2026-12-19T00:05:00Z',
+          headSha: HEAD_A,
+          checks: 'passing' as const,
+          mergeable: 'mergeable' as const,
+        },
+      ],
+    ]);
+
+    // Activity matches current head but has no verification: stale server verification must not survive.
+    const enriched = enrichGitHubPullRequestsWithActivity(
+      [stalePr],
+      activityByUrl,
+    );
+    expect(enriched[0]?.verification).toBeUndefined();
+    expect(isPrNeedsAttention(enriched[0]!)).toBe(false);
+    expect(isPrReadyToMerge(enriched[0]!)).toBe(true);
+    // Server-provided unresolved review threads survive when activity has none.
+    const [threadsEnriched] = enrichGitHubPullRequestsWithActivity(
+      [serverThreadsPr],
+      new Map([
+        [
+          'https://github.com/o/r/pull/413',
+          {
+            observedAt: '2026-12-19T00:05:00Z',
+            headSha: HEAD_A,
+            checks: 'passing' as const,
+          },
+        ],
+      ]),
+    );
+    expect(threadsEnriched?.unresolvedReviewThreads).toBe(4);
+
+    // Without a matching activity entry, stale server verification is still stripped.
+    const [enrichedWithoutActivity] = enrichGitHubPullRequestsWithActivity(
+      [stalePr],
+      new Map([
+        [
+          'https://github.com/o/r/pull/999',
+          {
+            observedAt: '2026-12-19T00:05:00Z',
+            headSha: HEAD_A,
+            checks: 'passing' as const,
+          },
+        ],
+      ]),
+    );
+    expect(enrichedWithoutActivity?.verification).toBeUndefined();
+
+    // Even with no activity map at all, stale server verification is stripped.
+    const [emptyMapEnriched] = enrichGitHubPullRequestsWithActivity(
+      [stalePr],
+      undefined,
+    );
+    expect(emptyMapEnriched?.verification).toBeUndefined();
+
+    // Newer server verification beats older activity verification.
+    const serverNewer = makePr({
+      number: 411,
+      url: 'https://github.com/o/r/pull/411',
+      headSha: HEAD_A,
+      verification: {
+        status: 'failed' as const,
+        headSha: HEAD_A.slice(0, 7),
+        updatedAt: '2026-12-19T02:00:00Z',
+      },
+    });
+    const activityOlder = new Map([
+      [
+        'https://github.com/o/r/pull/411',
+        {
+          observedAt: '2026-12-19T01:00:00Z',
+          headSha: HEAD_A,
+          verification: {
+            status: 'passed' as const,
+            headSha: HEAD_A,
+            updatedAt: '2026-12-19T01:00:00Z',
+          },
+        },
+      ],
+    ]);
+    const [serverWins] = enrichGitHubPullRequestsWithActivity(
+      [serverNewer],
+      activityOlder,
+    );
+    expect(serverWins?.verification?.status).toBe('failed');
+
+    // Newer activity verification beats older server verification.
+    const serverOlder = makePr({
+      number: 412,
+      url: 'https://github.com/o/r/pull/412',
+      headSha: HEAD_A,
+      verification: {
+        status: 'failed' as const,
+        headSha: HEAD_A,
+        updatedAt: '2026-12-19T00:30:00Z',
+      },
+    });
+    const activityNewer = new Map([
+      [
+        'https://github.com/o/r/pull/412',
+        {
+          observedAt: '2026-12-19T01:00:00Z',
+          headSha: HEAD_A,
+          verification: {
+            status: 'passed' as const,
+            headSha: HEAD_A,
+            updatedAt: '2026-12-19T01:00:00Z',
+          },
+        },
+      ],
+    ]);
+    const [activityWins] = enrichGitHubPullRequestsWithActivity(
+      [serverOlder],
+      activityNewer,
+    );
+    expect(activityWins?.verification?.status).toBe('passed');
+  });
 });
