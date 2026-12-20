@@ -12,11 +12,13 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.RunnableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -30,6 +32,7 @@ final class CoordinationScheduler extends AbstractExecutorService
         implements ScheduledExecutorService {
     private final ScheduledThreadPoolExecutor timer;
     private final ExecutorService workers;
+    private final AtomicBoolean stoppedNow = new AtomicBoolean();
     private final Set<Runnable> pendingShutdownCancels = ConcurrentHashMap.newKeySet();
 
     CoordinationScheduler(String namePrefix) {
@@ -101,7 +104,15 @@ final class CoordinationScheduler extends AbstractExecutorService
         if (timer.isShutdown()) {
             throw new RejectedExecutionException("Coordination scheduler is shut down.");
         }
-        workers.execute(command);
+        workers.execute(() -> {
+            if (stoppedNow.get()) {
+                if (command instanceof RunnableFuture<?> future) {
+                    future.cancel(false);
+                }
+                return;
+            }
+            command.run();
+        });
     }
 
     @Override
@@ -113,6 +124,7 @@ final class CoordinationScheduler extends AbstractExecutorService
 
     @Override
     public List<Runnable> shutdownNow() {
+        stoppedNow.set(true);
         List<Runnable> pending = timer.shutdownNow();
         cancelPendingOnShutdown();
         workers.shutdownNow();
@@ -189,14 +201,15 @@ final class CoordinationScheduler extends AbstractExecutorService
         }
 
         private void dispatch() {
-            pendingShutdownCancels.remove(shutdownCancel);
             if (state.get() != ACTIVE || isShutdown()) {
+                pendingShutdownCancels.remove(shutdownCancel);
                 cancelOutcome();
                 return;
             }
             try {
                 workers.execute(this::executeOnWorker);
             } catch (RejectedExecutionException ignored) {
+                pendingShutdownCancels.remove(shutdownCancel);
                 cancelOutcome();
             }
         }
@@ -205,7 +218,9 @@ final class CoordinationScheduler extends AbstractExecutorService
             Thread current = Thread.currentThread();
             runningThread.set(current);
             try {
-                if (state.get() != ACTIVE) {
+                pendingShutdownCancels.remove(shutdownCancel);
+                if (state.get() != ACTIVE || stoppedNow.get()) {
+                    cancelOutcome();
                     return;
                 }
                 runTask();

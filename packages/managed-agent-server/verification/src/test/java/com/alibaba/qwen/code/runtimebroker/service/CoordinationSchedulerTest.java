@@ -21,8 +21,13 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionReposito
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.reflect.Field;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,9 +38,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -326,6 +333,159 @@ class CoordinationSchedulerTest {
             assertTrue(interrupted.get(), "in-flight task must receive interrupt on iteration " + index);
             assertTrue(future.isCancelled());
             assertThrows(CancellationException.class, () -> future.get(1, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void dispatchedOneShotTasksDoNotStartAfterShutdownNowReturns(@TempDir Path tempDir) throws Exception {
+        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Path outputFile = tempDir.resolve("dispatched-shutdown-probe.log");
+        Process process = new ProcessBuilder(
+                javaBin,
+                "-Djdk.virtualThreadScheduler.parallelism=1",
+                "-Djdk.virtualThreadScheduler.maxPoolSize=1",
+                "-cp", System.getProperty("java.class.path"),
+                DispatchedAfterShutdownProbe.class.getName())
+                .redirectErrorStream(true)
+                .redirectOutput(outputFile.toFile())
+                .start();
+        boolean finished;
+        try {
+            finished = process.waitFor(20, TimeUnit.SECONDS);
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
+        }
+        String output = Files.exists(outputFile)
+                ? Files.readString(outputFile, StandardCharsets.UTF_8) : "";
+        assertTrue(finished, "probe JVM timed out:\n" + output);
+        assertEquals(0, process.exitValue(), "dispatched tasks started after shutdownNow:\n" + output);
+        assertTrue(output.contains("DISPATCHED_SHUTDOWN_OK"), "unexpected probe output:\n" + output);
+    }
+
+    public static final class DispatchedAfterShutdownProbe {
+        public static void main(String[] args) throws Exception {
+            // Control arm: unshut scheduler runs a zero-delay one-shot callback normally under parallelism=1.
+            CoordinationScheduler control = new CoordinationScheduler("test-coord-ctrl");
+            try {
+                String value = control.schedule(() -> "control-ok", 0, TimeUnit.MILLISECONDS)
+                        .get(5, TimeUnit.SECONDS);
+                if (!"control-ok".equals(value)) {
+                    throw new AssertionError("control arm returned: " + value);
+                }
+            } finally {
+                control.shutdownNow();
+                control.awaitTermination(5, TimeUnit.SECONDS);
+            }
+
+            CoordinationScheduler scheduler = new CoordinationScheduler("test-coord-dispatched-shutdown");
+            Field timerField = CoordinationScheduler.class.getDeclaredField("timer");
+            timerField.setAccessible(true);
+            ScheduledThreadPoolExecutor timer = (ScheduledThreadPoolExecutor) timerField.get(scheduler);
+
+            Object pinLock = new Object();
+            CountDownLatch pinnedEntered = new CountDownLatch(1);
+            CountDownLatch releasePin = new CountDownLatch(1);
+            AtomicInteger startedAfterShutdown = new AtomicInteger();
+            AtomicInteger submittedStartedAfterShutdown = new AtomicInteger();
+            int batch = 10;
+            List<ScheduledFuture<String>> scheduledFutures = new ArrayList<>(batch);
+            List<Future<String>> submittedFutures = new ArrayList<>(2);
+            try {
+                // Pin the sole virtual-thread carrier inside synchronized until after shutdownNow() returns.
+                scheduler.schedule(() -> {
+                    synchronized (pinLock) {
+                        pinnedEntered.countDown();
+                        boolean waiting = true;
+                        while (waiting) {
+                            try {
+                                releasePin.await(15, TimeUnit.SECONDS);
+                                waiting = false;
+                            } catch (InterruptedException ignored) {
+                                // Remain pinned until released after shutdownNow().
+                            }
+                        }
+                    }
+                }, 0, TimeUnit.MILLISECONDS);
+                if (!pinnedEntered.await(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("pinning callback did not enter");
+                }
+
+                for (int i = 0; i < batch; i++) {
+                    int id = i;
+                    scheduledFutures.add(scheduler.schedule(() -> {
+                        startedAfterShutdown.incrementAndGet();
+                        return "ok-" + id;
+                    }, 0, TimeUnit.MILLISECONDS));
+                }
+                for (int i = 0; i < 2; i++) {
+                    int id = i;
+                    submittedFutures.add(scheduler.submit(() -> {
+                        submittedStartedAfterShutdown.incrementAndGet();
+                        return "sub-" + id;
+                    }));
+                }
+
+                // Drain timer thread to guarantee all 10 scheduled tasks have been dispatched to workers.
+                CountDownLatch timerDrained = new CountDownLatch(1);
+                timer.schedule(timerDrained::countDown, 10, TimeUnit.MILLISECONDS);
+                if (!timerDrained.await(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("timer barrier did not fire");
+                }
+
+                scheduler.shutdownNow();
+
+                int cancelledBeforeRelease = 0;
+                for (ScheduledFuture<String> future : scheduledFutures) {
+                    if (future.isCancelled()) {
+                        cancelledBeforeRelease++;
+                    }
+                }
+                if (cancelledBeforeRelease != batch) {
+                    throw new AssertionError("expected " + batch
+                            + " scheduled futures cancelled immediately on shutdownNow, got "
+                            + cancelledBeforeRelease);
+                }
+
+                releasePin.countDown();
+                if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("scheduler did not terminate");
+                }
+
+                if (startedAfterShutdown.get() != 0) {
+                    throw new AssertionError("scheduled callbacks started after shutdownNow: "
+                            + startedAfterShutdown.get());
+                }
+                if (submittedStartedAfterShutdown.get() != 0) {
+                    throw new AssertionError("submitted callbacks started after shutdownNow: "
+                            + submittedStartedAfterShutdown.get());
+                }
+                for (ScheduledFuture<String> future : scheduledFutures) {
+                    try {
+                        future.get(1, TimeUnit.SECONDS);
+                        throw new AssertionError("scheduled future should have been cancelled");
+                    } catch (CancellationException expected) {
+                        // expected
+                    }
+                }
+                for (Future<String> future : submittedFutures) {
+                    try {
+                        future.get(1, TimeUnit.SECONDS);
+                        throw new AssertionError("submitted future should have been cancelled");
+                    } catch (CancellationException expected) {
+                        // expected
+                    }
+                }
+                System.out.println("DISPATCHED_SHUTDOWN_OK scheduledStarted=0 submittedStarted=0 cancelled="
+                        + cancelledBeforeRelease);
+            } finally {
+                releasePin.countDown();
+                scheduler.shutdownNow();
+                scheduler.awaitTermination(5, TimeUnit.SECONDS);
+            }
         }
     }
 

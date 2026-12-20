@@ -190,6 +190,7 @@ class LocalProcessExecutorTest {
     @DisabledOnOs(OS.WINDOWS)
     void silentPipeReadersDoNotStarveCoordinationSchedulerUnderConstrainedCarriers() throws Exception {
         String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Path outputFile = directory.resolve("silent-pipe-probe.log");
         Process process = new ProcessBuilder(
                 javaBin,
                 "-Djdk.virtualThreadScheduler.parallelism=2",
@@ -198,12 +199,20 @@ class LocalProcessExecutorTest {
                 SilentPipeCarrierProbe.class.getName(),
                 directory.toAbsolutePath().toString())
                 .redirectErrorStream(true)
+                .redirectOutput(outputFile.toFile())
                 .start();
-        String output;
-        try (var stdout = process.getInputStream()) {
-            output = new String(stdout.readAllBytes(), StandardCharsets.UTF_8);
+        boolean finished;
+        try {
+            finished = process.waitFor(20, TimeUnit.SECONDS);
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
         }
-        assertTrue(process.waitFor(20, TimeUnit.SECONDS), "probe JVM timed out:\n" + output);
+        String output = Files.exists(outputFile)
+                ? Files.readString(outputFile, StandardCharsets.UTF_8) : "";
+        assertTrue(finished, "probe JVM timed out:\n" + output);
         assertEquals(0, process.exitValue(), "silent pipe readers starved coordination scheduler:\n" + output);
         assertTrue(output.contains("SILENT_PIPE_CARRIER_OK"), "unexpected probe output:\n" + output);
     }
