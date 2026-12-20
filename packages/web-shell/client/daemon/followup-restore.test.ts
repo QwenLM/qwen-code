@@ -15,6 +15,7 @@ import {
   followupGroup,
   followupOwner,
   getRestoredFollowupSuggestion,
+  getSidechannelFollowupSuggestion,
   ignoreSidechannelFollowupSuggestion,
   invalidateFollowupOnPrompt,
   publishRestoredFollowupSuggestion,
@@ -31,7 +32,11 @@ const connection = {
   loadingTranscript: false,
   status: 'connected',
 };
-const store = { subscribe: () => () => {}, getSnapshot: () => ({}) };
+const store = {
+  subscribe: () => () => {},
+  getSnapshot: () => ({}),
+  clearFollowupSuggestion: vi.fn(),
+};
 let settle: (event: DaemonPromptSettledEvent) => void;
 vi.mock('./session/DaemonSessionProvider.js', () => ({
   useDaemonConnection: () => connection,
@@ -89,6 +94,7 @@ function live() {
 beforeEach(() => {
   root = createRoot(document.createElement('div'));
   touch = false;
+  store.clearFollowupSuggestion.mockClear();
   Object.assign(connection, {
     followupScope: owner,
     catchingUp: false,
@@ -244,6 +250,36 @@ it('surfaces the first multi option as a desktop ghost and keeps touch list-only
   render();
   expect(result.followupSuggestions).toEqual(suggestions);
   expect(result.followupState.isVisible).toBe(false);
+});
+
+it('keeps store and sidechannel state when accepting a group ghost', () => {
+  vi.useFakeTimers();
+  live();
+  act(() => {
+    vi.advanceTimersByTime(300);
+  });
+  expect(result.followupState).toMatchObject({
+    suggestion: 'One',
+    isVisible: true,
+  });
+  expect(getSidechannelFollowupSuggestion(owner)).toMatchObject({
+    daemonPromptId: 'p',
+    suggestions,
+  });
+
+  act(() => result.onAcceptFollowup('tab', { skipOnAccept: true }));
+  expect(store.clearFollowupSuggestion).not.toHaveBeenCalled();
+  expect(getSidechannelFollowupSuggestion(owner)).toMatchObject({
+    daemonPromptId: 'p',
+    suggestions,
+  });
+  act(() => {
+    vi.advanceTimersByTime(300);
+  });
+  expect(result.followupState).toMatchObject({
+    suggestion: 'One',
+    isVisible: true,
+  });
 });
 
 it('explicitly ignoring a group clears its cache and blocks same-tab restore', () => {

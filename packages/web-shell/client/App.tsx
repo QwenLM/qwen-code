@@ -26814,6 +26814,7 @@ export function App({
       leadingTailKey: 'session-agent-runs',
       suggestions: followup.suggestions,
       groupSource: visibleModelSuggestions,
+      primaryHidden: followup.primaryHidden,
       disabled: tailDisabled,
       onFill: fillFollowup,
       onCommitFollowup: clearFollowup,

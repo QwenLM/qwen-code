@@ -719,10 +719,9 @@ export function useDaemonFollowupSuggestion(
     : followupSuggestions.length > 0
       ? undefined
       : singleTurnId;
-  groupPrimaryRef.current = groupPrimary;
   // The latest frame can already belong to the next turn while the verified
   // group is still visible. Ignore only the IDs of the displayed suggestion.
-  ignoreIdsRef.current = followupSuggestions.length
+  const ignoreIds = followupSuggestions.length
     ? [
         liveTurn?.promptId,
         activeFollowupSuggestion?.daemonPromptId === liveTurn?.promptId
@@ -730,6 +729,11 @@ export function useDaemonFollowupSuggestion(
           : undefined,
       ]
     : [singleTurnId, activeFollowupSuggestion?.promptId];
+
+  useLayoutEffect(() => {
+    groupPrimaryRef.current = groupPrimary;
+    ignoreIdsRef.current = ignoreIds;
+  });
 
   useLayoutEffect(() => {
     if (ghostKey === lastPushedPromptIdRef.current) return;

@@ -238,20 +238,26 @@ it.each(WEB_SHELL_LANGUAGES)(
   },
 );
 
-it('keeps subtask prompts explicit about no assumed commits in English', () => {
+it('builds exact English subtask prompt text and task lists', () => {
   const text = statusMessages.en;
-  for (const kind of ['integration', 'analyze'] as const) {
-    expect(statusPrompt(text, { kind, completedTasks: ['Alpha'] })).toContain(
-      'without assuming any commits or changes exist',
-    );
-  }
+  expect(
+    statusPrompt(text, {
+      kind: 'integration',
+      completedTasks: ['Alpha', 'Beta'],
+    }),
+  ).toBe(`${text.integrationPrompt}\n${text.completedList}\n- Alpha\n- Beta`);
   expect(
     statusPrompt(text, {
       kind: 'retry',
       completedTasks: ['Alpha'],
       failedTasks: ['Beta'],
     }),
-  ).toContain('Do not assume earlier attempts created commits or changes');
+  ).toBe(
+    `${text.retryPrompt}\n${text.completedList}\n- Alpha\n${text.failedList}\n- Beta`,
+  );
+  expect(statusPrompt(text, { kind: 'integration' })).toBe(
+    text.integrationPrompt,
+  );
 });
 
 it('fills drafts from completed and partial subtasks without sending', () => {

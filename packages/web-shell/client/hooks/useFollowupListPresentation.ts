@@ -56,22 +56,6 @@ export function followupPrimaryHiddenFromList(
   );
 }
 
-export function followupListForPresentation(
-  suggestions: readonly string[],
-  draft: string,
-  isTouch: boolean,
-  inlineSuggestion: string | null,
-): readonly string[] {
-  return followupPrimaryHiddenFromList(
-    suggestions,
-    draft,
-    isTouch,
-    inlineSuggestion,
-  )
-    ? suggestions.slice(1)
-    : suggestions;
-}
-
 export function useFollowupListPresentation(
   suggestions: readonly string[],
   draftRef: { current: string },
@@ -82,7 +66,6 @@ export function useFollowupListPresentation(
   suggestions: readonly string[];
   primaryHidden: boolean;
   syncDraft: (text: string) => void;
-  onFollowupCursorChange: (atEnd: boolean) => void;
   composerProps: {
     hasFollowupGroup: boolean;
     onFollowupCursorChange: (atEnd: boolean) => void;
@@ -141,7 +124,6 @@ export function useFollowupListPresentation(
     suggestions: presented,
     primaryHidden,
     syncDraft,
-    onFollowupCursorChange,
     composerProps,
   };
 }

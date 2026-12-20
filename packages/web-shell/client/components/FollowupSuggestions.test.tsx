@@ -45,6 +45,7 @@ function mockCoarsePointer() {
 function renderSuggestions(props: {
   suggestions: readonly string[] | readonly { label: string; prompt: string }[];
   groupSource?: readonly string[];
+  primaryHidden?: boolean;
   disabled?: boolean;
   onSelect?: (text: string, edited?: string) => boolean | void;
 }) {
@@ -63,6 +64,7 @@ function renderSuggestions(props: {
           <FollowupSuggestions
             suggestions={suggestions}
             groupSource={groupSource}
+            primaryHidden={props.primaryHidden}
             disabled={props.disabled}
             onSelect={props.onSelect ?? vi.fn()}
           />
@@ -265,6 +267,20 @@ describe('FollowupSuggestions', () => {
     );
     expect(chips()).toHaveLength(1);
     expect(expand().getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps alternatives expanded when the desktop ghost already hides the primary', () => {
+    mockCoarsePointer();
+    const groupSource = ['First', 'Second', 'Third'];
+    const el = renderSuggestions({
+      suggestions: ['Second', 'Third'],
+      groupSource,
+      primaryHidden: true,
+    });
+    expect(el.querySelectorAll('[data-web-shell-followup-chip]')).toHaveLength(
+      2,
+    );
+    expect(el.querySelector('[data-web-shell-followup-expand]')).toBeNull();
   });
 
   it('keeps PR action suggestions fully visible on touch', () => {

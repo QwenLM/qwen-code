@@ -9,7 +9,6 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  followupListForPresentation,
   followupPrimaryHiddenFromList,
   useFollowupListPresentation,
 } from './useFollowupListPresentation';
@@ -19,43 +18,37 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 describe('followup list presentation', () => {
   const suggestions = ['First', 'Second', 'Third'];
 
-  it('keeps only alternatives while the desktop draft completes the visible primary ghost', () => {
+  it('hides the primary from the desktop list while the draft completes the visible primary ghost', () => {
+    expect(followupPrimaryHiddenFromList(suggestions, '', false, 'First')).toBe(
+      true,
+    );
     expect(
-      followupListForPresentation(suggestions, '', false, 'First'),
-    ).toEqual(['Second', 'Third']);
-    expect(
-      followupListForPresentation(suggestions, 'Fi', false, 'First'),
-    ).toEqual(['Second', 'Third']);
+      followupPrimaryHiddenFromList(suggestions, 'Fi', false, 'First'),
+    ).toBe(true);
   });
 
   it('keeps the primary option when the inline ghost is pending, disabled, or different', () => {
-    expect(followupListForPresentation(suggestions, '', false, null)).toEqual(
-      suggestions,
-    );
-    expect(
-      followupListForPresentation(suggestions, 'Fi', false, 'Other'),
-    ).toEqual(suggestions);
     expect(followupPrimaryHiddenFromList(suggestions, '', false, null)).toBe(
       false,
     );
+    expect(
+      followupPrimaryHiddenFromList(suggestions, 'Fi', false, 'Other'),
+    ).toBe(false);
   });
 
-  it('shows the full desktop list when the draft does not match the first option', () => {
-    expect(
-      followupListForPresentation(suggestions, 'zzz', false, 'First'),
-    ).toEqual(suggestions);
+  it('keeps the primary when the draft does not match the first option', () => {
     expect(
       followupPrimaryHiddenFromList(suggestions, 'zzz', false, 'First'),
     ).toBe(false);
   });
 
-  it('keeps the complete array on touch for any draft', () => {
-    expect(followupListForPresentation(suggestions, '', true, 'First')).toEqual(
-      suggestions,
+  it('never hides the primary on touch for any draft', () => {
+    expect(followupPrimaryHiddenFromList(suggestions, '', true, 'First')).toBe(
+      false,
     );
     expect(
-      followupListForPresentation(suggestions, 'Fi', true, 'First'),
-    ).toEqual(suggestions);
+      followupPrimaryHiddenFromList(suggestions, 'Fi', true, 'First'),
+    ).toBe(false);
   });
 });
 
@@ -161,9 +154,7 @@ describe('useFollowupListPresentation', () => {
     render(source, true, false);
     const initialComposerProps = latest?.composerProps;
     expect(initialComposerProps?.hasFollowupGroup).toBe(true);
-    expect(initialComposerProps?.onFollowupCursorChange).toBe(
-      latest?.onFollowupCursorChange,
-    );
+    expect(initialComposerProps?.onFollowupCursorChange).toBeTypeOf('function');
     render(source, true, false);
     expect(latest?.composerProps).toBe(initialComposerProps);
     const beforeWatchOff = renders;

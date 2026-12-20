@@ -39,12 +39,24 @@ export interface StatusAction {
   failedTasks?: readonly string[];
 }
 
-export const statusDraftKinds: ReadonlySet<StatusActionKind> = new Set([
-  'draft',
-  'integration',
-  'analyze',
-  'retry',
-]);
+export type StatusDraftKind = 'draft' | 'integration' | 'analyze' | 'retry';
+
+export function isStatusDraftKind(
+  kind: StatusActionKind,
+): kind is StatusDraftKind {
+  return (
+    kind === 'draft' ||
+    kind === 'integration' ||
+    kind === 'analyze' ||
+    kind === 'retry'
+  );
+}
+
+export function isStatusDraftAction(
+  action: StatusAction,
+): action is StatusAction & { kind: StatusDraftKind } {
+  return isStatusDraftKind(action.kind);
+}
 
 export const statusLifetime = 5 * 60_000;
 

@@ -35,6 +35,7 @@ export interface FollowupSuggestionsProps {
   readonly showSendControls?: boolean;
   readonly onDismiss?: () => void;
   readonly groupSource?: readonly string[];
+  readonly primaryHidden?: boolean;
   readonly onSelect: (label: string, edited?: string) => boolean | void;
 }
 
@@ -44,6 +45,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   disabled = false,
   showSendControls = false,
   groupSource,
+  primaryHidden = false,
   onDismiss,
   onSelect,
 }: FollowupSuggestionsProps) {
@@ -102,7 +104,7 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
         icon={icon}
         items={items}
         source={groupSource ?? suggestions}
-        collapsible={typeof suggestions[0] === 'string'}
+        collapsible={typeof suggestions[0] === 'string' && !primaryHidden}
         showSendControls={showSendControls}
         disabled={disabled}
         onDismiss={onDismiss}
@@ -145,6 +147,7 @@ export interface UseFollowupTranscriptTailOptions {
   readonly disabled?: boolean;
   readonly onDismiss?: () => void;
   readonly groupSource?: readonly string[];
+  readonly primaryHidden?: boolean;
   readonly onFill: (text: string) => boolean;
   readonly onCommitFollowup: () => void;
 }
@@ -162,6 +165,7 @@ export function useFollowupTranscriptTail({
   hidden = false,
   disabled = false,
   groupSource,
+  primaryHidden = false,
   onDismiss,
   onFill,
   onCommitFollowup,
@@ -185,6 +189,7 @@ export function useFollowupTranscriptTail({
         <FollowupSuggestions
           suggestions={suggestions ?? []}
           groupSource={groupSource}
+          primaryHidden={primaryHidden}
           disabled={effectiveDisabled}
           onDismiss={onDismiss}
           onSelect={onSelect}
@@ -195,6 +200,7 @@ export function useFollowupTranscriptTail({
     leadingTail,
     hasFollowups,
     groupSource,
+    primaryHidden,
     suggestions,
     effectiveDisabled,
     onSelect,

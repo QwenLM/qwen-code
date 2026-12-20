@@ -19,8 +19,9 @@ import { FollowupButton } from '../FollowupSuggestions';
 import { SessionActionSheet } from '../sidebar/SessionActionSheet';
 import { Button } from '../ui/button';
 import {
+  isStatusDraftAction,
+  isStatusDraftKind,
   statusActions,
-  statusDraftKinds,
   type StatusActionKind,
   type StatusInput,
 } from './actions';
@@ -123,7 +124,7 @@ export function useStatusTail(options: Options) {
             (!options.showTasks || !onTasks)
           )
             return false;
-          return !statusDraftKinds.has(kind) || options.empty;
+          return !isStatusDraftKind(kind) || options.empty;
         })
       : [];
   const deadline = Math.min(
@@ -143,8 +144,8 @@ export function useStatusTail(options: Options) {
     () => setTrigger(null),
     [sessionKey, pr?.number, pr?.kind, quick?.prNumber],
   );
-  const drafts = items.filter(({ kind }) => statusDraftKinds.has(kind));
-  const views = items.filter(({ kind }) => !statusDraftKinds.has(kind));
+  const drafts = items.filter(isStatusDraftAction);
+  const views = items.filter(({ kind }) => !isStatusDraftKind(kind));
   const dismiss = (
     <Button
       variant="ghost"

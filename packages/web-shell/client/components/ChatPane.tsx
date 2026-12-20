@@ -1004,7 +1004,7 @@ export function ChatPane({
     ? []
     : (followupSuggestions ?? []);
   const inlineFollowup =
-    !hidePredictions && !approvalActive && followupState.isVisible
+    !hidePredictions && followupState.isVisible
       ? followupState.suggestion
       : null;
   const followupList = useFollowupListPresentation(
@@ -1018,6 +1018,7 @@ export function ChatPane({
     useFollowupTranscriptTail({
       suggestions: followupList.suggestions,
       groupSource: visibleModelSuggestions,
+      primaryHidden: followupList.primaryHidden,
       hidden: hidePredictions,
       disabled: tailDisabled,
       onFill: fillFollowup,

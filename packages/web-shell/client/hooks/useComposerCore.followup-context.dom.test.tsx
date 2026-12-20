@@ -58,7 +58,7 @@ function Editor({
     onAcceptFollowup: accept,
     onDismissFollowup: allowDismiss ? dismiss : undefined,
     onInputTextChange: list.syncDraft,
-    onFollowupCursorChange: list.onFollowupCursorChange,
+    onFollowupCursorChange: list.composerProps.onFollowupCursorChange,
   });
   latest = composer;
   const mobile = composer.mobileComposer;

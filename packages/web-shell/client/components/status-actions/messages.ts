@@ -5,7 +5,7 @@
  */
 
 import type { WebShellLanguage } from '../../i18n-language';
-import type { StatusAction } from './actions';
+import type { StatusAction, StatusDraftKind } from './actions';
 
 const en = {
   title: 'From session status',
@@ -134,28 +134,25 @@ function appendTaskList(
   for (const task of tasks) lines.push(`- ${task}`);
 }
 
+const draftLeadKeys: Record<StatusDraftKind, keyof StatusMessages> = {
+  draft: 'prompt',
+  integration: 'integrationPrompt',
+  analyze: 'analyzePrompt',
+  retry: 'retryPrompt',
+};
+
 export function statusPrompt(
   text: StatusMessages,
-  action: Pick<StatusAction, 'kind' | 'completedTasks' | 'failedTasks'>,
+  action: Pick<StatusAction, 'completedTasks' | 'failedTasks'> & {
+    kind: StatusDraftKind;
+  },
 ): string {
-  if (action.kind === 'draft') {
-    const lines = [text.prompt];
-    if ((action.completedTasks?.length ?? 0) > 1) {
-      appendTaskList(lines, text.completedList, action.completedTasks);
-    }
-    return lines.join('\n');
+  const lines = [text[draftLeadKeys[action.kind]]];
+  if (action.kind !== 'draft') {
+    appendTaskList(lines, text.completedList, action.completedTasks);
+    appendTaskList(lines, text.failedList, action.failedTasks);
+  } else if ((action.completedTasks?.length ?? 0) > 1) {
+    appendTaskList(lines, text.completedList, action.completedTasks);
   }
-  const lead =
-    action.kind === 'integration'
-      ? text.integrationPrompt
-      : action.kind === 'analyze'
-        ? text.analyzePrompt
-        : action.kind === 'retry'
-          ? text.retryPrompt
-          : undefined;
-  if (!lead) return '';
-  const lines = [lead];
-  appendTaskList(lines, text.completedList, action.completedTasks);
-  appendTaskList(lines, text.failedList, action.failedTasks);
   return lines.join('\n');
 }
