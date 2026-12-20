@@ -40,17 +40,17 @@ import {
   minimumFunctionResponseContent,
   isBudgetShrinkablePart,
 } from '../tools/tool-response-finalizer.js';
-import {
-  retryWithBackoff,
-  isUnattendedMode,
-  type HeartbeatInfo,
-} from '../utils/retry.js';
+import { retryWithBackoff, isUnattendedMode } from '../utils/retry.js';
 import {
   createActiveAttemptRoute,
   createRetryRouteState,
   emitHttpRetryProgress,
   establishStreamWithRetryEvents,
+  getOuterRateLimitInnerMaxAttempts,
   planStreamRateLimitRetry,
+  resolveInnerRetryPolicy,
+  RetryRouteSwitchedError,
+  shouldEnterStreamRateLimitRetry,
   shouldRetryStreamEstablishmentError,
   type RefreshedRetryRoute,
 } from './llm-chat-retry.js';
@@ -100,7 +100,6 @@ import {
 } from './llm-chat-window-budget.js';
 import {
   getRateLimitErrorDetails,
-  isRateLimitError,
   type RetryInfo,
 } from '../utils/rateLimit.js';
 import { ResponsesHttpError } from '../utils/responses-http-error.js';
@@ -4631,6 +4630,9 @@ export class LlmChat {
 
         let lastError: unknown = new Error('Request failed after all retries.');
         let rateLimitRetryCount = 0;
+        let lastRateLimitState:
+          | { error: unknown; statusCode?: number }
+          | undefined;
         let transientInvalidStreamRetryCount = 0;
         let protocolTagLeakRetryCount = 0;
         const totalInvalidStreamRetryCount = () =>
@@ -4680,6 +4682,7 @@ export class LlmChat {
         let reactiveCompressionAttempted = false;
         let omniMediaDegradeAttempts = 0;
         let suppressNextRetryEvent = false;
+        let routeSwitchedMidRetry = false;
         let streamYieldedAnyChunk = false;
 
         const retryRoute = createRetryRouteState({
@@ -4700,6 +4703,7 @@ export class LlmChat {
             boundRoute = retryRoute.boundRoute;
             requestRouteKey = retryRoute.requestRouteKey;
             rateLimitRetryCount = 0;
+            lastRateLimitState = undefined;
           });
 
         // Max output tokens escalation: when no user/env override is set and
@@ -4800,6 +4804,9 @@ export class LlmChat {
           outerAttempt++;
           const refreshedRoute =
             outerAttempt > 1 ? refreshRetryRoute() : undefined;
+          const routeRefreshed =
+            refreshedRoute !== undefined || routeSwitchedMidRetry;
+          routeSwitchedMidRetry = false;
           transportAttemptParts = [];
           let streamEstablished = false;
           let streamYieldedChunk = false;
@@ -4817,7 +4824,7 @@ export class LlmChat {
               // that is legitimately in flight.
               suppressNextRetryEvent = false;
             } else if (
-              refreshedRoute !== undefined ||
+              routeRefreshed ||
               rateLimitRetryCount > 0 ||
               totalInvalidStreamRetryCount() > 0 ||
               streamReplayRetryCount > 0 ||
@@ -4854,10 +4861,15 @@ export class LlmChat {
                   promptTokensForClamp,
                   false,
                   onModelRequestDispatched,
-                  answerOnly || rateLimitRetryCount > 0,
+                  answerOnly,
                   onRetryProgress,
                   refreshRetryRoute,
                   stalledError,
+                  getOuterRateLimitInnerMaxAttempts(
+                    rateLimitRetryCount,
+                    lastRateLimitState?.error,
+                    lastRateLimitState?.statusCode,
+                  ),
                 ),
               (retryInfo): StreamEvent => ({
                 type: StreamEventType.RETRY,
@@ -4941,6 +4953,11 @@ export class LlmChat {
             break;
           } catch (error) {
             if (error instanceof LlmRequestPreparationError) throw error;
+            if (error instanceof RetryRouteSwitchedError) {
+              rearmQuietAcceptanceIfBudgetSpent();
+              routeSwitchedMidRetry = true;
+              continue;
+            }
             lastError = error;
             if (params.config?.abortSignal?.aborted) throw error;
             if (stalledError) throw error;
@@ -5004,10 +5021,11 @@ export class LlmChat {
             ) {
               throw error;
             }
-            const isRateLimit = isRateLimitError(
-              retryError,
-              retryRoute.extraRetryErrorCodes,
-            );
+            const isRateLimit = shouldEnterStreamRateLimitRetry(retryError, {
+              extraRetryErrorCodes: retryRoute.extraRetryErrorCodes,
+              streamEstablished,
+              statusCode: classification.statusCode,
+            });
             if (isRateLimit) {
               const details = getRateLimitErrorDetails(error);
               // The classifier is observation-only here; stream retry control
@@ -5025,11 +5043,16 @@ export class LlmChat {
                 retryRoute,
                 defaults: RATE_LIMIT_RETRY_OPTIONS,
                 statusCode: classification.statusCode ?? details.statusCode,
+                streamEstablished,
               });
 
               if (retryPlan.shouldRetry) {
                 self.popPendingPartialAssistantTurn();
                 rateLimitRetryCount++;
+                lastRateLimitState = {
+                  error,
+                  statusCode: retryPlan.statusCode,
+                };
                 const { delayMs, message, maxRetries, statusCode } = retryPlan;
                 debugLogger.warn('Rate limit retry scheduled', {
                   retryPath: 'stream',
@@ -5846,6 +5869,15 @@ export class LlmChat {
             } catch (error) {
               if (attemptState.params.config?.abortSignal?.aborted) throw error;
               attemptState.rollback();
+              if (error instanceof RetryRouteSwitchedError) {
+                if (
+                  transientRetryCount >=
+                  INVALID_STREAM_RETRY_CONFIG.transientMaxRetries
+                ) {
+                  acceptQuietToolResultCompletionOnNextAttempt = true;
+                }
+                continue;
+              }
               if (!(error instanceof InvalidStreamError)) throw error;
 
               const maxContinuationRetries =
@@ -6547,6 +6579,7 @@ export class LlmChat {
     onHttpRetryProgress?: (retryInfo: RetryInfo) => void,
     refreshRetryRoute?: () => RefreshedRetryRoute | undefined,
     stalledError?: StalledToolError,
+    maxInnerAttempts?: number,
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
     requestContents = projectSessionReferenceHistory(
       requestContents,
@@ -6614,14 +6647,7 @@ export class LlmChat {
       // successful response may anchor the next send.
       this.toolBudgetUsageAnchor = undefined;
       params.config?.abortSignal?.throwIfAborted();
-      active.refreshIfNeeded(
-        ++dispatchedAttempts,
-        refreshRetryRoute,
-        (nextRequest) =>
-          this.trackRequestSystemInstruction(
-            nextRequest.config?.systemInstruction,
-          ),
-      );
+      active.refreshIfNeeded(++dispatchedAttempts, refreshRetryRoute);
       const groups = new Map<ToolOutputProvenance, Part[]>();
       for (const content of requestContents)
         for (const part of content.parts ?? []) {
@@ -6689,8 +6715,12 @@ export class LlmChat {
     const extraRetryErrorCodes = active.retryErrorCodes;
     // Fallback models never enter persistent retry mode — persistent mode
     // is the caller's explicit opt-in for the primary model only.
-    const persistentMode =
-      (overrides?.allowPersistentRetry ?? !overrides) && isUnattendedMode();
+    const innerPolicy = resolveInnerRetryPolicy({
+      singleAttempt,
+      maxInnerAttempts,
+      allowPersistentRetry: overrides?.allowPersistentRetry ?? !overrides,
+      unattendedMode: isUnattendedMode(),
+    });
     return wrapActiveSamplingStream(prompt_id, this.isForkedChat, async () => {
       const pendingStream = retryWithBackoff(apiCall, {
         shouldRetryOnError: (error: unknown) =>
@@ -6699,26 +6729,20 @@ export class LlmChat {
             {
               authType: active.authType,
               extraRetryErrorCodes: active.retryErrorCodes,
+              deferLongRetryAfter: innerPolicy.deferLongRetryAfter,
             },
             { isSchemaDepthError, isInvalidArgumentError },
           ),
         authType,
         extraRetryErrorCodes,
-        persistentMode,
         signal: params.config?.abortSignal,
-        boundedRetries: true,
-        ...(singleAttempt ? { singleAttempt } : {}),
-        ...(persistentMode
-          ? {
-              heartbeatFn: (info: HeartbeatInfo) => {
-                process.stderr.write(
-                  `[qwen-code] Waiting for API capacity... attempt ${info.attempt}, retry in ${Math.ceil(info.remainingMs / 1000)}s\n`,
-                );
-              },
-            }
-          : {}),
+        ...innerPolicy.retryOptions,
         onRetry: (info) => {
-          emitHttpRetryProgress(info, singleAttempt, onHttpRetryProgress);
+          emitHttpRetryProgress(
+            info,
+            innerPolicy.progressMaxAttempts,
+            onHttpRetryProgress,
+          );
           logApiRetry(
             this.config,
             new ApiRetryEvent({
