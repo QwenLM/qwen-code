@@ -53,6 +53,7 @@ function createTestApp(
   runtime: WorkspaceRuntime,
   workspaceRegistry = createSingleWorkspaceRegistry(runtime),
   invalidateServeFeaturesCache = vi.fn(),
+  isWorkspaceTrusted?: () => boolean,
 ) {
   const app = express();
   app.use(express.json());
@@ -75,9 +76,23 @@ function createTestApp(
       res.status(500).json({ error: String(error) }),
     parseAndValidateClientId: () => undefined,
     invalidateServeFeaturesCache,
+    isWorkspaceTrusted,
   });
   return app;
 }
+
+it('rejects primary reload when the trust check overrides a trusted runtime', async () => {
+  const { runtime, reload } = createTestRuntime();
+  const invalidate = vi.fn();
+  const app = createTestApp(runtime, undefined, invalidate, () => false);
+
+  const response = await request(app).post('/workspace/reload').send({});
+
+  expect(response.status).toBe(403);
+  expect(response.body.code).toBe('untrusted_workspace');
+  expect(reload).not.toHaveBeenCalled();
+  expect(invalidate).not.toHaveBeenCalled();
+});
 
 describe.each(['/workspace/reload', '/workspaces/workspace-id/reload'])(
   '%s',
