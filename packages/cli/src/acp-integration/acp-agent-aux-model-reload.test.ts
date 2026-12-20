@@ -85,10 +85,15 @@ vi.mock('../config/settings-cache.js', async () => {
   };
 });
 
-vi.mock('../config/config.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../config/config.js')>()),
-  loadCliConfig: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/serve/support/config/config.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/config/config.js')
+    >()),
+    loadCliConfig: vi.fn(),
+  }),
+);
 
 vi.mock('./session/Session.js', () => ({
   Session: vi.fn().mockImplementation((sessionId: string, config: Config) => ({
@@ -109,7 +114,7 @@ vi.mock('./session/Session.js', () => ({
 }));
 
 import { runAcpAgent } from './acpAgent.js';
-import { loadCliConfig } from '../config/config.js';
+import { loadCliConfig } from '@qwen-code/serve/support/config/config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 
 function makeMockConfig(cwd: string, sessionId: string) {

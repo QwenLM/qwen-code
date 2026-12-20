@@ -18,6 +18,7 @@ import type { PrWatchEvalState } from './pr-watch-evaluator.js';
 import {
   listPrWatchDiagnostics,
   prWatchFilePath,
+  readPrWatchFile,
   writePrWatchState,
   type PrWatchIdentity,
 } from './pr-watch-store.js';
@@ -112,17 +113,36 @@ describe('listPrWatchDiagnostics', () => {
         key: 'github.com/owner/repo#42',
         observedAt: '2026-12-18T00:05:00.000Z',
         detailObservedAt: '2026-12-18T00:04:00.000Z',
-        state: 'open',
-        checks: 'pending',
         eval: {
           awaitingBaseline: 'checks',
           checksPending: true,
           checksAwaitedSince: '2026-12-18T00:00:00.000Z',
-          conflicting: false,
         },
         ended: true,
         pendingCount: 3,
         pendingKinds: ['checks_passed', 'no_checks'],
+      },
+    ]);
+  });
+
+  it('omits the initial all-baseline wait flag that the surface does not consume', async () => {
+    await writePrWatchState(dir, identity, {
+      pr: identity,
+      observedAt: '2026-12-18T00:05:00.000Z',
+      evalState: evalState({ awaitingBaseline: 'all' }),
+    });
+    const snapshot = await listPrWatchDiagnostics(dir);
+    expect(snapshot.watches).toEqual([
+      {
+        key: 'github.com/owner/repo#42',
+        observedAt: '2026-12-18T00:05:00.000Z',
+        eval: {
+          checksPending: true,
+          checksAwaitedSince: '2026-12-18T00:00:00.000Z',
+        },
+        ended: false,
+        pendingCount: 0,
+        pendingKinds: [],
       },
     ]);
   });
@@ -179,5 +199,41 @@ describe('listPrWatchDiagnostics', () => {
       truncated: false,
       unavailable: true,
     });
+  });
+
+  it('projects every state file across multiple bounded read batches', async () => {
+    for (let number = 1; number <= 18; number += 1) {
+      const id = { ...identity, number };
+      await writePrWatchState(dir, id, {
+        pr: id,
+        observedAt: '2026-12-18T00:00:00.000Z',
+      });
+    }
+    const snapshot = await listPrWatchDiagnostics(dir);
+    expect(snapshot.watches).toHaveLength(18);
+    expect(snapshot.watches.map((entry) => entry.key)).toEqual(
+      Array.from(
+        { length: 18 },
+        (_, index) => `github.com/owner/repo#${index + 1}`,
+      ).sort(),
+    );
+  });
+
+  it('skips the raw digest only when diagnostics request it', async () => {
+    await writePrWatchState(dir, identity, {
+      pr: identity,
+      observedAt: '2026-12-18T00:00:00.000Z',
+    });
+    const filePath = prWatchFilePath(dir, identity);
+    const withDigest = await readPrWatchFile(filePath);
+    expect(withDigest.kind).toBe('state');
+    if (withDigest.kind !== 'state') throw new Error('unreachable');
+    expect(withDigest.rawDigest).toMatch(/^[0-9a-f]{64}$/);
+    const withoutDigest = await readPrWatchFile(filePath, undefined, {
+      digest: false,
+    });
+    expect(withoutDigest.kind).toBe('state');
+    if (withoutDigest.kind !== 'state') throw new Error('unreachable');
+    expect(withoutDigest.rawDigest).toBe('');
   });
 });
