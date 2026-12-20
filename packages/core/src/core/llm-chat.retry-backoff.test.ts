@@ -5,7 +5,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { GenerateContentResponse } from '@google/genai';
+import Anthropic from '@anthropic-ai/sdk';
+import { FinishReason, type GenerateContentResponse } from '@google/genai';
 import { LlmChat, StreamEventType, type StreamEvent } from './llm-chat.js';
 import { StreamContentError } from './openaiContentGenerator/pipeline.js';
 import {
@@ -1205,5 +1206,346 @@ describe('LlmChat retry backoff governance', () => {
     expect(rlInfos).toHaveLength(10);
     expect(rlInfos[0]).toMatchObject({ statusCode: 503, delayMs: 60_000 });
     expect(rlInfos[1]).toMatchObject({ statusCode: 503, delayMs: 120_000 });
+  });
+
+  it('preserves #9026 quiet tool-result acceptance when hot-switching models during the final retry in both main and MAX_TOKENS loops', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const { retryWithBackoff } =
+      await vi.importActual<typeof import('../utils/retry.js')>(
+        '../utils/retry.js',
+      );
+    mockRetryWithBackoff.mockImplementation(retryWithBackoff);
+
+    const stopEmpty = () =>
+      streamOf({
+        candidates: [
+          {
+            content: { role: 'model', parts: [] },
+            finishReason: FinishReason.STOP,
+          },
+        ],
+      } as unknown as GenerateContentResponse);
+
+    const maxTokensPartial = () =>
+      streamOf({
+        candidates: [
+          {
+            content: { role: 'model', parts: [{ text: 'partial output...' }] },
+            finishReason: FinishReason.MAX_TOKENS,
+          },
+        ],
+      } as unknown as GenerateContentResponse);
+
+    const err429 = Object.assign(new Error('429 Too Many Requests'), {
+      status: 429,
+    });
+
+    const toolCallHistory = [
+      { role: 'user', parts: [{ text: 'Read foo.ts' }] },
+      {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              id: 'call-read-1',
+              name: 'read_file',
+              args: { absolute_path: '/tmp/foo.ts' },
+            },
+          },
+        ],
+      },
+    ];
+    const toolResultMessage = [
+      {
+        functionResponse: {
+          id: 'call-read-1',
+          name: 'read_file',
+          response: { output: 'file contents' },
+        },
+      },
+    ];
+
+    const makeSwitchableChat = (
+      genA: ReturnType<typeof vi.fn>,
+      genB: ReturnType<typeof vi.fn>,
+    ) => {
+      let activeModel = 'model-a';
+      let activeGen = genA;
+      let activeConfig: Record<string, unknown> = {
+        authType: AuthType.USE_OPENAI,
+        model: 'model-a',
+        baseUrl: 'https://route-a.example/v1',
+      };
+      const config = {
+        getSessionId: () => 'retry-9026-switch',
+        getTelemetryLogPromptsEnabled: () => false,
+        getUsageStatisticsEnabled: () => false,
+        getDebugMode: () => false,
+        getContentGeneratorConfig: () => activeConfig,
+        getModel: () => activeModel,
+        getModelRouteIdentity: (m: string) => `${m}@route`,
+        setModel: () => {},
+        getProjectRoot: () => '/tmp/retry-backoff',
+        getTargetDir: () => '/tmp/retry-backoff',
+        getCliVersion: () => '1.0.0',
+        storage: { getProjectTempDir: () => '/tmp/retry-backoff' },
+        getToolRegistry: () => ({ getTool: () => undefined }),
+        getContentGenerator: () => ({ generateContentStream: activeGen }),
+        getEffectiveInputModalities: () => ({ image: true }),
+        getBaseLlmClient: () => undefined,
+        getModelFallbacks: () => [],
+        isModelAvailabilityTrackingEnabled: () => false,
+        getModelAvailabilityService: () => undefined,
+        getChatCompression: () => undefined,
+        getClearContextOnIdle: () => ({
+          toolResultsThresholdMinutes: 30,
+          toolResultsNumToKeep: 1,
+        }),
+        getAutoCompactThreshold: () => undefined,
+        getHookSystem: () => undefined,
+        getDebugLogger: () => ({
+          debug: () => {},
+          warn: () => {},
+          info: () => {},
+        }),
+        getApprovalMode: () => 'default',
+        takePendingManualPlanExitNotice: () => undefined,
+        restorePendingManualPlanExitNotice: () => {},
+        getFileReadCache: () => ({
+          clear: () => {},
+          markAllReadsEvictedFromHistory: () => {},
+        }),
+        getRestoreAskUserQuestion: () => false,
+        getChatRecordingService: () => undefined,
+      } as unknown as Config;
+      const switchToB = () => {
+        activeModel = 'model-b';
+        activeGen = genB;
+        activeConfig = {
+          authType: AuthType.USE_OPENAI,
+          model: 'model-b',
+          baseUrl: 'https://route-b.example/v1',
+        };
+      };
+      return {
+        chat: new LlmChat(config, {}, structuredClone(toolCallHistory)),
+        switchToB,
+      };
+    };
+
+    // Path A: Main loop (#9026). Model A returns empty STOP 4 times, then 429
+    // on attempt 5; hot-switch to Model B during HTTP retry wait; Model B
+    // returns empty STOP and completes cleanly instead of throwing NO_TOOL_RESULT_PROGRESS.
+    let mainCallsA = 0;
+    const mainGenA = vi.fn().mockImplementation(async () => {
+      mainCallsA++;
+      if (mainCallsA <= 4) return stopEmpty();
+      if (mainCallsA === 5) {
+        mainSwitchToB();
+      }
+      throw err429;
+    });
+    const mainGenB = vi.fn().mockImplementation(async () => stopEmpty());
+    const { chat: mainChat, switchToB: mainSwitchToB } = makeSwitchableChat(
+      mainGenA,
+      mainGenB,
+    );
+    const mainStream = await mainChat.sendMessageStream(
+      'model-a',
+      { message: toolResultMessage },
+      'prompt-9026-main-switch',
+    );
+    const mainRes = await collectWithTimerAdvance(
+      mainStream,
+      [30_000, 30_000, 30_000],
+    );
+    expect(mainRes.caughtError).toBeUndefined();
+    expect(mainGenA).toHaveBeenCalledTimes(5);
+    expect(mainGenB).toHaveBeenCalledTimes(1);
+    expect(mainChat.getHistory().at(-1)).toEqual({
+      role: 'model',
+      parts: [{ text: '(empty content)' }],
+    });
+
+    // Path B: MAX_TOKENS recovery loop (`streamWithInvalidStreamRetries`).
+    // Call 1 hits MAX_TOKENS to enter escalation; calls 2..5 return empty STOP;
+    // call 6 hits 429 and switches to Model B during HTTP retry wait; Model B
+    // returns empty STOP and completes cleanly.
+    let mtCallsA = 0;
+    const mtGenA = vi.fn().mockImplementation(async () => {
+      mtCallsA++;
+      if (mtCallsA === 1) return maxTokensPartial();
+      if (mtCallsA <= 5) return stopEmpty();
+      if (mtCallsA === 6) {
+        mtSwitchToB();
+      }
+      throw err429;
+    });
+    const mtGenB = vi.fn().mockImplementation(async () => stopEmpty());
+    const { chat: mtChat, switchToB: mtSwitchToB } = makeSwitchableChat(
+      mtGenA,
+      mtGenB,
+    );
+    const mtStream = await mtChat.sendMessageStream(
+      'model-a',
+      { message: toolResultMessage },
+      'prompt-9026-max-tokens-switch',
+    );
+    const mtRes = await collectWithTimerAdvance(
+      mtStream,
+      [30_000, 30_000, 30_000],
+    );
+    expect(mtRes.caughtError).toBeUndefined();
+    expect(mtGenA).toHaveBeenCalledTimes(6);
+    expect(mtGenB).toHaveBeenCalledTimes(1);
+    expect(mtChat.getHistory().at(-1)).toEqual({
+      role: 'model',
+      parts: [{ text: '(empty content)' }],
+    });
+  });
+
+  it('honors short server Retry-After (<10s) on non-ResponsesHttpError HTTP 529 (Anthropic APIError) during outer 4-attempt burst', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const { retryWithBackoff } =
+      await vi.importActual<typeof import('../utils/retry.js')>(
+        '../utils/retry.js',
+      );
+    mockRetryWithBackoff.mockImplementation(retryWithBackoff);
+
+    const err529Plain = Anthropic.APIError.generate(
+      529,
+      {
+        type: 'error',
+        error: { type: 'overloaded_error', message: 'Overloaded' },
+      },
+      undefined,
+      {},
+    );
+    const err529RetryAfter8 = Anthropic.APIError.generate(
+      529,
+      {
+        type: 'error',
+        error: { type: 'overloaded_error', message: 'Overloaded' },
+      },
+      undefined,
+      { 'retry-after': '8' },
+    );
+
+    const { chat, generateContentStream } = createHarness();
+    const callTimestamps: number[] = [];
+    generateContentStream.mockImplementation(async () => {
+      callTimestamps.push(Date.now());
+      const n = callTimestamps.length;
+      if (n <= 7) throw err529Plain;
+      if (n <= 10) throw err529RetryAfter8;
+      return textStream('Recovered after honoring 529 Retry-After: 8');
+    });
+
+    const stream = await send(chat, 'prompt-anthropic-529-ra-8');
+    const res = await collectWithTimerAdvance(stream, [
+      120_000,
+      30_000,
+      ...Array.from({ length: 10 }, () => 10_000),
+    ]);
+
+    expect(res.caughtError).toBeUndefined();
+    expect(generateContentStream).toHaveBeenCalledTimes(11);
+    expect(
+      hasChunkText(res.events, 'Recovered after honoring 529 Retry-After: 8'),
+    ).toBe(true);
+    // Requests #8 -> #9 -> #10 -> #11 must each wait the full 8,000ms server
+    // Retry-After instead of firing early at 1,500ms / 3,000ms / 6,000ms.
+    expect(callTimestamps[8]! - callTimestamps[7]!).toBe(8_000);
+    expect(callTimestamps[9]! - callTimestamps[8]!).toBe(8_000);
+    expect(callTimestamps[10]! - callTimestamps[9]!).toBe(8_000);
+  });
+
+  it('gives 503 auth_unavailable with numeric upstream 401/403/404 body codes its 2 outer recovery probes while honoring x-should-retry: false and maxRetries: 0', async () => {
+    vi.useFakeTimers();
+    const { retryWithBackoff } =
+      await vi.importActual<typeof import('../utils/retry.js')>(
+        '../utils/retry.js',
+      );
+    mockRetryWithBackoff.mockImplementation(retryWithBackoff);
+
+    for (const code of [401, 403, 404]) {
+      const err = new ResponsesHttpError(
+        503,
+        JSON.stringify({ error: { code, message: 'auth_unavailable' } }),
+      );
+
+      // Recovery on 2nd call (after 15s outer wait).
+      const recHarness = createHarness();
+      recHarness.generateContentStream
+        .mockRejectedValueOnce(err)
+        .mockResolvedValueOnce(textStream(`Recovered after 503/${code}`));
+      const recStream = await send(
+        recHarness.chat,
+        `prompt-auth-unavail-num-${code}-rec`,
+      );
+      const recRes = await collectWithTimerAdvance(recStream, [15_000]);
+      expect(recRes.caughtError).toBeUndefined();
+      expect(recHarness.generateContentStream).toHaveBeenCalledTimes(2);
+      expect(
+        retryInfosOf(recRes.events).map((i) => [
+          i.phase,
+          i.attempt,
+          i.maxRetries,
+          i.delayMs,
+          i.statusCode,
+        ]),
+      ).toEqual([['rate_limit', 1, 2, 15_000, 503]]);
+      expect(hasChunkText(recRes.events, `Recovered after 503/${code}`)).toBe(
+        true,
+      );
+
+      // Exhaustion runs exactly 3 calls (initial + 15s + 30s = 45s).
+      const exhHarness = createHarness();
+      exhHarness.generateContentStream.mockRejectedValue(err);
+      const exhStream = await send(
+        exhHarness.chat,
+        `prompt-auth-unavail-num-${code}-exh`,
+      );
+      const exhRes = await collectWithTimerAdvance(
+        exhStream,
+        [15_000, 30_000, 60_000],
+      );
+      expect(exhRes.caughtError).toBe(err);
+      expect(exhHarness.generateContentStream).toHaveBeenCalledTimes(3);
+      expect(exhRes.elapsedMs).toBe(45_000);
+    }
+
+    // Explicit x-should-retry: false still fails fast on attempt 1.
+    const noRetryErr = new ResponsesHttpError(
+      503,
+      '{"error":{"code":401,"message":"auth_unavailable"}}',
+      new Headers({ 'x-should-retry': 'false' }),
+    );
+    const noRetryHarness = createHarness();
+    noRetryHarness.generateContentStream.mockRejectedValue(noRetryErr);
+    const noRetryStream = await send(
+      noRetryHarness.chat,
+      'prompt-auth-unavail-no-retry-hdr',
+    );
+    const noRetryRes = await collectWithTimerAdvance(noRetryStream, [60_000]);
+    expect(noRetryRes.caughtError).toBe(noRetryErr);
+    expect(noRetryHarness.generateContentStream).toHaveBeenCalledTimes(1);
+
+    // Caller maxRetries: 0 still fails fast on attempt 1.
+    const zeroRetryErr = new ResponsesHttpError(
+      503,
+      '{"error":{"code":401,"message":"auth_unavailable"}}',
+    );
+    const zeroHarness = createHarness({ maxRetries: 0 });
+    zeroHarness.generateContentStream.mockRejectedValue(zeroRetryErr);
+    const zeroStream = await send(
+      zeroHarness.chat,
+      'prompt-auth-unavail-max-0',
+    );
+    const zeroRes = await collectWithTimerAdvance(zeroStream, [60_000]);
+    expect(zeroRes.caughtError).toBe(zeroRetryErr);
+    expect(zeroHarness.generateContentStream).toHaveBeenCalledTimes(1);
   });
 });

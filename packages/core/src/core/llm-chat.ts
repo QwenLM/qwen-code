@@ -4954,6 +4954,7 @@ export class LlmChat {
           } catch (error) {
             if (error instanceof LlmRequestPreparationError) throw error;
             if (error instanceof RetryRouteSwitchedError) {
+              rearmQuietAcceptanceIfBudgetSpent();
               routeSwitchedMidRetry = true;
               continue;
             }
@@ -5868,7 +5869,15 @@ export class LlmChat {
             } catch (error) {
               if (attemptState.params.config?.abortSignal?.aborted) throw error;
               attemptState.rollback();
-              if (error instanceof RetryRouteSwitchedError) continue;
+              if (error instanceof RetryRouteSwitchedError) {
+                if (
+                  transientRetryCount >=
+                  INVALID_STREAM_RETRY_CONFIG.transientMaxRetries
+                ) {
+                  acceptQuietToolResultCompletionOnNextAttempt = true;
+                }
+                continue;
+              }
               if (!(error instanceof InvalidStreamError)) throw error;
 
               const maxContinuationRetries =

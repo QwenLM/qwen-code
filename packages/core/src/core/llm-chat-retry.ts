@@ -299,7 +299,20 @@ export function shouldEnterStreamRateLimitRetry(
     statusCode: number | undefined;
   },
 ): boolean {
+  if (
+    error instanceof ResponsesHttpError &&
+    error.headers.get('x-should-retry') === 'false'
+  ) {
+    return false;
+  }
   if (isRateLimitError(error, options.extraRetryErrorCodes)) {
+    return true;
+  }
+  // Proxy `503 auth_unavailable` responses can embed numeric upstream 4xx codes
+  // (e.g. `{"error":{"code":401,"message":"auth_unavailable"}}`) that cause
+  // `isRateLimitError` (body-code-first) to return false. Admit them here so
+  // they still receive the narrowed 2-probe (15s/30s) outer recovery window.
+  if (isAuthUnavailable503Error(error)) {
     return true;
   }
   // Admit stream-establishment HTTP 529 (capacity overload) into the outer

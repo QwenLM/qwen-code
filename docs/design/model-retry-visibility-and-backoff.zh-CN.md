@@ -34,10 +34,10 @@
 ### S1：Core 重试层（`packages/core`）
 
 - **按错误类型区分的外层探活预算（且不污染 `singleAttempt`）**：在 `LlmChat` 中，第 0 轮（`rateLimitRetryCount === 0`）保持完整内层 `retryWithBackoff` 重试（`maxAttempts = 7`），仅 `503 auth_unavailable` / 嵌套永久 4xx 在建连判定中直接跳过第 0 轮内层重试。进入 `rateLimitRetryCount > 0` 后，`makeApiCallAndProcessStream` 通过 `maxAttempts` 收紧内层尝试次数（同时维持 `boundedRetries: true` 以禁用 provider SDK 自带重试，而将 `singleAttempt: true` 严格保留给 `answerOnly`，避免外层重试意外关闭 OAuth 401 刷新或重定向处理）：
-  - `503`（含 `503 auth_unavailable`、普通 `503 UNAVAILABLE` 以及响应体嵌套冲突错误码如 `429` 的 HTTP `503`）：每轮外层退避后 `maxAttempts = 1`（普通 `503` 最坏 `7 + 10 = 17` 次，`503 auth_unavailable` 最坏 `1 + 2 = 3` 次 / 45s）；内层预算与外层退避统一优先使用已解析的 HTTP 状态码，缺失时再回退响应体错误码。
-  - 瞬时限流争用（`429`、`529` 或 `1302`/`1305` 等无状态限流）：每轮外层退避后给予有界短突发 `maxAttempts = 4`（`1.5s + 3s + 6s` 约 10.5s），既消除 `7 × 11 = 77` 放大，又避免持续 429/529 争用下单次探活频频撞车而直冲 120s/240s/300s 甚至耗尽全部 10 轮；若外层轮次内响应携带 `Retry-After >= 10s`，则立即结束当前内层突发并交由外层统一安排等待，避免长 `Retry-After` 被 4 次尝试重复乘算。
+  - `503`（含 `503 auth_unavailable`、普通 `503 UNAVAILABLE` 以及响应体嵌套冲突错误码如 `429` 的 HTTP `503`）：每轮外层退避后 `maxAttempts = 1`（普通 `503` 最坏 `7 + 10 = 17` 次，`503 auth_unavailable` 含携带数字上游 401/403/404 码的响应在内最坏 `1 + 2 = 3` 次 / 45s，同时保留 `x-should-retry: false` 与 `maxRetries: 0` 即时失败）；内层预算与外层退避统一优先使用已解析的 HTTP 状态码，缺失时再回退响应体错误码。
+  - 瞬时限流争用（`429`、`529` 或 `1302`/`1305` 等无状态限流）：每轮外层退避后给予有界短突发 `maxAttempts = 4`（`1.5s + 3s + 6s` 约 10.5s），既消除 `7 × 11 = 77` 放大，又避免持续 429/529 争用下单次探活频频撞车而直冲 120s/240s/300s 甚至耗尽全部 10 轮；短 `Retry-After`（<10s）在 `retryWithBackoff` 中对 `429`/`503`/`529` 一致生效，若外层轮次内响应携带 `Retry-After >= 10s`，则立即结束当前内层突发并交由外层统一安排等待，避免长 `Retry-After` 被 4 次尝试重复乘算。
   - 建连阶段 HTTP `529` 默认接入外层容量重试（无需显式配置 `retryErrorCodes: [529]`），而流中 SSE `529` 保持既有快速重放路径，`maxRetries: 0` 下的模型回退时机不变。
-  - 在内层重试等待中热切模型时抛出 `RetryRouteSwitchedError` 为新路由重启干净的第 0 轮，确保新模型拥有独立完整的尝试预算、退避阶梯与 provider 配置，不继承旧模型已消耗的次数。
+  - 在内层重试等待中热切模型时抛出 `RetryRouteSwitchedError` 为新路由重启干净的第 0 轮，确保新模型拥有独立完整的尝试预算、退避阶梯与 provider 配置，不继承旧模型已消耗的次数，同时在主循环与 `MAX_TOKENS` 恢复循环中保留已就绪的 `#9026` 合法空 `STOP` 接受标记。
 - **收窄 `503 auth_unavailable` 与默认建连 HTTP `429`/`529` 的外层退避**：
   - `isAuthUnavailable503Error` 识别消息或 provider 消息包含 `auth_unavailable` / `no auth available` 或嵌套永久上游 4xx（`401`/`403`/`404`）的 HTTP `503`；`getStreamRateLimitRetryPolicy` 将其收紧至 `maxRetries <= 2`、`initialDelayMs <= 15_000`、`maxDelayMs <= 30_000`，且不放宽调用方原本更短的配置。
   - 对建连阶段 HTTP `429`/`529`（`streamEstablished === false`，第 0 轮内层已消耗约 76.5s）且路由未显式配置 `retryInitialDelayMs` / `retryMaxDelayMs` 的默认场景，`planStreamRateLimitRetry` 将外层退避收窄为带 `±25%` 抖动的 `15s → 30s → 60s`，避免并发任务齐步空等 5 分钟，同时仍按路由 `maxDelayMs`（300s）尊重服务端 `Retry-After`，并保持流中 SSE 限流（`streamEstablished === true`）与显式路由配置不变。
