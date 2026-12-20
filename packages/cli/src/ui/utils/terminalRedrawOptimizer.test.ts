@@ -6,10 +6,12 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createLfDoubletFilter,
   getTerminalRedrawStatsSnapshot,
   installTerminalRedrawOptimizer,
   optimizeMultilineEraseLines,
   resetTerminalRedrawStats,
+  stripStatusLineLfDoublet,
 } from './terminalRedrawOptimizer.js';
 
 const ESC = '\u001B[';
@@ -206,5 +208,123 @@ describe('installTerminalRedrawOptimizer', () => {
       undefined,
     );
     restore();
+  });
+});
+
+// #18769: status UI emits \n\n right after the "∵ Thinking…" line; each
+// surplus LF natively scrolls and pushes cleared blank lines into scrollback.
+describe('stripStatusLineLfDoublet (#18769)', () => {
+  const RESET = `${ESC}22m${ESC}23m`;
+
+  it('strips the second LF directly behind the Thinking status line', () => {
+    const input = `  ∵ Thinking… 0s${RESET}\n\n  next line`;
+    expect(stripStatusLineLfDoublet(input)).toBe(
+      `  ∵ Thinking… 0s${RESET}\n  next line`,
+    );
+  });
+
+  it('leaves legitimate blank lines elsewhere untouched', () => {
+    const input = 'para one\n\npara two\n\n\r\npara three';
+    expect(stripStatusLineLfDoublet(input)).toBe(input);
+  });
+
+  it('does not touch other spinner phrases', () => {
+    const input = `  ∵ Caching… 1s${RESET}\n\n  next line`;
+    expect(stripStatusLineLfDoublet(input)).toBe(input);
+  });
+
+  it('flows through the installed stdout hook', () => {
+    const env = {} as NodeJS.ProcessEnv;
+    const write = vi.fn(() => true);
+    const stdout = { write } as unknown as NodeJS.WriteStream;
+    const restore = installTerminalRedrawOptimizer(stdout, env);
+
+    stdout.write(`  ∵ Thinking… 2s${RESET}\n\n  next`);
+    expect(write).toHaveBeenCalledWith(
+      `  ∵ Thinking… 2s${RESET}\n  next`,
+      undefined,
+      undefined,
+    );
+    restore();
+  });
+});
+
+// The doublet arrives split across write() calls (Ink emits frames in
+// fragments), so the installed hook must join the held-back tail with the
+// next chunk before filtering — the stateful path, not per-call replace.
+describe('createLfDoubletFilter (stateful #18769)', () => {
+  const RESET = `${ESC}22m${ESC}23m`;
+  const STATUS = `  ∵ Thinking… 0s${RESET}`;
+
+  it('strips a doublet split across two chunks', () => {
+    const filter = createLfDoubletFilter();
+    const out: string[] = [];
+    out.push(filter(`prefix ${STATUS}\n`));
+    out.push(filter(`\n  next line\n\nplain tail`));
+    out.push(filter.flush());
+    // Exactly one LF survives behind the status line; nothing else changed.
+    expect(out.join('')).toBe(`prefix ${STATUS}\n  next line\n\nplain tail`);
+  });
+
+  it('passes content without the pattern through byte-identical', () => {
+    const filter = createLfDoubletFilter();
+    const input = 'para one\n\npara two\n\n\r\npara three';
+    const out: string[] = [];
+    out.push(filter(input.slice(0, 10)));
+    out.push(filter(input.slice(10)));
+    out.push(filter.flush());
+    expect(out.join('')).toBe(input);
+  });
+
+  it('does not touch other spinner phrases across chunks', () => {
+    const filter = createLfDoubletFilter();
+    const head = `  ∵ Caching… 1s${RESET}\n`;
+    const out: string[] = [];
+    out.push(filter(head));
+    out.push(filter(`\n  next line`));
+    out.push(filter.flush());
+    expect(out.join('')).toBe(`${head}\n  next line`);
+  });
+
+  it('holds a growable suffix back, flushes it on the 400 ms interval and on uninstall', () => {
+    vi.useFakeTimers();
+    try {
+      const env = {} as NodeJS.ProcessEnv;
+      const write = vi.fn(() => true);
+      const stdout = { write } as unknown as NodeJS.WriteStream;
+      const restore = installTerminalRedrawOptimizer(stdout, env);
+
+      // Ends on the reset + one LF: can still grow into the doublet. Only
+      // the growable suffix (from "Thinking…") is held back; the prefix
+      // flows through immediately.
+      stdout.write(`  ∵ Thinking… 2s${RESET}\n`);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledWith(`  ∵ `, undefined, undefined);
+
+      vi.advanceTimersByTime(400);
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(write).toHaveBeenCalledWith(`Thinking… 2s${RESET}\n`);
+
+      // Nothing is held back after the flush; restore stays silent.
+      restore();
+      expect(write).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('strips the doublet on the installed hook across chunks', () => {
+    const env = {} as NodeJS.ProcessEnv;
+    const write = vi.fn(() => true);
+    const stdout = { write } as unknown as NodeJS.WriteStream;
+    const restore = installTerminalRedrawOptimizer(stdout, env);
+
+    stdout.write(`prefix ${STATUS}\n`);
+    stdout.write(`\n  next line`);
+    restore();
+    const written = write.mock.calls.map((c) => c[0] as string).join('');
+    expect(written).toBe(`prefix ${STATUS}\n  next line`);
+    // No double LF anywhere behind the status line.
+    expect(written.includes(`${RESET}\n\n`)).toBe(false);
   });
 });

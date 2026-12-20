@@ -25,6 +25,56 @@ export function createEraseLinesPattern(flags?: string): RegExp {
 
 const MULTILINE_ERASE_LINES_PATTERN = createEraseLinesPattern('g');
 
+// #18769: The status UI emits a double line break directly after the
+// "∵ Thinking…" status line (verified at byte level: raw PTY captures,
+// q18769-display-rootcause repro). Each surplus LF scrolls the terminal
+// natively and pushes the just-cleared blank lines into scrollback; over
+// long sessions this accumulates into blank screenfuls of scrollback and
+// — after a killed + retried tool call (cursor-basis drift) — into
+// duplicated rows. Strip exactly that doublet (status line + style reset
+// + second LF) and leave every legitimate blank line untouched.
+const STATUS_LINE_LF_DOUBLET_PATTERN =
+  /(Thinking\u2026[^\n]{0,40}\x1b\[22m\x1b\[23m)\n\n/g;
+
+// The doublet can arrive split across consecutive write() calls (Ink emits
+// frames in fragments), so a per-call replace never sees the full pattern
+// (measured for #18769: in-chunk filtering caught 0 of 96 doublets; the
+// stateful filter catches all). The filter only holds back a suffix that can
+// still grow into the pattern — from the last "Thinking…" up to at most one
+// LF behind the style reset — so plain frames flow through unchanged and in
+// full. flush() emits whatever is still held back.
+const STATUS_HOLDBACK_SUFFIX_PATTERN =
+  /(Thinking\u2026[^\n]{0,40}\x1b\[22m\x1b\[23m\n?)$/;
+
+export interface LfDoubletFilter {
+  (chunk: string): string;
+  flush(): string;
+}
+
+export function createLfDoubletFilter(): LfDoubletFilter {
+  let pendingTail = '';
+  const filter = (chunk: string): string => {
+    const joined = pendingTail + chunk;
+    const filtered = joined.replace(STATUS_LINE_LF_DOUBLET_PATTERN, '$1\n');
+    const holdback = STATUS_HOLDBACK_SUFFIX_PATTERN.exec(filtered);
+    pendingTail = holdback ? holdback[0] : '';
+    return filtered.slice(0, filtered.length - pendingTail.length);
+  };
+  filter.flush = (): string => {
+    const rest = pendingTail;
+    pendingTail = '';
+    return rest;
+  };
+  return filter;
+}
+
+// Per-call variant for single-shot text that is known to be complete. The
+// installed stdout hook uses createLfDoubletFilter() instead, because real
+// frames arrive fragmented.
+export function stripStatusLineLfDoublet(chunk: string): string {
+  return chunk.replace(STATUS_LINE_LF_DOUBLET_PATTERN, '$1\n');
+}
+
 export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -158,17 +208,40 @@ export function installTerminalRedrawOptimizer(
 
   const originalWrite = stdout.write;
 
+  const lfDoubletFilter = createLfDoubletFilter();
+  // The held-back tail must land even when no further write() follows (the
+  // last frame of a session); the bundle-proven cadence for #18769 is a
+  // 400 ms unref'd interval, with a final flush on uninstall.
+  const lfDoubletFlushTimer = setInterval(() => {
+    const rest = lfDoubletFilter.flush();
+    if (rest.length > 0) {
+      originalWrite.call(stdout, rest);
+    }
+  }, 400);
+  if (typeof lfDoubletFlushTimer.unref === 'function') {
+    lfDoubletFlushTimer.unref();
+  }
+
   const optimizedWrite = function (
     this: NodeJS.WriteStream,
     chunk: unknown,
     encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
     callback?: (error?: Error | null) => void,
   ) {
+    const filteredChunk =
+      typeof chunk === 'string' ? lfDoubletFilter(chunk) : chunk;
     const optimizedResult =
-      typeof chunk === 'string'
-        ? optimizeMultilineEraseLinesWithCount(chunk)
+      typeof filteredChunk === 'string'
+        ? optimizeMultilineEraseLinesWithCount(filteredChunk)
         : undefined;
-    const optimizedChunk = optimizedResult?.output ?? chunk;
+    const optimizedChunk = optimizedResult?.output ?? filteredChunk;
+
+    // #18769: a fully held-back string chunk (everything sits in the filter
+    // tail) emits nothing; writing it through would call stdout with an
+    // empty string on every short frame tail.
+    if (typeof optimizedChunk === 'string' && optimizedChunk.length === 0) {
+      return true;
+    }
 
     if (
       typeof optimizedChunk === 'string' ||
@@ -205,8 +278,13 @@ export function installTerminalRedrawOptimizer(
   stdout.write = optimizedWrite;
 
   return () => {
+    clearInterval(lfDoubletFlushTimer);
     if (stdout.write === optimizedWrite) {
       stdout.write = originalWrite;
+    }
+    const rest = lfDoubletFilter.flush();
+    if (rest.length > 0) {
+      originalWrite.call(stdout, rest);
     }
   };
 }
