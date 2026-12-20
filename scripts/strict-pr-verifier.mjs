@@ -51,6 +51,18 @@ const ROOT_DOC_FILES = new Set([
   '.github/PULL_REQUEST_TEMPLATE.md',
 ]);
 
+// Moved to the serve package while their tests stayed in the CLI, whose suites
+// load them through the re-exports at their old paths.
+const AUTOFIX_MODULES_TESTED_IN_CLI = new Set([
+  'fix.ts',
+  'refusal.ts',
+  'schedule.ts',
+]);
+// The autofix modules moved from packages/cli/src/commands/autofix-pr, with
+// their tests.
+const MOVED_AUTOFIX_RE =
+  /^packages\/serve\/src\/support\/commands\/autofix-pr\/(?:activity|cleanup|fix|refusal|schedule|state|status|watch-profile|worktree)(?:\.[\w-]+)*\.ts$/;
+
 // Topological order for rebuilding affected workspace packages before probes.
 const PACKAGE_BUILD_ORDER = [
   'packages/settings',
@@ -184,6 +196,16 @@ function findVitestConfig(pkgDir, isScripts) {
   return null;
 }
 
+/** The old CLI path of a moved autofix module whose tests stayed there. */
+function autofixCliPathForTests(relPath) {
+  const dir = 'packages/serve/src/support/commands/autofix-pr/';
+  if (!relPath.startsWith(dir)) return null;
+  const file = relPath.slice(dir.length);
+  return AUTOFIX_MODULES_TESTED_IN_CLI.has(file)
+    ? `packages/cli/src/commands/autofix-pr/${file}`
+    : null;
+}
+
 function discoverCollocatedTests(
   checkout,
   relPath,
@@ -199,7 +221,7 @@ function discoverCollocatedTests(
     }
     return found;
   }
-  const absPath = join(checkout, relPath);
+  const absPath = join(checkout, autofixCliPathForTests(relPath) ?? relPath);
   const dir = dirname(absPath);
   if (!existsSync(dir)) return found;
   const stem = basename(relPath, extname(relPath));
@@ -246,11 +268,15 @@ export function classifyChangedFiles(checkout, changedFiles) {
     }
     if (
       relPath.startsWith('packages/cli/src/serve/') ||
+      relPath.startsWith('packages/serve/src/support/serve/stat-cache-utils') ||
       relPath === 'packages/cli/src/commands/serve.ts'
     ) {
       touchesServeRuntime = true;
     }
-    if (relPath.startsWith('packages/cli/src/commands/autofix-pr/')) {
+    if (
+      relPath.startsWith('packages/cli/src/commands/autofix-pr/') ||
+      MOVED_AUTOFIX_RE.test(relPath)
+    ) {
       touchesAutofixCli = true;
     }
     if (
@@ -273,7 +299,10 @@ export function classifyChangedFiles(checkout, changedFiles) {
       changedJsScripts.push(relPath);
     }
 
-    const pkgInfo = resolvePackageRoot(checkout, relPath);
+    const pkgInfo = resolvePackageRoot(
+      checkout,
+      autofixCliPathForTests(relPath) ?? relPath,
+    );
     if (!pkgInfo) continue;
     let bucket = byPackage.get(pkgInfo.pkgRel);
     if (!bucket) {
@@ -281,6 +310,9 @@ export function classifyChangedFiles(checkout, changedFiles) {
         ...pkgInfo,
         vitestConfig: findVitestConfig(pkgInfo.pkgDir, pkgInfo.isScripts),
         prodFiles: new Set(),
+        // Changed elsewhere and loaded by this package's tests: substituted in
+        // the base comparison only, mutated by the package that owns them.
+        abOnlyFiles: new Set(),
         changedTests: new Set(),
         collocatedTests: new Set(),
       };
@@ -300,6 +332,20 @@ export function classifyChangedFiles(checkout, changedFiles) {
       for (const t of discoverCollocatedTests(checkout, relPath, pkgInfo)) {
         bucket.collocatedTests.add(t);
       }
+    }
+  }
+
+  // A module tested in the CLI and the serve files changed with it compare
+  // against their base versions together in both packages' suites.
+  const cliBucket = byPackage.get('packages/cli');
+  const serveBucket = byPackage.get('packages/serve');
+  const remapped = [...(cliBucket?.prodFiles ?? [])].filter((relPath) =>
+    autofixCliPathForTests(relPath),
+  );
+  if (serveBucket && remapped.length > 0) {
+    for (const relPath of remapped) serveBucket.abOnlyFiles.add(relPath);
+    for (const relPath of serveBucket.prodFiles) {
+      cliBucket.abOnlyFiles.add(relPath);
     }
   }
 
@@ -1348,7 +1394,9 @@ export async function verifyCheckout(input) {
   );
   let abSummary = '';
   const overlayCandidates = executedBuckets.filter(
-    ({ bucket }) => bucket.prodFiles.size > 0 && bucket.vitestConfig,
+    ({ bucket }) =>
+      (bucket.prodFiles.size > 0 || bucket.abOnlyFiles.size > 0) &&
+      bucket.vitestConfig,
   );
   if (totalProdFiles === 0) {
     abSummary = `Test-only diff (${baseInfo.baseSha.slice(0, 8)}..${headSha.slice(0, 8)}): no production files changed`;
@@ -1360,7 +1408,7 @@ export async function verifyCheckout(input) {
       const vitestBin = findVitestBin(checkout, bucket.pkgDir);
       if (!vitestBin) continue;
       const substitutions = {};
-      for (const relPath of bucket.prodFiles) {
+      for (const relPath of [...bucket.prodFiles, ...bucket.abOnlyFiles]) {
         const absPath = join(checkout, relPath);
         if (!existsSync(absPath)) continue;
         const canon = realpathSync(absPath);

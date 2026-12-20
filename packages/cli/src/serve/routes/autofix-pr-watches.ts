@@ -20,12 +20,16 @@ import {
   type StatusOutcome,
   type WatchStatus,
   type WatchTimeInputs,
-} from '../../commands/autofix-pr/status.js';
-import * as autofixPrState from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/status.js';
+import * as autofixPrState from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import { sanitizedGitEnv } from '@qwen-code/serve/support/commands/review/lib/sanitized-git-env.js';
 import { runWithConcurrency } from '../concurrency.js';
 import { matchesIfNoneMatch } from '../server/if-none-match.js';
-import { setBoundedLru, statSigAsync, touchLru } from '../stat-cache-utils.js';
+import {
+  setBoundedLru,
+  statSigAsync,
+  touchLru,
+} from '@qwen-code/serve/support/serve/stat-cache-utils.js';
 import {
   canSkipColdValidation,
   cloneWorktreeRecord,
