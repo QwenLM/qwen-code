@@ -714,6 +714,8 @@ export function llmPreparedProviderPin(
 }
 
 export interface LlmChatSendOptions {
+  /** The caller supplied only tool results before runtime context was added. */
+  toolResultsOnly?: boolean;
   onPreparedRequest?: LlmPreparedRequestCallback;
   onModelRequestDispatched?: () => void;
   preparedRequest?: LlmPreparedRequest;
@@ -3210,7 +3212,14 @@ export class LlmChat {
       restoreRecentFiles: this.compressionObserverOptions?.restoreRecentFiles,
       getExistingTranscriptPath:
         this.chatRecordingService && !this.isForkedChat
-          ? async () => this.chatRecordingService?.getExistingTranscriptPath?.()
+          ? async () =>
+              // Include lazy tools that have not been invoked yet.
+              this.config
+                .getToolRegistry()
+                ?.getAllToolNames()
+                .includes(ToolNames.GREP)
+                ? this.chatRecordingService?.getExistingTranscriptPath?.()
+                : undefined
           : undefined,
     });
     // The service owns the compression outcome; LlmChat owns the input
@@ -4181,9 +4190,26 @@ export class LlmChat {
         // failures fall through to reactive overflow after a few strikes.
         // Thresholds gate on the full window: the output clamp guarantees the
         // response fits, so nothing needs to be pre-reserved for it.
+        // Restoring startup context replaces the history after compaction.
+        // Resolve the live transcript only for an unavailable approval.
+        const transcriptPath =
+          !exactRoute &&
+          !this.isForkedChat &&
+          userContent.parts?.some(
+            (part) => getToolOutputProvenance(part)?.approvalRequired,
+          ) &&
+          getStartupContextLength(this.history, { includeCompressed: true }) >
+            getStartupContextLength(this.history)
+            ? await this.chatRecordingService?.getExistingTranscriptPath?.()
+            : undefined;
         const stall = exactRoute
           ? undefined
-          : this.toolProgress.observe(this.history.at(-1), userContent);
+          : this.toolProgress.observe(
+              this.history.at(-1),
+              userContent,
+              transcriptPath,
+              options?.toolResultsOnly,
+            );
         const recover = stall?.action === 'compact';
         if (stall?.action === 'stop')
           stalledError = `Stopped repeated tool calls after automatic compaction. ${stall.reason}`;
@@ -6772,11 +6798,9 @@ export class LlmChat {
   /**
    * Base history for a `curated` projection.
    *
-   * Marked catalog snapshots are request-only data. While legacy memory is
-   * enabled they stay visible, because the next request sends them; while it is
-   * suppressed they are dropped, so a curated read matches what the next
-   * request will actually send. Raw reads (`curated = false`) keep their
-   * serialization, writeback and index contract and must not use this base.
+   * Only authorized catalog chains that fit the request budget stay visible.
+   * Raw reads (`curated = false`) keep their serialization, writeback and
+   * index contract and must not use this base.
    *
    * Every curated projection goes through here so a reader cannot silently
    * keep a suppressed catalog; that omission is the defect this helper exists

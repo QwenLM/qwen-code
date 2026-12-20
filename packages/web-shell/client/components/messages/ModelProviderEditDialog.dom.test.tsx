@@ -1,0 +1,643 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+// @vitest-environment jsdom
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonModelConfiguration,
+  DaemonModelConfigurationUpdateResult,
+  DaemonModelConnectionTestResult,
+  DaemonStatusCell,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import {
+  ModelManagementSection,
+  type ModelManagementProps,
+} from './ModelManagementSection';
+
+let container: HTMLDivElement;
+let root: Root | null = null;
+
+function setInputValue(
+  input: HTMLInputElement | HTMLSelectElement,
+  value: string,
+) {
+  const proto =
+    input instanceof HTMLSelectElement
+      ? HTMLSelectElement.prototype
+      : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  act(() => {
+    setter?.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function renderSection(overrides: Partial<ModelManagementProps> = {}) {
+  const props: ModelManagementProps = {
+    providers: [],
+    configurations: [],
+    currentModelId: undefined,
+    loading: false,
+    error: undefined,
+    busy: false,
+    onSelectModel: vi.fn(),
+    onDeleteModel: vi.fn(),
+    onAddModel: vi.fn(),
+    ...overrides,
+  };
+  act(() => {
+    if (!root) root = createRoot(container);
+    root.render(
+      <I18nProvider language="en">
+        <ModelManagementSection {...props} />
+      </I18nProvider>,
+    );
+  });
+  return { props };
+}
+
+function openProviderConfiguration(name: string): HTMLElement {
+  const trigger = container.querySelector<HTMLButtonElement>(
+    `[aria-label="Model actions · ${name}"]`,
+  );
+  if (!trigger) throw new Error(`Missing actions trigger for ${name}`);
+  act(() => {
+    trigger.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  const item = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ).find((el) => el.textContent?.trim() === 'Provider configuration');
+  if (!item) throw new Error('Missing Provider configuration menu item');
+  act(() => item.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+  if (!dialog) throw new Error('Provider configuration dialog did not open');
+  return dialog;
+}
+
+function buttonByText(rootEl: ParentNode, text: string): HTMLButtonElement {
+  const match = Array.from(
+    rootEl.querySelectorAll<HTMLButtonElement>('button'),
+  ).find((btn) => btn.textContent?.trim() === text);
+  if (!match) throw new Error(`Button "${text}" not found`);
+  return match;
+}
+
+function submitDisabled(rootEl: ParentNode): boolean {
+  return rootEl.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    .disabled;
+}
+
+beforeEach(() => {
+  (
+    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement('div');
+  document.body.appendChild(container);
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  root = null;
+  container.remove();
+});
+
+describe('ModelProviderEditDialog & providerWarnings', () => {
+  it('edits provider fields in-place with minimal diff patch, hides wireApi for non-OpenAI, and validates inline', async () => {
+    const onUpdateConfiguration = vi.fn().mockResolvedValue({
+      updated: true as const,
+      key: 'refreshed-key',
+      requiresRestart: true,
+      runtimeSync: { status: 'applied' as const },
+    });
+    const onTestConnection = vi.fn().mockResolvedValue({
+      ok: true,
+      code: 'ok',
+      httpStatus: 200,
+      latencyMs: 88,
+      message: 'Connection succeeded.',
+    } satisfies DaemonModelConnectionTestResult);
+
+    const openaiConfig: DaemonModelConfiguration = {
+      key: 'openai-key',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://old.example.com/v1',
+      envKey: 'OLD_KEY',
+      wireApi: 'chat-completions',
+      scope: 'user',
+      purpose: 'chat',
+      contextWindowSize: 65536,
+      canEditContextWindow: true,
+    };
+    const anthropicConfig: DaemonModelConfiguration = {
+      key: 'anthropic-key',
+      authType: 'anthropic',
+      modelId: 'claude-4',
+      name: 'Claude 4',
+      baseUrl: 'https://api.anthropic.com',
+      envKey: 'ANTHROPIC_API_KEY',
+      scope: 'workspace',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+
+    renderSection({
+      configurations: [openaiConfig, anthropicConfig],
+      onUpdateConfiguration,
+      onTestConnection,
+    });
+
+    // Connection test is strictly on-demand — NEVER auto-called on mount or open.
+    expect(onTestConnection).not.toHaveBeenCalled();
+
+    const dialog = openProviderConfiguration('GPT-4o');
+    expect(onTestConnection).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain('Chat Completions');
+    expect(dialog.textContent).toContain('User');
+
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+
+    const nameInput = dialog.querySelector<HTMLInputElement>(
+      'input[placeholder="gpt-4o"]',
+    )!;
+    const baseUrlInput =
+      dialog.querySelector<HTMLInputElement>('input[type="url"]')!;
+    const envKeyInput = dialog.querySelector<HTMLInputElement>(
+      'input[placeholder="OPENAI_API_KEY"]',
+    )!;
+    const selects = dialog.querySelectorAll<HTMLSelectElement>('select');
+    expect(selects).toHaveLength(2);
+    const [wireSelect, purposeSelect] = [selects[0]!, selects[1]!];
+
+    // Invalid baseUrl (credentials/query) and invalid envKey disable Save.
+    setInputValue(baseUrlInput, 'https://user:pass@bad.example/v1');
+    expect(dialog.textContent).toContain(
+      'Enter an http(s) URL without credentials',
+    );
+    expect(submitDisabled(dialog)).toBe(true);
+
+    setInputValue(baseUrlInput, 'https://new.example.com/v1');
+    setInputValue(envKeyInput, '123-INVALID');
+    expect(dialog.textContent).toContain(
+      'Use an environment variable name starting with a letter',
+    );
+    expect(submitDisabled(dialog)).toBe(true);
+
+    // Voice + Responses combination is flagged inline and blocks Save.
+    setInputValue(envKeyInput, 'NEW_API_KEY');
+    setInputValue(wireSelect, 'responses');
+    setInputValue(purposeSelect, 'voice');
+    expect(dialog.textContent).toContain(
+      'Voice transcription requires OpenAI Chat Completions.',
+    );
+    expect(submitDisabled(dialog)).toBe(true);
+
+    // Unsaved connection changes disable "Test connection" and explain why.
+    setInputValue(purposeSelect, 'fast');
+    setInputValue(nameInput, 'GPT-4o Fast');
+    expect(buttonByText(dialog, 'Test connection').disabled).toBe(true);
+    expect(dialog.textContent).toContain(
+      'Save changes before testing connection.',
+    );
+
+    // Submitting sends a clean minimal diff patch.
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith(
+      'openai-key',
+      {
+        name: 'GPT-4o Fast',
+        baseUrl: 'https://new.example.com/v1',
+        envKey: 'NEW_API_KEY',
+        wireApi: 'responses',
+        purpose: 'fast',
+      },
+    );
+    expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+      'Saved. Restart existing sessions to apply.',
+    );
+
+    // Clicking "Test connection" after save uses the refreshed key returned by PATCH.
+    await act(async () => {
+      buttonByText(dialog, 'Test connection').click();
+    });
+    expect(onTestConnection).toHaveBeenCalledExactlyOnceWith('refreshed-key');
+    expect(dialog.textContent).toContain('Connected (88 ms)');
+
+    // Close and verify non-OpenAI (Anthropic) omits the Wire API selector.
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    const claudeDialog = openProviderConfiguration('Claude 4');
+    expect(claudeDialog.textContent).toContain('Workspace');
+    act(() => buttonByText(claudeDialog, 'Edit configuration').click());
+    expect(claudeDialog.querySelectorAll('select')).toHaveLength(1);
+  });
+
+  it('displays structured connection test failure feedback with latency on demand', async () => {
+    const onTestConnection = vi.fn().mockResolvedValue({
+      ok: false,
+      code: 'auth_failed',
+      httpStatus: 401,
+      latencyMs: 142,
+      message:
+        'Authentication failed (HTTP 401). Check your API key and permissions.',
+    } satisfies DaemonModelConnectionTestResult);
+
+    renderSection({
+      configurations: [
+        {
+          key: 'k1',
+          authType: 'openai',
+          modelId: 'gpt-4o',
+          name: 'GPT-4o',
+          purpose: 'chat',
+          canEditContextWindow: true,
+        },
+      ],
+      onTestConnection,
+    });
+
+    const dialog = openProviderConfiguration('GPT-4o');
+    expect(onTestConnection).not.toHaveBeenCalled();
+    await act(async () => {
+      buttonByText(dialog, 'Test connection').click();
+    });
+    expect(onTestConnection).toHaveBeenCalledExactlyOnceWith('k1');
+    const alert = dialog.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Connection test failed');
+    expect(alert?.textContent).toContain('Authentication failed (HTTP 401)');
+    expect(alert?.textContent).toContain('142 ms');
+  });
+
+  it('renders deduplicated providerWarnings banner when GET /workspace/providers reports warnings or errors', () => {
+    const warnings: DaemonStatusCell[] = [
+      {
+        kind: 'providers',
+        status: 'warning',
+        error: 'Duplicate model id gpt-4o ignored',
+      },
+      {
+        kind: 'providers',
+        status: 'warning',
+        error: 'Duplicate model id gpt-4o ignored',
+      },
+      {
+        kind: 'providers',
+        status: 'error',
+        error: 'Invalid wireApi on provider custom',
+      },
+      {
+        kind: 'providers',
+        status: 'ok',
+      },
+    ];
+
+    renderSection({ providerWarnings: warnings });
+    const banner = container.querySelector('[data-testid="provider-warnings"]');
+    expect(banner).not.toBeNull();
+    expect(banner?.getAttribute('role')).toBe('alert');
+    expect(banner?.textContent).toContain('Provider configuration warnings');
+    expect(banner?.querySelectorAll('li')).toHaveLength(2);
+    expect(banner?.textContent).toContain('Duplicate model id gpt-4o ignored');
+    expect(banner?.textContent).toContain('Invalid wireApi on provider custom');
+  });
+
+  it('keeps the dialog anchored when live catalog reload rotates key and baseUrl before save resolves', async () => {
+    const onTestConnection = vi.fn().mockResolvedValue({
+      ok: true,
+      code: 'ok',
+      httpStatus: 200,
+      latencyMs: 25,
+      message: 'Connection succeeded.',
+    } satisfies DaemonModelConnectionTestResult);
+    const initialConfig: DaemonModelConfiguration = {
+      key: 'key-before',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://before.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const refreshedConfig: DaemonModelConfiguration = {
+      ...initialConfig,
+      key: 'key-after',
+      baseUrl: 'https://after.example.com/v1',
+    };
+    let resolveSave!: (result: DaemonModelConfigurationUpdateResult) => void;
+    const onUpdateConfiguration = vi.fn(() => {
+      rerenderSection([refreshedConfig]);
+      return new Promise<DaemonModelConfigurationUpdateResult>((resolve) => {
+        resolveSave = resolve;
+      });
+    });
+
+    function rerenderSection(configurations: DaemonModelConfiguration[]) {
+      act(() => {
+        if (!root) root = createRoot(container);
+        root.render(
+          <I18nProvider language="en">
+            <ModelManagementSection
+              providers={[]}
+              configurations={configurations}
+              currentModelId={undefined}
+              loading={false}
+              error={undefined}
+              busy={false}
+              onSelectModel={vi.fn()}
+              onDeleteModel={vi.fn()}
+              onAddModel={vi.fn()}
+              onUpdateConfiguration={onUpdateConfiguration}
+              onTestConnection={onTestConnection}
+            />
+          </I18nProvider>,
+        );
+      });
+    }
+    rerenderSection([initialConfig]);
+
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[type="url"]')!,
+      'https://after.example.com/v1',
+    );
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+
+    // The reload already rotated the row identity while the PATCH is still in
+    // flight, so only the last resolved entry keeps the drafted form mounted.
+    const pendingDialog =
+      document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(pendingDialog).not.toBeNull();
+    expect(pendingDialog?.querySelector('form')).not.toBeNull();
+    const pendingBaseUrl =
+      pendingDialog?.querySelector<HTMLInputElement>('input[type="url"]');
+    expect(pendingBaseUrl?.value).toBe('https://after.example.com/v1');
+
+    await act(async () => {
+      resolveSave({
+        updated: true,
+        key: 'key-after',
+        requiresRestart: true,
+      });
+    });
+
+    const openDialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(openDialog).not.toBeNull();
+    expect(openDialog?.textContent).toContain('https://after.example.com/v1');
+    expect(openDialog?.textContent).toContain(
+      'Saved. Restart existing sessions to apply.',
+    );
+
+    await act(async () => {
+      buttonByText(openDialog!, 'Test connection').click();
+    });
+    expect(onTestConnection).toHaveBeenCalledExactlyOnceWith('key-after');
+  });
+
+  it('keeps the drafted form and shows the save error when the reload drops the row and the PATCH rejects', async () => {
+    const initialConfig: DaemonModelConfiguration = {
+      key: 'vanishing-key',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://before.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    let rejectSave!: (reason: Error) => void;
+    const onUpdateConfiguration = vi.fn(() => {
+      renderSection({ configurations: [], onUpdateConfiguration });
+      return new Promise<DaemonModelConfigurationUpdateResult>(
+        (_resolve, reject) => {
+          rejectSave = reject;
+        },
+      );
+    });
+    renderSection({ configurations: [initialConfig], onUpdateConfiguration });
+
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[type="url"]')!,
+      'https://draft.example.com/v1',
+    );
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+
+    const pendingDialog =
+      document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(pendingDialog).not.toBeNull();
+    const pendingBaseUrl =
+      pendingDialog?.querySelector<HTMLInputElement>('input[type="url"]');
+    expect(pendingBaseUrl?.value).toBe('https://draft.example.com/v1');
+
+    await act(async () => {
+      rejectSave(new Error('Model configuration no longer exists'));
+    });
+
+    const openDialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(openDialog).not.toBeNull();
+    expect(openDialog?.querySelector('form')).not.toBeNull();
+    expect(openDialog?.querySelector('[role="alert"]')?.textContent).toBe(
+      'Model configuration no longer exists',
+    );
+    const draftedBaseUrl =
+      openDialog?.querySelector<HTMLInputElement>('input[type="url"]');
+    expect(draftedBaseUrl?.value).toBe('https://draft.example.com/v1');
+  });
+
+  it('omits providerWarnings banner when there are no actionable warnings', () => {
+    renderSection({
+      providerWarnings: [{ kind: 'providers', status: 'ok' }],
+    });
+    expect(
+      container.querySelector('[data-testid="provider-warnings"]'),
+    ).toBeNull();
+  });
+
+  it('restores focus to the originating row actions button on close', async () => {
+    renderSection({
+      configurations: [
+        {
+          key: 'focus-key',
+          authType: 'openai',
+          modelId: 'gpt-4o',
+          name: 'GPT-4o',
+          purpose: 'chat',
+          canEditContextWindow: true,
+        },
+      ],
+    });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Model actions · GPT-4o"]',
+    )!;
+    const dialog = openProviderConfiguration('GPT-4o');
+    expect(document.activeElement).not.toBe(trigger);
+    act(() => buttonByText(dialog, 'Close').click());
+    // Radix FocusScope dispatches onCloseAutoFocus from a setTimeout(0) cleanup.
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it('restores focus to the re-keyed row after a save rotates its identity', async () => {
+    const initialConfig: DaemonModelConfiguration = {
+      key: 'key-before',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://before.example.com/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const refreshedConfig: DaemonModelConfiguration = {
+      ...initialConfig,
+      key: 'key-after',
+      baseUrl: 'https://after.example.com/v1',
+    };
+    const onUpdateConfiguration = vi.fn(async () => {
+      renderSection({
+        configurations: [refreshedConfig],
+        onUpdateConfiguration,
+      });
+      return {
+        updated: true as const,
+        key: 'key-after',
+        requiresRestart: true,
+      };
+    });
+    renderSection({ configurations: [initialConfig], onUpdateConfiguration });
+    const before = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Model actions · GPT-4o"]',
+    )!;
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[type="url"]')!,
+      'https://after.example.com/v1',
+    );
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    const after = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Model actions · GPT-4o"]',
+    )!;
+    expect(after).not.toBe(before);
+    const openDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    act(() => buttonByText(openDialog, 'Close').click());
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(after);
+    });
+  });
+
+  it('hides the purpose editor and omits purpose from a realtime patch', async () => {
+    const onUpdateConfiguration = vi.fn().mockResolvedValue({
+      updated: true as const,
+      requiresRestart: false,
+    });
+    renderSection({
+      configurations: [
+        {
+          key: 'realtime-key',
+          authType: 'openai',
+          modelId: 'gpt-realtime',
+          name: 'Live Model',
+          purpose: 'realtime',
+          canEditContextWindow: true,
+        },
+      ],
+      onUpdateConfiguration,
+    });
+    const dialog = openProviderConfiguration('Live Model');
+    expect(dialog.textContent).toContain('Realtime');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    expect(dialog.querySelectorAll('select')).toHaveLength(1);
+    expect(dialog.querySelector('select[id$="-purpose"]')).toBeNull();
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>(
+        'input[placeholder="gpt-realtime"]',
+      )!,
+      'Live Model Renamed',
+    );
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith(
+      'realtime-key',
+      { name: 'Live Model Renamed' },
+    );
+  });
+
+  it('drops a pending purpose draft once the configuration turns realtime', async () => {
+    const chatConfig: DaemonModelConfiguration = {
+      key: 'live-key',
+      authType: 'openai',
+      modelId: 'gpt-realtime',
+      name: 'Live Model',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const onUpdateConfiguration = vi.fn().mockResolvedValue({
+      updated: true as const,
+      requiresRestart: false,
+    });
+    renderSection({ configurations: [chatConfig], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('Live Model');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLSelectElement>('select[id$="-purpose"]')!,
+      'fast',
+    );
+    renderSection({
+      configurations: [{ ...chatConfig, purpose: 'realtime' }],
+      onUpdateConfiguration,
+    });
+    expect(dialog.querySelector('select[id$="-purpose"]')).toBeNull();
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith('live-key', {
+      contextWindowSize: null,
+    });
+  });
+});

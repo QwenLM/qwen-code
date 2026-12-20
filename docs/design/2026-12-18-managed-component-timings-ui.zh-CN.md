@@ -24,9 +24,9 @@ Managed Agent 的 Dogfooding 会话已在 Usage & Time 面板中展示模型与�
 2. 展示 5 大跨组件调用组（`harness`、`runtime_worker`、`session_store`、
    `client_files`、`event_dispatch`）的聚合指标（次数、总耗时、均值、最大单次耗时、
    错误数、毫秒级阶段细分）、最近慢调用 Top 列表与最近 Turn Trace 列表。
-3. 提供独立可复用的 `ManagedTurnTraceList`，同时适用于
-   `ManagedComponentTimingsSection` 与 `ManagedDiagnosticsPanel`，支持兼容非安全
-   上下文的一键复制 `traceId` 与严格协议白名单校验的外部 `traceUrl` 跳转。
+3. 提供独立的 `ManagedTurnTraceList` 组件供 `ManagedComponentTimingsSection`
+   渲染，支持兼容非安全上下文的一键复制 `traceId` 与严格协议白名单校验的外部
+   `traceUrl` 跳转。
 4. 自包含 5 语种（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）译文、暗浅主题、RTL 布局与
    缩放字号 token，本切片不触碰任何共享文件。
 
@@ -115,11 +115,11 @@ Managed Agent 的 Dogfooding 会话已在 Usage & Time 面板中展示模型与�
 ## 验证计划与验收标准
 
 - 单元测试：
-  - `managed-component-timings-client.test.ts`：请求路由与认证头、`schemaVersion` /
-    `sessionId` fail-closed 守卫、异常数值与原型键清洗、`sanitizeSafeTraceUrl` 白名
-    单、5 语种译文完整性。
+  - `managed-component-timings-client.test.ts`：`schemaVersion` / `sessionId`
+    fail-closed 守卫、异常数值与原型键清洗、`sanitizeSafeTraceUrl` 白名单、
+    5 语种译文完整性。
   - `ManagedTurnTraceList.test.tsx`：耗时格式化、复制成功/失败与竞态保护、恶意
-    `traceUrl` 拒绝、空态/紧凑态/多语言渲染。
+    `traceUrl` 拒绝、空态/多语言/RTL 渲染。
   - `ManagedComponentTimingsSection.test.tsx`：关闭态零 DOM/零请求、折叠态零请求、
     展开懒加载、5 大组件组/慢调用/Turn Trace 渲染、`process_memory` 与 `truncated`
     提示、切会话中止与防串话、身份/schema 错配 fail-closed、轮询生命周期与错误重试。
@@ -129,8 +129,10 @@ Managed Agent 的 Dogfooding 会话已在 Usage & Time 面板中展示模型与�
 ## 父会话集成接线方式
 
 - **`ManagedUsageTab.tsx`**：传入 `componentTimingsEnabled`（来自
-  `capabilities.componentTimings === true`）与 `componentTimingsReader`（或
-  `diagnostics.getComponentTimings`），在用量面板内渲染
+  `capabilities.componentTimings === true`）与基于 `diagnostics.getComponentTimings`
+  的读取器，通过 `TokenUsagePanel` 的 `footer` 插槽渲染
   `<ManagedComponentTimingsSection enabled={...} sessionId={sessionId} clientId={clientId} reader={...} active={active} />`。
-- **`ManagedDiagnosticsPanel.tsx`**：在需要展示 Turn 级 Trace 关联的视图中直接复用
-  `<ManagedTurnTraceList turns={recentTurns} compact />`。
+- **`ManagedComponentTimingsSection.tsx`**：在 `available` 与重启后 `not_recorded`
+  状态下渲染 `<ManagedTurnTraceList turns={snapshot.recentTurns} copyText={copyText} />`，
+  确保进程内存重置后持久化的 Turn Trace 仍可查看与复制。`ManagedDiagnosticsPanel.tsx`
+  保留其自有 Turn 列表，不挂载 `ManagedTurnTraceList`。

@@ -60,6 +60,159 @@ function waitSequence() {
   return { send, launch, poll, elapse: (ms: number) => (now += ms), clock };
 }
 
+it('only stops consecutive unavailable approvals for this compacted transcript', () => {
+  const guard = new StalledToolGuard();
+  const transcript = '/chat/current.jsonl';
+  const deny = (
+    args: Record<string, unknown>,
+    unavailable = true,
+    path?: string,
+  ) => {
+    const name = 'glob' in args ? 'grep_search' : 'read_file';
+    const id = 'lookup';
+    const parts = attachToolOutputProvenance(
+      [{ functionResponse: { id, name, response: { error: 'denied' } } }],
+      {
+        callId: id,
+        promptId: 'test',
+        toolName: name,
+        toolType: 'native',
+        approvalRequired: unavailable ? true : undefined,
+      },
+    );
+    const pending = { role: 'user', parts };
+    const action = guard.observe(
+      { role: 'model', parts: [{ functionCall: { id, name, args } }] },
+      pending,
+      path,
+    )?.action;
+    if (action === 'warn')
+      expect(pending.parts.at(-1)?.text).toContain('Continue from the summary');
+    return action;
+  };
+  const read = { file_path: transcript };
+  expect(deny(read)).toBeUndefined();
+  expect(deny(read, true, transcript)).toBe('warn');
+  expect(deny(read, false, transcript)).toBeUndefined();
+  expect(deny({ ...read, limit: 1 }, true, transcript)).toBe('warn');
+  expect(
+    deny({ path: '/chat', glob: '*.jsonl' }, true, transcript),
+  ).toBeUndefined();
+  expect(
+    deny({ file_path: '/chat/other.jsonl' }, true, transcript),
+  ).toBeUndefined();
+  expect(deny({ ...read, offset: 1 }, true, transcript)).toBe('warn');
+  expect(
+    deny(
+      { path: '/chat', glob: 'current.jsonl', pattern: 'a' },
+      true,
+      transcript,
+    ),
+  ).toBeUndefined();
+  expect(deny({ ...read, offset: 2, limit: 3 }, true, transcript)).toBe('stop');
+});
+
+it('escalates narrated denied transcript lookups until a result breaks it', () => {
+  const guard = new StalledToolGuard();
+  const transcript = '/chat/current.jsonl';
+  const id = 'lookup';
+  const observe = (response: Record<string, unknown>) =>
+    guard.observe(
+      {
+        role: 'model',
+        parts: [
+          { text: 'Let me check the transcript again.' },
+          {
+            functionCall: {
+              id,
+              name: 'read_file',
+              args: { file_path: transcript },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: attachToolOutputProvenance(
+          [{ functionResponse: { id, name: 'read_file', response } }],
+          {
+            callId: id,
+            promptId: 'test',
+            toolName: 'read_file',
+            toolType: 'native',
+            approvalRequired: response['error'] ? true : undefined,
+          },
+        ),
+      },
+      transcript,
+    )?.action;
+  // The model's own narration is neither progress nor a person's response.
+  expect(observe({ error: 'denied' })).toBe('warn');
+  expect(observe({ error: 'denied' })).toBeUndefined();
+  expect(observe({ error: 'denied' })).toBe('stop');
+  expect(
+    observe({ output: 'Showing lines 1-1 of 1 total lines.\n\n---\n\nok\n' }),
+  ).toBeUndefined();
+  expect(observe({ error: 'denied' })).toBe('warn');
+});
+
+it('counts denied transcript rounds across aliases, batches and runtime reminders', () => {
+  const guard = new StalledToolGuard();
+  const transcript = '/chat/current.jsonl';
+  const calls = [
+    {
+      id: 'r',
+      name: 'read_file',
+      args: { file_path: '/chat/./current.jsonl' },
+    },
+    {
+      id: 'g',
+      name: 'grep_search',
+      args: { path: '/chat/', glob: 'current.jsonl', pattern: 'a' },
+    },
+  ];
+  const last = {
+    role: 'model',
+    parts: calls.map((functionCall) => ({ functionCall })),
+  };
+  const denied = calls.flatMap(({ id, name }) =>
+    attachToolOutputProvenance(
+      [{ functionResponse: { id, name, response: { error: 'denied' } } }],
+      {
+        callId: id,
+        promptId: 'p',
+        toolName: name,
+        toolType: 'native',
+        approvalRequired: true,
+      },
+    ),
+  );
+  const reminder = {
+    text: '<system-reminder>unfinished todo</system-reminder>',
+  };
+  const round = (runtime = true, results = denied) => {
+    const pending = { role: 'user', parts: [...results, reminder] };
+    const action = guard.observe(last, pending, transcript, runtime)?.action;
+    expect(pending.parts).toContain(reminder);
+    return action;
+  };
+  expect(round()).toBe('warn');
+  // Identical text from the caller still interrupts the sequence.
+  expect(round(false)).toBeUndefined();
+  expect(round()).toBe('warn');
+  const success = {
+    functionResponse: {
+      id: 'g',
+      name: 'grep_search',
+      response: { output: 'found' },
+    },
+  };
+  expect(round(true, [denied[0], success])).toBeUndefined();
+  expect(round()).toBe('warn');
+  expect(round(true, [...denied].reverse())).toBeUndefined();
+  expect(round()).toBe('stop');
+});
+
 it('only counts growing limits for the same complete search', () => {
   const send = sequence();
   const match = 'Found 1 match for pattern "log" in /src:\n---\na.ts:4: log()';

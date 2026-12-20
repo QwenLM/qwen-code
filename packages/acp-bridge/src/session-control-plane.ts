@@ -6080,10 +6080,13 @@ export function createSessionControlPlane(
       sessionRegistered = true;
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
+      // An idle snapshot can arrive at the first await and reclaim an unowned entry.
+      const clientId = registerClient(entry, requestedClientId);
       await confirmStartupAutomaticMemory(
         automaticMemory,
         entry,
         async () => {
+          unregisterClient(entry, clientId);
           await closeSessionImpl(entry.sessionId, undefined, {
             reason: 'automatic_memory_not_honored',
           });
@@ -6091,7 +6094,6 @@ export function createSessionControlPlane(
         },
         () => onFailedSpawnTeardown?.(Promise.resolve(false)),
       );
-      const clientId = registerClient(entry, requestedClientId);
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
       // already exposes `parentSessionId`, so the in-memory filter works this
@@ -18560,6 +18562,12 @@ export function createSessionControlPlane(
     shutdown(options) {
       if (shutdownPromise) return shutdownPromise;
       const shutdownReason = options?.reason ?? 'daemon_shutdown';
+      const promptMessage = {
+        daemon_shutdown: 'daemon shut down before the prompt completed',
+        workspace_removed: 'workspace was removed before the prompt completed',
+        trust_reconfigured:
+          'workspace trust was reconfigured before the prompt completed',
+      }[shutdownReason];
       let resolveShutdown: (() => void) | undefined;
       let rejectShutdown: ((reason?: unknown) => void) | undefined;
       shutdownPromise = new Promise<void>((resolve, reject) => {
@@ -18618,11 +18626,7 @@ export function createSessionControlPlane(
           });
           // DAEMON-002/005: pending prompts owe their formal terminal
           // before the bus closes.
-          flushPromptTerminals(
-            e,
-            'daemon_shutdown',
-            'daemon shut down before the prompt completed',
-          );
+          flushPromptTerminals(e, shutdownReason, promptMessage);
           try {
             e.events.publish({
               type: 'session_died',

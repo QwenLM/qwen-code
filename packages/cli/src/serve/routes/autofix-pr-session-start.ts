@@ -20,7 +20,7 @@ import {
 } from '@qwen-code/serve/support/config/session-id.js';
 import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
 import { z } from 'zod';
-import { MAX_INSTRUCTIONS_CHARS } from '../../commands/autofix-pr/state.js';
+import { MAX_INSTRUCTIONS_CHARS } from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { AutofixConcurrencyGate } from '../server/autofix-concurrency-gate.js';
 import { canonicalPrKey } from '../server/autofix-central-driver.js';
