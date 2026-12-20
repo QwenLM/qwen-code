@@ -350,23 +350,41 @@ describe('daemon discovery records', () => {
       managedLocal: {
         enabled: true,
         dataDirectory: path.join(dir, 'managed-local'),
+        approvalMode: 'auto-edit',
+        managedOnly: true,
       },
     });
     const withoutDataDir = record({
       port: 4171,
+      managedLocal: {
+        enabled: true,
+        approvalMode: 'default',
+        managedOnly: false,
+      },
+    });
+    const legacyMinimal = record({
+      port: 4172,
       managedLocal: { enabled: true },
     });
     writeDaemonDiscovery(withDataDir, dir);
     writeDaemonDiscovery(withoutDataDir, dir);
+    writeDaemonDiscovery(legacyMinimal, dir);
 
-    // Invalid managedLocal variants: disabled, relative path, NUL byte, or secret key.
+    // Invalid managedLocal variants: disabled, relative path, NUL byte,
+    // invalid approvalMode, non-boolean managedOnly, or secret key.
     const invalidPayloads: Array<[number, unknown]> = [
-      [4172, { enabled: false }],
-      [4173, { enabled: true, dataDirectory: 'relative/path' }],
-      [4174, { enabled: true, dataDirectory: '/tmp/bad\0dir' }],
-      [4175, { enabled: true, dataDirectory: '~/managed-local' }],
-      [4176, { enabled: true, signingKey: 'must-never-be-stored' }],
-      [4177, { enabled: true, publicToken: 'must-never-be-stored' }],
+      [4173, { enabled: false }],
+      [4174, { enabled: true, dataDirectory: 'relative/path' }],
+      [4175, { enabled: true, dataDirectory: '/tmp/bad\0dir' }],
+      [4176, { enabled: true, dataDirectory: '~/managed-local' }],
+      [4177, { enabled: true, approvalMode: 'yolo' }],
+      [4178, { enabled: true, approvalMode: '' }],
+      [4179, { enabled: true, approvalMode: 123 }],
+      [4180, { enabled: true, managedOnly: 'true' }],
+      [4181, { enabled: true, managedOnly: 1 }],
+      [4182, { enabled: true, signingKey: 'must-never-be-stored' }],
+      [4183, { enabled: true, publicToken: 'must-never-be-stored' }],
+      [4184, { enabled: true, dbPassword: 'must-never-be-stored' }],
     ];
     for (const [port, managedLocal] of invalidPayloads) {
       fs.writeFileSync(
@@ -379,6 +397,7 @@ describe('daemon discovery records', () => {
     expect(entries.map((entry) => entry.record)).toEqual([
       withDataDir,
       withoutDataDir,
+      legacyMinimal,
     ]);
     expect(invalid.map((item) => path.basename(item.path)).sort()).toEqual(
       invalidPayloads.map(([port]) => `daemon-${port}.json`),

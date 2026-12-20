@@ -736,10 +736,16 @@ export async function runCliEntry(
     const { runManagedRuntimeAttestationWorker } = await import(
       './serve/managed-runtime-attestation-worker.js'
     );
-    await runManagedRuntimeAttestationWorker(
-      options.bootPath,
-      options.containerPort,
-    );
+    if (options.standby) {
+      await runManagedRuntimeAttestationWorker(undefined, undefined, {
+        standby: true,
+      });
+    } else {
+      await runManagedRuntimeAttestationWorker(
+        options.bootPath,
+        options.containerPort,
+      );
+    }
     return;
   } else if (route === 'session-send-mcp') {
     // Nothing on this path may write to stdout (the MCP stream) or read
