@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { JavaAgentSession } from '../components/managed/java-managed-agent-client';
 
 // The empty-state rule is layout behavior: jsdom performs no layout, so the
@@ -26,7 +26,6 @@ test('managed empty state keeps the session header at the top and reachable @smo
   };
   await page.route('**/api/agent/web-shell/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
-    const body = route.request().postDataJSON();
     if (path.endsWith('/runtime-nodes/query'))
       return route.fulfill({ json: { supported: false, data: [] } });
     if (path.endsWith('/user-messages/query'))
@@ -52,9 +51,13 @@ test('managed empty state keeps the session header at the top and reachable @smo
           hasMore: false,
         },
       });
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
     if (path.endsWith('/events/stream'))
       return route.fulfill({ contentType: 'text/event-stream', body: '' });
-    return route.fulfill({ json: body ?? {} });
+    return route.fulfill({ status: 500, body: `Unexpected request: ${path}` });
   });
 
   await page.goto(
@@ -71,7 +74,13 @@ test('managed empty state keeps the session header at the top and reachable @smo
         .querySelector('[data-testid="chat-context-header"]')!
         .getBoundingClientRect();
       const paneBox = element.getBoundingClientRect();
+      const surface = element.querySelector('[data-testid="chat-surface"]')!;
+      const content = surface.firstElementChild!;
+      const box = content.getBoundingClientRect();
       return {
+        spaceAbove: box.top - surface.getBoundingClientRect().top,
+        spaceBelow:
+          content.nextElementSibling!.getBoundingClientRect().top - box.bottom,
         headerTop: headerBox.top - paneBox.top,
         paneHeight: paneBox.height,
         scrollHeight: element.scrollHeight,
@@ -80,6 +89,9 @@ test('managed empty state keeps the session header at the top and reachable @smo
     });
 
   const roomy = await measure();
+  expect(roomy.spaceAbove).toBeGreaterThan(0);
+  expect(Math.abs(roomy.spaceAbove - roomy.spaceBelow)).toBeLessThan(2);
+  expect(roomy.scrollHeight).toBe(roomy.clientHeight);
   // The header is the pane's first in-flow child, so centering must not push it
   // away from the top edge.
   expect(roomy.headerTop).toBeGreaterThanOrEqual(0);

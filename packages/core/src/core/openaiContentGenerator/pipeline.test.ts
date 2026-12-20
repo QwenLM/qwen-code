@@ -642,6 +642,23 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
+    it('disables provider SDK retries under a boundedRetries context', async () => {
+      mockCompletion();
+      await retryContext.run(
+        {
+          attempt: 1,
+          retryTotalDelayMs: 0,
+          requestSetupMs: 0,
+          boundedRetries: true,
+        },
+        () => pipeline.execute(userRequest(), 'bounded-retries'),
+      );
+      expect(createMock()).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({ maxRetries: 0 }),
+      );
+    });
+
     /** Executes a request for `model`; `expected` reaches converter and SDK. */
     async function expectModelUsed(model: string, expected: string) {
       const request = userRequest(model);
@@ -1222,6 +1239,27 @@ describe('ContentGenerationPipeline', () => {
 
       expectFields(apiCall, {
         reasoning_effort: 'xhigh',
+        reasoning: undefined,
+      });
+    });
+
+    it('flattens configured effort to top-level reasoning_effort for qwen4-35b-a3b on local endpoints', async () => {
+      const apiCall = await executeWith(
+        {
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          model: 'qwen4-35b-a3b',
+          samplingParams: undefined,
+          reasoning: { effort: 'low' },
+        },
+        userRequest('qwen4-35b-a3b', {
+          thinkingConfig: { includeThoughts: true },
+        }),
+        'prompt-id',
+        DefaultOpenAICompatibleProvider,
+      );
+
+      expectFields(apiCall, {
+        reasoning_effort: 'low',
         reasoning: undefined,
       });
     });
@@ -2627,6 +2665,29 @@ describe('ContentGenerationPipeline', () => {
         enable_thinking: undefined,
       });
     });
+
+    it.each([
+      [131_072, 59_241],
+      [67_433, 59_241],
+      [65_000, 65_000],
+    ])(
+      'fits explicit Qwen4 thinking budget %d only when it conflicts with the final cap',
+      async (budget, expected) => {
+        const wire = await executeWith(
+          {
+            model: 'qwen4-max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://example.com/v1',
+            extra_body: { thinking_budget: budget, enable_thinking: true },
+            samplingParams: undefined,
+          },
+          userRequest('qwen4-max', { maxOutputTokens: 67_433 }),
+          'main',
+          DefaultOpenAICompatibleProvider,
+        );
+        expectFields(wire, { max_tokens: 67_433, thinking_budget: expected });
+      },
+    );
 
     it('maps qwen4 subscription effort to the qwen4 thinking_budget ladder', async () => {
       const wire = await executeWithCapability(
@@ -5994,6 +6055,17 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
+    it('asks the provider to mark only the system prompt when the request does', async () => {
+      await executeOk({ ...userRequest(), promptCacheSystemOnly: true });
+
+      expect(mockProvider.buildRequest).toHaveBeenCalledWith(
+        expect.anything(),
+        'test-prompt-id',
+        0,
+        true,
+      );
+    });
+
     it('should map JSON mode before provider enhancement', async () => {
       (mockProvider.buildRequest as Mock).mockImplementation(
         (req: OpenAI.Chat.ChatCompletionCreateParams, promptId: string) => ({
@@ -6013,6 +6085,7 @@ describe('ContentGenerationPipeline', () => {
         }),
         'test-prompt-id',
         0,
+        false,
       );
       expect(createMock()).toHaveBeenCalledWith(
         expect.objectContaining({ metadata: { promptId: 'test-prompt-id' } }),
@@ -6076,6 +6149,7 @@ describe('ContentGenerationPipeline', () => {
         }),
         'test-prompt-id',
         0,
+        false,
       );
     });
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import {
   getDocument,
   PDFDataRangeTransport,
@@ -12,6 +13,7 @@ import { useI18n } from '../../i18n';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { Button } from '../ui/button';
 import type { ArtifactWorkspaceActions } from './useArtifactWorkspaceTarget';
+import { WorkspaceDownloadButton } from './WorkspaceFileDownloadBar';
 import PdfWorker from './pdf-preview.worker?worker&inline';
 
 const CHUNK_BYTES = 256 * 1024;
@@ -33,6 +35,7 @@ export default function WorkspacePdfRangePreview({
   const [page, setPage] = useState(1);
   const [readyPage, setReadyPage] = useState(0);
   const [error, setError] = useState<string>();
+  const [downloadError, setDownloadError] = useState<string>();
 
   useEffect(() => {
     let disposed = false;
@@ -183,34 +186,73 @@ export default function WorkspacePdfRangePreview({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-border p-1">
+      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-border px-2 py-1">
         {document && !error && (
-          <div className="flex items-center gap-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={page === 1 || readyPage !== page}
-              onClick={() => setPage(page - 1)}
+          <div className="flex shrink-0 items-center gap-0.5">
+            {document.numPages > 1 && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="[@media(any-pointer:coarse)]:size-8"
+                aria-label={t('pdf.previousPage')}
+                title={t('pdf.previousPage')}
+                disabled={page === 1 || readyPage !== page}
+                onClick={() => setPage(page - 1)}
+              >
+                <ChevronLeftIcon
+                  className="rtl:rotate-180"
+                  aria-hidden="true"
+                />
+              </Button>
+            )}
+            <span
+              className="px-1 text-xs tabular-nums text-muted-foreground"
+              aria-live="polite"
             >
-              {t('pdf.previousPage')}
-            </Button>
-            <span className="text-sm" aria-live="polite">
               {page} / {document.numPages}
             </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={page === document.numPages || readyPage !== page}
-              onClick={() => setPage(page + 1)}
-            >
-              {t('pdf.nextPage')}
-            </Button>
+            {document.numPages > 1 && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="[@media(any-pointer:coarse)]:size-8"
+                aria-label={t('pdf.nextPage')}
+                title={t('pdf.nextPage')}
+                disabled={page === document.numPages || readyPage !== page}
+                onClick={() => setPage(page + 1)}
+              >
+                <ChevronRightIcon
+                  className="rtl:rotate-180"
+                  aria-hidden="true"
+                />
+              </Button>
+            )}
           </div>
         )}
-        <Button variant="ghost" size="sm" onClick={onOpenFull}>
-          {t('pdf.openFull')}
-        </Button>
+        <div className="ms-auto flex shrink-0 items-center gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="px-2 [@media(any-pointer:coarse)]:h-8"
+            onClick={onOpenFull}
+          >
+            {t('pdf.openFull')}
+          </Button>
+          <WorkspaceDownloadButton
+            workspacePath={workspacePath}
+            workspaceActions={workspaceActions}
+            mimeType="application/pdf"
+            className="px-2"
+            compactLabelOnMobile
+            onError={setDownloadError}
+          />
+        </div>
       </div>
+      {downloadError && (
+        <p role="alert" className="shrink-0 px-3 py-2 text-sm text-destructive">
+          {downloadError}
+        </p>
+      )}
       {error ? (
         <div role="alert" className="p-4 text-sm text-destructive">
           {error}

@@ -6,6 +6,7 @@
  */
 
 import { readFileSync } from 'node:fs';
+import postcss from 'postcss';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -188,7 +189,6 @@ describe('HistorySearchPanel', () => {
       },
     ];
     mount({
-      isMobile: true,
       searchItems,
       searchMatches: ['deploy staging'],
     });
@@ -206,6 +206,135 @@ describe('HistorySearchPanel', () => {
       btn.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
     }
+  });
+
+  it.each([{ disabled: true }, { sendDisabled: true }])(
+    'keeps mobile send disabled without an empty menu: %o',
+    (flags) => {
+      const props = mount({
+        ...flags,
+        isMobile: true,
+        canManageHistory: false,
+        searchItems: undefined,
+        searchMatches: ['saved'],
+      });
+      expect(
+        container!.querySelector('[data-web-shell-history-more]'),
+      ).toBeNull();
+      const send = container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-history-send]',
+      )!;
+      expect(send.disabled).toBe(true);
+      send.click();
+      expect(props.onSend).not.toHaveBeenCalled();
+    },
+  );
+
+  it('identifies pinned touch results when search hides section headers', () => {
+    mount({
+      isMobile: true,
+      searchQuery: 'deploy',
+      searchMatches: ['deploy staging', 'deploy prod'],
+      searchItems: ['deploy staging', 'deploy prod'].map((text, index) => ({
+        item: { text, count: 1, lastUsedAt: 1, pinned: index === 0 },
+        section: 'search',
+      })),
+    });
+    const pins = container!.querySelectorAll(
+      '[role="img"][aria-label="Pinned"]',
+    );
+    expect(pins).toHaveLength(1);
+    expect(pins[0].closest('button')?.textContent).toContain('deploy staging');
+  });
+
+  it('keeps mobile send visible and confirms removal under More', () => {
+    const searchItems: RankedInputHistoryMatch[] = [
+      {
+        item: {
+          text: 'deploy staging',
+          count: 2,
+          lastUsedAt: 1000,
+          pinned: true,
+        },
+        section: 'pinned',
+      },
+    ];
+    const props = mount({
+      isMobile: true,
+      searchItems,
+      searchMatches: ['deploy staging'],
+    });
+
+    expect(container!.querySelector('[data-web-shell-history-pin]')).toBeNull();
+    expect(
+      container!.querySelector('[data-web-shell-history-delete]'),
+    ).toBeNull();
+    const send = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-row] [data-web-shell-history-send]',
+    )!;
+    act(() => send.click());
+    expect(props.onSend).toHaveBeenCalledExactlyOnceWith('deploy staging');
+    expect(props.onSelect).not.toHaveBeenCalled();
+    const more = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-more]',
+    )!;
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(more.getAttribute('aria-label')).toBe('More actions');
+
+    act(() => more.click());
+    expect(more.getAttribute('aria-expanded')).toBe('true');
+    const actions = container!.querySelector(
+      '[data-web-shell-history-actions]',
+    );
+    expect(actions).not.toBeNull();
+    expect(
+      container!.querySelectorAll('[data-web-shell-history-pin]'),
+    ).toHaveLength(1);
+
+    expect(actions!.querySelector('[data-web-shell-history-send]')).toBeNull();
+
+    const pin = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-pin]',
+    )!;
+    act(() => pin.click());
+    expect(props.onTogglePin).toHaveBeenCalledWith('deploy staging', false);
+    expect(
+      container!.querySelector('[data-web-shell-history-actions]'),
+    ).toBeNull();
+
+    act(() => more.click());
+    const remove = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-delete]',
+    )!;
+    act(() => remove.click());
+    expect(props.onDelete).not.toHaveBeenCalled();
+    expect(container!.textContent).toContain('Remove this entry from history?');
+
+    const cancel = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-delete-cancel]',
+    )!;
+    act(() => cancel.click());
+    expect(
+      container!.querySelector('[data-web-shell-history-delete]'),
+    ).not.toBeNull();
+
+    act(() =>
+      container!
+        .querySelector<HTMLButtonElement>('[data-web-shell-history-delete]')!
+        .click(),
+    );
+    const confirm = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-delete-confirm]',
+    )!;
+    expect(
+      document.getElementById(confirm.getAttribute('aria-describedby') ?? '')
+        ?.textContent,
+    ).toBe('deploy staging');
+    act(() => confirm.click());
+    expect(props.onDelete).toHaveBeenCalledWith('deploy staging');
+    expect(
+      container!.querySelector('[data-web-shell-history-actions]'),
+    ).toBeNull();
   });
 
   it('wires listbox/option/aria-activedescendant and entry-identifying aria-describedby on action buttons', () => {
@@ -255,25 +384,109 @@ describe('HistorySearchPanel', () => {
       'HistorySearchPanel.module.css',
     );
     const css = readFileSync(cssPath, 'utf8');
+    // Parsed, not regex-matched: an `opacity: 1 !important` reveal rule and a
+    // later equal-specificity override inside a trailing @media block are both
+    // invisible to a textual first-match scan, so every occurrence is checked.
+    const root = postcss.parse(css);
+    const declarations = (
+      selector: string,
+      stylesheet: typeof root = root,
+    ): Record<string, string>[] => {
+      const found: Record<string, string>[] = [];
+      stylesheet.walkRules((rule) => {
+        if (rule.selectors.some((s) => s.split(/\s+/).join(' ') === selector)) {
+          const props: Record<string, string> = {};
+          rule.walkDecls((decl) => {
+            props[decl.prop] = decl.value;
+          });
+          found.push(props);
+        }
+      });
+      expect(found.length, `no rule for ${selector}`).toBeGreaterThan(0);
+      return found;
+    };
 
-    // R1-2: Mobile input keeps 44px height & 16px font-size to prevent iOS zoom.
-    expect(css).toMatch(
-      /\.searchPanelMobile\s+\.searchInput\s*\{[^}]*min-height:\s*44px[^}]*font-size:\s*16px/s,
+    // R1-2: merge all matching root and @media rules in source order. The
+    // floor itself is unconditional, but an equal-specificity media override
+    // later in the file must not be able to lower it unnoticed.
+    const effective = (selector: string, stylesheet?: typeof root) =>
+      Object.assign({}, ...declarations(selector, stylesheet));
+    const input = effective('.searchPanelMobile .searchInput');
+    expect(input['min-height']).toBe('44px');
+    expect(input['font-size']).toBe('16px');
+    for (const selector of [
+      '.searchPanelMobile .searchResultRow',
+      '.searchPanelMobile .searchResult',
+    ]) {
+      expect(effective(selector)['min-height']).toBe('44px');
+    }
+    const mobileClose = effective('.searchPanelMobile .closeBtn');
+    expect(mobileClose['width']).toBe('44px');
+    expect(mobileClose['height']).toBe('44px');
+    const more = effective('.mobileRowBtn');
+    expect(more['width']).toBe('44px');
+    expect(more['height']).toBe('44px');
+    expect(effective('.mobileActionBtn')['min-height']).toBe('44px');
+    expect(effective('.mobileActionBtn')['min-width']).toBe('44px');
+    const mobileText = effective('.searchPanelMobile .searchResultText');
+    expect(mobileText['-webkit-line-clamp']).toBe('2');
+    expect(mobileText['white-space']).toBe('normal');
+    const lowered = root.clone();
+    const media = postcss.atRule({ name: 'media', params: '(hover: none)' });
+    media.append(
+      postcss.rule({
+        selector: '.searchPanelMobile .searchInput',
+        nodes: [{ prop: 'min-height', value: '40px' }],
+      }),
     );
-    expect(css).toMatch(
-      /\.searchPanelMobile\s+\.searchResult\s*\{[^}]*min-height:\s*44px/s,
-    );
+    lowered.append(media);
+    // This negative control proves a lowering reaches the assertion above.
+    expect(
+      effective('.searchPanelMobile .searchInput', lowered)['min-height'],
+    ).toBe('40px');
     // R1-10: Only the list's first section header collapses top padding.
     expect(css).not.toMatch(/\.sectionHeader:first-child\b/);
     expect(css).toContain('.searchResults > div:first-child .sectionHeader');
-    // R1-11: Every selector revealing .rowActionBtn with opacity: 1 guards :not(:disabled).
-    for (const match of css.matchAll(/([^{}]+)\{[^}]*opacity:\s*1\s*;/g)) {
-      const selectorGroup = match[1]!;
-      for (const selector of selectorGroup.split(',')) {
-        if (selector.includes('.rowActionBtn')) {
-          expect(selector.trim()).toContain(':not(:disabled)');
+    // R1-11: every selector revealing a row action guards :not(:disabled),
+    // including `!important` spellings and rules inside media queries.
+    const guarded: string[] = [];
+    root.walkRules((rule) => {
+      let reveals = false;
+      rule.walkDecls(/^opacity$/, (decl) => {
+        // CSS numbers and percentages are equivalent spellings of full opacity;
+        // only computationally opaque values such as var() cannot be decided here.
+        const literal = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%?)$/i.exec(
+          decl.value.trim(),
+        );
+        if (literal && Number(literal[1]) === (literal[2] ? 100 : 1)) {
+          reveals = true;
         }
+      });
+      if (!reveals) return;
+      for (const selector of rule.selectors) {
+        if (!selector.includes('.rowActionBtn')) continue;
+        expect(selector.trim()).toContain(':not(:disabled)');
+        guarded.push(selector.trim());
       }
-    }
+    });
+    // 4 selectors in the shared reveal group + 1 inside @media (hover: none).
+    expect(guarded.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('attaches the mobile panel class that carries the 44px/16px rules', () => {
+    const panelClass = (): string =>
+      container!.querySelector('[data-web-shell-composer-history-panel]')!
+        .className;
+
+    mount({ isMobile: false });
+    const desktopClasses = panelClass().split(/\s+/).filter(Boolean);
+    mount({ isMobile: true });
+    const mobileOnly = panelClass()
+      .split(/\s+/)
+      .filter((name) => name && !desktopClasses.includes(name));
+
+    // R1-2's failure mode was "rules exist but never attach": pin the attachment.
+    expect(mobileOnly).toHaveLength(1);
+    expect(mobileOnly[0]).toContain('searchPanelMobile');
   });
 });

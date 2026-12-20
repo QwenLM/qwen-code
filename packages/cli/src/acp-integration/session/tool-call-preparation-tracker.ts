@@ -4,9 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { FunctionCall, GenerateContentResponse } from '@google/genai';
+import type { FunctionCall } from '@google/genai';
 import type { ToolCallPreparation } from '@qwen-code/qwen-code-core';
-import { getToolCallPreparations } from '@qwen-code/qwen-code-core/core/tool-call-preparation.js';
 import type { ToolCallEmitter } from './emitters/tool-call-emitter.js';
 
 /**
@@ -25,24 +24,9 @@ export class ToolCallPreparationTracker {
 
   constructor(private readonly emitter: ToolCallEmitter) {}
 
-  /** Whether this response has started or produced any tool call. */
+  /** Whether a tool call of this response has started. */
   get hasToolCall(): boolean {
     return this.sawToolCall;
-  }
-
-  /**
-   * Emits at most one preparing frame per call ID before the full call arrives.
-   */
-  async observe(response: GenerateContentResponse): Promise<void> {
-    const preparations = getToolCallPreparations(response);
-    // Set before the first await, so no reader sees the response without a
-    // tool call while its frame is being emitted.
-    if (preparations.length > 0 || (response.functionCalls?.length ?? 0) > 0) {
-      this.sawToolCall = true;
-    }
-    for (const preparation of preparations) {
-      await this.prepare(preparation);
-    }
   }
 
   /** Emits the preparing frame of one streamed call, at most once per call ID. */

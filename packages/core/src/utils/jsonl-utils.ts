@@ -25,8 +25,15 @@ import * as nodeConstants from 'node:constants';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from './atomicFileWrite.js';
+import { hasVerifiableInode } from './file-identity.js';
+import {
+  isSameFileIdentity,
+  openNoFollowWrite,
+  UNVERIFIABLE_IDENTITY_CODE,
+} from './no-follow-open.js';
 import readline from 'node:readline';
-import { addAbortSignal, type Readable } from 'node:stream';
+import type { Readable } from 'node:stream';
+import { addAbortSignal, pipeline, Transform } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { Mutex } from 'async-mutex';
 import {
@@ -40,7 +47,15 @@ const debugLogger = createDebugLogger('JSONL');
 type JsonlReadOptions = {
   throwOnNonEnoentError?: boolean;
   onIncompleteRead?: () => void;
+  maxBytes?: number;
 };
+
+export class JsonlTooLargeError extends Error {
+  constructor(readonly maxBytes: number) {
+    super(`JSONL input exceeds the ${maxBytes}-byte limit`);
+    this.name = 'JsonlTooLargeError';
+  }
+}
 
 type JsonlReadLinesOptions = {
   signal?: AbortSignal;
@@ -315,27 +330,65 @@ export async function read<T = unknown>(
   let fileStream: fs.ReadStream | undefined;
   let rl: readline.Interface | undefined;
   try {
-    fileStream = fs.createReadStream(filePath);
+    const stream =
+      options.maxBytes !== undefined
+        ? fs.createReadStream(filePath, { end: options.maxBytes })
+        : fs.createReadStream(filePath);
+    fileStream = stream;
+    let input: Readable = stream;
+    let streamDone: Promise<void> | undefined;
+    if (options.maxBytes !== undefined) {
+      let byteLength = 0;
+      const maxBytes = options.maxBytes;
+      const limiter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          byteLength += chunk.byteLength;
+          if (byteLength > maxBytes) {
+            callback(new JsonlTooLargeError(maxBytes));
+            return;
+          }
+          callback(null, chunk);
+        },
+      });
+      input = limiter;
+      streamDone = new Promise<void>((resolve, reject) => {
+        pipeline(stream, limiter, (error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
+    }
     rl = readline.createInterface({
-      input: fileStream,
+      input,
       crlfDelay: Infinity,
     });
+    const lineReader = rl;
 
-    const results: T[] = [];
-    for await (const line of rl) {
-      const trimmed = line.trim();
-      if (trimmed.length === 0) continue;
-      const parsed = parseLineTolerantWithIntegrity<T>(trimmed, filePath);
-      if (!parsed.complete) options.onIncompleteRead?.();
-      for (const obj of parsed.records) results.push(obj);
+    const parseRecords = async () => {
+      const results: T[] = [];
+      for await (const line of lineReader) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0) continue;
+        const parsed = parseLineTolerantWithIntegrity<T>(trimmed, filePath);
+        if (!parsed.complete) options.onIncompleteRead?.();
+        for (const obj of parsed.records) results.push(obj);
+      }
+      return results;
+    };
+
+    if (streamDone) {
+      const [results] = await Promise.all([parseRecords(), streamDone]);
+      return results;
     }
-
-    return results;
+    return await parseRecords();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       options.onIncompleteRead?.();
       debugLogger.error(`Error reading ${filePath}:`, error);
-      if (options.throwOnNonEnoentError) {
+      if (
+        error instanceof JsonlTooLargeError ||
+        options.throwOnNonEnoentError
+      ) {
         throw error;
       }
     }
@@ -507,6 +560,97 @@ export function _resetEnsuredDirsCacheForTest(): void {
   diagnosedTailReadFailures.clear();
 }
 
+export interface WriteLineOptions {
+  /**
+   * Open for append without following symlinks or blocking on a FIFO, and
+   * verify that the opened descriptor refers to a regular file before writing.
+   */
+  noFollow?: boolean;
+  /** Permission mode for newly created files when `noFollow` is set. */
+  mode?: number;
+}
+
+export async function openNoFollowAppendRegularFile(
+  filePath: string,
+  mode = 0o600,
+): Promise<fs.promises.FileHandle> {
+  const dir = path.dirname(filePath);
+  const existingDir = await fs.promises
+    .lstat(dir, { bigint: true })
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+      throw error;
+    });
+  if (existingDir && !existingDir.isDirectory()) {
+    throw Object.assign(
+      new Error(`Refusing to append through non-directory parent: ${dir}`),
+      { code: 'ELOOP' },
+    );
+  }
+  await fs.promises.mkdir(dir, { recursive: true });
+  const dirBefore = await fs.promises.lstat(dir, { bigint: true });
+  if (!dirBefore.isDirectory()) {
+    throw Object.assign(
+      new Error(`Refusing to append through non-directory parent: ${dir}`),
+      { code: 'ELOOP' },
+    );
+  }
+  if (!hasVerifiableInode(dirBefore.ino)) {
+    throw Object.assign(
+      new Error(`Refusing to append through unverifiable parent: ${dir}`),
+      { code: UNVERIFIABLE_IDENTITY_CODE },
+    );
+  }
+  let handle: fs.promises.FileHandle;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      handle = await openNoFollowWrite(filePath, {
+        access: 'append',
+        createExclusive: true,
+        mode,
+        nonBlocking: true,
+      });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    try {
+      handle = await openNoFollowWrite(filePath, {
+        access: 'append',
+        createExclusive: false,
+        nonBlocking: true,
+      });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && attempt < 2) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  try {
+    const dirAfter = await fs.promises.lstat(dir, { bigint: true });
+    if (!dirAfter.isDirectory() || !isSameFileIdentity(dirBefore, dirAfter)) {
+      throw Object.assign(
+        new Error(`Parent directory changed while opening for append: ${dir}`),
+        { code: 'EAGAIN' },
+      );
+    }
+    if (!(await handle.stat()).isFile()) {
+      throw Object.assign(
+        new Error(`Refusing to append to non-regular file: ${filePath}`),
+        { code: 'EINVAL', nonRegularFile: true },
+      );
+    }
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => {
+      // The rejection below is the primary error; closing is best-effort.
+    });
+    throw error;
+  }
+}
+
 /**
  * Appends a line to a JSONL file with concurrency control.
  * Uses a per-file mutex so concurrent callers serialize, and `fs.promises`
@@ -515,12 +659,26 @@ export function _resetEnsuredDirsCacheForTest(): void {
 export async function writeLine(
   filePath: string,
   data: unknown,
+  options?: WriteLineOptions,
 ): Promise<void> {
   const lock = getFileLock(filePath);
   try {
     await lock.runExclusive(async () => {
       const line = `${JSON.stringify(data)}\n`;
       const dir = path.dirname(filePath);
+      if (options?.noFollow) {
+        const handle = await openNoFollowAppendRegularFile(
+          filePath,
+          options.mode ?? 0o600,
+        );
+        try {
+          await handle.writeFile(Buffer.from(line, 'utf8'));
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        return;
+      }
       if (!ensuredDirs.has(dir)) {
         await fs.promises.mkdir(dir, { recursive: true });
         ensuredDirs.add(dir);

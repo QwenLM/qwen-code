@@ -278,7 +278,7 @@ Web Shell 左侧栏目前大量依赖鼠标悬停（`:hover`、`onPointerEnter`�
 
 ---
 
-## 8. 后续规划（不在本次范围 / P2）
+## 8. 后续规划（P2 进展）
 
-- **对话页顶栏标题点击看详情与快捷操作（`ChatPane.tsx`）：** 在触控端为 `ChatPane` 标题栏的 `SessionDetailsTooltip` 开启现成的 `openOnClick`（并可选提供当前会话的重命名/置顶/归档快捷入口），避免用户为管理当前会话反复划开左侧栏。
-- **托管模式会话 Action Sheet 对齐：** 如后续需要，`ManagedSessionActions` 也可在移动端从 `DropdownMenu` 升级为同一套底部 Action Sheet 形态（超出本次 P0 的触发器/热区改进）。
+- **对话页顶栏标题触控点击看详情（`ChatPane.tsx`）——已实现：** 在触控端（`useTouchSidebarActions()`），`ChatPane` 顶栏的 `SessionDetailsTooltip` 开启 `openOnClick` 并渲染无障碍 `<button type="button">` 触发器（`min-height: 36px`），让触控用户点击窗格标题即可查看会话元信息、PR 链接/刷新及复制 Session ID，同时保持桌面端悬停行为不变。可选的顶栏当前会话快捷操作（重命名/置顶/归档）按需延后。
+- **托管模式会话 Action Sheet 对齐（`ManagedSessionActions.tsx`）——已实现（#20227）：** `ManagedStandaloneSidebar` 通过 `useTouchSidebarActions(mobileOpen)` 提供 `ManagedSheetContext`，`ManagedSessionActions` 在触控/移动端切换为共享底部 `SidebarActionSheet`（`ManagedTouchActions`）。
