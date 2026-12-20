@@ -367,7 +367,7 @@ export interface WatchFleetPrActivityInput
     Partial<DaemonSessionPrActivity>,
     'reviewDecision' | 'checks' | 'mergeable' | 'mergeStateStatus'
   > {
-  reviewDecision?: string;
+  reviewDecision?: string | null;
   checks?: string;
   mergeable?: string;
   mergeStateStatus?: string;
@@ -424,11 +424,11 @@ export interface ClassifiedFleetPr {
   pendingStart: boolean;
 }
 
-function normalizeLower(value: string | undefined): string {
+function normalizeLower(value: string | null | undefined): string {
   return value ? value.trim().toLowerCase() : '';
 }
 
-function isApprovedDecision(value: string | undefined): boolean {
+function isApprovedDecision(value: string | null | undefined): boolean {
   return normalizeLower(value) === 'approved';
 }
 

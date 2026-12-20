@@ -41,6 +41,7 @@ import {
 } from './pr-watch-config.js';
 import {
   PR_WATCH_MAX_CHECK_LIST,
+  PR_WATCH_VERIFICATION_REPORTED_HEADS_CAP,
   type PrWatchEvalState,
 } from './pr-watch-evaluator.js';
 
@@ -650,6 +651,18 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
   ) {
     return null;
   }
+  if (
+    raw.verificationFailureReportedHeads !== undefined &&
+    (!isStringArray(
+      raw.verificationFailureReportedHeads,
+      PR_WATCH_VERIFICATION_REPORTED_HEADS_CAP,
+    ) ||
+      !raw.verificationFailureReportedHeads.every((head) =>
+        isSafeText(head, 64),
+      ))
+  ) {
+    return null;
+  }
   let verification: PrWatchEvalState['verification'];
   if (raw.verification === null) {
     verification = null;
@@ -701,6 +714,13 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
       ? {
           verificationFailureReportedHeadSha:
             raw.verificationFailureReportedHeadSha,
+        }
+      : {}),
+    ...(raw.verificationFailureReportedHeads !== undefined
+      ? {
+          verificationFailureReportedHeads: [
+            ...raw.verificationFailureReportedHeads,
+          ],
         }
       : {}),
   };

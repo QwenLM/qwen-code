@@ -33,6 +33,13 @@ function makeObservation(
   };
 }
 
+function failedVerification(
+  headSha: string,
+  updatedAt: string,
+): NonNullable<PrWatchObservation['verification']> {
+  return { status: 'failed', reason: 'blocked', headSha, updatedAt };
+}
+
 function tick(
   state: Parameters<typeof detectPrTransitions>[1],
   verification: PrWatchObservation['verification'],
@@ -61,16 +68,14 @@ describe('detectPrTransitions verification-failed end-to-end wiring', () => {
 
     const failedTick = tick(
       baseline.state,
-      {
-        status: 'failed',
-        reason: 'blocked',
-        headSha: 'abc1234',
-        updatedAt: T1,
-      },
+      failedVerification('abc1234', T1),
       T1,
     );
     expect(failedTick.transitions).toHaveLength(1);
     expect(failedTick.transitions[0]?.type).toBe('ci_failure');
+    expect(failedTick.transitions[0]?.key).toBe(
+      'pr-state:owner/repo#42:ci_failure:verification:abc1234deadbeef',
+    );
     expect(failedTick.transitions[0]?.summary).toContain(
       'sandboxed verification failed (blocked)',
     );
@@ -87,30 +92,49 @@ describe('detectPrTransitions verification-failed end-to-end wiring', () => {
     expect(persisted?.evalState?.verificationFailureReportedHeadSha).toBe(
       'abc1234deadbeef',
     );
+    expect(persisted?.evalState?.verificationFailureReportedHeads).toEqual([
+      'abc1234deadbeef',
+    ]);
 
-    const repeatTick = tick(
-      persisted!,
-      {
-        status: 'failed',
-        reason: 'blocked',
-        headSha: 'abc1234',
-        updatedAt: T2,
-      },
+    const repeatTick = tick(persisted!, failedVerification('abc1234', T2), T2);
+    expect(repeatTick.transitions).toHaveLength(0);
+
+    const headBTick = tick(
+      repeatTick.state,
+      failedVerification('feedface9', T2),
+      T2,
+      'feedface9',
+    );
+    expect(
+      headBTick.transitions.filter(
+        (transition) => transition.type === 'ci_failure',
+      ),
+    ).toHaveLength(1);
+    const persistedB = parsePrWatchState(
+      JSON.parse(JSON.stringify(headBTick.state)),
+      IDENTITY,
+    );
+    expect(persistedB?.evalState?.verificationFailureReportedHeads).toEqual([
+      'abc1234deadbeef',
+      'feedface9',
+    ]);
+    const backToATick = tick(
+      persistedB!,
+      failedVerification('abc1234', T2),
       T2,
     );
-    expect(repeatTick.transitions).toHaveLength(0);
+    expect(
+      backToATick.transitions.filter(
+        (transition) => transition.type === 'ci_failure',
+      ),
+    ).toHaveLength(0);
   });
 
   it('ignores stale-head verification failures', () => {
     const baseline = tick(undefined, undefined, T0, 'newhead9999');
     const staleTick = tick(
       baseline.state,
-      {
-        status: 'failed',
-        reason: 'blocked',
-        headSha: 'oldhead1111',
-        updatedAt: T1,
-      },
+      failedVerification('oldhead1111', T1),
       T1,
       'newhead9999',
     );

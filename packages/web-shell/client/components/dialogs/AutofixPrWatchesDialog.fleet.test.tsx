@@ -737,6 +737,8 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     return flush();
   }
 
+  const batchMergeButton = () =>
+    container!.querySelector('[data-testid="watch-fleet-batch-merge"]');
   const HEAD = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
   const readyPrLink = (pr: number) => ({
     url: `https://github.com/acme/widgets/pull/${pr}`,
@@ -812,10 +814,7 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
 
     // Switching to Ready to Merge shows Batch merge (2), and unchecking the last checked row clears targets instead of re-selecting all.
     await clickIn(container!, 'watch-fleet-filter-ready_to_merge');
-    expect(
-      container!.querySelector('[data-testid="watch-fleet-batch-merge"]')
-        ?.textContent,
-    ).toContain('Batch merge (2)');
+    expect(batchMergeButton()?.textContent).toContain('Batch merge (2)');
 
     const readyCheckboxes = container!.querySelectorAll<HTMLInputElement>(
       '[data-testid="watch-compact-row"] input[type="checkbox"]',
@@ -823,15 +822,10 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     expect(readyCheckboxes.length).toBe(2);
     act(() => readyCheckboxes[0]!.click());
     await flush();
-    expect(
-      container!.querySelector('[data-testid="watch-fleet-batch-merge"]')
-        ?.textContent,
-    ).toContain('Batch merge (1)');
+    expect(batchMergeButton()?.textContent).toContain('Batch merge (1)');
     act(() => readyCheckboxes[0]!.click());
     await flush();
-    expect(
-      container!.querySelector('[data-testid="watch-fleet-batch-merge"]'),
-    ).toBeNull();
+    expect(batchMergeButton()).toBeNull();
 
     // Explicitly selecting both rows enables Batch merge (2) and merges both with repo selector forwarded.
     act(() => {
@@ -839,10 +833,7 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
       readyCheckboxes[1]!.click();
     });
     await flush();
-    expect(
-      container!.querySelector('[data-testid="watch-fleet-batch-merge"]')
-        ?.textContent,
-    ).toContain('Batch merge (2)');
+    expect(batchMergeButton()?.textContent).toContain('Batch merge (2)');
     await clickIn(container!, 'watch-fleet-batch-merge');
 
     // Explicit confirmation merges both PRs sequentially with repo selector forwarded.
@@ -903,14 +894,9 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     // Toggle via toggleReadyKey branch (watched rows are not watch-selectable).
     act(() => boxes[0]!.click());
     await flush();
-    expect(
-      container!.querySelector('[data-testid="watch-fleet-batch-merge"]')
-        ?.textContent,
-    ).toContain('Batch merge (1)');
+    expect(batchMergeButton()?.textContent).toContain('Batch merge (1)');
     act(() => boxes[0]!.click());
     await flush();
-    expect(
-      container!.querySelector('[data-testid="watch-fleet-batch-merge"]'),
-    ).toBeNull();
+    expect(batchMergeButton()).toBeNull();
   });
 });

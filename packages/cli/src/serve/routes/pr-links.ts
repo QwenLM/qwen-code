@@ -22,12 +22,21 @@ import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { SessionPrBindingEntry } from './session-pr-bindings.js';
 import { parseVerifyPrWatchGate, shellWords } from './session-pr-watches.js';
 
+type PrLinkActivity = Omit<
+  NonNullable<SessionPrBindingEntry['activity']>,
+  'reviewDecision'
+> & {
+  reviewDecision?:
+    | NonNullable<SessionPrBindingEntry['activity']>['reviewDecision']
+    | null;
+};
+
 interface PrLink {
   url: string;
   sessionId: string;
   kind: 'binding' | 'verify';
   role?: SessionPrBindingEntry['role'];
-  activity?: SessionPrBindingEntry['activity'];
+  activity?: PrLinkActivity;
 }
 
 export function safePrLink(
@@ -61,9 +70,9 @@ export function safePrLink(
       ...(activity.mergeStateStatus !== undefined
         ? { mergeStateStatus: activity.mergeStateStatus }
         : {}),
-      ...(activity.reviewDecision !== undefined
-        ? { reviewDecision: activity.reviewDecision }
-        : {}),
+      // New responses always emit the key: an explicit null marks a cleared
+      // approval, distinct from legacy slim responses that omitted the field.
+      reviewDecision: activity.reviewDecision ?? null,
       checks: activity.checks,
       mergeable: activity.mergeable,
       ...(activity.verification ? { verification: activity.verification } : {}),

@@ -565,11 +565,12 @@ function buildVerificationFailedTransition(
     : undefined;
   return {
     type: 'ci_failure',
+    // Stable per-head key (no detection timestamp) so the delivered-key window
+    // also deduplicates a branch returning to an already reported head.
     key: transitionKey(
       identity,
       'ci_failure',
       `verification:${change.headSha}`,
-      detectedAt,
     ),
     summary: summaryCopy.verificationFailed(detail || undefined),
     detectedAt,
@@ -580,9 +581,11 @@ function transitionKey(
   identity: PrWatchIdentity,
   type: PrTransitionType,
   detail: string,
-  detectedAt: string,
+  detectedAt?: string,
 ): string {
-  const raw = `pr-state:${identity.repo}#${identity.number}:${type}:${detail}:${detectedAt}`;
+  const raw = `pr-state:${identity.repo}#${identity.number}:${type}:${detail}${
+    detectedAt !== undefined ? `:${detectedAt}` : ''
+  }`;
   if (raw.length + MAX_ROLE_GROUP_SUFFIX_LENGTH <= TRANSITION_KEY_MAX_LENGTH) {
     return raw;
   }
@@ -2456,6 +2459,15 @@ export async function observeWorkspacePrBindings(
             verificationUpdate.nextVerificationFailureReportedHeadSha;
         } else {
           delete nextEvalState.verificationFailureReportedHeadSha;
+        }
+        if (
+          verificationUpdate.nextVerificationFailureReportedHeads !== undefined
+        ) {
+          nextEvalState.verificationFailureReportedHeads = [
+            ...verificationUpdate.nextVerificationFailureReportedHeads,
+          ];
+        } else {
+          delete nextEvalState.verificationFailureReportedHeads;
         }
         nextState.evalState = nextEvalState;
         if (commentActivity.reviewDecision === null) {

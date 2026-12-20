@@ -17,7 +17,7 @@ import type {
   DaemonSessionPrActivity,
   DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon';
-import { mergeSameHeadPrActivity } from '../../utils/prAttention';
+import { mergePrActivitySnapshots } from '../../utils/prAttention';
 import { WatchCompactRow } from '../autofixPr/WatchCompactRow';
 import { WatchRefresh } from '../autofixPr/WatchRefresh';
 import { WatchDiagnosticsSummary } from '../autofixPr/WatchDiagnosticsSummary';
@@ -720,7 +720,11 @@ export function AutofixPrWatchesDialog({
     [localWatches.workspaceErrors, operable, sharedWatches, workspaceIds],
   );
 
-  const { classifiedFleet, catalogStateByCanonicalKey } = useMemo(() => {
+  const {
+    classifiedFleet,
+    catalogStateByCanonicalKey,
+    resolvedActivityByCanonicalKey,
+  } = useMemo(() => {
     const inputs: OpenPrFleetInput[] = [];
     const seenCanonicalKeys = new Set<string>();
     const catalogSessions: Array<{
@@ -729,6 +733,10 @@ export function AutofixPrWatchesDialog({
     }> = [];
     const catalogStateByCanonicalKey = new Map<string, string>();
     const catalogActivityByCanonicalKey = new Map<
+      string,
+      DaemonSessionPrActivity
+    >();
+    const resolvedActivityByCanonicalKey = new Map<
       string,
       DaemonSessionPrActivity
     >();
@@ -752,10 +760,10 @@ export function AutofixPrWatchesDialog({
             if (pr.activity) {
               catalogActivityByCanonicalKey.set(
                 canonicalPrKey,
-                mergeSameHeadPrActivity(
-                  pr.activity,
+                mergePrActivitySnapshots([
                   catalogActivityByCanonicalKey.get(canonicalPrKey),
-                ) ?? pr.activity,
+                  pr.activity,
+                ]) ?? pr.activity,
               );
             }
             if (!pr.state) continue;
@@ -814,10 +822,14 @@ export function AutofixPrWatchesDialog({
         continue;
       }
 
-      const activity = mergeSameHeadPrActivity(
-        primaryRow?.activity ?? latestActivity(fleetLinks),
+      const activity = mergePrActivitySnapshots([
+        ...fleetLinks.map((link) => link.activity),
+        primaryRow?.activity,
         catalogActivityByCanonicalKey.get(canonicalPrKey),
-      );
+      ]);
+      if (activity) {
+        resolvedActivityByCanonicalKey.set(canonicalPrKey, activity);
+      }
       const watchEntry = findPrKeyedEntry(watchIndex, prKey);
       const headSha =
         activity?.headSha ??
@@ -868,11 +880,22 @@ export function AutofixPrWatchesDialog({
           const prKey = normalizePrUrlKey(parsed.url);
           if (!prKey) continue;
           const canonicalPrKey = canonicalKey(prKey);
-          if (pr.activity?.headSha) {
-            catalogHeadByCanonicalKey.set(canonicalPrKey, pr.activity.headSha);
+          const catalogActivity =
+            mergePrActivitySnapshots([
+              catalogActivityByCanonicalKey.get(canonicalPrKey),
+              pr.activity,
+            ]) ?? pr.activity;
+          if (catalogActivity?.headSha) {
+            catalogHeadByCanonicalKey.set(
+              canonicalPrKey,
+              catalogActivity.headSha,
+            );
           }
           if (seenCanonicalKeys.has(canonicalPrKey)) continue;
           seenCanonicalKeys.add(canonicalPrKey);
+          if (catalogActivity) {
+            resolvedActivityByCanonicalKey.set(canonicalPrKey, catalogActivity);
+          }
           const watchEntry = findPrKeyedEntry(watchIndex, prKey);
           const auditEntry = findPrKeyedEntry(auditByKey, prKey);
           const collisionGroup = findPrKeyedEntry(collisionByKey, prKey);
@@ -884,12 +907,13 @@ export function AutofixPrWatchesDialog({
             sessionId: session.sessionId,
             workspaceCwd: session.workspaceCwd ?? cwd,
             canStart: canStartInCwd(session.workspaceCwd ?? cwd, true),
-            ...(watchEntry?.watch.headSha || pr.activity?.headSha
+            ...(watchEntry?.watch.headSha || catalogActivity?.headSha
               ? {
-                  headSha: pr.activity?.headSha ?? watchEntry?.watch.headSha,
+                  headSha:
+                    catalogActivity?.headSha ?? watchEntry?.watch.headSha,
                 }
               : {}),
-            ...(pr.activity ? { activity: pr.activity } : {}),
+            ...(catalogActivity ? { activity: catalogActivity } : {}),
             ...(watchEntry ? { watchEntry } : {}),
             ...(findPrKeyedEntry(fleetItemByKey, prKey)
               ? { fleetItem: findPrKeyedEntry(fleetItemByKey, prKey) }
@@ -982,6 +1006,7 @@ export function AutofixPrWatchesDialog({
         fleet.preferences.mode === 'auto',
       ),
       catalogStateByCanonicalKey,
+      resolvedActivityByCanonicalKey,
     };
   }, [
     auditByKey,
@@ -1236,7 +1261,9 @@ export function AutofixPrWatchesDialog({
         classified,
         priority: classified ?? {
           prState: catalogStateByCanonicalKey.get(key),
-          activity: latestActivity(group.links),
+          activity:
+            resolvedActivityByCanonicalKey.get(key) ??
+            latestActivity(group.links),
         },
       });
     }
@@ -1246,16 +1273,22 @@ export function AutofixPrWatchesDialog({
         (effectiveFilter !== 'all' && row.group !== effectiveFilter)
       )
         continue;
+      const resolvedActivity =
+        resolvedActivityByCanonicalKey.get(key) ?? row.activity;
+      const displayRow =
+        resolvedActivity && resolvedActivity !== row.activity
+          ? { ...row, activity: resolvedActivity }
+          : row;
       cards.push({
         kind: 'watch',
         key,
         group,
-        row,
+        row: displayRow,
         classified,
         priority: {
           ...classified,
           prState: catalogStateByCanonicalKey.get(key),
-          activity: row.activity ?? classified?.activity,
+          activity: resolvedActivity ?? classified?.activity,
           watchEntry: {
             phase: watchPhase(row.watch),
             needsHumanCount: row.watch.needsHuman.length,
@@ -1432,14 +1465,16 @@ export function AutofixPrWatchesDialog({
             onStarted={() => markLocallyStarted(classified.prKey)}
           />
         );
+      const resolvedCardActivity =
+        resolvedActivityByCanonicalKey.get(key) ?? card.classified?.activity;
       return card.kind === 'link-only' ? (
         <WatchCompactRow
           key={renderKey}
           kind="link-only"
           group={card.group}
           activity={
-            card.classified?.activity?.observedAt
-              ? (card.classified.activity as DaemonSessionPrActivity)
+            resolvedCardActivity?.observedAt
+              ? (resolvedCardActivity as DaemonSessionPrActivity)
               : undefined
           }
           onOpenSession={onOpenSession}

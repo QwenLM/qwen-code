@@ -101,12 +101,25 @@ function applyWatchStateToPullRequest(
       ? state.verification
       : undefined;
 
-  const unresolvedReviewThreads =
-    stateMatchesHead &&
-    Boolean(state.commentsObservedAt) &&
-    typeof state.unresolvedReviewThreads === 'number'
-      ? state.unresolvedReviewThreads
-      : undefined;
+  const observedMs = Date.parse(
+    state.detailObservedAt ?? state.observedAt ?? '',
+  );
+  const commentsMs = state.commentsObservedAt
+    ? Date.parse(state.commentsObservedAt)
+    : NaN;
+  const commentsFresh =
+    state.commentsObservedAt !== undefined &&
+    Number.isFinite(commentsMs) &&
+    (!Number.isFinite(observedMs) || commentsMs >= observedMs);
+  const unresolvedReviewThreads = !stateMatchesHead
+    ? undefined
+    : state.commentsObservedAt === undefined
+      ? undefined
+      : typeof state.unresolvedReviewThreads === 'number'
+        ? state.unresolvedReviewThreads
+        : commentsFresh
+          ? 0
+          : undefined;
 
   const mergeable: GitHubPullRequest['mergeable'] =
     pr.mergeable === 'mergeable' || pr.mergeable === 'conflicting'

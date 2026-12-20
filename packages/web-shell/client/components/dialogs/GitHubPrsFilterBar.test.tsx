@@ -40,13 +40,7 @@ function makeProps(
     onQuickFilterChange: vi.fn(),
     sortOrder: 'updated',
     onSortOrderChange: vi.fn(),
-    counts: {
-      all: 5,
-      attention: 2,
-      readyToMerge: 1,
-      draft: 1,
-      watching: 1,
-    },
+    counts: { all: 5, attention: 2, readyToMerge: 1, draft: 1, watching: 1 },
     truncated: false,
     loadedCount: 5,
     limit: 30,
@@ -57,11 +51,9 @@ function makeProps(
 }
 
 async function renderBar(props: Partial<GitHubPrsFilterBarProps> = {}) {
-  if (!container) {
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-  }
+  container ??= document.createElement('div');
+  document.body.appendChild(container);
+  root ??= createRoot(container);
   await act(async () => {
     root!.render(
       <I18nProvider language="en">

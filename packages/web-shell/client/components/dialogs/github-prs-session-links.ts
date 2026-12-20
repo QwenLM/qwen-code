@@ -11,6 +11,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { canonicalSessionPrUrl } from '../../utils/pr-command';
+import { mergeSameHeadPrActivity } from '../../utils/prAttention';
 
 export interface LinkedPrSession {
   sessionId: string;
@@ -96,35 +97,11 @@ export function mergePrSessionLinkMaps(
   return merged;
 }
 
-function mergeDefinedActivityFields(
-  base: DaemonSessionPrActivity,
-  overlay: DaemonSessionPrActivity,
-): DaemonSessionPrActivity {
-  const definedOverlay = Object.fromEntries(
-    Object.entries(overlay).filter(([, value]) => value !== undefined),
-  ) as Partial<DaemonSessionPrActivity>;
-  return { ...base, ...definedOverlay };
-}
-
 function pickNewerActivity(
   current: DaemonSessionPrActivity | undefined,
   candidate: DaemonSessionPrActivity,
 ): DaemonSessionPrActivity {
-  if (!current) return candidate;
-  const currentTs = Date.parse(current.observedAt ?? '');
-  const candidateTs = Date.parse(candidate.observedAt ?? '');
-  if (Number.isNaN(candidateTs)) {
-    return Number.isNaN(currentTs)
-      ? mergeDefinedActivityFields(current, candidate)
-      : current;
-  }
-  if (Number.isNaN(currentTs) || candidateTs > currentTs) {
-    return candidate;
-  }
-  if (candidateTs === currentTs) {
-    return mergeDefinedActivityFields(current, candidate);
-  }
-  return current;
+  return mergeSameHeadPrActivity(current, candidate) ?? candidate;
 }
 
 export function indexPrActivitiesFromLinks(

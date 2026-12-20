@@ -54,6 +54,137 @@ async function gotoSession(
   await expect(page.getByText('Loading...')).toHaveCount(0);
 }
 
+function makeActivity(
+  now: string,
+  headSha: string,
+  extra: Partial<DaemonSessionPrActivity> = {},
+): DaemonSessionPrActivity {
+  return {
+    observedAt: now,
+    headSha,
+    isDraft: false,
+    reviewDecision: 'approved',
+    checks: 'passing',
+    commentsObservedAt: now,
+    mergeable: 'mergeable',
+    ...extra,
+  };
+}
+
+function fleetCapabilities(cwd: string) {
+  return {
+    workspaceCwd: cwd,
+    features: FEATURES,
+    workspaces: [
+      {
+        id: 'ws-main',
+        cwd,
+        displayName: 'acme/widgets',
+        primary: true,
+        trusted: true,
+      },
+    ],
+  };
+}
+
+test('Watch rows prefer fresh /pr-links verification over stale session cache @smoke', async ({
+  page,
+}, testInfo: TestInfo) => {
+  const pageErrors: Error[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err));
+  const cwd = '/workspace/acme-widgets';
+  const now = new Date().toISOString();
+  const staleAt = new Date(Date.parse(now) - 60_000).toISOString();
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd: cwd,
+    capabilities: fleetCapabilities(cwd),
+  });
+  scenario.sessions[0]!.displayName = 'Stale cache #904';
+  scenario.sessions[0]!.prs = [
+    {
+      number: 904,
+      url: 'https://github.com/acme/widgets/pull/904',
+      state: 'open',
+      activity: makeActivity(staleAt, HEAD_1),
+    },
+  ];
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const watches = [
+    {
+      pr: 904,
+      repo: 'acme/widgets',
+      host: 'github.com',
+      url: 'https://github.com/acme/widgets/pull/904',
+      headRefName: 'feat/904',
+      headSha: HEAD_1,
+      session: scenario.sessionId,
+      lastCheck: now,
+      watch: { every: 2, reply: true, instructions: '', task: 'task-904' },
+      needsHuman: [],
+    },
+  ];
+  for (const pattern of [
+    /\/autofix-pr\/watches(?:\?.*)?$/,
+    /\/workspaces\/[^/]+\/autofix-pr\/watches(?:\?.*)?$/,
+  ]) {
+    await page.route(pattern, (route) =>
+      route.fulfill({ json: { available: true, root: cwd, watches } }),
+    );
+  }
+  await page.route(/\/autofix-pr\/fleet(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        paused: false,
+        maxConcurrent: 2,
+        activeCount: 0,
+        queuedCount: 0,
+        items: [],
+      },
+    }),
+  );
+  await page.route(/\/workspaces\/[^/]+\/pr-links(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        partial: false,
+        links: [
+          {
+            url: 'https://github.com/acme/widgets/pull/904',
+            sessionId: scenario.sessionId,
+            kind: 'binding',
+            role: 'fix',
+            activity: makeActivity(now, HEAD_1, {
+              verification: {
+                status: 'failed',
+                headSha: HEAD_1.slice(0, 7),
+                updatedAt: now,
+              },
+            }),
+          },
+        ],
+      },
+    }),
+  );
+  await gotoSession(page, scenario, daemon);
+  await page
+    .getByRole('button', { name: /PR watches/ })
+    .first()
+    .click();
+  const watchesPage = page.getByTestId('pr-watches-page');
+  await expect(watchesPage).toBeVisible();
+  await watchesPage.getByTestId('watch-fleet-filter-needs_human').click();
+  const row904 = watchesPage
+    .getByTestId('watch-compact-row')
+    .filter({ hasText: '#904' });
+  await expect(row904).toContainText('Verification failed');
+  await expect(row904.getByTestId('watch-fleet-row-merge')).toHaveCount(0);
+  await expect(watchesPage.getByTestId('watch-fleet-batch-merge')).toHaveCount(
+    0,
+  );
+  expect(pageErrors).toEqual([]);
+});
+
 test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confirmed sequential batch merge with HEAD SHA guard and retry @smoke', async ({
   page,
 }, testInfo: TestInfo) => {
@@ -64,32 +195,7 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
   const now = new Date().toISOString();
   const scenario = createWebShellDaemonScenario({
     workspaceCwd: cwd,
-    capabilities: {
-      workspaceCwd: cwd,
-      features: FEATURES,
-      workspaces: [
-        {
-          id: 'ws-main',
-          cwd,
-          displayName: 'acme/widgets',
-          primary: true,
-          trusted: true,
-        },
-      ],
-    },
-  });
-  const activity = (
-    headSha: string,
-    extra: Partial<DaemonSessionPrActivity> = {},
-  ): DaemonSessionPrActivity => ({
-    observedAt: now,
-    headSha,
-    isDraft: false,
-    reviewDecision: 'approved',
-    checks: 'passing',
-    commentsObservedAt: now,
-    mergeable: 'mergeable',
-    ...extra,
+    capabilities: fleetCapabilities(cwd),
   });
   const makePr = (
     prNumber: number,
@@ -99,7 +205,7 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
     number: prNumber,
     url: `https://github.com/acme/widgets/pull/${prNumber}`,
     state: 'open' as const,
-    activity: activity(headSha, extra),
+    activity: makeActivity(now, headSha, extra),
   });
   const makeSession = (
     sessionId: string,
@@ -210,7 +316,6 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
           isDraft: false,
           headSha,
           headRefName: `feat/${pr}`,
-          baseRefName: 'main',
           mergeable: 'mergeable',
           mergeStateStatus: 'clean',
           allowedMergeMethods: ['squash', 'merge', 'rebase'],
@@ -345,7 +450,6 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
     url: `https://github.com/o/r/pull/${number}`,
     author: 'alice',
     headRefName: `feat/${number}`,
-    baseRefName: 'main',
     headSha,
     mergeable: 'mergeable',
     state: 'open',
@@ -355,6 +459,11 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
     ...extra,
   });
   const now = new Date().toISOString();
+  const shared = {
+    observedAt: now,
+    checks: 'passing' as const,
+    mergeable: 'mergeable' as const,
+  };
   const scenario = createWebShellDaemonScenario({
     capabilities: { features: FEATURES },
     gitHubPrs: {
@@ -393,10 +502,8 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
       url: 'https://github.com/o/r/pull/603',
       state: 'open',
       activity: {
-        observedAt: now,
+        ...shared,
         headSha: HEAD_3,
-        checks: 'passing',
-        mergeable: 'mergeable',
         verification: {
           status: 'failed',
           headSha: HEAD_3.slice(0, 7),
@@ -420,11 +527,7 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
             sessionId: scenario.sessionId,
             kind: 'binding',
             role: 'fix',
-            activity: {
-              observedAt: now,
-              checks: 'passing',
-              mergeable: 'mergeable',
-            },
+            activity: shared,
           },
         ],
       },

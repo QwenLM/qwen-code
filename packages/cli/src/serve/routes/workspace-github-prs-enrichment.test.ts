@@ -134,6 +134,7 @@ describe('workspace-github-prs PR watch state enrichment', () => {
     const watchDir = makeTempDir('pr-watch-enrich-');
     const id503 = prId('o/r', 503);
     const id504 = prId('o/r', 504);
+    const id506 = prId('o/r', 506);
     await writePrWatchState(
       watchDir,
       id503,
@@ -160,6 +161,8 @@ describe('workspace-github-prs PR watch state enrichment', () => {
       }),
     );
 
+    await writePrWatchState(watchDir, id506, makeState(id506));
+
     const enriched = await enrichPullRequestsWithPrWatchState(
       [
         makePr({
@@ -179,6 +182,8 @@ describe('workspace-github-prs PR watch state enrichment', () => {
           url: 'https://github.com/o/r/pull/503',
           state: 'merged',
         }),
+        // Fresh comment sample after all threads resolved -> explicit zero.
+        makePr({ number: 506, url: 'https://github.com/o/r/pull/506' }),
       ],
       [watchDir],
     );
@@ -187,11 +192,12 @@ describe('workspace-github-prs PR watch state enrichment', () => {
       number: 503,
       mergeable: 'conflicting',
       unresolvedReviewThreads: 2,
-      verification: expect.objectContaining({ status: 'failed' }),
+      verification: { status: 'failed' },
     });
     expect(enriched[1]?.verification).toBeUndefined();
     expect(enriched[1]?.unresolvedReviewThreads).toBeUndefined();
     expect(enriched[2]?.verification).toBeUndefined();
+    expect(enriched[3]?.unresolvedReviewThreads).toBe(0);
   });
 
   it('joins watch-store verification and unresolved threads in GET /workspaces/:workspace/github/prs for unbound PRs', async () => {
@@ -224,20 +230,14 @@ describe('workspace-github-prs PR watch state enrichment', () => {
     expect(res.body.pullRequests[0]).toMatchObject({
       number: 503,
       unresolvedReviewThreads: 1,
-      verification: expect.objectContaining({
-        status: 'failed',
-        reason: 'blocked',
-      }),
+      verification: { status: 'failed', reason: 'blocked' },
     });
   });
 
   it('includes managed-local scoped pr-watch-ui dir in lookup dirs and enriches through the route bundle', async () => {
     const dataDir = makeTempDir('pr-watch-managed-data-');
     const repoCwd = makeTempDir('pr-watch-managed-repo-');
-    const uiWatchDirOptions = {
-      baseDir: dataDir,
-      scopeKey: 'managed-local',
-    };
+    const uiWatchDirOptions = { baseDir: dataDir, scopeKey: 'managed-local' };
     const scopedDir = defaultPrWatchUiDir(repoCwd, uiWatchDirOptions);
     expect(
       resolvePrWatchLookupDirs({
@@ -281,10 +281,7 @@ describe('workspace-github-prs PR watch state enrichment', () => {
     expect(res.body.pullRequests[0]).toMatchObject({
       number: 503,
       unresolvedReviewThreads: 2,
-      verification: expect.objectContaining({
-        status: 'failed',
-        reason: 'findings',
-      }),
+      verification: { status: 'failed', reason: 'findings' },
     });
   });
 });

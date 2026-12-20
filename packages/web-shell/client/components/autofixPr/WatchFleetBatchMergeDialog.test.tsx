@@ -267,15 +267,7 @@ describe('WatchFleetBatchMergeDialog', () => {
       hasFailingVerification: false,
       needsHumanCount: 0,
       pendingStart: false,
-      activity: {
-        observedAt,
-        headSha: HEAD_1,
-        checks: 'passing',
-        reviewDecision: 'approved',
-        unresolvedReviewThreads: 0,
-        mergeable: 'mergeable',
-        mergeStateStatus: 'clean',
-      },
+      activity: { observedAt, headSha: HEAD_1, checks: 'passing' },
     };
     const blockedItem: ClassifiedFleetPr = {
       ...readyItem,

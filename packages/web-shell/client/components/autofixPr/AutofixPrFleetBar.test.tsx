@@ -884,9 +884,7 @@ describe('AutofixPrFleetBar', () => {
   it('renders verification-failed badge and batch merge toolbar button', () => {
     const onOpenBatchMerge = vi.fn();
     const el = renderBar(
-      makeProps({
-        batchMerge: { count: 2, onOpen: onOpenBatchMerge },
-      }),
+      makeProps({ batchMerge: { count: 2, onOpen: onOpenBatchMerge } }),
     );
     const mergeBtn = el.querySelector<HTMLButtonElement>(
       '[data-testid="watch-fleet-batch-merge"]',
@@ -900,13 +898,8 @@ describe('AutofixPrFleetBar', () => {
       {
         prNumber: 777,
         prUrl: 'https://github.com/acme/widgets/pull/777',
-        prState: 'open',
         activity: {
           headSha,
-          reviewDecision: 'approved',
-          checks: 'passing',
-          unresolvedReviewThreads: 0,
-          mergeable: 'mergeable',
           verification: {
             status: 'failed',
             headSha: headSha.slice(0, 7),
@@ -915,22 +908,20 @@ describe('AutofixPrFleetBar', () => {
         },
       },
     ]);
-    const badgeRoot = document.createElement('div');
-    document.body.appendChild(badgeRoot);
-    const bRoot = createRoot(badgeRoot);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
     act(() => {
-      bRoot.render(
+      root!.render(
         <I18nProvider language="en">
           <WatchFleetPrBadges item={failedItem!} />
         </I18nProvider>,
       );
     });
     expect(
-      badgeRoot.querySelector(
+      container.querySelector(
         '[data-testid="watch-fleet-badge-verification-failed"]',
       )?.textContent,
     ).toContain('Verification failed');
-    act(() => bRoot.unmount());
-    badgeRoot.remove();
   });
 });

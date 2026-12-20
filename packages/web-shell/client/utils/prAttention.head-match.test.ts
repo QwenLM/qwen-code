@@ -9,6 +9,7 @@ import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
 import {
   hasFailingVerificationForHead,
   matchesHexShaPrefix,
+  mergePrActivitySnapshots,
   mergeSameHeadPrActivity,
 } from './prAttention';
 
@@ -94,11 +95,54 @@ describe('mergeSameHeadPrActivity', () => {
     });
   });
 
-  it('keeps the primary snapshot when heads differ and returns the defined side when one is missing', () => {
+  it('keeps the primary snapshot when heads tie and prefers the newer observedAt snapshot when heads differ', () => {
     const primary = activity({ headSha: HEAD_A });
     const fallback = activity({ headSha: HEAD_B });
     expect(mergeSameHeadPrActivity(primary, fallback)).toBe(primary);
+    expect(
+      mergeSameHeadPrActivity(primary, { ...fallback, observedAt: T1 }),
+    ).toMatchObject({ headSha: HEAD_B });
     expect(mergeSameHeadPrActivity(undefined, fallback)).toBe(fallback);
     expect(mergeSameHeadPrActivity(primary, undefined)).toBe(primary);
+  });
+
+  it('resolves fresh binding snapshots over stale cache with newest verification and explicit clears', () => {
+    const stale = activity({
+      reviewDecision: 'approved',
+      checks: 'passing',
+      mergeable: 'mergeable',
+    });
+    const fresh = activity({
+      observedAt: T1,
+      reviewDecision: null,
+      verification: { ...failedVerification, updatedAt: T1 },
+    });
+    expect(mergePrActivitySnapshots([fresh, stale])).toMatchObject({
+      reviewDecision: null,
+      checks: 'passing',
+      mergeable: 'mergeable',
+      verification: { status: 'failed', updatedAt: T1 },
+    });
+    expect(
+      mergeSameHeadPrActivity(
+        activity({
+          observedAt: T1,
+          verification: { ...failedVerification, updatedAt: T0 },
+        }),
+        activity({
+          observedAt: T0,
+          verification: {
+            status: 'passed',
+            headSha: HEAD_A.slice(0, 7),
+            updatedAt: T1,
+          },
+        }),
+      )?.verification?.status,
+    ).toBe('passed');
+    const cleared = activity({ reviewDecision: null });
+    expect(
+      mergeSameHeadPrActivity(activity({ reviewDecision: 'approved' }), cleared)
+        ?.reviewDecision,
+    ).toBeNull();
   });
 });

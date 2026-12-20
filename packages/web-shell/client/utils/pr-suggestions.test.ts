@@ -307,23 +307,14 @@ describe('prSuggestions', () => {
   );
 
   it('ignores stale-head or non-failed verification statuses', () => {
-    const staleHead = attention({
-      headSha: 'abcdef1234567890abcdef1234567890abcdef12',
-      verification: {
-        status: 'failed',
-        headSha: '1111111',
-        updatedAt: observedAt,
-      },
-    });
-    const passed = attention({
-      headSha: 'abcdef1234567890abcdef1234567890abcdef12',
-      verification: {
-        status: 'passed',
-        headSha: 'abcdef1',
-        updatedAt: observedAt,
-      },
-    });
-    expect(prSuggestions(staleHead, false)).toEqual([]);
-    expect(prSuggestions(passed, false)).toEqual([]);
+    const headSha = 'abcdef1234567890abcdef1234567890abcdef12';
+    for (const verification of [
+      { status: 'failed' as const, headSha: '1111111', updatedAt: observedAt },
+      { status: 'passed' as const, headSha: 'abcdef1', updatedAt: observedAt },
+    ]) {
+      expect(
+        prSuggestions(attention({ headSha, verification }), false),
+      ).toEqual([]);
+    }
   });
 });

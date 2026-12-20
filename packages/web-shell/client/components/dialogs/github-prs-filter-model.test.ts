@@ -266,100 +266,87 @@ describe('github-prs-filter-model', () => {
       status: DaemonSessionPrVerification['status'],
       headSha = HEAD_A,
     ): DaemonSessionPrVerification => ({ status, headSha, updatedAt: OBS });
-    const prs = [
+    const prAt = (
+      number: number,
+      overrides: Partial<ReturnType<typeof makePr>> = {},
+    ) =>
       makePr({
-        number: 301,
-        url: url(301),
+        number,
+        url: url(number),
         headSha: HEAD_A,
         mergeable: 'mergeable',
-      }),
-      makePr({
-        number: 302,
-        url: url(302),
-        headSha: HEAD_B,
-        mergeable: 'mergeable',
-      }),
-      makePr({
-        number: 303,
-        url: url(303),
-        headSha: HEAD_A,
-        mergeable: 'unknown',
-      }),
+        ...overrides,
+      });
+    const activity = (
+      number: number,
+      overrides: Partial<DaemonSessionPrActivity> = {},
+    ): [string, DaemonSessionPrActivity] => [
+      url(number),
+      { observedAt: OBS, headSha: HEAD_A, ...overrides },
     ];
-    const activityByPrUrl = new Map<string, DaemonSessionPrActivity>([
+    const enriched = enrichGitHubPullRequestsWithActivity(
       [
-        url(301),
-        {
-          observedAt: OBS,
-          headSha: HEAD_A,
+        prAt(301),
+        prAt(302, { headSha: HEAD_B }),
+        prAt(303, { mergeable: 'unknown' }),
+      ],
+      new Map([
+        activity(301, {
           unresolvedReviewThreads: 1,
           verification: verification(
             'failed',
             HEAD_A.slice(0, 7).toUpperCase(),
           ),
-        },
-      ],
-      [
-        url(302),
-        {
-          observedAt: OBS,
-          headSha: HEAD_A,
+        }),
+        activity(302, {
           unresolvedReviewThreads: 3,
           verification: verification('failed'),
-        },
-      ],
-      [
-        url(303),
-        {
-          observedAt: OBS,
-          headSha: HEAD_A,
+        }),
+        activity(303, {
           mergeable: 'conflicting',
           verification: verification('running'),
-        },
-      ],
-    ]);
-
-    const enriched = enrichGitHubPullRequestsWithActivity(prs, activityByPrUrl);
+        }),
+      ]),
+    );
     // PR #301: matching head verification failure + unresolved threads -> attention, not ready.
+    expect(enriched[0]).toMatchObject({
+      headSha: HEAD_A,
+      unresolvedReviewThreads: 1,
+      verification: { status: 'failed' },
+    });
     expect(isPrNeedsAttention(enriched[0]!)).toBe(true);
     expect(isPrReadyToMerge(enriched[0]!)).toBe(false);
-
     // PR #302: stale-head activity pointing at HEAD_A does not poison HEAD_B.
+    expect(enriched[1]?.verification).toBeUndefined();
+    expect(enriched[1]?.unresolvedReviewThreads).toBeUndefined();
     expect(isPrNeedsAttention(enriched[1]!)).toBe(false);
     expect(isPrReadyToMerge(enriched[1]!)).toBe(true);
-
     // PR #303: fallback mergeable='conflicting' from matching-head activity + running verification.
-    expect(enriched[2]?.mergeable).toBe('conflicting');
+    expect(enriched[2]).toMatchObject({ mergeable: 'conflicting' });
     expect(isPrNeedsAttention(enriched[2]!)).toBe(true);
     expect(isPrReadyToMerge(enriched[2]!)).toBe(false);
-
     // Verification missing headSha on a PR with a known headSha is ignored fail-closed.
-    const missingVerifyHead = makePr({
-      number: 304,
-      headSha: HEAD_A,
-      mergeable: 'mergeable',
+    const missingVerifyHead = prAt(304, {
       verification: { status: 'failed' },
     });
     expect(isPrNeedsAttention(missingVerifyHead)).toBe(false);
     expect(isPrReadyToMerge(missingVerifyHead)).toBe(true);
-
     // attentionFirst ranks verification-failed + review issues above single severe, review-only, and clean PRs.
+    const failedAt = (
+      number: number,
+      updatedAt: number,
+      extra: Partial<ReturnType<typeof makePr>> = {},
+    ) =>
+      prAt(number, {
+        updatedAt,
+        verification: { status: 'failed', headSha: HEAD_A },
+        ...extra,
+      });
     const ranked = [
-      makePr({ number: 401, updatedAt: 900 }),
-      makePr({ number: 402, updatedAt: 800, unresolvedReviewThreads: 1 }),
-      makePr({
-        number: 403,
-        updatedAt: 700,
-        headSha: HEAD_A,
-        verification: { status: 'failed', headSha: HEAD_A },
-      }),
-      makePr({
-        number: 404,
-        updatedAt: 600,
-        headSha: HEAD_A,
-        unresolvedReviewThreads: 2,
-        verification: { status: 'failed', headSha: HEAD_A },
-      }),
+      prAt(401, { updatedAt: 900 }),
+      prAt(402, { updatedAt: 800, unresolvedReviewThreads: 1 }),
+      failedAt(403, 700),
+      failedAt(404, 600, { unresolvedReviewThreads: 2 }),
     ];
     expect(
       filterAndSortPullRequests(ranked, {
@@ -518,6 +505,15 @@ describe('github-prs-filter-model', () => {
     const T0 = '2026-12-19T00:00:00Z';
     const T1 = '2026-12-19T01:00:00Z';
     const T2 = '2026-12-19T02:00:00Z';
+    const verify = (
+      status: DaemonSessionPrVerification['status'],
+      updatedAt: string,
+      headSha = HEAD_A,
+    ): DaemonSessionPrVerification => ({ status, headSha, updatedAt });
+    const prAt = (
+      number: number,
+      overrides: Partial<ReturnType<typeof makePr>> = {},
+    ) => makePr({ number, url: URL(number), headSha: HEAD_A, ...overrides });
     const enrichOne = (
       pr: ReturnType<typeof makePr>,
       activity?: DaemonSessionPrActivity,
@@ -526,119 +522,65 @@ describe('github-prs-filter-model', () => {
         [pr],
         activity ? new Map([[pr.url, activity]]) : undefined,
       )[0]!;
-
-    const stalePr = makePr({
-      number: 410,
-      url: URL(410),
-      headSha: HEAD_A,
-      verification: {
-        status: 'failed' as const,
-        headSha: 'bbbbbbb',
-        updatedAt: T0,
-      },
+    const stalePr = prAt(410, {
+      verification: verify('failed', T0, 'bbbbbbb'),
     });
-
     // Activity matches current head but has no verification: stale server verification must not survive.
     const enriched = enrichOne(stalePr, {
       observedAt: OBS,
       headSha: HEAD_A,
-      checks: 'passing' as const,
-      mergeable: 'mergeable' as const,
+      checks: 'passing',
+      mergeable: 'mergeable',
     });
     expect(enriched.verification).toBeUndefined();
     expect(isPrNeedsAttention(enriched)).toBe(false);
     expect(isPrReadyToMerge(enriched)).toBe(true);
-
     // Server-provided unresolved review threads survive when activity has none.
     expect(
-      enrichOne(
-        makePr({
-          number: 413,
-          url: URL(413),
-          headSha: HEAD_A,
-          unresolvedReviewThreads: 4,
-        }),
-        { observedAt: OBS, headSha: HEAD_A, checks: 'passing' as const },
-      ).unresolvedReviewThreads,
+      enrichOne(prAt(413, { unresolvedReviewThreads: 4 }), {
+        observedAt: OBS,
+        headSha: HEAD_A,
+        checks: 'passing',
+      }).unresolvedReviewThreads,
     ).toBe(4);
-
     // Without a matching activity entry, stale server verification is still stripped.
     const [unmatched] = enrichGitHubPullRequestsWithActivity(
       [stalePr],
-      new Map([
-        [
-          URL(999),
-          { observedAt: OBS, headSha: HEAD_A, checks: 'passing' as const },
-        ],
-      ]),
+      new Map([[URL(999), { observedAt: OBS, headSha: HEAD_A }]]),
     );
     expect(unmatched?.verification).toBeUndefined();
-
     // Even with no activity map at all, stale server verification is stripped.
     expect(enrichOne(stalePr).verification).toBeUndefined();
-
     // Newer server verification beats older activity verification.
     const serverWins = enrichOne(
-      makePr({
-        number: 411,
-        url: URL(411),
-        headSha: HEAD_A,
-        verification: {
-          status: 'failed' as const,
-          headSha: HEAD_A.slice(0, 7),
-          updatedAt: T2,
-        },
+      prAt(411, {
+        verification: verify('failed', T2, HEAD_A.slice(0, 7)),
       }),
       {
         observedAt: T1,
         headSha: HEAD_A,
-        verification: {
-          status: 'passed' as const,
-          headSha: HEAD_A,
-          updatedAt: T1,
-        },
+        verification: verify('passed', T1),
       },
     );
     expect(serverWins.verification?.status).toBe('failed');
-
     // Newer activity verification beats older server verification.
     const activityWins = enrichOne(
-      makePr({
-        number: 412,
-        url: URL(412),
-        headSha: HEAD_A,
-        verification: {
-          status: 'failed' as const,
-          headSha: HEAD_A,
-          updatedAt: '2026-12-19T00:30:00Z',
-        },
+      prAt(412, {
+        verification: verify('failed', '2026-12-19T00:30:00Z'),
       }),
       {
         observedAt: T1,
         headSha: HEAD_A,
-        verification: {
-          status: 'passed' as const,
-          headSha: HEAD_A,
-          updatedAt: T1,
-        },
+        verification: verify('passed', T1),
       },
     );
     expect(activityWins.verification?.status).toBe('passed');
-
     // A stale session-cache count of 0 must not override the refreshed list's explicit 2.
-    const refreshedWin = enrichOne(
-      makePr({
-        number: 414,
-        url: URL(414),
-        headSha: HEAD_A,
-        unresolvedReviewThreads: 2,
-      }),
-      {
-        observedAt: '2026-12-19T00:01:00Z',
-        headSha: HEAD_A,
-        unresolvedReviewThreads: 0,
-      },
-    );
+    const refreshedWin = enrichOne(prAt(414, { unresolvedReviewThreads: 2 }), {
+      observedAt: '2026-12-19T00:01:00Z',
+      headSha: HEAD_A,
+      unresolvedReviewThreads: 0,
+    });
     expect(refreshedWin.unresolvedReviewThreads).toBe(2);
     expect(isPrNeedsAttention(refreshedWin)).toBe(true);
   });

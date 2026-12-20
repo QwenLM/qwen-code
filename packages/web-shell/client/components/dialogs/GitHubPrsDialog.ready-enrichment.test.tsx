@@ -83,12 +83,11 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
     const SAME_TS = '2026-12-19T00:05:00Z';
     const wirePr = (
       number: number,
-      title: string,
       headSha: string,
       extra: Partial<DaemonGitHubPullRequest> = {},
     ): DaemonGitHubPullRequest => ({
       number,
-      title,
+      title: `PR #${number}`,
       url: `https://github.com/o/r/pull/${number}`,
       author: 'alice',
       headRefName: `feat/${number}`,
@@ -102,33 +101,25 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
       ...extra,
     });
     const openPrs = [
-      wirePr(501, 'Clean merge-ready PR', HEAD_A, {
-        headRefName: 'feat/ready',
+      wirePr(501, HEAD_A, {
         updatedAt: 1_700_000_400,
       }),
-      wirePr(502, 'Conflicting PR from wire list', HEAD_B, {
-        headRefName: 'feat/conflict',
+      wirePr(502, HEAD_B, {
         mergeable: 'conflicting',
         updatedAt: 1_700_000_300,
       }),
-      wirePr(503, 'Session-linked verification failed PR', HEAD_C, {
-        headRefName: 'feat/verify-fail',
+      wirePr(503, HEAD_C, {
         updatedAt: 1_700_000_200,
       }),
-      wirePr(
-        504,
-        'Unbound PR enriched server-side from PR watch store',
-        HEAD_D,
-        {
-          headRefName: 'feat/unbound-verify-fail',
-          updatedAt: 1_700_000_100,
-          verification: {
-            status: 'failed',
-            headSha: HEAD_D.slice(0, 7),
-            updatedAt: SAME_TS,
-          },
+      wirePr(504, HEAD_D, {
+        headRefName: 'feat/unbound-verify-fail',
+        updatedAt: 1_700_000_100,
+        verification: {
+          status: 'failed',
+          headSha: HEAD_D.slice(0, 7),
+          updatedAt: SAME_TS,
         },
-      ),
+      }),
     ];
 
     workspaceGitHubPullRequests.mockImplementation(
@@ -138,14 +129,7 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
         available: true,
         pullRequests:
           query?.state === 'merged'
-            ? [
-                {
-                  ...openPrs[0]!,
-                  number: 600,
-                  title: 'Already merged PR',
-                  state: 'merged',
-                },
-              ]
+            ? [{ ...openPrs[0]!, number: 600, state: 'merged' }]
             : openPrs,
       }),
     );

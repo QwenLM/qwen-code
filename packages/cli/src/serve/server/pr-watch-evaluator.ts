@@ -11,6 +11,7 @@
 
 export const PR_WATCH_NO_CHECKS_MS = 15 * 60 * 1000;
 export const PR_WATCH_MAX_CHECK_LIST = 200;
+export const PR_WATCH_VERIFICATION_REPORTED_HEADS_CAP = 64;
 
 export type PrWatchCheckStatus =
   | 'success'
@@ -64,6 +65,8 @@ export interface PrWatchEvalState {
   verification?: PrWatchEvalVerification | null;
   /** Last head SHA for which a verification-failed event was emitted (or baselined). */
   verificationFailureReportedHeadSha?: string;
+  /** Bounded heads whose verification failure was emitted (or baselined). */
+  verificationFailureReportedHeads?: string[];
 }
 
 export interface PrWatchEvalDetail {
@@ -238,6 +241,13 @@ export function createPrWatchEvalState(
               endedWatch.verificationFailureReportedHeadSha,
           }
         : {}),
+      ...(endedWatch.verificationFailureReportedHeads !== undefined
+        ? {
+            verificationFailureReportedHeads: [
+              ...endedWatch.verificationFailureReportedHeads,
+            ],
+          }
+        : {}),
     };
     return inherited;
   }
@@ -260,13 +270,15 @@ export interface PrWatchVerificationEvaluationResult {
   change?: { kind: 'verification-failed'; headSha: string; summary?: string };
   nextVerification: PrWatchEvalVerification | null | undefined;
   nextVerificationFailureReportedHeadSha?: string;
+  nextVerificationFailureReportedHeads?: string[];
 }
 
 /**
  * Shared verification state update + event generation used by both full
  * observation evaluation and fingerprint comment-only polling. Deduplicates
- * per head SHA via `verificationFailureReportedHeadSha`, so a same-head rerun
- * (`failed -> running -> failed`) never emits twice.
+ * per head SHA via the bounded reported-heads list, so a same-head rerun
+ * (`failed -> running -> failed`) and returning to an already reported head
+ * (`A -> B -> A`) never emit twice within the retention window.
  */
 export function evaluatePrWatchVerification(input: {
   watch: Pick<
@@ -274,6 +286,7 @@ export function evaluatePrWatchVerification(input: {
     | 'headSha'
     | 'verification'
     | 'verificationFailureReportedHeadSha'
+    | 'verificationFailureReportedHeads'
     | 'checksPending'
     | 'awaitingBaseline'
   >;
@@ -282,6 +295,11 @@ export function evaluatePrWatchVerification(input: {
 }): PrWatchVerificationEvaluationResult {
   const { watch, nextHeadSha, detailVerification } = input;
   const baselineAll = watch.awaitingBaseline === 'all';
+  const reportedHeads: string[] = watch.verificationFailureReportedHeads
+    ? [...watch.verificationFailureReportedHeads]
+    : watch.verificationFailureReportedHeadSha !== undefined
+      ? [watch.verificationFailureReportedHeadSha]
+      : [];
 
   let nextVerification: PrWatchEvalVerification | null | undefined =
     watch.verification &&
@@ -305,12 +323,18 @@ export function evaluatePrWatchVerification(input: {
     nextHeadSha !== undefined &&
     verificationHeadMatches(detailVerification.headSha, nextHeadSha)
   ) {
-    const alreadyReported = verificationHeadMatches(
-      watch.verificationFailureReportedHeadSha,
-      nextHeadSha,
+    const alreadyReported = reportedHeads.some((head) =>
+      verificationHeadMatches(head, nextHeadSha),
     );
     if (!alreadyReported) {
       nextReportedHead = nextHeadSha;
+      reportedHeads.push(nextHeadSha);
+      if (reportedHeads.length > PR_WATCH_VERIFICATION_REPORTED_HEADS_CAP) {
+        reportedHeads.splice(
+          0,
+          reportedHeads.length - PR_WATCH_VERIFICATION_REPORTED_HEADS_CAP,
+        );
+      }
       if (!baselineAll || watch.checksPending === true) {
         const summary =
           typeof detailVerification.summary === 'string' &&
@@ -336,6 +360,9 @@ export function evaluatePrWatchVerification(input: {
     nextVerification,
     ...(nextReportedHead !== undefined
       ? { nextVerificationFailureReportedHeadSha: nextReportedHead }
+      : {}),
+    ...(reportedHeads.length > 0
+      ? { nextVerificationFailureReportedHeads: reportedHeads }
       : {}),
   };
 }
@@ -644,6 +671,8 @@ export function evaluatePrWatch(
   const nextVerification = verificationUpdate.nextVerification;
   const nextVerificationFailureReportedHeadSha =
     verificationUpdate.nextVerificationFailureReportedHeadSha;
+  const nextVerificationFailureReportedHeads =
+    verificationUpdate.nextVerificationFailureReportedHeads;
 
   // 8. Baseline exit & `checksPending` calculation.
   // Only a read that cannot be trusted to show checks leaves the baseline open.
@@ -692,6 +721,13 @@ export function evaluatePrWatch(
       ? {
           verificationFailureReportedHeadSha:
             nextVerificationFailureReportedHeadSha,
+        }
+      : {}),
+    ...(nextVerificationFailureReportedHeads !== undefined
+      ? {
+          verificationFailureReportedHeads: [
+            ...nextVerificationFailureReportedHeads,
+          ],
         }
       : {}),
   };

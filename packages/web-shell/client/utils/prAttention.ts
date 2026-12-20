@@ -48,10 +48,51 @@ export function hasFailingVerificationForHead(
   );
 }
 
+function parseTimestamp(value: string | undefined): number {
+  const ms = Date.parse(value ?? '');
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function activityFreshnessMs(activity: DaemonSessionPrActivity): number {
+  const observed = parseTimestamp(activity.observedAt);
+  const comments = parseTimestamp(activity.commentsObservedAt);
+  if (!Number.isFinite(observed) && !Number.isFinite(comments)) return NaN;
+  return Math.max(
+    Number.isFinite(observed) ? observed : -Infinity,
+    Number.isFinite(comments) ? comments : -Infinity,
+  );
+}
+
+function pickFresherVerification(
+  left: DaemonSessionPrVerification | undefined,
+  right: DaemonSessionPrVerification | undefined,
+  headSha: string | undefined,
+): DaemonSessionPrVerification | undefined {
+  if (!left) return right;
+  if (!right) return left;
+  if (headSha) {
+    const leftMatches = matchesHexShaPrefix(left.headSha, headSha);
+    const rightMatches = matchesHexShaPrefix(right.headSha, headSha);
+    if (leftMatches !== rightMatches) return leftMatches ? left : right;
+  }
+  const leftMs = parseTimestamp(left.updatedAt);
+  const rightMs = parseTimestamp(right.updatedAt);
+  if (Number.isFinite(leftMs) || Number.isFinite(rightMs)) {
+    if (!Number.isFinite(leftMs)) return right;
+    if (!Number.isFinite(rightMs)) return left;
+    if (rightMs > leftMs) return right;
+    if (leftMs > rightMs) return left;
+  }
+  if (right.status === 'failed' && left.status !== 'failed') return right;
+  return left;
+}
+
 /**
  * Merge two PR activity snapshots when they describe the same HEAD (or one
  * side omits HEAD): defined fields on the newer snapshot take precedence while
- * missing fields from the other snapshot are preserved.
+ * missing fields from the other snapshot are preserved. Verification is
+ * chosen by its own `updatedAt`, an explicit `reviewDecision: null` clears a
+ * stale cached approval on tie, and differing HEADs keep the newer snapshot.
  */
 export function mergeSameHeadPrActivity(
   primary: DaemonSessionPrActivity | undefined,
@@ -59,25 +100,71 @@ export function mergeSameHeadPrActivity(
 ): DaemonSessionPrActivity | undefined {
   if (!primary) return fallback;
   if (!fallback) return primary;
+  const primaryMs = activityFreshnessMs(primary);
+  const fallbackMs = activityFreshnessMs(fallback);
+  const comparable = Number.isFinite(primaryMs) && Number.isFinite(fallbackMs);
   if (
     primary.headSha &&
     fallback.headSha &&
     !matchesHexShaPrefix(primary.headSha, fallback.headSha)
   ) {
+    if (comparable && fallbackMs > primaryMs) return fallback;
+    if (!Number.isFinite(primaryMs) && Number.isFinite(fallbackMs)) {
+      return fallback;
+    }
     return primary;
   }
-  const primaryTs = Date.parse(primary.observedAt ?? '');
-  const fallbackTs = Date.parse(fallback.observedAt ?? '');
-  const preferPrimary =
-    !Number.isFinite(primaryTs) ||
-    !Number.isFinite(fallbackTs) ||
-    primaryTs >= fallbackTs;
+  const preferPrimary = !comparable || primaryMs >= fallbackMs;
   const base = preferPrimary ? fallback : primary;
   const overlay = preferPrimary ? primary : fallback;
   const overlayDefined = Object.fromEntries(
     Object.entries(overlay).filter(([, value]) => value !== undefined),
   ) as Partial<DaemonSessionPrActivity>;
-  return { ...base, ...overlayDefined };
+  const merged: DaemonSessionPrActivity = { ...base, ...overlayDefined };
+  if (
+    (!comparable || primaryMs === fallbackMs) &&
+    (primary.reviewDecision === null || fallback.reviewDecision === null)
+  ) {
+    merged.reviewDecision = null;
+  }
+  const verification = pickFresherVerification(
+    primary.verification,
+    fallback.verification,
+    merged.headSha,
+  );
+  if (verification !== undefined) {
+    merged.verification = verification;
+  } else {
+    delete merged.verification;
+  }
+  return merged;
+}
+
+/**
+ * Resolve the freshest activity across several snapshots (e.g. watch row
+ * session cache, fresh `/pr-links` bindings, and catalog sessions). Equal
+ * timestamps prefer earlier arguments.
+ */
+export function mergePrActivitySnapshots(
+  snapshots: ReadonlyArray<DaemonSessionPrActivity | undefined>,
+): DaemonSessionPrActivity | undefined {
+  const present = snapshots.filter(
+    (snapshot): snapshot is DaemonSessionPrActivity => snapshot !== undefined,
+  );
+  if (present.length === 0) return undefined;
+  const sorted = [...present].sort((a, b) => {
+    const aMs = activityFreshnessMs(a);
+    const bMs = activityFreshnessMs(b);
+    if (!Number.isFinite(aMs) && !Number.isFinite(bMs)) return 0;
+    if (!Number.isFinite(aMs)) return -1;
+    if (!Number.isFinite(bMs)) return 1;
+    return aMs - bMs;
+  });
+  let merged: DaemonSessionPrActivity | undefined;
+  for (const snapshot of sorted) {
+    merged = mergeSameHeadPrActivity(merged, snapshot);
+  }
+  return merged;
 }
 
 const STORAGE_KEY = 'qwen.webShell.prAttentionAck.v1';

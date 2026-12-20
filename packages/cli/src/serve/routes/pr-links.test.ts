@@ -79,21 +79,21 @@ it('restores an omitted zero only for a current thread sample', () => {
   expect(count(undefined, 3)).toBeUndefined();
 });
 
-it('forwards headSha and verification in safePrLink activity when present', () => {
+it('forwards headSha, verification, and cleared review decisions in safePrLink activity', () => {
   const headSha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const at = '2026-12-19T00:05:00.000Z';
   const verification = {
     status: 'failed' as const,
     reason: 'findings' as const,
     headSha: 'a1b2c3d',
-    updatedAt: '2026-12-19T00:05:00.000Z',
+    updatedAt: at,
   };
-  const observedAt = '2026-12-19T00:05:00.000Z';
   const link = safePrLink(task.sessionId, {
     number: 42,
     url: 'https://github.com/o/r/pull/42',
     activity: {
-      observedAt,
-      commentsObservedAt: observedAt,
+      observedAt: at,
+      commentsObservedAt: at,
       headSha,
       isDraft: false,
       mergeStateStatus: 'clean',
@@ -108,12 +108,18 @@ it('forwards headSha and verification in safePrLink activity when present', () =
     isDraft: false,
     mergeStateStatus: 'clean',
     reviewDecision: 'approved',
-    commentsObservedAt: observedAt,
+    commentsObservedAt: at,
     checks: 'passing',
     mergeable: 'mergeable',
     unresolvedReviewThreads: 0,
     verification,
   });
+  const cleared = safePrLink(task.sessionId, {
+    number: 42,
+    url: 'https://github.com/o/r/pull/42',
+    activity: { observedAt: at, checks: 'passing' },
+  });
+  expect(cleared?.activity?.reviewDecision).toBeNull();
 });
 
 describe('Verify-only links', () => {

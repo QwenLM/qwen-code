@@ -61,10 +61,11 @@ function makeTarget(
 }
 
 function makeMergeInfo(
+  prNumber: number,
   overrides: Partial<DaemonSessionPrMergeInfo> = {},
 ): DaemonSessionPrMergeInfo {
   return {
-    prNumber: 101,
+    prNumber,
     title: 'Ready PR',
     state: 'open',
     isDraft: false,
@@ -141,13 +142,13 @@ describe('watch-fleet-batch-merge', () => {
       getMergeInfo: vi.fn(async (target) => {
         events.push(`info:${target.prNumber}`);
         if (target.prNumber === 101) {
-          return makeMergeInfo({ prNumber: 101, headSha: HEAD_1 });
+          return makeMergeInfo(101, { headSha: HEAD_1 });
         }
         if (target.prNumber === 102) {
           // Stale HEAD SHA mismatch -> fail closed without calling merge.
-          return makeMergeInfo({ prNumber: 102, headSha: HEAD_3 });
+          return makeMergeInfo(102, { headSha: HEAD_3 });
         }
-        return makeMergeInfo({ prNumber: 103, headSha: HEAD_3 });
+        return makeMergeInfo(103, { headSha: HEAD_3 });
       }),
       merge: vi.fn(async (target, opts) => {
         events.push(`merge:${target.prNumber}:${opts.method}`);
@@ -216,10 +217,7 @@ describe('watch-fleet-batch-merge', () => {
     );
     const client = makeClient({
       getMergeInfo: vi.fn(async (target) =>
-        makeMergeInfo({
-          prNumber: target.prNumber,
-          ...byNumber.get(target.prNumber),
-        }),
+        makeMergeInfo(target.prNumber, { ...byNumber.get(target.prNumber) }),
       ),
     });
 
@@ -241,15 +239,13 @@ describe('watch-fleet-batch-merge', () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async (target) => {
         if (target.prNumber === 301) {
-          return makeMergeInfo({
-            prNumber: 301,
+          return makeMergeInfo(301, {
             mergeStateStatus: 'blocked',
             autoMergeAllowed: true,
           });
         }
         // Clean merge-info but GitHub rejects merge due to protected branch.
-        return makeMergeInfo({
-          prNumber: 302,
+        return makeMergeInfo(302, {
           mergeStateStatus: 'clean',
           autoMergeAllowed: true,
         });
@@ -285,8 +281,7 @@ describe('watch-fleet-batch-merge', () => {
   it('recognizes existing autoMergeRequest without calling enableAutoMerge again', async () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async () =>
-        makeMergeInfo({
-          prNumber: 303,
+        makeMergeInfo(303, {
           mergeStateStatus: 'blocked',
           autoMergeAllowed: true,
           autoMergeRequest: {
@@ -315,17 +310,13 @@ describe('watch-fleet-batch-merge', () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async (target) => {
         if (target.prNumber === 401) {
-          return makeMergeInfo({ prNumber: 401, headSha: HEAD_1 });
+          return makeMergeInfo(401, { headSha: HEAD_1 });
         }
-        return makeMergeInfo({ prNumber: target.prNumber, headSha: HEAD_2 });
+        return makeMergeInfo(target.prNumber, { headSha: HEAD_2 });
       }),
       merge: vi.fn(async (target, opts) => {
         if (target.prNumber === 401) controller.abort();
-        return {
-          merged: true,
-          method: opts.method,
-          message: 'Merged',
-        };
+        return { merged: true, method: opts.method, message: 'Merged' };
       }),
     });
 
@@ -346,9 +337,8 @@ describe('watch-fleet-batch-merge', () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async (target) =>
         target.prNumber === 501
-          ? makeMergeInfo({ prNumber: 501, headSha: HEAD_1 })
-          : makeMergeInfo({
-              prNumber: 502,
+          ? makeMergeInfo(501, { headSha: HEAD_1 })
+          : makeMergeInfo(502, {
               headSha: HEAD_2,
               mergeStateStatus: 'blocked',
               autoMergeAllowed: true,
@@ -381,7 +371,7 @@ describe('watch-fleet-batch-merge', () => {
   it('forwards target.repo selector in createWorkspaceBatchMergeClient for getMergeInfo, merge, and enableAutoMerge', async () => {
     const workspaceJsonRequest = vi.fn(async (_ws: string, path: string) => {
       if (path.includes('/merge-info')) {
-        return makeMergeInfo({ prNumber: 77, headSha: HEAD_1 });
+        return makeMergeInfo(77, { headSha: HEAD_1 });
       }
       if (path.includes('/auto-merge')) {
         return { autoMergeEnabled: true, method: 'squash' };
@@ -426,28 +416,6 @@ describe('watch-fleet-batch-merge', () => {
       expectedHeadSha: HEAD_1,
       repo: 'fork/widgets',
     };
-    expect(workspaceJsonRequest).toHaveBeenNthCalledWith(
-      1,
-      ws,
-      '/github/prs/77/merge-info?repo=fork%2Fwidgets',
-      route.info,
-      expect.objectContaining({ mode: 'rest' }),
-    );
-    expect(workspaceJsonRequest).toHaveBeenNthCalledWith(
-      2,
-      ws,
-      '/github/prs/77/merge?repo=fork%2Fwidgets',
-      route.merge,
-      expect.objectContaining({ method: 'POST', body }),
-    );
-    expect(workspaceJsonRequest).toHaveBeenNthCalledWith(
-      3,
-      ws,
-      '/github/prs/77/auto-merge?repo=fork%2Fwidgets',
-      route.auto,
-      expect.objectContaining({ method: 'POST', body }),
-    );
-
     // GHES target preserves non-github.com host from prKey even when target.repo is owner/repo.
     await batchClient.getMergeInfo({
       prKey: 'ghe.example/fork/widgets#78',
@@ -464,6 +432,32 @@ describe('watch-fleet-batch-merge', () => {
       route.info,
       expect.objectContaining({ mode: 'rest' }),
     );
+    expect(workspaceJsonRequest.mock.calls as unknown[]).toEqual([
+      [
+        ws,
+        '/github/prs/77/merge-info?repo=fork%2Fwidgets',
+        route.info,
+        expect.objectContaining({ mode: 'rest' }),
+      ],
+      [
+        ws,
+        '/github/prs/77/merge?repo=fork%2Fwidgets',
+        route.merge,
+        expect.objectContaining({ method: 'POST', body }),
+      ],
+      [
+        ws,
+        '/github/prs/77/auto-merge?repo=fork%2Fwidgets',
+        route.auto,
+        expect.objectContaining({ method: 'POST', body }),
+      ],
+      [
+        ws,
+        '/github/prs/78/merge-info?repo=ghe.example%2Ffork%2Fwidgets',
+        route.info,
+        expect.objectContaining({ mode: 'rest' }),
+      ],
+    ]);
   });
 
   it('refuses Auto-Merge fallback when repo disallows it or merge error is non-fallback-eligible', async () => {
@@ -480,15 +474,13 @@ describe('watch-fleet-batch-merge', () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async (target) => {
         if (target.prNumber === 600) {
-          return makeMergeInfo({
-            prNumber: 600,
+          return makeMergeInfo(600, {
             headSha: HEAD_1,
             mergeStateStatus: 'blocked',
             autoMergeAllowed: false,
           });
         }
-        return makeMergeInfo({
-          prNumber: target.prNumber,
+        return makeMergeInfo(target.prNumber, {
           headSha: HEAD_1,
           mergeStateStatus: 'clean',
           autoMergeAllowed: true,
@@ -517,8 +509,7 @@ describe('watch-fleet-batch-merge', () => {
   it('enables Auto-Merge fallback for a blocked-only merge error message', async () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async () =>
-        makeMergeInfo({
-          prNumber: 620,
+        makeMergeInfo(620, {
           headSha: HEAD_1,
           mergeStateStatus: 'clean',
           autoMergeAllowed: true,
@@ -548,13 +539,12 @@ describe('watch-fleet-batch-merge', () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async (target) => {
         if (target.prNumber === 701) {
-          return makeMergeInfo({ prNumber: 701, mergeable: undefined });
+          return makeMergeInfo(701, { mergeable: undefined });
         }
         if (target.prNumber === 702) {
-          return makeMergeInfo({ prNumber: 702, mergeStateStatus: undefined });
+          return makeMergeInfo(702, { mergeStateStatus: undefined });
         }
-        return makeMergeInfo({
-          prNumber: target.prNumber,
+        return makeMergeInfo(target.prNumber, {
           mergeStateStatus: 'has_hooks',
         });
       }),
@@ -586,7 +576,7 @@ describe('watch-fleet-batch-merge', () => {
   it('re-checks live blocking reasons before direct merge and Auto-Merge writes', async () => {
     let directCalls = 0;
     const directClient = makeClient({
-      getMergeInfo: vi.fn(async () => makeMergeInfo({ prNumber: 711 })),
+      getMergeInfo: vi.fn(async () => makeMergeInfo(711)),
       merge: vi.fn(),
     });
     const directSummary = await runWatchFleetBatchMerge(
@@ -607,7 +597,7 @@ describe('watch-fleet-batch-merge', () => {
     let autoCalls = 0;
     const autoClient = makeClient({
       getMergeInfo: vi.fn(async () =>
-        makeMergeInfo({ prNumber: 712, mergeStateStatus: 'blocked' }),
+        makeMergeInfo(712, { mergeStateStatus: 'blocked' }),
       ),
       merge: vi.fn(),
     });

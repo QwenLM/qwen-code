@@ -74,30 +74,26 @@ describe('createServeApp managed-local GitHub PR enrichment wiring', () => {
       baseDir: dataDirectory,
       scopeKey: 'managed-local',
     });
-    await writePrWatchState(
-      scopedDir,
-      { host: 'github.com', repo: 'o/r', number: 603 },
-      {
-        pr: { host: 'github.com', repo: 'o/r', number: 603 },
-        observedAt: '2026-12-20T00:05:00.000Z',
-        commentsObservedAt: '2026-12-20T00:05:00.000Z',
-        headSha: HEAD_A,
-        unresolvedReviewThreads: 2,
-        verification: {
-          status: 'failed',
-          reason: 'findings',
-          headSha: HEAD_A.slice(0, 7),
-          updatedAt: '2026-12-20T00:05:00.000Z',
-        },
+    const id = { host: 'github.com', repo: 'o/r', number: 603 };
+    await writePrWatchState(scopedDir, id, {
+      pr: id,
+      observedAt: '2026-12-20T00:05:00.000Z',
+      commentsObservedAt: '2026-12-20T00:05:00.000Z',
+      headSha: HEAD_A,
+      unresolvedReviewThreads: 2,
+      verification: {
+        status: 'failed',
+        reason: 'findings',
+        headSha: HEAD_A.slice(0, 7),
+        updatedAt: '2026-12-20T00:05:00.000Z',
       },
-    );
+    });
     const pr: GitHubPullRequest = {
       number: 603,
       title: 'Managed-local unbound PR',
       url: 'https://github.com/o/r/pull/603',
       author: 'alice',
       headRefName: 'feat/managed-unbound',
-      baseRefName: 'main',
       headSha: HEAD_A,
       mergeable: 'mergeable',
       state: 'open',
@@ -141,10 +137,7 @@ describe('createServeApp managed-local GitHub PR enrichment wiring', () => {
       expect(res.body.pullRequests[0]).toMatchObject({
         number: 603,
         unresolvedReviewThreads: 2,
-        verification: expect.objectContaining({
-          status: 'failed',
-          reason: 'findings',
-        }),
+        verification: { status: 'failed', reason: 'findings' },
       });
     } finally {
       await getServeAppLifecycle(app).close();

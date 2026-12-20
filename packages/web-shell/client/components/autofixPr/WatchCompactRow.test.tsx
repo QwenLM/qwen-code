@@ -559,6 +559,11 @@ describe('WatchCompactRow', () => {
   it('shows Verification failed in collapsed meta for watch and link-only rows with current-head failure', async () => {
     const head = 'a'.repeat(40);
     const observedAt = '2026-12-19T00:00:00Z';
+    const verification = {
+      status: 'failed' as const,
+      headSha: head.slice(0, 7),
+      updatedAt: observedAt,
+    };
     await render(
       <WatchCompactRow
         kind="watch"
@@ -570,9 +575,8 @@ describe('WatchCompactRow', () => {
             checks: 'passing',
             reviewDecision: 'approved',
             verification: {
-              status: 'failed',
-              headSha: head.slice(0, 7).toUpperCase(),
-              updatedAt: observedAt,
+              ...verification,
+              headSha: verification.headSha.toUpperCase(),
             },
           },
         })}
@@ -581,25 +585,19 @@ describe('WatchCompactRow', () => {
     expect(details()).toBeNull();
     expect(row()?.textContent).toContain('Verification failed');
 
+    const baseLink = makeLinkGroup().links[0]!;
     const group: WatchCompactRowLinkGroup = {
       ...makeLinkGroup(),
       links: [
         {
-          url: 'https://github.com/o/r/pull/4',
-          kind: 'binding',
+          ...baseLink,
           role: 'fix',
-          sessionId: 'link-session',
-          cwd: '/w/linked',
           activity: {
             observedAt,
             headSha: head,
             checks: 'passing',
             mergeable: 'mergeable',
-            verification: {
-              status: 'failed',
-              headSha: head.slice(0, 7),
-              updatedAt: observedAt,
-            },
+            verification,
           },
         },
       ],

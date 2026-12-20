@@ -70,7 +70,7 @@ export interface DaemonSessionPrActivity {
   failingChecksTotal?: number;
   pendingChecks?: string[];
   pendingChecksTotal?: number;
-  reviewDecision?: DaemonSessionPrReviewDecision;
+  reviewDecision?: DaemonSessionPrReviewDecision | null;
   approvedBy?: string[];
   approvedByTotal?: number;
   latestComment?: DaemonSessionPrCommentActivity;

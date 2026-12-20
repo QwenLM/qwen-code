@@ -768,6 +768,14 @@ describe('pr-watch-evaluator', () => {
       expect(newHeadFailed.changes).toEqual([
         { kind: 'verification-failed', headSha: HEAD_B },
       ]);
+
+      // Returning to an earlier reported head after another head stays silent.
+      const backToA = evaluatePrWatch(
+        newHeadFailed.next,
+        detail(HEAD_A, { status: 'failed', headSha: HEAD_A }),
+        START_MS + 40_000,
+      );
+      expect(backToA.changes).toEqual([]);
     });
 
     it('ignores stale-head verification failures and baselines pre-existing failures silently', () => {

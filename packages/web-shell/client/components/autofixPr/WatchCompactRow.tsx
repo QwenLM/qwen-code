@@ -148,7 +148,7 @@ type Translate = ReturnType<typeof useI18n>['t'];
 
 function activityLabel(
   labels: Record<string, string>,
-  value: string | undefined,
+  value: string | null | undefined,
   t: Translate,
 ): string | undefined {
   if (!value) return undefined;
