@@ -200,6 +200,7 @@ vi.mock('../voice/voice-transcriber.js', async (importOriginal) => ({
   transcribeVoiceAudio: mocks.transcribe,
   resolveVoiceStreamConfig: mocks.streamConfig,
   assertVoiceBaseUrlNetworkAllowed: mocks.networkAllowed,
+  resolveVoiceBaseUrlNetworkAllowed: mocks.networkAllowed,
 }));
 vi.mock('../voice/voice-refine.js', () => ({
   refineVoiceTranscript: mocks.refine,
@@ -673,8 +674,9 @@ describe('OpenTUI voice input through the real shell and composer', () => {
       baseUrl: 'https://owned.invalid',
       model: 'qwen3-asr-flash-realtime',
     };
+    const pinnedLookup = vi.fn();
     mocks.streamConfig.mockReturnValue(streamConfig);
-    mocks.networkAllowed.mockResolvedValue(undefined);
+    mocks.networkAllowed.mockResolvedValue(pinnedLookup);
     mocks.stream.mockImplementation(
       async (_config, supplied: VoiceStreamCallbacks) => {
         callbacks = supplied;
@@ -699,6 +701,11 @@ describe('OpenTUI voice input through the real shell and composer', () => {
       voiceModel: 'qwen3-asr-flash-realtime',
     });
     expect(mocks.networkAllowed).toHaveBeenCalledWith(streamConfig);
+    expect(mocks.stream).toHaveBeenCalledWith(
+      streamConfig,
+      expect.objectContaining({ onInterim: expect.any(Function) }),
+      { lookup: pinnedLookup },
+    );
     expect(callbacks?.onInterim).toBeTypeOf('function');
     await act(async () => callbacks!.onInterim!('INTERIM_甲🙂\x1b[31m'));
     expect(screen.getByText('INTERIM_甲🙂\\u001b[31m')).toBeTruthy();

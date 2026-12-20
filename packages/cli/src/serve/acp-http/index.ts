@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import type { IncomingMessage } from 'node:http';
 import { TLSSocket } from 'node:tls';
 import type { Duplex } from 'node:stream';
@@ -548,6 +549,7 @@ export interface MountAcpHttpOptions {
   ) => void;
   liveSessionIsolation?: LiveSessionIsolation;
   standaloneSessionService?: LegacyStandaloneSessionRestorer;
+  executionSandbox?: ExecutionSandboxSettings;
 }
 
 /**
@@ -946,6 +948,7 @@ export function mountAcpHttp(
     undefined,
     (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) !== undefined,
     opts.workspaceRegistry,
+    opts.executionSandbox,
   );
   dispatcherRef.current = dispatcher;
 
@@ -1474,6 +1477,7 @@ export function mountAcpHttp(
         : undefined,
       (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) === rt,
       opts.workspaceRegistry,
+      opts.executionSandbox,
     );
     secondaryDispatcherRef.current = secondaryDispatcher;
     return {

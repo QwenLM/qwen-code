@@ -698,6 +698,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_pr_merge: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request merge or auto-merge actions',
   ),
+  session_pr_unbind: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request unbinding',
+  ),
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',
   ),
@@ -911,9 +914,11 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'RUNTIME_SKILL_IMPORT',
   'SESSION_ACTIVITY',
   'SESSION_ACTIVITY_STATS',
+  'SESSION_COMPONENT_TIMINGS',
   'SESSION_CONTEXT_COMPRESSION',
   'SESSION_RECOVERY_QUERY',
   'SESSION_RECOVERY_RECHECK',
+  'SESSION_TURN_TIMELINE',
   'SESSION_WORKTREE',
   'SIDE_QUERY_CANCEL',
   'SIDE_QUERY_CONTEXT',

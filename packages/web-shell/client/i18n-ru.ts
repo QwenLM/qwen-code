@@ -130,4 +130,6 @@ export const RU: Messages = {
   ...EVENT_INBOX_MESSAGES_RU,
   ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `Открыть пул-реквест #${v?.number ?? ''} на GitHub`,
 };

@@ -729,6 +729,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // enable auto-merge (`POST .../prs/:number/auto-merge`), and disable
   // auto-merge (`POST .../prs/:number/auto-merge/disable`).
   session_pr_merge: { since: 'v1' },
+  // Explicit removal of a bound pull request via `unbindPr` on the session
+  // metadata PATCH routes and ACP `_qwen/session/update_metadata`. Clients
+  // gate unbind UI and `/pr` unbind commands on this tag so older daemons
+  // never receive a silent no-op request.
+  session_pr_unbind: { since: 'v1' },
   // Worktree-backed session create/load responses are durably persisted and
   // carry per-response `persisted-v1` attestation.
   session_worktree_persistence_v1: { since: 'v1' },

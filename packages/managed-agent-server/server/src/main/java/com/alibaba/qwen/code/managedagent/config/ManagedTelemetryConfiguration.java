@@ -95,9 +95,20 @@ public class ManagedTelemetryConfiguration {
             Pattern.compile("^/internal/managed-channels/v1/channels/[^/]+/deliveries:claim$");
 
     @Bean
+    @ConditionalOnMissingBean(SessionComponentTimingCollector.class)
+    public SessionComponentTimingCollector sessionComponentTimingCollector() {
+        return new SessionComponentTimingCollector();
+    }
+
+    @Bean
     @ConditionalOnMissingBean(ManagedTracer.class)
-    public ManagedTracer noopManagedTracer() {
-        return ManagedTracer.NOOP;
+    public ManagedTracer noopManagedTracer(
+            ObjectProvider<ManagedAgentProperties> propertiesProvider,
+            SessionComponentTimingCollector collector) {
+        ManagedAgentProperties properties = propertiesProvider.getIfAvailable();
+        return properties != null && properties.getTelemetry().isSessionComponentTimingsEnabled()
+                ? new ComponentTimingTracer(ManagedTracer.NOOP, collector)
+                : ManagedTracer.NOOP;
     }
 
     @Bean
@@ -209,8 +220,15 @@ public class ManagedTelemetryConfiguration {
 
         @Bean
         @ConditionalOnMissingBean(ManagedTracer.class)
-        ManagedTracer managedTracer(OpenTelemetry openTelemetry, ManagedAgentProperties properties) {
-            return new OtelManagedTracer(openTelemetry, properties.getTelemetry().isInboundForceSampled());
+        ManagedTracer managedTracer(
+                OpenTelemetry openTelemetry,
+                ManagedAgentProperties properties,
+                SessionComponentTimingCollector collector) {
+            ManagedTracer otel = new OtelManagedTracer(
+                    openTelemetry, properties.getTelemetry().isInboundForceSampled());
+            return properties.getTelemetry().isSessionComponentTimingsEnabled()
+                    ? new ComponentTimingTracer(otel, collector)
+                    : otel;
         }
     }
 
@@ -448,6 +466,7 @@ public class ManagedTelemetryConfiguration {
                 || path.startsWith("/actuator/health/")
                 || path.equals("/actuator/info")
                 || path.equals("/internal/managed-harness-work/v1/poll")
+                || path.equals("/internal/managed-ops/v1/status")
                 || path.endsWith("/heartbeat")
                 || path.equals(RuntimeBrokerHttpController.ROUTE_PREFIX)
                 || path.startsWith(RuntimeBrokerHttpController.ROUTE_PREFIX + "/")

@@ -355,41 +355,44 @@ export class ManagedWecomAdapter {
     );
     await this.driver.resubmitPending(this.state);
     await this.driver.reportOrphanedOutbound(this.state);
-    await this.driver.pullOutbox<string>(this.state, {
-      canClaim: () => this.deps.isConnected(),
-      resolveTarget: (delivery) => {
-        const context =
-          delivery.replyContext as Partial<WecomReplyContext> | null;
-        const chatId = context?.chatId;
-        if (
-          !chatId ||
-          !isManagedSenderAllowed(this.policy, context?.senderId ?? '')
-        ) {
-          return { ok: false };
-        }
-        return { ok: true, target: chatId };
+    await this.driver.pullOutbox<string, { readonly messageId: string }>(
+      this.state,
+      {
+        canClaim: () => this.deps.isConnected(),
+        resolveTarget: (delivery) => {
+          const context =
+            delivery.replyContext as Partial<WecomReplyContext> | null;
+          const chatId = context?.chatId;
+          if (
+            !chatId ||
+            !isManagedSenderAllowed(this.policy, context?.senderId ?? '')
+          ) {
+            return { ok: false };
+          }
+          return { ok: true, target: chatId };
+        },
+        prepareSegment: () => ({ messageId: randomUUID() }),
+        sendSegment: async (_delivery, segment, chatId, prepared) => {
+          try {
+            await this.deps.sendMessage(chatId, segment.text);
+            return {
+              outcome: 'accepted',
+              ordinal: segment.ordinal,
+              providerMessageId: prepared.messageId,
+              acceptedAt: (this.deps.now ?? Date.now)(),
+            };
+          } catch {
+            // The aibot send path has no verified errcode retryability table, so
+            // every send failure — socket failure, ack timeout, queue overflow or a
+            // non-zero-errcode receipt frame — classifies as unknown: re-drivable,
+            // never a claimed definitive refusal that could settle a rate-limited
+            // segment's whole delivery rejected. A verified errcode table is a
+            // follow-up (design decision 4).
+            return { outcome: 'unknown' };
+          }
+        },
       },
-      prepareSegment: () => ({ messageId: randomUUID() }),
-      sendSegment: async (_delivery, segment, chatId, prepared) => {
-        try {
-          await this.deps.sendMessage(chatId, segment.text);
-          return {
-            outcome: 'accepted',
-            ordinal: segment.ordinal,
-            providerMessageId: prepared.messageId,
-            acceptedAt: (this.deps.now ?? Date.now)(),
-          };
-        } catch {
-          // The aibot send path has no verified errcode retryability table, so
-          // every send failure — socket failure, ack timeout, queue overflow or a
-          // non-zero-errcode receipt frame — classifies as unknown: re-drivable,
-          // never a claimed definitive refusal that could settle a rate-limited
-          // segment's whole delivery rejected. A verified errcode table is a
-          // follow-up (design decision 4).
-          return { outcome: 'unknown' };
-        }
-      },
-    });
+    );
   }
 
   // The SDK pushes each frame once and never redelivers it, so there is no ack to
