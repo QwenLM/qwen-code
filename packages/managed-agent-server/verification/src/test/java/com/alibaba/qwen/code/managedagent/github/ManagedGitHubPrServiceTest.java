@@ -252,6 +252,58 @@ class ManagedGitHubPrServiceTest {
     }
 
     @Test
+    void bindByNumberRejectsMalformedWorkerPayloadWithoutPersisting() {
+        service.setWorkspaceCredential(TENANT, ACTOR, WORKSPACE, "ghp_bind_tok", null, false);
+        List<Map<String, Object>> malformed = List.of(
+                Map.of("url", "https://github.com/org/repo/pull/321", "state", "open"),
+                Map.<String, Object>of(
+                        "number", "321", "url", "https://github.com/org/repo/pull/321", "state", "open"),
+                Map.of("number", 321, "state", "open"),
+                Map.of("number", 321, "url", "https://github.com/org/repo/pull/999", "state", "open"),
+                Map.of("number", 321, "url", "file:///tmp/pull/321", "state", "open"));
+        for (Map<String, Object> pr : malformed) {
+            when(executor.execute(eq(TENANT), eq(ACTOR), eq(SESSION), isNull(), isNull(), any()))
+                    .thenReturn(Map.of("protocolVersion", 1, "kind", "ok", "pr", pr));
+            assertThatThrownBy(() -> service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                    SESSION, "#321", null, null, null, null, null, null, null)))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .satisfies(err -> {
+                        var ex = (ManagedAgentException) err;
+                        assertThat(ex.getStatus()).isEqualTo(404);
+                        assertThat(ex.getCode()).isEqualTo("pr_not_found");
+                    });
+        }
+        assertThat(prStore.findSessionPrs(TENANT, SESSION)).isEmpty();
+    }
+
+    @Test
+    void refreshIgnoresMalformedOrMismatchedWorkerUrlAndKeepsCanonicalBinding() {
+        service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/repo/pull/42",
+                null, null, "open", null, null, null, "author"));
+        service.setWorkspaceCredential(TENANT, ACTOR, WORKSPACE, "ghp_refresh_tok", null, false);
+        for (String workerUrl : List.of(
+                "https://github.com/org/repo/pull/99",
+                "file:///tmp/pull/42",
+                "javascript:alert(1)")) {
+            when(executor.execute(eq(TENANT), eq(ACTOR), eq(null), eq(WORKSPACE), eq("."), any()))
+                    .thenReturn(Map.of(
+                            "protocolVersion", 1,
+                            "kind", "ok",
+                            "results", List.of(Map.of(
+                                    "requestedUrl", "https://github.com/org/repo/pull/42",
+                                    "url", workerUrl,
+                                    "kind", "ok",
+                                    "state", "merged"))));
+            var refreshed = service.refreshSessionPrs(TENANT, ACTOR, SESSION);
+            WebShellSessionPr pr = refreshed.prs().getFirst();
+            assertThat(pr.number()).isEqualTo(42);
+            assertThat(pr.url()).isEqualTo("https://github.com/org/repo/pull/42");
+            assertThat(pr.state()).isEqualTo("merged");
+        }
+    }
+
+    @Test
     void internalAutoCaptureAuthorizesWriterInsideWriteTransactionAndBlocksStaleWriter() {
         AtomicReference<Boolean> txActiveDuringAuthorize = new AtomicReference<>(false);
         org.mockito.Mockito.doAnswer(inv -> {

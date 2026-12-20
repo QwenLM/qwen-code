@@ -54,6 +54,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     private final TransactionTemplate readTransaction;
     private final ObjectMapper mapper;
     private final Semaphore reads = new Semaphore(4);
+    private final Semaphore githubReads = new Semaphore(2);
 
     public WorkspaceFileStore(JdbcManagedWorkspaceRegistry registry, WorkspaceStorageGuard guard,
             SshWorkspaceFiles ssh, ManagedAgentSettings properties, @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
@@ -198,8 +199,8 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
     public Map<String, Object> github(String tenant, String actor, Locator locator, Map<String, Object> github) {
         boolean allowWorkspaceReader = locator.sessionId() == null;
         Scope before = readScope(tenant, actor, locator, allowWorkspaceReader);
-        if (!reads.tryAcquire()) {
-            throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
+        if (!githubReads.tryAcquire()) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "GitHub access is busy; try again.");
         }
         try {
             Map<String, Object> result;
@@ -226,7 +227,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor {
             return mapper.convertValue(contents,
                     mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
         } finally {
-            reads.release();
+            githubReads.release();
         }
     }
 

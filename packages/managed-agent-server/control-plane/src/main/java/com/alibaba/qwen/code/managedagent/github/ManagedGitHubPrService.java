@@ -160,8 +160,13 @@ public class ManagedGitHubPrService {
                     throw new ManagedAgentException(404, "pr_not_found",
                             "Could not resolve pull request reference.");
                 }
-                int number = ((Number) prMap.get("number")).intValue();
-                String url = String.valueOf(prMap.get("url"));
+                ParsedPrUrl workerPr = canonicalWorkerPr(prMap.get("number"), prMap.get("url"));
+                if (workerPr == null) {
+                    throw new ManagedAgentException(404, "pr_not_found",
+                            "Could not resolve pull request reference.");
+                }
+                int number = workerPr.number();
+                String url = workerPr.canonicalUrl();
                 String state = normalizeState(prMap.get("state") == null ? null : String.valueOf(prMap.get("state")));
                 resolved = new WebShellSessionPr(
                         number,
@@ -258,7 +263,8 @@ public class ManagedGitHubPrService {
             if (update == null) {
                 continue;
             }
-            String updatedUrl = update.get("url") instanceof String s && !s.isBlank() ? s : pr.url();
+            String workerUrl = canonicalWorkerPrUrl(update.get("url"), pr.number());
+            String updatedUrl = workerUrl != null ? workerUrl : pr.url();
             String state = update.get("state") instanceof String s ? normalizeState(s) : pr.state();
             String headRefName = update.get("headRefName") instanceof String s ? s : pr.headRefName();
             String baseRefName = update.get("baseRefName") instanceof String s ? s : pr.baseRefName();
@@ -470,6 +476,26 @@ public class ManagedGitHubPrService {
     }
 
     private record ParsedPrUrl(int number, String canonicalUrl) { }
+
+    private static ParsedPrUrl canonicalWorkerPr(Object rawNumber, Object rawUrl) {
+        if (!(rawNumber instanceof Number number) || !(rawUrl instanceof String url)) {
+            return null;
+        }
+        long value = number.longValue();
+        if (number.doubleValue() != (double) value || value <= 0 || value > Integer.MAX_VALUE) {
+            return null;
+        }
+        ParsedPrUrl parsed = parseCanonicalPrUrl(url);
+        return parsed != null && parsed.number() == (int) value ? parsed : null;
+    }
+
+    private static String canonicalWorkerPrUrl(Object rawUrl, int expectedNumber) {
+        if (!(rawUrl instanceof String url)) {
+            return null;
+        }
+        ParsedPrUrl parsed = parseCanonicalPrUrl(url);
+        return parsed != null && parsed.number() == expectedNumber ? parsed.canonicalUrl() : null;
+    }
 
     static ParsedPrUrl parseCanonicalPrUrl(String raw) {
         if (raw == null || raw.isBlank()) {
