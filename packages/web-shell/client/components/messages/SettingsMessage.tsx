@@ -36,6 +36,8 @@ import {
   WorkspaceModelSettings,
   type ModelManagementProps,
 } from './ModelManagementSection';
+import { AutofixPrSettingsCard } from './AutofixPrSettingsCard';
+import { hasAutofixPrSettingsDescriptors } from './autofix-pr-settings-model';
 import { Alert, AlertAction, AlertDescription } from '../ui/alert';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
@@ -701,8 +703,14 @@ export function SettingsMessage({
     [activeCategory, buildCategories, initialCategory, onNavigationChange],
   );
 
+  const showAutofixPrCard =
+    activeGroup?.id === 'Daemon' &&
+    hasAutofixPrSettingsDescriptors(settings) &&
+    isItemVisible('builtin:local-control', presentation);
+
   const hasVisibleCategoryContent =
     activeRows.length > 0 ||
+    showAutofixPrCard ||
     Boolean(modelPreferencesCwd) ||
     Boolean(showModelManagement && modelManagementSectionProps) ||
     Boolean(showConnections && connections) ||
@@ -980,6 +988,25 @@ export function SettingsMessage({
                       )}
                     </CardContent>
                   </Card>
+                )}
+                {showAutofixPrCard && (
+                  <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
+                    <AutofixPrSettingsCard
+                      settings={settings}
+                      scope={scope}
+                      onSaveSetting={async (key, value) => {
+                        const res = await setValue('user', key, value);
+                        await reload().catch(() => {});
+                        updateRestartPending(key, res);
+                        return res;
+                      }}
+                      onSwitchToUserScope={() => {
+                        hasManualCategorySelectionRef.current = true;
+                        handleScopeChange('user');
+                      }}
+                      modelSuggestions={modelManagementSectionProps}
+                    />
+                  </div>
                 )}
                 {showConnections && connections}
                 {showArchivedSessions && (
