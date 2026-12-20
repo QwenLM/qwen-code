@@ -46,6 +46,7 @@ describe('ManagedWorkerToolConfig and createManagedToolSet', () => {
     expect(config.getUsageStatisticsEnabled()).toBe(false);
     expect(config.getFileReadCacheDisabled()).toBe(true);
     expect(config.isRecordArtifactEnabled()).toBe(false);
+    expect(config.getChatCompression()).toBeUndefined();
     expect(config.getDisabledTools().size).toBe(0);
     expect(config.getWorkspaceContext().isPathWithinWorkspace(dir)).toBe(true);
     expect(config.getFileService()).toBe(config.getFileService());
@@ -207,5 +208,61 @@ describe('lazy MCP and Hook runtime proxies', () => {
     });
     mcp.cancelTool('s1', statusInput);
     await mcp.close();
+  });
+
+  it('recovers lazy loading after a transient manifest failure instead of caching the rejection', async () => {
+    const dir = makeTempDir('managed-lazy-retry-');
+    const mcpPath = path.join(dir, 'mcp.json');
+    const hookPath = path.join(dir, 'hook.json');
+
+    const mcp = createLazyManagedMcpRuntime(boot, async () => undefined, {
+      manifestPath: mcpPath,
+    });
+    const hooks = createLazyManagedHookRuntime(boot, async () => undefined, {
+      manifestPath: hookPath,
+    });
+
+    await expect(mcp.ensureLoaded('s1')).rejects.toThrow();
+    await expect(hooks.ensureLoaded('s1')).rejects.toThrow();
+    expect(mcp.hasHolds('s1')).toBe(false);
+    expect(hooks.hasHolds('s1')).toBe(false);
+    expect(mcp.getDrainInspection().hasActivity).toBe(false);
+    expect(hooks.getDrainInspection().hasActivity).toBe(false);
+
+    fs.writeFileSync(mcpPath, JSON.stringify({ version: 1, servers: [] }));
+    fs.writeFileSync(hookPath, JSON.stringify({ version: 1, catalogs: [] }));
+
+    const loadedMcp = await mcp.ensureLoaded('s1');
+    const loadedHooks = await hooks.ensureLoaded('s1');
+    expect(
+      loadedMcp.publishedDefinitions(boot.tenantId, boot.workspaceId),
+    ).toEqual([]);
+    expect(loadedHooks.getDrainInspection().hasActivity).toBe(false);
+
+    await mcp.close();
+    await hooks.close();
+  });
+
+  it('tracks pending session holds and drain activity during concurrent lazy load and close', async () => {
+    const mcp = createLazyManagedMcpRuntime(boot, async () => undefined, {});
+    const hooks = createLazyManagedHookRuntime(boot, async () => undefined, {});
+
+    const mcpLoad = mcp.ensureLoaded('s-in-flight');
+    const hookLoad = hooks.ensureLoaded('s-in-flight');
+
+    expect(mcp.hasHolds('s-in-flight')).toBe(true);
+    expect(mcp.hasPendingWork('s-in-flight')).toBe(true);
+    expect(mcp.getDrainInspection().hasActivity).toBe(true);
+    expect(hooks.hasHolds('s-in-flight')).toBe(true);
+    expect(hooks.getDrainInspection().hasActivity).toBe(true);
+
+    const closeMcp = mcp.close();
+    const closeHooks = hooks.close();
+    await Promise.all([mcpLoad, hookLoad, closeMcp, closeHooks]);
+
+    expect(mcp.hasHolds('s-in-flight')).toBe(false);
+    expect(hooks.hasHolds('s-in-flight')).toBe(false);
+    expect(mcp.getDrainInspection().hasActivity).toBe(false);
+    expect(hooks.getDrainInspection().hasActivity).toBe(false);
   });
 });

@@ -334,6 +334,10 @@ export class ManagedWorkerToolConfig {
     return undefined;
   }
 
+  getChatCompression(): undefined {
+    return undefined;
+  }
+
   getTelemetryLogPromptsEnabled(): boolean {
     return false;
   }

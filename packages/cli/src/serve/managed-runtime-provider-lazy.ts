@@ -58,24 +58,23 @@ export function registerLazyManagedRuntimeProviderRoute(
       return { mod: loadedModule, provider: loadedProvider };
     }
     if (!loading) {
-      loading = import('./managed-runtime-provider-worker.js').then(
-        async (mod) => {
+      loading = import('./managed-runtime-provider-worker.js')
+        .then(async (mod) => {
           const provider = new mod.ManagedRuntimeProviderWorker(
             executor,
             contextFor,
           );
-          loadedModule = mod;
-          loadedProvider = provider;
           if (closed) {
             await provider.close();
           }
+          loadedModule = mod;
+          loadedProvider = provider;
           return { mod, provider };
-        },
-        (error) => {
+        })
+        .catch((error) => {
           loading = undefined;
           throw error;
-        },
-      );
+        });
     }
     return loading;
   };
@@ -83,10 +82,19 @@ export function registerLazyManagedRuntimeProviderRoute(
   executor.attachProvider({
     hasActiveSession: (sessionId: string) =>
       loadedProvider ? loadedProvider.hasActiveSession(sessionId) : false,
-    getDrainInspection: () =>
-      loadedProvider
-        ? loadedProvider.getDrainInspection()
-        : { pendingInvocations: pendingLoads, hasActivity: pendingLoads > 0 },
+    getDrainInspection: () => {
+      if (loadedProvider) {
+        const inner = loadedProvider.getDrainInspection();
+        return {
+          pendingInvocations: inner.pendingInvocations + pendingLoads,
+          hasActivity: inner.hasActivity || pendingLoads > 0,
+        };
+      }
+      return {
+        pendingInvocations: pendingLoads,
+        hasActivity: pendingLoads > 0,
+      };
+    },
     close: async () => {
       closed = true;
       if (loadedProvider) {

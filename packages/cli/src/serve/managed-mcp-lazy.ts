@@ -50,7 +50,7 @@ export interface ManagedMcpExecutorHandle {
 }
 
 export interface LazyManagedMcpController extends ManagedMcpExecutorHandle {
-  ensureLoaded(): Promise<ManagedMcpRuntime>;
+  ensureLoaded(runtimeSessionId?: string): Promise<ManagedMcpRuntime>;
 }
 
 /**
@@ -71,42 +71,67 @@ export function createLazyManagedMcpRuntime(
   let admissionSealed = false;
   let closed = false;
   const activeFileHistories = new Set<string>();
-  const pendingInvokeCounts = new Map<string, number>();
-  let totalPendingInvokes = 0;
+  const pendingSessionLoads = new Map<string, number>();
+  let totalPendingLoads = 0;
   const pendingCancels = new Set<string>();
 
-  const ensureLoaded = async (): Promise<ManagedMcpRuntime> => {
-    if (loaded) return loaded;
-    if (!loading) {
-      loading = import('./managed-mcp-runtime.js').then(
-        async (mod) => {
-          const manifest =
-            manifestSource.manifest ??
-            mod.loadManagedMcpManifest(manifestSource.manifestPath);
-          const runtime = new mod.ManagedMcpRuntime(
-            boot,
-            resolveDirectory,
-            manifest,
-          );
-          if (admissionSealed) {
-            runtime.sealAdmission();
-          }
-          for (const sessionId of activeFileHistories) {
-            runtime.setFileHistoryActive(sessionId, true);
-          }
-          loaded = runtime;
-          if (closed) {
-            await runtime.close();
-          }
-          return runtime;
-        },
-        (error) => {
-          loading = undefined;
-          throw error;
-        },
+  const trackPendingStart = (runtimeSessionId?: string) => {
+    totalPendingLoads++;
+    if (runtimeSessionId) {
+      pendingSessionLoads.set(
+        runtimeSessionId,
+        (pendingSessionLoads.get(runtimeSessionId) ?? 0) + 1,
       );
     }
-    return loading;
+  };
+
+  const trackPendingEnd = (runtimeSessionId?: string) => {
+    totalPendingLoads--;
+    if (runtimeSessionId) {
+      const next = (pendingSessionLoads.get(runtimeSessionId) ?? 1) - 1;
+      if (next <= 0) pendingSessionLoads.delete(runtimeSessionId);
+      else pendingSessionLoads.set(runtimeSessionId, next);
+    }
+  };
+
+  const ensureLoaded = async (
+    runtimeSessionId?: string,
+  ): Promise<ManagedMcpRuntime> => {
+    if (loaded) return loaded;
+    trackPendingStart(runtimeSessionId);
+    try {
+      if (!loading) {
+        loading = import('./managed-mcp-runtime.js')
+          .then(async (mod) => {
+            const manifest =
+              manifestSource.manifest ??
+              mod.loadManagedMcpManifest(manifestSource.manifestPath);
+            const runtime = new mod.ManagedMcpRuntime(
+              boot,
+              resolveDirectory,
+              manifest,
+            );
+            if (admissionSealed) {
+              runtime.sealAdmission();
+            }
+            for (const sessionId of activeFileHistories) {
+              runtime.setFileHistoryActive(sessionId, true);
+            }
+            if (closed) {
+              await runtime.close();
+            }
+            loaded = runtime;
+            return runtime;
+          })
+          .catch((error) => {
+            loading = undefined;
+            throw error;
+          });
+      }
+      return await loading;
+    } finally {
+      trackPendingEnd(runtimeSessionId);
+    }
   };
 
   return {
@@ -116,11 +141,18 @@ export function createLazyManagedMcpRuntime(
       loaded?.sealAdmission();
     },
     getDrainInspection() {
-      if (loaded) return loaded.getDrainInspection();
+      if (loaded) {
+        const inner = loaded.getDrainInspection();
+        return {
+          pendingStarts: inner.pendingStarts,
+          pendingInvocations: inner.pendingInvocations + totalPendingLoads,
+          hasActivity: inner.hasActivity || totalPendingLoads > 0,
+        };
+      }
       return {
         pendingStarts: 0,
-        pendingInvocations: totalPendingInvokes,
-        hasActivity: totalPendingInvokes > 0,
+        pendingInvocations: totalPendingLoads,
+        hasActivity: totalPendingLoads > 0,
       };
     },
     setFileHistoryActive(runtimeSessionId: string, active: boolean) {
@@ -132,11 +164,11 @@ export function createLazyManagedMcpRuntime(
       loaded?.setFileHistoryActive(runtimeSessionId, active);
     },
     hasPendingWork(runtimeSessionId: string) {
-      if ((pendingInvokeCounts.get(runtimeSessionId) ?? 0) > 0) return true;
+      if ((pendingSessionLoads.get(runtimeSessionId) ?? 0) > 0) return true;
       return loaded ? loaded.hasPendingWork(runtimeSessionId) : false;
     },
     hasHolds(runtimeSessionId: string) {
-      if ((pendingInvokeCounts.get(runtimeSessionId) ?? 0) > 0) return true;
+      if ((pendingSessionLoads.get(runtimeSessionId) ?? 0) > 0) return true;
       return loaded ? loaded.hasHolds(runtimeSessionId) : false;
     },
     hasUnsettledExtensionOperations() {
@@ -145,23 +177,16 @@ export function createLazyManagedMcpRuntime(
     async invokeTool(runtimeSessionId: string, input: unknown) {
       const control = parseManagedMcpControl(input);
       const cancelKey = `${runtimeSessionId}\0${control.operationId}`;
-      totalPendingInvokes++;
-      pendingInvokeCounts.set(
-        runtimeSessionId,
-        (pendingInvokeCounts.get(runtimeSessionId) ?? 0) + 1,
-      );
-      let runtime: ManagedMcpRuntime;
+      trackPendingStart(runtimeSessionId);
+      let promise: Promise<ManagedMcpOperationView>;
       try {
-        runtime = await ensureLoaded();
+        const runtime = await ensureLoaded(runtimeSessionId);
+        promise = runtime.invokeTool(runtimeSessionId, input);
+        if (pendingCancels.delete(cancelKey)) {
+          runtime.cancelTool(runtimeSessionId, input);
+        }
       } finally {
-        totalPendingInvokes--;
-        const next = (pendingInvokeCounts.get(runtimeSessionId) ?? 1) - 1;
-        if (next <= 0) pendingInvokeCounts.delete(runtimeSessionId);
-        else pendingInvokeCounts.set(runtimeSessionId, next);
-      }
-      const promise = runtime.invokeTool(runtimeSessionId, input);
-      if (pendingCancels.delete(cancelKey)) {
-        runtime.cancelTool(runtimeSessionId, input);
+        trackPendingEnd(runtimeSessionId);
       }
       return promise;
     },
@@ -199,7 +224,7 @@ export function createLazyManagedMcpRuntime(
 export function registerLazyManagedMcpRoutes(
   app: Application,
   identity: ManagedRuntimeRequestIdentity,
-  getRuntime: () => Promise<ManagedMcpRuntime>,
+  getRuntime: (runtimeSessionId?: string) => Promise<ManagedMcpRuntime>,
 ): void {
   app.post(
     MANAGED_MCP_DEFINITIONS_WORKER_ROUTE.path,
@@ -262,7 +287,7 @@ export function registerLazyManagedMcpRoutes(
         return;
       }
       try {
-        const runtime = await getRuntime();
+        const runtime = await getRuntime(request['runtimeSessionId']);
         await runtime.drainSession(request['runtimeSessionId']);
         res.json({
           protocolVersion: 1,
@@ -303,7 +328,7 @@ export function registerLazyManagedMcpRoutes(
         return;
       }
       try {
-        const runtime = await getRuntime();
+        const runtime = await getRuntime(request['runtimeSessionId']);
         const operation = await runtime.control(
           request['runtimeSessionId'],
           request['operation'],

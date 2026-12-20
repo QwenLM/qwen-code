@@ -660,7 +660,9 @@ export function registerManagedContextRoutes(
         },
       );
       mcp = lazyMcp;
-      registerLazyManagedMcpRoutes(app, boot, () => lazyMcp.ensureLoaded());
+      registerLazyManagedMcpRoutes(app, boot, (runtimeSessionId) =>
+        lazyMcp.ensureLoaded(runtimeSessionId),
+      );
     }
   }
 
@@ -690,7 +692,9 @@ export function registerManagedContextRoutes(
         },
       );
       hooks = lazyHooks;
-      registerLazyManagedHookRoutes(app, boot, () => lazyHooks.ensureLoaded());
+      registerLazyManagedHookRoutes(app, boot, (runtimeSessionId) =>
+        lazyHooks.ensureLoaded(runtimeSessionId),
+      );
     }
   }
   // H3 background Shells share the delegation the Hook commands already use;

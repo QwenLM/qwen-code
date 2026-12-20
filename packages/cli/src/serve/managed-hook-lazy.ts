@@ -34,7 +34,7 @@ export interface ManagedHookExecutorHandle {
 }
 
 export interface LazyManagedHookController extends ManagedHookExecutorHandle {
-  ensureLoaded(): Promise<ManagedHookRuntime>;
+  ensureLoaded(runtimeSessionId?: string): Promise<ManagedHookRuntime>;
 }
 
 /**
@@ -55,14 +55,23 @@ export function createLazyManagedHookRuntime(
   let admissionSealed = false;
   let closed = false;
   let pendingLoads = 0;
+  const pendingSessionLoads = new Map<string, number>();
 
-  const ensureLoaded = async (): Promise<ManagedHookRuntime> => {
+  const ensureLoaded = async (
+    runtimeSessionId?: string,
+  ): Promise<ManagedHookRuntime> => {
     if (loaded) return loaded;
     pendingLoads++;
+    if (runtimeSessionId) {
+      pendingSessionLoads.set(
+        runtimeSessionId,
+        (pendingSessionLoads.get(runtimeSessionId) ?? 0) + 1,
+      );
+    }
     try {
       if (!loading) {
-        loading = import('./managed-hook-runtime.js').then(
-          async (mod) => {
+        loading = import('./managed-hook-runtime.js')
+          .then(async (mod) => {
             const manifest =
               manifestSource.manifest ??
               mod.loadManagedHookManifest(manifestSource.manifestPath);
@@ -74,21 +83,25 @@ export function createLazyManagedHookRuntime(
             if (admissionSealed) {
               runtime.sealAdmission();
             }
-            loaded = runtime;
             if (closed) {
               await runtime.close();
             }
+            loaded = runtime;
             return runtime;
-          },
-          (error) => {
+          })
+          .catch((error) => {
             loading = undefined;
             throw error;
-          },
-        );
+          });
       }
       return await loading;
     } finally {
       pendingLoads--;
+      if (runtimeSessionId) {
+        const next = (pendingSessionLoads.get(runtimeSessionId) ?? 1) - 1;
+        if (next <= 0) pendingSessionLoads.delete(runtimeSessionId);
+        else pendingSessionLoads.set(runtimeSessionId, next);
+      }
     }
   };
 
@@ -99,7 +112,14 @@ export function createLazyManagedHookRuntime(
       loaded?.sealAdmission();
     },
     getDrainInspection() {
-      if (loaded) return loaded.getDrainInspection();
+      if (loaded) {
+        const inner = loaded.getDrainInspection();
+        return {
+          hasActivity: inner.hasActivity || pendingLoads > 0,
+          pendingStarts: inner.pendingStarts,
+          pendingInvocations: inner.pendingInvocations + pendingLoads,
+        };
+      }
       return {
         hasActivity: pendingLoads > 0,
         pendingStarts: 0,
@@ -107,6 +127,7 @@ export function createLazyManagedHookRuntime(
       };
     },
     hasHolds(runtimeSessionId: string) {
+      if ((pendingSessionLoads.get(runtimeSessionId) ?? 0) > 0) return true;
       return loaded ? loaded.hasHolds(runtimeSessionId) : false;
     },
     hasUnsettledExtensionOperations() {
@@ -127,7 +148,7 @@ export function createLazyManagedHookRuntime(
 export function registerLazyManagedHookRoutes(
   app: Application,
   identity: ManagedRuntimeRequestIdentity,
-  getRuntime: () => Promise<ManagedHookRuntime>,
+  getRuntime: (runtimeSessionId?: string) => Promise<ManagedHookRuntime>,
 ): void {
   app.post(
     MANAGED_HOOK_ROUTE,
@@ -152,7 +173,7 @@ export function registerLazyManagedHookRoutes(
         return;
       }
       try {
-        const runtime = await getRuntime();
+        const runtime = await getRuntime(request['runtimeSessionId']);
         const operation = await runtime.control(
           request['runtimeSessionId'],
           request['operation'],
