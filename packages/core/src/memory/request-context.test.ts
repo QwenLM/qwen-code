@@ -664,6 +664,66 @@ describe('legacy catalog request budget', () => {
     ).toEqual([{ role: 'user', parts: [{ text: 'question' }] }]);
   });
 
+  it('suppresses a reorder after a hidden edit but still sends visible changes', () => {
+    const project = rows('project');
+    const history: Content[] = [];
+    appendAutoMemorySnapshot(
+      history,
+      getAutoMemorySnapshot(history, render(project))!,
+    );
+    const block = history[0].parts![0].text!;
+    expect(block).not.toContain(rows('project')[99]);
+
+    // An edit the budget hides is never sent, so it must not stale the source
+    // identity that a later reorder is recognized by.
+    const edited = [...project];
+    edited[99] = edited[99].replace('project 99', 'revised while hidden');
+    expect(getAutoMemorySnapshot(history, render(edited))).toBeUndefined();
+
+    const reordered = render([...edited].reverse());
+    expect(getAutoMemorySnapshot(history, reordered)).toBeUndefined();
+    expect(
+      getAutoMemorySnapshot(
+        restoreMemoryCatalogs(structuredClone(history)),
+        reordered,
+      ),
+    ).toBeUndefined();
+
+    // A rewrite of a row the recorded view does show still reaches the model...
+    const visible = [...edited];
+    visible[0] = visible[0].replace('project 0', 'revised while visible');
+    expect(getAutoMemorySnapshot(history, render(visible))?.text).toContain(
+      'revised while visible',
+    );
+    // ...and so does an entry whose path is new to the source.
+    expect(
+      getAutoMemorySnapshot(
+        history,
+        render(['- [Added](added.md) — new row', ...edited]),
+      )?.text,
+    ).toContain('added.md');
+    // A warning the source gains reaches the model even though no path changed.
+    expect(
+      getAutoMemorySnapshot(
+        history,
+        buildAutoMemoryIndexContext(
+          '/project',
+          [...edited, pinned].join('\n'),
+          {
+            memoryDir: '/user',
+            indexContent: [
+              ...rows('user'),
+              '',
+              '> WARNING: MEMORY.md is 320 lines (limit 200). Only part of it was loaded.',
+            ].join('\n'),
+          },
+          { memoryDir: '/team', indexContent: rows('team').join('\n') },
+        ),
+      )?.text,
+    ).toContain('MEMORY.md is 320 lines');
+    expect(block).toBe(history[0].parts![0].text);
+  });
+
   it('bounds repeated edits and oversized legacy history without cutting chains or mutating the transcript', () => {
     const project = rows('project');
     const source = render(project);

@@ -70,9 +70,7 @@ function formatAutoMemorySnapshot(catalog: string): FormattedSnapshot {
       ? {
           text: budgetSnapshot(text),
           // Ranking changes alone must not rotate the selected rows on resume.
-          sourceDigest: createHash('sha256')
-            .update(canonicalizeMemoryCatalogSnapshot(catalog))
-            .digest('hex'),
+          sourceDigest: sourcePathDigest(catalog),
         }
       : { text };
   if (formattedSnapshotCache.size >= MAX_FORMATTED_SNAPSHOT_CACHE_ENTRIES) {
@@ -179,6 +177,26 @@ function canonicalizeMemoryCatalogSnapshot(text: string): string {
     }
   }
   return changed ? lines.join('\n') : text;
+}
+
+/**
+ * Identity of the rows a partial view was selected from: every scope's entry
+ * paths, order-insensitive. Descriptions are left out because an edit to a row
+ * the budget hides is never sent, and must not stale the identity a later
+ * reorder is compared against — that reorder would rotate the selection.
+ */
+function sourcePathDigest(catalog: string): string {
+  const paths: string[] = [];
+  let heading = '';
+  for (const line of catalog.split('\n')) {
+    if (line.startsWith('## ') && line.endsWith('/MEMORY.md')) {
+      heading = line;
+      continue;
+    }
+    const path = entryPath(line);
+    if (path) paths.push(heading + '\0' + path);
+  }
+  return createHash('sha256').update(paths.sort().join('\n')).digest('hex');
 }
 
 function areMemoryCatalogSnapshotsEquivalent(
@@ -339,6 +357,27 @@ function diffCatalog(previous: Catalog, current: Catalog): string[] {
     if (changes.length) lines.push(heading, ...changes);
   }
   return lines;
+}
+
+/**
+ * Whether the current source still contains every row and index warning a
+ * recorded view shows. A shared path identity alone cannot tell a reorder from
+ * a rewrite of a visible row, and a rewrite must reach the model.
+ */
+function recordedRowsSurvive(previous: Catalog, catalog: string): boolean {
+  const source = parseCatalog(AUTO_MEMORY_SNAPSHOT_PREFIX + catalog);
+  if (!source) return false;
+  for (const [heading, { warning }] of source.sections) {
+    if (previous.sections.get(heading)?.warning !== warning) return false;
+  }
+  for (const [heading, { entries }] of previous.sections) {
+    const current = source.sections.get(heading);
+    if (!current) return false;
+    for (const [key, line] of entries) {
+      if (current.entries.get(key) !== line) return false;
+    }
+  }
+  return true;
 }
 
 function applyUpdate(catalog: Catalog, parent: string, text: string): boolean {
@@ -574,7 +613,8 @@ export function getAutoMemorySnapshot(
   if (
     previous &&
     sourceDigest &&
-    latest.partMetadata?.[SOURCE_DIGEST] === sourceDigest
+    latest.partMetadata?.[SOURCE_DIGEST] === sourceDigest &&
+    recordedRowsSurvive(previous, catalog)
   )
     return undefined;
   const current = parseCatalog(text);
