@@ -7,6 +7,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { isTransientNetworkError, retryWithBackoff } from './mcp-retry.js';
 
+const mockDebugLogger = vi.hoisted(() => ({
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+}));
+vi.mock('../utils/debugLogger.js', () => ({
+  createDebugLogger: () => mockDebugLogger,
+}));
+
 describe('isTransientNetworkError', () => {
   it.each([
     ['returns true for ECONNRESET', 'ECONNRESET'],
@@ -192,5 +202,28 @@ describe('retryWithBackoff', () => {
       }),
     ).rejects.toThrow('Retry aborted');
     expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies redactErrorMessage to the logged retry failure', async () => {
+    mockDebugLogger.info.mockClear();
+    const fn = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error('ECONNRESET secret-token'))
+      .mockResolvedValue('ok');
+
+    await expect(
+      retryWithBackoff(fn, 'srv/tools/list', {
+        maxRetries: 1,
+        baseDelayMs: 1,
+        redactErrorMessage: (message) =>
+          message.replace('secret-token', '[redacted]'),
+      }),
+    ).resolves.toBe('ok');
+
+    const logged = mockDebugLogger.info.mock.calls
+      .map((args) => args.map(String).join(' '))
+      .join('\n');
+    expect(logged).not.toContain('secret-token');
+    expect(logged).toContain('[redacted]');
   });
 });

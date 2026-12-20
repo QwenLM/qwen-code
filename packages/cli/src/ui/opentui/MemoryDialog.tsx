@@ -37,6 +37,7 @@ import {
 } from '@qwen-code/qwen-code-core/memory/paths.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { t } from '../../i18n/index.js';
+import { getMemoryAdvisoryNotice } from '../utils/memory-advisory.js';
 import { formatRelativeTime } from '../utils/formatters.js';
 import { sanitizeTerminalText, truncateToWidth } from '../utils/textUtils.js';
 import {
@@ -302,10 +303,11 @@ function MemoryView({
           : path.relative(owner.cwd, project) || path.basename(project),
       }),
   ];
+  const advisoryNotice = getMemoryAdvisoryNotice();
   const regionHeight = availableTerminalHeight ?? height;
   const contentWidth =
     regionHeight >= 3 ? dialogContentWidth(width) : Math.max(0, width - 4);
-  const bodyCap = [...(error ? [error] : []), ...rows].reduce(
+  const bodyCap = [...(error ? [error] : []), ...rows, advisoryNotice].reduce(
     (total, row) =>
       total +
       wrappedRows(sanitizeTerminalText(row), Math.max(1, contentWidth - 1)),
@@ -524,6 +526,9 @@ function MemoryView({
             {sanitizeTerminalText(row)}
           </text>
         ))}
+        <text fg={C.dim} width="100%" wrapMode="word">
+          {sanitizeTerminalText(advisoryNotice)}
+        </text>
       </scrollbox>
       {!layout.compact && (
         <text fg={C.dim}>{t('Enter to confirm · Esc to cancel')}</text>

@@ -54,3 +54,23 @@
 ## 6. 下载失败分支
 
 `Download verify results` 是 `continue-on-error`，且该 action 把压缩包直接解压进 `verify-results`，没有「临时文件 + 改名」。因此部分解压会在 step 仍然失败的同时，在磁盘上留下可用报告。在那里否认它，等于把本次改动要消除的错误主张换个分支再讲一遍——所以该分支的普通形态与抖动门形态都查探测。
+
+## 7. 在 agent stdout 期间暂停 workflow command 解析
+
+三条容器车道（`triage`、`tmux-testing`、`verify`）都会把 agent 完整的
+`stream-json` 转录流式写到 stdout，而 GitHub Actions runner 会逐行扫描 stdout
+里的 workflow command。旧式 `##[cmd]` 标记在行内任意位置都能命中
+（`ActionCommand.TryParse` 使用 `IndexOf`），因此工具结果只要引用了包含 matcher
+注释的 workflow 文件，就会触发 runner 解析报错并置 `CommandResult=Failed`，哪怕
+脚本本身 exit 0（实测于 run `46283853224`、PR #18686）。
+
+因此三次流式调用均在启动 agent 前打印 `echo "::stop-commands::${stop_token}"`，
+并在捕获 `PIPESTATUS[0]` 后立刻执行 `printf '\n::%s::\n' "$stop_token"` 恢复解析
+（前导 `\n` 保证即便 agent 在行中被杀且未输出换行，恢复标记也独占一行；而
+`echo` 不补前导换行，会接在残行末尾导致解析器一直保持暂停）。`stop_token` 每次
+调用由纳秒时间戳加 `$RANDOM` 动态生成，使 agent 输出无法猜中并提前恢复解析。
+
+散文和 workflow 注释中提及旧式 `## [add-matcher]` 形态时，刻意在 `##` 后保留
+一个空格：若在 workflow 文件里写下完整不断开的标记，后续轮次只要读取该文件就会
+再次触发解析器（实测于 run `46318837199`、PR #18700）。只有可执行代码行才携带
+完整不断开的 workflow command 语法。

@@ -134,3 +134,14 @@ it('keeps a text-matching row when the name hit matches a different workspace', 
   expect(rendered[0]!.textContent).toContain('Alpha rollout');
   expect(portal.textContent).not.toContain('No sessions found');
 });
+
+it('keeps text filtering when every searchable workspace matches', async () => {
+  props.initialSessions = [
+    session('s1', 'Deploy notes', '/a'),
+    session('s2', 'Alpha rollout', '/a'),
+  ];
+  await render({ qualified: false, primaryWorkspaceCwd: '/a' });
+  await type('alpha');
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]!.textContent).toContain('Alpha rollout');
+});

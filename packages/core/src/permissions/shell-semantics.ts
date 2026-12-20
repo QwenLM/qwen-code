@@ -2364,13 +2364,7 @@ export function extractShellOperations(
       ops.push(...extractShellOperations(innerCommand, cwd));
     }
   } else {
-    // ── Dispatch to the known-command handler ─────────────────────────────
-    const handler = COMMANDS[cmdName];
-    if (handler) {
-      const args = tokens.slice(1);
-      ops.push(...handler(args, cwd));
-    }
-    // Unknown commands: return no ops (safe — we don't guess what we don't know)
+    ops.push(...extractShellArgumentOperations(cmdName, tokens.slice(1), cwd));
   }
 
   // Append redirect-derived operations
@@ -2382,6 +2376,14 @@ export function extractShellOperations(
   );
 
   return ops;
+}
+
+export function extractShellArgumentOperations(
+  name: string,
+  args: string[],
+  cwd: string,
+): ShellOperation[] {
+  return Object.hasOwn(COMMANDS, name) ? COMMANDS[name]!(args, cwd) : [];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
