@@ -577,6 +577,7 @@ interface ArtifactPanelProps {
   onReferenceFile?: (path: string) => void;
   onOpenWebPreview?: () => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
+  onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
   sideTasks?: readonly SideTaskListItem[];
@@ -829,6 +830,7 @@ export function ArtifactPanel({
   onReferenceFile,
   onOpenWebPreview,
   onWebPreviewChange,
+  onInsertPreviewContext,
   items = DEFAULT_RIGHT_PANEL_ITEMS,
   sideTaskAvailable = false,
   sideTasks = [],
@@ -1483,6 +1485,7 @@ export function ArtifactPanel({
             <WebPreviewPanel
               state={tab}
               onChange={(state) => onWebPreviewChange?.(tab.id, state)}
+              onInsertContext={onInsertPreviewContext}
             />
           </div>
         ))}

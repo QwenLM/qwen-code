@@ -2494,6 +2494,20 @@ export const ZH_TW: Record<string, MessageValue> = {
     '實時頁面：從歷史訊息開啟連結，也會顯示當前內容，不是當時儲存的版本。',
   'webPreview.invalidUrl':
     '請使用獨立開發伺服器的 HTTP/HTTPS 地址，主機名或 IPv4 均可，且不含登入憑證。不能預覽 Web Shell 或 daemon 地址。',
+  'webPreview.inspect': '點選元素',
+  'webPreview.inspectHint': '點擊預覽中的任意元素，將其選擇器和 HTML 帶入對話',
+  'webPreview.inspectLoopbackOnly':
+    '點選元素僅支援本地回環開發伺服器（localhost / 127.0.0.1）',
+  'webPreview.inspectActive':
+    '點選模式已開啟——點擊元素即可帶入對話（Shift+點擊可連續選擇，Esc 退出）。',
+  'webPreview.diagnostics': '主控台',
+  'webPreview.diagnosticsHint': '擷取此預覽頁面的主控台錯誤與執行階段例外',
+  'webPreview.diagnosticsEmpty': '尚未擷取到主控台警告或執行階段錯誤。',
+  'webPreview.sendDiagnostics': '傳送到對話',
+  'webPreview.clearDiagnostics': '清空診斷日誌',
+  'webPreview.bridgeFailed': '無法啟動本地預覽審查橋接。',
+  'webPreview.stopCapture': '停止擷取',
+  'webPreview.stopCaptureHint': '撤銷審查橋接工作階段，恢復直接預覽',
   'terminal.title': '終端',
   'terminal.open': '開啟終端',
   'terminal.notice.exited': (v) => `程序已退出，退出碼 ${v?.exitCode ?? '?'}`,
