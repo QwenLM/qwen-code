@@ -63,14 +63,6 @@ const RAW_NOTIFICATION = 'background_notification';
 const TASK_COMPLETED = 'background_task_completed';
 
 /**
- * Turn heads bounding an ack-rule span, shared by the collapse path and
- * /copy so both measure a turn the same way.
- */
-export function isTurnStartMessage(message: Message): boolean {
-  return message.role === 'user' || message.role === 'user_shell';
-}
-
-/**
  * True when the row at `index` is a bookkeeping reply to a background
  * shell completion and must not stand as the turn's final answer.
  *
@@ -107,6 +99,7 @@ export function isShellCompletionAckRow(
   index: number,
   start: number,
   end: number,
+  purpose: 'primary' | 'collapse' = 'primary',
 ): boolean {
   let marker = index - 1;
   while (marker > start && rows[marker]!.markerKind === undefined) {
@@ -131,25 +124,22 @@ export function isShellCompletionAckRow(
   ) {
     return false;
   }
-  if (findPriorAnswerRow(rows, start, marker - 1) === -1) return false;
-  if (!spanClear(rows, marker + 1, index - 1, false, start)) return false;
-  return spanClear(rows, index + 1, end, true, start);
+  if (findPriorAnswerRow(rows, start, marker - 1, purpose) === -1) return false;
+  if (!spanClear(rows, marker + 1, index - 1, false, start, purpose))
+    return false;
+  return spanClear(rows, index + 1, end, true, start, purpose);
 }
 
 /**
- * The nearest row before `end` that already stands as the turn's main
- * answer: an assistant reply with content, with no execution work or
- * marker between it and `end`. A tagged reply below the substantive
- * floor is bookkeeping, not a main answer, so it never licenses a later
- * fold — otherwise the first shell's ack would stand as the turn's
- * answer and license the second's. Raw machine notifications are never
- * accepted, in any consumer, so the fold license cannot differ between
- * the collapse path, the footer map, the timeline, and /copy.
+ * A short tagged reply cannot displace the primary answer. For display,
+ * however, it can be the only report before a series of shell completions.
+ * Keep that first result as well as the final update.
  */
 function findPriorAnswerRow(
   rows: readonly ShellAckRow[],
   start: number,
   end: number,
+  purpose: 'primary' | 'collapse',
 ): number {
   let hasLaterWork = false;
   for (let i = end; i > start; i--) {
@@ -164,6 +154,7 @@ function findPriorAnswerRow(
       row.role === 'assistant' &&
       !row.isAgentReply &&
       !(
+        purpose === 'primary' &&
         row.source === BACKGROUND_NOTIFICATION_RESPONSE &&
         row.contentLength < SUBSTANTIVE_REPLY_MIN_LENGTH
       )
@@ -188,6 +179,7 @@ function spanClear(
   to: number,
   after: boolean,
   start: number,
+  purpose: 'primary' | 'collapse',
 ): boolean {
   for (let i = from; i <= to; i++) {
     const row = rows[i]!;
@@ -203,10 +195,10 @@ function spanClear(
     if (
       after &&
       row.role === 'assistant' &&
-      row.source === BACKGROUND_NOTIFICATION_RESPONSE &&
-      isShellCompletionAckRow(rows, i, start, to)
+      row.source === BACKGROUND_NOTIFICATION_RESPONSE
     ) {
-      continue;
+      // The nested check already covers the entire remaining suffix.
+      return isShellCompletionAckRow(rows, i, start, to, purpose);
     }
     return false;
   }

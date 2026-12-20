@@ -520,7 +520,10 @@ class HostedAutomationFaultGatesIT {
         // during setup would otherwise admit a scheduled occurrence of its own.
         scannerHold = SchedulerHold.hold(spring.getBean("managedAutomationScheduler",
                 ThreadPoolTaskScheduler.class), Duration.ofSeconds(30));
-        String id = create(session, "FG11C_SETTLED", "* * * * *", "settled-crash-base");
+        long epoch = placementEpoch(session);
+        String id = createSettledCrashSchedule(session);
+        // The killed Harness's last poll may still be held; it must not take the new Session's claim.
+        assertThat(placementEpoch(session)).as("claims of the new Session").isEqualTo(epoch + 1);
         String key = "settled-crash-run";
         String runId = AutomationLedgerStore.automationRunId(id,
                 "manual:" + key);
@@ -550,6 +553,25 @@ class HostedAutomationFaultGatesIT {
         assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)
                 && prompt.contains("Occurrence: manual:" + key)).as("model Turns of the settled run").hasSize(1);
         request("DELETE", "/v1/agent-automations/" + id, null, "settled-crash-retire", 202);
+    }
+
+    // The previous case restarted the Harness. A lost create response can mean
+    // the definition already committed, so replay only that operation.
+    private String createSettledCrashSchedule(String session) throws Exception {
+        Map<String, Object> body = definition(session, "FG11C_SETTLED", "* * * * *");
+        HttpResponse<String> created = waiting().atMost(Duration.ofSeconds(90))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofSeconds(1)).until(() -> {
+                    HttpResponse<String> response = send("POST", "/v1/agent-automations", body, "settled-crash-base");
+                    if (response.statusCode() == 503) {
+                        assertThat(json.readTree(response.body()).path("error").path("code").asText())
+                                .as(response.body()).isEqualTo("automation_operation_unknown");
+                    } else {
+                        assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+                    }
+                    return response;
+                }, response -> response.statusCode() == 202);
+        assertThat(commands(session, "defineSchedule")).hasSize(1);
+        return json.readTree(created.body()).path("id").asText();
     }
 
     private Hold storeHold(String name, Predicate<JsonNode> rule) {
@@ -1877,8 +1899,10 @@ class HostedAutomationFaultGatesIT {
         assertThat(task.path("kind").asText()).as("the newest task is the run's").isEqualTo("automation_run");
         String taskId = task.path("id").asText();
         assertThat(taskId).as("the run projects a public task").isNotEmpty();
-        request("POST", "/v1/agents/sessions/" + session + "/tasks/" + taskId + "/cancel", null,
-                "fg11d-cancel-task", 202);
+        String cancel = "/v1/agents/sessions/" + session + "/tasks/" + taskId + "/cancel";
+        JsonNode first = request("POST", cancel, null, "fg11d-cancel-task", 202);
+        assertThat(first.path("id").asText()).as("the first cancel commits an operation").isNotEmpty();
+        assertThat(first.path("replayed").asBoolean()).as("the first cancel is not a replay").isFalse();
         // The parked model is the hold point: the turn cannot run, so the cancel
         // wins and the run settles cancelled before the model is released.
         waiting().atMost(Duration.ofSeconds(120)).untilAsserted(() -> assertThat(runState(run))
@@ -1893,6 +1917,18 @@ class HostedAutomationFaultGatesIT {
                 "manual:fg11d-cancel-run")).as("the occurrence fired once").isEqualTo("fired");
         assertThat(request("GET", "/v1/agent-automations/" + id, null, null, 200).path("state").asText())
                 .as("the schedule survives its run's cancel").isEqualTo("live");
+
+        // A second operation could leave the run cancelled too. Check the replay's identity.
+        JsonNode second = request("POST", cancel, null, "fg11d-cancel-task", 202);
+        assertThat(second.path("id").asText()).as("the retry answers the same operation")
+                .isEqualTo(first.path("id").asText());
+        assertThat(second.path("task_id").asText()).as("the operation names the cancelled task")
+                .isEqualTo(taskId);
+        assertThat(second.path("replayed").asBoolean()).as("the retry is answered as a replay").isTrue();
+        assertThat(runState(run)).as("the retry changes nothing").isEqualTo("cancelled");
+        assertThat(jdbc.queryForMap("SELECT outcome FROM ma_schedule_occurrence WHERE tenant_id = ?"
+                + " AND schedule_id = ? AND occurrence_key = ?", tenant, id, "manual:fg11d-cancel-run"))
+                .as("the occurrence settles once").containsEntry("outcome", "fired");
         heldModel.countDown();
         request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-cancel-retire", 202);
     }
@@ -2072,49 +2108,6 @@ class HostedAutomationFaultGatesIT {
                 + " AND schedule_id = ? AND occurrence_key = ?", tenant, id, "manual:fg11d-settled-run"))
                 .as("the occurrence stays fired").containsEntry("outcome", "fired");
         request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-settled-retire", 202);
-    }
-
-    // FG11d: retrying a cancel under the same key reuses its operation. The
-    // second request answers the already-cancelled task, records nothing new and
-    // starts no Turn.
-    @Test
-    @Timeout(600)
-    void fg11dCancelRetryReusesItsOperationOnMySql() throws Exception {
-        boot("fg11d");
-        String session = createSession("cancel-retry");
-        String id = request("POST", "/v1/agent-automations",
-                definition(session, "FG11A_HOLD", "0 0 1 1 *"), "fg11d-cancel-retry-base", 202).path("id").asText();
-        String run = request("POST", "/v1/agent-automations/" + id + "/runs", null, "fg11d-cancel-retry-run", 202)
-                .path("id").asText();
-        waiting().atMost(Duration.ofSeconds(60)).until(() -> modelPrompts.stream()
-                .anyMatch(prompt -> prompt.contains("manual:fg11d-cancel-retry-run")));
-        JsonNode task = request("GET", "/v1/agents/sessions/" + session + "/tasks", null, null, 200)
-                .path("data").path(0);
-        assertThat(task.path("kind").asText()).as("the newest task is the run's").isEqualTo("automation_run");
-        String taskId = task.path("id").asText();
-        JsonNode first = request("POST", "/v1/agents/sessions/" + session + "/tasks/" + taskId + "/cancel",
-                null, "fg11d-cancel-retry", 202);
-        waiting().atMost(Duration.ofSeconds(120)).untilAsserted(() -> assertThat(runState(run))
-                .as("the run is cancelled").isEqualTo("cancelled"));
-        // The retry reuses the committed cancel instead of acting twice, and the
-        // answer has to say so: same operation, the task it names, and the
-        // replay flag. Without them "reuses its operation" would rest on the run
-        // state alone, which a second operation could also have produced.
-        JsonNode second = request("POST", "/v1/agents/sessions/" + session + "/tasks/" + taskId + "/cancel",
-                null, "fg11d-cancel-retry", 202);
-        assertThat(first.path("id").asText()).as("the first cancel commits an operation").isNotEmpty();
-        assertThat(second.path("id").asText()).as("the retry answers the same operation")
-                .isEqualTo(first.path("id").asText());
-        assertThat(second.path("task_id").asText()).as("the operation names the cancelled task")
-                .isEqualTo(taskId);
-        assertThat(first.path("replayed").asBoolean()).as("the first cancel is not a replay").isFalse();
-        assertThat(second.path("replayed").asBoolean()).as("the retry is answered as a replay").isTrue();
-        assertThat(runState(run)).as("the retry changes nothing").isEqualTo("cancelled");
-        assertThat(jdbc.queryForMap("SELECT outcome FROM ma_schedule_occurrence WHERE tenant_id = ?"
-                + " AND schedule_id = ? AND occurrence_key = ?", tenant, id, "manual:fg11d-cancel-retry-run"))
-                .as("the occurrence settles once").containsEntry("outcome", "fired");
-        heldModel.countDown();
-        request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-cancel-retry-retire", 202);
     }
 
     // FG11d: a second manual fire cannot join a Session that is already running
@@ -2725,6 +2718,11 @@ class HostedAutomationFaultGatesIT {
             request.header("Idempotency-Key", key);
         }
         return request;
+    }
+
+    private long placementEpoch(String session) {
+        return jdbc.queryForObject("SELECT harness_placement_epoch FROM ma_session WHERE tenant_id = ?"
+                + " AND session_id = ?", Long.class, tenant, session);
     }
 
     private long writerGeneration(String session) {

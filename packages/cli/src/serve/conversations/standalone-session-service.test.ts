@@ -20,15 +20,15 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { writeSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionWriterLostError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
-  ApprovalMode,
   SessionIdCaseConflictError,
   SessionService,
   SessionStorageEntryError,
   SessionTranscriptDurabilityError,
-  SessionWriterLostError,
-  writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -114,6 +114,7 @@ interface Harness {
       | 'getSessionLastEventId'
       | 'sendPrompt'
       | 'updateSessionMetadata'
+      | 'suggestSessionTitle'
       | 'killSession'
       | 'detachClient'
       | 'deleteSessionAttachments'
@@ -201,6 +202,10 @@ function createHarness(exportChannel?: string): Harness {
       return Promise.resolve({ stopReason: 'end_turn' });
     }),
     updateSessionMetadata: vi.fn((_id, metadata) => metadata),
+    suggestSessionTitle: vi.fn(async (id: string) => ({
+      sessionId: id,
+      title: 'Suggested standalone title',
+    })),
     killSession: vi.fn(async () => true),
     detachClient: vi.fn(async () => undefined),
     deleteSessionAttachments: vi.fn(async () => undefined),
@@ -1081,6 +1086,27 @@ describe('StandaloneSessionService', () => {
     expect(harness.bridge.updateSessionMetadata).toHaveBeenCalledWith(
       sessionId,
       { displayName: 'Named session' },
+      { clientId: 'client-1' },
+    );
+  });
+
+  it('suggests a title for a stored standalone session forwarding storageSessionId, archiveState, and signal', async () => {
+    const id = '11111111-1111-4111-8111-aaaaaaaaaaaa';
+    mockActiveStandalone(id.toUpperCase());
+    const harness = createHarness();
+    const controller = new AbortController();
+
+    await expect(
+      harness.service.suggestTitle(id, 'client-1', controller.signal),
+    ).resolves.toEqual({ sessionId: id, title: 'Suggested standalone title' });
+
+    expect(harness.bridge.suggestSessionTitle).toHaveBeenCalledWith(
+      id,
+      {
+        archiveState: 'active',
+        storageSessionId: id.toUpperCase(),
+        signal: controller.signal,
+      },
       { clientId: 'client-1' },
     );
   });
@@ -2209,88 +2235,103 @@ describe('StandaloneSessionService', () => {
     );
   });
 
-  it('rolls back a child before prompt admission when its model is not applied', async () => {
-    const childSessionId = '22222222-2222-4222-8222-222222222222';
-    const storageParentSessionId = sessionId.toUpperCase();
-    vi.spyOn(SessionService.prototype, 'findSessionIdIgnoringCase')
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce(sessionId)
-      .mockResolvedValueOnce(storageParentSessionId)
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce(childSessionId)
-      .mockResolvedValueOnce(undefined);
-    vi.spyOn(SessionService.prototype, 'getSessionLocation').mockResolvedValue(
-      'active',
-    );
-    vi.spyOn(SessionService.prototype, 'readCreationMetadataIfReadable')
-      .mockResolvedValueOnce({ sourceType: 'standalone' })
-      .mockResolvedValueOnce({ sourceType: 'standalone' })
-      .mockResolvedValue({
+  it.each(['scheduled', 'inherited'])(
+    'rejects an unapplied %s model',
+    async (kind) => {
+      const childSessionId = '22222222-2222-4222-8222-222222222222';
+      const storageParentSessionId = sessionId.toUpperCase();
+      vi.spyOn(SessionService.prototype, 'findSessionIdIgnoringCase')
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(sessionId)
+        .mockResolvedValueOnce(storageParentSessionId)
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(childSessionId)
+        .mockResolvedValueOnce(undefined);
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionLocation',
+      ).mockResolvedValue('active');
+      vi.spyOn(SessionService.prototype, 'readCreationMetadataIfReadable')
+        .mockResolvedValueOnce({ sourceType: 'standalone' })
+        .mockResolvedValueOnce({ sourceType: 'standalone' })
+        .mockResolvedValue({
+          sourceType: 'standalone',
+          parentSessionId: storageParentSessionId,
+        });
+      const removeSession = vi
+        .spyOn(SessionService.prototype, 'removeSession')
+        .mockResolvedValue(true);
+      const harness = createHarness();
+
+      await harness.service.createWithInitialPrompt(
+        { sessionId },
+        'parent task',
+      );
+      harness.bridge.getSessionSummary.mockReturnValue({
+        sessionId,
+        workspaceCwd: root.canonicalRoot,
+        createdAt: '2026-08-24T00:00:00.000Z',
         sourceType: 'standalone',
-        parentSessionId: storageParentSessionId,
+        clientCount: 0,
+        hasActivePrompt: false,
       });
-    const removeSession = vi
-      .spyOn(SessionService.prototype, 'removeSession')
-      .mockResolvedValue(true);
-    const harness = createHarness();
-
-    await harness.service.createWithInitialPrompt({ sessionId }, 'parent task');
-    harness.bridge.getSessionSummary.mockReturnValue({
-      sessionId,
-      workspaceCwd: root.canonicalRoot,
-      createdAt: '2026-08-24T00:00:00.000Z',
-      sourceType: 'standalone',
-      clientCount: 0,
-      hasActivePrompt: false,
-    });
-    harness.bridge.spawnStandaloneSession.mockResolvedValueOnce({
-      sessionId: childSessionId,
-      workspaceCwd: root.canonicalRoot,
-      attached: false,
-      sourceType: 'standalone',
-      sourcePersisted: true,
-      parentSessionPersisted: true,
-      modelApplied: false,
-    });
-    harness.bridge.sendPrompt.mockClear();
-
-    await expect(
-      harness.service.createChildWithInitialPrompt(
-        {
-          sessionId: childSessionId,
-          parentSessionId: sessionId,
-          promptId: 'prompt-child',
-          modelServiceId: 'missing-model',
-          sourceType: 'default',
-          sourceId: 'scheduled_task_run:task-1',
-        },
-        'child task',
-      ),
-    ).rejects.toMatchObject({
-      code: 'model_selection_failed',
-      sessionId: childSessionId,
-    });
-
-    expect(harness.warn).toHaveBeenCalledExactlyOnceWith(
-      'Standalone session creation failed.',
-      expect.objectContaining({
+      harness.bridge.spawnStandaloneSession.mockResolvedValueOnce({
         sessionId: childSessionId,
-        relatedSessionId: sessionId,
-        phase: 'model_selection',
-        dispatchState: 'dispatched',
-        cleanupOutcome: 'rolled_back',
-      }),
-    );
-    expect(harness.bridge.killSession).toHaveBeenCalledWith(childSessionId, {
-      requireZeroAttaches: true,
-    });
-    expect(removeSession).toHaveBeenCalledWith(childSessionId);
-    expect(harness.discardEmptyConversationDirectory).toHaveBeenCalledWith(
-      childSessionId,
-    );
-    expect(harness.bridge.sendPrompt).not.toHaveBeenCalled();
-    expect(harness.bridge.markSessionCatalogChanged).toHaveBeenCalled();
-  });
+        workspaceCwd: root.canonicalRoot,
+        attached: false,
+        sourceType: 'standalone',
+        sourcePersisted: true,
+        parentSessionPersisted: true,
+        modelApplied: false,
+      });
+      harness.bridge.sendPrompt.mockClear();
+      const inherited = kind === 'inherited';
+      harness.bridge.setSessionConfigOption.mockResolvedValue({
+        configOptions: [{ id: 'model', currentValue: 'wrong-route' }],
+      });
+
+      await expect(
+        harness.service.createChildWithInitialPrompt(
+          {
+            sessionId: childSessionId,
+            parentSessionId: sessionId,
+            promptId: 'prompt-child',
+            ...(inherited
+              ? { startupConfig: { modelServiceId: 'parent-route' } }
+              : {
+                  modelServiceId: 'missing-model',
+                  sourceType: 'default',
+                  sourceId: 'scheduled_task_run:task-1',
+                }),
+          },
+          'child task',
+        ),
+      ).rejects.toMatchObject({
+        code: inherited ? 'startup_config_rejected' : 'model_selection_failed',
+        sessionId: childSessionId,
+      });
+
+      expect(harness.warn).toHaveBeenCalledExactlyOnceWith(
+        'Standalone session creation failed.',
+        expect.objectContaining({
+          sessionId: childSessionId,
+          relatedSessionId: sessionId,
+          phase: inherited ? 'binding' : 'model_selection',
+          dispatchState: 'dispatched',
+          cleanupOutcome: 'rolled_back',
+        }),
+      );
+      expect(harness.bridge.killSession).toHaveBeenCalledWith(childSessionId, {
+        requireZeroAttaches: true,
+      });
+      expect(removeSession).toHaveBeenCalledWith(childSessionId);
+      expect(harness.discardEmptyConversationDirectory).toHaveBeenCalledWith(
+        childSessionId,
+      );
+      expect(harness.bridge.sendPrompt).not.toHaveBeenCalled();
+      expect(harness.bridge.markSessionCatalogChanged).toHaveBeenCalled();
+    },
+  );
 
   it('keeps a non-scheduled child when its selected model is not applied', async () => {
     const childSessionId = '22222222-2222-4222-8222-222222222222';
@@ -2938,6 +2979,20 @@ describe('StandaloneSessionService', () => {
     }
   });
 
+  it('passes creation order and its cursor to the shared catalog before paging', async () => {
+    const page = { sessions: [], nextCursor: 'page3' };
+    listWorkspaceSessionsForResponse.mockResolvedValueOnce(page);
+    const harness = createHarness();
+    const options = { sortBy: 'createdAt', cursor: 'page2', size: 1 } as const;
+    await expect(harness.service.list(options)).resolves.toEqual(page);
+    expect(listWorkspaceSessionsForResponse).toHaveBeenCalledWith(
+      harness.bridge,
+      root.canonicalRoot,
+      { conversationKind: 'standalone-top-level', ...options },
+      expect.anything(),
+    );
+  });
+
   it('drops both spellings when the standalone catalog has a case conflict', async () => {
     const uniqueSessionId = '22222222-2222-4222-8222-222222222222';
     listWorkspaceSessionsForResponse.mockResolvedValueOnce({
@@ -2998,7 +3053,12 @@ describe('StandaloneSessionService', () => {
       harness.bridge,
       root.canonicalRoot,
       { conversationKind: 'standalone-top-level' },
-      { runtimeBaseDir: '/runtime', worktreeRoot: '.qwen/worktrees' },
+      {
+        runtimeBaseDir: '/runtime',
+        worktreeRoot: '.qwen/worktrees',
+        onLiveSessionsObserved: expect.any(Function),
+        onCatalogVersionsObserved: expect.any(Function),
+      },
     );
   });
 

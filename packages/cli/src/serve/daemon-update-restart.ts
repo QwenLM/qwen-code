@@ -9,6 +9,7 @@ import { constants } from 'node:fs';
 import os from 'node:os';
 import { isAbsolute } from 'node:path';
 import semver from 'semver';
+import { isWorktreeRetentionFlushError } from './server/workspace-shutdown.js';
 import { EXTERNAL_TOOL_GUARD_TOKEN_ENV } from '@qwen-code/acp-bridge/externalToolGuard';
 import {
   execTrackedGhSubprocess,
@@ -80,16 +81,30 @@ async function settleCleanupTargets(
  */
 export async function closeDaemonForUpdateRestart(options: {
   lifecycle: {
-    close(): Promise<void>;
+    close(options?: { deferCloseUntilDrain?: () => boolean }): Promise<void>;
     isListenerClosed(): boolean;
   };
+  deferCloseUntilDrain?: () => boolean;
   hasBlockingShutdownState: () => boolean;
   getCleanupTargets: () => Iterable<UpdateRestartCleanupTarget | undefined>;
   logWarning: (message: string) => void;
 }): Promise<void> {
   try {
-    await options.lifecycle.close();
+    // An aborted restart must keep the listening socket: the branch below
+    // rethrows before `execve()`, so closing the listener here would leave a
+    // daemon that neither restarts nor accepts connections.
+    await options.lifecycle.close({
+      deferCloseUntilDrain: options.deferCloseUntilDrain,
+    });
   } catch (error) {
+    // Restarting with an incomplete durable claim would lose ownership. Do
+    // not turn that into an ordinary best-effort teardown warning.
+    if (isWorktreeRetentionFlushError(error)) {
+      options.logWarning(
+        `qwen serve: update restart blocked by unfinished worktree ownership capture: ${formatCloseError(error)}`,
+      );
+      throw error;
+    }
     if (
       !options.lifecycle.isListenerClosed() ||
       options.hasBlockingShutdownState()

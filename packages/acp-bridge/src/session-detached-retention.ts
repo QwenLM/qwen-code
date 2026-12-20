@@ -12,7 +12,21 @@ import {
   type SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core/services/session-prompt-reconciliation.js';
 
-export const MAX_DETACHED_RETAINED_SESSIONS = 4;
+import {
+  MAX_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  MAX_DETACHED_RETAINED_SESSIONS,
+  MIN_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  deriveAdaptiveMaxDetachedRetainedSessions,
+  resolveMaxDetachedRetainedSessions,
+} from './session-attach-tuning.js';
+
+export {
+  MAX_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  MAX_DETACHED_RETAINED_SESSIONS,
+  MIN_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  deriveAdaptiveMaxDetachedRetainedSessions,
+  resolveMaxDetachedRetainedSessions,
+};
 
 export interface PromptSettledCloseEntry {
   readonly sessionId: string;
@@ -44,7 +58,12 @@ export interface PromptSettledCloseController<
     lastDetached: boolean,
   ): Promise<void>;
   reclaimForPressure(): Promise<boolean>;
-  reclaimForCapacity(): Promise<boolean>;
+  reclaimForCapacity(
+    excludeSessionId?: string,
+    shouldStop?: () => boolean,
+    additionalCanClose?: (entry: TEntry) => boolean,
+    beforeFirstClose?: () => void,
+  ): Promise<boolean>;
 }
 
 export function createPromptSettledCloseController<
@@ -54,6 +73,7 @@ export function createPromptSettledCloseController<
 >(deps: {
   graceMs: number;
   maxSessions: number;
+  maxDetachedRetainedSessions?: number;
   getEntries: () => Iterable<TEntry>;
   getActiveSlots: () => number;
   isResetPending: (sessionId: string) => boolean;
@@ -86,6 +106,9 @@ export function createPromptSettledCloseController<
     closeForTrigger,
     onExpire,
   } = deps;
+  const maxDetachedRetainedSessions = resolveMaxDetachedRetainedSessions(
+    deps.maxDetachedRetainedSessions,
+  );
 
   const cancelTimer = (entry: TEntry): void => {
     if (entry.promptSettledCloseTimer !== undefined) {
@@ -185,9 +208,10 @@ export function createPromptSettledCloseController<
       }
     }
     const retainDetached =
+      maxDetachedRetainedSessions > 0 &&
       sessionCount < maxSessions &&
       (entry.detachedRetention === true ||
-        retainedCount < MAX_DETACHED_RETAINED_SESSIONS);
+        retainedCount < maxDetachedRetainedSessions);
     if (retainDetached && entry.detachedRetention !== true) {
       cancelTimer(entry);
       entry.promptSettledAt = Date.now();
@@ -228,12 +252,20 @@ export function createPromptSettledCloseController<
       closeEntry: (entry) => closeForTrigger(entry, 'memory_pressure'),
     });
 
-  const reclaimForCapacity = (): Promise<boolean> =>
+  const reclaimForCapacity = (
+    excludeSessionId?: string,
+    shouldStop?: () => boolean,
+    additionalCanClose?: (entry: TEntry) => boolean,
+    beforeFirstClose?: () => void,
+  ): Promise<boolean> =>
     reclaimDetachedRetainedSessions({
+      ...(excludeSessionId ? { excludeSessionId } : {}),
       entries: getEntries(),
-      shouldStop: () => getActiveSlots() < maxSessions,
-      canClose: isAutoCloseCandidate,
+      shouldStop: shouldStop ?? (() => getActiveSlots() < maxSessions),
+      canClose: (entry) =>
+        isAutoCloseCandidate(entry) && (additionalCanClose?.(entry) ?? true),
       closeEntry: (entry) => closeForTrigger(entry, 'session_limit'),
+      ...(beforeFirstClose ? { beforeFirstClose } : {}),
     });
 
   return {
@@ -267,11 +299,16 @@ export async function reclaimDetachedRetainedSessions<
   },
 >(opts: {
   entries: Iterable<TEntry>;
+  excludeSessionId?: string;
   shouldStop?: () => boolean;
   canClose: (entry: TEntry) => boolean;
   closeEntry: (entry: TEntry) => Promise<void>;
+  /** Runs once, immediately before the first destructive close. */
+  beforeFirstClose?: () => void;
 }): Promise<boolean> {
-  const ordered = orderDetachedRetainedSessions(opts.entries);
+  const ordered = orderDetachedRetainedSessions(opts.entries).filter(
+    (entry) => entry.sessionId !== opts.excludeSessionId,
+  );
   if (ordered.length === 0) return false;
   let attempted = false;
   for (const entry of ordered) {
@@ -283,7 +320,10 @@ export async function reclaimDetachedRetainedSessions<
     ) {
       continue;
     }
-    attempted = true;
+    if (!attempted) {
+      opts.beforeFirstClose?.();
+      attempted = true;
+    }
     await opts.closeEntry(entry);
   }
   return attempted;

@@ -55,7 +55,11 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   font-weight: 400;
   text-align: start;
 }
@@ -132,6 +136,11 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   text-align: start;
 }
 
@@ -187,7 +196,11 @@ button.row:disabled {
   margin-inline-start: auto;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -214,7 +227,11 @@ button.row:disabled {
   color: var(--foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   text-align: start;
 }
 
@@ -244,6 +261,7 @@ button.row:disabled {
   display: flex;
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
   align-items: center;
   gap: 6px;
 }
@@ -271,13 +289,20 @@ button.row:disabled {
 
 .agentTag {
   flex: 0 0 auto;
-  padding: 1px 5px;
+  max-width: 60%;
+  overflow: hidden;
+  padding: 2px 6px;
   border: 1px solid color-mix(in srgb, var(--muted-foreground) 22%, transparent);
   border-radius: 999px;
   background: color-mix(in srgb, var(--muted-foreground) 8%, transparent);
   color: var(--muted-foreground);
-  font-size: 10px;
-  line-height: 14px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .taskStatus {
@@ -316,7 +341,11 @@ button.row:disabled {
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
 }
 
 .sectionHeaderAction:hover,
@@ -366,7 +395,11 @@ button.row:disabled {
   color: var(--foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   text-align: left;
 }
 
@@ -399,7 +432,11 @@ button.row:disabled {
   min-width: 0;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -475,7 +512,11 @@ button.row:disabled {
   color: var(--foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   text-align: start;
 }
 
@@ -500,7 +541,10 @@ button.row:disabled {
 .emptyDescription {
   margin: 10px 0 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 

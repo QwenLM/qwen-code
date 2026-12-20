@@ -22,6 +22,9 @@ import type {
   ManagedToolResultReader,
   ManagedWorkspaceArtifactReader,
 } from './managed-tool-result-types';
+import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
+import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
+import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
 export type ManagedAgentSessionPhase =
   | 'created'
   | 'admitted'
@@ -57,6 +60,7 @@ export type ManagedInputBlock = components['schemas']['InputBlock'];
 export type ManagedSessionSkills =
   components['schemas']['WebShellSessionSkills'];
 export type ManagedSessionMcp = components['schemas']['PublicMcpCatalog'];
+export type ManagedSessionHooks = components['schemas']['PublicHookCatalog'];
 export type ManagedWorkspaceFileLocator =
   | { sessionId: string; workspaceId?: never; cwdRelative?: never }
   | { sessionId?: never; workspaceId: string; cwdRelative: string };
@@ -124,18 +128,42 @@ export function managedPermissionRulesEqual(
 export type ManagedSessionSkill = components['schemas']['SessionCreationSkill'];
 export type ManagedDiagnosticContextUsage =
   components['schemas']['ManagedDiagnosticContextUsage'];
+export type ManagedDiagnosticActivityStats =
+  components['schemas']['ManagedDiagnosticActivityStats'];
 export type ManagedDiagnosticStats =
   components['schemas']['ManagedDiagnosticStats'];
 export type ManagedDiagnosticResources =
   components['schemas']['ManagedDiagnosticResources'];
 export type ManagedDiagnosticAgentTrace =
   components['schemas']['ManagedDiagnosticAgentTrace'];
+export type ManagedTurnPhaseTimings =
+  components['schemas']['ManagedTurnPhaseTimings'];
+export type ManagedToolPhaseTimings =
+  components['schemas']['ManagedToolPhaseTimings'];
+export type ManagedDiagnosticTurnTimingItem =
+  components['schemas']['ManagedDiagnosticTurnTimingItem'];
+export type ManagedDiagnosticTurnTimingsPage =
+  components['schemas']['ManagedDiagnosticTurnTimingsPage'];
+export type ManagedDiagnosticToolActivity =
+  components['schemas']['ManagedActivityInvocation'];
+export type ManagedDiagnosticTurnTimingsQuery = ManagedAgentRequestOptions & {
+  turnIds?: readonly string[];
+  cursor?: string;
+  limit?: number;
+};
+
+/**
+ * Thrown by a {@link ManagedDiagnosticsProvider} when a diagnostic envelope's
+ * schema version or sessionId does not match the requested session.
+ */
+export const MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH =
+  'Managed diagnostics identity mismatch';
 
 export interface ManagedDiagnosticsProvider {
   getActivityStatistics?(
     sessionId: string,
-    options: ManagedAgentRequestOptions,
-  ): Promise<components['schemas']['ManagedDiagnosticActivityStats']>;
+    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
+  ): Promise<ManagedDiagnosticActivityStats>;
   listActivity?(
     sessionId: string,
     options: ManagedAgentRequestOptions & {
@@ -144,13 +172,17 @@ export interface ManagedDiagnosticsProvider {
       limit?: number;
     },
   ): Promise<components['schemas']['ManagedDiagnosticActivityPage']>;
+  listTurnTimings?(
+    sessionId: string,
+    options?: ManagedDiagnosticTurnTimingsQuery,
+  ): Promise<ManagedDiagnosticTurnTimingsPage>;
   getContextUsage(
     sessionId: string,
     options: ManagedAgentRequestOptions,
   ): Promise<ManagedDiagnosticContextUsage>;
   getStatistics(
     sessionId: string,
-    options: ManagedAgentRequestOptions,
+    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
   ): Promise<ManagedDiagnosticStats>;
   getResources(
     sessionId: string,
@@ -160,6 +192,11 @@ export interface ManagedDiagnosticsProvider {
     sessionId: string,
     options: ManagedAgentRequestOptions & { cursor?: string; limit?: number },
   ): Promise<ManagedDiagnosticAgentTrace>;
+  getComponentTimings?: ManagedComponentTimingsReader;
+  getTurnTimeline?(
+    sessionId: string,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedTurnTimelineSnapshot>;
 }
 export type ManagedSessionRecovery = components['schemas']['SessionRecovery'];
 export type ManagedTurnCancelOperation =
@@ -279,6 +316,7 @@ export interface ManagedAgentSessionSummary {
     childAgents?: boolean;
     tasks?: boolean;
     diagnostics?: boolean;
+    componentTimings?: boolean;
     artifacts?: boolean;
     /** The caller may submit later Turns to this Workspace-bound Session. */
     workspaceTurns?: boolean;
@@ -315,6 +353,7 @@ export type ManagedAgentSessionEventType =
   | 'cancelling'
   | 'cancelled'
   | 'action_updated'
+  | 'artifact_changed'
   | 'context_changed'
   | 'stream_gap';
 
@@ -521,6 +560,12 @@ export interface ManagedAgentProvider {
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedSessionMcp>;
   };
+  readonly hooks?: {
+    list(
+      sessionId: string,
+      options: ManagedAgentRequestOptions,
+    ): Promise<ManagedSessionHooks>;
+  };
   /**
    * The authenticated transport for the client filesystem bridge. The browser
    * entry is gated on the deployment's client-files capability; this transport
@@ -663,6 +708,8 @@ export interface ManagedAgentProvider {
     ): Promise<void>;
   };
   readonly toolResults?: ManagedToolResultReader;
+  /** Session-scoped deliverable artifacts (distinct from raw stdout/stderr toolResults). */
+  readonly deliverables?: ManagedDeliverablesProvider;
   /** Present when the provider can list a Workspace's artifacts across Sessions. */
   readonly workspaceArtifacts?: ManagedWorkspaceArtifactReader;
   readonly terminal?: ManagedAgentTerminalProvider;

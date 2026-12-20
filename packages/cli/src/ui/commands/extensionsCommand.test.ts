@@ -19,22 +19,18 @@ import {
   type MockedFunction,
 } from 'vitest';
 
-import {
-  ExtensionManager,
-  parseInstallSource,
-} from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
 
 const mockOpenBrowserSecurely = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    openBrowserSecurely: mockOpenBrowserSecurely,
-    parseInstallSource: vi.fn(),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/secure-browser-launcher.js', () => ({
+  openBrowserSecurely: mockOpenBrowserSecurely,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/extension/marketplace.js', () => ({
+  parseInstallSource: vi.fn(),
+}));
 
 const mockGetExtensions = vi.fn();
 const mockGetLoadedExtensions = vi.fn();

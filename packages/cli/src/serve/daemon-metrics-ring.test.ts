@@ -6,8 +6,11 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  aggregateManagedChildResources,
   DaemonMetricsRing,
+  dedupeManagedRuntimesByBridge,
   MAX_ROUTES_PER_WINDOW,
+  type ChildResourceBridgeLike,
   type DaemonMetricsGauges,
 } from './daemon-metrics-ring.js';
 import { computeCpuPercent } from '@qwen-code/serve/support/runtime/cpu-percent.js';
@@ -421,6 +424,151 @@ describe('DaemonMetricsRing', () => {
       false,
     );
   });
+
+  it('aggregates turn critical-path summaries across windows, evicts old windows, and ignores malformed inputs', () => {
+    const ring = new DaemonMetricsRing({ capacity: 2 });
+
+    // Idle snapshot produces clean zeros (no NaNs).
+    expect(ring.turnTimingSnapshot()).toEqual({
+      samples: 0,
+      completeSamples: 0,
+      incompleteSamples: 0,
+      durationP50Ms: 0,
+      durationP95Ms: 0,
+      avgMs: {
+        sampling: 0,
+        retryBackoff: 0,
+        compaction: 0,
+        autoReview: 0,
+        userWait: 0,
+        tools: 0,
+        overhead: 0,
+        unknown: 0,
+      },
+      milestonesP95Ms: {
+        ttft: 0,
+        firstVisibleText: 0,
+        firstToolStart: 0,
+      },
+      incompleteReasons: {},
+    });
+
+    // Window 1: complete turn (will later be evicted past capacity=2).
+    ring.recordTurnTiming({
+      status: 'complete',
+      outcome: 'ok',
+      durationMs: 1000,
+      durations: {
+        samplingMs: 600,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 0,
+        toolsMs: 350,
+        overheadMs: 50,
+        unknownMs: 0,
+      },
+      milestones: { ttftMs: 120, firstVisibleTextMs: 180 },
+    });
+    ring.sample(1_000, GAUGES);
+
+    // Window 2: complete turn + malformed payload (ignored).
+    ring.recordTurnTiming({
+      status: 'complete',
+      outcome: 'ok',
+      durationMs: 400,
+      durations: {
+        samplingMs: 200,
+        retryBackoffMs: 40,
+        compactionMs: 20,
+        autoReviewMs: 10,
+        userWaitMs: 30,
+        toolsMs: 80,
+        overheadMs: 15,
+        unknownMs: 5,
+      },
+      milestones: {
+        ttftMs: 60,
+        firstVisibleTextMs: 90,
+        firstToolStartMs: 250,
+      },
+    });
+    ring.recordTurnTiming({
+      status: 'complete',
+      outcome: 'ok',
+      durationMs: -10,
+      durations: {
+        samplingMs: 0,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 0,
+        toolsMs: 0,
+        overheadMs: 0,
+        unknownMs: 0,
+      },
+    });
+    ring.sample(6_000, GAUGES);
+
+    // Window 3: incomplete turn (evicts Window 1).
+    ring.recordTurnTiming({
+      status: 'incomplete',
+      outcome: 'cancelled',
+      durationMs: 200,
+      incompleteReasons: ['unattributed_tool_batch'],
+      milestones: { ttftMs: 50 },
+    });
+    ring.sample(11_000, GAUGES);
+
+    // Open window: another complete turn.
+    ring.recordTurnTiming({
+      status: 'complete',
+      outcome: 'ok',
+      durationMs: 600,
+      durations: {
+        samplingMs: 300,
+        retryBackoffMs: 60,
+        compactionMs: 0,
+        autoReviewMs: 30,
+        userWaitMs: 50,
+        toolsMs: 120,
+        overheadMs: 35,
+        unknownMs: 5,
+      },
+      milestones: {
+        ttftMs: 100,
+        firstVisibleTextMs: 130,
+        firstToolStartMs: 300,
+      },
+    });
+
+    // Retained: Window 2 (400ms complete), Window 3 (200ms incomplete), Open (600ms complete).
+    expect(ring.turnTimingSnapshot()).toEqual({
+      samples: 3,
+      completeSamples: 2,
+      incompleteSamples: 1,
+      durationP50Ms: 400,
+      durationP95Ms: 600,
+      avgMs: {
+        sampling: 250,
+        retryBackoff: 50,
+        compaction: 10,
+        autoReview: 20,
+        userWait: 40,
+        tools: 100,
+        overhead: 25,
+        unknown: 5,
+      },
+      milestonesP95Ms: {
+        ttft: 100,
+        firstVisibleText: 130,
+        firstToolStart: 300,
+      },
+      incompleteReasons: {
+        unattributed_tool_batch: 1,
+      },
+    });
+  });
 });
 
 describe('computeCpuPercent', () => {
@@ -465,5 +613,130 @@ describe('computeCpuPercent', () => {
 
   it('clamps a negative delta to 0 (non-monotonic cpuUsage)', () => {
     expect(computeCpuPercent(cpu(1_000_000, 0), cpu(0, 0), 1000, 1)).toBe(0);
+  });
+});
+
+describe('aggregateManagedChildResources', () => {
+  const runtimeWith = (bridge: ChildResourceBridgeLike) => ({ bridge });
+
+  it('aggregates non-primary workspace children when primary has no live child', () => {
+    const idlePrimary: ChildResourceBridgeLike = {
+      isChannelLive: () => false,
+      getChildResourceSnapshot: () => ({ rssBytes: 999, cpuPercent: 9 }),
+    };
+    const busySecondary: ChildResourceBridgeLike = {
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({
+        rssBytes: 3_264_175_144,
+        cpuPercent: 35,
+      }),
+    };
+    const busyThird: ChildResourceBridgeLike = {
+      liveChannelCount: 2,
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({
+        rssBytes: 512_000_000,
+        cpuPercent: 12.5,
+      }),
+    };
+
+    expect(
+      aggregateManagedChildResources([
+        runtimeWith(idlePrimary),
+        runtimeWith(busySecondary),
+        runtimeWith(busyThird),
+      ]),
+    ).toEqual({
+      childCpuPercent: 47.5,
+      childRssBytes: 3_264_175_144 + 512_000_000,
+    });
+  });
+
+  it('preserves single-workspace behavior for live and idle primary bridges', () => {
+    expect(
+      aggregateManagedChildResources([
+        runtimeWith({
+          isChannelLive: () => true,
+          getChildResourceSnapshot: () => ({
+            rssBytes: 250_000_000,
+            cpuPercent: 8,
+          }),
+        }),
+      ]),
+    ).toEqual({ childCpuPercent: 8, childRssBytes: 250_000_000 });
+
+    expect(
+      aggregateManagedChildResources([
+        runtimeWith({
+          isChannelLive: () => false,
+          getChildResourceSnapshot: () => undefined,
+        }),
+      ]),
+    ).toEqual({ childCpuPercent: 0, childRssBytes: 0 });
+  });
+
+  it('deduplicates repeated references to the same bridge instance', () => {
+    const sharedBridge: ChildResourceBridgeLike = {
+      liveChannelCount: 1,
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({
+        rssBytes: 1_000_000,
+        cpuPercent: 20,
+      }),
+    };
+    const otherBridge: ChildResourceBridgeLike = {
+      liveChannelCount: 1,
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({
+        rssBytes: 500_000,
+        cpuPercent: 10,
+      }),
+    };
+    const runtimes = [
+      runtimeWith(sharedBridge),
+      runtimeWith(sharedBridge),
+      runtimeWith(otherBridge),
+    ];
+
+    expect(dedupeManagedRuntimesByBridge(runtimes)).toHaveLength(2);
+    expect(aggregateManagedChildResources(runtimes)).toEqual({
+      childCpuPercent: 30,
+      childRssBytes: 1_500_000,
+    });
+  });
+
+  it('gates on liveChannelCount === 0, ignores non-finite/negative readings, and clamps CPU to 100', () => {
+    const dormantSharded: ChildResourceBridgeLike = {
+      liveChannelCount: 0,
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({ rssBytes: 100_000, cpuPercent: 50 }),
+    };
+    const corruptBridge: ChildResourceBridgeLike = {
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({
+        rssBytes: Number.NaN,
+        cpuPercent: -10,
+      }),
+    };
+    const hotA: ChildResourceBridgeLike = {
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({ rssBytes: 400, cpuPercent: 70 }),
+    };
+    const hotB: ChildResourceBridgeLike = {
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({ rssBytes: 600, cpuPercent: 60 }),
+    };
+
+    expect(
+      aggregateManagedChildResources([
+        runtimeWith(dormantSharded),
+        runtimeWith(corruptBridge),
+        runtimeWith(hotA),
+        runtimeWith(hotB),
+      ]),
+    ).toEqual({
+      childCpuPercent: 100,
+      childRssBytes: 1_000,
+    });
   });
 });

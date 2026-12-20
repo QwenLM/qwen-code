@@ -368,4 +368,125 @@ class HttpRuntimeToolV4TransportTest {
                                 .toCompletableFuture()
                                 .get(2, TimeUnit.SECONDS));
     }
+
+    @Test
+    void projectsInputDigestAsWireArgsDigestForProtocolV3MeasuredOperations() throws Exception {
+        JsonNode suite =
+                JSON.readTree(
+                        VerificationFixtures.moduleRoot()
+                                .resolve(
+                                        "../core/src/managed-runtime/contracts/managed-tool-result-v1.fixtures.json")
+                                .toFile());
+        JsonNode envelope = suite.path("envelopeCases").get(0).path("result");
+        Map<String, Object> base =
+                JsonCodec.parseObject(JSON.writeValueAsBytes(envelope), "capture fixture");
+        var wire = measuredReply(3, base, measurements());
+        response.set(wire);
+        String outerDigest = "sha256:" + "d".repeat(64);
+        String inputDigest = "1".repeat(64);
+        Map<String, Object> reference = reference(3);
+        reference.put("dispatchMode", "deferred");
+        reference.put("argsDigest", outerDigest);
+        reference.put("inputDigest", inputDigest);
+        reference.put("executionCallId", "execution-01");
+        Map<String, Object> capture =
+                Map.of(
+                        "tenantId",
+                        "tenant-a",
+                        "sessionId",
+                        "harness-01",
+                        "turnId",
+                        "turn-01",
+                        "executionCallId",
+                        "execution-01",
+                        "bindingGeneration",
+                        "1",
+                        "capturePolicy",
+                        "complete_required");
+        var execute =
+                transport
+                        .executeV4(lease, measuredSession(), reference, Map.of(), capture)
+                        .toCompletableFuture()
+                        .get(2, TimeUnit.SECONDS);
+        assertWire("execute", 3);
+        assertEquals(inputDigest, captured.get().path("reference").path("argsDigest").asText());
+        assertFalse(captured.get().path("reference").has("inputDigest"));
+
+        transport
+                .statusV4(lease, measuredSession(), reference, 0)
+                .toCompletableFuture()
+                .get(2, TimeUnit.SECONDS);
+        assertWire("status", 3);
+        assertEquals(inputDigest, captured.get().path("reference").path("argsDigest").asText());
+
+        transport
+                .cancelV4(lease, measuredSession(), reference)
+                .toCompletableFuture()
+                .get(2, TimeUnit.SECONDS);
+        assertWire("cancel", 3);
+        assertEquals(inputDigest, captured.get().path("reference").path("argsDigest").asText());
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> result = (Map<String, Object>) execute.get("result");
+        var manifest =
+                JsonCodec.parseObject(
+                        JSON.writeValueAsBytes(envelope.path("capture").path("manifest")),
+                        "manifest");
+        var receipt =
+                Map.<String, Object>of(
+                        "executionCallId",
+                        "execution-01",
+                        "manifest",
+                        manifest,
+                        "deliveryStatus",
+                        "committed",
+                        "historyRevision",
+                        7);
+        response.set(Map.of("protocolVersion", 4, "executionProtocol", 3, "state", "acknowledged"));
+        transport
+                .acknowledgeV4(lease, measuredSession(), reference, result, receipt)
+                .toCompletableFuture()
+                .get(2, TimeUnit.SECONDS);
+        assertWire("acknowledge", 3);
+        assertEquals(inputDigest, captured.get().path("reference").path("argsDigest").asText());
+
+        Map<String, Object> blankInputDigest = new LinkedHashMap<>(reference);
+        blankInputDigest.put("inputDigest", "");
+        Map<String, Object> nullInputDigest = new LinkedHashMap<>(reference);
+        nullInputDigest.put("inputDigest", null);
+        Map<String, Object> nonStringInputDigest = new LinkedHashMap<>(reference);
+        nonStringInputDigest.put("inputDigest", 123);
+        Map<String, Object> unpairedSurrogateInputDigest = new LinkedHashMap<>(reference);
+        unpairedSurrogateInputDigest.put("inputDigest", "\uD800");
+        int before = requests.get();
+        for (Map<String, Object> invalid :
+                List.of(
+                        blankInputDigest,
+                        nullInputDigest,
+                        nonStringInputDigest,
+                        unpairedSurrogateInputDigest)) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                            transport.executeV4(
+                                    lease, measuredSession(), invalid, Map.of(), capture));
+        }
+        assertEquals(before, requests.get());
+
+        // Deferred v3 publication references carry payloadDigest/publicationId and keep argsDigest.
+        Map<String, Object> deferredV3 = new LinkedHashMap<>(reference(2));
+        deferredV3.put("dispatchMode", "deferred_v3");
+        deferredV3.put("payloadDigest", outerDigest);
+        deferredV3.put("publicationId", "publication-01");
+        deferredV3.put("argsDigest", "sha256:" + inputDigest);
+        response.set(wire);
+        transport
+                .executeV4(lease, measuredSession(), deferredV3, Map.of(), capture)
+                .toCompletableFuture()
+                .get(2, TimeUnit.SECONDS);
+        assertWire("execute", 3);
+        assertEquals(
+                "sha256:" + inputDigest,
+                captured.get().path("reference").path("argsDigest").asText());
+    }
 }

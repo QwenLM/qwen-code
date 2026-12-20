@@ -343,13 +343,16 @@ vi.mock('./hooks/useLogger.js');
 vi.mock('../services/prompt-stash.js');
 
 // Mock external utilities
-vi.mock('../utils/events.js');
+vi.mock('@qwen-code/serve/support/utils/events.js');
 vi.mock('./handleAutoUpdate.js');
 vi.mock('../utils/cleanup.js');
 
 const mockLoadHierarchicalMemory = vi.hoisted(() => vi.fn());
-vi.mock('../config/config.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../config/config.js')>();
+vi.mock('@qwen-code/serve/support/config/config.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/config/config.js')
+    >();
   return {
     ...actual,
     loadHierarchicalMemory: mockLoadHierarchicalMemory,
@@ -3852,6 +3855,35 @@ describe('AppContainer State Management', () => {
         false,
         'one more check',
         false,
+      );
+    });
+
+    it('uses displayText for one-shot reminders when provenance is unavailable', () => {
+      const queue = vi.fn();
+      vi.spyOn(
+        mockConfig,
+        'consumePendingRecoveredAgentsNotice',
+      ).mockReturnValueOnce('Notice.');
+      mockedUseMessageQueue.mockReturnValue({
+        ...mockedUseMessageQueue(),
+        addMessage: queue,
+      });
+      render(
+        <AppContainer
+          config={mockConfig}
+          settings={mockSettings}
+          version="1.0.0"
+          initializationResult={mockInitResult}
+        />,
+      );
+      capturedUIActions.invalidateSubmittedPromptProvenance();
+      capturedUIActions.handleFinalSubmit('go', { submittedPrompt: 'go' });
+      expect(queue).toHaveBeenCalledWith(
+        '<system-reminder>\nNotice.\n</system-reminder>\n\ngo',
+        false,
+        undefined,
+        false,
+        { displayText: 'go', humanInput: undefined },
       );
     });
 

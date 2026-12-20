@@ -7,6 +7,27 @@
 import { describe, expect, it } from 'vitest';
 import { initializeI18n } from '../i18n/index.js';
 import { commandMetadata } from './command-metadata.js';
+// Static imports run during Vitest's collect phase (avoiding test-body timeout
+// on cold transform) and compile to sequential awaits in vite-node. Do not
+// replace them with `Promise.all([import(...), ...])`: concurrent dynamic
+// imports entering overlapping cycles in @qwen-code/qwen-code-core from
+// different entry points deadlock vite-node's circular-dependency check with
+// no test timeout.
+import { mcpCommand } from './mcp.js';
+import { memoryCommand } from './memory.js';
+import { extensionsCommand } from './extensions.js';
+import { authCommand } from './auth.js';
+import { hooksCommand } from './hooks.js';
+import { channelCommand } from './channel.js';
+import { boardCommand } from './board.js';
+import { serveCommand } from './serve.js';
+import { daemonCommand } from './daemon.js';
+import { attachCommand } from './attach.js';
+import { sessionsCommand } from './sessions.js';
+import { agentsCommand } from './agents.js';
+import { batchCommand } from './batch.js';
+import { updateCommand } from './update.js';
+import { sandboxCommand } from './sandbox.js';
 
 const expected = [
   {
@@ -35,8 +56,8 @@ const expected = [
   },
   {
     key: 'hooks',
-    command: 'hooks',
-    describe: 'Manage Qwen Code hooks (use /hooks in interactive mode).',
+    command: 'hooks <command>',
+    describe: 'List, diagnose, disable, enable and remove hooks.',
     aliases: ['hook'],
   },
   {
@@ -103,26 +124,27 @@ const expected = [
   },
 ];
 
+const originals = [
+  mcpCommand,
+  memoryCommand,
+  extensionsCommand,
+  authCommand,
+  hooksCommand,
+  channelCommand,
+  boardCommand,
+  serveCommand,
+  daemonCommand,
+  attachCommand,
+  sessionsCommand,
+  agentsCommand,
+  batchCommand,
+  updateCommand,
+  sandboxCommand,
+];
+
 describe('top-level command metadata contract', () => {
   it('matches all original registrations and keeps update as a getter', async () => {
     await initializeI18n('en');
-    const originals = await Promise.all([
-      import('./mcp.js').then((module) => module.mcpCommand),
-      import('./memory.js').then((module) => module.memoryCommand),
-      import('./extensions.js').then((module) => module.extensionsCommand),
-      import('./auth.js').then((module) => module.authCommand),
-      import('./hooks.js').then((module) => module.hooksCommand),
-      import('./channel.js').then((module) => module.channelCommand),
-      import('./board.js').then((module) => module.boardCommand),
-      import('./serve.js').then((module) => module.serveCommand),
-      import('./daemon.js').then((module) => module.daemonCommand),
-      import('./attach.js').then((module) => module.attachCommand),
-      import('./sessions.js').then((module) => module.sessionsCommand),
-      import('./agents.js').then((module) => module.agentsCommand),
-      import('./batch.js').then((module) => module.batchCommand),
-      import('./update.js').then((module) => module.updateCommand),
-      import('./sandbox.js').then((module) => module.sandboxCommand),
-    ]);
     expect(Object.keys(commandMetadata)).toEqual(
       expected.map((row) => row.key),
     );

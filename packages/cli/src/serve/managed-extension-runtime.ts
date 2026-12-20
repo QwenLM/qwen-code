@@ -52,6 +52,14 @@ export const MANAGED_EXTENSION_UPLOAD_ROUTE = Object.freeze({
   method: 'PUT',
   path: '/internal/managed-runtime/v3/extensions/packages/:digest',
 });
+export const MANAGED_EXTENSION_PROBE_ROUTE = Object.freeze({
+  key: 'extension-package-probe',
+  method: 'POST',
+  path: '/internal/managed-runtime/v3/extensions/packages/probe',
+});
+const PACKAGE_DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
+const MAX_PROBE_DIGESTS = 256;
+const PREPARE_CONCURRENCY = 6;
 
 export type ManagedRuntimeExtensionPackage = ManagedExtensionPreparedPackage;
 
@@ -69,6 +77,8 @@ interface Prepared {
   readonly base: {
     readonly baseMcpServers: readonly ManagedExtensionMcpPin[];
     readonly baseHookCatalog: ManagedHookCatalogPin | null;
+    readonly externalPackageChildren?: true;
+    readonly externalPackageChildMcpServers?: readonly string[];
   };
   readonly mcpServers: readonly ManagedExtensionMcpPin[];
   readonly hookCatalog: ManagedHookCatalogPin | null;
@@ -77,8 +87,8 @@ interface Prepared {
 }
 
 export interface ManagedExtensionRuntimeDependencies {
-  /** External execution can serve Skills/MCP/hooks before public child Sessions. */
-  readonly agentsEnabled?: boolean;
+  /** An external workspace requires the Broker's per-Session authorization. */
+  readonly agentsEnabled?: boolean | 'authorized-session';
   readonly ownerJournalId?: string;
   readonly executionMode: 'linux-cgroup' | 'developer-process-group';
   readonly directory: string;
@@ -97,7 +107,9 @@ export interface ManagedExtensionRuntimeDependencies {
     environment: Readonly<Record<string, string>>,
     sessionId: string,
     publishedManifest?: unknown,
+    childMcpServers?: readonly string[],
   ) => Promise<ManagedPackageContributions>;
+  readonly warmCompile?: (directory: string, digest: string) => Promise<void>;
   readonly stage?: (
     sessionId: string,
     command: ManagedExtensionApplyCommand,
@@ -128,6 +140,11 @@ export interface ManagedExtensionRuntimeDependencies {
     packages: readonly ManagedRuntimeExtensionPackage[],
     command: ManagedExtensionApplyCommand,
   ) => Promise<void>;
+  readonly onSuperseded?: (
+    sessionId: string,
+    operationIds: readonly string[],
+    removedAssetRoots: readonly string[],
+  ) => void;
 }
 
 export class ManagedExtensionRuntime {
@@ -136,6 +153,7 @@ export class ManagedExtensionRuntime {
   private readonly prepared = new Map<string, Prepared>();
   private readonly active = new Map<string, Prepared>();
   private readonly busy = new Set<string>();
+  private readonly sessionInFlight = new Map<string, Promise<unknown>>();
   private readonly environments = new Map<
     string,
     Readonly<Record<string, Readonly<Record<string, string>>>>
@@ -174,6 +192,31 @@ export class ManagedExtensionRuntime {
 
   async closeSkillSnapshots(): Promise<void> {
     await this.skillSources?.close();
+  }
+
+  async warmCompiledPackages(
+    digests: readonly string[],
+    templateDirs?: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    const warmCompile = this.dependencies.warmCompile;
+    if (!warmCompile || digests.length === 0) return;
+    let next = 0;
+    const workerCount = Math.min(PREPARE_CONCURRENCY, digests.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (next < digests.length) {
+          const digest = digests[next++]!;
+          try {
+            const templateDir =
+              templateDirs?.get(digest) ??
+              (await this.cache.prematerialize(digest));
+            await warmCompile(templateDir, digest);
+          } catch {
+            // Best-effort warmup; real prepare() still compiles and validates on demand.
+          }
+        }
+      }),
+    );
   }
 
   async status(sessionId: string): Promise<ManagedExtensionRuntimeState> {
@@ -249,7 +292,14 @@ export class ManagedExtensionRuntime {
       this.prepared.get(this.preparedKey(sessionId, operationId)) ??
       (await this.loadPrepared(sessionId, operationId));
     if (prepared && !current.pendingOperationId)
-      return this.preparedView(prepared);
+      return {
+        operationId: prepared.command.operationId,
+        state: 'prepared' as const,
+        expectedRevision: prepared.command.expectedRevision,
+        revision: prepared.command.expectedRevision + 1,
+        executionMode: this.dependencies.executionMode,
+        extensions: prepared.command.extensions,
+      };
     return { ...current, state: 'outcome_unknown' as const, operationId };
   }
 
@@ -261,6 +311,8 @@ export class ManagedExtensionRuntime {
       baseHookCatalog: ManagedHookCatalogPin | null;
       settings?: Readonly<Record<string, Readonly<Record<string, string>>>>;
       toolProfile?: string;
+      externalPackageChildren?: boolean;
+      externalPackageChildMcpServers?: unknown;
       packageManifests?: Readonly<Record<string, unknown>>;
     } = { baseMcpServers: [], baseHookCatalog: null },
   ): Promise<ManagedExtensionPrepareResult> {
@@ -271,9 +323,39 @@ export class ManagedExtensionRuntime {
       const existing =
         this.prepared.get(key) ??
         (await this.loadPrepared(sessionId, command.operationId));
+      if (
+        base.externalPackageChildren &&
+        (this.dependencies.agentsEnabled !== 'authorized-session' ||
+          base.toolProfile !== 'hosted-workspace-shell/1')
+      )
+        throw new Error('External package children are unavailable.');
+      const childServers = base.externalPackageChildMcpServers;
+      if (
+        childServers !== undefined &&
+        (!base.externalPackageChildren ||
+          command.extensions.length !== 1 ||
+          base.baseMcpServers.length !== 0 ||
+          base.baseHookCatalog !== null ||
+          !Array.isArray(childServers) ||
+          childServers.length > 32 ||
+          childServers.some(
+            (name, index) =>
+              typeof name !== 'string' ||
+              !/^[A-Za-z0-9_.-]{1,128}$/u.test(name) ||
+              name.includes('__') ||
+              (index > 0 && childServers[index - 1] >= name),
+          ))
+      )
+        throw new Error('Invalid external child MCP selection.');
       const publicBase = {
         baseMcpServers: base.baseMcpServers,
         baseHookCatalog: base.baseHookCatalog,
+        ...(base.externalPackageChildren
+          ? { externalPackageChildren: true as const }
+          : {}),
+        ...(childServers !== undefined
+          ? { externalPackageChildMcpServers: childServers as string[] }
+          : {}),
       };
       if (existing) {
         if (
@@ -292,9 +374,10 @@ export class ManagedExtensionRuntime {
             base.settings?.[pkg.pin.extensionId] ?? {},
             sessionId,
             base.packageManifests?.[pkg.pin.extensionId],
+            publicBase.externalPackageChildMcpServers,
           );
           validateExtensionToolProfile(
-            this.admissionContributions(contributions),
+            this.admissionContributions(contributions, publicBase),
             base.toolProfile,
           );
           if (
@@ -327,80 +410,113 @@ export class ManagedExtensionRuntime {
         throw new Error('Extension configuration revision conflicts.');
       if (!this.dependencies.idle(sessionId))
         throw new Error('Extension configuration requires an idle Session.');
-      const packages: ManagedRuntimeExtensionPackage[] = [];
-      try {
-        for (const pin of command.extensions) {
-          const unchanged = this.active
-            .get(sessionId)
-            ?.packages.find(
+      const activePackages = this.active.get(sessionId)?.packages ?? [];
+      const slots: Array<ManagedRuntimeExtensionPackage | undefined> =
+        new Array(command.extensions.length);
+      const newlyMaterialized: string[] = [];
+      let nextIndex = 0;
+      const workerCount = Math.min(
+        PREPARE_CONCURRENCY,
+        Math.max(1, command.extensions.length),
+      );
+      const results = await Promise.allSettled(
+        Array.from({ length: workerCount }, async () => {
+          while (true) {
+            const index = nextIndex++;
+            if (index >= command.extensions.length) return;
+            const pin = command.extensions[index]!;
+            const unchanged = activePackages.find(
               (entry) => JSON.stringify(entry.pin) === JSON.stringify(pin),
             );
-          const assetRoot =
-            unchanged?.assetRoot ??
-            (await this.cache.materialize(pin.packageDigest));
-          await this.cache.restoreMaterialized(pin.packageDigest, assetRoot);
-          packages.push({
-            pin,
-            assetRoot,
-            contributions: {
-              skills: [],
-              commands: [],
-              agents: [],
-              context: [],
-              mcpServers: {},
-              hooks: {},
-              settings: [],
-            },
-          });
-          const contributions = await this.dependencies.compile(
-            assetRoot,
-            pin,
-            base.settings?.[pin.extensionId] ?? {},
-            sessionId,
-            base.packageManifests?.[pin.extensionId],
-          );
-          validateExtensionToolProfile(
-            this.admissionContributions(contributions),
-            base.toolProfile,
-          );
-          packages[packages.length - 1] = { pin, assetRoot, contributions };
+            let assetRoot: string;
+            if (unchanged?.assetRoot) {
+              assetRoot = unchanged.assetRoot;
+              await this.cache.restoreMaterialized(
+                pin.packageDigest,
+                assetRoot,
+              );
+            } else {
+              assetRoot = await this.cache.materialize(pin.packageDigest);
+              newlyMaterialized.push(assetRoot);
+            }
+            const contributions = await this.dependencies.compile(
+              assetRoot,
+              pin,
+              base.settings?.[pin.extensionId] ?? {},
+              sessionId,
+              base.packageManifests?.[pin.extensionId],
+              publicBase.externalPackageChildMcpServers,
+            );
+            validateExtensionToolProfile(
+              this.admissionContributions(contributions, publicBase),
+              base.toolProfile,
+            );
+            slots[index] = { pin, assetRoot, contributions };
+          }
+        }),
+      );
+      const cleanupPreparedFailure = async (
+        stagedOp: boolean,
+      ): Promise<void> => {
+        const referenced = this.referencedAssetRoots();
+        const removedRoots: string[] = [];
+        for (const assetRoot of newlyMaterialized) {
+          if (referenced.has(assetRoot)) continue;
+          removedRoots.push(assetRoot);
+          this.cache.evictMaterialized(assetRoot);
+          await Promise.all([
+            fs
+              .rm(assetRoot, { recursive: true, force: true })
+              .catch(() => undefined),
+            fs
+              .rm(`${assetRoot}.integrity`, { force: true })
+              .catch(() => undefined),
+          ]);
         }
-      } catch (error) {
-        await Promise.all(
-          packages.map((entry) =>
-            this.active
-              .get(sessionId)
-              ?.packages.some((active) => active.assetRoot === entry.assetRoot)
-              ? Promise.resolve()
-              : fs.rm(entry.assetRoot, { recursive: true, force: true }),
-          ),
-        );
-        throw error;
-      }
-      const catalogs = this.dependencies.stage
-        ? await this.dependencies.stage(sessionId, command, packages, base)
-        : { mcpServers: [], hookCatalog: null };
-      const prepared: Prepared = {
-        ownerJournalId: this.dependencies.ownerJournalId ?? 'in-memory',
-        command,
-        packages,
-        base: publicBase,
-        mcpServers: catalogs.mcpServers,
-        hookCatalog: catalogs.hookCatalog,
+        const removedOps = stagedOp ? [command.operationId] : [];
+        if (removedOps.length > 0 || removedRoots.length > 0) {
+          this.dependencies.onSuperseded?.(sessionId, removedOps, removedRoots);
+        }
       };
-      const view = this.preparedView(prepared);
-      await fs.mkdir(
-        path.dirname(this.operationPath(sessionId, command.operationId)),
-        { recursive: true, mode: 0o700 },
+      const firstFailure = results.find(
+        (result): result is PromiseRejectedResult =>
+          result.status === 'rejected',
       );
-      await atomicWriteJSON(
-        this.operationPath(sessionId, command.operationId),
-        prepared,
-        { mode: 0o600 },
-      );
-      this.environments.set(key, base.settings ?? {});
-      this.prepared.set(key, prepared);
-      return view;
+      if (firstFailure) {
+        await cleanupPreparedFailure(false);
+        throw firstFailure.reason;
+      }
+      const packages = slots as ManagedRuntimeExtensionPackage[];
+      const stagedOp = Boolean(this.dependencies.stage);
+      try {
+        const catalogs = this.dependencies.stage
+          ? await this.dependencies.stage(sessionId, command, packages, base)
+          : { mcpServers: [], hookCatalog: null };
+        const prepared: Prepared = {
+          ownerJournalId: this.dependencies.ownerJournalId ?? 'in-memory',
+          command,
+          packages,
+          base: publicBase,
+          mcpServers: catalogs.mcpServers,
+          hookCatalog: catalogs.hookCatalog,
+        };
+        const view = this.preparedView(prepared);
+        await fs.mkdir(
+          path.dirname(this.operationPath(sessionId, command.operationId)),
+          { recursive: true, mode: 0o700 },
+        );
+        await atomicWriteJSON(
+          this.operationPath(sessionId, command.operationId),
+          prepared,
+          { mode: 0o600 },
+        );
+        this.environments.set(key, base.settings ?? {});
+        this.prepared.set(key, prepared);
+        return view;
+      } catch (failure) {
+        await cleanupPreparedFailure(stagedOp);
+        throw failure;
+      }
     });
   }
 
@@ -539,10 +655,130 @@ export class ManagedExtensionRuntime {
       await atomicWriteJSON(this.statePath(sessionId), prepared.command, {
         mode: 0o600,
       });
+      const previousActive = this.active.get(sessionId);
       this.active.set(sessionId, prepared);
       await fs.rm(this.pendingPath(sessionId));
+      await this.reclaimSuperseded(sessionId, operationId, previousActive);
       return this.state(prepared.command);
     });
+  }
+
+  async releaseSession(sessionId: string): Promise<void> {
+    if (!sessionId) {
+      return;
+    }
+    while (this.busy.has(sessionId)) {
+      const pending = this.sessionInFlight.get(sessionId);
+      if (!pending) {
+        return;
+      }
+      await pending.catch(() => undefined);
+    }
+    this.busy.add(sessionId);
+    const work = (async () => {
+      const previousActive = this.active.get(sessionId);
+      this.active.delete(sessionId);
+      const owner = this.sessionOwners.get(sessionId);
+      this.sessionOwners.delete(sessionId);
+      if (owner && this.ownerSessions.get(owner) === sessionId) {
+        this.ownerSessions.delete(owner);
+      }
+      const stateFile = this.statePath(sessionId);
+      await fs.rm(stateFile, { force: true }).catch(() => undefined);
+      await fs
+        .rm(this.pendingPath(sessionId), { force: true })
+        .catch(() => undefined);
+      const sessionsDir = path.dirname(stateFile);
+      const opPrefix = `${path.basename(stateFile)}.`;
+      const entries = await fs.readdir(sessionsDir).catch(() => []);
+      for (const entry of entries) {
+        if (
+          entry.startsWith(opPrefix) &&
+          (entry.endsWith('.prepared') || entry.endsWith('.stopped'))
+        ) {
+          await fs
+            .rm(path.join(sessionsDir, entry), { force: true })
+            .catch(() => undefined);
+        }
+      }
+      await this.reclaimSuperseded(sessionId, undefined, previousActive);
+    })();
+    this.sessionInFlight.set(sessionId, work);
+    try {
+      await work;
+    } finally {
+      if (this.sessionInFlight.get(sessionId) === work) {
+        this.sessionInFlight.delete(sessionId);
+      }
+      this.busy.delete(sessionId);
+    }
+  }
+
+  private referencedAssetRoots(): Set<string> {
+    const roots = new Set<string>();
+    for (const entry of this.active.values()) {
+      for (const pkg of entry.packages) roots.add(pkg.assetRoot);
+    }
+    for (const entry of this.prepared.values()) {
+      for (const pkg of entry.packages) roots.add(pkg.assetRoot);
+    }
+    return roots;
+  }
+
+  private async reclaimSuperseded(
+    sessionId: string,
+    keepOperationId: string | undefined,
+    previousActive: Prepared | undefined,
+  ): Promise<void> {
+    const prefix = `${sessionId}\0`;
+    const keepKey =
+      keepOperationId === undefined
+        ? undefined
+        : this.preparedKey(sessionId, keepOperationId);
+    const removedOps: string[] = [];
+    const candidateRoots = new Set<string>();
+    if (previousActive) {
+      for (const pkg of previousActive.packages) {
+        candidateRoots.add(pkg.assetRoot);
+      }
+    }
+    for (const [key, entry] of [...this.prepared.entries()]) {
+      if (!key.startsWith(prefix) || key === keepKey) continue;
+      this.prepared.delete(key);
+      this.environments.delete(key);
+      removedOps.push(entry.command.operationId);
+      for (const pkg of entry.packages) {
+        candidateRoots.add(pkg.assetRoot);
+      }
+      if (keepOperationId === undefined) {
+        await fs
+          .rm(this.operationPath(sessionId, entry.command.operationId), {
+            force: true,
+          })
+          .catch(() => undefined);
+      }
+    }
+    for (const key of [...this.environments.keys()]) {
+      if (key.startsWith(prefix) && key !== keepKey) {
+        this.environments.delete(key);
+      }
+    }
+    const referenced = this.referencedAssetRoots();
+    const removedRoots: string[] = [];
+    for (const assetRoot of candidateRoots) {
+      if (referenced.has(assetRoot)) continue;
+      removedRoots.push(assetRoot);
+      this.cache.evictMaterialized(assetRoot);
+      await Promise.all([
+        fs
+          .rm(assetRoot, { recursive: true, force: true })
+          .catch(() => undefined),
+        fs.rm(`${assetRoot}.integrity`, { force: true }).catch(() => undefined),
+      ]);
+    }
+    if (removedOps.length > 0 || removedRoots.length > 0) {
+      this.dependencies.onSuperseded?.(sessionId, removedOps, removedRoots);
+    }
   }
 
   async getToolContext(
@@ -704,16 +940,22 @@ export class ManagedExtensionRuntime {
     return filename;
   }
 
+  private admitsAgents(base: Prepared['base']): boolean {
+    return this.dependencies.agentsEnabled === 'authorized-session'
+      ? base.externalPackageChildren === true
+      : this.dependencies.agentsEnabled !== false;
+  }
+
   // Content-only runtimes never activate MCP or hooks, so the profile gate
   // must judge the content that will actually be served, not the inert
   // process components (#17714). Staged runtimes keep the full gate.
   private admissionContributions(
     contributions: ManagedPackageContributions,
+    base: Prepared['base'],
   ): ManagedPackageContributions {
-    const admitted =
-      this.dependencies.agentsEnabled === false
-        ? { ...contributions, agents: [] }
-        : contributions;
+    const admitted = this.admitsAgents(base)
+      ? contributions
+      : { ...contributions, agents: [] };
     if (this.dependencies.stage) return admitted;
     return { ...admitted, mcpServers: {}, hooks: {} };
   }
@@ -725,11 +967,19 @@ export class ManagedExtensionRuntime {
       expectedRevision: value.command.expectedRevision,
       revision: value.command.expectedRevision + 1,
       executionMode: this.dependencies.executionMode,
+      ...(value.base.externalPackageChildren && this.admitsAgents(value.base)
+        ? { externalPackageChildren: true }
+        : {}),
+      ...(value.base.externalPackageChildMcpServers !== undefined
+        ? {
+            externalPackageChildMcpServers:
+              value.base.externalPackageChildMcpServers,
+          }
+        : {}),
       packages: value.packages.map((pkg) => {
         const degradedComponents: Array<'agents' | 'mcp' | 'hooks'> = [];
         const agentsUnavailable =
-          this.dependencies.agentsEnabled === false &&
-          pkg.contributions.agents.length > 0;
+          !this.admitsAgents(value.base) && pkg.contributions.agents.length > 0;
         if (agentsUnavailable) degradedComponents.push('agents');
         if (!this.dependencies.stage)
           degradedComponents.push(
@@ -842,10 +1092,17 @@ export class ManagedExtensionRuntime {
     if (this.busy.has(sessionId))
       throw new Error('Extension Session configuration is changing.');
     this.busy.add(sessionId);
-    try {
+    const task = (async () => {
       await this.requireSession(sessionId);
       return await work();
+    })();
+    this.sessionInFlight.set(sessionId, task);
+    try {
+      return await task;
     } finally {
+      if (this.sessionInFlight.get(sessionId) === task) {
+        this.sessionInFlight.delete(sessionId);
+      }
       this.busy.delete(sessionId);
     }
   }
@@ -859,6 +1116,70 @@ export function registerManagedExtensionRuntimeRoutes(
   },
   runtime: ManagedExtensionRuntime,
 ): void {
+  app.post(
+    MANAGED_EXTENSION_PROBE_ROUTE.path,
+    managedRuntimeNoStore,
+    authorizeManagedRuntime(identity),
+    managedRuntimeJsonBody(64 * 1024),
+    async (req, res) => {
+      let digests: string[];
+      let prematerialize: boolean;
+      try {
+        const body = req.body as Record<string, unknown>;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          throw new Error('Invalid probe request.');
+        }
+        const keys = Object.keys(body).sort().join(',');
+        if (
+          ![
+            'digests,protocolVersion',
+            'digests,prematerialize,protocolVersion',
+          ].includes(keys) ||
+          body['protocolVersion'] !== 1 ||
+          !Array.isArray(body['digests']) ||
+          body['digests'].length > MAX_PROBE_DIGESTS ||
+          (body['prematerialize'] !== undefined &&
+            typeof body['prematerialize'] !== 'boolean')
+        ) {
+          throw new Error('Invalid probe request.');
+        }
+        digests = [];
+        for (const item of body['digests']) {
+          if (typeof item !== 'string' || !PACKAGE_DIGEST_PATTERN.test(item)) {
+            throw new Error('Invalid probe digest.');
+          }
+          digests.push(item);
+        }
+        prematerialize = body['prematerialize'] === true;
+      } catch {
+        res.status(400).json({ code: 'managed_extension_probe_invalid' });
+        return;
+      }
+      try {
+        const templateDirs = prematerialize
+          ? new Map<string, string>()
+          : undefined;
+        const result = await runtime.cache.probe(digests, {
+          prematerialize,
+          onTemplate: templateDirs
+            ? (digest, dir) => {
+                templateDirs.set(digest, dir);
+              }
+            : undefined,
+        });
+        if (prematerialize && result.present.length > 0) {
+          await runtime.warmCompiledPackages(result.present, templateDirs);
+        }
+        res.json({
+          protocolVersion: 1,
+          present: result.present,
+          missing: result.missing,
+        });
+      } catch {
+        res.status(503).json({ code: 'managed_extension_probe_failed' });
+      }
+    },
+  );
   app.put(
     MANAGED_EXTENSION_UPLOAD_ROUTE.path,
     managedRuntimeNoStore,
@@ -939,6 +1260,10 @@ export function registerManagedExtensionRuntimeRoutes(
                     typeof operation['toolProfile'] === 'string'
                       ? operation['toolProfile']
                       : undefined,
+                  externalPackageChildren:
+                    operation['externalPackageChildren'] === true,
+                  externalPackageChildMcpServers:
+                    operation['externalPackageChildMcpServers'],
                   packageManifests: operation['packageManifests'] as
                     | Readonly<Record<string, unknown>>
                     | undefined,

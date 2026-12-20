@@ -7,7 +7,7 @@
 import path from 'node:path';
 import { access } from 'node:fs/promises';
 import type { Application } from 'express';
-import { getCliVersion } from '../utils/version.js';
+import { getServeHost } from '@qwen-code/serve/host.js';
 import {
   authorizeManagedRuntime,
   managedRuntimeJsonBody,
@@ -125,7 +125,7 @@ export async function runManagedRuntimeBootstrapWorker(
   directory: string,
 ): Promise<void> {
   const record = await readSshRuntimeRecord(directory);
-  if (record.expectedQwenVersion !== (await getCliVersion()))
+  if (record.expectedQwenVersion !== (await getServeHost().getVersion()))
     throw new Error('Pinned Qwen version changed before Runtime startup.');
   await verifySshStorage(record.identity, record.marker);
   await writeSshPrivateJson(path.join(directory, 'pid.json'), {
@@ -173,7 +173,7 @@ export async function runManagedRuntimeBootstrapWorker(
     record.boot,
     undefined,
     new ManagedShellPublisherRegistry(),
-    false,
+    undefined,
     runtime,
   );
   if (await closing()) {

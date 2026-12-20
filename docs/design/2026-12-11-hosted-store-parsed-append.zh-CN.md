@@ -2,7 +2,7 @@
 
 [English](2026-12-11-hosted-store-parsed-append.md) | [简体中文](2026-12-11-hosted-store-parsed-append.zh-CN.md)
 
-状态：已实现，2026-12-11。本文对应 [#19734](https://github.com/QwenLM/qwen-code/issues/19734) 中“Store 客户端不再重复校验追加的记录”这一步，接在[传输改动](2026-12-11-hosted-store-undici-transport.zh-CN.md)之后。
+状态：已实现，2026-12-11。本文对应 [#19734](https://github.com/QwenLM/qwen-code/issues/19734) 中“Store 客户端不再重复校验追加的记录”这一步，接在[传输改动](2026-12-11-hosted-store-undici-transport.zh-CN.md)之后。云上结果见 §5。[#19975](https://github.com/QwenLM/qwen-code/pull/19975) 之后，只要控制面接受临时文本增量，Hosted Turn 就通过 event ingest 推送流式文本，不再提交到 journal，也就不再有 §1 统计的那些提交。本改动对 authority 的每一次追加仍然适用。
 
 ## 1. 问题
 
@@ -70,11 +70,15 @@
 
   七组对比中本改动每一组都更快。这台共享的测试虚拟机比测量传输改动时慢：传输改动自己的打包在这里每次提交要 228–297 µs，当时是 147 µs。只比较同一时段一起跑的结果。
 
-- **云上。** 待测：在 #19734 的验收部署下，以 4.00 Turn/s 做 J5 的 A/B。
+- **云上。** 在 #19734 的验收部署下以 4.00 Turn/s 跑 J5，每个版本一个不开 profiler 的 180 秒窗口：先跑 main `0d631a69cf`，再跑在其上应用本改动的版本。[云上 A/B](https://github.com/QwenLM/qwen-code/pull/19949#issuecomment-7613914667)
+  - 每个已验证完成 Turn 的 Harness 进程 CPU 从 279.0 ms 降到 268.5 ms（−3.8%），主线程 CPU 从 244.6 ms 降到 236.3 ms（−3.4%）。
+  - 已验证完成数从 728 升到 737。客户端在途工作从 127 降到 110，main 上是 127 降到 119。
+  - 首个持久化文本 P95 从 1.261 s 降到 0.896 s（−28.9%）。
+  - 每个版本只跑了一次。
 
 ## 6. 验收标准
 
 - 对 authority 追加的事务，客户端发出的内容和以前一样。已由单元测试，以及现在走这条路径的现有 HTTP Store 测试满足。
 - 超过大小或深度限制的记录，仍在本地以 `ManagedSessionRecordError` 失败。已由单元测试满足。
 - 在本地文本提交基准上，每次提交的主线程 CPU 比本改动之前的 main 下降。已达到：中位数下降约 13%，每组交替对比中本改动都更快。
-- 在云上 J5 的 A/B 中，每个已验证完成的 Turn 的 Harness CPU 比本改动之前的 main 下降。吞吐目标仍以 #19734 为准。
+- 在云上 J5 的 A/B 中，每个已验证完成的 Turn 的 Harness CPU 比本改动之前的 main 下降。吞吐目标仍以 #19734 为准。在一次运行中达到：每个已验证完成 Turn 的进程 CPU 下降 3.8%。

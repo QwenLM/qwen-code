@@ -5,11 +5,9 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import {
-  ApprovalMode,
-  InputFormat,
-  ToolConfirmationOutcome,
-} from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { InputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { WorkflowApproval } from '@qwen-code/qwen-code-core';
 import { createMinimalSettings } from '../../../config/settings.js';
 import type { StreamJsonOutputAdapter } from '../../io/StreamJsonOutputAdapter.js';

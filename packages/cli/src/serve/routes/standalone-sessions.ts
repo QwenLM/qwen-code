@@ -29,7 +29,10 @@ import {
   sessionExportFormatValues,
   writeSessionExportBody,
 } from '../server/session-export.js';
+import { isClientDisconnected } from '../server/client-disconnect.js';
+import { matchesIfNoneMatch } from '../server/if-none-match.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
+import { acceptsGzip } from '../gzip-response.js';
 
 const MAX_PAGE_SIZE = 100;
 
@@ -205,7 +208,13 @@ function parseListOptions(
   res: Response,
 ):
   | {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+      sortBy?:
+        | 'updatedAt'
+        | 'lastUserPromptAt'
+        | 'recencyAt'
+        | 'createdAt'
+        | 'archivedAt'
+        | 'alphabetical';
       cursor?: string;
       size?: number;
       archiveState?: SessionArchiveState;
@@ -224,12 +233,15 @@ function parseListOptions(
   if (
     sortBy !== undefined &&
     sortBy !== 'updatedAt' &&
+    sortBy !== 'createdAt' &&
     sortBy !== 'lastUserPromptAt' &&
-    sortBy !== 'recencyAt'
+    sortBy !== 'recencyAt' &&
+    sortBy !== 'archivedAt' &&
+    sortBy !== 'alphabetical'
   ) {
     sendInvalidRequest(
       res,
-      '`sortBy` must be `updatedAt`, `lastUserPromptAt`, or `recencyAt`.',
+      '`sortBy` must be `updatedAt`, `createdAt`, `lastUserPromptAt`, `recencyAt`, `archivedAt`, or `alphabetical`.',
     );
     return undefined;
   }
@@ -261,6 +273,13 @@ function parseListOptions(
     archiveState !== 'archived'
   ) {
     sendInvalidRequest(res, '`archiveState` must be `active` or `archived`.');
+    return undefined;
+  }
+  if (sortBy === 'archivedAt' && archiveState !== 'archived') {
+    sendInvalidRequest(
+      res,
+      '`sortBy="archivedAt"` requires `archiveState="archived"`.',
+    );
     return undefined;
   }
   const controller = new AbortController();
@@ -402,13 +421,22 @@ export function registerStandaloneSessionRoutes(
       const options = parseListOptions(req, res);
       if (!options) return;
       try {
-        const result = await deps.service.list(options);
+        const ifNoneMatch = req.header('if-none-match');
+        const { result, etag } = await deps.service.listConditional(
+          options,
+          ifNoneMatch,
+        );
         options.signal.throwIfAborted();
         if (res.destroyed || !res.writable) return;
-        // Express already emits a weak ETag and answers a matching
-        // If-None-Match with 304. Without this header a poller may reuse a
-        // stored list heuristically instead of revalidating it.
         res.setHeader('Cache-Control', 'private, no-cache');
+        res.setHeader('ETag', etag);
+        if (result === undefined || matchesIfNoneMatch(ifNoneMatch, etag)) {
+          if (acceptsGzip(req.headers['accept-encoding'])) {
+            res.vary('Accept-Encoding');
+          }
+          res.status(304).end();
+          return;
+        }
         res.status(200).json(result);
       } catch (error) {
         if (options.signal.aborted || res.destroyed) return;
@@ -534,6 +562,47 @@ export function registerStandaloneSessionRoutes(
             ),
           );
       }),
+  );
+
+  app.post(
+    '/standalone/sessions/:id/title/suggest',
+    deps.mutate({ strict: true }),
+    (req, res) =>
+      handle(
+        'POST /standalone/sessions/:id/title/suggest',
+        req,
+        res,
+        async () => {
+          const body = requireExactBody(req, res, []);
+          if (!body) return;
+          const clientId = parseClientIdHeader(req, res);
+          if (clientId === null) return;
+          const suggestAbort = new AbortController();
+          const onResponseClose = (): void => {
+            if (!res.writableEnded) {
+              suggestAbort.abort();
+            }
+          };
+          res.once('close', onResponseClose);
+          if (isClientDisconnected(res)) {
+            suggestAbort.abort();
+          }
+          try {
+            const result = await deps.service.suggestTitle(
+              req.params['id'] ?? '',
+              clientId,
+              suggestAbort.signal,
+            );
+            if (suggestAbort.signal.aborted || res.writableEnded) return;
+            res.status(200).json(result);
+          } catch (err) {
+            if (suggestAbort.signal.aborted || res.writableEnded) return;
+            throw err;
+          } finally {
+            res.off('close', onResponseClose);
+          }
+        },
+      ),
   );
 
   app.get('/standalone/sessions/:id/export', (req, res) =>

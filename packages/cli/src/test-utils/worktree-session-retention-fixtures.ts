@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import path from 'node:path';
+import { expect } from 'vitest';
 import {
   createWorktreeSessionMarkerExclusive,
   GitWorktreeService,
@@ -11,7 +12,12 @@ import { SessionService } from '@qwen-code/qwen-code-core/services/sessionServic
 import {
   writeWorktreeSession,
   type WorktreeSession,
+  readWorktreeSessionStrict,
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import {
+  readWorktreeSnapshotMeta,
+  WORKTREE_SNAPSHOT_SCHEMA_VERSION,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import type { AcpSessionBridge } from '../serve/acp-session-bridge.js';
 import type { SessionArchiveState } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
@@ -26,6 +32,29 @@ export interface RetentionTestRuntime {
   service: SessionService;
   git: GitWorktreeService;
   home: string;
+}
+
+export async function expectRetainedSnapshot(
+  target: RetentionTestRuntime,
+  session: Awaited<ReturnType<typeof makeRetainedSession>>,
+): Promise<void> {
+  expect(fs.existsSync(session.worktreePath)).toBe(false);
+  const read = await readWorktreeSessionStrict(session.sidecarPath);
+  expect(read.state).toBe('valid');
+  if (read.state !== 'valid') return;
+  const key = read.session.worktreeRemoved?.archiveKey;
+  expect(key).toBeDefined();
+  expect(key).not.toContain('/');
+  const archive = path.join(path.dirname(session.sidecarPath), key!);
+  const header = await readWorktreeSnapshotMeta(
+    archive.replace(/\.tar\.gz$/, '.json'),
+  );
+  await expect(fs.promises.lstat(archive)).resolves.toBeDefined();
+  expect(header.version).toBe(WORKTREE_SNAPSHOT_SCHEMA_VERSION);
+  expect(header.sessionId).toBe(session.id);
+  expect(header.slug).toBe(session.sidecar.slug);
+  expect(header.headCommit).toBe(target.head);
+  expect(fs.existsSync(session.transcriptPath)).toBe(true);
 }
 
 function git(cwd: string, home: string, ...args: string[]): string {

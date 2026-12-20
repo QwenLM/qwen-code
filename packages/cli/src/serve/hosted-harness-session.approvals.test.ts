@@ -51,7 +51,7 @@ import {
   readHostedActionOptions,
   resolveHostedAction,
 } from './hosted-tool-approval.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { findHostedApprovalContinuation } from './hosted-approval-continuation.js';
 import { HOSTED_QUESTION_POLICY } from './hosted-user-question.js';
 

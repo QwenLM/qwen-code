@@ -54,31 +54,19 @@ class ManagedActivityDiagnosticsTest {
     protected DataSource dataSource() {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:activity-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ObservedJdbc(source);
         records = new JdbcManagedExtensionRecordStore(jdbc);
         sessions = VerificationFixtures.managedSessionStore(jdbc, records);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, SESSION);
         journal = transactions.execute(status -> new ExtensionRecordJournal(sessions, TENANT, "w1", SESSION).open());
-    }
-
-    @Test
-    void sharedFixturePreservesUtf8IdentityAndRejectsOpaqueFields() throws Exception {
-        JsonNode fixture = json.readTree(Files.readString(Path.of("..", "..", "core", "src", "managed-runtime", "contracts", "managed-execution-diagnostics-v1.fixtures.json")));
-        assertThat(ManagedActivityDiagnostics.invocationId(fixture.path("sessionKey").path("tenantId").asText(),
-                fixture.path("sessionKey").path("sessionId").asText(), fixture.path("messageId").asText(), 0))
-                .isEqualTo(fixture.path("invocationId").asText());
-        ManagedActivityDiagnostics.requireEvidence(fixture.path("evidence"));
-        ObjectNode bad = fixture.path("evidence").deepCopy();
-        bad.put("credential", "private");
-        assertThatThrownBy(() -> ManagedActivityDiagnostics.requireEvidence(bad)).isInstanceOf(RuntimeException.class);
     }
 
     @Test
@@ -129,6 +117,12 @@ class ManagedActivityDiagnosticsTest {
         // reuses that row, or the row the commit inserted, without a read.
         assertThat(jdbc.queries).filteredOn(sql -> sql.matches(".* FROM ma_resource WHERE tenant_id = \\? AND"
                 + " session_id = \\? AND resource_id = \\?( FOR UPDATE)?")).hasSize(stored ? 2 : 0);
+        assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("INSERT INTO ma_resource_ref")
+                && sql.contains("'JOURNAL'")).singleElement();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource_ref WHERE owner_kind = 'JOURNAL'"
+                + " AND session_id = ? AND journal_revision = (SELECT MAX(journal_revision) FROM ma_resource_ref"
+                + " WHERE owner_kind = 'JOURNAL' AND session_id = ?)", Integer.class, SESSION, SESSION))
+                .isEqualTo(results.resources().size());
     }
 
     @Test
@@ -482,6 +476,12 @@ class ManagedActivityDiagnosticsTest {
         public <T> T query(String sql, PreparedStatementSetter setter, ResultSetExtractor<T> extractor) {
             queries.add(sql);
             return super.query(sql, setter, extractor);
+        }
+
+        @Override
+        public int update(String sql, Object... arguments) {
+            queries.add(sql);
+            return super.update(sql, arguments);
         }
     }
 

@@ -376,4 +376,38 @@ class ManagedAgentSessionCapabilitiesTest {
         assertThat(service.getWebShellSession("tenant", "actor", "session")
                 .capabilities().clientFiles()).isEqualTo(expected);
     }
+
+    @Test
+    void componentTimingsCapabilityIsExposedOnlyWhenEnabledAndSessionVisible() throws Exception {
+        var store = mock(AgentStateStore.class);
+        var harness = mock(HarnessConnector.class);
+        var workspaces = mock(JdbcManagedWorkspaceRegistry.class);
+        var service = new ManagedAgentService(store, new RequestDigests(),
+                mock(HarnessCoordinator.class), harness, workspaces,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        var active = new SessionRecord("tenant", "session", "qwen-code", "title", "ACTIVE",
+                null, null, 0, 0, 1, 1, null, 1);
+        when(store.requireSession("tenant", "session")).thenReturn(active);
+
+        ObjectMapper mapper = new ObjectMapper();
+        var disabledCaps = service.getWebShellSession("tenant", "actor", "session").capabilities();
+        assertThat(disabledCaps.componentTimings()).isNull();
+        assertThat(mapper.readTree(mapper.writeValueAsString(disabledCaps)).has("componentTimings")).isFalse();
+
+        var settings = mock(ManagedAgentSettings.class);
+        when(settings.isSessionComponentTimingsEnabled()).thenReturn(true);
+        service.configureComponentTimings(settings);
+
+        var enabledCaps = service.getWebShellSession("tenant", "actor", "session").capabilities();
+        assertThat(enabledCaps.componentTimings()).isTrue();
+        assertThat(mapper.readTree(mapper.writeValueAsString(enabledCaps)).path("componentTimings").asBoolean())
+                .isTrue();
+
+        var deleted = new SessionRecord("tenant", "deleted", "qwen-code", "title", "CLOSED",
+                null, null, 0, 0, 1, 1, 100L, 1);
+        when(store.requireSession("tenant", "deleted")).thenReturn(deleted);
+        var deletedCaps = service.getWebShellSession("tenant", "actor", "deleted").capabilities();
+        assertThat(deletedCaps.componentTimings()).isNull();
+        assertThat(mapper.readTree(mapper.writeValueAsString(deletedCaps)).has("componentTimings")).isFalse();
+    }
 }

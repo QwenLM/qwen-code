@@ -36,12 +36,13 @@ const BUILTIN_COMPOSER_TAG_KINDS = new Set<unknown>([
   'extension',
   'file',
   'mcp',
-  'session',
   'skill',
 ]);
 
 /** Projects the same first-prompt label for the list and its sidecar. */
-export function firstPromptLabelText(record: ChatRecord): string {
+export function firstPromptLabelText(
+  record: Pick<ChatRecord, 'systemPayload' | 'message'>,
+): string {
   const payload = record.systemPayload as UserPromptRecordPayload | undefined;
   const prompt = payload?.displayText;
   if (typeof prompt !== 'string') {

@@ -1,8 +1,8 @@
 import type { Message } from '../adapters/types';
+import { isTurnStartMessage } from '../components/artifacts/attach-turn-outputs';
 import { writeClipboardText } from './clipboard';
 import {
   isShellCompletionAckRow,
-  isTurnStartMessage,
   shellAckRowFromMessage,
 } from './shellCompletionAck';
 

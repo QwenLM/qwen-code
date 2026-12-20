@@ -68,7 +68,7 @@ main 把一个模型轮跑完、收集其工具调用，然后作为一批执行
 
 **入口。** 内核在轮次开始前创建 headless 的默认执行器，headless 可以基于它接入。AgentCore 也在轮次开始前提供执行器。启用前，执行器须改用传入的尝试 signal，并将直接发布的 `TOOL_CALL` 和 `TOOL_RESULT` 事件留到批次接纳调用后再发。这两个事件会进入 AgentCore 的会话记录。Ink TUI 和 OpenTUI 在 `onRoundEnd` 中交出 scheduler，ACP 分开运行模型轮和工具批。这些入口须先能在轮次开始时提供执行器。
 
-**设置与验收测试。** `experimental.streamingToolDispatch` 默认关闭，只在内核上读取（`experimental.eventBusAgentLoop`）。对照开关两种状态，验证符合条件的调用前缀、启动钩子的调用次数和结果顺序。验证只读后台 shell、`AUTO` 模式下须经分类的 shell，以及 AgentCore 未声明或禁止执行的工具都不会提前启动。覆盖 headless 的有限预算（含零）、完整读取结果被丢弃后再次读取同一文件，以及调用被跳过时 AgentCore 会话记录的一致性。验证重试复用尚在执行的调用 ID、有提前调用在执行时中止，以及运行 signal 尚未中止、执行器忽略取消时的请求抛错。检查原始错误仍可返回，且清理在截止时间内完成。
+**设置与验收测试。** `experimental.streamingToolDispatch` 默认关闭，只在内核上读取。对照开关两种状态，验证符合条件的调用前缀、启动钩子的调用次数和结果顺序。验证只读后台 shell、`AUTO` 模式下须经分类的 shell，以及 AgentCore 未声明或禁止执行的工具都不会提前启动。覆盖 headless 的有限预算（含零）、完整读取结果被丢弃后再次读取同一文件，以及调用被跳过时 AgentCore 会话记录的一致性。验证重试复用尚在执行的调用 ID、有提前调用在执行时中止，以及运行 signal 尚未中止、执行器忽略取消时的请求抛错。检查原始错误仍可返回，且清理在截止时间内完成。
 
 ## 2026-11-11 的建议
 
@@ -90,5 +90,5 @@ main 把一个模型轮跑完、收集其工具调用，然后作为一批执行
 - **Opt-in 开关与环境变量覆盖**：新增默认关闭的 `experimental.streamingToolDispatch`，支持通过 `QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1|0` 覆盖（已禁止项目 `.env` 与 `settings.env` 写入）。仅在 event-bus 内核（`experimental.eventBusAgentLoop`）启用时生效。
 - **权威单调用边界**：OpenAI Responses 在 `response.output_item.done` 对干净解析为普通对象的 `function_call` 通过非枚举 Symbol（`streaming-tool-call-boundary.ts`）打标，经 `normalizeModelToolCallIds` 透传至 `ToolCallRequestInfo.streamingReady`。Chat Completions、Anthropic、XML 回退、修复后的畸形 JSON 与 `custom_tool_call` 保持在流结束路径。
 - **窄白名单与前缀屏障**：首期仅对连续前缀内属于 `{ read_file, grep_search, glob, list_directory }` 的调用提前启动（排除启用 Vision Bridge 时的 PDF 读取、MCP 工具、`code_mode` 调用、需审批或 AUTO 分类复核的调用，以及存在工具生命周期 Hook、Mod 工具 Hook、托管远端执行引擎或有限 headless `--max-tool-calls` / `model.maxToolCalls` 预算的运行）。遇到首个不合格调用即关闭本次尝试的前缀。同一次尝试内的资格判定串行推进以防后继调用越过屏障，通过后按 `QWEN_CODE_MAX_TOOL_CONCURRENCY` 并发执行。
-- **批结算接纳与暂存 `FileReadCache`**：提前只读执行运行在 `runWithStagedFileReadCache`（`FileReadCacheStage`）内，在 `CoreToolScheduler` 通过 `claimPreDispatchedToolExecution` 正式接纳前不写入共享 `FileReadCache`，并通过 `mutationGeneration` 与 `clearGeneration` 遵循尝试期间的失效/驱逐/写入。`startSharedLoopRound` 在 `AsyncLocalStorage.snapshot()` 恢复后显式保留活跃调度上下文，使 ACP / Web Shell 与 Ink TUI 零重复执行直接接纳提前结果。
+- **批结算接纳与暂存 `FileReadCache`**：提前只读执行运行在 `runWithStagedFileReadCache`（`FileReadCacheStage`）内，在 `CoreToolScheduler` 通过 `claimPreDispatchedToolExecution` 正式接纳前不写入共享 `FileReadCache`，并通过 `mutationGeneration`、`clearGeneration` 与按 inode 追踪的 `entryRevision` 遵循尝试期间的失效、驱逐（含按时间与 FIFO 驱逐）、写入以及同 inode 较新的正常读取。兄弟暂存自身被接纳的提交属于本批次的工作、不算外部更新读取，因此既不抬升该版本号，也不抬升容量驱逐本会推进的 mutation generation：两个并发提前读——无论落在同一文件（含 `read_file` 与 `grep_search` 混合对）还是不同文件，即使缓存已达 4096 条上限——都会提交并保住 `file_unchanged` 快路径，而不会被迫重读。`startSharedLoopRound` 在 `AsyncLocalStorage.snapshot()` 恢复后显式保留活跃调度上下文，使 ACP / Web Shell 与 Ink TUI 零重复执行直接接纳提前结果。
 - **事件与有界清理**：`LlmHandler` 按 `(round, attempt)` 发布 `llm.tool_call` 与 `tool.cancel`；`ToolHandler` 驱动 `StreamingToolDispatchController`；`runAgentLoopOnBus` 在终端路径取消未落定的提前调用并受 10 秒上限约束（即使运行 signal 仍活跃），同时保留原始抛出错误。

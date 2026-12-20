@@ -4,11 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  CompressionStatus,
-  type ChatCompressionInfo,
-  type LlmClient,
-} from '@qwen-code/qwen-code-core';
+import type { ChatCompressionInfo, LlmClient } from '@qwen-code/qwen-code-core';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { compressCommand } from './compressCommand.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
@@ -191,6 +188,128 @@ describe('compressCommand', () => {
     );
   });
 
+  it('passes the abort signal to compression and stops silently when aborted', async () => {
+    const controller = new AbortController();
+    mockTryCompressChat.mockImplementation(
+      (_promptId: string, _isFinal: boolean, signal?: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          expect(signal).toBe(controller.signal);
+          signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        }),
+    );
+    const ctx = createMockCommandContext({
+      services: context.services,
+      abortSignal: controller.signal,
+    });
+
+    const pending = compressCommand.action!(ctx, '');
+    await Promise.resolve();
+    controller.abort();
+
+    await expect(pending).resolves.toBeUndefined();
+    expect(mockTryCompressChat).toHaveBeenCalledWith(
+      expect.stringMatching(/^compress-\d+$/),
+      true,
+      controller.signal,
+      undefined,
+    );
+    expect(ctx.ui.addItem).not.toHaveBeenCalled();
+    expect(ctx.ui.setPendingItem).toHaveBeenLastCalledWith(null);
+  });
+
+  it('stops the ACP stream silently when compression resolves after abort', async () => {
+    const controller = new AbortController();
+    let resolveCompression!: (value: ChatCompressionInfo) => void;
+    let markStarted!: () => void;
+    const compressionStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    mockTryCompressChat.mockImplementation(
+      (_promptId: string, _isFinal: boolean, signal?: AbortSignal) => {
+        expect(signal).toBe(controller.signal);
+        return new Promise<ChatCompressionInfo>((resolve) => {
+          markStarted();
+          resolveCompression = resolve;
+        });
+      },
+    );
+    const ctx = createMockCommandContext({
+      executionMode: 'acp',
+      services: context.services,
+      abortSignal: controller.signal,
+    });
+
+    const result = await compressCommand.action!(ctx, '');
+    expect(result?.type).toBe('stream_messages');
+    const messages = [];
+    if (result?.type === 'stream_messages') {
+      const iterator = result.messages[Symbol.asyncIterator]();
+      messages.push((await iterator.next()).value);
+      const settled = iterator.next();
+      await compressionStarted;
+      controller.abort();
+      resolveCompression({
+        originalTokenCount: 100,
+        newTokenCount: 50,
+        compressionStatus: CompressionStatus.COMPRESSED,
+      });
+      expect((await settled).done).toBe(true);
+    }
+
+    expect(messages).toEqual([
+      {
+        messageType: 'info',
+        content: 'Compressing context...',
+        contextCompression: { phase: 'progress' },
+      },
+    ]);
+  });
+
+  it('stops the ACP stream silently when compression rejects after abort', async () => {
+    const controller = new AbortController();
+    let markStarted!: () => void;
+    const compressionStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    mockTryCompressChat.mockImplementation(
+      (_promptId: string, _isFinal: boolean, signal?: AbortSignal) =>
+        new Promise<ChatCompressionInfo>((_resolve, reject) => {
+          expect(signal).toBe(controller.signal);
+          markStarted();
+          signal?.addEventListener('abort', () =>
+            reject(new Error('aborted after cancel')),
+          );
+        }),
+    );
+    const ctx = createMockCommandContext({
+      executionMode: 'acp',
+      services: context.services,
+      abortSignal: controller.signal,
+    });
+
+    const result = await compressCommand.action!(ctx, '');
+    expect(result?.type).toBe('stream_messages');
+    const messages = [];
+    if (result?.type === 'stream_messages') {
+      const iterator = result.messages[Symbol.asyncIterator]();
+      messages.push((await iterator.next()).value);
+      const settled = iterator.next();
+      await compressionStarted;
+      controller.abort();
+      expect((await settled).done).toBe(true);
+    }
+
+    expect(messages).toEqual([
+      {
+        messageType: 'info',
+        content: 'Compressing context...',
+        contextCompression: { phase: 'progress' },
+      },
+    ]);
+  });
+
   it('should return an error in non-interactive mode for compression failure statuses', async () => {
     const failedResult: ChatCompressionInfo = {
       originalTokenCount: 100000,
@@ -241,6 +360,72 @@ describe('compressCommand', () => {
       {
         messageType: 'error',
         content: 'Could not compress chat history due to an API error.',
+      },
+    ]);
+  });
+
+  it('includes apiErrorDetail in interactive, non-interactive, and ACP failure outputs', async () => {
+    const failedResult: ChatCompressionInfo = {
+      originalTokenCount: 100000,
+      newTokenCount: 100000,
+      compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+      apiErrorDetail: 'HTTP 429 (rate-limit)',
+    };
+    mockTryCompressChat.mockResolvedValue(failedResult);
+
+    // Interactive mode preserves apiErrorDetail on the compression history item.
+    await compressCommand.action!(context, '');
+    expect(context.ui.addItem).toHaveBeenCalledWith(
+      {
+        type: MessageType.COMPRESSION,
+        compression: {
+          isPending: false,
+          compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+          originalTokenCount: 100000,
+          newTokenCount: 100000,
+          compressionKind: 'summarize',
+          apiErrorDetail: 'HTTP 429 (rate-limit)',
+        },
+      },
+      expect.any(Number),
+    );
+
+    // Non-interactive mode surfaces the detail in the returned error message.
+    const nonInteractiveCtx = createMockCommandContext({
+      executionMode: 'non_interactive',
+      services: context.services,
+    });
+    await expect(
+      compressCommand.action!(nonInteractiveCtx, ''),
+    ).resolves.toEqual({
+      type: 'message',
+      messageType: 'error',
+      content:
+        'Could not compress chat history due to an API error: HTTP 429 (rate-limit).',
+    });
+
+    // ACP mode yields the detailed error text so daemon/Web Shell display it.
+    const acpCtx = createMockCommandContext({
+      executionMode: 'acp',
+      services: context.services,
+    });
+    const acpResult = await compressCommand.action!(acpCtx, '');
+    const acpMessages = [];
+    if (acpResult?.type === 'stream_messages') {
+      for await (const message of acpResult.messages) {
+        acpMessages.push(message);
+      }
+    }
+    expect(acpMessages).toEqual([
+      {
+        messageType: 'info',
+        content: 'Compressing context...',
+        contextCompression: { phase: 'progress' },
+      },
+      {
+        messageType: 'error',
+        content:
+          'Could not compress chat history due to an API error: HTTP 429 (rate-limit).',
       },
     ]);
   });

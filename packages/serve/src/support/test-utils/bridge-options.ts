@@ -59,7 +59,11 @@ export function comparableBridgeOptions(
     comparable(
       Object.fromEntries(
         Object.entries(options).filter(
-          ([key]) => key !== 'channelFactory' && key !== 'executionEngines',
+          ([key]) =>
+            key !== 'channelFactory' &&
+            key !== 'executionEngines' &&
+            key !== 'maxSessionsPerChild' &&
+            key !== 'shardMemoryHighWaterBytes',
         ),
       ),
       [],

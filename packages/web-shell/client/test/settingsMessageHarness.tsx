@@ -49,9 +49,9 @@ export function boolSetting(): DaemonSettingDescriptor {
 
 export function unsetBoolSetting(): DaemonSettingDescriptor {
   return {
-    key: 'experimental.unifiedAgentLoop',
+    key: 'experimental.testUnsetFlag',
     type: 'boolean',
-    label: 'Unified Agent Loop',
+    label: 'Test Unset Flag',
     category: 'Experimental',
     requiresRestart: true,
     default: undefined,
@@ -171,6 +171,7 @@ export function makeState(
   settings: DaemonSettingDescriptor[],
   setValue: SettingsMessageSettingsState['setValue'],
   setup?: UseLiveVoiceSetupResult,
+  unsetValue?: SettingsMessageSettingsState['unsetValue'],
 ): SettingsMessageSettingsState {
   const status: DaemonWorkspaceSettingsStatus = { v: 1, settings };
   return {
@@ -180,6 +181,7 @@ export function makeState(
     error: undefined,
     reload: vi.fn(async () => status),
     setValue,
+    ...(unsetValue ? { unsetValue } : {}),
     ...(setup ? { liveSetup: setup } : {}),
   };
 }
@@ -217,6 +219,12 @@ export function makeModelManagement(): ModelManagementProps {
 export const noop = () => {};
 
 export function renderPanel(
+  ...args: Parameters<typeof settingsPanel>
+): HTMLElement {
+  return render(settingsPanel(...args));
+}
+
+export function settingsPanel(
   state: SettingsMessageSettingsState,
   overrides: Partial<{
     onSubDialog: (key: string, scope: 'workspace' | 'user') => void;
@@ -225,6 +233,16 @@ export function renderPanel(
       scope: 'workspace' | 'user',
     ) => void;
     onThemeChange: (theme: 'dark' | 'light') => void;
+    onSettingReset: (
+      key: string,
+      scope: 'workspace' | 'user',
+      effective: unknown,
+      isSecondaryWorkspace: boolean,
+      userEffective?: unknown,
+      resetOwner?: { isCurrent: () => boolean },
+    ) => void;
+    captureResetOwner: () => { isCurrent: () => boolean };
+    isSecondaryWorkspace: boolean;
     onOutputLanguageChange: (language: string) => void;
     modelManagementSectionProps: ModelManagementProps;
     initialCategory: string;
@@ -240,13 +258,14 @@ export function renderPanel(
     workspaceDirectoriesSection: ReactNode;
     desktopConversationsSection: ReactNode;
     workspaceSettingsWritable: boolean;
+    embedded: boolean;
   }> = {},
-): HTMLElement {
-  return render(
+) {
+  return (
     <I18nProvider language="en">
       <SettingsMessage
         settingsState={state}
-        embedded
+        embedded={overrides.embedded ?? true}
         initialCategory={overrides.initialCategory}
         initialScope={overrides.initialScope}
         onNavigationChange={overrides.onNavigationChange}
@@ -255,6 +274,9 @@ export function renderPanel(
         onLanguageChange={overrides.onLanguageChange ?? noop}
         onOutputLanguageChange={overrides.onOutputLanguageChange ?? noop}
         onThemeChange={overrides.onThemeChange ?? noop}
+        onSettingReset={overrides.onSettingReset}
+        captureResetOwner={overrides.captureResetOwner}
+        isSecondaryWorkspace={overrides.isSecondaryWorkspace}
         onSubDialog={overrides.onSubDialog ?? noop}
         chatWidthMode="1000"
         onChatWidthModeChange={noop}
@@ -265,7 +287,7 @@ export function renderPanel(
         desktopConversationsSection={overrides.desktopConversationsSection}
         workspaceSettingsWritable={overrides.workspaceSettingsWritable}
       />
-    </I18nProvider>,
+    </I18nProvider>
   );
 }
 
@@ -282,6 +304,17 @@ export function clickUserTab(container: HTMLElement): void {
     userTab.click();
   });
   expect(userTab.getAttribute('aria-selected')).toBe('true');
+}
+
+export function clickWorkspaceTab(container: HTMLElement): void {
+  const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  const workspaceTab = tabs[0];
+  if (!workspaceTab) throw new Error('Workspace scope tab not found');
+  act(() => {
+    workspaceTab.focus();
+    workspaceTab.click();
+  });
+  expect(workspaceTab.getAttribute('aria-selected')).toBe('true');
 }
 
 /** The boolean control is a radix Switch (button[role="switch"]). */

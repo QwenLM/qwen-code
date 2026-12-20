@@ -9,7 +9,7 @@ import type {
   InitializeRequest,
   InitializeResponse,
 } from '@agentclientprotocol/sdk';
-import { PRIVATE_PARENT_CAPABILITY_META_KEY } from '@qwen-code/qwen-code-core';
+import { PRIVATE_PARENT_CAPABILITY_META_KEY } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import {
   ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
   ACTIVE_WORK_HEARTBEAT_META_KEY,
@@ -21,6 +21,7 @@ import {
   CHANNEL_STARTUP_PROFILE_META_KEY,
   CHANNEL_STARTUP_PROFILE_VERSION,
   clampActiveWorkIntervalMs,
+  MODEL_ROUTE_HEALTH_META_KEY,
   type ActiveWorkHoldCategory,
 } from './bridgeTypes.js';
 import {
@@ -69,11 +70,13 @@ export function createChannelInitializeRequest(
       [CHANNEL_LIVENESS_META_KEY]: {
         v: CHANNEL_LIVENESS_VERSION,
       },
+      [MODEL_ROUTE_HEALTH_META_KEY]: 1,
       [PRIVATE_PARENT_CAPABILITY_META_KEY]: privateParentCapability,
     },
     clientCapabilities: {
       _meta: {
         'qwen.goalProposals': true,
+        'qwen.asyncUserQuestions': true,
         'qwen.mcpAppHost': true,
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,
         ...(sameHostStaging

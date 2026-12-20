@@ -19,6 +19,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 @Service
@@ -83,13 +84,18 @@ public class ManagedEventStreamService {
             Function<ReplayWindow, ?> resyncPayload) {
         String tenantId = session.tenantId();
         String sessionId = session.sessionId();
-        AtomicBoolean closed = callbacks(emitter);
+        AtomicReference<Subscription> activeSubscription = new AtomicReference<>();
+        AtomicBoolean closed = callbacks(emitter, activeSubscription);
         ReadGrant grant = new ReadGrant(emitter, closed, actorId, session);
         long sequence = initialSequence;
         long heartbeatAt = System.nanoTime()
                 + heartbeatInterval.toNanos();
         try (Subscription subscription = eventHub.subscribe(tenantId,
                 sessionId)) {
+            activeSubscription.set(subscription);
+            if (closed.get()) {
+                subscription.close();
+            }
             boolean reconcile = true;
             while (!closed.get()) {
                 if (!grant.stillReadable()) {
@@ -185,11 +191,19 @@ public class ManagedEventStreamService {
         return heartbeatAt;
     }
 
-    private static AtomicBoolean callbacks(SseEmitter emitter) {
+    private static AtomicBoolean callbacks(SseEmitter emitter,
+            AtomicReference<Subscription> subscription) {
         AtomicBoolean closed = new AtomicBoolean();
-        emitter.onCompletion(() -> closed.set(true));
-        emitter.onTimeout(() -> closed.set(true));
-        emitter.onError(error -> closed.set(true));
+        Runnable onClose = () -> {
+            closed.set(true);
+            Subscription active = subscription.get();
+            if (active != null) {
+                active.close();
+            }
+        };
+        emitter.onCompletion(onClose);
+        emitter.onTimeout(onClose);
+        emitter.onError(error -> onClose.run());
         return closed;
     }
 

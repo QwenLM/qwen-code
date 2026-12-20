@@ -260,6 +260,7 @@ import {
   type TranscriptIndexBuildModeEvent,
   type TranscriptReadStreamBytesEvent,
 } from './session-transcript-reader.js';
+import { setSessionTranscriptMaxIndexBytesForTest } from './session-transcript-compactor.js';
 import {
   decodePromptUuidBloom,
   promptUuidBloomMayContain,
@@ -1022,6 +1023,34 @@ describe('SessionTranscriptReader', () => {
     return { filePath, reader, first, state: first.nextCursorState! };
   }
 
+  it('heals an over-cap transcript on readPage and indexes the replaced file', async () => {
+    const cap = 64 * 1024;
+    setSessionTranscriptMaxIndexBytesForTest(cap);
+    try {
+      const snap = { type: 'attribution-snapshot', pad: 'x'.repeat(cap) };
+      const filePath = await writeRecords([
+        record('u1', null, 'prompt'),
+        sys('att-1', 'u1', 'attribution_snapshot', { snapshot: snap }),
+        record('a1', 'att-1', 'answer'),
+      ]);
+      expect((await fs.stat(filePath)).size).toBeGreaterThan(cap);
+      const page = await newReader().readPage(sessionId, {
+        limit: 20,
+        includeCurrentCursor: true,
+      });
+      expect(uuids(page.records)).toEqual(['u1', 'a1']);
+      const after = await fs.stat(filePath);
+      expect(after.size).toBeLessThan(cap);
+      expect(page.currentCursorState).toMatchObject({
+        fileIdentity: { dev: after.dev, ino: after.ino },
+        snapshotSize: after.size,
+        lastUpdated: new Date(after.mtimeMs).toISOString(),
+      });
+    } finally {
+      setSessionTranscriptMaxIndexBytesForTest(undefined);
+    }
+  });
+
   /**
    * Follows `beforeRecordId` anchors (the client's pagination shape) from
    * `page` until no older page remains, asserting the page count stays under
@@ -1151,6 +1180,27 @@ describe('SessionTranscriptReader', () => {
       new Storage(workspaceDir).getProjectDir(),
       'session-transcript-cursor-key',
     );
+
+  it('keeps rejected input visible but out of full and indexed model history', async () => {
+    const rejected = { ...record('u1', null, 'blocked'), promptId: 'p1' };
+    const next = { ...record('u2', 'r1', '1+1'), promptId: 'p2' };
+    await writeRecords([
+      rejected,
+      sys('r1', 'u1', 'input_rejected', undefined, { promptId: 'p1' }),
+      next,
+      sys('r2', 'u2', 'input_rejected', undefined, { promptId: 'p1' }),
+    ]);
+    const service = svc();
+    const loaded = await service.loadSession(sessionId);
+    const history = buildApiHistoryFromConversation(loaded!.conversation);
+    expect(history.map(getApiHistoryPromptId)).toEqual(['p2']);
+    const restored = await service.readRestoreProjection(sessionId, all(false));
+    expect(restored?.runtime.apiHistory).toEqual(history);
+    expect(restored?.runtime.recording.rejectedPromptIds).toEqual(['p1']);
+    expect(restored?.replay?.records).toContainEqual(
+      expect.objectContaining({ uuid: 'u1', message: rejected.message }),
+    );
+  });
 
   it.each([false, true])(
     'restores completed slash commands consistently with compression=%s',
@@ -1472,6 +1522,36 @@ describe('SessionTranscriptReader', () => {
       expect(await reader.getLastUserPromptAt(sessionId)).toBe(next.timestamp);
       expect(await reader.getLastUserPromptAt(sessionId)).toBe(next.timestamp);
     });
+
+    it.each(['older first', 'older last', 'older fails last'])(
+      'preserves the latest prompt time across overlapping writes (%s)',
+      async (order) => {
+        const first = record('u1', null, 'first');
+        const next = record('u2', first.uuid, 'next');
+        const stat = { path: await writeRecords([first, next]), call: 1 };
+        const reader = newReader();
+        const notify = (row: ChatRecord) =>
+          reader.setLastUserPromptAt(sessionId, row.timestamp);
+        if (order === 'older first') {
+          // Hold the second stat until the first write runs its cleanup.
+          statFault.pauseNext = notify(first);
+          await notify(next);
+        } else {
+          statFault.beforeCall = { ...stat, action: () => notify(next) };
+          if (order === 'older fails last') {
+            statFault.failOnCall = { ...stat, code: 'EMFILE' };
+            await expect(notify(first)).rejects.toThrow('EMFILE');
+          } else {
+            await notify(first);
+          }
+        }
+        const cached = await reader.getLastUserPromptAt(sessionId, 'active', {
+          preferCache: true,
+        });
+        expect(cached).toBe(next.timestamp);
+        expect(statFault.pathCalls.get(stat.path)).toBe(2);
+      },
+    );
 
     it('recovers instead of retaining an old time after a notified update fails', async () => {
       const first = record('u1', null, 'first');
@@ -7357,27 +7437,44 @@ describe('SessionTranscriptReader', () => {
     );
     let diskPromise: ReturnType<typeof reader.readTurnIndexPage> | undefined;
     let sawDiskQueuedBehindActiveBuild = false;
+    let waitingForQueue = false;
     let bodyDecodesWhileQueued = -1;
-    setSessionTranscriptCooperativeReadBudgetForTest(1, 0, () => {
+    setSessionTranscriptCooperativeReadBudgetForTest(1, 0, async () => {
       if (!diskPromise) {
         // Launch the disk-cached read while otherPromise is actively holding
         // the single build semaphore slot inside buildIndex.
         diskPromise = reader.readTurnIndexPage(sessionId);
         return;
       }
-      const stats = getSessionTranscriptBuildSemaphoreStatsForTest();
-      if (
-        !sawDiskQueuedBehindActiveBuild &&
-        stats.active === 1 &&
-        stats.queued === 1
-      ) {
-        sawDiskQueuedBehindActiveBuild = true;
-        bodyDecodesWhileQueued = bodyDecodes;
+      if (sawDiskQueuedBehindActiveBuild || waitingForQueue) return;
+      waitingForQueue = true;
+      try {
+        await vi.waitFor(
+          () => {
+            const stats = getSessionTranscriptBuildSemaphoreStatsForTest();
+            if (stats.active === 1 && stats.queued === 1) {
+              sawDiskQueuedBehindActiveBuild = true;
+              bodyDecodesWhileQueued = bodyDecodes;
+            }
+            expect(sawDiskQueuedBehindActiveBuild).toBe(true);
+          },
+          { interval: 1, timeout: 5000 },
+        );
+      } finally {
+        waitingForQueue = false;
       }
     });
 
-    await reader.readTurnIndexPage(otherSessionId);
+    const otherPromise = reader.readTurnIndexPage(otherSessionId);
+    await vi.waitFor(
+      () => {
+        expect(diskPromise).toBeDefined();
+        expect(sawDiskQueuedBehindActiveBuild).toBe(true);
+      },
+      { interval: 1, timeout: 5000 },
+    );
     expect(diskPromise).toBeDefined();
+    await otherPromise;
     await diskPromise;
     expect(sawDiskQueuedBehindActiveBuild).toBe(true);
     expect(bodyDecodesWhileQueued).toBe(0);
@@ -14251,7 +14348,7 @@ describe('session-scan read-grid contract', () => {
   // inside a `/* */` block would still match, and a spelling outside the grammar
   // below fails loudly rather than being silently skipped.
   const DECL =
-    /^[ \t]*const ([A-Z0-9_]+):[ \t]*u(?:64|size)[ \t]*=[ \t]*([0-9_]+(?:[ \t]*(?:\*|<<)[ \t]*[0-9_]+)*)[ \t]*;/gm;
+    /^[ \t]*(?:pub\(crate\)[ \t]+)?const ([A-Z0-9_]+):[ \t]*u(?:64|size)[ \t]*=[ \t]*([0-9_]+(?:[ \t]*(?:\*|<<)[ \t]*[0-9_]+)*)[ \t]*;/gm;
 
   function gridValues(src: string, name: string): number[] {
     const values: number[] = [];
@@ -14321,6 +14418,12 @@ describe('session-scan read-grid contract', () => {
     expect(
       gridValues(`// ${decl('64 * 1024')}${decl('32 * 1024')}`, N),
     ).toEqual([32 * 1024]);
+    expect(
+      gridValues(
+        `// pub(crate) ${decl('1')}pub(crate) ${decl('32 * 1024')}${decl('64 * 1024')}`,
+        N,
+      ),
+    ).toEqual([32768, 65536]);
     expect(gridValues(decl('65_536'), N)).toEqual([65536]);
     expect(gridValues(decl('1 << 16'), N)).toEqual([65536]);
     // `*` binds tighter than `<<`: 1 << (8 * 2), not (1 << 8) * 2.

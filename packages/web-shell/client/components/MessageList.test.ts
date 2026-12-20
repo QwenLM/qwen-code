@@ -1306,6 +1306,7 @@ describe('getDisplayItemVirtualKey', () => {
     expect(
       getDisplayItemVirtualKey({
         type: 'turn_collapse',
+        tools: [],
         key: 'u1',
         turnCollapse: {
           turnId: 'u1',
@@ -1318,6 +1319,7 @@ describe('getDisplayItemVirtualKey', () => {
     expect(
       getDisplayItemVirtualKey({
         type: 'turn_collapse',
+        tools: [],
         key: 'u1',
         turnCollapse: {
           turnId: 'u1',
@@ -1376,6 +1378,28 @@ describe('findDisplayItemIndex', () => {
     expect(findDisplayItemIndex(items, 'g2', 'call-x')).toBe(-1);
   });
 
+  it('disambiguates repeated call ids by persisted records', () => {
+    const g1: Message = {
+      id: 'g-1',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-a'],
+      tools: [{ callId: 'call_1', toolName: 'Read', status: 'completed' }],
+    };
+    const g2: Message = {
+      id: 'g-2',
+      role: 'tool_group',
+      sourceRecordIds: ['rec-b'],
+      tools: [{ callId: 'call_1', toolName: 'Read', status: 'completed' }],
+    };
+    const items = groupParallelAgents([g1, g2]);
+    // The call-id scan runs first (split segments keep the original id on
+    // segment 0); without records it lands on the first occurrence.
+    expect(findDisplayItemIndex(items, 'g-2', 'call_1')).toBe(0);
+    expect(findDisplayItemIndex(items, 'gone', 'call_1', ['rec-b'])).toBe(1);
+    expect(findDisplayItemIndex(items, 'gone', 'call_1')).toBe(0);
+    expect(findDisplayItemIndex(items, 'g-2')).toBe(1);
+  });
+
   it('finds tool calls grouped into a parallel agents row', () => {
     const items = groupParallelAgents([
       makeAgentToolGroup('a1'),
@@ -1391,6 +1415,7 @@ describe('findDisplayItemIndex', () => {
       { type: 'message', key: 'msg-u1', message: makeUserMessage('u1') },
       {
         type: 'turn_collapse',
+        tools: [],
         key: 'tc-u1',
         turnCollapse: {
           turnId: 'u1',
@@ -3114,11 +3139,11 @@ it('retains a complete main reply when a later background tool-only execution en
   const ordinary = collapseItems(
     groupParallelAgents(messages.filter((message) => message.id !== 'marker')),
   );
-  expect(
-    ordinary.some(
-      (item) => item.type === 'message' && item.message.id === 'main-reply',
-    ),
-  ).toBe(false);
+  expect(rowIds(ordinary)).toContain('main-reply');
+  const previous = ordinary.find(
+    (item) => item.type === 'message' && item.message.id === 'main-reply',
+  );
+  expect(previous).not.toHaveProperty('turnCollapse');
 });
 
 it('retains the main reply when a background task ack follows the notification marker', () => {
@@ -3148,10 +3173,10 @@ it('retains the main reply when a background task ack follows the notification m
   ).toBe(true);
   expect(
     rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
-  ).toBe(false);
+  ).toBe(true);
 });
 
-it('folds a restored shell ack whose tag the adapter re-derives from the turn envelope', () => {
+it('keeps the restored report and the tagged shell reply', () => {
   // Restored transcript shape: the persisted record keeps the turn's
   // `backgroundTurn` envelope but no `_meta.source` on the ack, so the
   // adapter must re-derive the tag or the fold would lose the report.
@@ -3214,7 +3239,7 @@ it('folds a restored shell ack whose tag the adapter re-derives from the turn en
   ).toBe(true);
   expect(
     rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
-  ).toBe(false);
+  ).toBe(true);
 });
 
 it('keeps the last ordinary reply final when no background marker is present', () => {
@@ -3230,7 +3255,7 @@ it('keeps the last ordinary reply final when no background marker is present', (
   ).toBe(true);
   expect(
     rows.some((item) => item.type === 'message' && item.message.id === 'mid'),
-  ).toBe(false);
+  ).toBe(true);
 });
 
 it('keeps the post-marker summary final for an agent completion', () => {
@@ -3383,7 +3408,7 @@ it('keeps the main reply final when only the raw notification follows the marker
   ).toBe(true);
 });
 
-it('folds the tagged ack past a task-completed status row after the marker', () => {
+it('shows the tagged reply past a task-completed status row after the marker', () => {
   const messages: Message[] = [
     makeUserMessage('u1'),
     makeAssistantMessage('report'),
@@ -3410,7 +3435,7 @@ it('folds the tagged ack past a task-completed status row after the marker', () 
   ).toBe(true);
   expect(
     rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
-  ).toBe(false);
+  ).toBe(true);
 });
 
 it('keeps the tagged ack final when the user steers after it', () => {
@@ -3434,7 +3459,7 @@ it('keeps the tagged ack final when the user steers after it', () => {
 });
 
 it.each(['agent', 'monitor', 'shell', 'workflow', 'peer'] as const)(
-  'folds only the shell ack after a %s completion marker',
+  'retains the earlier report only for a shell marker (%s)',
   (kind) => {
     const messages: Message[] = [
       makeUserMessage('u1'),
@@ -3447,7 +3472,7 @@ it.each(['agent', 'monitor', 'shell', 'workflow', 'peer'] as const)(
       rows.some((item) => item.type === 'message' && item.message.id === id);
     if (kind === 'shell') {
       expect(has('report')).toBe(true);
-      expect(has('ack')).toBe(false);
+      expect(has('ack')).toBe(true);
     } else {
       expect(has('ack')).toBe(true);
       expect(has('report')).toBe(false);
@@ -3455,7 +3480,7 @@ it.each(['agent', 'monitor', 'shell', 'workflow', 'peer'] as const)(
   },
 );
 
-it('folds the ack after the second marker when the turn answered before it', () => {
+it('shows the update after the second marker when the turn answered before it', () => {
   const messages: Message[] = [
     makeUserMessage('u1'),
     makeBackgroundTurnMarker('marker-1'),
@@ -3471,10 +3496,10 @@ it('folds the ack after the second marker when the turn answered before it', () 
   ).toBe(true);
   expect(
     rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
-  ).toBe(false);
+  ).toBe(true);
 });
 
-it('folds a tagged ack the model writes after a thinking block', () => {
+it('keeps a tagged reply the model writes after a thinking block', () => {
   const messages: Message[] = [
     makeUserMessage('u1'),
     makeAssistantMessage('report'),
@@ -3490,10 +3515,10 @@ it('folds a tagged ack the model writes after a thinking block', () => {
   ).toBe(true);
   expect(
     rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
-  ).toBe(false);
+  ).toBe(true);
 });
 
-it('folds the tagged ack after the later shell marker, not the earlier agent one', () => {
+it('keeps the tagged reply after the later shell marker, not the earlier agent one', () => {
   const messages: Message[] = [
     makeUserMessage('u1'),
     makeAssistantMessage('report'),
@@ -3509,7 +3534,7 @@ it('folds the tagged ack after the later shell marker, not the earlier agent one
   ).toBe(true);
   expect(
     rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
-  ).toBe(false);
+  ).toBe(true);
 });
 
 it('shows the main reply, not the tagged ack, in the session timeline detail', () => {
@@ -3553,13 +3578,10 @@ it('keeps the main reply final when a turn outputs card follows the ack', () => 
   );
   const rows = collapseItems(items);
   expect(rowIds(rows)).toContain('report');
-  expect(rowIds(rows)).not.toContain('ack');
+  expect(rowIds(rows)).toContain('ack');
 });
 
 it('keeps the main reply final when a local recap trails the ack', () => {
-  // A local recap splices after the turn's last message; it is the
-  // turn's trailing chrome, so it must not veto the ack fold — or the
-  // collapsed turn would show the bookkeeping ack and hide the report.
   const items = groupParallelAgents([
     makeUserMessage('u1'),
     {
@@ -3578,7 +3600,7 @@ it('keeps the main reply final when a local recap trails the ack', () => {
   ]);
   const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
   expect(rowIds(rows)).toContain('report');
-  expect(rowIds(rows)).not.toContain('ack');
+  expect(rowIds(rows)).toContain('ack');
 });
 
 it('collapses a completed shell turn when the tagged ack follows the raw notification', () => {
@@ -3598,7 +3620,7 @@ it('collapses a completed shell turn when the tagged ack follows the raw notific
   expect(collapseOf(rows, 'u1')).toMatchObject({ collapsed: true });
   expect(collapseOf(rows, 'u1')?.liveStartedAt).toBeUndefined();
   expect(rowIds(rows)).toContain('report');
-  expect(rowIds(rows)).not.toContain('ack');
+  expect(rowIds(rows)).toContain('ack');
 });
 
 it('keeps the main reply, not the raw notification, final when the ack follows it', () => {
@@ -3615,7 +3637,7 @@ it('keeps the main reply, not the raw notification, final when the ack follows i
   const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
   expect(rowIds(rows)).toContain('report');
   expect(rowIds(rows)).not.toContain('notification');
-  expect(rowIds(rows)).not.toContain('ack');
+  expect(rowIds(rows)).toContain('ack');
 });
 
 it('does not let the raw notification license the ack fold', () => {
@@ -3633,7 +3655,7 @@ it('does not let the raw notification license the ack fold', () => {
   expect(rowIds(rows)).not.toContain('notification');
 });
 
-it('folds both acks of consecutive background completions', () => {
+it('retains the report and only the latest of two shell updates', () => {
   const taskCompleted = (id: string): Message => ({
     id,
     role: 'system',
@@ -3655,7 +3677,7 @@ it('folds both acks of consecutive background completions', () => {
   const rows = collapseItems(items);
   expect(rowIds(rows)).toContain('report');
   expect(rowIds(rows)).not.toContain('ack-1');
-  expect(rowIds(rows)).not.toContain('ack-2');
+  expect(rowIds(rows)).toContain('ack-2');
 });
 
 it('keeps the tagged ack final when the turn answered nothing before the marker', () => {
@@ -3668,7 +3690,7 @@ it('keeps the tagged ack final when the turn answered nothing before the marker'
   expect(rowIds(rows)).toContain('ack');
 });
 
-it('folds the tagged ack when the marker carries a completed task status', () => {
+it('shows the tagged reply alongside the report for a completed task', () => {
   const items = groupParallelAgents([
     makeUserMessage('u1'),
     makeAssistantMessage('report'),
@@ -3677,7 +3699,7 @@ it('folds the tagged ack when the marker carries a completed task status', () =>
   ]);
   const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
   expect(rowIds(rows)).toContain('report');
-  expect(rowIds(rows)).not.toContain('ack');
+  expect(rowIds(rows)).toContain('ack');
 });
 
 it('keeps the tagged ack final when work follows the main answer', () => {
@@ -3731,114 +3753,80 @@ it('shows the tagged ack, not the raw notification, in the timeline when no answ
   expect(entries[0].detail).not.toContain('<task-notification>');
 });
 
-describe('turn-collapse deliverable final answer', () => {
-  // A collapsed turn must show its report, not a short closer that
-  // follows a substantial answer (a guard or todo-stop line). The final
-  // candidate stands only if it is a deliverable: an ordinary assistant
-  // reply (never an agent reply) with at least 1000 characters. A
-  // Markdown heading is not required: reports often open with a plain
-  // summary line or a pipe table. Otherwise the nearest preceding
-  // deliverable in the turn stands; with none, the original candidate
-  // stands (fail-toward-showing-more, so nothing extra is hidden).
+describe('collapsed final replies', () => {
+  it.each([12, 999, 1000, 1300])(
+    'keeps a %i-character correction after a shell completion',
+    (length) => {
+      const items = groupParallelAgents([
+        makeUserMessage('u1'),
+        makeAssistantMessage('progress'),
+        makeMultiToolGroup('work'),
+        { ...makeAssistantMessage('report'), content: 'r'.repeat(1200) },
+        makeBackgroundTurnMarker('marker'),
+        { ...makeAckMessage('correction'), content: 'c'.repeat(length) },
+      ]);
+      const rows = collapseItems(items, {
+        backgroundSummaryGraceActive: false,
+      });
+      expect(rowIds(rows)).toEqual(
+        length < 1000
+          ? ['u1', 'tc-u1', 'report', 'correction']
+          : ['u1', 'tc-u1', 'correction'],
+      );
+      expect(collapseOf(rows, 'u1')?.hiddenCount).toBe(length < 1000 ? 3 : 4);
+    },
+  );
 
-  const report = '## RLS-26042 — shard-router v29\n' + 'x'.repeat(1200);
+  it('does not expose the streaming tail of a manually collapsed active turn', () => {
+    const rows = collapseItems(
+      groupParallelAgents([
+        makeUserMessage('u1'),
+        makeMultiToolGroup('work'),
+        makeAssistantMessage('draft'),
+        makeAssistantMessage('streaming'),
+      ]),
+      { isResponding: true, overrides: new Map([['u1', false]]) },
+    );
+    expect(rowIds(rows)).toEqual(['u1', 'tc-u1']);
+  });
 
-  it('shows the report, not the short closer that follows it', () => {
+  it('keeps the complete final run in order, without counting it as hidden steps', () => {
     const items = groupParallelAgents([
       makeUserMessage('u1'),
-      { ...makeAssistantMessage('report'), content: report },
-      makeAssistantMessage('closer'),
+      makeAssistantMessage('progress'),
+      makeMultiToolGroup('work'),
+      makeAssistantMessage('report'),
+      makeAssistantMessage('note'),
+      makeAssistantMessage('correction'),
     ]);
     const rows = collapseItems(items);
-    expect(collapseOf(rows, 'u1')).toMatchObject({ collapsed: true });
-    expect(rowIds(rows)).toContain('report');
-    expect(rowIds(rows)).not.toContain('closer');
-  });
-
-  it('shows the long log, not the short closer, when the log carries no heading', () => {
-    const items = groupParallelAgents([
-      makeUserMessage('u1'),
-      { ...makeAssistantMessage('log'), content: 'y'.repeat(1500) },
-      makeAssistantMessage('done'),
+    expect(rowIds(rows)).toEqual([
+      'u1',
+      'tc-u1',
+      'report',
+      'note',
+      'correction',
     ]);
-    const rows = collapseItems(items);
-    expect(collapseOf(rows, 'u1')).toMatchObject({ collapsed: true });
-    expect(rowIds(rows)).toContain('log');
-    expect(rowIds(rows)).not.toContain('done');
+    expect(collapseOf(rows, 'u1')?.hiddenCount).toBe(2);
   });
+});
 
-  it('keeps a heading-less long final even when a headed plan precedes it', () => {
-    // Regression: a report that opens with a plain line (no Markdown
-    // heading) used to be folded in favor of an earlier headed plan,
-    // hiding the actual result.
-    const items = groupParallelAgents([
-      makeUserMessage('u1'),
-      {
-        ...makeAssistantMessage('plan'),
-        content: '## Plan\n' + 'p'.repeat(3200),
-      },
-      {
-        ...makeAssistantMessage('final'),
-        content: 'Done. Summary:\n' + 'f'.repeat(1300),
-      },
-    ]);
-    const rows = collapseItems(items);
-    expect(collapseOf(rows, 'u1')).toMatchObject({ collapsed: true });
-    expect(rowIds(rows)).toContain('final');
-    expect(rowIds(rows)).not.toContain('plan');
-  });
+describe('turn-collapse primary answer', () => {
+  const report = 'r'.repeat(1200);
 
-  it('keeps the deliverable final when a plain interim note precedes it', () => {
-    const items = groupParallelAgents([
-      makeUserMessage('u1'),
-      makeAssistantMessage('mid'),
-      { ...makeAssistantMessage('report'), content: report },
-    ]);
-    const rows = collapseItems(items);
-    expect(rowIds(rows)).toContain('report');
-    expect(rowIds(rows)).not.toContain('mid');
-  });
-
-  it('keeps the last deliverable when several stand in the turn', () => {
-    const items = groupParallelAgents([
-      makeUserMessage('u1'),
-      {
-        ...makeAssistantMessage('first'),
-        content: '## one\n' + 'a'.repeat(1100),
-      },
-      makeAssistantMessage('mid'),
-      {
-        ...makeAssistantMessage('second'),
-        content: '## two\n' + 'b'.repeat(1100),
-      },
-    ]);
-    const rows = collapseItems(items);
-    expect(rowIds(rows)).toContain('second');
-    expect(rowIds(rows)).not.toContain('first');
-  });
-
-  it('keeps the short final line when the only headed reply is below the length floor', () => {
-    const items = groupParallelAgents([
-      makeUserMessage('u1'),
-      { ...makeAssistantMessage('mini'), content: '## mini\nshort' },
-      makeAssistantMessage('closer'),
-    ]);
-    const rows = collapseItems(items);
-    expect(rowIds(rows)).toContain('closer');
-    expect(rowIds(rows)).not.toContain('mini');
-  });
-
-  it('folds the tagged shell ack, not the report, when both stand in the turn', () => {
-    const items = groupParallelAgents([
-      makeUserMessage('u1'),
-      { ...makeAssistantMessage('report'), content: report },
-      makeBackgroundTurnMarker('marker'),
-      makeAckMessage('ack'),
-    ]);
-    const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
-    expect(rowIds(rows)).toContain('report');
-    expect(rowIds(rows)).not.toContain('ack');
-  });
+  it.each([999, 1000, 1300])(
+    'keeps adjacent replies even when the first is %i characters',
+    (length) => {
+      const rows = collapseItems(
+        groupParallelAgents([
+          makeUserMessage('u1'),
+          { ...makeAssistantMessage('report'), content: 'r'.repeat(length) },
+          makeAssistantMessage('closer'),
+        ]),
+      );
+      expect(rowIds(rows)).toEqual(['u1', 'report', 'closer']);
+    },
+  );
 
   it('never treats an agent reply as the deliverable', () => {
     const items = groupParallelAgents([
@@ -3855,21 +3843,6 @@ describe('turn-collapse deliverable final answer', () => {
     expect(collapseOf(rows, 'u1')).toMatchObject({ collapsed: true });
     expect(rowIds(rows)).toContain('agent');
     expect(rowIds(rows)).toContain('closer');
-  });
-
-  it('accepts a deliverable at exactly the length floor', () => {
-    // '## exact\n' is 9 characters, so 991 fillers make exactly 1000.
-    const items = groupParallelAgents([
-      makeUserMessage('u1'),
-      {
-        ...makeAssistantMessage('exact'),
-        content: '## exact\n' + 'z'.repeat(991),
-      },
-      makeAssistantMessage('closer'),
-    ]);
-    const rows = collapseItems(items);
-    expect(rowIds(rows)).toContain('exact');
-    expect(rowIds(rows)).not.toContain('closer');
   });
 
   it('does not promote a deliverable past a user steering row', () => {
@@ -3960,10 +3933,7 @@ describe('turn-collapse deliverable final answer', () => {
     expect(rowIds(rows)).not.toContain('plan');
   });
 
-  it('keeps the last ack final when no substantive reply precedes the second completion', () => {
-    // A bookkeeping ack never stands as the turn's main answer, so it must
-    // not license the next ack's fold: a two-completion turn with no prose
-    // would otherwise present the first shell's outcome as the answer.
+  it('keeps both ends of a series of shell replies without an earlier report', () => {
     const taskCompleted = (id: string): Message => ({
       id,
       role: 'system',
@@ -3977,13 +3947,16 @@ describe('turn-collapse deliverable final answer', () => {
       makeBackgroundTurnMarker('marker-1'),
       taskCompleted('tc-1'),
       makeAckMessage('ack-1'),
+      makeBackgroundTurnMarker('marker-middle'),
+      makeAckMessage('middle'),
       makeBackgroundTurnMarker('marker-2'),
       taskCompleted('tc-2'),
       makeAckMessage('ack-2'),
     ]);
     const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
     expect(rowIds(rows)).toContain('ack-2');
-    expect(rowIds(rows)).not.toContain('ack-1');
+    expect(rowIds(rows)).toContain('ack-1');
+    expect(rowIds(rows)).not.toContain('middle');
   });
 
   it('binds the turn footer to the tail segment of a completion-split answer', () => {

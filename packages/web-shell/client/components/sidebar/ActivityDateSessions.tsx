@@ -2,8 +2,10 @@ import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { SIDEBAR_SESSION_PREVIEW_LIMIT } from '../../constants/sessions';
 import { useI18n } from '../../i18n';
-import { activityRecency, type ActivityEntry } from './activity-model';
+import type { ActivityEntry } from './activity-model';
+import { sessionFamilyEntries, sessionSortTime } from './session-family-time';
 import { SessionGroupSection } from './SessionGroupSection';
+import { SessionList } from './SessionList';
 import type { SessionSort } from './SessionSortMenu';
 import styles from './WebShellSidebar.module.css';
 
@@ -15,17 +17,6 @@ const GROUP_IDS: readonly ActivityDateGroupId[] = [
   'last30Days',
   'older',
 ];
-
-function sortTime(entry: ActivityEntry, sortBy: SessionSort): number {
-  if (sortBy === 'recencyAt') return activityRecency(entry);
-  if (sortBy === 'updatedAt')
-    return Math.max(
-      Date.parse(entry.session.updatedAt ?? '') || 0,
-      Date.parse(entry.session.createdAt ?? '') || 0,
-    );
-  const value = Date.parse(entry.session.lastUserPromptAt ?? '');
-  return Number.isFinite(value) ? value : Number.MIN_SAFE_INTEGER;
-}
 
 function localDayStart(now: number): number {
   const date = new Date(now);
@@ -52,14 +43,36 @@ export function groupActivityDateSessions(
   last30Start.setHours(0, 0, 0, 0);
   const last30StartKey = localDateKey(last30Start);
   const groups = new Map<ActivityDateGroupId, ActivityEntry[]>();
-  const sorted = [...entries].sort(
-    (a, b) =>
-      sortTime(b, sortBy) - sortTime(a, sortBy) || a.key.localeCompare(b.key),
+  const resolved = sessionFamilyEntries(
+    entries.map((entry) => entry.session),
+    sortBy,
   );
+  const sorted = entries
+    .map((entry, index) => {
+      const result = resolved[index]!;
+      return {
+        entry: { ...entry, session: result.session },
+        time: result.time,
+        height: result.height,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.time - a.time ||
+        b.height - a.height ||
+        a.entry.session.sessionId.localeCompare(b.entry.session.sessionId) ||
+        a.entry.key.localeCompare(b.entry.key),
+    )
+    .map((item) => item.entry);
   for (const entry of sorted) {
     const activityKey = localDateKey(
       new Date(
-        sortTime(entry, sortBy === 'recencyAt' ? 'recencyAt' : 'updatedAt'),
+        sessionSortTime(
+          entry.session,
+          sortBy === 'lastUserPromptAt' && !entry.session.groupSortAt
+            ? 'updatedAt'
+            : sortBy,
+        ),
       ),
     );
     const id =
@@ -122,7 +135,7 @@ export function ActivityDateSessions({
   );
 
   return (
-    <div className="flex flex-col">
+    <SessionList className="flex flex-col" scope={sortBy}>
       {unavailable && (
         <button className={styles.retry} type="button" onClick={onRetry}>
           {t('sidebar.loadFailed')}
@@ -187,6 +200,6 @@ export function ActivityDateSessions({
           {t('common.loading')}
         </div>
       )}
-    </div>
+    </SessionList>
   );
 }

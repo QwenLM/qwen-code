@@ -13,7 +13,7 @@ import type {
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
-import type { ServiceInfo } from '../commands/channel/pidfile.js';
+import type { ServiceInfo } from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
@@ -60,7 +60,7 @@ import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import './server.js';
 import './core-runtime.js';
 import './channel-worker-manager.js';
-import '../config/settings.js';
+import '@qwen-code/settings/config/settings.js';
 
 const SNAPSHOT: BridgeDaemonStatusSnapshot = {
   limits: {

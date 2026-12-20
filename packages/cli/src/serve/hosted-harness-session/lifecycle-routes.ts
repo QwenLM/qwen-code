@@ -25,12 +25,13 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { readHostedAgentInstructions } from '../hosted-agent-definition.js';
 import {
   HostedCompressionRefusal,
   HostedContextCompression,
 } from '../hosted-context-compression.js';
+import { clearHostedEphemeralDeltas } from '../hosted-ephemeral-deltas.js';
 import {
   assertHostedFileHistoryCapacity,
   commitHostedFileHistory,
@@ -649,6 +650,7 @@ export function registerHostedFileAndTitleRoutes({
       promptId: requestId,
       digest: '',
       abort: new AbortController(),
+      nonAbortable: 'file_rewind',
     };
     void (async () => {
       const saved = await readHostedFileHistory(session.managed);
@@ -749,8 +751,12 @@ export function registerHostedFileAndTitleRoutes({
     })()
       .catch((cause: unknown) => {
         session.blocked = true;
+        const detail =
+          cause instanceof HostedWorkspaceBrokerRejection && cause.reason
+            ? `${String(cause)} ${cause.reason}`
+            : String(cause);
         writeStderrLineSafe(
-          `qwen serve: Hosted file undo requires recovery: ${sanitizeDaemonLogLine(String(cause))}`,
+          `qwen serve: Hosted file undo requires recovery: ${sanitizeDaemonLogLine(detail)}`,
         );
         error(
           res,
@@ -1149,6 +1155,7 @@ export function registerHostedCloseRoutes({
       // usable for a retry.
       if (closeSettled || session.managed.authority.writerSealed) {
         for (const stop of session.streams) stop();
+        clearHostedEphemeralDeltas(session);
         sessions.delete(req.params['id']);
         dropSuspension(req.params['id']);
       }

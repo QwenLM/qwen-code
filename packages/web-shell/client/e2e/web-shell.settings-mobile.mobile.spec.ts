@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   createWebShellDaemonScenario,
@@ -120,11 +120,11 @@ const SETTINGS_FIXTURE: DaemonSettingDescriptor[] = [
     values: { effective: 50 },
   },
   {
-    key: 'experimental.unifiedAgentLoop',
+    key: 'experimental.streamingToolDispatch',
     type: 'boolean',
-    label: 'Unified Agent Loop',
+    label: 'Streaming Tool Dispatch',
     category: 'Experimental',
-    requiresRestart: true,
+    requiresRestart: false,
     default: false,
     values: { effective: false },
   },

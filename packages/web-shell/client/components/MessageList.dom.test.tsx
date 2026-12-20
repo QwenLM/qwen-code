@@ -14,6 +14,7 @@ import {
   reduceDaemonTranscriptEvents,
 } from '@qwen-code/sdk/daemon';
 import type { Message, PermissionRequest } from '../adapters/types';
+import type { UserShellMessageActions } from './messages/UserShellMessage';
 import { transcriptBlocksToDaemonMessages } from '../adapters/transcriptToMessages';
 import {
   WebShellCustomizationProvider,
@@ -41,6 +42,7 @@ const virtualizerTestState = vi.hoisted(() => ({
 }));
 const messageItemTestState = vi.hoisted(() => ({
   toolArrays: [] as unknown[][],
+  shellActions: [] as unknown[],
   renderActualToolGroup: false,
 }));
 
@@ -84,6 +86,9 @@ vi.mock('./MessageItem', async (importOriginal) => {
       } = props;
       if (message.role === 'tool_group') {
         messageItemTestState.toolArrays.push(message.tools);
+      }
+      if (message.role === 'user_shell') {
+        messageItemTestState.shellActions.push(props.userShellActions);
       }
       const assistantTurnFooter = assistantTurnFooterInfo
         ? renderAssistantTurnFooter?.(assistantTurnFooterInfo)
@@ -278,6 +283,7 @@ afterEach(() => {
   virtualizerTestState.getItemKeys.length = 0;
   virtualizerTestState.overscan.mockClear();
   messageItemTestState.toolArrays.length = 0;
+  messageItemTestState.shellActions.length = 0;
   messageItemTestState.renderActualToolGroup = false;
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -432,6 +438,7 @@ function mount(
     failedPromptStatus?: 'failed' | 'uncertain';
     onRetryFailedPrompt?: () => void;
     onEditUserMessage?: (turnIndex: number, content: string) => void;
+    userShellActions?: UserShellMessageActions;
     language?: WebShellLanguage;
     turnFileChanges?: ReadonlyMap<string, readonly TurnOutputFileChange[]>;
   } = {},
@@ -478,6 +485,7 @@ function mount(
                 onRetryFailedPrompt={opts.onRetryFailedPrompt}
                 onEditUserMessage={opts.onEditUserMessage}
                 turnFileChanges={opts.turnFileChanges}
+                userShellActions={opts.userShellActions}
               />
             </TranscriptRenderModeProvider>
           </CompactModeContext.Provider>
@@ -502,8 +510,11 @@ function rerenderMessages(
     catchingUp?: boolean;
     isResponding?: boolean;
     hasOlderHistory?: boolean;
+    historyBoundary?: string;
+    loadingOlderHistory?: boolean;
     onLoadOlderHistory?: (options?: { force?: boolean }) => Promise<void>;
     sessionKey?: string;
+    userShellActions?: UserShellMessageActions;
   } = {},
 ): void {
   const entry = mounted.find((item) => item.container === container);
@@ -521,8 +532,11 @@ function rerenderMessages(
                 catchingUp={opts.catchingUp}
                 isResponding={opts.isResponding}
                 hasOlderHistory={opts.hasOlderHistory}
+                historyBoundary={opts.historyBoundary}
+                loadingOlderHistory={opts.loadingOlderHistory}
                 onLoadOlderHistory={opts.onLoadOlderHistory}
                 sessionKey={opts.sessionKey}
+                userShellActions={opts.userShellActions}
               />
             </TranscriptRenderModeProvider>
           </CompactModeContext.Provider>
@@ -1265,6 +1279,20 @@ describe('MessageList — compact mode', () => {
   );
 });
 
+function readDesktopTurnTooltip(c: HTMLElement): string {
+  const trigger = c.querySelector<HTMLElement>('[data-turn-summary-trigger]')!;
+  act(() => {
+    trigger.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    trigger.dispatchEvent(new Event('pointermove', { bubbles: true }));
+  });
+  act(() => {
+    vi.advanceTimersByTime(250);
+  });
+  return (
+    document.querySelector('[data-turn-summary-tooltip]')?.textContent ?? ''
+  );
+}
+
 describe('MessageList — turn collapse (DOM)', () => {
   it('preserves an expanded turn and scroll container when the same session temporarily loses its Mod asker', () => {
     const container = document.createElement('div');
@@ -1330,7 +1358,11 @@ describe('MessageList — turn collapse (DOM)', () => {
         undefined,
         { compactMode },
       );
-      expect(c.textContent).toContain('2 tool calls');
+      const summary = c.querySelector<HTMLElement>('[data-turn-execution]')!;
+      expect(summary.getAttribute('data-turn-execution-mode')).toBe('icons');
+      const readStat = summary.querySelector('[data-turn-stat="readFiles"]')!;
+      expect(readStat.textContent).toBe('2');
+      expect(readStat.getAttribute('aria-label')).toBe('2 file reads');
       expect(c.textContent).not.toContain('3 tool calls');
       const assertAnswerVisible = () => {
         expect(c.querySelectorAll('[data-tool-ids="call-ask"]')).toHaveLength(
@@ -1604,6 +1636,7 @@ describe('MessageList — turn collapse (DOM)', () => {
   });
 
   it('hides only the first user message and overrides first-turn metrics', () => {
+    vi.useFakeTimers();
     const c = mount(
       [
         { ...userMsg('u1'), content: 'first prompt' },
@@ -1624,11 +1657,10 @@ describe('MessageList — turn collapse (DOM)', () => {
         },
       },
     );
-
     expect(has(c, 'u1')).toBe(false);
     expect(has(c, 'u2')).toBe(true);
     expect(c.textContent).toContain('9s');
-    expect(c.textContent).toContain('↑1.2k (800 cached, 67%) ↓45');
+    expect(readDesktopTurnTooltip(c)).toContain('↑1.2k (800 cached, 67%) ↓45');
   });
 
   it('collapses a completed turn: hides the step, keeps prompt + answer, shows the toggle', () => {
@@ -4263,14 +4295,16 @@ describe('MessageList — turn collapse (DOM)', () => {
   it('does not reopen an initial history ending in a background notification', () => {
     const c = mount([
       userMsg('u1'),
+      thinkingMsg('thinking'),
       asstMsg('a1'),
       backgroundNotificationMsg('bg1'),
     ]);
 
-    expect(has(c, 'a1')).toBe(false);
+    expect(has(c, 'thinking')).toBe(false);
+    expect(has(c, 'a1')).toBe(true);
     expect(has(c, 'bg1')).toBe(true);
     click(toggle(c, 'u1'));
-    expect(has(c, 'a1')).toBe(true);
+    expect(has(c, 'thinking')).toBe(true);
   });
 
   it('expands active agents from the current turn after catch-up', () => {
@@ -4378,22 +4412,30 @@ describe('MessageList — turn collapse (DOM)', () => {
 
     rerenderMessages(
       c,
-      [userMsg('u1'), asstMsg('a1'), backgroundNotificationMsg('bg1')],
+      [
+        userMsg('u1'),
+        thinkingMsg('thinking'),
+        asstMsg('a1'),
+        backgroundNotificationMsg('bg1'),
+      ],
       { loadingTranscript: false },
     );
 
-    expect(has(c, 'a1')).toBe(false);
+    expect(has(c, 'thinking')).toBe(false);
+    expect(has(c, 'a1')).toBe(true);
     expect(has(c, 'bg1')).toBe(true);
   });
 
   it('does not flash a grace window when catch-up delivers a notification', () => {
     const initialMessages = [
       userMsg('u1'),
+      thinkingMsg('thinking'),
       asstMsg('a1'),
       backgroundNotificationMsg('bg-old'),
     ];
     const c = mount(initialMessages);
-    expect(has(c, 'a1')).toBe(false);
+    expect(has(c, 'thinking')).toBe(false);
+    expect(has(c, 'a1')).toBe(true);
 
     rerenderMessages(c, initialMessages, { catchingUp: true });
     rerenderMessages(
@@ -4402,7 +4444,8 @@ describe('MessageList — turn collapse (DOM)', () => {
       { catchingUp: false },
     );
 
-    expect(has(c, 'a1')).toBe(false);
+    expect(has(c, 'thinking')).toBe(false);
+    expect(has(c, 'a1')).toBe(true);
     expect(has(c, 'bg-new')).toBe(true);
   });
 
@@ -4858,7 +4901,33 @@ describe('MessageList — turn collapse (DOM)', () => {
     },
   );
 
+  it('folds settled failed calls into categories and excludes cancellations', () => {
+    const group = toolMsg('read');
+    group.tools.push(
+      { callId: 'a', toolName: 'edit', status: 'completed' },
+      { callId: 'b', toolName: 'edit', status: 'completed' },
+      { callId: 'c', toolName: 'edit', status: 'failed' },
+      { callId: 'd', toolName: 'edit', status: 'failed', wasCancelled: true },
+    );
+    const c = mount([
+      userMsg('first'),
+      group,
+      asstMsg('result'),
+      userMsg('second'),
+      asstMsg('done'),
+    ]);
+    const summaries = c.querySelectorAll('[data-turn-execution]');
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0].getAttribute('data-turn-execution-mode')).toBe('icons');
+    expect(summaries[0].querySelector('.text-destructive')).toBeNull();
+    const statLabels = [
+      ...summaries[0].querySelectorAll('[data-turn-stat]'),
+    ].map((el) => `${el.getAttribute('aria-label')}:${el.textContent}`);
+    expect(statLabels).toEqual(['3 file edits:3', '1 file read:1']);
+  });
+
   it('renders collapse metrics in the standalone turn row', () => {
+    vi.useFakeTimers();
     const c = mount([
       { ...userMsg('u1'), timestamp: 1_000 },
       { ...toolMsg('g1'), timestamp: 2_000 },
@@ -4875,16 +4944,24 @@ describe('MessageList — turn collapse (DOM)', () => {
       },
     ]);
     const text = c.textContent ?? '';
-    expect(text).toContain('Processed');
-    expect(text).toContain('13s');
-    expect(text).toContain('↑3.1k (2.8k cached, 90%) ↓5.1k');
-    expect(text).toContain('1 tool call');
-    expect(text).toContain('1 thought');
-    expect(text).not.toContain('1 step');
-    expect(text.indexOf('↓5.1k')).toBeLessThan(text.indexOf('1 tool call'));
+    const execution = c.querySelector('[data-turn-execution]')!;
+    expect(execution.getAttribute('data-turn-execution-mode')).toBe('icons');
+    const readStat = execution.querySelector('[data-turn-stat="readFiles"]')!;
+    expect(readStat.textContent).toBe('1');
+    expect(readStat.getAttribute('aria-label')).toBe('1 file read');
+    expect(c.querySelector('[data-turn-duration]')?.textContent).toBe('13s');
+    expect(toggleRow(c, 'u1').firstElementChild).toBe(queryToggle(c, 'u1'));
+    expect(text).not.toMatch(/Processed|1 tool call|↑3\.1k|1 thought|1 step/);
+    const tooltipText = readDesktopTurnTooltip(c);
+    expect(tooltipText).toContain('1 file read');
+    expect(tooltipText).toContain('13s');
+    expect(tooltipText).toContain('↑3.1k (2.8k cached, 90%) ↓5.1k');
+    expect(tooltipText).toContain('1 tool call');
+    expect(tooltipText).toContain('1 thought');
   });
 
   it('includes final subagent usage in the processing row', () => {
+    vi.useFakeTimers();
     const agent = agentMsg('summary-agent');
     agent.tools[0]!.rawOutput = {
       type: 'task_execution',
@@ -4901,10 +4978,11 @@ describe('MessageList — turn collapse (DOM)', () => {
       { isResponding: true },
     );
     expect(c.textContent).toContain('Processing');
-    expect(c.textContent).toContain('↑3.0k ↓500');
+    expect(readDesktopTurnTooltip(c)).toContain('↑3.0k ↓500');
   });
 
   it('does not add tool summary usage when full transcript usage includes it', () => {
+    vi.useFakeTimers();
     const agent = agentMsg('nested');
     agent.tools[0]!.rawOutput = {
       executionSummary: { inputTokens: 100, outputTokens: 20 },
@@ -4913,20 +4991,18 @@ describe('MessageList — turn collapse (DOM)', () => {
       [
         userMsg('u1'),
         agent,
-        {
-          ...asstMsg('a1'),
-          usage: { inputTokens: 100, outputTokens: 20 },
-        },
+        { ...asstMsg('a1'), usage: { inputTokens: 100, outputTokens: 20 } },
       ],
       undefined,
       { includeSubagentToolUsageInMetrics: false },
     );
-
-    expect(c.textContent).toContain('↑100 ↓20');
-    expect(c.textContent).not.toContain('↑200 ↓40');
+    const tooltipText = readDesktopTurnTooltip(c);
+    expect(tooltipText).toContain('↑100 ↓20');
+    expect(tooltipText).not.toContain('↑200 ↓40');
   });
 
   it('renders step-less metrics without a toggle', () => {
+    vi.useFakeTimers();
     const c = mount([
       { ...userMsg('u1'), timestamp: 1_000 },
       {
@@ -4938,8 +5014,9 @@ describe('MessageList — turn collapse (DOM)', () => {
     const text = c.textContent ?? '';
     expect(queryToggle(c, 'u1')).toBeNull();
     expect(text).toContain('Processed 1s');
-    expect(text).toContain('↑1.2k ↓45');
+    expect(text).not.toContain('↑1.2k ↓45');
     expect(text).not.toContain('step');
+    expect(readDesktopTurnTooltip(c)).toContain('↑1.2k ↓45');
   });
 
   it('omits elapsed-only completed metrics when there is no toggle', () => {
@@ -5816,7 +5893,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(isCollapsed(c, 'g1')).toBe(false);
   });
 
-  it('smooth-scrolls the page when a new chat prompt appears', async () => {
+  it('scrolls immediately to the bottom when a new chat prompt appears', async () => {
     const scrollTo = vi.fn();
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
       configurable: true,
@@ -5837,13 +5914,19 @@ describe('MessageList — turn collapse (DOM)', () => {
     mounted.push({ root, container, transcriptRenderMode: 'interactive' });
 
     renderInto(root, [userMsg('u1'), asstMsg('a1')]);
+    const list = container.querySelector(
+      '[data-web-shell-message-list]',
+    ) as HTMLElement;
+    act(() => {
+      list.scrollTop = 100;
+      list.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+      list.dispatchEvent(new Event('scroll'));
+    });
     renderInto(root, [userMsg('u1'), asstMsg('a1'), userMsg('u2')]);
     await nextFrame();
 
-    expect(scrollTo).toHaveBeenCalledWith({
-      top: 1200,
-      behavior: 'smooth',
-    });
+    expect(list.scrollTop).toBe(1200);
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it('does not smooth-scroll when initial history already contains a user prompt', () => {
@@ -5887,7 +5970,22 @@ describe('MessageList — turn collapse (DOM)', () => {
     ).not.toBeNull();
   });
 
-  it('does not show the transcript skeleton outside transcript loading', () => {
+  it('keeps the skeleton until older history supplies the first visible row', () => {
+    const c = mount([], undefined, { loadingTranscript: true });
+    const skeleton = c.querySelector(
+      '[data-testid="message-list-loading-skeleton"]',
+    );
+    const pending = { hasOlderHistory: true, loadingOlderHistory: true };
+
+    rerenderMessages(c, [], pending);
+    expect(c.contains(skeleton)).toBe(true);
+    expect(c.querySelectorAll('[role="status"]')).toHaveLength(1);
+
+    rerenderMessages(c, [userMsg('u1')], pending);
+    expect(c.contains(skeleton)).toBe(false);
+  });
+
+  it('does not show the transcript skeleton for an idle empty session', () => {
     const idle = mount([]);
 
     expect(
@@ -6075,7 +6173,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     await nextFrame();
 
     scrollHeight = 1800;
-    act(() => render([userMsg('new')]));
+    act(() => render([userMsg('new'), asstMsg('reply')]));
     await nextFrame();
 
     expect(scrollTop).toBe(40);
@@ -6549,6 +6647,33 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
   });
 
+  it('bounds automatic reads of advancing history with no new rows per session', async () => {
+    const messages = [userMsg('u1')];
+    const container = mount(messages);
+    const list = container.querySelector('[data-web-shell-message-list]')!;
+    Object.defineProperties(list, {
+      scrollHeight: { value: 600 },
+      clientHeight: { value: 600 },
+    });
+    const onLoadOlderHistory = vi.fn().mockResolvedValue(undefined);
+    const render = async (historyBoundary: string, sessionKey = 'a') => {
+      rerenderMessages(container, messages, {
+        sessionKey,
+        hasOlderHistory: true,
+        historyBoundary,
+        onLoadOlderHistory,
+      });
+      await nextFrame();
+    };
+    await render('6');
+    await render('6');
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
+    for (const id of ['5', '4', '3', '2', '1']) await render(id);
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(5);
+    await render('1', 'b');
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(6);
+  });
+
   it('does not auto-load again when an underfill page adds no content', async () => {
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
       configurable: true,
@@ -6823,9 +6948,10 @@ describe('MessageList — turn collapse (DOM)', () => {
       '[data-web-shell-message-list]',
     )!;
     let scrollTop = 600;
-    const readHeight = vi.fn(() => 1500);
+    let scrollHeight = 1500;
+    const readHeight = vi.fn(() => scrollHeight);
     const writeScrollTop = vi.fn((top: number) => {
-      scrollTop = Math.min(top, 900);
+      scrollTop = Math.min(top, scrollHeight - 600);
     });
     Object.defineProperties(list, {
       scrollHeight: { get: readHeight },
@@ -6837,6 +6963,9 @@ describe('MessageList — turn collapse (DOM)', () => {
     readHeight.mockClear();
     writeScrollTop.mockClear();
 
+    // The initial settle already parked the viewport at the bottom, so the
+    // transcript has to grow for the passive follow to have work left to do.
+    scrollHeight = 1800;
     rerenderMessages(
       container,
       [user, { ...asstMsg('a1'), content: 'a longer reply' }],
@@ -6849,7 +6978,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     act(triggerResizeObservers);
     await nextFrame();
 
-    expect(scrollTop).toBe(900);
+    expect(scrollTop).toBe(1200);
     expect(writeScrollTop).toHaveBeenCalledTimes(1);
   });
 
@@ -6941,7 +7070,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(scrollTo).not.toHaveBeenCalled();
   });
 
-  it('smooth-scrolls the first new prompt after an empty render', async () => {
+  it('scrolls immediately to the bottom on the first new prompt after an empty render', async () => {
     const scrollTo = vi.fn();
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
       configurable: true,
@@ -6961,13 +7090,15 @@ describe('MessageList — turn collapse (DOM)', () => {
     mounted.push({ root, container, transcriptRenderMode: 'interactive' });
 
     renderInto(root, []);
+    const list = container.querySelector(
+      '[data-web-shell-message-list]',
+    ) as HTMLElement;
+    list.scrollTop = 0;
     renderInto(root, [userMsg('u1')]);
     await nextFrame();
 
-    expect(scrollTo).toHaveBeenCalledWith({
-      top: 1200,
-      behavior: 'smooth',
-    });
+    expect(list.scrollTop).toBe(1200);
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it('does not smooth-scroll restored history that ends with a user prompt', async () => {
@@ -8127,7 +8258,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(parallelAgentsSummary(c)).toBeNull();
     expect(has(c, 'u1')).toBe(true);
     expect(has(c, 'bg-2')).toBe(true);
-    expect(has(c, 'final')).toBe(false);
+    expect(has(c, 'final')).toBe(true);
   });
 
   it('does not restart the awaited-summary grace for a monitor notification', () => {
@@ -9059,4 +9190,16 @@ describe('MessageList — turn collapse (DOM)', () => {
       rectSpy.mockRestore();
     }
   });
+});
+
+it('forwards userShellActions and updates shell rows when actions change', () => {
+  const first: UserShellMessageActions = { onRerunCommand: vi.fn() };
+  const second: UserShellMessageActions = { onRerunCommand: vi.fn() };
+  const messages = [userShellMsg('s1')];
+  const container = mount(messages, undefined, {
+    userShellActions: first,
+  });
+  expect(messageItemTestState.shellActions.at(-1)).toBe(first);
+  rerenderMessages(container, messages, { userShellActions: second });
+  expect(messageItemTestState.shellActions.at(-1)).toBe(second);
 });

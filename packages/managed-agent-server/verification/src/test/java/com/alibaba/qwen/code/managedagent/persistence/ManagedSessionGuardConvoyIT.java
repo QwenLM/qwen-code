@@ -850,13 +850,13 @@ class ManagedSessionGuardConvoyIT {
     /**
      * Writer acquisition must hold the Session root exclusively before an
      * ordinary writer can queue on it. The acquisition pauses after
-     * the acquisition's first root UPSERT, then an ordinary blockRecovery of the
+     * its first root lock, then an ordinary blockRecovery of the
      * same Session queues on the root; releasing the pause must let both
      * complete without an InnoDB deadlock.
      */
     @Test
     void writerAcquisitionHoldsTheSessionRootExclusivelyAgainstOrdinaryWriters() throws Exception {
-        assertNoDeadlockAgainstOrdinaryWriter("INSERT INTO ma_session (",
+        assertNoDeadlockAgainstOrdinaryWriter("SELECT is_publication_retention_registered FROM ma_session",
                 (store, grant) -> store.acquireWriter(TENANT, "victim", TOKEN,
                         new AcquireWriterRequest(WORKSPACE, "writer-victim", 60_000L)));
     }
@@ -869,7 +869,8 @@ class ManagedSessionGuardConvoyIT {
      */
     @Test
     void ordinaryAuthorizationLocksTheSessionRootBeforeTheHead() throws Exception {
-        assertNoDeadlockAgainstOrdinaryWriter("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns()
+        assertNoDeadlockAgainstOrdinaryWriter("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + ", "
+                        + HeadLiveness.bootLeaseColumn("ma_session_head")
                         + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? FOR UPDATE",
                 (store, grant) -> {
                     store.authorizeOrdinary(TENANT, "victim", TOKEN,

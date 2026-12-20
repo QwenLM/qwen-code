@@ -4419,6 +4419,34 @@ describe('paired per-engine operations', () => {
       });
     });
 
+    it('forgets a removed workspace override so a later user language reaches a new Managed channel', async () => {
+      const managedLanguage = vi.fn(refreshed(0));
+      const p = paired(
+        {},
+        engineChannel('legacy'),
+        answering('managed', [], managedLanguage),
+      );
+      await expect(
+        p.bridge.setUserLanguage({
+          language: 'en',
+          syncOutputLanguage: false,
+          scope: 'workspace',
+          workspaceOverrideRemoved: true,
+        }),
+      ).rejects.toBeInstanceOf(SessionNotFoundError);
+      await expect(
+        p.bridge.setUserLanguage({
+          language: 'fr',
+          syncOutputLanguage: false,
+        }),
+      ).rejects.toBeInstanceOf(SessionNotFoundError);
+      await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(managedLanguage).toHaveBeenCalledExactlyOnceWith({
+        language: 'fr',
+        syncOutputLanguage: false,
+      });
+    });
+
     it('sends the remembered language before a Managed restore and its deadline', async () => {
       vi.useFakeTimers();
       const log: string[] = [];
@@ -5389,6 +5417,10 @@ describe('workspace change propagation', () => {
             context,
           ),
       ],
+      [
+        'title suggestion',
+        () => p.bridge.suggestSessionTitle!(sessionId, undefined, context),
+      ],
     ];
     const refusals: Record<string, unknown> = {};
     for (const [name, start] of starts) {
@@ -5424,6 +5456,7 @@ describe('workspace change propagation', () => {
       SERVE_CONTROL_EXT_METHODS.sessionForkAgent,
       SERVE_CONTROL_EXT_METHODS.sessionGoalControl,
       SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction,
+      SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest,
     ];
     expect(
       p.managed.agent.extMethodCalls
