@@ -1,6 +1,6 @@
 ---
 name: codegraph
-description: Build or repair a CodeScope index, or use .codegraph for call graphs, semantic search, dependencies, dead code and PR impact.
+description: Build or repair CodeScope indexes. Use .codegraph for call graphs, semantic search, dependencies, hotspots, module coupling, class diagrams, dead code and PR impact.
 ---
 
 # CodeScope Q&A

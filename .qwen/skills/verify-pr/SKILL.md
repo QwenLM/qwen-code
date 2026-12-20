@@ -1,6 +1,6 @@
 ---
 name: verify-pr
-description: Verify or re-verify PR behavior with sandboxed A/B tests. 深度验证、重新验证 PR；按要求发布报告。
+description: Verify or re-verify PR behavior with sandboxed A/B tests. 深度验证这个 PR、重新验证 PR；按要求发布报告。
 argument-hint: '<pr-number> [--publish] [--no-publish] [--watch] [--repo <owner>/<repo>] [--assets-repo <owner>/<repo>] [--assets-branch <branch>] [--execution <container|vm|host>] [--trust-pr-head]'
 ---
 

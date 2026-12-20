@@ -1,6 +1,6 @@
 ---
 name: find-simplifications
-description: Sweep the repo for dead code and unused files; remove only maintainer-approved items.
+description: Find dead code and unused files repo-wide. For diffs use /simplify or /review. Remove only maintainer-approved items.
 ---
 
 # Finding qwen-code Simplifications

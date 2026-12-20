@@ -13,6 +13,7 @@ import { MAX_SKILL_LISTING_CHARS } from '../core/environmentContext.js';
 import {
   buildSkillLlmContent,
   renderAvailableSkillsBlock,
+  searchSkillEntries,
   type AvailableSkillEntry,
 } from '../tools/skill-utils.js';
 import { parseSkillContent } from './skill-load.js';
@@ -31,6 +32,8 @@ const bundledDir = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   'bundled',
 );
+
+const projectDir = path.resolve(bundledDir, '../../../../../.qwen/skills');
 
 const skillNames = fs
   .readdirSync(bundledDir, { withFileTypes: true })
@@ -107,14 +110,13 @@ describe('bundled SKILL.md files', () => {
     const entries: AvailableSkillEntry[] = [];
     for (const [level, dir, budget] of [
       ['bundled', bundledDir, 3_550],
-      [
-        'project',
-        path.resolve(bundledDir, '../../../../../.qwen/skills'),
-        4_440,
-      ],
+      ['project', projectDir, 4_440],
     ] as const) {
       const catalog: AvailableSkillEntry[] = [];
       for (const name of fs.readdirSync(dir)) {
+        if (level === 'project' && /^(auto|learned)-skill-/.test(name)) {
+          continue;
+        }
         const file = path.join(dir, name, 'SKILL.md');
         if (!fs.existsSync(file)) continue;
         const cfg = parseSkillContent(fs.readFileSync(file, 'utf8'), file);
@@ -134,6 +136,22 @@ describe('bundled SKILL.md files', () => {
     }
     expect(renderAvailableSkillsBlock(entries).length).toBeLessThanOrEqual(
       MAX_SKILL_LISTING_CHARS,
+    );
+  });
+
+  it.each([
+    ['verify-pr', '深度验证这个 PR'],
+    ['verify-pr', '验证这个 PR'],
+    ['verify-pr', '重新验证 PR'],
+    ['codegraph', 'hotspots'],
+    ['codegraph', 'module coupling'],
+    ['codegraph', 'class diagrams'],
+  ])('keeps %s searchable by %s', (name, query) => {
+    const file = path.join(projectDir, name, 'SKILL.md');
+    const skill = parseSkillContent(fs.readFileSync(file, 'utf8'), file);
+    expect(skill.disableModelInvocation).not.toBe(true);
+    expect(searchSkillEntries([skill], query).matched).toContainEqual(
+      expect.objectContaining({ name }),
     );
   });
 

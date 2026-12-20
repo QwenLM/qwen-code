@@ -1,6 +1,6 @@
 ---
 name: batch
-description: Process files in parallel. For independent new-file transforms, suggest user-only async /batch-api at half price.
+description: Process files in parallel. For many independent single-turn new-file transforms that can wait hours, suggest user-only /batch-api at half price.
 argument-hint: '<operation> <file-pattern>'
 allowedTools:
   - task
