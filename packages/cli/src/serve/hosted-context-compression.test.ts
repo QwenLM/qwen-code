@@ -417,7 +417,11 @@ describe('Hosted context compression', () => {
       };
       await compression.admit(request);
       expect(project).not.toHaveBeenCalled();
-      expect(projectModel).toHaveBeenCalledExactlyOnceWith(cut);
+      expect(projectModel).toHaveBeenCalledTimes(1);
+      expect(projectModel.mock.calls[0]?.[0]).toBe(cut);
+      expect(typeof projectModel.mock.calls[0]?.[1]?.fromLastCompaction).toBe(
+        'function',
+      );
       await compression.wait();
       expect(compression.status(request.operationId)?.status).toBe('completed');
       const history = chat.setHistory.mock.calls[0]![0];

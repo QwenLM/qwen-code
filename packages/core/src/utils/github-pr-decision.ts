@@ -37,6 +37,19 @@ import {
   type GitHubPullRequestState,
 } from './github-prs.js';
 import type { SessionPrMergeStateStatus } from '../services/session-pr-service.js';
+import {
+  DECISION_COMMENTS_WINDOW,
+  DECISION_EARLY_COMMENTS_QUERY,
+  commentsExceedWindow,
+  mergeEarlyComments,
+} from './github-pr-decision-comment-window.js';
+import {
+  parseDecisionVerification,
+  type CollectedDecisionComment,
+  type GitHubPullRequestVerification,
+} from './github-pr-decision-verification.js';
+
+export type { GitHubPullRequestVerification };
 
 const DECISION_TITLE_MAX = 256;
 const DECISION_BODY_MAX = 2000;
@@ -161,6 +174,7 @@ export interface GitHubPullRequestDecision {
   unresolvedReviewThreadsTruncated?: boolean;
   bodyExcerpt?: string;
   bodyTruncated?: boolean;
+  verification?: GitHubPullRequestVerification;
   recentComments: GitHubPullRequestRecentComment[];
 }
 
@@ -260,7 +274,8 @@ const DECISION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number: 
           }
         }
       }
-      comments(last: 10) {
+      comments(last: ${DECISION_COMMENTS_WINDOW}) {
+        totalCount
         nodes { id author { login } createdAt updatedAt body url }
       }
       reviews(last: 10) {
@@ -1412,8 +1427,50 @@ function normalizeCommentId(raw: unknown): string | undefined {
   return trimmed;
 }
 
+function collectDecisionComments(
+  pullRequest: Record<string, unknown>,
+): CollectedDecisionComment[] {
+  const byId = new Map<string, CollectedDecisionComment>();
+  for (const field of ['comments', 'earlyComments']) {
+    const connection = isRecord(pullRequest[field])
+      ? pullRequest[field]
+      : undefined;
+    if (!connection || !Array.isArray(connection['nodes'])) continue;
+    for (const node of connection['nodes'] as unknown[]) {
+      if (!isRecord(node)) continue;
+      const id = normalizeCommentId(node['id']);
+      const createdAt = normalizeIsoTimestamp(node['createdAt']);
+      if (!id || !createdAt || byId.has(id)) continue;
+      const authorRecord = isRecord(node['author'])
+        ? node['author']
+        : undefined;
+      const authorLogin = normalizeLogin(authorRecord?.['login']);
+      const updatedAt = normalizeIsoTimestamp(node['updatedAt']);
+      const url = normalizeSafeHttpUrl(node['url']);
+      const body = typeof node['body'] === 'string' ? node['body'] : '';
+      byId.set(id, {
+        id,
+        author: authorLogin ?? 'ghost',
+        ...(authorLogin ? { authorObject: { login: authorLogin } } : {}),
+        createdAt,
+        ...(updatedAt ? { updatedAt } : {}),
+        body,
+        ...(url ? { url } : {}),
+        createdAtMs: Date.parse(createdAt),
+      });
+    }
+  }
+  return Array.from(byId.values()).sort((left, right) => {
+    if (left.createdAtMs !== right.createdAtMs) {
+      return left.createdAtMs - right.createdAtMs;
+    }
+    return left.id.localeCompare(right.id);
+  });
+}
+
 function parseRecentComments(
   pullRequest: Record<string, unknown>,
+  comments: readonly CollectedDecisionComment[],
 ): GitHubPullRequestRecentComment[] {
   interface Candidate {
     comment: GitHubPullRequestRecentComment;
@@ -1421,39 +1478,23 @@ function parseRecentComments(
   }
   const candidates: Candidate[] = [];
 
-  const comments = isRecord(pullRequest['comments'])
-    ? pullRequest['comments']
-    : undefined;
-  if (comments && Array.isArray(comments['nodes'])) {
-    for (const node of comments['nodes'] as unknown[]) {
-      if (!isRecord(node)) continue;
-      const id = normalizeCommentId(node['id']);
-      const createdAt = normalizeIsoTimestamp(node['createdAt']);
-      if (!id || !createdAt) continue;
-      const authorRecord = isRecord(node['author'])
-        ? node['author']
-        : undefined;
-      const author = normalizeLogin(authorRecord?.['login']) ?? 'ghost';
-      const updatedAt = normalizeIsoTimestamp(node['updatedAt']);
-      const url = normalizeSafeHttpUrl(node['url']);
-      const rawBody = typeof node['body'] === 'string' ? node['body'] : '';
-      const bodyExcerpt = sanitizeBoundedText(
-        rawBody.replace(/\s+/g, ' '),
-        DECISION_COMMENT_EXCERPT_MAX,
-      );
-      candidates.push({
-        comment: {
-          id,
-          kind: 'issue_comment',
-          author,
-          createdAt,
-          ...(updatedAt ? { updatedAt } : {}),
-          bodyExcerpt,
-          ...(url ? { url } : {}),
-        },
-        createdAtMs: Date.parse(createdAt),
-      });
-    }
+  for (const entry of comments) {
+    const bodyExcerpt = sanitizeBoundedText(
+      entry.body.replace(/\s+/g, ' '),
+      DECISION_COMMENT_EXCERPT_MAX,
+    );
+    candidates.push({
+      comment: {
+        id: entry.id,
+        kind: 'issue_comment',
+        author: entry.author,
+        createdAt: entry.createdAt,
+        ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
+        bodyExcerpt,
+        ...(entry.url ? { url: entry.url } : {}),
+      },
+      createdAtMs: entry.createdAtMs,
+    });
   }
 
   const reviews = isRecord(pullRequest['reviews'])
@@ -1727,7 +1768,9 @@ export function parseGitHubPullRequestDecisionGraphQl(
   const { unresolvedReviewThreads, unresolvedReviewThreadsTruncated } =
     parseReviewThreads(pullRequest['reviewThreads']);
   const { bodyExcerpt, bodyTruncated } = parseBodyExcerpt(pullRequest['body']);
-  const recentComments = parseRecentComments(pullRequest);
+  const collectedComments = collectDecisionComments(pullRequest);
+  const verification = parseDecisionVerification(collectedComments, headSha);
+  const recentComments = parseRecentComments(pullRequest, collectedComments);
 
   return {
     kind: 'ok',
@@ -1769,6 +1812,7 @@ export function parseGitHubPullRequestDecisionGraphQl(
         : {}),
       ...(bodyExcerpt ? { bodyExcerpt } : {}),
       ...(bodyTruncated ? { bodyTruncated: true } : {}),
+      ...(verification ? { verification } : {}),
       recentComments,
     },
   };
@@ -1841,8 +1885,38 @@ export async function fetchGitHubPullRequestDecision(
       cwd,
     );
   }
+  let decisionStdout = raw.stdout;
+  if (commentsExceedWindow(decisionStdout)) {
+    const early = await runGhRaw(
+      [
+        'api',
+        ...hostArgs,
+        'graphql',
+        '-f',
+        `query=${DECISION_EARLY_COMMENTS_QUERY}`,
+        '-f',
+        `owner=${target.owner}`,
+        '-f',
+        `repo=${target.repo}`,
+        '-F',
+        `number=${target.number}`,
+      ],
+      cwd,
+      childEnv,
+      GH_BLOCKING_REVIEWS_TIMEOUT_MS,
+      options?.signal,
+    );
+    if (!early.error && early.stdout.trim().length > 0) {
+      const merged = mergeEarlyComments(
+        decisionStdout,
+        early.stdout,
+        target.number,
+      );
+      if (merged) decisionStdout = merged;
+    }
+  }
   const parsed = parseGitHubPullRequestDecisionGraphQl(
-    raw.stdout,
+    decisionStdout,
     canonicalUrl,
   );
   if (parsed.kind === 'error' && parsed.reason !== 'invalid_url') {

@@ -6560,6 +6560,9 @@ export type {
 export type {
   ManagedLocalLogSource,
   ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsControlPlane,
+  ManagedLocalOpsControlPlaneDataSource,
+  ManagedLocalOpsControlPlaneJvm,
   ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
   ManagedLocalOpsRuntimeConfig,

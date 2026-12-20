@@ -502,7 +502,9 @@ describe('workspace GitHub PR list refresh, cache normalization, and cancellatio
     const pending = request(appMid)
       .get('/workspaces/primary/github/prs')
       .then((res) => res);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await vi.waitFor(() =>
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1),
+    );
     midGuard.close();
     resolveLoad({ kind: 'ok', pullRequests: [PR_A] });
 

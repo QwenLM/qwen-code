@@ -58,6 +58,12 @@ import {
 import type { ACPToolCall } from '../adapters/types';
 import { SubagentDetailsProvider } from '../subagentDetailsContext';
 import { MonitorDetailsProvider } from '../monitorDetailsContext';
+import {
+  OptionalShellDetailsProvider,
+  useShellDetailsOpener,
+  useShellDetailsValue,
+  type ShellDetailsContextValue,
+} from '../shellDetailsContext';
 import { WorkflowDetailsProvider } from '../workflowDetailsContext';
 import { useI18n } from '../i18n';
 import { getWorkflowModeMessages } from './workflow-mode-messages';
@@ -233,16 +239,23 @@ const EMPTY_VOICE_WORKSPACE_REVISIONS: Readonly<Record<string, number>> = {};
 function OptionalMonitorDetailsProvider({
   enabled,
   onOpen,
+  shellDetails,
   children,
 }: {
   enabled: boolean;
   onOpen: (tool: ACPToolCall) => Promise<boolean>;
+  shellDetails?: ShellDetailsContextValue;
   children: ReactNode;
 }) {
+  const content = (
+    <OptionalShellDetailsProvider value={shellDetails}>
+      {children}
+    </OptionalShellDetailsProvider>
+  );
   return enabled ? (
-    <MonitorDetailsProvider onOpen={onOpen}>{children}</MonitorDetailsProvider>
+    <MonitorDetailsProvider onOpen={onOpen}>{content}</MonitorDetailsProvider>
   ) : (
-    children
+    content
   );
 }
 
@@ -624,6 +637,13 @@ export function ChatPane({
       workspaceCwd,
     ],
   );
+  const inheritedOpenShell = useShellDetailsOpener();
+  const shellDetailsValue = useShellDetailsValue({
+    tasks: sessionTasks,
+    sessionId: connection.sessionId,
+    sessionActions: actions,
+    onOpenShell: inheritedOpenShell,
+  });
   const monitorSessionIdRef = useRef(connection.sessionId);
   monitorSessionIdRef.current = connection.sessionId;
   const monitorDetailsSupported =
@@ -2819,6 +2839,7 @@ export function ChatPane({
       <OptionalMonitorDetailsProvider
         enabled={monitorDetailsSupported}
         onOpen={openMonitorDetails}
+        shellDetails={shellDetailsValue}
       >
         <SubagentDetailsProvider
           onOpen={openSubagentDetails}

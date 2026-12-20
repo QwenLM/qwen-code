@@ -348,7 +348,6 @@ import {
   getToolApprovalMode,
   isAutoEditApproved,
 } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
-import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import { NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   CHANNEL_OUTPUT_MODE_META_KEY,
@@ -7625,7 +7624,6 @@ export class Session implements SessionContext {
             // shared loop's batch with live-tool trust and read-only refusal;
             // the Agent Host invocation guard stays on the session Config and
             // is evaluated by the scheduler at its execution boundary.
-            logAgentLoopEntry(this.config, 'acp');
             // A retry, a continue or a restore re-enters a turn: its first
             // round is a Retry.
             const firstRoundType = isRuntimeContinuation
@@ -7667,8 +7665,6 @@ export class Session implements SessionContext {
                     },
                   },
                   maxRounds: 1,
-                  useEventBus:
-                    this.config.isEventBusAgentLoopEnabled?.('acp') === true,
                   host: {
                     onModelEvent: async (event) => {
                       if (event.type === LlmEventType.UserPromptSubmitBlocked) {
@@ -11353,7 +11349,6 @@ export class Session implements SessionContext {
               // resets the turn's memory state, adds the system and todo
               // reminders and recalls memory, as for the other surfaces. The
               // session records the prompt once it reached history.
-              logAgentLoopEntry(this.config, 'acp');
               const cronRecord: UserTurnRecord = {
                 kind: 'cron',
                 message: [{ text: modelText }],
@@ -12683,7 +12678,6 @@ export class Session implements SessionContext {
           // The turn's rounds go through `LlmClient` as a Notification send.
           // The session keeps the notification's record and reminders, and
           // shows each response as one background message once it ended.
-          logAgentLoopEntry(this.config, 'acp');
           const result = await this.#runAutomaticTurnOnSharedLoop({
             message,
             type: SendMessageType.Notification,
@@ -13277,12 +13271,17 @@ export class Session implements SessionContext {
               : {}),
           }
         : undefined;
-    prepareSubscriptionModelPersistence(
-      this.settings,
-      this.config,
-      `${selectedAuthType}:${parsed.modelId}`,
-      getPersistScopeForModelSelection(this.settings),
-    );
+    // Subscription discovery also saves provider settings independently of
+    // persistDefault. Keep sandboxed model switches local to the session.
+    const sandboxed = Boolean(this.config.getShellExecutionSandbox?.());
+    if (!sandboxed) {
+      prepareSubscriptionModelPersistence(
+        this.settings,
+        this.config,
+        `${selectedAuthType}:${parsed.modelId}`,
+        getPersistScopeForModelSelection(this.settings),
+      );
+    }
     try {
       await this.config.switchModel(
         selectedAuthType,
@@ -13308,15 +13307,18 @@ export class Session implements SessionContext {
       resolvedRoute?.isRuntime ??
       rawModelId.startsWith(RUNTIME_SNAPSHOT_PREFIX);
     const persistDefault =
+      !sandboxed &&
       !this.requiresManagedConversationBinding &&
       (options.persistDefault ?? true);
     try {
-      persistSubscriptionModel(
-        this.settings,
-        this.config,
-        `${effectiveAuthType}:${effectiveModelId}`,
-        getPersistScopeForModelSelection(this.settings),
-      );
+      if (!sandboxed) {
+        persistSubscriptionModel(
+          this.settings,
+          this.config,
+          `${effectiveAuthType}:${effectiveModelId}`,
+          getPersistScopeForModelSelection(this.settings),
+        );
+      }
     } catch (error) {
       if (previousAuthType && previousModelId) {
         try {

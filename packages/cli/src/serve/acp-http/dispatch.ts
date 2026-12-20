@@ -4,6 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import {
+  getServeSandboxAcpRejection,
+  isServeSandboxAcpMethodAllowed,
+  sessionModelRequest,
+} from '../execution-sandbox/guards.js';
 import {
   parseSessionStartupConfig,
   isSessionStartupConfigError,
@@ -1356,6 +1362,7 @@ export class AcpDispatcher {
       workspaceCwd: string,
     ) => boolean = () => false,
     private readonly workspaceRegistry?: WorkspaceRegistry,
+    private readonly executionSandbox?: ExecutionSandboxSettings,
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
   }
@@ -1814,6 +1821,9 @@ export class AcpDispatcher {
         // Model + mode are exposed via the STANDARD `session/set_config_option`
         // (categories `model`/`mode`); advertise that here.
         configOptions: true,
+        ...(this.executionSandbox
+          ? { mcpCapabilities: { sse: false, http: false } }
+          : {}),
         // Vendor extensions are advertised under `_meta` keyed by domain
         // (ACP convention, e.g. `_meta: { "zed.dev": … }`). Clients
         // feature-detect before calling `_qwen/…` methods.
@@ -1825,7 +1835,9 @@ export class AcpDispatcher {
               this.sessionShellCommandEnabled,
             ).filter(
               (method) =>
-                !this.fsFactory?.sshWorkspace || SSH_METHODS.has(method),
+                (!this.fsFactory?.sshWorkspace || SSH_METHODS.has(method)) &&
+                (!this.executionSandbox ||
+                  isServeSandboxAcpMethodAllowed(method)),
             ),
           },
           imageCapability: IMAGE_CAPABILITY,
@@ -1988,6 +2000,23 @@ export class AcpDispatcher {
               httpStatus: 501,
             },
           ),
+        );
+      }
+      return;
+    }
+
+    const sandboxRejection = getServeSandboxAcpRejection(
+      this.executionSandbox,
+      method,
+      params,
+      id !== undefined,
+    );
+    if (sandboxRejection) {
+      if (id !== undefined) {
+        conn.sendConn(
+          error(id, RPC.INVALID_PARAMS, sandboxRejection, {
+            errorKind: 'unsupported_operation',
+          }),
         );
       }
       return;
@@ -3393,9 +3422,7 @@ export class AcpDispatcher {
             if (configId === 'model') {
               await this.bridge.setSessionModel(
                 sessionId,
-                { modelId: rawValue } as unknown as Parameters<
-                  HttpAcpBridge['setSessionModel']
-                >[1],
+                sessionModelRequest(this.executionSandbox, sessionId, rawValue),
                 ctx,
               );
             } else if (configId === 'mode') {
@@ -3559,7 +3586,7 @@ export class AcpDispatcher {
             const ctx = this.sessionCtx(conn, sessionId, loopback);
             await this.bridge.setSessionModel(
               sessionId,
-              { modelId, sessionId },
+              sessionModelRequest(this.executionSandbox, sessionId, modelId),
               ctx,
             );
             this.replySession(conn, sessionId, id, {});

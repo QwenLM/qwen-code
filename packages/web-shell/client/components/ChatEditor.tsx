@@ -104,7 +104,10 @@ import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
 import { getShadowAwareActiveElement } from '../utils/dom';
-import { POPOVER_MIN_HEIGHT, popoverTopEdge } from '../utils/popoverRoom';
+import {
+  POPOVER_MIN_HEIGHT,
+  popoverVerticalBounds,
+} from '../utils/popoverRoom';
 import {
   isCoarsePointerDevice,
   MODEL_SHEET_QUERY,
@@ -3187,8 +3190,8 @@ export const ChatEditor = memo(
 
     // The panel opens upward from the composer; a soft keyboard can leave less
     // room above it than the panel needs, which would slide the search box
-    // under the header. When the room is smaller than the panel, the panel
-    // overlaps the top of the composer instead. The two custom properties are
+    // under the header. Prefer opening below a top-pinned mobile composer
+    // before falling back to overlap. The custom properties are
     // written straight to the panel node: they change on every frame the
     // composer moves, and publishing them through state would re-render the
     // whole composer each time.
@@ -3202,15 +3205,20 @@ export const ChatEditor = memo(
       if (!panel) return undefined;
       let frame: number | null = null;
       const update = () => {
-        const room =
-          container.getBoundingClientRect().top - popoverTopEdge(container) - 8;
+        const rect = container.getBoundingClientRect();
+        const bounds = popoverVerticalBounds(container);
+        const room = rect.top - bounds.top - 8;
         // The panel's height is content-driven — with no matches it is just
         // the search bar — so measure it instead of always charging the
         // minimum height. jsdom reports 0, hence the fallback.
         const panelHeight = panel.offsetHeight || POPOVER_MIN_HEIGHT;
+        const below = bounds.bottom - rect.bottom - 8;
+        const openBelow =
+          isMobile && room < panelHeight && below >= panelHeight;
+        panel.toggleAttribute('data-open-below', openBelow);
         panel.style.setProperty(
           '--chat-editor-search-room',
-          `${Math.max(panelHeight, room)}px`,
+          `${openBelow ? below : Math.max(panelHeight, room)}px`,
         );
         panel.style.setProperty(
           '--chat-editor-search-shift',
@@ -3230,15 +3238,20 @@ export const ChatEditor = memo(
       // The panel is absolutely positioned, so a change in match count does
       // not resize the container; observe it directly to re-fit.
       resizeObserver.observe(panel);
+      const viewport = window.visualViewport;
+      viewport?.addEventListener('resize', scheduleUpdate);
+      viewport?.addEventListener('scroll', scheduleUpdate);
       window.addEventListener('resize', scheduleUpdate);
       window.addEventListener('scroll', scheduleUpdate, true);
       return () => {
         if (frame !== null) window.cancelAnimationFrame(frame);
         resizeObserver.disconnect();
+        viewport?.removeEventListener('resize', scheduleUpdate);
+        viewport?.removeEventListener('scroll', scheduleUpdate);
         window.removeEventListener('resize', scheduleUpdate);
         window.removeEventListener('scroll', scheduleUpdate, true);
       };
-    }, [searchMode, searchUiRef]);
+    }, [isMobile, searchMode, searchUiRef]);
 
     const renderComposerTagContent = (tag: WebShellComposerTag) => {
       const custom = renderComposerTag?.({
@@ -5345,8 +5358,14 @@ export const ChatEditor = memo(
                     aria-label={t('composerMobile.history')}
                     title={t('composerMobile.history')}
                     data-web-shell-mobile-history
+                    aria-expanded={searchMode}
+                    onTouchStart={(event) => event.stopPropagation()}
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => core.searchState.openHistorySearch()}
+                    onClick={() =>
+                      searchMode
+                        ? closeSearch(true)
+                        : core.searchState.openHistorySearch()
+                    }
                   >
                     <HistoryIcon />
                   </button>
