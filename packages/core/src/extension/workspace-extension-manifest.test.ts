@@ -9,7 +9,7 @@ import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QWEN_DIR } from '../utils/paths.js';
 import {
   ExtensionStore,
@@ -77,7 +77,12 @@ async function createLocalSource(
   return dir;
 }
 
+beforeEach(() => {
+  vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
+});
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     await fs.rm(dir, { recursive: true, force: true });

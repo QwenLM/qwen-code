@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 
@@ -38,7 +40,13 @@ final class RuntimeExecutionRecovery {
     private final RuntimeTransport transport;
     private final RuntimeExecutionReconciler executionReconciler;
     private final AtomicBoolean closed;
+    private final RuntimeProvisionTracing tracing;
     private volatile BiFunction<String, String, CompletionStage<SessionContext>> adoptedSessions;
+
+    private Executor asyncExecutor() {
+        Executor inCaller = tracing.tracer().inCurrentContext();
+        return task -> ForkJoinPool.commonPool().execute(() -> inCaller.execute(task));
+    }
 
     RuntimeExecutionRecovery(RuntimeBindingRegistry bindingRegistry,
             RuntimeExecutionState executionState,
@@ -47,6 +55,18 @@ final class RuntimeExecutionRecovery {
             RuntimeTransport transport,
             RuntimeExecutionReconciler executionReconciler,
             AtomicBoolean closed) {
+        this(bindingRegistry, executionState, executionRepository, sessionRepository, transport,
+                executionReconciler, closed, new RuntimeProvisionTracing());
+    }
+
+    RuntimeExecutionRecovery(RuntimeBindingRegistry bindingRegistry,
+            RuntimeExecutionState executionState,
+            ToolExecutionRepository executionRepository,
+            RuntimeSessionRepository sessionRepository,
+            RuntimeTransport transport,
+            RuntimeExecutionReconciler executionReconciler,
+            AtomicBoolean closed,
+            RuntimeProvisionTracing tracing) {
         this.bindingRegistry = bindingRegistry;
         this.executionState = executionState;
         this.executionRepository = executionRepository;
@@ -54,6 +74,7 @@ final class RuntimeExecutionRecovery {
         this.transport = transport;
         this.executionReconciler = executionReconciler;
         this.closed = closed;
+        this.tracing = tracing;
         this.adoptedSessions = bindingRegistry::requireReadySession;
     }
 
@@ -192,6 +213,7 @@ final class RuntimeExecutionRecovery {
         List<ToolExecutionRecord> batch = executionRepository.findUnsettled(
                 session, afterExecutionCallId, 100);
         CompletionStage<Void> scanned = CompletableFuture.completedFuture(null);
+        Executor async = asyncExecutor();
         for (ToolExecutionRecord candidate : batch) {
             // A timed-out lookup completes on the JVM's timeout thread;
             // the next repository read must not block that thread.
@@ -201,7 +223,7 @@ final class RuntimeExecutionRecovery {
                 return current.needsReconciliation()
                         ? executionReconciler.reconcileInContext(context, current, true).thenApply(result -> null)
                         : CompletableFuture.completedFuture(null);
-            });
+            }, async);
         }
         // Yield between pages even when every status completes synchronously.
         return scanned.thenComposeAsync(ignored -> {
@@ -211,7 +233,7 @@ final class RuntimeExecutionRecovery {
             }
             return scanExecutions(context, session,
                     batch.get(batch.size() - 1).getExecutionCallId());
-        });
+        }, async);
     }
 
     /**
@@ -247,7 +269,7 @@ final class RuntimeExecutionRecovery {
             ToolExecutionRecord parent = invocation;
             CompletableFuture.completedFuture(null)
                     .thenComposeAsync(ignored -> observeScannedProcessRow(
-                            context, parent, row))
+                            context, parent, row), asyncExecutor())
                     .exceptionally(failure -> null);
         }
     }

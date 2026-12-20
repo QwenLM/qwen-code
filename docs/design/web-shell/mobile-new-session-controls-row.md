@@ -4,6 +4,8 @@
 
 Status: Implemented and verified. Baseline: `origin/main` `7eeb28f931b` (2026-12-09).
 
+> **Update (2026-12-17):** Approval mode is now an icon-only trigger on desktop and mobile. Its visible label and chevron were removed together with `showModeLabel` and the `mode` toolbar measurement entry; hover tooltip and `aria-description` provide the active mode name, and Full Access retains its warning color. The dedicated row and its 44 px touch target are unchanged. Statements below about an approval-mode label describe the original baseline.
+
 ## Problem
 
 On portrait phones (375–430 px viewport), `.footer` (`padding-inline: 20px`) and `.content` (`padding: 12px` + `1.5px` border) leave `.toolbar` with only 308–363 px of width. Because mobile touch buttons enforce `min-width: 44px; height: 44px`, the fixed controls (`+`, mode, model, send, and voice when enabled) leave only 80–139 px of expansion budget for both approval-mode and model labels combined.
@@ -42,7 +44,7 @@ On portrait phones (375–430 px viewport), `.footer` (`padding-inline: 20px`) a
 
 While `showMobileControlsRow` is true:
 
-- `showModeLabel`, `showPlanLabel`, and `showWorkflowLabel` stay `true`.
+- `showPlanLabel` and `showWorkflowLabel` stay `true`; approval mode stays icon-only in the row.
 - `showModelLabel` equals `modelLabelReady` so pending/unloaded models stay compact instead of rendering an empty label span or leaking stale initial `toolbarLabelVisibility.model`.
 - The single-row `toolbarLabelVisibility` measurement effect is skipped and resumes automatically whenever `showMobileControlsRow` turns false.
 

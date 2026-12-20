@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -126,19 +126,25 @@ test('deletion toolbar follows the responsive transcript width @smoke', async ({
     .evaluate((element) => {
       element.style.setProperty('--web-shell-sidebar-width', '276px');
     });
+  const row = page
+    .locator('[data-web-shell-message-row]')
+    .filter({ has: page.locator('[data-web-shell-user-bubble]') })
+    .first();
+  // Let the sidebar resize finish before hovering the moving menu trigger.
+  await expect
+    .poll(async () => (await row.boundingBox())?.width ?? 0)
+    .toBeCloseTo(712, 0);
   await startDeletion(
     page,
     page
       .getByRole('button', { name: 'More message actions', exact: true })
       .last(),
   );
-  const row = page
-    .locator('[data-web-shell-message-row]')
-    .filter({ has: page.locator('[data-web-shell-user-bubble]') })
-    .first();
   await expect
     .poll(async () => (await row.boundingBox())?.width ?? 0)
     .toBeCloseTo(712, 0);
+  await expectSelectionLayout(page);
+  await page.setViewportSize({ width: 390, height: 844 });
   await expectSelectionLayout(page);
 });
 

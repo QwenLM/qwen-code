@@ -42,6 +42,7 @@ import {
   type FinalizedPrefixHashState,
   type PrefixChunkDigest,
 } from './session-transcript-prefix-hash.js';
+import { runOrSchedulePersistedTranscriptWrite } from './session-transcript-persist-scheduler.js';
 import type { SessionTurnRecordHint } from './session-turn-state.js';
 
 export type PersistedTranscriptNavigationTurnKind =
@@ -98,6 +99,7 @@ export interface PersistedUuidIndexEntry {
   turnHint: SessionTurnRecordHint;
   navigationKind?: PersistedTranscriptNavigationTurnKind;
   navigationOrdinal?: number;
+  navigationTimestamp?: string;
   navigationTextSuppressed: boolean;
   assistantPreviewCandidate: boolean;
   turnResultPromptId?: string;
@@ -109,6 +111,7 @@ export interface PersistedTranscriptNavigationTurnHint {
   turnId: string;
   replayPosition: number;
   kind: PersistedTranscriptNavigationTurnKind;
+  timestamp?: string;
   promptId?: string;
   finalAssistantRecordId?: string;
 }
@@ -933,9 +936,8 @@ export function serializePersistedTranscriptIndex(
       entry.turnResultPromptId ?? null,
       entry.daemonPromptId ?? null,
       encodeTurnHint(entry.turnHint),
-      ...(entry.backgroundNotificationReplayTaskId
-        ? [entry.backgroundNotificationReplayTaskId]
-        : []),
+      entry.backgroundNotificationReplayTaskId ?? null,
+      entry.navigationTimestamp ?? null,
     ];
     while (row.length > 5 && row[row.length - 1] === null) {
       row.pop();
@@ -1264,7 +1266,7 @@ function parsePersistedTranscriptIndexBody(
   const uuidList: string[] = [];
   const seenUuids = new Set<string>();
   for (const row of rawBy) {
-    if (!Array.isArray(row) || row.length < 5 || row.length > 13) {
+    if (!Array.isArray(row) || row.length < 5 || row.length > 14) {
       return undefined;
     }
     const uuid = row[0];
@@ -1289,8 +1291,8 @@ function parsePersistedTranscriptIndexBody(
     const turnResultPromptId = row.length > 9 ? row[9] : null;
     const daemonPromptId = row.length > 10 ? row[10] : null;
     const rawTurnHint = row.length > 11 ? row[11] : null;
-    const backgroundNotificationReplayTaskId =
-      row.length > 12 ? row[12] : undefined;
+    const backgroundNotificationReplayTaskId = row[12];
+    const navigationTimestamp = row[13];
     if (
       parentUuid === undefined ||
       typeof typeCode !== 'number' ||
@@ -1348,12 +1350,17 @@ function parsePersistedTranscriptIndexBody(
       return undefined;
     }
     let bgTaskId: string | undefined;
-    if (row.length === 13) {
+    if (row.length === 13 || backgroundNotificationReplayTaskId != null) {
       if (!isNonEmptyString(backgroundNotificationReplayTaskId)) {
         return undefined;
       }
       bgTaskId = backgroundNotificationReplayTaskId;
     }
+    if (
+      navigationTimestamp !== undefined &&
+      typeof navigationTimestamp !== 'string'
+    )
+      return undefined;
     const turnHint = decodeTurnHint(rawTurnHint);
     if (!turnHint) return undefined;
 
@@ -1376,6 +1383,7 @@ function parsePersistedTranscriptIndexBody(
       ...(lastUserPromptAt !== null ? { lastUserPromptAt } : {}),
       ...(navigationKind !== undefined ? { navigationKind } : {}),
       ...(navOrdinal !== null ? { navigationOrdinal: navOrdinal } : {}),
+      ...(navigationTimestamp !== undefined ? { navigationTimestamp } : {}),
       ...(turnResultPromptId !== null ? { turnResultPromptId } : {}),
       ...(daemonPromptId !== null ? { daemonPromptId } : {}),
       ...(bgTaskId !== undefined
@@ -1552,10 +1560,12 @@ function parsePersistedTranscriptIndexBody(
     ) {
       return undefined;
     }
+    const timestamp = byUuid.get(turnId)?.navigationTimestamp;
     navigationTurns.push({
       turnId,
       replayPosition,
       kind: NAV_KINDS[kindCode]!,
+      ...(timestamp !== undefined ? { timestamp } : {}),
       ...(promptId !== null ? { promptId } : {}),
       ...(finalAssistantRecordId !== null ? { finalAssistantRecordId } : {}),
     });
@@ -3142,6 +3152,23 @@ export async function publishPersistedCacheFile(params: {
       activePublishLockSlots = Math.max(0, activePublishLockSlots - 1);
     }
   }
+}
+
+export function persistTranscriptIndex(params: {
+  runtimeBaseDir: string;
+  index: PersistedTranscriptIndex;
+  incrementalState?: PersistedIncrementalIndexState;
+  estimatedIndexBytes?: number;
+}): Promise<void> {
+  return runOrSchedulePersistedTranscriptWrite({
+    runtimeBaseDir: params.runtimeBaseDir,
+    filePath: params.index.filePath,
+    kind: 'index',
+    snapshotSize: params.index.snapshotSize,
+    lastUpdated: params.index.lastUpdated,
+    fileIdentity: params.index.fileIdentity,
+    run: () => writePersistedTranscriptIndex(params),
+  });
 }
 
 export async function writePersistedTranscriptIndex(params: {

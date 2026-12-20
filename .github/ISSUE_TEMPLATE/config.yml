@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 'Questions & Support (Q&A)'
+    url: 'https://github.com/QwenLM/qwen-code/discussions/categories/q-a'
+    about: 'Ask usage questions or get help from the community.'
+  - name: 'Ideas & Open Discussions'
+    url: 'https://github.com/QwenLM/qwen-code/discussions/categories/ideas'
+    about: 'Discuss early ideas before filing a concrete feature request.'
+  - name: 'Documentation'
+    url: 'https://qwenlm.github.io/qwen-code-docs/en/users/overview'
+    about: 'Check the user guide and setup docs before opening an issue.'
