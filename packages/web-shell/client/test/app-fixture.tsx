@@ -1086,6 +1086,7 @@ const {
       queuedPrompts: [] as Array<{ id: number; text: string }>,
       queuedPromptSendNow: (async () => {}) as (id: number) => Promise<void>,
       latestQueuedPromptDisplayProps: null as Record<string, unknown> | null,
+      renderRealQueuedPromptDisplay: false,
       transcriptHasMore: false,
       promptSettledListeners: new Set<
         (
@@ -4123,12 +4124,16 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
       }),
   };
 });
-vi.doMock('../components/QueuedPromptDisplay', async () => {
+vi.doMock('../components/QueuedPromptDisplay', async (importOriginal) => {
   const React = await import('react');
+  const actual =
+    await importOriginal<typeof import('../components/QueuedPromptDisplay')>();
   return {
     QueuedPromptDisplay: (props: Record<string, unknown>) => {
       testState.latestQueuedPromptDisplayProps = props;
-      return React.createElement('div');
+      return testState.renderRealQueuedPromptDisplay
+        ? React.createElement(actual.QueuedPromptDisplay, props as never)
+        : React.createElement('div');
     },
   };
 });
@@ -4824,6 +4829,7 @@ beforeEach(() => {
   testState.queuedPromptHoldHistory = [];
   testState.queuedPrompts = [];
   testState.latestQueuedPromptDisplayProps = null;
+  testState.renderRealQueuedPromptDisplay = false;
   testState.transcriptHasMore = false;
   testState.promptSettledListeners.clear();
   testState.transcriptListeners.clear();

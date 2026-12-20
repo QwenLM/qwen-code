@@ -58,7 +58,11 @@ export type WorkspaceToolArtifact = ToolArtifact & {
 export function buildWorkspaceArtifactCandidate(
   config: Config,
   filePath: string,
-  options: { recordAsArtifact?: boolean; sizeBytes?: number } = {},
+  options: {
+    recordAsArtifact?: boolean;
+    sizeBytes?: number;
+    onOutsideWorkspace?: () => void;
+  } = {},
 ): WorkspaceToolArtifact | null {
   if (!config.isRecordArtifactEnabled()) {
     return null;
@@ -88,6 +92,7 @@ export function buildWorkspaceArtifactCandidateForDir(
     sizeBytes?: number;
     worktreeRoot?: string;
     skipRealpath?: boolean;
+    onOutsideWorkspace?: () => void;
   } = {},
 ): WorkspaceToolArtifact | null {
   const recorded = resolveRecordedWorkspaceFileForDir(
@@ -95,6 +100,7 @@ export function buildWorkspaceArtifactCandidateForDir(
     filePath,
     options.worktreeRoot,
     options.skipRealpath === true,
+    options.recordAsArtifact === false ? undefined : options.onOutsideWorkspace,
   );
   if (!recorded) {
     return null;
@@ -174,6 +180,7 @@ function resolveRecordedWorkspaceFileForDir(
   filePath: string,
   worktreeRoot: string | undefined,
   skipRealpath: boolean,
+  onOutsideWorkspace?: () => void,
 ): { filePath: string; workspacePath: string } | null {
   let resolvedFile = filePath;
   let resolvedRoot = targetDir;
@@ -191,6 +198,11 @@ function resolveRecordedWorkspaceFileForDir(
     worktreeRoot,
   );
   if (!workspacePath) {
+    if (
+      ARTIFACT_KIND_BY_EXTENSION.has(path.extname(resolvedFile).toLowerCase())
+    ) {
+      onOutsideWorkspace?.();
+    }
     return null;
   }
   if (pathHasSkippedDirectoryComponent(workspacePath, worktreeRoot)) {
