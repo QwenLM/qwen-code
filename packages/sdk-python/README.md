@@ -126,6 +126,10 @@ with query_sync(
 `prompt` accepts either a single `str` or an `AsyncIterable[SDKUserMessage]`
 for multi-turn sessions.
 
+The `can_use_tool` callback can be an async function or an object with an async
+`__call__` method. It must accept the three positional arguments supplied by the
+SDK without requiring additional keyword-only arguments.
+
 ## Common Options
 
 ```python
@@ -171,6 +175,9 @@ hardcoding them in source.
 ## Multi-Turn Sessions
 
 For multi-turn use cases, pass an async iterable of `SDKUserMessage` objects.
+When the iterable ends, the SDK keeps the CLI input open until every submitted
+turn has returned a result, subject to the `stream_close` timeout. This lets later
+turns complete permission exchanges even after an earlier turn has finished.
 Use a stable UUID for `session_id` when you want to correlate messages:
 
 ```python
@@ -297,8 +304,21 @@ default timeout is 60 seconds.
 
 The `context` argument includes `cancel_event`, `suggestions`, and
 `blocked_path` when the CLI provides a path-specific permission target.
-`can_use_tool` must be an `async def` callback accepting
-`(tool_name, tool_input, context)`. `stderr` must accept a single `str`.
+`can_use_tool` must be an async callable: an `async def` function or an instance
+with an async `__call__` method accepting `(tool_name, tool_input, context)`.
+It may be wrapped in `functools.partial`; validation checks the remaining
+arguments after binding.
+`stderr` must be a synchronous callable accepting a single `str`; async-generator
+functions and async-generator callable instances are rejected. Neither
+callback may require additional keyword-only arguments. An inspectable
+decorated callback is checked against the wrapper that the SDK calls. When a
+`stderr` wrapper has no inspectable signature, validation checks the first
+inspectable wrapped callback instead, retaining any partial's bound arguments.
+If a stderr callback returns an awaitable or async generator, the SDK writes
+the original line to standard error. It does not await or iterate the result,
+and closes native coroutine objects. Already scheduled tasks or futures remain
+owned by the caller: the SDK does not cancel them, and they can continue
+independently. Ordinary synchronous return values are ignored.
 
 ### Handling `ask_user_question`
 

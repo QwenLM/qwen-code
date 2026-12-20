@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { stripVTControlCharacters } from 'node:util';
 import { createDebugLogger } from './debugLogger.js';
+import { readGitBranchFast } from './git-branch-fast.js';
 
 const debugLogger = createDebugLogger('GIT');
 const GIT_STATUS_TIMEOUT_MS = 5000;
@@ -178,6 +179,10 @@ export function findGitRoot(directory: string): string | null {
  * Gets the current git branch, if in a git repository.
  */
 export const getGitBranch = (cwd: string): string | undefined => {
+  const fast = readGitBranchFast(cwd);
+  if (fast.resolved) {
+    return fast.branch;
+  }
   try {
     const branch = execFileSync(
       'git',

@@ -217,7 +217,7 @@ export class SseBudgetRegistry {
   ): boolean {
     const existing = this.holders.get(key);
     if (existing) {
-      existing.lastActiveAt = Date.now();
+      existing.lastActiveAt = this.lruNow();
       return true;
     }
     if (!this.active) {
@@ -356,18 +356,18 @@ export class SseBudgetRegistry {
   /**
    * Serializes catch-up cycles context-wide: at most one catch-up
    * request runs at a time so background panes take turns. Returns
-   * `false` when another cycle is already in flight.
+   * an idempotent release function owned by this cycle only, or
+   * undefined when another cycle is already in flight.
    */
-  startCycle(): boolean {
-    if (this.cycling) {
-      return false;
-    }
+  startCycle(): (() => void) | undefined {
+    if (this.cycling) return undefined;
     this.cycling = true;
-    return true;
-  }
-
-  endCycle(): void {
-    this.cycling = false;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.cycling = false;
+    };
   }
 
   /**
@@ -428,6 +428,7 @@ export class SseBudgetRegistry {
     signal: AbortSignal,
     cursor: SseCatchUpCursor,
     onEpoch?: (epoch: string) => void,
+    releaseCycle?: () => void,
   ): AsyncGenerator<DaemonEvent> {
     const catchUpHeaders: Record<string, string> = { ...headers };
     // A cursorless catch-up replays from the start of the ring: the
@@ -536,6 +537,11 @@ export class SseBudgetRegistry {
       // The frame window is now a real deadline, not a between-frames
       // check: it aborts the cycle's controller, which unparks a
       // silent body in `reader.read()` the same way caller aborts do.
+      // A consumer can pause at any yielded frame. Release on abort
+      // even if the generator never resumes to run its finally.
+      if (releaseCycle) {
+        catchUpSignal.addEventListener('abort', releaseCycle, { once: true });
+      }
       windowTimer = setTimeout(
         () =>
           cycleCtrl.abort(
@@ -554,7 +560,6 @@ export class SseBudgetRegistry {
           // of a forwarded boundary must not keep the replay
           // connection or the lock open past the delivery.
           await closeCycle();
-          this.endCycle();
           yield event;
           return;
         }

@@ -8,10 +8,24 @@
 // subcommands. All callers go through `execFileSync` (no shell) so quoting
 // and escaping is consistent across macOS, Linux, and Windows.
 
-import { execFileSync } from 'node:child_process';
-import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
+import { execFile, execFileSync } from 'node:child_process';
+import {
+  GH_NOT_AUTHENTICATED_MESSAGE,
+  isGhAuthError,
+} from '@qwen-code/serve/support/commands/review/lib/gh-auth-error.js';
+import {
+  HOSTNAME_RE,
+  normalizeGhHostForUrl,
+} from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
+import { isOwnerRepo } from '@qwen-code/serve/support/commands/review/lib/gh-owner-repo.js';
 
-export { HOSTNAME_RE };
+export {
+  GH_NOT_AUTHENTICATED_MESSAGE,
+  HOSTNAME_RE,
+  isGhAuthError,
+  isOwnerRepo,
+  normalizeGhHostForUrl,
+};
 
 // ---------------------------------------------------------------------------
 // Transient-error retry
@@ -83,38 +97,6 @@ function execGhWithRetry(
 }
 
 let ghHost: string | undefined;
-
-// A leading dash makes the value flag-shaped on the command line
-// (`--repo -evil/repo` misparses as flags). Only the OWNER half bans it:
-// GitHub owners cannot start with a hyphen, but REPO names can (real repo
-// `yezhaodan/-Git` has existed since 2018) — banning it on the repo half
-// would make real repositories unreviewable for zero protection.
-const OWNER_SEGMENT = /^(?!-)[A-Za-z0-9._-]+$/;
-const REPO_SEGMENT = /^[A-Za-z0-9._-]+$/;
-
-/**
- * `owner/repo` — the owner half may not start with a dash and neither half
- * may be a dot segment.
- *
- * The character class alone admits `../repo`, `owner/..` and `./repo`: `.`
- * and `..` are made of legal characters and mean something else entirely
- * once they reach a URL path. One home for the rule — submit's --repo
- * check and compose-review's plan identity both build API/anchor URLs
- * from it, and a hardening that lands in only one of them leaves the
- * other URL-building site on the stale rule.
- */
-export function isOwnerRepo(repo: string): boolean {
-  const [owner, repoName] = repo.split('/');
-  return (
-    repo.split('/').length === 2 &&
-    OWNER_SEGMENT.test(owner) &&
-    REPO_SEGMENT.test(repoName) &&
-    owner !== '.' &&
-    owner !== '..' &&
-    repoName !== '.' &&
-    repoName !== '..'
-  );
-}
 
 /**
  * Route every subsequent `gh` invocation in this process at a GitHub host
@@ -188,24 +170,6 @@ export function resolveGhHost(
 }
 
 /**
- * The canonical spelling of a GitHub host for URL BUILDING: lowercase, the
- * implicit `:443` dropped (leading zeros included), one trailing dot (FQDN
- * form) dropped, and `www.github.com` folded onto `github.com`. A
- * NON-default port SURVIVES — a GHE instance on :8443 serves its pages
- * there, and stripping it would 404 the link. One home for every PR-page
- * builder (compose-review's comment anchors and the reader's composeUrl),
- * so a host-spelling change lands in one file and one review run can never
- * print two textual spellings of the same PR page.
- */
-export function normalizeGhHostForUrl(host: string): string {
-  return host
-    .toLowerCase()
-    .replace(/:0*443$/, '')
-    .replace(/\.$/, '')
-    .replace(/^www\.github\.com$/, 'github.com');
-}
-
-/**
  * Environment for `gh` child processes: the inherited env with forced colour
  * and TTY emulation turned off, plus GH_HOST when a host is set.
  *
@@ -245,6 +209,74 @@ export function ghEnv(): NodeJS.ProcessEnv {
  */
 export function gh(...args: string[]): string {
   return execGhWithRetry(args, {});
+}
+
+function sleepAsync(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function execGhOnceAsync(args: string[], timeoutMs?: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'gh',
+      args,
+      {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        env: ghEnv(),
+        ...(timeoutMs !== undefined
+          ? { timeout: Math.max(1, Math.floor(timeoutMs)) }
+          : {}),
+      },
+      (err, stdout, stderr) => {
+        if (!err) {
+          resolve(stdout.replace(/\r\n/g, '\n').trim());
+          return;
+        }
+        if (stderr && !('stderr' in err && err.stderr)) {
+          (err as { stderr?: string }).stderr = stderr;
+        }
+        reject(err);
+      },
+    );
+  });
+}
+
+/**
+ * Asynchronous `gh` invocation with the same transient 5xx retry semantics as
+ * {@link gh}, bounded by an optional total `timeoutMs` budget.
+ */
+export async function ghAsync(
+  args: string[],
+  options: { timeoutMs?: number } = {},
+): Promise<string> {
+  const deadline =
+    options.timeoutMs !== undefined
+      ? Date.now() + options.timeoutMs
+      : undefined;
+  for (let attempt = 0; ; attempt++) {
+    const remaining =
+      deadline !== undefined ? deadline - Date.now() : undefined;
+    if (remaining !== undefined && remaining <= 0) {
+      throw Object.assign(new Error('gh timed out'), { code: 'ETIMEDOUT' });
+    }
+    try {
+      return await execGhOnceAsync(args, remaining);
+    } catch (err) {
+      if (attempt < MAX_RETRIES && isTransientGhError(err)) {
+        const delay = BASE_DELAY_MS * (attempt + 1);
+        if (deadline !== undefined && Date.now() + delay >= deadline) {
+          throw err;
+        }
+        process.stderr.write(
+          `gh transient error (attempt ${attempt + 1}/${MAX_RETRIES}), retrying in ${delay}ms…\n`,
+        );
+        await sleepAsync(delay);
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 /**
@@ -409,7 +441,7 @@ export function parseNdjson(
 export const REVIEW_IDENTITY_ENV = 'REVIEW_IDENTITY_LOGIN';
 
 /** A GitHub login: the shape the API returns, and nothing an env can forge. */
-function configuredReviewIdentity(): string {
+export function configuredReviewIdentity(): string {
   const value = (process.env[REVIEW_IDENTITY_ENV] ?? '').trim();
   return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(value)
     ? value
@@ -428,6 +460,47 @@ export function currentUser(): string {
   const configured = configuredReviewIdentity();
   if (configured !== '') return configured;
   return gh('api', 'user', '--jq', '.login');
+}
+
+function isDotComOrGheCom(normalizedHost: string): boolean {
+  return normalizedHost === 'github.com' || normalizedHost.endsWith('.ghe.com');
+}
+
+function hasLocalAuthEnv(normalizedHost: string): boolean {
+  const keys = isDotComOrGheCom(normalizedHost)
+    ? ['GH_TOKEN', 'GITHUB_TOKEN']
+    : ['GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
+  return keys.some((key) => (process.env[key]?.trim() ?? '') !== '');
+}
+
+/**
+ * Local, zero-network authentication check for hot-path helpers (`autofix-pr`).
+ * Accepts host-appropriate token environment variables without spawning `gh`,
+ * or falls back to `gh auth token --hostname <host>` with stdout discarded so
+ * credentials never enter Node memory. Expired/revoked tokens are caught when
+ * the subsequent `gh` call returns HTTP 401.
+ */
+export function ensureLocalAuth(): void {
+  const rawHost =
+    getGhHost() ?? (process.env['GH_HOST']?.trim() || 'github.com');
+  const host = normalizeGhHostForUrl(rawHost);
+  if (hasLocalAuthEnv(host)) return;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      execFileSync('gh', ['auth', 'token', '--hostname', host], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        env: ghEnv(),
+        timeout: 10_000,
+      });
+      return;
+    } catch (err) {
+      if (attempt === 0 && (err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        sleepSync(2_000);
+        continue;
+      }
+      throw new Error(GH_NOT_AUTHENTICATED_MESSAGE);
+    }
+  }
 }
 
 /**
@@ -450,9 +523,7 @@ export function ensureAuthenticated(): void {
         sleepSync(2_000);
         continue;
       }
-      throw new Error(
-        'gh CLI is not authenticated. Run `gh auth login` and retry.',
-      );
+      throw new Error(GH_NOT_AUTHENTICATED_MESSAGE);
     }
   }
 }

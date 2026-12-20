@@ -8,11 +8,11 @@
 import { vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useFolderTrust } from './useFolderTrust.js';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { FolderTrustChoice } from '../components/FolderTrustDialog.js';
-import type { LoadedTrustedFolders } from '../../config/trustedFolders.js';
-import { TrustLevel } from '../../config/trustedFolders.js';
-import * as trustedFolders from '../../config/trustedFolders.js';
+import type { LoadedTrustedFolders } from '@qwen-code/settings/config/trustedFolders.js';
+import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
+import * as trustedFolders from '@qwen-code/settings/config/trustedFolders.js';
 
 const mockedCwd = vi.hoisted(() => vi.fn());
 

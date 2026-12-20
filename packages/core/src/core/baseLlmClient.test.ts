@@ -289,7 +289,11 @@ describe('BaseLlmClient', () => {
           { color: 'cyan' },
           { maxAttempts: 1, boundedRetries: true },
         );
-        expectRetriedWith({ maxAttempts: 1, persistentMode: false });
+        expectRetriedWith({
+          maxAttempts: 1,
+          persistentMode: false,
+          boundedRetries: true,
+        });
         vi.mocked(retryWithBackoff).mockClear();
         await generateJsonWith({ color: 'blue' });
         expectRetriedWith({ persistentMode: true });
@@ -610,6 +614,23 @@ describe('BaseLlmClient', () => {
         authType: AuthType.USE_OPENAI,
       });
 
+    it('keeps explicitly bounded text requests out of persistent retries', async () => {
+      vi.mocked(isUnattendedMode).mockReturnValue(true);
+      try {
+        await summarize({ maxAttempts: 3, boundedRetries: true });
+        expectRetriedWith({
+          maxAttempts: 3,
+          persistentMode: false,
+          boundedRetries: true,
+        });
+        vi.mocked(retryWithBackoff).mockClear();
+        await summarize({ maxAttempts: 3 });
+        expectRetriedWith({ maxAttempts: 3, persistentMode: true });
+      } finally {
+        vi.mocked(isUnattendedMode).mockReturnValue(false);
+      }
+    });
+
     it('routes through generateContentStream, concatenates deltas, trims once, and captures final-chunk usage', async () => {
       const usage = {
         promptTokenCount: 11,
@@ -671,6 +692,15 @@ describe('BaseLlmClient', () => {
 
       expect(mockGenerateContentStream).toHaveBeenCalledWith(
         expect.objectContaining({ promptCacheSharing: true }),
+        '',
+      );
+    });
+
+    it('forwards the system-only cache marker to the provider request', async () => {
+      await summarize({ promptCacheSystemOnly: true });
+
+      expect(mockGenerateContentStream).toHaveBeenCalledWith(
+        expect.objectContaining({ promptCacheSystemOnly: true }),
         '',
       );
     });
@@ -887,6 +917,20 @@ describe('BaseLlmClient', () => {
       );
     };
 
+    // No fast model, so 'fast' resolves to no selector at all. The early
+    // return then applies on its own terms, and unlike the late fallback of
+    // `createRuntimeViewForModel` it still reports the main generator's window.
+    const mainWindow = 64_000;
+    const noFastModel = (mainBaseUrl?: string) => {
+      vi.mocked(crossProviderConfig.getFastModel).mockReturnValue(undefined);
+      vi.mocked(crossProviderConfig.getContentGeneratorConfig).mockReturnValue({
+        model: 'main-model',
+        authType: AuthType.QWEN_OAUTH,
+        ...(mainBaseUrl && { baseUrl: mainBaseUrl }),
+        contextWindowSize: mainWindow,
+      });
+    };
+
     beforeEach(() => {
       vi.mocked(retryWithBackoff).mockImplementation(
         async (fn) => await (fn as () => Promise<unknown>)(),
@@ -927,6 +971,36 @@ describe('BaseLlmClient', () => {
       expect(resolved.retryAuthType).toBe(AuthType.QWEN_OAUTH);
       expect(getResolvedModel).not.toHaveBeenCalled();
       expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
+    it('rides the main route for a selector that resolves to nothing', async () => {
+      noFastModel();
+
+      const resolved = await resolve('fast');
+
+      expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      expect(resolved.model).toBe('main-model');
+      expect(resolved.contextWindowSize).toBe(mainWindow);
+      expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
+    it('rides it too when that selector is pinned to the main endpoint', async () => {
+      const mainBaseUrl = 'https://main.invalid/v1';
+      noFastModel(mainBaseUrl);
+
+      const resolved = await resolve(`fast\0${mainBaseUrl}`);
+
+      expect(resolved.contentGenerator).toBe(mockContentGenerator);
+      expect(resolved.contextWindowSize).toBe(mainWindow);
+      expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
+    it('leaves it when that selector is pinned to another endpoint', async () => {
+      noFastModel('https://main.invalid/v1');
+
+      const resolved = await resolve('fast\0https://other.invalid/v1');
+
+      expect(resolved.contextWindowSize).toBeUndefined();
     });
 
     it('returns the main generator for a provider-qualified selector naming the main model', async () => {
@@ -1322,6 +1396,15 @@ describe('BaseLlmClient', () => {
       ).rejects.toThrow(
         'Model "openai:real-model" at baseUrl "https://wrong-url.example.com" is not registered',
       );
+      expect(mockCreateContentGenerator).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for an unresolvable alias pinned to another baseUrl', async () => {
+      getResolvedModel.mockReturnValue(undefined); // the bare alias resolves nowhere
+
+      await expect(
+        resolve('fast\0https://other.example.com', { failClosed: true }),
+      ).rejects.toThrow(/not registered/i);
       expect(mockCreateContentGenerator).not.toHaveBeenCalled();
     });
 

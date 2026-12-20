@@ -185,12 +185,9 @@ describe('nextToggleValue', () => {
     expect(nextToggleValue({ type: 'boolean' }, undefined)).toBe(false);
   });
 
-  it('turns the unset unified agent loop setting on', () => {
+  it('turns an unset boolean on when its definition asks for it', () => {
     expect(
-      nextToggleValue(
-        getSettingDefinition('experimental.unifiedAgentLoop'),
-        undefined,
-      ),
+      nextToggleValue({ type: 'boolean', unsetToggleValue: true }, undefined),
     ).toBe(true);
   });
 

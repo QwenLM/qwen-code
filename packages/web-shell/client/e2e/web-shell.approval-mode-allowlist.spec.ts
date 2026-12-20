@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -139,7 +139,9 @@ test('host overrides settings and preserves an excluded current mode @smoke', as
     host: ['yolo', 'default', 'yolo'],
     currentMode: 'auto-edit',
   });
-  await expect(page.locator(modeButton)).toContainText('Auto Edit');
+  await expect(page.locator(modeButton)).toHaveAccessibleDescription(
+    'Auto Edit',
+  );
   await expectChoices(page, ['default', 'yolo']);
   expect(modeRequests(daemon)).toHaveLength(0);
   await expectCycle(page, daemon, ['default', 'yolo', 'default']);

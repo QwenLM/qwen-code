@@ -209,6 +209,7 @@ describe('RestSseTransport SSE budget', () => {
     }
     // 4 live connections — the 5th pane adds no persistent stream.
     expect(openConns(connections)).toHaveLength(4);
+    transport.dispose();
   });
 
   it('holds at most 4 live streams for 6 panes (at, never above, the 6-connection pool)', async () => {
@@ -626,6 +627,80 @@ describe('RestSseTransport SSE budget catch-up errors', () => {
 // ---------------------------------------------------------------------------
 
 describe('RestSseTransport SSE budget retries and boundaries', () => {
+  it('does not release another pane’s replay when a previous boundary resumes', async () => {
+    setSseBudgetFocus(null);
+    const { fetch, connections } = makeFakeDaemon();
+    const transport = new RestSseTransport('http://daemon', undefined, fetch);
+    try {
+      for (const id of ['A', 'B', 'C', 'D']) {
+        await pump(transport.subscribeEvents(id), 1);
+      }
+      const e = transport.subscribeEvents('E', { lastEventId: 12 });
+      expect((await e.next()).value?.type).toBe('replay_complete');
+      const f = transport.subscribeEvents('F');
+      await pump(f, 1);
+      await e.return(undefined);
+      const g = transport.subscribeEvents('G');
+      const pending = g.next();
+      await drain();
+      expect(connsFor(connections, 'G')).toHaveLength(0);
+      expect(openConns(connections)).toHaveLength(5);
+      transport.dispose();
+      expect((await pending).done).toBe(true);
+    } finally {
+      transport.dispose();
+    }
+  });
+
+  it('frees the replay slot when a consumer pauses past the frame window', async () => {
+    vi.useFakeTimers();
+    setSseBudgetFocus(null);
+    const { fetch, connections } = makeFakeDaemon();
+    const transport = new RestSseTransport('http://daemon', undefined, fetch);
+    try {
+      for (const id of ['A', 'B', 'C', 'D', 'E']) {
+        await pump(transport.subscribeEvents(id), 1);
+      }
+      await vi.advanceTimersByTimeAsync(5001);
+      expect(connsFor(connections, 'E')[0].closed).toBe(true);
+      const pending = transport.subscribeEvents('F').next();
+      expect(connsFor(connections, 'F')).toHaveLength(1);
+      expect((await pending).value?.id).toBe(1);
+    } finally {
+      transport.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows another pane to catch up during a 429 retry delay', async () => {
+    vi.useFakeTimers();
+    setSseBudgetFocus(null);
+    let attempts = 0;
+    const { fetch, connections } = makeFakeDaemon({
+      override: (id) =>
+        id === 'E' && ++attempts === 1
+          ? new Response(null, { status: 429 })
+          : undefined,
+    });
+    const transport = new RestSseTransport('http://daemon', undefined, fetch);
+    try {
+      for (const id of ['A', 'B', 'C', 'D']) {
+        await pump(transport.subscribeEvents(id), 1);
+      }
+      const pending = transport.subscribeEvents('E').next();
+      await vi.advanceTimersByTimeAsync(1);
+      const f = transport.subscribeEvents('F', { lastEventId: 12 });
+      const boundary = f.next();
+      expect(connsFor(connections, 'F')).toHaveLength(1);
+      expect((await boundary).value?.type).toBe('replay_complete');
+      await vi.advanceTimersByTimeAsync(SSE_CATCH_UP_RETRY_DELAY_MS);
+      expect((await pending).value?.id).toBe(1);
+    } finally {
+      transport.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('a 5xx catch-up fails the cycle and retries, keeping the subscription alive', async () => {
     vi.useFakeTimers();
     try {
@@ -997,8 +1072,6 @@ describe('RestSseTransport SSE budget turn await, readiness, epoch', () => {
     expect(rB.done).toBe(false);
     expect(rB.value?.type).toBe('replay_complete');
     // The boundary pull ends the cycle: readiness fires with it.
-    void itE.next();
-    await drain();
     expect(readyFired).toBe(true);
     expect(acceptedFired).toBe(true);
   });
@@ -1016,12 +1089,10 @@ describe('RestSseTransport SSE budget turn await, readiness, epoch', () => {
       // (a daemon that was restarted after the caller's cursor was
       // minted) and records what every request carries.
       const fetchImpl = (async (
-        input: RequestInfo | URL,
+        _input: RequestInfo | URL,
         init?: RequestInit,
       ) => {
         const h = new Headers(init?.headers);
-        const url = typeof input === 'string' ? input : input.toString();
-        const match = url.match(/\/session\/([^/]+)\/events/);
         requests.push({
           lastEventId: h.get('last-event-id'),
           epoch: h.get('x-qwen-event-epoch'),

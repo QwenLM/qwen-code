@@ -1,0 +1,33 @@
+name: 'Weekly CI report'
+
+on:
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  actions: 'read'
+  checks: 'read'
+  contents: 'read'
+  pull-requests: 'read'
+
+concurrency:
+  group: 'ci-weekly-report'
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: "${{ github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' }}"
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 12
+    steps:
+      - name: 'Check out the reporting script'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: '/scripts/ci/weekly-report.py'
+      - name: 'Summarize the last seven complete UTC days'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+        run: 'python3 -I scripts/ci/weekly-report.py >> "$GITHUB_STEP_SUMMARY"'

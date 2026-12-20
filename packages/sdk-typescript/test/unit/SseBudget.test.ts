@@ -241,11 +241,15 @@ describe('SseBudgetRegistry focus eviction', () => {
 describe('SseBudgetRegistry cycle and wait', () => {
   it('serializes catch-up cycles', () => {
     const reg = new SseBudgetRegistry(4);
-    expect(reg.startCycle()).toBe(true);
-    expect(reg.startCycle()).toBe(false);
-    reg.endCycle();
-    expect(reg.startCycle()).toBe(true);
-    reg.endCycle();
+    const first = reg.startCycle();
+    expect(first).toBeTypeOf('function');
+    expect(reg.startCycle()).toBeUndefined();
+    first?.();
+    const second = reg.startCycle();
+    expect(second).toBeTypeOf('function');
+    first?.();
+    expect(reg.startCycle()).toBeUndefined();
+    second?.();
   });
 
   it('wait resolves after ms', async () => {

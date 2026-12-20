@@ -24,9 +24,15 @@ import {
   type ConversationSearchResult,
 } from '../daemon/session/turn-navigation-store';
 import { transcriptBlocksToLocalizedMessages } from '../adapters/localizedMessages';
+import { SESSION_TIMELINE_MIN_VISIBLE_ENTRIES } from '../constants/sessions';
 import { useConversationSearchI18n } from './conversation-search-i18n';
 import type { MessageListHandle } from './MessageList';
 import { DialogShell } from './dialogs/DialogShell';
+import {
+  TurnOutlineList,
+  getTurnOutlineInitialPage,
+  getTurnOutlinePage,
+} from './TurnOutline';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 
@@ -75,6 +81,10 @@ export function ConversationSearch({
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
   const [selectedKey, setSelectedKey] = useState<string>();
+  const [outlineCurrentAtOpen, setOutlineCurrentAtOpen] = useState<number>();
+  const [outlinePage, setOutlinePage] = useState(0);
+  const [selectedOutlineOrdinal, setSelectedOutlineOrdinal] =
+    useState<number>();
   const resultListId = useId();
   const [locating, setLocating] = useState(false);
   const [locateError, setLocateError] = useState(false);
@@ -82,6 +92,33 @@ export function ConversationSearch({
   const trigger = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
   const needle = query.trim();
+  const hasOutline =
+    (navigation.mode === 'ready' || navigation.mode === 'loading') &&
+    (navigation.effectiveTurnCount ?? 0) >=
+      SESSION_TIMELINE_MIN_VISIBLE_ENTRIES;
+  const showOutline = !needle && hasOutline;
+  const outlineCurrent = outlineCurrentAtOpen ?? navigation.selected?.ordinal;
+  const outlinePageInfo = useMemo(
+    () =>
+      hasOutline
+        ? getTurnOutlinePage(navigation.effectiveTurnCount, outlinePage)
+        : undefined,
+    [hasOutline, navigation.effectiveTurnCount, outlinePage],
+  );
+  const openDialogRef = useRef<() => void>(() => {});
+  openDialogRef.current = () => {
+    const current = messageListRef.current?.getCurrentTurnOrdinal?.();
+    const effectiveCurrent = current ?? navigation.selected?.ordinal;
+    setOutlineCurrentAtOpen(current);
+    setOutlinePage(
+      getTurnOutlineInitialPage(
+        navigation.effectiveTurnCount ?? 0,
+        effectiveCurrent,
+      ),
+    );
+    setSelectedOutlineOrdinal(undefined);
+    setOpen(true);
+  };
   const limit = Number.isFinite(threshold)
     ? Math.max(0, Math.floor(threshold))
     : 10;
@@ -117,6 +154,7 @@ export function ConversationSearch({
       navigationIntent.current += 1;
       setOpen(false);
       setQuery('');
+      setSelectedOutlineOrdinal(undefined);
     }
   }, [active]);
 
@@ -142,6 +180,7 @@ export function ConversationSearch({
     if (
       !active ||
       !viewportState.connected ||
+      hasOutline ||
       liveCount > limit ||
       navigation.mode !== 'ready'
     )
@@ -162,6 +201,7 @@ export function ConversationSearch({
     };
   }, [
     active,
+    hasOutline,
     history,
     liveCount,
     liveIdentity,
@@ -304,16 +344,26 @@ export function ConversationSearch({
     }
   };
 
+  const chooseTurn = (ordinal: number) => {
+    navigationIntent.current += 1;
+    setOpen(false);
+    messageListRef.current?.scrollToTurnOrdinal?.(ordinal);
+  };
+
+  const title = hasOutline
+    ? t('chat.searchAndOutline')
+    : t('chat.searchConversation');
   const button = useMemo(
     () =>
-      active && (Math.max(liveCount, count) > limit || open) ? (
+      active && (hasOutline || Math.max(liveCount, count) > limit || open) ? (
         <button
           ref={trigger}
           type="button"
           className={className}
-          aria-label={t('chat.searchConversation')}
-          title={t('chat.searchConversation')}
-          onClick={() => setOpen(true)}
+          data-turn-outline-trigger={hasOutline ? '' : undefined}
+          aria-label={title}
+          title={title}
+          onClick={() => openDialogRef.current()}
         >
           <SearchIcon
             width={14}
@@ -323,22 +373,31 @@ export function ConversationSearch({
           />
         </button>
       ) : undefined,
-    [active, liveCount, count, limit, open, className, t],
+    [active, hasOutline, liveCount, count, limit, open, className, title],
   );
+
+  const activeDescendant = showOutline
+    ? selectedOutlineOrdinal !== undefined &&
+      outlinePageInfo?.ordinals.includes(selectedOutlineOrdinal)
+      ? `${resultListId}-outline-${selectedOutlineOrdinal}`
+      : undefined
+    : results[activeIndex]
+      ? `${resultListId}-${activeIndex}`
+      : undefined;
 
   return (
     <>
       {children ? children(button) : button}
       {active && open && (
         <DialogShell
-          title={t('chat.searchConversation')}
+          title={title}
           onClose={() => {
             navigationIntent.current += 1;
             setOpen(false);
           }}
         >
           <div
-            className="flex h-[min(480px,60dvh)] min-h-0 flex-col gap-3 overflow-hidden"
+            className="-mx-2 -mt-1 flex h-[min(480px,60dvh)] min-h-0 flex-col gap-3 overflow-hidden px-2 pt-1 font-sans"
             data-conversation-search
           >
             <Input
@@ -348,16 +407,19 @@ export function ConversationSearch({
               aria-expanded="true"
               aria-autocomplete="list"
               aria-controls={resultListId}
-              aria-activedescendant={
-                results[activeIndex]
-                  ? `${resultListId}-${activeIndex}`
-                  : undefined
-              }
+              aria-activedescendant={activeDescendant}
               value={query}
-              aria-label={t('chat.searchConversation')}
-              placeholder={t('chat.searchConversationPlaceholder')}
+              aria-label={title}
+              placeholder={t(
+                hasOutline
+                  ? 'chat.searchAndOutlinePlaceholder'
+                  : 'chat.searchConversationPlaceholder',
+              )}
               className="min-h-11 shrink-0"
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setSelectedOutlineOrdinal(undefined);
+              }}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229)
                   return;
@@ -368,6 +430,36 @@ export function ConversationSearch({
                   event.shiftKey
                 )
                   return;
+                if (showOutline && outlinePageInfo?.ordinals.length) {
+                  const ordinals = outlinePageInfo.ordinals;
+                  if (
+                    event.key === 'Enter' &&
+                    selectedOutlineOrdinal !== undefined &&
+                    ordinals.includes(selectedOutlineOrdinal)
+                  ) {
+                    event.preventDefault();
+                    chooseTurn(selectedOutlineOrdinal);
+                  }
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    const currentIndex =
+                      selectedOutlineOrdinal === undefined
+                        ? -1
+                        : ordinals.indexOf(selectedOutlineOrdinal);
+                    const nextIndex =
+                      currentIndex === -1
+                        ? event.key === 'ArrowDown'
+                          ? 0
+                          : ordinals.length - 1
+                        : (currentIndex +
+                            (event.key === 'ArrowDown'
+                              ? 1
+                              : ordinals.length - 1)) %
+                          ordinals.length;
+                    setSelectedOutlineOrdinal(ordinals[nextIndex]);
+                  }
+                  return;
+                }
                 if (
                   event.key === 'Enter' &&
                   results[activeIndex] &&
@@ -396,125 +488,149 @@ export function ConversationSearch({
                 {t('chat.searchLoadedOnly')}
               </p>
             )}
-            <div className="flex min-h-11 shrink-0 items-center justify-between gap-2">
-              <p
-                role="status"
-                className="min-w-0 text-sm text-muted-foreground"
-              >
-                {loading
-                  ? t('chat.searchingConversation')
-                  : !needle
-                    ? t('chat.searchConversationHint')
-                    : results.length
-                      ? t('chat.searchResultPosition', {
-                          current: activeIndex + 1,
-                          total: results.length,
-                        })
-                      : (navigation.mode !== 'ready' ||
-                            viewportState.connected) &&
-                          !error &&
-                          persisted?.complete !== false
-                        ? t('chat.searchNoResults')
-                        : ''}
-              </p>
-              {results.length > 0 && (
-                <div className="flex shrink-0 gap-1">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="min-h-11 min-w-11"
-                    aria-label={t('chat.searchPrevious')}
-                    onClick={() =>
-                      setSelectedKey(
-                        results[
-                          (activeIndex + results.length - 1) % results.length
-                        ]!.key,
-                      )
-                    }
+            {showOutline ? (
+              <TurnOutlineList
+                listId={resultListId}
+                state={navigation}
+                store={history}
+                current={outlineCurrent}
+                activeOrdinal={selectedOutlineOrdinal}
+                page={outlinePage}
+                onPageChange={(nextPage) => {
+                  setOutlinePage(nextPage);
+                  setSelectedOutlineOrdinal(undefined);
+                }}
+                onSelect={chooseTurn}
+              />
+            ) : (
+              <>
+                <div className="flex min-h-11 shrink-0 items-center justify-between gap-2">
+                  <p
+                    role="status"
+                    className="min-w-0 text-sm text-muted-foreground"
                   >
-                    <ChevronUpIcon />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="min-h-11 min-w-11"
-                    aria-label={t('chat.searchNext')}
-                    onClick={() =>
-                      setSelectedKey(
-                        results[(activeIndex + 1) % results.length]!.key,
-                      )
-                    }
-                  >
-                    <ChevronDownIcon />
-                  </Button>
+                    {loading
+                      ? t('chat.searchingConversation')
+                      : !needle
+                        ? t('chat.searchConversationHint')
+                        : results.length
+                          ? t('chat.searchResultPosition', {
+                              current: activeIndex + 1,
+                              total: results.length,
+                            })
+                          : (navigation.mode !== 'ready' ||
+                                viewportState.connected) &&
+                              !error &&
+                              persisted?.complete !== false
+                            ? t('chat.searchNoResults')
+                            : ''}
+                  </p>
+                  {results.length > 0 && (
+                    <div className="flex shrink-0 gap-1">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="min-h-11 min-w-11"
+                        aria-label={t('chat.searchPrevious')}
+                        onClick={() =>
+                          setSelectedKey(
+                            results[
+                              (activeIndex + results.length - 1) %
+                                results.length
+                            ]!.key,
+                          )
+                        }
+                      >
+                        <ChevronUpIcon />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="min-h-11 min-w-11"
+                        aria-label={t('chat.searchNext')}
+                        onClick={() =>
+                          setSelectedKey(
+                            results[(activeIndex + 1) % results.length]!.key,
+                          )
+                        }
+                      >
+                        <ChevronDownIcon />
+                      </Button>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-            {(persisted?.truncated || results.length === 200) && (
-              <p className="text-sm text-muted-foreground">
-                {t('chat.searchResultsLimited', { count: results.length })}
-              </p>
-            )}
-            {searchFailed && (
-              <div
-                role="alert"
-                className="flex items-center justify-between gap-2 text-sm"
-              >
-                <span>{t('chat.searchFailed')}</span>
-                <Button
-                  variant="outline"
-                  onClick={() => setRetry((value) => value + 1)}
-                >
-                  {t('common.retry')}
-                </Button>
-              </div>
-            )}
-            {locateError && (
-              <p role="alert" className="text-sm text-destructive">
-                {t('chat.searchLocateFailed')}
-              </p>
-            )}
-            <ol
-              id={resultListId}
-              role="listbox"
-              className="min-h-0 flex-1 overflow-y-auto"
-              aria-label={t('chat.searchResults')}
-            >
-              {results.map((result, index) => (
-                <li key={result.key} role="none">
-                  <button
-                    id={`${resultListId}-${index}`}
-                    type="button"
-                    role="option"
-                    aria-selected={index === activeIndex}
-                    disabled={locating}
-                    aria-current={index === activeIndex ? 'true' : undefined}
-                    className={`w-full min-w-0 rounded-lg p-3 text-start text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring ${index === activeIndex ? 'bg-muted' : ''}`}
-                    ref={(node) => {
-                      if (node && index === activeIndex)
-                        node.scrollIntoView?.({ block: 'nearest' });
-                    }}
-                    onClick={() => {
-                      setSelectedKey(result.key);
-                      void choose(result);
-                    }}
+                {(persisted?.truncated || results.length === 200) && (
+                  <p className="text-sm text-muted-foreground">
+                    {t('chat.searchResultsLimited', { count: results.length })}
+                  </p>
+                )}
+                {searchFailed && (
+                  <div
+                    role="alert"
+                    className="flex items-center justify-between gap-2 text-sm"
                   >
-                    <span className="mb-1 block text-xs text-muted-foreground">
-                      {t(
-                        result.role === 'user'
-                          ? 'chat.searchUser'
-                          : 'chat.searchAssistant',
-                      )}
-                    </span>
-                    {result.snippet.slice(0, result.matchStart)}
-                    <mark className="rounded bg-primary/20 text-foreground">
-                      {result.snippet.slice(result.matchStart, result.matchEnd)}
-                    </mark>
-                    {result.snippet.slice(result.matchEnd)}
-                  </button>
-                </li>
-              ))}
-            </ol>
+                    <span>{t('chat.searchFailed')}</span>
+                    <Button
+                      variant="outline"
+                      onClick={() => setRetry((value) => value + 1)}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  </div>
+                )}
+                {locateError && (
+                  <p role="alert" className="text-sm text-destructive">
+                    {t('chat.searchLocateFailed')}
+                  </p>
+                )}
+                <ol
+                  id={resultListId}
+                  role="listbox"
+                  className="min-h-0 flex-1 overflow-y-auto"
+                  aria-label={t('chat.searchResults')}
+                >
+                  {results.map((result, index) => (
+                    <li key={result.key} role="none">
+                      <button
+                        id={`${resultListId}-${index}`}
+                        type="button"
+                        role="option"
+                        aria-selected={index === activeIndex}
+                        disabled={locating}
+                        aria-current={
+                          index === activeIndex ? 'true' : undefined
+                        }
+                        className={`w-full min-w-0 rounded-lg p-3 text-start text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring ${index === activeIndex ? 'bg-muted' : ''}`}
+                        ref={(node) => {
+                          if (node && index === activeIndex)
+                            node.scrollIntoView?.({ block: 'nearest' });
+                        }}
+                        onClick={() => {
+                          setSelectedKey(result.key);
+                          void choose(result);
+                        }}
+                      >
+                        <span className="mb-1 block text-xs text-muted-foreground">
+                          {t(
+                            result.role === 'user'
+                              ? 'chat.searchUser'
+                              : 'chat.searchAssistant',
+                          )}
+                        </span>
+                        {result.snippet.slice(0, result.matchStart)}
+                        <mark className="rounded bg-primary/20 text-foreground">
+                          {result.snippet.slice(
+                            result.matchStart,
+                            result.matchEnd,
+                          )}
+                        </mark>
+                        {result.snippet.slice(result.matchEnd)}
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
           </div>
         </DialogShell>
       )}

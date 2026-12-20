@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -181,7 +181,7 @@ test('shows channel sessions in the sidebar channel catalog', async ({
   await expect(page.getByRole('tab', { name: 'Channels' })).toHaveCount(0);
   await expect(column.getByRole('button', { name: 'Settings' })).toHaveCount(0);
   await expect(
-    page.getByRole('heading', { name: 'Settings', exact: true }),
+    page.getByRole('heading', { name: 'Channels', exact: true }),
   ).toBeVisible();
   await channelNav.click();
   await expect(page.getByTestId('inline-panel')).toBeVisible();

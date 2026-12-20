@@ -8,6 +8,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   discardMirror,
+  readTouchLayout,
+  revealCaret,
   touchLayoutFingerprint,
   visualLineStartsAround,
 } from './touchCaret';
@@ -203,5 +205,72 @@ describe('touch caret mirror lifecycle', () => {
       document.querySelectorAll('[data-web-shell-caret-mirror]').length,
     ).toBe(0);
     el.remove();
+  });
+
+  it('reuses a layout snapshot across mirror miss, mirror hit, and standalone calls', () => {
+    const el = host(240);
+    el.style.width = '240px';
+    el.style.fontSize = '16px';
+    el.style.lineHeight = '20px';
+    const styleSpy = vi.spyOn(window, 'getComputedStyle');
+    const styleCallsFor = (target: Element) =>
+      styleSpy.mock.calls.filter(([node]) => node === target).length;
+    try {
+      const layout = readTouchLayout(el);
+      expect(styleCallsFor(el)).toBe(1);
+
+      styleSpy.mockClear();
+      visualLineStartsAround(el, 'abc\ndef', 3, layout);
+      const firstMirror = document.querySelector<HTMLElement>(
+        '[data-web-shell-caret-mirror]',
+      );
+      expect(firstMirror).not.toBeNull();
+      expect(styleCallsFor(el)).toBe(0);
+
+      revealCaret(el, 'abc\ndef', 4, layout);
+      expect(document.querySelector('[data-web-shell-caret-mirror]')).toBe(
+        firstMirror,
+      );
+      expect(styleCallsFor(el)).toBe(0);
+
+      styleSpy.mockClear();
+      visualLineStartsAround(el, 'abc\ndef', 3);
+      expect(styleCallsFor(el)).toBe(1);
+
+      styleSpy.mockClear();
+      revealCaret(el, 'abc\ndef', 4);
+      expect(styleCallsFor(el)).toBe(1);
+    } finally {
+      styleSpy.mockRestore();
+      discardMirror(el);
+      el.remove();
+    }
+  });
+
+  it('ignores a layout snapshot measured for a different textarea', () => {
+    const first = host(120);
+    first.style.width = '120px';
+    first.style.fontSize = '14px';
+    first.style.border = '0';
+    const second = host(260);
+    second.style.width = '260px';
+    second.style.fontSize = '22px';
+    second.style.border = '0';
+    try {
+      const firstLayout = readTouchLayout(first);
+      visualLineStartsAround(second, 'hello world', 2, firstLayout);
+      revealCaret(second, 'hello world', 5, firstLayout);
+      const mirror = document.querySelector<HTMLElement>(
+        '[data-web-shell-caret-mirror]',
+      );
+      expect(mirror).not.toBeNull();
+      expect(mirror!.style.width).toBe('260px');
+      expect(mirror!.style.fontSize).toBe('22px');
+    } finally {
+      discardMirror(first);
+      discardMirror(second);
+      first.remove();
+      second.remove();
+    }
   });
 });
