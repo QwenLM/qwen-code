@@ -266,19 +266,17 @@ describe('useComposerCore shell mode input transitions', () => {
     const content = harness.getCodeMirrorContent() as HTMLElement;
     act(() => core().setShellMode(true));
     act(() => core().setText('git status'));
-    act(() => {
-      const view = editorView(harness);
-      view.dispatch({
-        selection: { anchor: 0, head: view.state.doc.length },
+    for (const to of [10, 4]) {
+      act(() => {
+        const view = editorView(harness);
+        view.dispatch({ selection: { anchor: 0, head: to } });
+        content.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+        view.dispatch({ changes: { from: 0, to, insert: '！' } });
+        content.dispatchEvent(new Event('compositionend', { bubbles: true }));
       });
-      content.dispatchEvent(new Event('compositionstart', { bubbles: true }));
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: '！' },
-      });
-      content.dispatchEvent(new Event('compositionend', { bubbles: true }));
-    });
-    expect(core().getText()).toBe('git status');
-    expect(core().shellMode).toBe(true);
+      expect(core().getText()).toBe('git status');
+      expect(core().shellMode).toBe(true);
+    }
   });
   it('strips an IME bang inserted at caret 0 of a shell-mode draft', async () => {
     const { harness, core } = await mount();
@@ -657,10 +655,16 @@ describe('useComposerCore shell mode input transitions', () => {
     const textarea = harness.getTextarea();
     act(() => core().setShellMode(true));
     act(() => changeTextarea(textarea, 'git status'));
-    act(() => changeTextarea(textarea, '!status', 1));
-    expect(core().shellMode).toBe(true);
-    expect(textarea.value).toBe('git status');
-    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0]);
+    for (const [next, caret] of [
+      ['!status', 1],
+      ['!!status', 2],
+      ['！！status', 2],
+    ] as const) {
+      act(() => changeTextarea(textarea, next, caret));
+      expect(core().shellMode).toBe(true);
+      expect(textarea.value).toBe('git status');
+      expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0]);
+    }
   });
   it('applies a mobile paste of a bang command over a select-all selection', async () => {
     const { harness, core } = await mount({ coarse: true });

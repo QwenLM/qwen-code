@@ -114,11 +114,14 @@ export function useComposerShellModeInput(
         }
         return false;
       }
+      const prefixLength = nextValue.length - change.text.length;
       if (
         current.shellModeRef.current &&
         change.text !== previous &&
         previous.endsWith(change.text) &&
-        (target.selectionStart ?? 0) === 1
+        prefixLength > 0 &&
+        stripLeadingShellBang(nextValue.slice(0, prefixLength)) === '' &&
+        (target.selectionStart ?? 0) === prefixLength
       ) {
         target.value = previous;
         target.setSelectionRange?.(0, 0);

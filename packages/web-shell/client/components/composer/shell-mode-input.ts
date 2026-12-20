@@ -184,10 +184,12 @@ export function resolveShellComposition({
     startsWithShellBang(after)
   ) {
     const stripped = stripLeadingShellBang(after);
+    const lostPrefix =
+      stripped !== '' && stripped !== before && before.endsWith(stripped);
     return {
       consume: true,
       enter: false,
-      replacement: stripped === '' ? before : stripped,
+      replacement: stripped === '' || lostPrefix ? before : stripped,
     };
   }
   return { consume: false, enter: false };
