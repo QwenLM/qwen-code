@@ -238,4 +238,58 @@ describe('managed-workspace-github repository selection', () => {
     expect(blocked).toMatchObject({ protocolVersion: 1, kind: 'failed' });
     expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
   });
+
+  it('host-qualifies hostless and explicit gh-resolved defaults', async () => {
+    mocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+    await writeGitRepo(rootDir, {
+      origin: { url: 'https://github.com/other/repo.git' },
+      alt: { url: 'https://github.com/base/repo.git', ghResolved: 'org/a' },
+    });
+    await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      {
+        protocolVersion: 1,
+        operation: 'list',
+        auth: { mode: 'token', token: 'ghp_tok' },
+      },
+      rootIdentity,
+    );
+    expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
+      rootDir,
+      expect.anything(),
+      expect.objectContaining({ repo: 'github.com/org/a' }),
+    );
+
+    vi.clearAllMocks();
+    await writeGitRepo(rootDir, {
+      origin: { url: 'https://github.com/other/repo.git' },
+      alt: {
+        url: 'https://github.com/base/repo.git',
+        ghResolved: 'github.com/org/b',
+      },
+    });
+    mocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+    await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      {
+        protocolVersion: 1,
+        operation: 'list',
+        auth: { mode: 'token', token: 'ghp_tok' },
+      },
+      rootIdentity,
+    );
+    expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
+      rootDir,
+      expect.anything(),
+      expect.objectContaining({ repo: 'github.com/org/b' }),
+    );
+  });
 });
