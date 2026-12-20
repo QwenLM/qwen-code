@@ -21,6 +21,8 @@ vi.mock('node:child_process', async (importOriginal) => {
 });
 
 const tempDirs: string[] = [];
+const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+const HEAD_B = 'b1b2c3d4e5f6b1b2c3d4e5f6b1b2c3d4e5f6b1b2';
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -38,70 +40,56 @@ function makeGitDir(): string {
 
 describe('github-prs list mergeable & headSha wire enrichment', () => {
   it('parses mergeable and headRefOid into mergeable and headSha while staying backward-compatible', () => {
+    const wirePr = (number: number, extra: Record<string, unknown> = {}) => ({
+      number,
+      title: `PR #${number}`,
+      url: `https://github.com/o/r/pull/${number}`,
+      author: { login: 'alice' },
+      headRefName: `feat/${number}`,
+      baseRefName: 'main',
+      isDraft: false,
+      reviewDecision: 'APPROVED',
+      statusCheckRollup: [],
+      updatedAt: '2026-12-19T00:00:00Z',
+      state: 'OPEN',
+      ...extra,
+    });
     const parsed = parseGhPrList(
       JSON.stringify([
-        {
-          number: 101,
-          title: 'Conflicting PR',
-          url: 'https://github.com/o/r/pull/101',
-          author: { login: 'alice' },
-          headRefName: 'feat/conflict',
-          baseRefName: 'main',
-          headRefOid: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2',
+        wirePr(101, {
+          headRefOid: HEAD_A,
           mergeable: 'CONFLICTING',
-          isDraft: false,
-          reviewDecision: 'APPROVED',
           statusCheckRollup: [
             { __typename: 'CheckRun', name: 'ci', conclusion: 'SUCCESS' },
           ],
-          updatedAt: '2026-12-19T00:00:00Z',
-          state: 'OPEN',
-        },
-        {
-          number: 102,
-          title: 'Clean PR',
-          url: 'https://github.com/o/r/pull/102',
-          author: { login: 'bob' },
-          headRefName: 'feat/clean',
-          headRefOid: '  b1b2c3d4e5f6b1b2c3d4e5f6b1b2c3d4e5f6b1b2  ',
+        }),
+        wirePr(102, {
+          headRefOid: `  ${HEAD_B}  `,
           mergeable: 'MERGEABLE',
-          isDraft: false,
-          reviewDecision: 'APPROVED',
-          statusCheckRollup: [],
-          updatedAt: '2026-12-19T00:01:00Z',
-          state: 'OPEN',
-        },
-        {
-          number: 103,
-          title: 'Unknown mergeable and legacy missing fields',
-          url: 'https://github.com/o/r/pull/103',
-          author: { login: 'carol' },
-          headRefName: 'feat/unknown',
+        }),
+        wirePr(103, {
           mergeable: 'UNKNOWN',
-          updatedAt: '2026-12-19T00:02:00Z',
-          state: 'OPEN',
-        },
-        {
-          number: 104,
+          headRefOid: undefined,
+          baseRefName: undefined,
+          isDraft: undefined,
+          reviewDecision: undefined,
+          statusCheckRollup: undefined,
+        }),
+        wirePr(104, {
           title: 'Legacy payload without headRefOid or mergeable',
-          url: 'https://github.com/o/r/pull/104',
-          author: { login: 'dave' },
-          headRefName: 'feat/legacy',
           mergeable: 'INVALID_VALUE',
           headRefOid: '   ',
-          updatedAt: '2026-12-19T00:03:00Z',
-          state: 'OPEN',
-        },
+        }),
       ]),
     );
 
     const byNumber = new Map(parsed.map((pr) => [pr.number, pr]));
     expect(byNumber.get(101)).toMatchObject({
-      headSha: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2',
+      headSha: HEAD_A,
       mergeable: 'conflicting',
     });
     expect(byNumber.get(102)).toMatchObject({
-      headSha: 'b1b2c3d4e5f6b1b2c3d4e5f6b1b2c3d4e5f6b1b2',
+      headSha: HEAD_B,
       mergeable: 'mergeable',
     });
     expect(byNumber.get(103)?.mergeable).toBe('unknown');

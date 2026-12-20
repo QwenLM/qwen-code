@@ -5,6 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import type {
+  DaemonSessionPrActivity,
+  DaemonSessionPrVerification,
+} from '@qwen-code/sdk/daemon';
 import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
 import {
   computePrQuickFilterCounts,
@@ -203,59 +207,17 @@ describe('github-prs-filter-model', () => {
   it('recognizes conflicts, unresolved review threads, and failing verification in isPrNeedsAttention and supports ready_to_merge quick filter', () => {
     const ready = makePr({
       number: 201,
-      state: 'open',
-      reviewDecision: 'approved',
-      checks: 'passing',
       mergeable: 'mergeable',
       verification: { status: 'passed' },
     });
-    const conflicting = makePr({
-      number: 202,
-      state: 'open',
-      reviewDecision: 'approved',
-      checks: 'passing',
-      mergeable: 'conflicting',
-    });
-    const unresolved = makePr({
-      number: 203,
-      state: 'open',
-      reviewDecision: 'approved',
-      checks: 'passing',
-      unresolvedReviewThreads: 2,
-    });
+    const conflicting = makePr({ number: 202, mergeable: 'conflicting' });
+    const unresolved = makePr({ number: 203, unresolvedReviewThreads: 2 });
     const verifyFailed = makePr({
       number: 204,
-      state: 'open',
-      reviewDecision: 'approved',
-      checks: 'passing',
       verification: { status: 'failed' },
     });
-    const draftFlag = makePr({
-      number: 205,
-      state: 'open',
-      isDraft: true,
-      reviewDecision: 'approved',
-      checks: 'passing',
-    });
-    const merged = makePr({
-      number: 206,
-      state: 'merged',
-      reviewDecision: 'approved',
-      checks: 'passing',
-    });
-
-    expect(isPrNeedsAttention(ready)).toBe(false);
-    expect(isPrNeedsAttention(conflicting)).toBe(true);
-    expect(isPrNeedsAttention(unresolved)).toBe(true);
-    expect(isPrNeedsAttention(verifyFailed)).toBe(true);
-
-    expect(isPrReadyToMerge(ready)).toBe(true);
-    expect(isPrReadyToMerge(conflicting)).toBe(false);
-    expect(isPrReadyToMerge(unresolved)).toBe(false);
-    expect(isPrReadyToMerge(verifyFailed)).toBe(false);
-    expect(isPrReadyToMerge(draftFlag)).toBe(false);
-    expect(isPrReadyToMerge(merged)).toBe(false);
-
+    const draftFlag = makePr({ number: 205, isDraft: true });
+    const merged = makePr({ number: 206, state: 'merged' });
     const all = [
       ready,
       conflicting,
@@ -264,6 +226,19 @@ describe('github-prs-filter-model', () => {
       draftFlag,
       merged,
     ];
+
+    expect(
+      [ready, conflicting, unresolved, verifyFailed].map(isPrNeedsAttention),
+    ).toEqual([false, true, true, true]);
+    expect(all.map(isPrReadyToMerge)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+
     expect(
       filterAndSortPullRequests(all, {
         search: '',
@@ -285,64 +260,61 @@ describe('github-prs-filter-model', () => {
   it('enriches PR list items with live session activity while blocking stale-head verification carryover', () => {
     const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
     const HEAD_B = 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5';
+    const OBS = '2026-12-19T00:01:00Z';
+    const url = (n: number) => `https://github.com/o/r/pull/${n}`;
+    const verification = (
+      status: DaemonSessionPrVerification['status'],
+      headSha = HEAD_A,
+    ): DaemonSessionPrVerification => ({ status, headSha, updatedAt: OBS });
     const prs = [
       makePr({
         number: 301,
-        url: 'https://github.com/o/r/pull/301',
+        url: url(301),
         headSha: HEAD_A,
         mergeable: 'mergeable',
       }),
       makePr({
         number: 302,
-        url: 'https://github.com/o/r/pull/302',
+        url: url(302),
         headSha: HEAD_B,
         mergeable: 'mergeable',
       }),
       makePr({
         number: 303,
-        url: 'https://github.com/o/r/pull/303',
+        url: url(303),
         headSha: HEAD_A,
         mergeable: 'unknown',
       }),
     ];
-    const activityByPrUrl = new Map([
+    const activityByPrUrl = new Map<string, DaemonSessionPrActivity>([
       [
-        'https://github.com/o/r/pull/301',
+        url(301),
         {
-          observedAt: '2026-12-19T00:01:00Z',
+          observedAt: OBS,
           headSha: HEAD_A,
           unresolvedReviewThreads: 1,
-          verification: {
-            status: 'failed' as const,
-            headSha: HEAD_A.slice(0, 7).toUpperCase(),
-            updatedAt: '2026-12-19T00:01:00Z',
-          },
+          verification: verification(
+            'failed',
+            HEAD_A.slice(0, 7).toUpperCase(),
+          ),
         },
       ],
       [
-        'https://github.com/o/r/pull/302',
+        url(302),
         {
-          observedAt: '2026-12-19T00:01:00Z',
+          observedAt: OBS,
           headSha: HEAD_A,
           unresolvedReviewThreads: 3,
-          verification: {
-            status: 'failed' as const,
-            headSha: HEAD_A,
-            updatedAt: '2026-12-19T00:01:00Z',
-          },
+          verification: verification('failed'),
         },
       ],
       [
-        'https://github.com/o/r/pull/303',
+        url(303),
         {
-          observedAt: '2026-12-19T00:01:00Z',
+          observedAt: OBS,
           headSha: HEAD_A,
-          mergeable: 'conflicting' as const,
-          verification: {
-            status: 'running' as const,
-            headSha: HEAD_A,
-            updatedAt: '2026-12-19T00:01:00Z',
-          },
+          mergeable: 'conflicting',
+          verification: verification('running'),
         },
       ],
     ]);
@@ -372,38 +344,29 @@ describe('github-prs-filter-model', () => {
     expect(isPrReadyToMerge(missingVerifyHead)).toBe(true);
 
     // attentionFirst ranks verification-failed + review issues above single severe, review-only, and clean PRs.
-    const cleanLatest = makePr({
-      number: 401,
-      updatedAt: 900,
-      checks: 'passing',
-      reviewDecision: 'approved',
-    });
-    const reviewOnly = makePr({
-      number: 402,
-      updatedAt: 800,
-      checks: 'passing',
-      unresolvedReviewThreads: 1,
-    });
-    const verifyOnly = makePr({
-      number: 403,
-      updatedAt: 700,
-      headSha: HEAD_A,
-      checks: 'passing',
-      verification: { status: 'failed', headSha: HEAD_A },
-    });
-    const verifyAndReview = makePr({
-      number: 404,
-      updatedAt: 600,
-      headSha: HEAD_A,
-      checks: 'passing',
-      unresolvedReviewThreads: 2,
-      verification: { status: 'failed', headSha: HEAD_A },
-    });
+    const ranked = [
+      makePr({ number: 401, updatedAt: 900 }),
+      makePr({ number: 402, updatedAt: 800, unresolvedReviewThreads: 1 }),
+      makePr({
+        number: 403,
+        updatedAt: 700,
+        headSha: HEAD_A,
+        verification: { status: 'failed', headSha: HEAD_A },
+      }),
+      makePr({
+        number: 404,
+        updatedAt: 600,
+        headSha: HEAD_A,
+        unresolvedReviewThreads: 2,
+        verification: { status: 'failed', headSha: HEAD_A },
+      }),
+    ];
     expect(
-      filterAndSortPullRequests(
-        [cleanLatest, reviewOnly, verifyOnly, verifyAndReview],
-        { search: '', quickFilter: 'all', sortOrder: 'attentionFirst' },
-      ).map((p) => p.number),
+      filterAndSortPullRequests(ranked, {
+        search: '',
+        quickFilter: 'all',
+        sortOrder: 'attentionFirst',
+      }).map((p) => p.number),
     ).toEqual([404, 403, 402, 401]);
   });
 
@@ -550,166 +513,133 @@ describe('github-prs-filter-model', () => {
 
   it('drops stale server verification fields and compares server vs activity verification freshness', () => {
     const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
-    const staleVerification = {
-      status: 'failed' as const,
-      headSha: 'bbbbbbb',
-      updatedAt: '2026-12-19T00:00:00Z',
-    };
+    const URL = (n: number) => `https://github.com/o/r/pull/${n}`;
+    const OBS = '2026-12-19T00:05:00Z';
+    const T0 = '2026-12-19T00:00:00Z';
+    const T1 = '2026-12-19T01:00:00Z';
+    const T2 = '2026-12-19T02:00:00Z';
+    const enrichOne = (
+      pr: ReturnType<typeof makePr>,
+      activity?: DaemonSessionPrActivity,
+    ) =>
+      enrichGitHubPullRequestsWithActivity(
+        [pr],
+        activity ? new Map([[pr.url, activity]]) : undefined,
+      )[0]!;
+
     const stalePr = makePr({
       number: 410,
-      url: 'https://github.com/o/r/pull/410',
+      url: URL(410),
       headSha: HEAD_A,
-      verification: staleVerification,
+      verification: {
+        status: 'failed' as const,
+        headSha: 'bbbbbbb',
+        updatedAt: T0,
+      },
     });
-    const serverThreadsPr = makePr({
-      number: 413,
-      url: 'https://github.com/o/r/pull/413',
-      headSha: HEAD_A,
-      unresolvedReviewThreads: 4,
-    });
-    const activityByUrl = new Map([
-      [
-        'https://github.com/o/r/pull/410',
-        {
-          observedAt: '2026-12-19T00:05:00Z',
-          headSha: HEAD_A,
-          checks: 'passing' as const,
-          mergeable: 'mergeable' as const,
-        },
-      ],
-    ]);
 
     // Activity matches current head but has no verification: stale server verification must not survive.
-    const enriched = enrichGitHubPullRequestsWithActivity(
-      [stalePr],
-      activityByUrl,
-    );
-    expect(enriched[0]?.verification).toBeUndefined();
-    expect(isPrNeedsAttention(enriched[0]!)).toBe(false);
-    expect(isPrReadyToMerge(enriched[0]!)).toBe(true);
+    const enriched = enrichOne(stalePr, {
+      observedAt: OBS,
+      headSha: HEAD_A,
+      checks: 'passing' as const,
+      mergeable: 'mergeable' as const,
+    });
+    expect(enriched.verification).toBeUndefined();
+    expect(isPrNeedsAttention(enriched)).toBe(false);
+    expect(isPrReadyToMerge(enriched)).toBe(true);
+
     // Server-provided unresolved review threads survive when activity has none.
-    const [threadsEnriched] = enrichGitHubPullRequestsWithActivity(
-      [serverThreadsPr],
-      new Map([
-        [
-          'https://github.com/o/r/pull/413',
-          {
-            observedAt: '2026-12-19T00:05:00Z',
-            headSha: HEAD_A,
-            checks: 'passing' as const,
-          },
-        ],
-      ]),
-    );
-    expect(threadsEnriched?.unresolvedReviewThreads).toBe(4);
+    expect(
+      enrichOne(
+        makePr({
+          number: 413,
+          url: URL(413),
+          headSha: HEAD_A,
+          unresolvedReviewThreads: 4,
+        }),
+        { observedAt: OBS, headSha: HEAD_A, checks: 'passing' as const },
+      ).unresolvedReviewThreads,
+    ).toBe(4);
 
     // Without a matching activity entry, stale server verification is still stripped.
-    const [enrichedWithoutActivity] = enrichGitHubPullRequestsWithActivity(
+    const [unmatched] = enrichGitHubPullRequestsWithActivity(
       [stalePr],
       new Map([
         [
-          'https://github.com/o/r/pull/999',
-          {
-            observedAt: '2026-12-19T00:05:00Z',
-            headSha: HEAD_A,
-            checks: 'passing' as const,
-          },
+          URL(999),
+          { observedAt: OBS, headSha: HEAD_A, checks: 'passing' as const },
         ],
       ]),
     );
-    expect(enrichedWithoutActivity?.verification).toBeUndefined();
+    expect(unmatched?.verification).toBeUndefined();
 
     // Even with no activity map at all, stale server verification is stripped.
-    const [emptyMapEnriched] = enrichGitHubPullRequestsWithActivity(
-      [stalePr],
-      undefined,
-    );
-    expect(emptyMapEnriched?.verification).toBeUndefined();
+    expect(enrichOne(stalePr).verification).toBeUndefined();
 
     // Newer server verification beats older activity verification.
-    const serverNewer = makePr({
-      number: 411,
-      url: 'https://github.com/o/r/pull/411',
-      headSha: HEAD_A,
-      verification: {
-        status: 'failed' as const,
-        headSha: HEAD_A.slice(0, 7),
-        updatedAt: '2026-12-19T02:00:00Z',
-      },
-    });
-    const activityOlder = new Map([
-      [
-        'https://github.com/o/r/pull/411',
-        {
-          observedAt: '2026-12-19T01:00:00Z',
-          headSha: HEAD_A,
-          verification: {
-            status: 'passed' as const,
-            headSha: HEAD_A,
-            updatedAt: '2026-12-19T01:00:00Z',
-          },
+    const serverWins = enrichOne(
+      makePr({
+        number: 411,
+        url: URL(411),
+        headSha: HEAD_A,
+        verification: {
+          status: 'failed' as const,
+          headSha: HEAD_A.slice(0, 7),
+          updatedAt: T2,
         },
-      ],
-    ]);
-    const [serverWins] = enrichGitHubPullRequestsWithActivity(
-      [serverNewer],
-      activityOlder,
+      }),
+      {
+        observedAt: T1,
+        headSha: HEAD_A,
+        verification: {
+          status: 'passed' as const,
+          headSha: HEAD_A,
+          updatedAt: T1,
+        },
+      },
     );
-    expect(serverWins?.verification?.status).toBe('failed');
+    expect(serverWins.verification?.status).toBe('failed');
 
     // Newer activity verification beats older server verification.
-    const serverOlder = makePr({
-      number: 412,
-      url: 'https://github.com/o/r/pull/412',
-      headSha: HEAD_A,
-      verification: {
-        status: 'failed' as const,
+    const activityWins = enrichOne(
+      makePr({
+        number: 412,
+        url: URL(412),
         headSha: HEAD_A,
-        updatedAt: '2026-12-19T00:30:00Z',
-      },
-    });
-    const activityNewer = new Map([
-      [
-        'https://github.com/o/r/pull/412',
-        {
-          observedAt: '2026-12-19T01:00:00Z',
+        verification: {
+          status: 'failed' as const,
           headSha: HEAD_A,
-          verification: {
-            status: 'passed' as const,
-            headSha: HEAD_A,
-            updatedAt: '2026-12-19T01:00:00Z',
-          },
+          updatedAt: '2026-12-19T00:30:00Z',
         },
-      ],
-    ]);
-    const [activityWins] = enrichGitHubPullRequestsWithActivity(
-      [serverOlder],
-      activityNewer,
+      }),
+      {
+        observedAt: T1,
+        headSha: HEAD_A,
+        verification: {
+          status: 'passed' as const,
+          headSha: HEAD_A,
+          updatedAt: T1,
+        },
+      },
     );
-    expect(activityWins?.verification?.status).toBe('passed');
+    expect(activityWins.verification?.status).toBe('passed');
 
     // A stale session-cache count of 0 must not override the refreshed list's explicit 2.
-    const refreshedThreadsPr = makePr({
-      number: 414,
-      url: 'https://github.com/o/r/pull/414',
-      headSha: HEAD_A,
-      unresolvedReviewThreads: 2,
-    });
-    const staleSessionActivity = new Map([
-      [
-        'https://github.com/o/r/pull/414',
-        {
-          observedAt: '2026-12-19T00:01:00Z',
-          headSha: HEAD_A,
-          unresolvedReviewThreads: 0,
-        },
-      ],
-    ]);
-    const [refreshedWin] = enrichGitHubPullRequestsWithActivity(
-      [refreshedThreadsPr],
-      staleSessionActivity,
+    const refreshedWin = enrichOne(
+      makePr({
+        number: 414,
+        url: URL(414),
+        headSha: HEAD_A,
+        unresolvedReviewThreads: 2,
+      }),
+      {
+        observedAt: '2026-12-19T00:01:00Z',
+        headSha: HEAD_A,
+        unresolvedReviewThreads: 0,
+      },
     );
-    expect(refreshedWin?.unresolvedReviewThreads).toBe(2);
-    expect(isPrNeedsAttention(refreshedWin!)).toBe(true);
+    expect(refreshedWin.unresolvedReviewThreads).toBe(2);
+    expect(isPrNeedsAttention(refreshedWin)).toBe(true);
   });
 });

@@ -18,6 +18,7 @@ import {
   defaultPrWatchDir,
   defaultPrWatchUiDir,
   writePrWatchState,
+  type PrWatchIdentity,
 } from '../server/pr-watch-store.js';
 import { createWorkspaceRegistry } from '../workspace-registry.js';
 import { registerWorkspaceGitHubPrRoutesBundle } from './workspace-github-pr-bundle.js';
@@ -49,6 +50,12 @@ afterEach(() => {
   }
 });
 
+const prId = (repo: string, number: number): PrWatchIdentity => ({
+  host: 'github.com',
+  repo,
+  number,
+});
+
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
@@ -73,43 +80,81 @@ function makePr(overrides: Partial<GitHubPullRequest> = {}): GitHubPullRequest {
   };
 }
 
+type WatchState = Parameters<typeof writePrWatchState>[2];
+
+function makeState(
+  pr: PrWatchIdentity,
+  overrides: Partial<WatchState> = {},
+): WatchState {
+  const observedAt = overrides.observedAt ?? '2026-12-19T10:00:00.000Z';
+  return {
+    pr,
+    observedAt,
+    commentsObservedAt: observedAt,
+    headSha: HEAD_A,
+    ...overrides,
+  };
+}
+
+function failedVerification(
+  updatedAt: string,
+  reason: 'findings' | 'blocked',
+  headSha = HEAD_A.slice(0, 7),
+) {
+  return { status: 'failed' as const, reason, headSha, updatedAt };
+}
+
+function makeRuntime(workspaceCwd: string) {
+  return {
+    workspaceId: 'primary',
+    workspaceCwd,
+    primary: true,
+    trusted: true,
+    env: {
+      mode: 'parent-process' as const,
+      overlayKeys: [],
+      effectiveEnv: {},
+    },
+    bridge: { publishWorkspaceEvent: () => {} },
+  };
+}
+
+const routeBridge = {
+  sendBridgeError: (_res: unknown, err: unknown) => {
+    throw err;
+  },
+  mutate: () => (_req: unknown, _res: unknown, next: () => void) => next(),
+};
+
 describe('workspace-github-prs PR watch state enrichment', () => {
   it('enriches unbound open PRs with current-head verification, unresolvedReviewThreads, and fallback mergeable while rejecting stale-head state', async () => {
     const watchDir = makeTempDir('pr-watch-enrich-');
+    const id503 = prId('o/r', 503);
+    const id504 = prId('o/r', 504);
     await writePrWatchState(
       watchDir,
-      { host: 'github.com', repo: 'o/r', number: 503 },
-      {
-        pr: { host: 'github.com', repo: 'o/r', number: 503 },
-        observedAt: '2026-12-19T10:00:00.000Z',
-        commentsObservedAt: '2026-12-19T10:00:00.000Z',
-        headSha: HEAD_A,
+      id503,
+      makeState(id503, {
         mergeable: 'conflicting',
         unresolvedReviewThreads: 2,
-        verification: {
-          status: 'failed',
-          reason: 'findings',
-          headSha: HEAD_A.slice(0, 7).toUpperCase(),
-          updatedAt: '2026-12-19T10:00:00.000Z',
-        },
-      },
+        verification: failedVerification(
+          '2026-12-19T10:00:00.000Z',
+          'findings',
+          HEAD_A.slice(0, 7).toUpperCase(),
+        ),
+      }),
     );
     await writePrWatchState(
       watchDir,
-      { host: 'github.com', repo: 'o/r', number: 504 },
-      {
-        pr: { host: 'github.com', repo: 'o/r', number: 504 },
-        observedAt: '2026-12-19T10:00:00.000Z',
-        commentsObservedAt: '2026-12-19T10:00:00.000Z',
-        headSha: HEAD_A,
+      id504,
+      makeState(id504, {
         unresolvedReviewThreads: 4,
-        verification: {
-          status: 'failed',
-          reason: 'findings',
-          headSha: HEAD_A,
-          updatedAt: '2026-12-19T10:00:00.000Z',
-        },
-      },
+        verification: failedVerification(
+          '2026-12-19T10:00:00.000Z',
+          'findings',
+          HEAD_A,
+        ),
+      }),
     );
 
     const enriched = await enrichPullRequestsWithPrWatchState(
@@ -148,22 +193,16 @@ describe('workspace-github-prs PR watch state enrichment', () => {
 
   it('joins watch-store verification and unresolved threads in GET /workspaces/:workspace/github/prs for unbound PRs', async () => {
     const watchDir = makeTempDir('pr-watch-route-');
+    const id = prId('o/r', 503);
+    const at = '2026-12-19T10:05:00.000Z';
     await writePrWatchState(
       watchDir,
-      { host: 'github.com', repo: 'o/r', number: 503 },
-      {
-        pr: { host: 'github.com', repo: 'o/r', number: 503 },
-        observedAt: '2026-12-19T10:05:00.000Z',
-        commentsObservedAt: '2026-12-19T10:05:00.000Z',
-        headSha: HEAD_A,
+      id,
+      makeState(id, {
+        observedAt: at,
         unresolvedReviewThreads: 1,
-        verification: {
-          status: 'failed',
-          reason: 'blocked',
-          headSha: HEAD_A.slice(0, 7),
-          updatedAt: '2026-12-19T10:05:00.000Z',
-        },
-      },
+        verification: failedVerification(at, 'blocked'),
+      }),
     );
 
     fetchGitHubPullRequestsMock.mockResolvedValue({
@@ -172,24 +211,11 @@ describe('workspace-github-prs PR watch state enrichment', () => {
     });
 
     const app = express();
-    const runtime = {
-      workspaceId: 'primary',
-      workspaceCwd: '/repo',
-      primary: true,
-      trusted: true,
-      env: {
-        mode: 'parent-process' as const,
-        overlayKeys: [],
-        effectiveEnv: {},
-      },
-      bridge: { publishWorkspaceEvent: () => {} },
-    };
     registerWorkspaceQualifiedGitHubPrsRoutes(app, {
-      workspaceRegistry: createWorkspaceRegistry([runtime as never]),
-      sendBridgeError: (_res, err) => {
-        throw err;
-      },
-      mutate: () => (_req, _res, next) => next(),
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('/repo') as never,
+      ]),
+      ...routeBridge,
       prWatchDir: watchDir,
     });
 
@@ -223,22 +249,16 @@ describe('workspace-github-prs PR watch state enrichment', () => {
       resolvePrWatchLookupDirs({ primaryWorkspaceCwd: repoCwd }),
     ).toContain(defaultPrWatchUiDir(repoCwd));
 
+    const id = prId('managed/local-test', 503);
+    const at = '2026-12-19T10:06:00.000Z';
     await writePrWatchState(
       scopedDir,
-      { host: 'github.com', repo: 'managed/local-test', number: 503 },
-      {
-        pr: { host: 'github.com', repo: 'managed/local-test', number: 503 },
-        observedAt: '2026-12-19T10:06:00.000Z',
-        commentsObservedAt: '2026-12-19T10:06:00.000Z',
-        headSha: HEAD_A,
+      id,
+      makeState(id, {
+        observedAt: at,
         unresolvedReviewThreads: 2,
-        verification: {
-          status: 'failed',
-          reason: 'findings',
-          headSha: HEAD_A.slice(0, 7),
-          updatedAt: '2026-12-19T10:06:00.000Z',
-        },
-      },
+        verification: failedVerification(at, 'findings'),
+      }),
     );
 
     fetchGitHubPullRequestsMock.mockResolvedValue({
@@ -251,24 +271,11 @@ describe('workspace-github-prs PR watch state enrichment', () => {
     });
 
     const app = express();
-    const runtime = {
-      workspaceId: 'primary',
-      workspaceCwd: repoCwd,
-      primary: true,
-      trusted: true,
-      env: {
-        mode: 'parent-process' as const,
-        overlayKeys: [],
-        effectiveEnv: {},
-      },
-      bridge: { publishWorkspaceEvent: () => {} },
-    };
     registerWorkspaceGitHubPrRoutesBundle(app, {
-      workspaceRegistry: createWorkspaceRegistry([runtime as never]),
-      sendBridgeError: (_res, err) => {
-        throw err;
-      },
-      mutate: () => (_req, _res, next) => next(),
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime(repoCwd) as never,
+      ]),
+      ...routeBridge,
       prWatchUiDirOptions: uiWatchDirOptions,
     });
 

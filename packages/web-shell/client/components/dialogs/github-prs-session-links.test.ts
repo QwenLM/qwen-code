@@ -112,19 +112,18 @@ describe('github-prs-session-links', () => {
   });
 
   it('indexes and merges PR activity maps by newest observedAt timestamp', () => {
+    const headSha = 'a'.repeat(40);
+    const url = 'https://github.com/o/r/pull/50';
+    const activity = (observedAt: string, status: 'running' | 'failed') => ({
+      observedAt,
+      headSha,
+      verification: { status, headSha, updatedAt: observedAt },
+    });
     const fromLinks = indexPrActivitiesFromLinks([
       {
-        url: 'https://github.com/o/r/pull/50',
+        url,
         sessionId: 's1',
-        activity: {
-          observedAt: '2026-12-19T00:01:00Z',
-          headSha: 'a'.repeat(40),
-          verification: {
-            status: 'running',
-            headSha: 'a'.repeat(40),
-            updatedAt: '2026-12-19T00:01:00Z',
-          },
-        },
+        activity: activity('2026-12-19T00:01:00Z', 'running'),
       },
     ]);
     const fromSessions = indexPrActivitiesFromSessions([
@@ -134,34 +133,27 @@ describe('github-prs-session-links', () => {
         prs: [
           {
             number: 50,
-            url: 'https://github.com/o/r/pull/50',
+            url,
             state: 'open',
-            activity: {
-              observedAt: '2026-12-19T00:05:00Z',
-              headSha: 'a'.repeat(40),
-              verification: {
-                status: 'failed',
-                headSha: 'a'.repeat(40),
-                updatedAt: '2026-12-19T00:05:00Z',
-              },
-            },
+            activity: activity('2026-12-19T00:05:00Z', 'failed'),
           },
         ],
       },
     ]);
-    const merged = mergePrActivityMaps(fromLinks, fromSessions);
     expect(
-      merged.get('https://github.com/o/r/pull/50')?.verification?.status,
+      mergePrActivityMaps(fromLinks, fromSessions).get(url)?.verification
+        ?.status,
     ).toBe('failed');
   });
 
   it('merges defined fields on an equal observedAt timestamp tie so stripped pr-links entries never erase session verification or unresolved threads', () => {
     const sameTs = '2026-12-19T00:05:00Z';
     const headSha = 'a'.repeat(40);
+    const url = 'https://github.com/o/r/pull/51';
     // Realistic legacy safePrLink shape: omits headSha, verification, unresolvedReviewThreads.
     const fromStrippedLinks = indexPrActivitiesFromLinks([
       {
-        url: 'https://github.com/o/r/pull/51',
+        url,
         sessionId: 's1',
         activity: {
           observedAt: sameTs,
@@ -177,7 +169,7 @@ describe('github-prs-session-links', () => {
         prs: [
           {
             number: 51,
-            url: 'https://github.com/o/r/pull/51',
+            url,
             state: 'open',
             activity: {
               observedAt: sameTs,
@@ -194,33 +186,18 @@ describe('github-prs-session-links', () => {
         ],
       },
     ]);
-
-    const mergedLinksFirst = mergePrActivityMaps(
-      fromStrippedLinks,
-      fromFullSessions,
-    );
-    expect(
-      mergedLinksFirst.get('https://github.com/o/r/pull/51'),
-    ).toMatchObject({
+    const expected = {
       observedAt: sameTs,
       headSha,
       mergeable: 'mergeable',
       unresolvedReviewThreads: 2,
       verification: expect.objectContaining({ status: 'failed' }),
-    });
-
-    const mergedSessionsFirst = mergePrActivityMaps(
-      fromFullSessions,
-      fromStrippedLinks,
-    );
+    };
     expect(
-      mergedSessionsFirst.get('https://github.com/o/r/pull/51'),
-    ).toMatchObject({
-      observedAt: sameTs,
-      headSha,
-      mergeable: 'mergeable',
-      unresolvedReviewThreads: 2,
-      verification: expect.objectContaining({ status: 'failed' }),
-    });
+      mergePrActivityMaps(fromStrippedLinks, fromFullSessions).get(url),
+    ).toMatchObject(expected);
+    expect(
+      mergePrActivityMaps(fromFullSessions, fromStrippedLinks).get(url),
+    ).toMatchObject(expected);
   });
 });

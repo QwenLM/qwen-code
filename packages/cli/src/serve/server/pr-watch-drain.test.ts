@@ -264,9 +264,12 @@ describe('buildDrainPrompt', () => {
       role: 'fix',
     };
     const headSha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
-    const matching = pendingState({
-      headSha,
-      verification: {
+    const promptFor = (verification: PrWatchState['verification']) => {
+      const state = pendingState({ headSha, verification });
+      return buildDrainPrompt(state, state.pending![0], recipient, undefined);
+    };
+    expect(
+      promptFor({
         status: 'failed',
         reason: 'findings',
         headSha: 'A1B2C3D',
@@ -274,41 +277,18 @@ describe('buildDrainPrompt', () => {
         assertionsFailed: 2,
         assertionsTotal: 5,
         updatedAt: T0,
-      },
-    });
-    const promptWithMatch = buildDrainPrompt(
-      matching,
-      matching.pending![0],
-      recipient,
-      undefined,
-    );
-    expect(promptWithMatch).toContain(
-      'Verification: failed, reason=findings, assertions=2/5 failed',
-    );
-
-    const stale = pendingState({
-      headSha,
-      verification: {
+      }),
+    ).toContain('Verification: failed, reason=findings, assertions=2/5 failed');
+    expect(
+      promptFor({
         status: 'failed',
         reason: 'findings',
         headSha: 'bbbbbbb',
         updatedAt: T0,
-      },
-    });
-    expect(
-      buildDrainPrompt(stale, stale.pending![0], recipient, undefined),
+      }),
     ).not.toContain('Verification:');
-
-    const passed = pendingState({
-      headSha,
-      verification: {
-        status: 'passed',
-        headSha,
-        updatedAt: T0,
-      },
-    });
     expect(
-      buildDrainPrompt(passed, passed.pending![0], recipient, undefined),
+      promptFor({ status: 'passed', headSha, updatedAt: T0 }),
     ).not.toContain('Verification:');
   });
 });

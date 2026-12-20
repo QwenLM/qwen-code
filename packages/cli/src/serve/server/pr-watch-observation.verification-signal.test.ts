@@ -16,6 +16,9 @@ const IDENTITY: PrWatchIdentity = {
   repo: 'owner/repo',
   number: 42,
 };
+const T0 = '2026-12-19T00:00:00.000Z';
+const T1 = '2026-12-19T00:01:00.000Z';
+const T2 = '2026-12-19T00:02:00.000Z';
 
 function makeObservation(
   overrides: Partial<PrWatchObservation> = {},
@@ -30,34 +33,41 @@ function makeObservation(
   };
 }
 
+function tick(
+  state: Parameters<typeof detectPrTransitions>[1],
+  verification: PrWatchObservation['verification'],
+  at: string,
+  headSha = 'abc1234deadbeef',
+) {
+  return detectPrTransitions(
+    IDENTITY,
+    state,
+    makeObservation({
+      headSha,
+      ...(verification ? { verification } : {}),
+    }),
+    at,
+  );
+}
+
 describe('detectPrTransitions verification-failed end-to-end wiring', () => {
   it('emits ci_failure once when current-head verification transitions to failed and deduplicates across disk round-trip', () => {
-    const baseline = detectPrTransitions(
-      IDENTITY,
+    const baseline = tick(
       undefined,
-      makeObservation({
-        verification: {
-          status: 'running',
-          headSha: 'abc1234',
-          updatedAt: '2026-12-19T00:00:00.000Z',
-        },
-      }),
-      '2026-12-19T00:00:00.000Z',
+      { status: 'running', headSha: 'abc1234', updatedAt: T0 },
+      T0,
     );
     expect(baseline.transitions).toHaveLength(0);
 
-    const failedTick = detectPrTransitions(
-      IDENTITY,
+    const failedTick = tick(
       baseline.state,
-      makeObservation({
-        verification: {
-          status: 'failed',
-          reason: 'blocked',
-          headSha: 'abc1234',
-          updatedAt: '2026-12-19T00:01:00.000Z',
-        },
-      }),
-      '2026-12-19T00:01:00.000Z',
+      {
+        status: 'failed',
+        reason: 'blocked',
+        headSha: 'abc1234',
+        updatedAt: T1,
+      },
+      T1,
     );
     expect(failedTick.transitions).toHaveLength(1);
     expect(failedTick.transitions[0]?.type).toBe('ci_failure');
@@ -78,68 +88,48 @@ describe('detectPrTransitions verification-failed end-to-end wiring', () => {
       'abc1234deadbeef',
     );
 
-    const repeatTick = detectPrTransitions(
-      IDENTITY,
+    const repeatTick = tick(
       persisted!,
-      makeObservation({
-        verification: {
-          status: 'failed',
-          reason: 'blocked',
-          headSha: 'abc1234',
-          updatedAt: '2026-12-19T00:02:00.000Z',
-        },
-      }),
-      '2026-12-19T00:02:00.000Z',
+      {
+        status: 'failed',
+        reason: 'blocked',
+        headSha: 'abc1234',
+        updatedAt: T2,
+      },
+      T2,
     );
     expect(repeatTick.transitions).toHaveLength(0);
   });
 
   it('ignores stale-head verification failures', () => {
-    const baseline = detectPrTransitions(
-      IDENTITY,
-      undefined,
-      makeObservation({ headSha: 'newhead9999' }),
-      '2026-12-19T00:00:00.000Z',
-    );
-    const staleTick = detectPrTransitions(
-      IDENTITY,
+    const baseline = tick(undefined, undefined, T0, 'newhead9999');
+    const staleTick = tick(
       baseline.state,
-      makeObservation({
-        headSha: 'newhead9999',
-        verification: {
-          status: 'failed',
-          reason: 'blocked',
-          headSha: 'oldhead1111',
-          updatedAt: '2026-12-19T00:01:00.000Z',
-        },
-      }),
-      '2026-12-19T00:01:00.000Z',
+      {
+        status: 'failed',
+        reason: 'blocked',
+        headSha: 'oldhead1111',
+        updatedAt: T1,
+      },
+      T1,
+      'newhead9999',
     );
     expect(staleTick.transitions).toHaveLength(0);
   });
 
   it('sanitizes oversized/control-character verification reasons so evalState remains parseable on disk round-trip', () => {
-    const baseline = detectPrTransitions(
-      IDENTITY,
-      undefined,
-      makeObservation({ headSha: 'abc1234deadbeef' }),
-      '2026-12-19T00:00:00.000Z',
-    );
-    const failedTick = detectPrTransitions(
-      IDENTITY,
+    const baseline = tick(undefined, undefined, T0);
+    const failedTick = tick(
       baseline.state,
-      makeObservation({
-        headSha: 'abc1234deadbeef',
-        verification: {
-          status: 'failed',
-          reason: `bad\u0007\nreason ${'x'.repeat(400)}` as NonNullable<
-            PrWatchObservation['verification']
-          >['reason'],
-          headSha: 'abc1234',
-          updatedAt: '2026-12-19T00:01:00.000Z',
-        },
-      }),
-      '2026-12-19T00:01:00.000Z',
+      {
+        status: 'failed',
+        reason: `bad\u0007\nreason ${'x'.repeat(400)}` as NonNullable<
+          PrWatchObservation['verification']
+        >['reason'],
+        headSha: 'abc1234',
+        updatedAt: T1,
+      },
+      T1,
     );
     expect(failedTick.transitions).toHaveLength(1);
     const evalSummary = failedTick.state.evalState?.verification?.summary ?? '';
@@ -155,19 +145,25 @@ describe('detectPrTransitions verification-failed end-to-end wiring', () => {
     expect(persisted?.evalState?.verification?.summary).toBe(evalSummary);
 
     // Store bounds: 256-char summary accepted, 257-char summary and 65-char status rejected.
-    const atLimit = JSON.parse(JSON.stringify(serialized));
-    atLimit.evalState.verification.summary = 's'.repeat(256);
+    const mutated = (mutate: (state: typeof serialized) => void) => {
+      const copy = JSON.parse(JSON.stringify(serialized));
+      mutate(copy);
+      return parsePrWatchState(copy, IDENTITY);
+    };
     expect(
-      parsePrWatchState(atLimit, IDENTITY)?.evalState?.verification?.summary
-        ?.length,
+      mutated((s) => {
+        s.evalState.verification.summary = 's'.repeat(256);
+      })?.evalState?.verification?.summary?.length,
     ).toBe(256);
-
-    const overSummary = JSON.parse(JSON.stringify(serialized));
-    overSummary.evalState.verification.summary = 's'.repeat(257);
-    expect(parsePrWatchState(overSummary, IDENTITY)).toBeNull();
-
-    const overStatus = JSON.parse(JSON.stringify(serialized));
-    overStatus.evalState.verification.status = 'f'.repeat(65);
-    expect(parsePrWatchState(overStatus, IDENTITY)).toBeNull();
+    expect(
+      mutated((s) => {
+        s.evalState.verification.summary = 's'.repeat(257);
+      }),
+    ).toBeNull();
+    expect(
+      mutated((s) => {
+        s.evalState.verification.status = 'f'.repeat(65);
+      }),
+    ).toBeNull();
   });
 });

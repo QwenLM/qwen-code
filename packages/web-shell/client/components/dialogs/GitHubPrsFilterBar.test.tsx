@@ -56,22 +56,27 @@ function makeProps(
   };
 }
 
-describe('GitHubPrsFilterBar', () => {
-  it('renders ready_to_merge quick filter chip with count on open PRs and hides it on merged/closed states', async () => {
-    const onQuickFilterChange = vi.fn();
+async function renderBar(props: Partial<GitHubPrsFilterBarProps> = {}) {
+  if (!container) {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
+  }
+  await act(async () => {
+    root!.render(
+      <I18nProvider language="en">
+        <GitHubPrsFilterBar {...makeProps(props)} />
+      </I18nProvider>,
+    );
+  });
+}
 
-    await act(async () => {
-      root!.render(
-        <I18nProvider language="en">
-          <GitHubPrsFilterBar {...makeProps({ onQuickFilterChange })} />
-        </I18nProvider>,
-      );
-    });
+describe('GitHubPrsFilterBar', () => {
+  it('renders ready_to_merge quick filter chip with count on open PRs and hides it on merged/closed states', async () => {
+    const onQuickFilterChange = vi.fn();
+    await renderBar({ onQuickFilterChange });
 
-    const readyChip = container.querySelector<HTMLButtonElement>(
+    const readyChip = container!.querySelector<HTMLButtonElement>(
       '[data-testid="github-prs-filter-ready_to_merge"]',
     );
     expect(readyChip).not.toBeNull();
@@ -83,17 +88,9 @@ describe('GitHubPrsFilterBar', () => {
     });
     expect(onQuickFilterChange).toHaveBeenCalledWith('ready_to_merge');
 
-    await act(async () => {
-      root!.render(
-        <I18nProvider language="en">
-          <GitHubPrsFilterBar
-            {...makeProps({ stateFilter: 'merged', onQuickFilterChange })}
-          />
-        </I18nProvider>,
-      );
-    });
+    await renderBar({ stateFilter: 'merged', onQuickFilterChange });
     expect(
-      container.querySelector(
+      container!.querySelector(
         '[data-testid="github-prs-filter-ready_to_merge"]',
       ),
     ).toBeNull();

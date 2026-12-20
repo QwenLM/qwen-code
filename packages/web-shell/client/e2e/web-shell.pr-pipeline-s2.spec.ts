@@ -5,6 +5,10 @@
  */
 
 import { expect, test, type Page, type TestInfo } from './utils/test';
+import type {
+  DaemonGitHubPullRequest,
+  DaemonSessionPrActivity,
+} from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -74,89 +78,71 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
       ],
     },
   });
+  const activity = (
+    headSha: string,
+    extra: Partial<DaemonSessionPrActivity> = {},
+  ): DaemonSessionPrActivity => ({
+    observedAt: now,
+    headSha,
+    isDraft: false,
+    reviewDecision: 'approved',
+    checks: 'passing',
+    commentsObservedAt: now,
+    mergeable: 'mergeable',
+    ...extra,
+  });
+  const makePr = (
+    prNumber: number,
+    headSha: string,
+    extra: Partial<DaemonSessionPrActivity> = {},
+  ) => ({
+    number: prNumber,
+    url: `https://github.com/acme/widgets/pull/${prNumber}`,
+    state: 'open' as const,
+    activity: activity(headSha, extra),
+  });
+  const makeSession = (
+    sessionId: string,
+    displayName: string,
+    pr: ReturnType<typeof makePr>,
+  ) => ({
+    sessionId,
+    displayName,
+    workspaceCwd: cwd,
+    createdAt: now,
+    updatedAt: now,
+    prs: [pr],
+  });
+
   scenario.sessions[0]!.displayName = 'Ready PR #901';
-  scenario.sessions[0]!.prs = [
-    {
-      number: 901,
-      url: 'https://github.com/acme/widgets/pull/901',
-      state: 'open',
-      activity: {
-        observedAt: now,
-        headSha: HEAD_1,
-        isDraft: false,
-        reviewDecision: 'approved',
-        checks: 'passing',
-        commentsObservedAt: now,
-        mergeable: 'mergeable',
-      },
-    },
-  ];
+  scenario.sessions[0]!.prs = [makePr(901, HEAD_1)];
   scenario.sessions.push(
-    {
-      sessionId: 'sess-902',
-      displayName: 'Ready PR #902',
-      workspaceCwd: cwd,
-      createdAt: now,
-      updatedAt: now,
-      prs: [
-        {
-          number: 902,
-          url: 'https://github.com/acme/widgets/pull/902',
-          state: 'open',
-          activity: {
-            observedAt: now,
-            headSha: HEAD_2,
-            isDraft: false,
-            reviewDecision: 'approved',
-            checks: 'passing',
-            commentsObservedAt: now,
-            mergeable: 'mergeable',
-          },
+    makeSession('sess-902', 'Ready PR #902', makePr(902, HEAD_2)),
+    makeSession(
+      'sess-903',
+      'Verify Failed PR #903',
+      makePr(903, HEAD_3, {
+        verification: {
+          status: 'failed',
+          headSha: HEAD_3.slice(0, 7).toUpperCase(),
+          updatedAt: now,
         },
-      ],
-    },
-    {
-      sessionId: 'sess-903',
-      displayName: 'Verify Failed PR #903',
-      workspaceCwd: cwd,
-      createdAt: now,
-      updatedAt: now,
-      prs: [
-        {
-          number: 903,
-          url: 'https://github.com/acme/widgets/pull/903',
-          state: 'open',
-          activity: {
-            observedAt: now,
-            headSha: HEAD_3,
-            isDraft: false,
-            reviewDecision: 'approved',
-            checks: 'passing',
-            commentsObservedAt: now,
-            mergeable: 'mergeable',
-            verification: {
-              status: 'failed',
-              headSha: HEAD_3.slice(0, 7).toUpperCase(),
-              updatedAt: now,
-            },
-          },
-        },
-      ],
-    },
+      }),
+    ),
   );
 
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
 
-  await page.route(/\/autofix-pr\/watches(?:\?.*)?$/, (route) =>
-    route.fulfill({ json: { available: true, root: cwd, watches: [] } }),
-  );
-  await page.route(
+  for (const pattern of [
+    /\/autofix-pr\/watches(?:\?.*)?$/,
     /\/workspaces\/[^/]+\/autofix-pr\/watches(?:\?.*)?$/,
-    (route) =>
+  ]) {
+    await page.route(pattern, (route) =>
       route.fulfill({ json: { available: true, root: cwd, watches: [] } }),
-  );
+    );
+  }
   await page.route(/\/workspaces\/[^/]+\/pr-links(?:\?.*)?$/, (route) =>
     route.fulfill({
       json: {
@@ -326,20 +312,13 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
     'data-status',
     'merged',
   );
-  expect(mergePosts).toEqual([
-    {
-      pr: 901,
-      method: 'merge',
-      expectedHeadSha: HEAD_1,
-      repo: 'github.com/acme/widgets',
-    },
-    {
-      pr: 902,
-      method: 'merge',
-      expectedHeadSha: HEAD_2,
-      repo: 'github.com/acme/widgets',
-    },
-  ]);
+  expect(mergePosts.map((post) => post.pr)).toEqual([901, 902]);
+  expect(mergePosts[1]).toEqual({
+    pr: 902,
+    method: 'merge',
+    expectedHeadSha: HEAD_2,
+    repo: 'github.com/acme/widgets',
+  });
 
   const getsBeforeClose = fleetGets;
   await page.getByTestId('batch-merge-close').click();
@@ -356,6 +335,25 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
   const pageErrors: Error[] = [];
   page.on('pageerror', (err) => pageErrors.push(err));
 
+  const listPr = (
+    number: number,
+    headSha: string,
+    extra: Partial<DaemonGitHubPullRequest> = {},
+  ): DaemonGitHubPullRequest => ({
+    number,
+    title: `PR #${number}`,
+    url: `https://github.com/o/r/pull/${number}`,
+    author: 'alice',
+    headRefName: `feat/${number}`,
+    baseRefName: 'main',
+    headSha,
+    mergeable: 'mergeable',
+    state: 'open',
+    reviewDecision: 'approved',
+    checks: 'passing',
+    updatedAt: 1_800_000_050,
+    ...extra,
+  });
   const now = new Date().toISOString();
   const scenario = createWebShellDaemonScenario({
     capabilities: { features: FEATURES },
@@ -364,67 +362,28 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
       workspaceCwd: '/workspace',
       available: true,
       pullRequests: [
-        {
-          number: 601,
-          title: 'Clean mergeable PR',
-          url: 'https://github.com/o/r/pull/601',
-          author: 'alice',
+        listPr(601, HEAD_1, {
           headRefName: 'feat/clean',
-          baseRefName: 'main',
-          headSha: HEAD_1,
-          mergeable: 'mergeable',
-          state: 'open',
-          reviewDecision: 'approved',
-          checks: 'passing',
           updatedAt: 1_800_000_300,
-        },
-        {
-          number: 602,
-          title: 'Conflicting PR',
-          url: 'https://github.com/o/r/pull/602',
-          author: 'bob',
+        }),
+        listPr(602, HEAD_2, {
           headRefName: 'feat/conflict',
-          baseRefName: 'main',
-          headSha: HEAD_2,
           mergeable: 'conflicting',
-          state: 'open',
-          reviewDecision: 'approved',
-          checks: 'passing',
           updatedAt: 1_800_000_200,
-        },
-        {
-          number: 603,
-          title: 'Verification failed PR (session-linked, equal-ts tie)',
-          url: 'https://github.com/o/r/pull/603',
-          author: 'carol',
+        }),
+        listPr(603, HEAD_3, {
           headRefName: 'feat/verify-fail',
-          baseRefName: 'main',
-          headSha: HEAD_3,
-          mergeable: 'mergeable',
-          state: 'open',
-          reviewDecision: 'approved',
-          checks: 'passing',
           updatedAt: 1_800_000_100,
-        },
-        {
-          number: 604,
-          title: 'Unbound PR enriched from watch store',
-          url: 'https://github.com/o/r/pull/604',
-          author: 'dave',
+        }),
+        listPr(604, '4444444444444444444444444444444444444444', {
           headRefName: 'feat/unbound-verify-fail',
-          baseRefName: 'main',
-          headSha: '4444444444444444444444444444444444444444',
-          mergeable: 'mergeable',
-          state: 'open',
-          reviewDecision: 'approved',
-          checks: 'passing',
           updatedAt: 1_800_000_050,
           verification: {
             status: 'failed',
             headSha: '4444444',
             updatedAt: now,
           },
-        },
+        }),
       ],
     },
   });

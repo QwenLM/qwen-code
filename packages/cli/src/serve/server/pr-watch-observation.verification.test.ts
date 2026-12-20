@@ -499,14 +499,18 @@ describe('pr-watch-observation verification and excerpt handling', () => {
           ),
       });
 
+    const readState = async () => {
+      const stored = await readPrWatchState(watchDir, IDENTITY);
+      expect(stored.kind).toBe('state');
+      return stored.kind === 'state' ? stored.state : undefined;
+    };
+
     await runObserve();
     expect(viewCalls).toBe(1);
     expect(commentCalls).toBe(1);
-    const baseline = await readPrWatchState(watchDir, IDENTITY);
-    expect(baseline.kind).toBe('state');
-    if (baseline.kind !== 'state') return;
-    expect(baseline.state.evalState?.verification?.status).toBe('running');
-    expect(baseline.state.pending ?? []).toHaveLength(0);
+    const baseline = await readState();
+    expect(baseline?.evalState?.verification?.status).toBe('running');
+    expect(baseline?.pending ?? []).toHaveLength(0);
 
     // Comment-only tick: HEAD/CI fingerprint summary unchanged, verification flips failed.
     clock = Date.parse(T1);
@@ -520,18 +524,12 @@ describe('pr-watch-observation verification and excerpt handling', () => {
     await runObserve();
     expect(viewCalls).toBe(1);
     expect(commentCalls).toBe(2);
-    const failed = await readPrWatchState(watchDir, IDENTITY);
-    expect(failed.kind).toBe('state');
-    if (failed.kind !== 'state') return;
-    expect(failed.state.verification?.status).toBe('failed');
-    expect(failed.state.evalState?.verification?.status).toBe('failed');
-    expect(failed.state.evalState?.verificationFailureReportedHeadSha).toBe(
-      HEAD_A,
-    );
-    expect(failed.state.pending?.map((entry) => entry.type)).toEqual([
-      'ci_failure',
-    ]);
-    expect(failed.state.pending?.[0]?.summary).toContain(
+    const failed = await readState();
+    expect(failed?.verification?.status).toBe('failed');
+    expect(failed?.evalState?.verification?.status).toBe('failed');
+    expect(failed?.evalState?.verificationFailureReportedHeadSha).toBe(HEAD_A);
+    expect(failed?.pending?.map((entry) => entry.type)).toEqual(['ci_failure']);
+    expect(failed?.pending?.[0]?.summary).toContain(
       'sandboxed verification failed (findings)',
     );
 
@@ -540,7 +538,6 @@ describe('pr-watch-observation verification and excerpt handling', () => {
     remarks = 'remarks-2';
     await runObserve();
     expect(viewCalls).toBe(1);
-    const repeated = await readPrWatchState(watchDir, IDENTITY);
-    expect(repeated.kind === 'state' && repeated.state.pending).toHaveLength(1);
+    expect((await readState())?.pending).toHaveLength(1);
   });
 });

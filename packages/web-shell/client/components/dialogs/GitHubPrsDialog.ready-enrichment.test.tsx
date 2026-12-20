@@ -81,69 +81,54 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
     const HEAD_C = 'c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
     const HEAD_D = 'd4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5';
     const SAME_TS = '2026-12-19T00:05:00Z';
-
-    const openPrs: DaemonGitHubPullRequest[] = [
-      {
-        number: 501,
-        title: 'Clean merge-ready PR',
-        url: 'https://github.com/o/r/pull/501',
-        author: 'alice',
+    const wirePr = (
+      number: number,
+      title: string,
+      headSha: string,
+      extra: Partial<DaemonGitHubPullRequest> = {},
+    ): DaemonGitHubPullRequest => ({
+      number,
+      title,
+      url: `https://github.com/o/r/pull/${number}`,
+      author: 'alice',
+      headRefName: `feat/${number}`,
+      baseRefName: 'main',
+      headSha,
+      mergeable: 'mergeable',
+      state: 'open',
+      reviewDecision: 'approved',
+      checks: 'passing',
+      updatedAt: 1_700_000_000,
+      ...extra,
+    });
+    const openPrs = [
+      wirePr(501, 'Clean merge-ready PR', HEAD_A, {
         headRefName: 'feat/ready',
-        baseRefName: 'main',
-        headSha: HEAD_A,
-        mergeable: 'mergeable',
-        state: 'open',
-        reviewDecision: 'approved',
-        checks: 'passing',
         updatedAt: 1_700_000_400,
-      },
-      {
-        number: 502,
-        title: 'Conflicting PR from wire list',
-        url: 'https://github.com/o/r/pull/502',
-        author: 'bob',
+      }),
+      wirePr(502, 'Conflicting PR from wire list', HEAD_B, {
         headRefName: 'feat/conflict',
-        baseRefName: 'main',
-        headSha: HEAD_B,
         mergeable: 'conflicting',
-        state: 'open',
-        reviewDecision: 'approved',
-        checks: 'passing',
         updatedAt: 1_700_000_300,
-      },
-      {
-        number: 503,
-        title: 'Session-linked verification failed PR',
-        url: 'https://github.com/o/r/pull/503',
-        author: 'carol',
+      }),
+      wirePr(503, 'Session-linked verification failed PR', HEAD_C, {
         headRefName: 'feat/verify-fail',
-        baseRefName: 'main',
-        headSha: HEAD_C,
-        mergeable: 'mergeable',
-        state: 'open',
-        reviewDecision: 'approved',
-        checks: 'passing',
         updatedAt: 1_700_000_200,
-      },
-      {
-        number: 504,
-        title: 'Unbound PR enriched server-side from PR watch store',
-        url: 'https://github.com/o/r/pull/504',
-        author: 'dave',
-        headRefName: 'feat/unbound-verify-fail',
-        baseRefName: 'main',
-        headSha: HEAD_D,
-        mergeable: 'mergeable',
-        state: 'open',
-        reviewDecision: 'approved',
-        checks: 'passing',
-        updatedAt: 1_700_000_100,
-        verification: {
-          status: 'failed',
-          headSha: HEAD_D.slice(0, 7),
-          updatedAt: SAME_TS,
+      }),
+      wirePr(
+        504,
+        'Unbound PR enriched server-side from PR watch store',
+        HEAD_D,
+        {
+          headRefName: 'feat/unbound-verify-fail',
+          updatedAt: 1_700_000_100,
+          verification: {
+            status: 'failed',
+            headSha: HEAD_D.slice(0, 7),
+            updatedAt: SAME_TS,
+          },
         },
-      },
+      ),
     ];
 
     workspaceGitHubPullRequests.mockImplementation(
@@ -219,63 +204,50 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
     });
     await flush();
 
+    const query = (selector: string) => container!.querySelector(selector);
+    const button = (testId: string) =>
+      container!.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!;
+    const rowIds = () =>
+      Array.from(
+        container!.querySelectorAll('[data-testid^="github-pr-row-"]'),
+        (el) => el.getAttribute('data-testid'),
+      );
+
     // Badges render directly on affected rows (wire conflict, equal-timestamp session verification, and unbound server-enriched verification).
     expect(
-      container.querySelector('[data-testid="github-pr-conflict-badge-502"]'),
+      query('[data-testid="github-pr-conflict-badge-502"]'),
     ).not.toBeNull();
     expect(
-      container.querySelector(
-        '[data-testid="github-pr-verification-failed-badge-503"]',
-      ),
+      query('[data-testid="github-pr-verification-failed-badge-503"]'),
     ).not.toBeNull();
     expect(
-      container.querySelector(
-        '[data-testid="github-pr-verification-failed-badge-504"]',
-      ),
+      query('[data-testid="github-pr-verification-failed-badge-504"]'),
     ).not.toBeNull();
-    expect(
-      container.querySelector('[data-testid="github-pr-conflict-badge-501"]'),
-    ).toBeNull();
+    expect(query('[data-testid="github-pr-conflict-badge-501"]')).toBeNull();
 
     // Ready to merge isolates only PR #501 (count = 1).
-    const readyFilter = container.querySelector<HTMLButtonElement>(
-      '[data-testid="github-prs-filter-ready_to_merge"]',
-    )!;
+    const readyFilter = button('github-prs-filter-ready_to_merge');
     expect(readyFilter.textContent).toContain('1');
     act(() => readyFilter.click());
     await flush();
-    expect(
-      Array.from(
-        container.querySelectorAll('[data-testid^="github-pr-row-"]'),
-      ).map((el) => el.getAttribute('data-testid')),
-    ).toEqual(['github-pr-row-501']);
+    expect(rowIds()).toEqual(['github-pr-row-501']);
 
     // Needs attention includes #502 (conflicting), #503 (session verification failed), and #504 (unbound watch-store verification failed).
-    const attentionFilter = container.querySelector<HTMLButtonElement>(
-      '[data-testid="github-prs-filter-attention"]',
-    )!;
+    const attentionFilter = button('github-prs-filter-attention');
     expect(attentionFilter.textContent).toContain('3');
     act(() => attentionFilter.click());
     await flush();
-    expect(
-      Array.from(
-        container.querySelectorAll('[data-testid^="github-pr-row-"]'),
-      ).map((el) => el.getAttribute('data-testid')),
-    ).toEqual(['github-pr-row-502', 'github-pr-row-503', 'github-pr-row-504']);
+    expect(rowIds()).toEqual([
+      'github-pr-row-502',
+      'github-pr-row-503',
+      'github-pr-row-504',
+    ]);
 
     // Switching from ready_to_merge to Merged state resets quickFilter to all so merged PRs stay visible.
     act(() => readyFilter.click());
     await flush();
-    act(() => {
-      container!
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="github-prs-state-merged"]',
-        )!
-        .click();
-    });
+    act(() => button('github-prs-state-merged').click());
     await flush();
-    expect(
-      container.querySelector('[data-testid="github-pr-row-600"]'),
-    ).not.toBeNull();
+    expect(query('[data-testid="github-pr-row-600"]')).not.toBeNull();
   });
 });

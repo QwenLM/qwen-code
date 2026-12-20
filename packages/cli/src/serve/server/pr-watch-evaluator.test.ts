@@ -14,6 +14,7 @@ import {
   type PrWatchCheckEntry,
   type PrWatchEvalDetail,
   type PrWatchEvalState,
+  type PrWatchEvalVerification,
 } from './pr-watch-evaluator.js';
 
 const START_ISO = '2026-12-16T00:00:00.000Z';
@@ -673,6 +674,17 @@ describe('pr-watch-evaluator', () => {
     const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
     const HEAD_B = 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5';
 
+    const detail = (headSha: string, verification?: PrWatchEvalVerification) =>
+      makeDetail({
+        headSha,
+        ...(verification ? { verification } : {}),
+      });
+    const startState = () =>
+      createPrWatchEvalState({
+        startedAt: START_ISO,
+        checksPendingAtStart: true,
+      });
+
     it('matches 7-64 hex SHAs case-insensitively and rejects invalid or mismatched SHAs', () => {
       expect(verificationHeadMatches('A1B2C3D', HEAD_A)).toBe(true);
       expect(verificationHeadMatches(HEAD_A, 'a1b2c3d')).toBe(true);
@@ -686,23 +698,17 @@ describe('pr-watch-evaluator', () => {
     it('emits verification-failed once per head (with prefix/case match), dedups repeats, and re-alerts on a new head', () => {
       const base = evaluatePrWatch(
         makeState(),
-        makeDetail({
-          headSha: HEAD_A,
-          verification: { status: 'running', headSha: HEAD_A },
-        }),
+        detail(HEAD_A, { status: 'running', headSha: HEAD_A }),
         START_MS,
       ).next;
 
       const failed = evaluatePrWatch(
         base,
-        makeDetail({
-          headSha: HEAD_A,
-          verification: {
-            status: 'failed',
-            headSha: 'A1B2C3D',
-            verdict: 'findings',
-            summary: '  2 assertions failed in sandbox  ',
-          },
+        detail(HEAD_A, {
+          status: 'failed',
+          headSha: 'A1B2C3D',
+          verdict: 'findings',
+          summary: '  2 assertions failed in sandbox  ',
         }),
         START_MS + 10_000,
       );
@@ -718,13 +724,10 @@ describe('pr-watch-evaluator', () => {
       // Same head repeated (full SHA, different casing) stays silent.
       const repeat = evaluatePrWatch(
         failed.next,
-        makeDetail({
-          headSha: HEAD_A,
-          verification: {
-            status: 'failed',
-            headSha: HEAD_A.toUpperCase(),
-            summary: '2 assertions failed in sandbox',
-          },
+        detail(HEAD_A, {
+          status: 'failed',
+          headSha: HEAD_A.toUpperCase(),
+          summary: '2 assertions failed in sandbox',
         }),
         START_MS + 20_000,
       );
@@ -733,7 +736,7 @@ describe('pr-watch-evaluator', () => {
       // Same head with different casing and omitted verification preserves dedup.
       const uppercaseNoVerify = evaluatePrWatch(
         repeat.next,
-        makeDetail({ headSha: HEAD_A.toUpperCase() }),
+        detail(HEAD_A.toUpperCase()),
         START_MS + 24_000,
       );
       expect(uppercaseNoVerify.changes).toEqual([]);
@@ -741,19 +744,13 @@ describe('pr-watch-evaluator', () => {
       // Unrelated stale-head or missing-head verification does not wipe dedup.
       const withMissingHead = evaluatePrWatch(
         uppercaseNoVerify.next,
-        makeDetail({
-          headSha: HEAD_A,
-          verification: { status: 'failed' },
-        }),
+        detail(HEAD_A, { status: 'failed' }),
         START_MS + 25_000,
       );
       expect(withMissingHead.changes).toEqual([]);
       const repeatAfterMissing = evaluatePrWatch(
         withMissingHead.next,
-        makeDetail({
-          headSha: HEAD_A,
-          verification: { status: 'failed', headSha: HEAD_A },
-        }),
+        detail(HEAD_A, { status: 'failed', headSha: HEAD_A }),
         START_MS + 26_000,
       );
       expect(repeatAfterMissing.changes).toEqual([]);
@@ -761,13 +758,10 @@ describe('pr-watch-evaluator', () => {
       // New head with matching failed verification re-alerts; blank summary is omitted.
       const newHeadFailed = evaluatePrWatch(
         repeatAfterMissing.next,
-        makeDetail({
-          headSha: HEAD_B,
-          verification: {
-            status: 'failed',
-            headSha: HEAD_B.slice(0, 10),
-            summary: '   ',
-          },
+        detail(HEAD_B, {
+          status: 'failed',
+          headSha: HEAD_B.slice(0, 10),
+          summary: '   ',
         }),
         START_MS + 30_000,
       );
@@ -777,16 +771,14 @@ describe('pr-watch-evaluator', () => {
     });
 
     it('ignores stale-head verification failures and baselines pre-existing failures silently', () => {
+      const oldFailure = {
+        status: 'failed',
+        headSha: HEAD_A,
+        summary: 'old failure',
+      };
       const first = evaluatePrWatch(
         makeState(),
-        makeDetail({
-          headSha: HEAD_A,
-          verification: {
-            status: 'failed',
-            headSha: HEAD_A,
-            summary: 'old failure',
-          },
-        }),
+        detail(HEAD_A, oldFailure),
         START_MS,
       );
       expect(first.changes).toEqual([]);
@@ -795,14 +787,7 @@ describe('pr-watch-evaluator', () => {
       // Re-reading the baselined failure on the same head stays silent.
       const second = evaluatePrWatch(
         first.next,
-        makeDetail({
-          headSha: HEAD_A,
-          verification: {
-            status: 'failed',
-            headSha: HEAD_A,
-            summary: 'old failure',
-          },
-        }),
+        detail(HEAD_A, oldFailure),
         START_MS + 5_000,
       );
       expect(second.changes).toEqual([]);
@@ -810,13 +795,10 @@ describe('pr-watch-evaluator', () => {
       // Stale verification pointing at HEAD_A after moving to HEAD_B is ignored.
       const stale = evaluatePrWatch(
         second.next,
-        makeDetail({
-          headSha: HEAD_B,
-          verification: {
-            status: 'failed',
-            headSha: HEAD_A,
-            summary: 'stale failure',
-          },
+        detail(HEAD_B, {
+          status: 'failed',
+          headSha: HEAD_A,
+          summary: 'stale failure',
         }),
         START_MS + 10_000,
       );
@@ -825,15 +807,10 @@ describe('pr-watch-evaluator', () => {
     });
 
     it('does not re-alert when the same head reruns and fails verification again', () => {
+      const failedSameHead = { status: 'failed', headSha: HEAD_A };
       const first = evaluatePrWatch(
-        createPrWatchEvalState({
-          startedAt: START_ISO,
-          checksPendingAtStart: true,
-        }),
-        makeDetail({
-          headSha: HEAD_A,
-          verification: { status: 'failed', headSha: HEAD_A },
-        }),
+        startState(),
+        detail(HEAD_A, failedSameHead),
         START_MS,
       );
       expect(first.changes).toEqual([
@@ -843,10 +820,7 @@ describe('pr-watch-evaluator', () => {
 
       const rerunning = evaluatePrWatch(
         first.next,
-        makeDetail({
-          headSha: HEAD_A,
-          verification: { status: 'running', headSha: HEAD_A },
-        }),
+        detail(HEAD_A, { status: 'running', headSha: HEAD_A }),
         START_MS + 10_000,
       );
       expect(rerunning.changes).toEqual([]);
@@ -854,10 +828,7 @@ describe('pr-watch-evaluator', () => {
 
       const failedAgain = evaluatePrWatch(
         rerunning.next,
-        makeDetail({
-          headSha: HEAD_A,
-          verification: { status: 'failed', headSha: HEAD_A },
-        }),
+        detail(HEAD_A, failedSameHead),
         START_MS + 20_000,
       );
       expect(failedAgain.changes).toEqual([]);
@@ -866,10 +837,7 @@ describe('pr-watch-evaluator', () => {
       // A new head still alerts once with the new head SHA.
       const newHead = evaluatePrWatch(
         failedAgain.next,
-        makeDetail({
-          headSha: HEAD_B,
-          verification: { status: 'failed', headSha: HEAD_B },
-        }),
+        detail(HEAD_B, { status: 'failed', headSha: HEAD_B }),
         START_MS + 30_000,
       );
       expect(newHead.changes).toEqual([
@@ -878,19 +846,14 @@ describe('pr-watch-evaluator', () => {
     });
 
     it('preserves verification baseline across endedWatch inheritance and emits on checksPendingAtStart', () => {
+      const firstRead = {
+        status: 'failed',
+        headSha: HEAD_A,
+        summary: 'first-read sandbox fail',
+      };
       const first = evaluatePrWatch(
-        createPrWatchEvalState({
-          startedAt: START_ISO,
-          checksPendingAtStart: true,
-        }),
-        makeDetail({
-          headSha: HEAD_A,
-          verification: {
-            status: 'failed',
-            headSha: HEAD_A,
-            summary: 'first-read sandbox fail',
-          },
-        }),
+        startState(),
+        detail(HEAD_A, firstRead),
         START_MS + 5_000,
       );
       expect(first.changes).toEqual([
@@ -912,14 +875,7 @@ describe('pr-watch-evaluator', () => {
       });
       const afterReopen = evaluatePrWatch(
         reopened,
-        makeDetail({
-          headSha: HEAD_A,
-          verification: {
-            status: 'failed',
-            headSha: HEAD_A,
-            summary: 'first-read sandbox fail',
-          },
-        }),
+        detail(HEAD_A, firstRead),
         START_MS + 25_000,
       );
       expect(afterReopen.changes).toEqual([]);
