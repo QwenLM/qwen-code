@@ -466,6 +466,7 @@ describe('validateTranscriptRecord', () => {
     microcompaction: true,
     memory_catalog_snapshot: true,
     permission_context_snapshot: true,
+    input_rejected: true,
     slash_command: true,
     session_clear: true,
     ui_telemetry: true,

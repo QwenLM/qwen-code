@@ -123,6 +123,11 @@ export * from './tools/tools.js';
 export * from './tools/mcp-client.js';
 export * from './tools/mcp-stderr-buffer.js';
 export * from './tools/mcp-client-manager.js';
+export {
+  expandMcpEnvString,
+  resolveProjectMcpServerEnvVars,
+  setMcpEnvSourceFilter,
+} from './tools/mcp-env-resolver.js';
 // Shared MCP resource content formatter (used by the `@` injection path and
 // the read_mcp_resource tool).
 export * from './tools/mcp-resource-content.js';
@@ -564,6 +569,7 @@ export * from './services/worktreeSessionService.js';
 export * from './services/worktree-snapshot-service.js';
 export * from './services/session-pr-service.js';
 export * from './services/session-goal-sidecar.js';
+export * from './services/session-followup-sidecar.js';
 export {
   stripTerminalControlSequences,
   stripDisplayControlChars,

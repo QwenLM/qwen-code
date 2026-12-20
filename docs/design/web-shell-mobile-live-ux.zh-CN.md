@@ -27,7 +27,7 @@
   - 欢迎页/独立控制行（`showMobileControlsRow`）始终显示，底栏仅含 `+`、语音与发送（375px 仍富余 `>= 129px`）。
   - 已有会话紧凑单行工具栏（`!showMobileControlsRow`）复用既有工具栏 `ResizeObserver` `useLayoutEffect` 计算 `mobileLiveTriggerFits`（依赖纳入 `core.hasContent`、`voiceActive`、`mobileVoiceActive`、`voiceBridge.liveVoiceSupported` 与 `voiceBridge.liveVoiceActive`）：
     - 在空闲态和通话态均排除并扣除内联 Live 触发按钮宽度（`[data-web-shell-live-inline-trigger]`，`liveInlineSpace`），并在 `isMobile && liveVoiceSupported` 时以右侧其他可见子元素未换行宽度之和作下界，既防止瞬时换行导致误判或双周期抖动，也避免 390px+ 通话挂断瞬间误卸载按钮引起闪烁或失焦；
-    - 当 Live 已启用且 `availableWidth >= Math.ceil(46 + rightGap)` 时，优先预留内联 Live 按钮槽位再将余量交给芯片文字标签展开，避免切换短模型名时把 Live 按钮挤掉；若窄屏（如 375px）未满足常驻槽位但通话中强制挂载触发按钮，则从 `labelBudget` 扣除其激活宽度，防止芯片标签展开撞进通话按钮；Live 未启用时预留为 `0px`，标签展开行为完全不变。在 375px 窄屏或运行带草稿出现停止按钮使 `availableWidth` 不足时，未激活内联按钮自动退回 `+` 菜单顶部。
+    - 当 Live 已启用且 `availableWidth >= Math.ceil(46 + rightGap)` 时，优先预留内联 Live 按钮槽位再将余量交给芯片文字标签展开，避免切换短模型名时把 Live 按钮挤掉；若窄屏（如 360px）未满足常驻槽位但通话中强制挂载触发按钮，则从 `labelBudget` 扣除其激活宽度，防止芯片标签展开撞进通话按钮；Live 未启用时预留为 `0px`，标签展开行为完全不变。在 360px 窄屏或运行带草稿出现停止按钮使 `availableWidth` 不足时，未激活内联按钮自动退回 `+` 菜单顶部。
 - 桌面端（`!isMobile`）布局完全不变。
 
 ### S3：`+` 菜单媒体/文件操作压缩为双列网格（`AddMenu`）
@@ -43,7 +43,7 @@
 
 ## 非目标与约束
 
-- 不在 375px 已有会话底栏或 390px 运行带草稿底栏硬塞常驻 `44px` 按钮，避免换行或跌破触控下限。
+- 不在 360px 已有会话底栏或 390px 运行带草稿底栏硬塞常驻 `44px` 按钮，避免换行或跌破触控下限。
 - 不向会话顶栏或编辑器上方辅助键行（`mobileEditingKeys`）新增 Live 图标。
 - 不改动桌面端输入框工具栏、桌面端 `+` 下拉菜单与桌面端侧栏图标列。
 
@@ -52,5 +52,5 @@
 1. 在 375×667、390×844、430×932 视口下，移动端 `+` 菜单第 1 项为「打开实时语音」且 0px 滚动即完全位于可视区内。
 2. 移动端 `+` 菜单附件/上传项按双列网格渲染，每格实际渲染高度 `>= 44px`（WebKit 容差 `43.5px`）。
 3. `+` 菜单内容纵向溢出时显示底部渐隐遮罩，滚动到底部后自动消失。
-4. 移动端欢迎页在 375px 下直接露出 `>= 44×44px` 内联 Live 按钮且零换行；已有会话在空间充足（如 390px 空闲）时直接露出，在空间不足（如 375px 或运行带草稿出现停止按钮）时自动收起，全程零抖动、零水平溢出。
+4. 移动端欢迎页在 375px 下直接露出 `>= 44×44px` 内联 Live 按钮且零换行；已有会话在空间充足（如两侧边距各 12px 时的 375px 和 390px 空闲状态）时直接露出，在空间不足（如 360px 或运行带草稿出现停止按钮）时自动收起，全程零抖动、零水平溢出。
 5. 手机端主导航在 Live 启用时将 `Live` 排在 `Live monitor` 与 `Channels` 之前，未启用时保持默认位置。

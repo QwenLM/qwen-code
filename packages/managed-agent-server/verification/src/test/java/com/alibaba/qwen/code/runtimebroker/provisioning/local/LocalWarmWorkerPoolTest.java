@@ -1,0 +1,601 @@
+package com.alibaba.qwen.code.runtimebroker.provisioning.local;
+
+import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+class LocalWarmWorkerPoolTest {
+    private static final String DIGEST = "sha256:" + "a".repeat(64);
+
+    @TempDir
+    Path temporary;
+
+    @Test
+    void validatesStandbySignalContract() {
+        assertTrue(LocalWarmWorkerPool.isValidStandbySignal(
+                "{\"type\":\"standby\",\"version\":1}".getBytes(StandardCharsets.UTF_8)));
+        assertFalse(LocalWarmWorkerPool.isValidStandbySignal(null));
+        assertFalse(LocalWarmWorkerPool.isValidStandbySignal(new byte[0]));
+        assertFalse(LocalWarmWorkerPool.isValidStandbySignal(
+                "{\"type\":\"ready\",\"version\":1}".getBytes(StandardCharsets.UTF_8)));
+        assertFalse(LocalWarmWorkerPool.isValidStandbySignal(
+                "{\"type\":\"standby\",\"version\":2}".getBytes(StandardCharsets.UTF_8)));
+        assertFalse(LocalWarmWorkerPool.isValidStandbySignal(
+                "{\"type\":\"standby\",\"version\":1,\"extra\":true}".getBytes(StandardCharsets.UTF_8)));
+        assertFalse(LocalWarmWorkerPool.isValidStandbySignal(
+                "{\"type\":\"standby\",\"version\":1.5}".getBytes(StandardCharsets.UTF_8)));
+        assertFalse(LocalWarmWorkerPool.isValidStandbySignal(
+                "not-json".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void rejectsInvalidPoolParameters() {
+        var factory = (java.util.function.Supplier<ProcessBuilder>) () -> new ProcessBuilder("node");
+        assertThrows(NullPointerException.class, () -> new LocalWarmWorkerPool(null, 1));
+        assertThrows(IllegalArgumentException.class, () -> new LocalWarmWorkerPool(factory, 0));
+        assertThrows(IllegalArgumentException.class, () -> new LocalWarmWorkerPool(factory, -1));
+        assertThrows(IllegalArgumentException.class,
+                () -> new LocalWarmWorkerPool(factory, LocalWarmWorkerPool.MAX_POOL_SIZE + 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> new LocalWarmWorkerPool(factory, 1, Duration.ZERO, Duration.ofSeconds(5)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new LocalWarmWorkerPool(factory, 1, Duration.ofSeconds(5), Duration.ZERO));
+    }
+
+    @Test
+    void preWarmsBorrowsSingleUseWorkersAndReplenishesAsynchronously() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path script = writeStandbyFakeWorker(temporary.resolve("standby-worker.mjs"));
+        Set<Long> before = childPids();
+        try (LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
+                () -> new ProcessBuilder("node", script.toString())
+                        .directory(temporary.toFile())
+                        .redirectError(ProcessBuilder.Redirect.DISCARD),
+                2)) {
+            assertEquals(2, pool.targetSize());
+            await().atMost(15, TimeUnit.SECONDS).until(() -> pool.readyCount() == 2);
+
+            Set<Long> borrowedPids = new HashSet<>();
+            List<Process> borrowed = new ArrayList<>();
+            try {
+                for (int i = 0; i < 3; i++) {
+                    await().atMost(15, TimeUnit.SECONDS).until(() -> pool.readyCount() >= 1);
+                    Process worker = pool.acquire();
+                    assertNotNull(worker, "warm worker should be immediately available");
+                    assertTrue(worker.isAlive());
+                    assertTrue(borrowedPids.add(worker.pid()),
+                            "each borrowed worker must be a distinct single-use process");
+                    borrowed.add(worker);
+                }
+                // Replenishment brings the pool back up to 2 ready standby workers.
+                await().atMost(15, TimeUnit.SECONDS).until(() -> pool.readyCount() == 2);
+            } finally {
+                for (Process worker : borrowed) {
+                    worker.getOutputStream().close();
+                    if (!worker.waitFor(5, TimeUnit.SECONDS)) {
+                        worker.destroyForcibly();
+                        worker.waitFor(2, TimeUnit.SECONDS);
+                    }
+                }
+            }
+        }
+        assertNoNewChildren(before);
+    }
+
+    @Test
+    void evictsDeadWorkerOnAcquireAndReplenishes() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path script = writeStandbyFakeWorker(temporary.resolve("standby-dead.mjs"));
+        Set<Long> before = childPids();
+        try (LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
+                () -> new ProcessBuilder("node", script.toString())
+                        .directory(temporary.toFile())
+                        .redirectError(ProcessBuilder.Redirect.DISCARD),
+                1, Duration.ofMinutes(5), Duration.ofSeconds(15))) {
+            await().atMost(15, TimeUnit.SECONDS).until(() -> pool.readyCount() == 1);
+
+            ProcessHandle deadTarget = ProcessHandle.current().children()
+                    .filter(child -> !before.contains(child.pid()))
+                    .findFirst().orElseThrow();
+            long deadPid = deadTarget.pid();
+            deadTarget.destroyForcibly();
+            deadTarget.onExit().get(5, TimeUnit.SECONDS);
+
+            // Dead process must never be returned; acquire falls back to null and triggers refill.
+            assertNull(pool.acquire());
+            await().atMost(15, TimeUnit.SECONDS).until(() -> pool.readyCount() == 1);
+
+            Process fresh = pool.acquire();
+            assertNotNull(fresh);
+            try {
+                assertTrue(fresh.isAlive());
+                assertNotEquals(deadPid, fresh.pid());
+            } finally {
+                fresh.getOutputStream().close();
+                if (!fresh.waitFor(5, TimeUnit.SECONDS)) {
+                    fresh.destroyForcibly();
+                    fresh.waitFor(2, TimeUnit.SECONDS);
+                }
+            }
+        }
+        assertNoNewChildren(before);
+    }
+
+    @Test
+    void evictsExpiredWorkerByTtlOnAcquireAndReaper() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path script = writeStandbyFakeWorker(temporary.resolve("standby-ttl.mjs"));
+        AtomicLong clock = new AtomicLong(1_000_000_000L);
+        Set<Long> before = childPids();
+        try (LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
+                () -> new ProcessBuilder("node", script.toString())
+                        .directory(temporary.toFile())
+                        .redirectError(ProcessBuilder.Redirect.DISCARD),
+                1, Duration.ofSeconds(10), Duration.ofSeconds(15), clock::get)) {
+            await().atMost(15, TimeUnit.SECONDS).until(() -> pool.readyCount() == 1);
+            ProcessHandle first = ProcessHandle.current().children()
+                    .filter(child -> !before.contains(child.pid()))
+                    .findFirst().orElseThrow();
+            long firstPid = first.pid();
+
+            // Advance monotonic clock past idleTtl (10s) -> acquire evicts & kills old worker.
+            clock.addAndGet(Duration.ofSeconds(11).toNanos());
+            assertNull(pool.acquire());
+            await().atMost(10, TimeUnit.SECONDS).until(() -> !first.isAlive());
+            await().atMost(15, TimeUnit.SECONDS).until(() -> pool.readyCount() == 1);
+
+            Process replacement = pool.acquire();
+            assertNotNull(replacement);
+            try {
+                assertTrue(replacement.isAlive());
+                assertNotEquals(firstPid, replacement.pid());
+            } finally {
+                replacement.getOutputStream().close();
+                if (!replacement.waitFor(5, TimeUnit.SECONDS)) {
+                    replacement.destroyForcibly();
+                    replacement.waitFor(2, TimeUnit.SECONDS);
+                }
+            }
+        }
+        assertNoNewChildren(before);
+
+        // Also verify background periodic reaper rotates expired idle workers without acquire().
+        try (LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
+                () -> new ProcessBuilder("node", script.toString())
+                        .directory(temporary.toFile())
+                        .redirectError(ProcessBuilder.Redirect.DISCARD),
+                1, Duration.ofMillis(200), Duration.ofSeconds(15))) {
+            await().atMost(15, TimeUnit.SECONDS).until(() -> pool.readyCount() == 1);
+            ProcessHandle initial = ProcessHandle.current().children()
+                    .filter(child -> !before.contains(child.pid()))
+                    .findFirst().orElseThrow();
+            await().atMost(10, TimeUnit.SECONDS).until(() -> !initial.isAlive());
+        }
+        assertNoNewChildren(before);
+    }
+
+    @Test
+    void stripsControlPlaneEnvironmentFromStandbyWorkers() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path envDump = temporary.resolve("standby-env.json");
+        Path script = temporary.resolve("env-probe.mjs");
+        Files.writeString(script, """
+                import { writeFileSync } from 'node:fs';
+                import process from 'node:process';
+                writeFileSync(%s, JSON.stringify({
+                  secret: process.env.QWEN_MANAGED_AGENT_SECRET ?? null,
+                  db: process.env.SPRING_DATASOURCE_PASSWORD ?? null,
+                  safe: process.env.SAFE_STANDBY_MARKER ?? null,
+                }));
+                process.stdout.write('{"type":"standby","version":1}\\n');
+                process.stdin.resume();
+                process.stdin.once('end', () => process.exit(0));
+                process.once('SIGTERM', () => process.exit(0));
+                """.formatted(jsonString(envDump.toString())));
+        Set<Long> before = childPids();
+        try (LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
+                () -> {
+                    ProcessBuilder builder = new ProcessBuilder("node", script.toString())
+                            .directory(temporary.toFile())
+                            .redirectError(ProcessBuilder.Redirect.DISCARD);
+                    builder.environment().put("QWEN_MANAGED_AGENT_SECRET", "top-secret");
+                    builder.environment().put("SPRING_DATASOURCE_PASSWORD", "db-secret");
+                    builder.environment().put("SAFE_STANDBY_MARKER", "allowed-value");
+                    return builder;
+                },
+                1)) {
+            await().atMost(15, TimeUnit.SECONDS).until(() -> pool.readyCount() == 1);
+            String captured = Files.readString(envDump);
+            assertTrue(captured.contains("\"secret\":null"), captured);
+            assertTrue(captured.contains("\"db\":null"), captured);
+            assertTrue(captured.contains("\"safe\":\"allowed-value\""), captured);
+        }
+        assertNoNewChildren(before);
+    }
+
+    @Test
+    void closeReapsBothReadyAndInFlightSpawningWorkersWithZeroOrphans() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path slowScript = temporary.resolve("slow-standby.mjs");
+        Files.writeString(slowScript, """
+                import process from 'node:process';
+                import { setTimeout } from 'node:timers';
+                // Stay in spawning phase well past close() so close must kill in-flight children too.
+                setTimeout(() => process.stdout.write('{"type":"standby","version":1}\\n'), 20_000);
+                process.stdin.resume();
+                process.once('SIGTERM', () => process.exit(0));
+                """);
+        Set<Long> before = childPids();
+        try (LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
+                () -> new ProcessBuilder("node", slowScript.toString())
+                        .directory(temporary.toFile())
+                        .redirectError(ProcessBuilder.Redirect.DISCARD),
+                3, Duration.ofMinutes(5), Duration.ofSeconds(30))) {
+            await().atMost(10, TimeUnit.SECONDS).until(() ->
+                    ProcessHandle.current().children()
+                            .filter(child -> !before.contains(child.pid()))
+                            .count() >= 1);
+        }
+        assertNoNewChildren(before);
+    }
+
+    @Test
+    void rejectsHungStandbyWorkerOnTimeoutWithoutEnteringPool() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path hungScript = temporary.resolve("hung-standby.mjs");
+        Files.writeString(hungScript, """
+                import process from 'node:process';
+                import { setTimeout } from 'node:timers';
+                setTimeout(() => {}, 60_000);
+                """);
+        Set<Long> before = childPids();
+        try (LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
+                () -> new ProcessBuilder("node", hungScript.toString())
+                        .directory(temporary.toFile())
+                        .redirectError(ProcessBuilder.Redirect.DISCARD),
+                1, Duration.ofMinutes(5), Duration.ofMillis(300))) {
+            // Wait long enough for the 300ms standby timeout to kill the hung worker.
+            await().atMost(5, TimeUnit.SECONDS).pollDelay(Duration.ofMillis(400)).until(() ->
+                    ProcessHandle.current().children()
+                            .noneMatch(child -> !before.contains(child.pid())));
+            assertEquals(0, pool.readyCount());
+            assertNull(pool.acquire());
+        }
+        assertNoNewChildren(before);
+    }
+
+    @Test
+    void provisionerUsesWarmWorkerWhenAvailableAndFallsBackToColdStartWhenEmpty() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path script = writeStandbyFakeWorker(temporary.resolve("standby-provisioner.mjs"));
+        RuntimeScope scope = new RuntimeScope("tenant-warm", "workspace-warm", "1",
+                temporary.toString(), DIGEST, "workspace");
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                scope, null, RuntimeProviderKinds.LOCAL_PROCESS);
+        Set<Long> before = childPids();
+        try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
+                List.of("node", script.toString()),
+                temporary,
+                new HttpRuntimeTransport()).withWarmPoolSize(1)) {
+            await().atMost(15, TimeUnit.SECONDS).until(() -> provisioner.warmPoolReadyCount() == 1);
+            Set<Long> standbyPids = ProcessHandle.current().children()
+                    .filter(child -> !before.contains(child.pid()))
+                    .map(ProcessHandle::pid)
+                    .collect(Collectors.toSet());
+            assertEquals(1, standbyPids.size());
+            long standbyPid = standbyPids.iterator().next();
+
+            // 1st provision must borrow the exact pre-warmed standby PID.
+            RuntimeLease warmLease = provisioner.provision(request, RuntimeProvisionSeed.create("b1", 1))
+                    .toCompletableFuture().get(30, TimeUnit.SECONDS);
+            assertNotNull(warmLease);
+            assertTrue(provisioner.isUsable(warmLease));
+            assertTrue(ProcessHandle.of(standbyPid).map(ProcessHandle::isAlive).orElse(false),
+                    "pre-warmed standby process must stay alive under the borrowed lease");
+
+            // Releasing warmLease must terminate that exact standbyPid (proving it was borrowed, not cold-started).
+            provisioner.release(request, warmLease).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            await().atMost(10, TimeUnit.SECONDS).until(() ->
+                    ProcessHandle.of(standbyPid).map(handle -> !handle.isAlive()).orElse(true));
+
+            // Calling withWarmPoolSize(0) tears down the active warm pool cleanly.
+            provisioner.withWarmPoolSize(0);
+            assertEquals(0, provisioner.warmPoolReadyCount());
+            assertNoNewChildren(before);
+        }
+        assertNoNewChildren(before);
+
+        // Deterministically prove empty-pool fallback: a non-standby worker never fills the pool
+        // (standby remains empty), yet provision() immediately falls back to cold start and succeeds.
+        Path coldOnlyScript = Path.of("src/test/resources/fake-attestation-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(coldOnlyScript));
+        try (LocalProcessRuntimeProvisioner fallbackProvisioner = new LocalProcessRuntimeProvisioner(
+                List.of("node", coldOnlyScript.toString()),
+                temporary,
+                new HttpRuntimeTransport()).withWarmPoolSize(1)) {
+            assertEquals(0, fallbackProvisioner.warmPoolReadyCount());
+            RuntimeLease fallbackLease = fallbackProvisioner
+                    .provision(request, RuntimeProvisionSeed.create("b-fallback", 1))
+                    .toCompletableFuture().get(30, TimeUnit.SECONDS);
+            assertNotNull(fallbackLease);
+            assertTrue(fallbackProvisioner.isUsable(fallbackLease));
+            fallbackProvisioner.release(request, fallbackLease).toCompletableFuture().get(10, TimeUnit.SECONDS);
+        }
+        assertNoNewChildren(before);
+    }
+
+    @DisabledOnOs(OS.WINDOWS)
+    @Test
+    void durableProvisionerExplicitlyBypassesWarmPool() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path script = Path.of("src/test/resources/fake-attestation-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+        Path stateDir = temporary.resolve("durable-state");
+        Files.createDirectories(stateDir);
+        Files.setPosixFilePermissions(stateDir, PosixFilePermissions.fromString("rwx------"));
+        LocalRuntimeStore store = new LocalRuntimeStore(stateDir.toRealPath(),
+                DurableLocalProcessRuntimeProvisionerTest.HOST);
+        RuntimeScope scope = new RuntimeScope("tenant-d", "workspace-d", "1",
+                temporary.toString(), DIGEST, "workspace");
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                scope, null, RuntimeProviderKinds.LOCAL_PROCESS);
+        RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("durable-b1", 1);
+        Set<Long> before = childPids();
+        try (LocalProcessRuntimeProvisioner durable = new LocalProcessRuntimeProvisioner(
+                List.of("node", script.toString()),
+                stateDir,
+                new HttpRuntimeTransport(),
+                null,
+                store).withWarmPoolSize(2)) {
+            // Durable mode must never spin up idle standby processes.
+            assertEquals(0, durable.warmPoolReadyCount());
+            assertEquals(before, childPids());
+
+            durable.ensureResource(request, seed, null).toCompletableFuture().get(15, TimeUnit.SECONDS);
+            RuntimeLease lease = durable.provision(request, seed).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            assertNotNull(lease);
+            durable.release(request, lease).toCompletableFuture().get(10, TimeUnit.SECONDS);
+        } finally {
+            ProcessHandle.current().children()
+                    .filter(child -> !before.contains(child.pid()))
+                    .forEach(ProcessHandle::destroyForcibly);
+            assertNoNewChildren(before);
+        }
+    }
+
+    @Test
+    void factoryWiresWarmPoolOnlyForNonDurableLocalProcess() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path bundle = locateBundledCli();
+        assumeTrue(bundle != null, "dist/cli.js not built; skipping factory warm-pool wiring test");
+        String nodePath = resolveNodeExecutable();
+
+        Path ephemeralState = temporary.resolve("factory-ephemeral");
+        var ephemeralSettings = new com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties();
+        ephemeralSettings.getRuntimeBroker().setDurableLocalProcess(false);
+        ephemeralSettings.getRuntimeBroker().setTrustedLocalRebootRecovery(false);
+        ephemeralSettings.getRuntimeBroker().setLocalWarmPoolSize(1);
+        ephemeralSettings.getRuntimeBroker().setStateDirectory(ephemeralState.toString());
+        ephemeralSettings.getRuntimeBroker().setNodeExecutable(nodePath);
+        ephemeralSettings.getRuntimeBroker().setWorkerEntry(bundle.toString());
+
+        Set<Long> before = childPids();
+        try (var provider = (LocalProcessRuntimeProvisioner) new LocalRuntimeProviderFactory().create(
+                ephemeralSettings, new HttpRuntimeTransport(),
+                com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies.NONE)) {
+            await().atMost(20, TimeUnit.SECONDS).until(() -> provider.warmPoolReadyCount() == 1);
+        }
+        assertNoNewChildren(before);
+    }
+
+    private static String resolveNodeExecutable() throws Exception {
+        Process process = new ProcessBuilder("node", "-p", "process.execPath")
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+        assertTrue(process.waitFor(5, TimeUnit.SECONDS) && process.exitValue() == 0 && !output.isEmpty());
+        return output;
+    }
+
+    @Test
+    void realBundledWorkerWarmPoolSignificantlyBeatsColdStart() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path bundle = locateBundledCli();
+        assumeTrue(bundle != null, "dist/cli.js not built; skipping real-worker latency comparison");
+
+        Path workspace = Files.createDirectories(temporary.resolve("real-ws"));
+        RuntimeScope scope = new RuntimeScope("tenant-bench", "workspace-bench", "1",
+                workspace.toString(), DIGEST, "workspace");
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                scope, null, RuntimeProviderKinds.LOCAL_PROCESS);
+        List<String> command = List.of("node", bundle.toString(), "managed-runtime-worker");
+        int trials = 3;
+        long[] coldMs = new long[trials];
+        long[] warmMs = new long[trials];
+        Set<Long> before = childPids();
+
+        try (LocalProcessRuntimeProvisioner coldProvisioner = new LocalProcessRuntimeProvisioner(
+                command, temporary, new HttpRuntimeTransport())) {
+            for (int i = 0; i < trials; i++) {
+                RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("cold-" + i, i + 1);
+                long startNanos = System.nanoTime();
+                RuntimeLease lease = coldProvisioner.provision(request, seed)
+                        .toCompletableFuture().get(30, TimeUnit.SECONDS);
+                coldMs[i] = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+                assertTrue(coldProvisioner.isUsable(lease));
+                coldProvisioner.release(request, lease).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            }
+        }
+        assertNoNewChildren(before);
+
+        try (LocalProcessRuntimeProvisioner warmProvisioner = new LocalProcessRuntimeProvisioner(
+                command, temporary, new HttpRuntimeTransport()).withWarmPoolSize(trials)) {
+            await().atMost(30, TimeUnit.SECONDS).until(() -> warmProvisioner.warmPoolReadyCount() == trials);
+            for (int i = 0; i < trials; i++) {
+                RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("warm-" + i, i + 1);
+                long startNanos = System.nanoTime();
+                RuntimeLease lease = warmProvisioner.provision(request, seed)
+                        .toCompletableFuture().get(30, TimeUnit.SECONDS);
+                warmMs[i] = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+                assertTrue(warmProvisioner.isUsable(lease));
+                warmProvisioner.release(request, lease).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            }
+        }
+        assertNoNewChildren(before);
+
+        long coldMedian = median(coldMs);
+        long warmMedian = median(warmMs);
+        System.out.printf("LocalWarmWorkerPool real-worker latency: coldMs=%s (median=%dms), warmMs=%s (median=%dms)%n",
+                Arrays.toString(coldMs), coldMedian, Arrays.toString(warmMs), warmMedian);
+        assertTrue(warmMedian < coldMedian,
+                "Expected warm pool median (" + warmMedian + "ms) to beat cold start median (" + coldMedian + "ms)");
+    }
+
+    private static Path locateBundledCli() {
+        for (Path candidate : List.of(
+                Path.of("../../../dist/cli.js"),
+                Path.of("../../dist/cli.js"),
+                Path.of("dist/cli.js"))) {
+            Path normalized = candidate.toAbsolutePath().normalize();
+            if (Files.isRegularFile(normalized)) {
+                return normalized;
+            }
+        }
+        return null;
+    }
+
+    private static long median(long[] samples) {
+        long[] copy = samples.clone();
+        Arrays.sort(copy);
+        return copy[copy.length / 2];
+    }
+
+    private static Path writeStandbyFakeWorker(Path target) throws IOException {
+        Files.writeString(target, """
+                import { Buffer } from 'node:buffer';
+                import { createServer } from 'node:http';
+                import process from 'node:process';
+
+                const standby = process.argv.slice(2).includes('--standby');
+                if (standby) {
+                  process.stdout.write('{"type":"standby","version":1}\\n');
+                }
+                let server;
+                const stop = () => {
+                  if (server) {
+                    server.close(() => process.exit(0));
+                  } else {
+                    process.exit(0);
+                  }
+                };
+                process.once('SIGTERM', stop);
+                process.once('SIGINT', stop);
+
+                const input = await new Promise((resolve, reject) => {
+                  const chunks = [];
+                  process.stdin.on('data', (chunk) => chunks.push(chunk));
+                  process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                  process.stdin.on('error', reject);
+                });
+                if (standby && input.length === 0) {
+                  process.exit(0);
+                }
+                let boot;
+                try {
+                  boot = JSON.parse(input);
+                } catch {
+                  process.exit(1);
+                }
+                server = createServer((request, response) => {
+                  const chunks = [];
+                  request.on('data', (chunk) => chunks.push(chunk));
+                  request.on('end', () => {
+                    if (request.method === 'POST' && request.url.split('?')[0] === '/internal/managed-runtime/v2/attest') {
+                      response.writeHead(200, {
+                        'cache-control': 'no-store',
+                        'content-type': 'application/json',
+                      });
+                      response.end(JSON.stringify({
+                        protocolVersion: 2,
+                        runtimeInstanceId: boot.runtimeInstanceId,
+                        runtimeIncarnation: boot.runtimeIncarnation,
+                        leaseId: boot.leaseId,
+                        epoch: boot.epoch,
+                        provisionRequestId: boot.provisionRequestId,
+                        tenantId: boot.tenantId,
+                        workspaceId: boot.workspaceId,
+                        workspaceGeneration: boot.workspaceGeneration,
+                        workspaceCwd: boot.workspaceCwd,
+                        capabilityDigest: boot.capabilityDigest,
+                        isolationClass: boot.isolationClass,
+                      }));
+                      return;
+                    }
+                    response.writeHead(404, { 'content-type': 'application/json' });
+                    response.end('{}');
+                  });
+                });
+                server.listen(0, '127.0.0.1', () => {
+                  const address = server.address();
+                  process.stdout.write(JSON.stringify({
+                    type: 'ready',
+                    version: 1,
+                    runtimeInstanceId: boot.runtimeInstanceId,
+                    runtimeIncarnation: boot.runtimeIncarnation,
+                    leaseId: boot.leaseId,
+                    epoch: boot.epoch,
+                    url: `http://127.0.0.1:${address.port}`,
+                  }) + '\\n');
+                });
+                """);
+        return target;
+    }
+
+    private static String jsonString(String value) {
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    private static Set<Long> childPids() {
+        return ProcessHandle.current().children()
+                .map(ProcessHandle::pid)
+                .collect(Collectors.toSet());
+    }
+
+    private static void assertNoNewChildren(Set<Long> before) {
+        await().atMost(10, TimeUnit.SECONDS).until(() ->
+                ProcessHandle.current().children()
+                        .noneMatch(child -> !before.contains(child.pid())));
+    }
+}

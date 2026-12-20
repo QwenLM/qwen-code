@@ -93,7 +93,6 @@ export const RU_PART2: Record<
   'timeline.noActivity': 'Нет активности',
   'timeline.sessionTimeline': 'Лента сессии',
   'timeline.outline': 'Оглавление беседы',
-  'turn.failedCalls': (v) => `Неудачных вызовов: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `Ход ${v?.index ?? 0}`,
   'timeline.chapter': 'Глава беседы',
   'timeline.chapterTurns': (v) =>
@@ -343,6 +342,7 @@ export const RU_PART2: Record<
   'common.add': 'добавить',
   'common.cancel': 'отмена',
   'common.close': 'закрыть',
+  'common.done': 'Готово',
   'common.fullscreen': 'На весь экран',
   'common.exitFullscreen': 'Выйти из полноэкранного режима',
   'common.continue': 'продолжить',
@@ -700,11 +700,7 @@ export const RU_PART2: Record<
   'contextUsage.ofUsed': '% от использованных токенов',
   'contextUsage.tokens': 'токены',
   'contextUsage.used': 'Использовано',
-  'contextUsage.accessibleUsage': (v) =>
-    `Использовано ${v?.used} из ${v?.total} ${ruPlural(v?.total, 'токена', 'токенов', 'токенов')}`,
   'contextUsage.viewDetails': 'Подробности',
-  'contextUsage.viewInConversation':
-    'Нажмите, чтобы открыть разбивку в разговоре.',
   'daemon.title': 'Статус daemon',
   'daemon.connection.title': 'Подключения',
   'daemon.connection.target': 'Текущая цель',

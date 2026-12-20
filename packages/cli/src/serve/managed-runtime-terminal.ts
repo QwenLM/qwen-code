@@ -55,6 +55,7 @@ export const TERMINAL_RELEASE_EXIT_CODE = 143;
 
 const MAX_SELECTOR_LENGTH = 256;
 const COMMAND_START_WINDOW_MS = 60_000;
+const COMMAND_CLOCK_SKEW_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 45_000;
 const COMMAND_PREVIEW_CHARS = 8192;
 
@@ -180,7 +181,7 @@ export class ManagedRuntimeTerminals {
       cancellation.aborted ||
       deadline === undefined ||
       deadline <= Date.now() ||
-      deadline > Date.now() + COMMAND_START_WINDOW_MS + 5_000 ||
+      deadline > Date.now() + COMMAND_START_WINDOW_MS + COMMAND_CLOCK_SKEW_MS ||
       this.commands.has(id) ||
       [...this.commands.values()].some(
         (state) => state.owner === owner && state.exitCode === undefined,
@@ -451,7 +452,8 @@ export class ManagedRuntimeTerminals {
         if (
           !command &&
           deadline > Date.now() &&
-          deadline <= Date.now() + COMMAND_START_WINDOW_MS + 5_000
+          deadline <=
+            Date.now() + COMMAND_START_WINDOW_MS + COMMAND_CLOCK_SKEW_MS
         ) {
           command = { owner: selector, exitCode: TERMINAL_RELEASE_EXIT_CODE };
           this.commands.set(terminalId, command);

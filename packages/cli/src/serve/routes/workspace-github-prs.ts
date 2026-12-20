@@ -223,7 +223,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     /** Maximum cached `(workspace, query)` entries before oldest-entry eviction. */
     maxCacheEntries?: number;
   },
-): void {
+): { invalidatePrsCache: (cwd: string) => void } {
   const ttlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
   const maxCacheEntries = Math.max(
     1,
@@ -958,4 +958,6 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       deps.sendBridgeError(res, err, { route });
     }
   });
+
+  return { invalidatePrsCache };
 }

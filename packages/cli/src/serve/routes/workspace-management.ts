@@ -8,7 +8,7 @@ import {
   readWorkspaceActivity,
   type WorkspaceRemovalActivity,
 } from '../workspace-activity.js';
-import { prepareSshWorkspace } from '../ssh-workspace-store.js';
+import { prepareSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import { readdir, stat } from 'node:fs/promises';
 import {
   translateAndCheckAbsoluteWorkspacePath,

@@ -16,12 +16,20 @@ import {
   fetchGitHubPullRequestViewsBatch,
   GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE,
   GITHUB_PR_VIEW_BATCH_SIZE,
+  GITHUB_PR_WATCH_FINGERPRINT_BATCH_SIZE,
   isGitHubRateLimitMessage,
+  mergeWorkflowRunSupplements,
   pullRequestViewUrl,
   sanitizeBoundedText,
   type FetchGitHubPullRequestCommentActivityResult,
   type FetchGitHubPullRequestViewResult,
+  type FetchGitHubPullRequestWatchFingerprintResult,
+  type fetchGitHubPullRequestWatchFingerprintsBatch,
+  type fetchGitHubWorkflowRunSupplements,
+  type GitHubPullRequestCheckEntry,
+  type GitHubPullRequestMergeQueueRemoval,
   type GitHubPullRequestView,
+  type GitHubPullRequestWatchFingerprint,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import {
   SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
@@ -31,6 +39,7 @@ import {
   type SessionPrCommentActivity,
   type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
+  type SessionPrVerification,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import { scanWorkspaceBindings } from '../routes/session-pr-bindings.js';
@@ -49,11 +58,20 @@ import {
   prWatchFilePath,
   readPrWatchState,
   writePrWatchState,
+  PR_TRANSITION_TYPES,
   type PrTransitionType,
   type PrWatchIdentity,
   type PrWatchPendingEntry,
   type PrWatchState,
+  type PrWatchStoredFingerprint,
 } from './pr-watch-store.js';
+import {
+  PR_WATCH_NO_CHECKS_MS,
+  createPrWatchEvalState,
+  evaluatePrWatch,
+  type PrWatchCheckEntry,
+  type PrWatchEvalState,
+} from './pr-watch-evaluator.js';
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
 import {
   classifyCiChecks,
@@ -62,6 +80,15 @@ import {
   type ObservedUnresolvedThreads,
   type ThreadFreshnessOptions,
 } from './pr-watch-signal-filter.js';
+import type {
+  AutofixWatchLookupCache,
+  PrWatchSelfCommentContext,
+} from './pr-watch-autofix-mutex.js';
+import {
+  appendDeduplicatedPendingEntries,
+  applyReviewAndCommentTransitions,
+  detectReviewAndCommentTransitions,
+} from './pr-watch-review-transitions.js';
 import { pullRequestKey } from './session-pr-url.js';
 
 export {
@@ -151,6 +178,11 @@ export interface PrWatchObservation {
   approvedBy?: string[];
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
+  recentComments?: readonly SessionPrCommentActivity[];
+  selfLogins?: readonly string[];
+  selfCommentIds?: ReadonlySet<string>;
+  /** Undefined means the comment query did not run or failed; null means none. */
+  verification?: SessionPrVerification | null;
   /** Undefined means the thread query did not run or failed; 0 clears the count. */
   unresolvedReviewThreads?: number;
   /** True when unresolvedReviewThreads > 0 and earlier threads were outside the query window. */
@@ -162,6 +194,22 @@ export interface PrWatchObservation {
   pendingChecks?: string[];
   /** Total distinct pending entries when greater than the capped list. */
   pendingChecksTotal?: number;
+  /** Rollup names awaiting maintainer approval (`ACTION_REQUIRED`). */
+  awaitingApprovalChecks?: string[];
+  /** Total distinct approval-gated entries when greater than the capped list. */
+  awaitingApprovalChecksTotal?: number;
+  /** Normalized per-check entries feeding the pure watch evaluator. */
+  checkEntries?: readonly PrWatchCheckEntry[];
+  /** Latest merge-queue removal event (`null` = queried and empty; `undefined` = not queried). */
+  mergeQueueRemoval?: GitHubPullRequestMergeQueueRemoval | null;
+  /** True when the host reliably reports checks (enables 15m `no_checks`). */
+  checksAlwaysReport?: boolean;
+  /**
+   * True for a partial listing observation (state/head/check aggregate only).
+   * The pure evaluator needs per-check detail and must not advance its state
+   * from a partial sample.
+   */
+  partial?: boolean;
   /**
    * Verified single GitHub Actions failure identity (including real
    * `runAttempt`) for cross-source deduplication of a new `ci_failure` edge.
@@ -182,6 +230,19 @@ export interface PrWatchViewFailureStreak {
   warned: boolean;
   lastSeenAt?: number;
   nextRetryAt?: number;
+  /** Credential scope (rate-limit domain) the streak belongs to. */
+  scope?: string;
+  /** Independent per-credential-scope streaks so one token's success or failure
+   * never clears or overwrites another credential scope's backoff. */
+  byScope?: Record<
+    string,
+    {
+      count: number;
+      warned: boolean;
+      lastSeenAt?: number;
+      nextRetryAt?: number;
+    }
+  >;
 }
 
 const PR_WATCH_VIEW_FAILURE_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -261,10 +322,16 @@ export interface DetectedPrTransition {
   key: string;
   summary: string;
   detectedAt: string;
-  /** The new head, for `head_change` only (delivery's self-push judgement). */
+  /** The new head, for `head_change` (or review transitions). */
   headSha?: string;
   /** Verified single-failure Actions identity, for `ci_failure` only. */
   ciFailure?: PrWatchPendingEntry['ciFailure'];
+  /** Sanitized actor login for `%sender%` rendering (e.g. `new_comment`). */
+  sender?: string;
+  /** Stable comment node ID for comment-triggered transitions. */
+  commentId?: string;
+  /** ISO-8601 creation timestamp for comment-triggered transitions. */
+  commentCreatedAt?: string;
 }
 
 export interface PrWatchDetection {
@@ -304,6 +371,10 @@ const PR_WATCH_SUMMARY_COPY: Readonly<
       ciFailing(names: readonly string[]): string;
       mergeConflict(): string;
       stateChange(state: 'merged' | 'closed'): string;
+      checksPassed(count: number, required: boolean): string;
+      checksAwaitingApproval(names: readonly string[]): string;
+      noChecks(): string;
+      mergeQueueRemoved(reason: string | null): string;
     }
   >
 > = {
@@ -313,6 +384,19 @@ const PR_WATCH_SUMMARY_COPY: Readonly<
       names.length > 0 ? `CI failing: ${names.join(', ')}` : 'CI failing',
     mergeConflict: () => 'merge conflict detected',
     stateChange: (state) => `PR ${state}`,
+    checksPassed: (count, required) =>
+      required
+        ? `required checks passed (${count})`
+        : `all checks passed (${count})`,
+    checksAwaitingApproval: (names) =>
+      names.length > 0
+        ? `workflow awaiting approval: ${names.join(', ')}`
+        : 'workflow awaiting approval',
+    noChecks: () => 'no checks reported after 15 minutes',
+    mergeQueueRemoved: (reason) =>
+      reason
+        ? `removed from merge queue (${reason})`
+        : 'removed from merge queue',
   },
   zh: {
     headChange: (prev, next) => `head 变更 ${prev} → ${next}`,
@@ -320,8 +404,126 @@ const PR_WATCH_SUMMARY_COPY: Readonly<
       names.length > 0 ? `CI 失败：${names.join(', ')}` : 'CI 失败',
     mergeConflict: () => '检测到合并冲突',
     stateChange: (state) => (state === 'merged' ? 'PR 已合并' : 'PR 已关闭'),
+    checksPassed: (count, required) =>
+      required
+        ? `必过检查已全部通过（${count}）`
+        : `全部检查已通过（${count}）`,
+    checksAwaitingApproval: (names) =>
+      names.length > 0
+        ? `工作流等待维护者审批：${names.join(', ')}`
+        : '工作流等待维护者审批',
+    noChecks: () => '15 分钟内未收到任何检查上报',
+    mergeQueueRemoved: (reason) =>
+      reason ? `已从合并队列移出（${reason}）` : '已从合并队列移出',
   },
 };
+
+function sanitizeEvalCheckName(raw: string): string {
+  return sanitizeBoundedText(
+    raw,
+    SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+  );
+}
+
+function sanitizeEvalUrl(raw: string | null | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = sanitizeBoundedText(
+    raw,
+    SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+  );
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function synthesizeCheckEntries(
+  observation: PrWatchObservation,
+): PrWatchCheckEntry[] {
+  if (observation.checkEntries !== undefined) {
+    const out: PrWatchCheckEntry[] = [];
+    for (const entry of observation.checkEntries) {
+      const name = sanitizeEvalCheckName(entry.name);
+      if (!name) continue;
+      const url = sanitizeEvalUrl(entry.url);
+      out.push({
+        name,
+        status: entry.status,
+        ...(entry.required !== undefined ? { required: entry.required } : {}),
+        ...(url !== undefined ? { url } : {}),
+        ...(entry.placeholder ? { placeholder: true } : {}),
+      });
+    }
+    return out;
+  }
+  const out: PrWatchCheckEntry[] = [];
+  for (const raw of observation.failingChecks ?? []) {
+    const name = sanitizeEvalCheckName(raw);
+    if (name) out.push({ name, status: 'failure' });
+  }
+  for (const raw of observation.awaitingApprovalChecks ?? []) {
+    const name = sanitizeEvalCheckName(raw);
+    if (name) out.push({ name, status: 'action-required' });
+  }
+  for (const raw of observation.pendingChecks ?? []) {
+    const name = sanitizeEvalCheckName(raw);
+    if (name) out.push({ name, status: 'pending' });
+  }
+  if (out.length === 0) {
+    if (observation.checks === 'passing') {
+      out.push({ name: 'checks', status: 'success' });
+    } else if (observation.checks === 'failing') {
+      out.push({ name: 'checks', status: 'failure' });
+    } else if (observation.checks === 'pending') {
+      out.push({ name: 'checks', status: 'pending' });
+    }
+  }
+  return out;
+}
+
+function seedEvalStateFromPrevious(
+  previous: PrWatchState | undefined,
+  detectedAt: string,
+  nextState?: PrWatchState['state'],
+): PrWatchEvalState {
+  if (
+    previous !== undefined &&
+    (previous.state === 'closed' || previous.state === 'merged') &&
+    nextState === 'open'
+  ) {
+    return createPrWatchEvalState({
+      startedAt: detectedAt,
+      ...(previous.headSha !== undefined ? { headSha: previous.headSha } : {}),
+      endedWatch: previous.endedWatch ?? previous.evalState,
+    });
+  }
+  if (previous?.evalState !== undefined) {
+    return previous.evalState;
+  }
+  if (previous !== undefined && previous.headSha !== undefined) {
+    // Legacy state file written before `evalState` existed: seed as already
+    // baselined (`passedChecks: []`, `checksAwaitedSince: null`) so upgrading
+    // does not retroactively fire `checks_passed` or `no_checks`.
+    return {
+      startedAt: previous.observedAt ?? detectedAt,
+      headSha: previous.headSha,
+      failedChecks: [...(previous.failingChecks ?? [])],
+      passed: previous.checks === 'passing',
+      passedChecks: [],
+      ...(previous.awaitingApprovalChecks &&
+      previous.awaitingApprovalChecks.length > 0
+        ? {
+            awaitingApproval: [...previous.awaitingApprovalChecks],
+            approvalAnnounced: true,
+          }
+        : {}),
+      checksPending: previous.checks === 'pending',
+      checksAwaitedSince: null,
+      conflicting: previous.mergeable === 'conflicting',
+    };
+  }
+  return createPrWatchEvalState({
+    startedAt: detectedAt,
+    ...(previous?.endedWatch ? { endedWatch: previous.endedWatch } : {}),
+  });
+}
 
 function transitionKey(
   identity: PrWatchIdentity,
@@ -369,9 +571,25 @@ export function detectPrTransitions(
   const summaryCopy = PR_WATCH_SUMMARY_COPY[language ?? 'en'];
   const transitions: DetectedPrTransition[] = [];
   const prevHead = previous?.headSha;
-  // Once a file has a headSha it is baselined; a slim-only file (state and
-  // observedAt only) initialises silently on its first full view.
-  const baselined = previous !== undefined && prevHead !== undefined;
+  // A headSha alone is a registration seed: it can detect a new head, but
+  // "failing"/"conflicting" need a prior full observation to be an edge.
+  const primed = previous !== undefined && prevHead !== undefined;
+  const baselined = primed && previous?.observedAt !== undefined;
+
+  if (primed && prevHead !== observation.headSha) {
+    transitions.push({
+      type: 'head_change',
+      key: transitionKey(
+        identity,
+        'head_change',
+        `${prevHead}→${observation.headSha}`,
+        detectedAt,
+      ),
+      summary: summaryCopy.headChange(prevHead, observation.headSha),
+      detectedAt,
+      headSha: observation.headSha,
+    });
+  }
 
   // UNKNOWN never overwrites the last known mergeability.
   const mergeable = observation.mergeable ?? previous?.mergeable;
@@ -379,21 +597,6 @@ export function detectPrTransitions(
   let ciFired = previous?.ciFired ? [...previous.ciFired] : [];
 
   if (baselined) {
-    if (prevHead !== observation.headSha) {
-      transitions.push({
-        type: 'head_change',
-        key: transitionKey(
-          identity,
-          'head_change',
-          `${prevHead}→${observation.headSha}`,
-          detectedAt,
-        ),
-        summary: summaryCopy.headChange(prevHead, observation.headSha),
-        detectedAt,
-        headSha: observation.headSha,
-      });
-    }
-
     // Once per head: a head already in ciFired never fires again, and a head
     // that was already actionable-failing at the previous observation is not a
     // new edge. A new head resets the comparison (its first failing observation
@@ -462,45 +665,173 @@ export function detectPrTransitions(
         detectedAt,
       });
     }
+  }
 
-    if (previous?.state === 'open' && observation.state !== 'open') {
-      transitions.push({
-        type: 'state_change',
-        key: transitionKey(
-          identity,
-          'state_change',
-          `${previous.state}→${observation.state}`,
-          detectedAt,
-        ),
-        summary: summaryCopy.stateChange(observation.state),
+  if (primed && previous?.state === 'open' && observation.state !== 'open') {
+    transitions.push({
+      type: 'state_change',
+      key: transitionKey(
+        identity,
+        'state_change',
+        `${previous.state}→${observation.state}`,
         detectedAt,
-      });
+      ),
+      summary: summaryCopy.stateChange(observation.state),
+      detectedAt,
+    });
+  }
+
+  // Evaluate the pure watch state machine on every full observation so its
+  // baseline advances even when optional transition types are not subscribed.
+  // A partial listing carries only the check aggregate (no per-check detail),
+  // so it must not drive the evaluator or emit its transitions.
+  let evalReport: ReturnType<typeof evaluatePrWatch> | undefined;
+  let reopenedEvalState: PrWatchEvalState | undefined;
+  if (observation.partial !== true) {
+    const prevEval = seedEvalStateFromPrevious(
+      previous,
+      detectedAt,
+      observation.state,
+    );
+    const detectedAtMs = Date.parse(detectedAt);
+    evalReport = evaluatePrWatch(
+      prevEval,
+      {
+        state: observation.state,
+        headSha: observation.headSha,
+        mergeable: observation.mergeable ?? 'unknown',
+        checks: synthesizeCheckEntries(observation),
+        ...(observation.mergeQueueRemoval !== undefined
+          ? { mergeQueueRemoval: observation.mergeQueueRemoval }
+          : {}),
+        checksAlwaysReport:
+          observation.checksAlwaysReport ??
+          identity.host.toLowerCase() === 'github.com',
+      },
+      Number.isFinite(detectedAtMs) ? detectedAtMs : 0,
+    );
+  } else if (
+    previous !== undefined &&
+    (previous.state === 'closed' || previous.state === 'merged') &&
+    observation.state === 'open'
+  ) {
+    // The slim listing can be the first observer of a reopen; seed the
+    // reopened state now because the later full view already sees state open.
+    reopenedEvalState = seedEvalStateFromPrevious(
+      previous,
+      detectedAt,
+      observation.state,
+    );
+  }
+  if (baselined && evalReport) {
+    for (const change of evalReport.changes) {
+      if (change.kind === 'checks-passed') {
+        transitions.push({
+          type: 'checks_passed',
+          key: transitionKey(
+            identity,
+            'checks_passed',
+            `${observation.headSha}:${change.required ? 'req' : 'all'}`,
+            detectedAt,
+          ),
+          summary: summaryCopy.checksPassed(change.count, change.required),
+          detectedAt,
+        });
+      } else if (change.kind === 'checks-awaiting-approval') {
+        const names = change.checks.slice(0, FAILING_CHECKS_IN_SUMMARY);
+        transitions.push({
+          type: 'checks_awaiting_approval',
+          key: transitionKey(
+            identity,
+            'checks_awaiting_approval',
+            observation.headSha,
+            detectedAt,
+          ),
+          summary: summaryCopy.checksAwaitingApproval(names),
+          detectedAt,
+        });
+      } else if (change.kind === 'no-checks') {
+        transitions.push({
+          type: 'no_checks',
+          key: transitionKey(
+            identity,
+            'no_checks',
+            observation.headSha,
+            detectedAt,
+          ),
+          summary: summaryCopy.noChecks(),
+          detectedAt,
+        });
+      } else if (change.kind === 'merge-queue-removed') {
+        const reason =
+          change.reason === null
+            ? null
+            : sanitizeBoundedText(
+                change.reason,
+                SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+              );
+        transitions.push({
+          type: 'merge_queue_removed',
+          key: transitionKey(
+            identity,
+            'merge_queue_removed',
+            evalReport.next.mergeQueueRemovalId ?? observation.headSha,
+            detectedAt,
+          ),
+          summary: summaryCopy.mergeQueueRemoved(reason || null),
+          detectedAt,
+        });
+      }
     }
   }
 
-  // An unsubscribed type is neither queued nor returned. `ciFired` above is
-  // deliberately NOT filtered: an unsubscribed ci_failure still records its
-  // head, so subscribing later does not fire retroactively for a head that
-  // was already failing — the same rule that makes a first observation
-  // initialise silently.
-  const subscribed =
-    events === undefined
-      ? transitions
-      : transitions.filter((transition) => events.has(transition.type));
+  const normalizedUnresolvedThreads =
+    observation.unresolvedReviewThreads !== undefined &&
+    Number.isFinite(observation.unresolvedReviewThreads) &&
+    observation.unresolvedReviewThreads >= 0
+      ? Math.min(Math.floor(observation.unresolvedReviewThreads), 10_000)
+      : undefined;
+  // Comments and reviewThreads share one GraphQL query. Require a valid
+  // thread-count observation before advancing `commentsObservedAt` so a
+  // partial/schema-drifted payload that omits `reviewThreads` preserves the
+  // previous freshness timestamp instead of letting downstream UI treat an
+  // unobserved thread count as 0.
+  const hasCommentObservation = normalizedUnresolvedThreads !== undefined;
 
-  const pending = [
-    ...(previous?.pending ?? []),
-    ...subscribed.map(
-      ({ type, key, summary, detectedAt: at, headSha, ciFailure }) => ({
-        type,
-        key,
-        summary,
-        detectedAt: at,
-        ...(headSha !== undefined ? { headSha } : {}),
-        ...(ciFailure !== undefined ? { ciFailure } : {}),
+  if (baselined) {
+    transitions.push(
+      ...detectReviewAndCommentTransitions({
+        identity,
+        previous,
+        state: observation.state,
+        headSha: observation.headSha,
+        reviewDecision: observation.reviewDecision,
+        unresolvedReviewThreads: normalizedUnresolvedThreads,
+        unresolvedReviewThreadsTruncated:
+          observation.unresolvedReviewThreadsTruncated === true,
+        hasCommentObservation,
+        latestComment: observation.latestComment,
+        recentComments: observation.recentComments,
+        detectedAt,
+        language,
+        selfLogins: observation.selfLogins,
+        selfCommentIds: observation.selfCommentIds,
       }),
-    ),
-  ].slice(-PR_WATCH_PENDING_CAP);
+    );
+  }
+
+  // An unsubscribed type is neither queued nor returned. `ciFired` and
+  // `evalState` above are deliberately NOT filtered: an unsubscribed event
+  // still records its baseline so subscribing later never replays stale edges.
+  // Absent `events` means every type (direct unit tests); production passes
+  // the effective per-host subscription set, which may be empty.
+  const effectiveEvents = events ?? PR_TRANSITION_TYPES;
+  const { pending, added: subscribed } = appendDeduplicatedPendingEntries(
+    previous?.pending,
+    previous?.delivered,
+    transitions.filter((transition) => effectiveEvents.has(transition.type)),
+    PR_WATCH_PENDING_CAP,
+  );
 
   const sanitizeCheckNames = (names: readonly string[]): string[] => {
     const out: string[] = [];
@@ -576,6 +907,26 @@ export function detectPrTransitions(
       ? Math.min(rawPendingTotal, 10_000)
       : undefined;
 
+  const hasAwaitingApproval =
+    Math.max(
+      observation.awaitingApprovalChecks?.length ?? 0,
+      observation.awaitingApprovalChecksTotal ?? 0,
+    ) > 0;
+  const persistedAwaitingApprovalChecks = hasAwaitingApproval
+    ? observation.awaitingApprovalChecks !== undefined
+      ? sanitizeCheckNames(observation.awaitingApprovalChecks)
+      : undefined
+    : undefined;
+  const rawAwaitingApprovalTotal = hasAwaitingApproval
+    ? (observation.awaitingApprovalChecksTotal ??
+      observation.awaitingApprovalChecks?.length)
+    : undefined;
+  const persistedAwaitingApprovalTotal =
+    rawAwaitingApprovalTotal !== undefined &&
+    rawAwaitingApprovalTotal > (persistedAwaitingApprovalChecks?.length ?? 0)
+      ? Math.min(rawAwaitingApprovalTotal, 10_000)
+      : undefined;
+
   const hasApprovedByObservation = observation.approvedBy !== undefined;
   const cleanApprovedBy = hasApprovedByObservation
     ? sanitizeApproverLogins(observation.approvedBy!)
@@ -602,12 +953,6 @@ export function detectPrTransitions(
       ? Math.min(rawApprovedTotal, 10_000)
       : undefined;
 
-  const normalizedUnresolvedThreads =
-    observation.unresolvedReviewThreads !== undefined &&
-    Number.isFinite(observation.unresolvedReviewThreads) &&
-    observation.unresolvedReviewThreads >= 0
-      ? Math.min(Math.floor(observation.unresolvedReviewThreads), 10_000)
-      : undefined;
   const persistedUnresolvedThreads =
     normalizedUnresolvedThreads !== undefined
       ? normalizedUnresolvedThreads > 0
@@ -622,12 +967,6 @@ export function detectPrTransitions(
           : undefined
         : previous?.unresolvedReviewThreadsTruncated
       : undefined;
-  // Comments and reviewThreads share one GraphQL query. Require a valid
-  // thread-count observation before advancing `commentsObservedAt` so a
-  // partial/schema-drifted payload that omits `reviewThreads` preserves the
-  // previous freshness timestamp instead of letting downstream UI treat an
-  // unobserved thread count as 0.
-  const hasCommentObservation = normalizedUnresolvedThreads !== undefined;
 
   const state: PrWatchState = {
     pr: {
@@ -635,6 +974,7 @@ export function detectPrTransitions(
       repo: identity.repo,
       number: identity.number,
     },
+    ...(previous?.audit ? { audit: previous.audit } : {}),
     ...(previous?.lastBoundAt !== undefined
       ? { lastBoundAt: previous.lastBoundAt }
       : {}),
@@ -678,6 +1018,13 @@ export function detectPrTransitions(
     ...(persistedPendingTotal !== undefined
       ? { pendingChecksTotal: persistedPendingTotal }
       : {}),
+    ...(persistedAwaitingApprovalChecks &&
+    persistedAwaitingApprovalChecks.length > 0
+      ? { awaitingApprovalChecks: persistedAwaitingApprovalChecks }
+      : {}),
+    ...(persistedAwaitingApprovalTotal !== undefined
+      ? { awaitingApprovalChecksTotal: persistedAwaitingApprovalTotal }
+      : {}),
     ...(observation.reviewDecision === null
       ? {}
       : observation.reviewDecision !== undefined
@@ -713,12 +1060,35 @@ export function detectPrTransitions(
         : previous?.latestComment !== undefined
           ? { latestComment: { ...previous.latestComment } }
           : {}),
+    ...(observation.verification === null
+      ? {}
+      : observation.verification !== undefined
+        ? { verification: { ...observation.verification } }
+        : previous?.verification !== undefined
+          ? { verification: { ...previous.verification } }
+          : {}),
     ...(persistedUnresolvedThreads !== undefined
       ? { unresolvedReviewThreads: persistedUnresolvedThreads }
       : {}),
     ...(persistedUnresolvedThreadsTruncated === true
       ? { unresolvedReviewThreadsTruncated: true }
       : {}),
+    ...(evalReport !== undefined
+      ? { evalState: evalReport.next }
+      : reopenedEvalState !== undefined
+        ? { evalState: reopenedEvalState }
+        : previous?.evalState !== undefined
+          ? { evalState: previous.evalState }
+          : {}),
+    ...(observation.state === 'merged' || observation.state === 'closed'
+      ? evalReport !== undefined
+        ? { endedWatch: evalReport.next }
+        : previous?.endedWatch !== undefined
+          ? { endedWatch: previous.endedWatch }
+          : {}
+      : previous?.endedWatch !== undefined
+        ? { endedWatch: previous.endedWatch }
+        : {}),
     ...(ciFired.length > 0 ? { ciFired } : {}),
     ...(previous?.delivered !== undefined
       ? { delivered: [...previous.delivered] }
@@ -731,6 +1101,76 @@ export function detectPrTransitions(
 
 /** View cap per workspace sweep (master design §1). */
 export const PR_WATCH_VIEW_CAP = 30;
+
+/**
+ * Safety reread interval (30m) when a PR's watch fingerprint stays unchanged:
+ * GitHub's lightweight fingerprint covers issue-comment and review edits via
+ * `lastEditedAt`, while edits to comments inside review threads are caught by
+ * this periodic reread.
+ */
+export const PR_WATCH_FINGERPRINT_REREAD_MS = 30 * 60 * 1000;
+
+export interface PrWatchReadPlan {
+  detail: boolean;
+  comments: boolean;
+}
+
+/**
+ * Decides whether a PR needs a full view (`detail`) and/or a comment activity
+ * query (`comments`) given its persisted watch state and a freshly fetched
+ * lightweight GraphQL watch fingerprint. Pure: no I/O, no clock.
+ */
+export function planPrWatchRead(
+  previous: PrWatchState | undefined,
+  fingerprint: GitHubPullRequestWatchFingerprint | undefined,
+  suppressed: boolean,
+  nowMs: number,
+): PrWatchReadPlan {
+  if (
+    !fingerprint ||
+    !previous ||
+    previous.headSha === undefined ||
+    previous.watchFingerprint === undefined ||
+    suppressed
+  ) {
+    return { detail: true, comments: true };
+  }
+  const stored = previous.watchFingerprint;
+  const storedAtMs = Date.parse(stored.observedAt);
+  const rereadDue =
+    !Number.isFinite(storedAtMs) ||
+    nowMs - storedAtMs >= PR_WATCH_FINGERPRINT_REREAD_MS;
+  const detailAtMs = Date.parse(previous.detailObservedAt ?? stored.observedAt);
+  const detailRereadDue =
+    !Number.isFinite(detailAtMs) ||
+    nowMs - detailAtMs >= PR_WATCH_FINGERPRINT_REREAD_MS;
+
+  const awaitedSince = previous.evalState?.checksAwaitedSince;
+  const awaitedSinceMs =
+    typeof awaitedSince === 'string' ? Date.parse(awaitedSince) : NaN;
+  const noChecksDue =
+    Number.isFinite(awaitedSinceMs) &&
+    nowMs - awaitedSinceMs >= PR_WATCH_NO_CHECKS_MS;
+  const checksDue =
+    previous.evalState?.checksPending === undefined || noChecksDue;
+
+  const comments =
+    fingerprint.state === 'open' &&
+    (fingerprint.remarks !== stored.remarks ||
+      !stored.remarksComplete ||
+      rereadDue);
+  // GitHub's rollup fingerprint does not observe maintainer-gated approval runs
+  // or queued workflow runs before jobs start, so an in-flight PR refreshes
+  // detail even when counts look unchanged.
+  const detail =
+    checksDue ||
+    fingerprint.status !== stored.status ||
+    stored.inFlight ||
+    fingerprint.inFlight ||
+    (fingerprint.state === 'open' && detailRereadDue);
+
+  return { detail, comments };
+}
 
 /** Normalise a host for the allowed-host comparison: lowercase, no `www.`. */
 export function normalizeWatchHost(host: string): string {
@@ -775,6 +1215,12 @@ interface LinkedObservation {
 }
 
 export interface PrWatchObservationDeps {
+  nativeKeys?: ReadonlySet<string>;
+  onAutofixObservation?: (
+    url: string,
+    observation: PrWatchObservation,
+    startedAt: number,
+  ) => Promise<void>;
   linked?: LinkedObservation;
   /** Daemon-private watch directory; also the view's working directory. */
   watchDir: string;
@@ -813,8 +1259,18 @@ export interface PrWatchObservationDeps {
   viewCommentActivity?: typeof fetchGitHubPullRequestCommentActivity;
   /** Optional batched comment seam; takes precedence over single-PR comment fetch when provided. */
   viewCommentActivitiesBatch?: typeof fetchGitHubPullRequestCommentActivitiesBatch;
+  /** Optional 25-PR batched GraphQL fingerprint seam to skip full reads on quiet PRs. */
+  viewWatchFingerprintsBatch?: typeof fetchGitHubPullRequestWatchFingerprintsBatch;
+  /** Optional REST supplement seam for cross-repo approval runs and queued workflow runs. */
+  viewWorkflowRunSupplements?: typeof fetchGitHubWorkflowRunSupplements;
   /** The language the detected summaries are persisted in. Absent is English. */
   language?: BoundPromptLanguage;
+  resolveSelfComments?: (
+    identity: PrWatchIdentity,
+  ) =>
+    | Promise<PrWatchSelfCommentContext | undefined>
+    | PrWatchSelfCommentContext
+    | undefined;
   /**
    * Asserts the swept workspace's generation is still open before each view,
    * so a retired generation never runs `gh` with its stale env (the refresh
@@ -873,6 +1329,9 @@ interface ViewTarget {
 
 interface ObservedCommentActivity {
   latestComment: SessionPrCommentActivity | null;
+  recentComments?: SessionPrCommentActivity[];
+  verification: SessionPrVerification | null;
+  reviewDecision?: SessionPrReviewDecision | null;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: boolean;
   reviewThreadsHasPreviousPage?: boolean;
@@ -911,6 +1370,13 @@ function observationFromView(
     ...(commentActivity !== undefined
       ? {
           latestComment: commentActivity.latestComment,
+          ...(commentActivity.recentComments
+            ? { recentComments: commentActivity.recentComments }
+            : {}),
+          verification: commentActivity.verification,
+          ...(commentActivity.reviewDecision !== undefined
+            ? { reviewDecision: commentActivity.reviewDecision }
+            : {}),
           ...(commentActivity.unresolvedReviewThreads !== undefined
             ? {
                 unresolvedReviewThreads:
@@ -933,6 +1399,18 @@ function observationFromView(
     ...(view.pendingChecksTotal !== undefined
       ? { pendingChecksTotal: view.pendingChecksTotal }
       : {}),
+    ...(view.awaitingApprovalChecks !== undefined
+      ? { awaitingApprovalChecks: view.awaitingApprovalChecks }
+      : {}),
+    ...(view.awaitingApprovalChecksTotal !== undefined
+      ? { awaitingApprovalChecksTotal: view.awaitingApprovalChecksTotal }
+      : {}),
+    ...(view.checkEntries !== undefined
+      ? { checkEntries: view.checkEntries }
+      : {}),
+    ...(view.mergeQueueRemoval !== undefined
+      ? { mergeQueueRemoval: view.mergeQueueRemoval }
+      : {}),
     ...(ciFailure !== undefined ? { ciFailure } : {}),
   };
 }
@@ -944,6 +1422,9 @@ function batchTargetGroupKey(target: ViewTarget): string {
   if (parsed.protocol !== 'https:') return `single:${target.key}`;
   return `${canonicalGhRepoHost(parsed.host)}/${target.identity.repo.toLowerCase()}`;
 }
+
+const UNTRUSTED_PUBLISHER_SEEN_CAP = 1024;
+const untrustedPublisherSeen = new Set<string>();
 
 /**
  * Observe one workspace's bound PRs and detect transitions into their watch
@@ -976,6 +1457,46 @@ export async function observeWorkspacePrBindings(
       ? fetchGitHubPullRequestCommentActivitiesBatch
       : undefined);
   const rateLimitedScopes = options.rateLimitedScopes ?? new Set<string>();
+  const failureScope = (target: ViewTarget) =>
+    rateLimitScopeKey(target.identity.host, deps.env);
+  const failureRecord = (target: ViewTarget) => {
+    const record = deps.viewFailures?.get(target.key);
+    if (!record) return undefined;
+    const scope = failureScope(target);
+    if (record.byScope) {
+      return record.byScope[scope];
+    }
+    return record.scope === undefined || record.scope === scope
+      ? record
+      : undefined;
+  };
+  const clearViewFailure = (target: ViewTarget): void => {
+    const record = deps.viewFailures?.get(target.key);
+    if (!record) return;
+    const scope = failureScope(target);
+    if (!record.byScope) {
+      if (record.scope === undefined || record.scope === scope) {
+        deps.viewFailures?.delete(target.key);
+      }
+      return;
+    }
+    delete record.byScope[scope];
+    const remaining = Object.entries(record.byScope);
+    if (remaining.length === 0) {
+      deps.viewFailures?.delete(target.key);
+      return;
+    }
+    const [nextScope, nextEntry] = remaining[0]!;
+    record.scope = nextScope;
+    record.count = nextEntry.count;
+    record.warned = nextEntry.warned;
+    record.lastSeenAt = nextEntry.lastSeenAt;
+    if (nextEntry.nextRetryAt !== undefined) {
+      record.nextRetryAt = nextEntry.nextRetryAt;
+    } else {
+      delete record.nextRetryAt;
+    }
+  };
   const recordViewFailure = (
     target: ViewTarget,
     detail: string,
@@ -983,28 +1504,51 @@ export async function observeWorkspacePrBindings(
     failureKind: PrWatchViewFailureKind,
   ): void => {
     const failedAt = now();
-    const streak = deps.viewFailures?.get(target.key) ?? {
-      count: 0,
-      warned: false,
-    };
-    streak.count += 1;
+    const scope = failureScope(target);
+    const existing = deps.viewFailures?.get(target.key);
+    const byScope: NonNullable<PrWatchViewFailureStreak['byScope']> =
+      existing?.byScope
+        ? { ...existing.byScope }
+        : existing
+          ? {
+              [existing.scope ?? scope]: {
+                count: existing.count,
+                warned: existing.warned,
+                ...(existing.lastSeenAt !== undefined
+                  ? { lastSeenAt: existing.lastSeenAt }
+                  : {}),
+                ...(existing.nextRetryAt !== undefined
+                  ? { nextRetryAt: existing.nextRetryAt }
+                  : {}),
+              },
+            }
+          : {};
+    const slot = byScope[scope]
+      ? { ...byScope[scope]! }
+      : { count: 0, warned: false };
+    slot.count += 1;
     const backoffMs =
       deps.viewFailures !== undefined
-        ? computeViewBackoffMs(failureKind, streak.count)
+        ? computeViewBackoffMs(failureKind, slot.count)
         : 0;
     if (backoffMs > 0) {
-      streak.nextRetryAt = failedAt + backoffMs;
+      slot.nextRetryAt = failedAt + backoffMs;
     } else {
-      delete streak.nextRetryAt;
+      delete slot.nextRetryAt;
     }
-    if (streak.count >= 2 && !streak.warned) {
-      streak.warned = true;
+    if (slot.count >= 2 && !slot.warned) {
+      slot.warned = true;
       log(
-        `PR watch: ${streak.count} consecutive view failures for ${target.identity.repo}#${target.identity.number} (${errorClass}); the PR gets no transitions until a view succeeds`,
+        `PR watch: ${slot.count} consecutive view failures for ${target.identity.repo}#${target.identity.number} (${errorClass}); the PR gets no transitions until a view succeeds`,
       );
     }
-    streak.lastSeenAt = failedAt;
-    deps.viewFailures?.set(target.key, streak);
+    slot.lastSeenAt = failedAt;
+    byScope[scope] = slot;
+    deps.viewFailures?.set(target.key, {
+      ...slot,
+      scope,
+      byScope,
+    });
     const retryNote =
       backoffMs > 0 ? `; next retry in ${Math.round(backoffMs / 60_000)}m` : '';
     log(`${detail}${retryNote}`);
@@ -1050,9 +1594,11 @@ export async function observeWorkspacePrBindings(
       }
       const effectiveState =
         existing.kind === 'state' ? existing.state.state : entry.state;
-      if (!linked && effectiveState === 'merged') continue;
+      const nativeTracked = deps.nativeKeys?.has(key) ?? false;
+      if (!linked && !nativeTracked && effectiveState === 'merged') continue;
       if (
         !linked &&
+        !nativeTracked &&
         effectiveState === 'closed' &&
         options.listedKeys?.has(key)
       ) {
@@ -1131,6 +1677,13 @@ export async function observeWorkspacePrBindings(
       }
       return {
         latestComment: commentResult.latestComment ?? null,
+        ...(commentResult.recentComments
+          ? { recentComments: commentResult.recentComments }
+          : {}),
+        verification: commentResult.verification ?? null,
+        ...(commentResult.reviewDecision !== undefined
+          ? { reviewDecision: commentResult.reviewDecision }
+          : {}),
         ...(commentResult.unresolvedReviewThreads !== undefined
           ? {
               unresolvedReviewThreads: commentResult.unresolvedReviewThreads,
@@ -1257,14 +1810,180 @@ export async function observeWorkspacePrBindings(
     }
   };
 
-  const persistObservedPrView = async (
+  const enrichWithWorkflowRunSupplements = async (
     target: ViewTarget,
     scopeKey: string,
     viewData: GitHubPullRequestView,
+  ): Promise<GitHubPullRequestView> => {
+    const fetchSupplements = deps.viewWorkflowRunSupplements;
+    if (
+      !fetchSupplements ||
+      viewData.state !== 'open' ||
+      options.signal?.aborted ||
+      (options.deadline !== undefined && now() > options.deadline) ||
+      rateLimitedScopes.has(scopeKey)
+    ) {
+      return viewData;
+    }
+    const crossRepoUnknownOnGithub =
+      normalizeWatchHost(target.identity.host) === 'github.com' &&
+      viewData.isCrossRepository === undefined;
+    const checkApprovals =
+      viewData.isCrossRepository === true || crossRepoUnknownOnGithub;
+    const effectiveCrossRepository =
+      viewData.isCrossRepository === true || crossRepoUnknownOnGithub
+        ? true
+        : viewData.isCrossRepository;
+    let headMoved = false;
+    let crossRepoSafetyReread = false;
+    if (viewData.checks === 'passing' || checkApprovals) {
+      const preRead = await readPrWatchState(deps.watchDir, target.identity);
+      const prevState = preRead.kind === 'state' ? preRead.state : undefined;
+      const prevHead = prevState?.headSha;
+      headMoved = prevHead !== undefined && prevHead !== viewData.headSha;
+      if (checkApprovals) {
+        const storedAt =
+          prevState?.detailObservedAt ??
+          prevState?.watchFingerprint?.observedAt;
+        const storedAtMs = storedAt ? Date.parse(storedAt) : Number.NaN;
+        crossRepoSafetyReread =
+          Number.isFinite(storedAtMs) &&
+          now() - storedAtMs >= PR_WATCH_FINGERPRINT_REREAD_MS;
+      }
+    }
+    const checkUnfinished =
+      viewData.checks === 'none' ||
+      viewData.checks === 'pending' ||
+      headMoved ||
+      crossRepoSafetyReread;
+    if (!checkApprovals && !checkUnfinished) {
+      return viewData;
+    }
+    try {
+      deps.assertGenerationOpen?.();
+      const result = options.signal
+        ? await fetchSupplements(
+            {
+              url: viewData.url,
+              headSha: viewData.headSha,
+              ...(viewData.headRefName !== undefined
+                ? { headRefName: viewData.headRefName }
+                : {}),
+              ...(viewData.headRepositoryOwner !== undefined
+                ? { headRepositoryOwner: viewData.headRepositoryOwner }
+                : {}),
+              ...(effectiveCrossRepository !== undefined
+                ? { isCrossRepository: effectiveCrossRepository }
+                : {}),
+              checkApprovals,
+              checkUnfinished,
+            },
+            deps.watchDir,
+            deps.env,
+            { signal: options.signal },
+          )
+        : await fetchSupplements(
+            {
+              url: viewData.url,
+              headSha: viewData.headSha,
+              ...(viewData.headRefName !== undefined
+                ? { headRefName: viewData.headRefName }
+                : {}),
+              ...(viewData.headRepositoryOwner !== undefined
+                ? { headRepositoryOwner: viewData.headRepositoryOwner }
+                : {}),
+              ...(effectiveCrossRepository !== undefined
+                ? { isCrossRepository: effectiveCrossRepository }
+                : {}),
+              checkApprovals,
+              checkUnfinished,
+            },
+            deps.watchDir,
+            deps.env,
+          );
+      if (options.signal?.aborted) return viewData;
+      if (result.kind === 'rate_limited') {
+        rateLimitedScopes.add(scopeKey);
+        return viewData;
+      }
+      if (result.kind !== 'ok') return viewData;
+      const { supplements } = result;
+      if (
+        supplements.approvalChecks.length === 0 &&
+        supplements.unfinishedChecks.length === 0 &&
+        !supplements.approvalLookupFailed &&
+        !supplements.unfinishedLookupFailed
+      ) {
+        return viewData;
+      }
+      const baseEntries: GitHubPullRequestCheckEntry[] =
+        viewData.checkEntries !== undefined
+          ? viewData.checkEntries
+          : synthesizeCheckEntries(observationFromView(viewData)).map(
+              (entry) => ({
+                name: entry.name,
+                status: entry.status,
+                ...(entry.required !== undefined
+                  ? { required: entry.required }
+                  : {}),
+                ...(entry.url ? { url: entry.url } : {}),
+                ...(entry.placeholder ? { placeholder: true } : {}),
+              }),
+            );
+      const mergedEntries = mergeWorkflowRunSupplements(
+        baseEntries,
+        supplements,
+      );
+      const realApprovalNames = mergedEntries
+        .filter(
+          (entry) =>
+            entry.placeholder !== true && entry.status === 'action-required',
+        )
+        .map((entry) => entry.name);
+      const hasAddedPendingOrApproval =
+        supplements.approvalLookupFailed ||
+        supplements.unfinishedLookupFailed ||
+        supplements.unfinishedChecks.length > 0 ||
+        realApprovalNames.length > 0;
+      const nextChecks =
+        hasAddedPendingOrApproval &&
+        (viewData.checks === 'none' || viewData.checks === 'passing')
+          ? 'pending'
+          : viewData.checks;
+      return {
+        ...viewData,
+        checks: nextChecks,
+        checkEntries: mergedEntries,
+        ...(realApprovalNames.length > 0
+          ? { awaitingApprovalChecks: realApprovalNames }
+          : {}),
+      };
+    } catch (error) {
+      if (!options.signal?.aborted) {
+        log(
+          `PR watch: workflow run supplement lookup failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+        );
+      }
+      return viewData;
+    }
+  };
+
+  const persistObservedPrView = async (
+    target: ViewTarget,
+    scopeKey: string,
+    rawViewData: GitHubPullRequestView,
     commentActivity: ObservedCommentActivity | undefined,
     startedAt: number,
     detectedAt: string,
+    fingerprint?: GitHubPullRequestWatchFingerprint,
+    commentsSkipped?: boolean,
   ): Promise<void> => {
+    const viewData = await enrichWithWorkflowRunSupplements(
+      target,
+      scopeKey,
+      rawViewData,
+    );
+    if (options.signal?.aborted) return;
     const verifiedCiFailure = await resolveVerifiedCiFailure(
       target,
       scopeKey,
@@ -1275,7 +1994,7 @@ export async function observeWorkspacePrBindings(
     // A successful view ends the streak here, not after the state write: the
     // warning is about the view, and a read-only or slow-view tick that cannot
     // persist must not leave a warned streak permanently dark.
-    deps.viewFailures?.delete(target.key);
+    clearViewFailure(target);
     const filePath = prWatchFilePath(deps.watchDir, target.identity);
     try {
       await deps.locks.runExclusive(filePath, async () => {
@@ -1308,10 +2027,32 @@ export async function observeWorkspacePrBindings(
           options.suppressTransitionFiles,
           stem,
         );
+        const needsSelfCommentCheck =
+          Boolean(commentActivity?.latestComment) &&
+          previous?.headSha !== undefined &&
+          previous.commentsObservedAt !== undefined &&
+          commentActivity?.latestComment?.id !== previous.latestComment?.id;
+        const selfComments =
+          needsSelfCommentCheck && deps.resolveSelfComments
+            ? await Promise.resolve()
+                .then(() => deps.resolveSelfComments!(target.identity))
+                .catch(() => undefined)
+            : undefined;
+        const observation = observationFromView(
+          viewData,
+          commentActivity,
+          verifiedCiFailure,
+        );
         const detection = detectPrTransitions(
           target.identity,
           previous,
-          observationFromView(viewData, commentActivity, verifiedCiFailure),
+          selfComments
+            ? {
+                ...observation,
+                selfLogins: selfComments.logins,
+                selfCommentIds: selfComments.commentIds,
+              }
+            : observation,
           detectedAt,
           suppressed ? new Set() : target.events,
           deps.language,
@@ -1343,6 +2084,36 @@ export async function observeWorkspacePrBindings(
         if (commentsChangedAt) {
           detection.state.commentsChangedAt = commentsChangedAt;
         }
+        if (fingerprint !== undefined) {
+          const hasCommentFetcher = Boolean(
+            batchComments || deps.viewCommentActivity,
+          );
+          const commentsReadOk =
+            commentActivity !== undefined &&
+            commentActivity.unresolvedReviewThreads !== undefined;
+          const storedFp: PrWatchStoredFingerprint = {
+            status: fingerprint.status,
+            remarks: fingerprint.remarks,
+            // Preserve the previous comment-reread clock when comments were
+            // deliberately skipped so frequent status updates never postpone
+            // the 30-minute review-thread edit safety reread.
+            observedAt:
+              commentsSkipped === true &&
+              previous?.watchFingerprint?.observedAt !== undefined
+                ? previous.watchFingerprint.observedAt
+                : detectedAt,
+            inFlight:
+              fingerprint.inFlight ||
+              detection.state.evalState?.checksPending === true,
+            remarksComplete:
+              viewData.state !== 'open' || !hasCommentFetcher
+                ? true
+                : commentsSkipped === true
+                  ? (previous?.watchFingerprint?.remarksComplete ?? true)
+                  : commentsReadOk,
+          };
+          detection.state.watchFingerprint = storedFp;
+        }
         await writePrWatchState(
           deps.watchDir,
           target.identity,
@@ -1353,6 +2124,36 @@ export async function observeWorkspacePrBindings(
         options.suppressTransitionFiles?.delete(stem);
         options.viewedThisTick?.add(target.key);
         observed += 1;
+        if (
+          !options.signal?.aborted &&
+          lifecyclePrKey(target.url) === lifecyclePrKey(viewData.url)
+        ) {
+          // When fingerprint matching skipped the comment query, forward the
+          // still-current persisted comment state so native watches in another
+          // workspace or freshly registered intents do not miss remarks.
+          const autofixObservation: PrWatchObservation =
+            commentsSkipped === true &&
+            commentActivity === undefined &&
+            detection.state.commentsObservedAt !== undefined
+              ? {
+                  ...observation,
+                  latestComment: detection.state.latestComment ?? null,
+                  unresolvedReviewThreads:
+                    detection.state.unresolvedReviewThreads ?? 0,
+                  ...(detection.state.unresolvedReviewThreadsTruncated
+                    ? { unresolvedReviewThreadsTruncated: true }
+                    : {}),
+                  ...(detection.state.reviewDecision !== undefined
+                    ? { reviewDecision: detection.state.reviewDecision }
+                    : {}),
+                }
+              : observation;
+          await deps
+            .onAutofixObservation?.(target.url, autofixObservation, startedAt)
+            .catch((error) =>
+              log(`Native watch unavailable: ${String(error)}`),
+            );
+        }
         if (
           !suppressed &&
           !options.signal?.aborted &&
@@ -1385,6 +2186,205 @@ export async function observeWorkspacePrBindings(
     }
   };
 
+  const persistCommentOnlyUpdate = async (
+    target: ViewTarget,
+    commentActivity: ObservedCommentActivity,
+    fingerprint: GitHubPullRequestWatchFingerprint,
+    startedAt: number,
+    detectedAt: string,
+  ): Promise<void> => {
+    clearViewFailure(target);
+    const filePath = prWatchFilePath(deps.watchDir, target.identity);
+    try {
+      await deps.locks.runExclusive(filePath, async () => {
+        const read = await readPrWatchState(deps.watchDir, target.identity);
+        if (read.kind !== 'state') return;
+        const previous = read.state;
+        if (
+          previous.observedAt !== undefined &&
+          startedAt < Date.parse(previous.observedAt)
+        ) {
+          return;
+        }
+        const normalizedThreads =
+          commentActivity.unresolvedReviewThreads !== undefined &&
+          Number.isFinite(commentActivity.unresolvedReviewThreads)
+            ? Math.min(
+                Math.floor(commentActivity.unresolvedReviewThreads),
+                10_000,
+              )
+            : undefined;
+        const nextUnresolved =
+          normalizedThreads !== undefined
+            ? normalizedThreads > 0
+              ? normalizedThreads
+              : undefined
+            : previous.unresolvedReviewThreads;
+        const nextTruncated =
+          nextUnresolved !== undefined
+            ? normalizedThreads !== undefined
+              ? commentActivity.unresolvedReviewThreadsTruncated === true
+                ? true
+                : undefined
+              : previous.unresolvedReviewThreadsTruncated
+            : undefined;
+        let nextApprovedBy = previous.approvedBy;
+        let nextApprovedTotal = previous.approvedByTotal;
+        if (commentActivity.approvedBy !== undefined) {
+          const clean: string[] = [];
+          const seen = new Set<string>();
+          for (const raw of commentActivity.approvedBy) {
+            const cleaned = sanitizeBoundedText(
+              raw,
+              SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
+            );
+            if (!cleaned) continue;
+            const key = cleaned.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            clean.push(cleaned);
+          }
+          nextApprovedBy = clean.slice(
+            0,
+            SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+          );
+          nextApprovedTotal =
+            clean.length > nextApprovedBy.length
+              ? Math.min(clean.length, 10_000)
+              : undefined;
+        }
+        const commentsStable =
+          !!previous.commentsObservedAt &&
+          !previous.unresolvedReviewThreadsTruncated &&
+          commentActivity.unresolvedReviewThreads !== undefined &&
+          !commentActivity.unresolvedReviewThreadsTruncated &&
+          !commentActivity.reviewThreadsHasPreviousPage &&
+          (previous.unresolvedReviewThreads ?? 0) ===
+            commentActivity.unresolvedReviewThreads &&
+          JSON.stringify(previous.latestComment ?? null) ===
+            JSON.stringify(commentActivity.latestComment);
+        const commentsChangedAt = !commentsStable
+          ? new Date(now()).toISOString()
+          : previous.commentsChangedAt;
+
+        const suppressed = isPrWatchTransitionSuppressed(
+          options.suppressTransitionFiles,
+          prWatchStateFileStem(target.identity),
+        );
+        const needsSelfCommentCheck =
+          Boolean(commentActivity.latestComment) &&
+          previous.headSha !== undefined &&
+          previous.commentsObservedAt !== undefined &&
+          commentActivity.latestComment?.id !== previous.latestComment?.id;
+        const selfComments =
+          needsSelfCommentCheck && deps.resolveSelfComments
+            ? await Promise.resolve()
+                .then(() => deps.resolveSelfComments!(target.identity))
+                .catch(() => undefined)
+            : undefined;
+        const commentUpdate = applyReviewAndCommentTransitions(
+          {
+            identity: target.identity,
+            previous,
+            state: previous.state ?? 'open',
+            headSha: previous.headSha,
+            reviewDecision: commentActivity.reviewDecision,
+            unresolvedReviewThreads: normalizedThreads,
+            unresolvedReviewThreadsTruncated:
+              commentActivity.unresolvedReviewThreadsTruncated === true,
+            hasCommentObservation: normalizedThreads !== undefined,
+            latestComment: commentActivity.latestComment,
+            recentComments: commentActivity.recentComments,
+            detectedAt,
+            language: deps.language,
+            ...(selfComments
+              ? {
+                  selfLogins: selfComments.logins,
+                  selfCommentIds: selfComments.commentIds,
+                }
+              : {}),
+          },
+          suppressed ? new Set() : target.events,
+          PR_TRANSITION_TYPES,
+          PR_WATCH_PENDING_CAP,
+        );
+        if (commentUpdate.overflowed) {
+          log(
+            `PR watch: pending overflow for ${target.identity.repo}#${target.identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
+          );
+        }
+
+        const nextState: PrWatchState = {
+          ...previous,
+          observedAt: detectedAt,
+          ...(normalizedThreads !== undefined
+            ? { commentsObservedAt: detectedAt }
+            : {}),
+          ...(commentsChangedAt !== undefined ? { commentsChangedAt } : {}),
+          watchFingerprint: {
+            status: fingerprint.status,
+            remarks: fingerprint.remarks,
+            observedAt: detectedAt,
+            inFlight:
+              fingerprint.inFlight ||
+              previous.evalState?.checksPending === true,
+            remarksComplete: normalizedThreads !== undefined,
+          },
+        };
+        if (commentUpdate.pending.length > 0) {
+          nextState.pending = commentUpdate.pending;
+        } else {
+          delete nextState.pending;
+        }
+        if (commentActivity.reviewDecision === null) {
+          delete nextState.reviewDecision;
+        } else if (commentActivity.reviewDecision !== undefined) {
+          nextState.reviewDecision = commentActivity.reviewDecision;
+        }
+        if (commentActivity.verification === null) {
+          delete nextState.verification;
+        } else {
+          nextState.verification = { ...commentActivity.verification };
+        }
+        if (commentActivity.latestComment === null) {
+          delete nextState.latestComment;
+        } else {
+          nextState.latestComment = { ...commentActivity.latestComment };
+        }
+        if (nextUnresolved !== undefined) {
+          nextState.unresolvedReviewThreads = nextUnresolved;
+        } else {
+          delete nextState.unresolvedReviewThreads;
+        }
+        if (nextTruncated === true) {
+          nextState.unresolvedReviewThreadsTruncated = true;
+        } else {
+          delete nextState.unresolvedReviewThreadsTruncated;
+        }
+        if (nextApprovedBy !== undefined) {
+          nextState.approvedBy = nextApprovedBy;
+        }
+        if (nextApprovedTotal !== undefined) {
+          nextState.approvedByTotal = nextApprovedTotal;
+        } else {
+          delete nextState.approvedByTotal;
+        }
+
+        await writePrWatchState(deps.watchDir, target.identity, nextState);
+        options.viewedThisTick?.add(target.key);
+        observed += 1;
+        if (normalizedThreads !== undefined) {
+          options.onCommentsObserved?.(target.key);
+        }
+      });
+    } catch (error) {
+      failed += 1;
+      log(
+        `PR watch: comment-only write failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+      );
+    }
+  };
+
   let stopped = false;
   const canStart = () => {
     if (
@@ -1402,17 +2402,271 @@ export async function observeWorkspacePrBindings(
       return false;
     }
   };
-  const batchOptions = { signal: options.signal, canStart };
+  const onUntrustedPublisher = (login: string) => {
+    // One attacker-controlled marker comment is re-parsed on every sweep; warn
+    // once per (watch dir, login) so identical lines cannot flood the log
+    // rotation. The cap bounds memory if an attacker rotates identities.
+    const key = `${deps.watchDir}|${login}`;
+    if (untrustedPublisherSeen.has(key)) return;
+    if (untrustedPublisherSeen.size >= UNTRUSTED_PUBLISHER_SEEN_CAP) {
+      untrustedPublisherSeen.clear();
+    }
+    untrustedPublisherSeen.add(key);
+    log(
+      `PR watch: ignoring qwen-triage:verify comment from untrusted publisher ${login}`,
+    );
+  };
+  const batchOptions = {
+    signal: options.signal,
+    canStart,
+    onUntrustedPublisher,
+  };
   const remaining = new Set(rotated);
   let dispatched = 0;
+
+  // S3: Batched lightweight GraphQL watch fingerprint pre-check (25/batch).
+  // Runs only when a fingerprint fetcher is wired (production via pr-watch-deps
+  // or explicit tests); unit tests that only stub viewPullRequest(sBatch) keep
+  // their exact call shape.
+  const fingerprintsByKey = new Map<
+    string,
+    GitHubPullRequestWatchFingerprint
+  >();
+  const skipCommentsForKey = new Set<string>();
+  const commentsOnlyQueue: Array<{
+    target: ViewTarget;
+    scopeKey: string;
+    fingerprint: GitHubPullRequestWatchFingerprint;
+  }> = [];
+
+  const batchFingerprints = deps.viewWatchFingerprintsBatch;
+  if (batchFingerprints && remaining.size > 0 && canStart()) {
+    const probeRemaining = new Set<ViewTarget>();
+    const probeSelected = new Set<string>();
+    for (const target of remaining) {
+      if (probeRemaining.size >= PR_WATCH_VIEW_CAP) break;
+      const retry = failureRecord(target)?.nextRetryAt;
+      if (
+        (options.viewedThisTick?.has(target.key) &&
+          !deps.nativeKeys?.has(target.key) &&
+          !deps.linked?.keys.has(lifecyclePrKey(target.url) ?? '')) ||
+        (retry !== undefined && now() < retry) ||
+        rateLimitedScopes.has(rateLimitScopeKey(target.identity.host, deps.env))
+      ) {
+        remaining.delete(target);
+        continue;
+      }
+      probeSelected.add(target.key);
+      probeRemaining.add(target);
+    }
+
+    while (probeRemaining.size > 0 && !stopped && canStart()) {
+      const probeChunk: ViewTarget[] = [];
+      let probeGroupKey: string | undefined;
+      for (const target of probeRemaining) {
+        if (
+          rateLimitedScopes.has(
+            rateLimitScopeKey(target.identity.host, deps.env),
+          )
+        ) {
+          probeRemaining.delete(target);
+          remaining.delete(target);
+          continue;
+        }
+        const targetGroup = batchTargetGroupKey(target);
+        if (probeGroupKey === undefined || targetGroup === probeGroupKey) {
+          probeGroupKey ??= targetGroup;
+          probeChunk.push(target);
+          probeRemaining.delete(target);
+        }
+        if (probeChunk.length === GITHUB_PR_WATCH_FINGERPRINT_BATCH_SIZE) break;
+      }
+      if (probeChunk.length === 0) break;
+
+      let fpResults: Map<string, FetchGitHubPullRequestWatchFingerprintResult>;
+      try {
+        deps.assertGenerationOpen?.();
+        fpResults = await batchFingerprints(
+          probeChunk.map((item) => item.url),
+          deps.watchDir,
+          deps.env,
+          batchOptions,
+        );
+      } catch (error) {
+        if (!options.signal?.aborted) {
+          log(
+            `PR watch: fingerprint batch failed; falling back to full views: ${String(error)}`,
+          );
+        }
+        break;
+      }
+      if (options.signal?.aborted) break;
+
+      const probeNowMs = now();
+      for (const target of probeChunk) {
+        const scopeKey = rateLimitScopeKey(target.identity.host, deps.env);
+        const fpResult = fpResults.get(target.url);
+        if (!fpResult) continue;
+        if (fpResult.kind === 'failed') {
+          if (isGitHubRateLimitMessage(fpResult.message)) {
+            rateLimitedScopes.add(scopeKey);
+            remaining.delete(target);
+          }
+          continue;
+        }
+        if (fpResult.kind !== 'ok') continue;
+
+        fingerprintsByKey.set(target.key, fpResult.fingerprint);
+        const stem = prWatchStateFileStem(target.identity);
+        const suppressed = isPrWatchTransitionSuppressed(
+          options.suppressTransitionFiles,
+          stem,
+        );
+        const read = await readPrWatchState(deps.watchDir, target.identity);
+        if (read.kind === 'error') continue;
+        const previous = read.kind === 'state' ? read.state : undefined;
+        const plan = planPrWatchRead(
+          previous,
+          fpResult.fingerprint,
+          suppressed,
+          probeNowMs,
+        );
+        const isLinked = Boolean(
+          deps.linked?.keys.has(lifecyclePrKey(target.url) ?? ''),
+        );
+        // A native watch advances its observedAt and delivers comment signals
+        // only through the full-view observation hook, so its quiet and
+        // comment-only fast paths would stale its health or drop the signal.
+        const detail =
+          plan.detail || (deps.nativeKeys?.has(target.key) ?? false);
+        if (!detail && !plan.comments) {
+          remaining.delete(target);
+          consumed += 1;
+          clearViewFailure(target);
+          options.viewedThisTick?.add(target.key);
+        } else if (!detail && plan.comments && !isLinked) {
+          remaining.delete(target);
+          commentsOnlyQueue.push({
+            target,
+            scopeKey,
+            fingerprint: fpResult.fingerprint,
+          });
+        } else if (detail && !plan.comments) {
+          skipCommentsForKey.add(target.key);
+        }
+      }
+    }
+
+    // Fingerprint responses already decided every selected target. Targets
+    // outside this tick's probe window stay in rotation for the next tick
+    // instead of falling through to full views.
+    for (const target of [...remaining]) {
+      if (!probeSelected.has(target.key)) remaining.delete(target);
+    }
+
+    // Serve comments-only PRs without spending a full PR view request,
+    // grouped per repository so rate-limiting one host never skips another.
+    if (commentsOnlyQueue.length > 0 && !options.signal?.aborted) {
+      const commentSize = batchComments
+        ? GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE
+        : 1;
+      const singleComment = deps.viewCommentActivity;
+      const startedAt = now();
+      const detectedAt = new Date(startedAt).toISOString();
+      if (!batchComments && !singleComment) {
+        for (const item of commentsOnlyQueue) {
+          consumed += 1;
+          options.viewedThisTick?.add(item.target.key);
+        }
+      } else {
+        const grouped = new Map<string, typeof commentsOnlyQueue>();
+        for (const item of commentsOnlyQueue) {
+          const groupKey = batchTargetGroupKey(item.target);
+          const list = grouped.get(groupKey) ?? [];
+          list.push(item);
+          grouped.set(groupKey, list);
+        }
+        for (const groupItems of grouped.values()) {
+          for (
+            let offset = 0;
+            offset < groupItems.length && canStart();
+            offset += commentSize
+          ) {
+            const entries = groupItems
+              .slice(offset, offset + commentSize)
+              .filter((entry) => !rateLimitedScopes.has(entry.scopeKey));
+            if (entries.length === 0) continue;
+            const { target } = entries[0]!;
+            try {
+              let comments: Map<
+                string,
+                FetchGitHubPullRequestCommentActivityResult
+              >;
+              if (batchComments) {
+                comments = await batchComments(
+                  entries.map((e) => e.target.url),
+                  deps.watchDir,
+                  deps.env,
+                  batchOptions,
+                );
+              } else if (singleComment) {
+                const result = await singleComment(
+                  target.url,
+                  deps.watchDir,
+                  deps.env,
+                  { signal: options.signal, onUntrustedPublisher },
+                );
+                comments = new Map([[target.url, result]]);
+              } else {
+                break;
+              }
+              if (options.signal?.aborted) break;
+              for (const entry of entries) {
+                consumed += 1;
+                const result = comments.get(entry.target.url);
+                if (
+                  !result ||
+                  (result.kind !== 'ok' &&
+                    rateLimitedScopes.has(entry.scopeKey))
+                ) {
+                  continue;
+                }
+                const activity = interpretCommentResult(
+                  entry.target,
+                  entry.scopeKey,
+                  result,
+                );
+                if (activity) {
+                  await persistCommentOnlyUpdate(
+                    entry.target,
+                    activity,
+                    entry.fingerprint,
+                    startedAt,
+                    detectedAt,
+                  );
+                }
+              }
+            } catch (error) {
+              if (options.signal?.aborted) break;
+              log(
+                `PR watch: comment-only read failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
   while (remaining.size && dispatched < PR_WATCH_VIEW_CAP && !stopped) {
     const chunk: ViewTarget[] = [];
     let chunkKey: string | undefined;
     let slots = PR_WATCH_VIEW_CAP - dispatched;
     for (const target of remaining) {
-      const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
+      const retry = failureRecord(target)?.nextRetryAt;
       if (
         (options.viewedThisTick?.has(target.key) &&
+          !deps.nativeKeys?.has(target.key) &&
           !deps.linked?.keys.has(lifecyclePrKey(target.url) ?? '')) ||
         (retry !== undefined && now() < retry) ||
         rateLimitedScopes.has(rateLimitScopeKey(target.identity.host, deps.env))
@@ -1529,7 +2783,9 @@ export async function observeWorkspacePrBindings(
 
     const commentsByKey = new Map<string, ObservedCommentActivity>();
     const openAccepted = accepted.filter(
-      (entry) => entry.viewData.state === 'open',
+      (entry) =>
+        entry.viewData.state === 'open' &&
+        !skipCommentsForKey.has(entry.target.key),
     );
     const commentSize = batchComments
       ? GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE
@@ -1553,11 +2809,12 @@ export async function observeWorkspacePrBindings(
             batchOptions,
           );
         else if (singleComment) {
-          const result = options.signal
-            ? await singleComment(target.url, deps.watchDir, deps.env, {
-                signal: options.signal,
-              })
-            : await singleComment(target.url, deps.watchDir, deps.env);
+          const result = await singleComment(
+            target.url,
+            deps.watchDir,
+            deps.env,
+            { signal: options.signal, onUntrustedPublisher },
+          );
           comments = new Map([[target.url, result]]);
         } else break;
         if (options.signal?.aborted) break;
@@ -1591,6 +2848,8 @@ export async function observeWorkspacePrBindings(
         commentsByKey.get(entry.target.key),
         startedAt,
         detectedAt,
+        fingerprintsByKey.get(entry.target.key),
+        skipCommentsForKey.has(entry.target.key),
       );
     }
   }
@@ -1598,6 +2857,13 @@ export async function observeWorkspacePrBindings(
 }
 
 export interface PrWatchObservationTickDeps {
+  nativeIntents?: (signal: AbortSignal) => Promise<PrWatchState[]>;
+  observeAutofix?: (
+    runtime: WorkspaceRuntime,
+    url: string,
+    observation: PrWatchObservation,
+    startedAt: number,
+  ) => Promise<void>;
   lifecycle?: (
     runtime: WorkspaceRuntime,
     bindings: SessionPrBindingSummary[],
@@ -1619,8 +2885,13 @@ export interface PrWatchObservationTickDeps {
   viewPullRequestsBatch?: typeof fetchGitHubPullRequestViewsBatch;
   viewCommentActivity?: typeof fetchGitHubPullRequestCommentActivity;
   viewCommentActivitiesBatch?: typeof fetchGitHubPullRequestCommentActivitiesBatch;
+  viewWatchFingerprintsBatch?: typeof fetchGitHubPullRequestWatchFingerprintsBatch;
+  viewWorkflowRunSupplements?: typeof fetchGitHubWorkflowRunSupplements;
   /** The language the detected summaries are persisted in. Absent is English. */
   language?: BoundPromptLanguage;
+  resolveSelfComments?: PrWatchObservationDeps['resolveSelfComments'];
+  /** Cleared at tick start so autofix lookups are shared per tick, not across ticks. */
+  autofixLookupCache?: Pick<AutofixWatchLookupCache, 'clear'>;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -1686,6 +2957,7 @@ export async function runPrWatchObservationTick(
 ): Promise<{ claimed: boolean; observed: number }> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
+  deps.autofixLookupCache?.clear();
   const claim = await claimPrWatchOwnership(deps.watchDir, log);
   if (claim.kind === 'blocked') {
     // A non-owner views, writes, drains and deletes nothing.
@@ -1694,6 +2966,14 @@ export async function runPrWatchObservationTick(
   options.onClaimed?.();
   const deadline = options.deadline ?? now() + options.intervalMs / 2;
   const viewedThisTick = new Set<string>();
+  const intents = await deps
+    .nativeIntents?.(options.signal ?? new AbortController().signal)
+    .catch(() => {
+      log(
+        'Native watch inventory unavailable; retaining normal PR observation',
+      );
+      return [];
+    });
   const rateLimitedScopes = new Set<string>();
   const activeStateFiles = new Set<string>();
   let anyPartial = false;
@@ -1737,6 +3017,20 @@ export async function runPrWatchObservationTick(
       bindings,
       {
         linked,
+        nativeKeys: runtime.trusted
+          ? new Set(
+              intents
+                ?.filter(
+                  (s) =>
+                    s.autofix?.workspaceId === runtime.workspaceId &&
+                    !s.autofix.disabled,
+                )
+                .map((s) => prWatchFileKey(s.pr)),
+            )
+          : undefined,
+        onAutofixObservation: runtime.trusted
+          ? deps.observeAutofix?.bind(undefined, runtime)
+          : undefined,
         watchDir: deps.watchDir,
         locks: deps.locks,
         allowedHosts: deps.allowedHosts,
@@ -1763,7 +3057,16 @@ export async function runPrWatchObservationTick(
         ...(deps.viewCommentActivitiesBatch
           ? { viewCommentActivitiesBatch: deps.viewCommentActivitiesBatch }
           : {}),
+        ...(deps.viewWatchFingerprintsBatch
+          ? { viewWatchFingerprintsBatch: deps.viewWatchFingerprintsBatch }
+          : {}),
+        ...(deps.viewWorkflowRunSupplements
+          ? { viewWorkflowRunSupplements: deps.viewWorkflowRunSupplements }
+          : {}),
         ...(deps.language ? { language: deps.language } : {}),
+        ...(deps.resolveSelfComments
+          ? { resolveSelfComments: deps.resolveSelfComments }
+          : {}),
         assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
         now,
         log,

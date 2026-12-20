@@ -174,7 +174,9 @@ describe('ContextUsagePopover', () => {
     expect(h.card).not.toBeNull();
     expect(h.portal.contains(h.card)).toBe(true);
     expect(h.card!.textContent).toContain('0.0%');
-    expect(h.card!.querySelector('dl')?.textContent).toContain('1,000 tokens');
+    expect(h.card!.querySelector('dl')?.textContent).toContain(
+      `${(1_000).toLocaleString()} tokens`,
+    );
     expect(h.card!.querySelectorAll('button')).toHaveLength(0);
     await act(async () => h.trigger.click());
     expect(h.card).toBeNull();
@@ -211,7 +213,9 @@ describe('ContextUsagePopover', () => {
     expect(h.card).toBeNull();
     await advance(1);
     expect(h.card?.getAttribute('role')).toBe('dialog');
-    expect(h.card?.textContent).toContain('Remaining40,000 tokens');
+    expect(h.card?.textContent).toContain(
+      `Remaining${(40_000).toLocaleString()} tokens`,
+    );
     expect(h.card?.querySelector('[role="status"], [role="alert"]')).toBeNull();
     expect(document.activeElement).toBe(h.draft);
     pointer(h.trigger, 'pointerout', document.body);
@@ -583,6 +587,21 @@ describe('ContextUsagePopover', () => {
     },
   );
 
+  it.each(['ArrowDown', 'Tab'])(
+    'enters the enabled cancel action with %s when details and snapshot are absent',
+    async (entry) => {
+      const h = await mount({ withDetails: false, withSnapshot: false });
+      await h.update({
+        canCompress: false,
+        compressing: true,
+        canCancel: true,
+      });
+      await act(async () => h.trigger.focus());
+      expect(key(h.trigger, entry).defaultPrevented).toBe(true);
+      expect(document.activeElement?.textContent).toBe('Cancel compression');
+    },
+  );
+
   it.each([false, true])(
     'keeps both Tab directions in the card after starting compression (shadow: %s)',
     async (shadowPortal) => {
@@ -797,6 +816,11 @@ describe('ContextUsagePopover', () => {
     await act(async () => h.trigger.focus());
     key(h.trigger, 'ArrowDown');
     const buttons = Array.from(h.card!.querySelectorAll('button'));
+    expect(Array.from(buttons, (button) => button.textContent)).toEqual([
+      'Compress context',
+      'View details',
+      'View snapshot',
+    ]);
     const first = buttons[0]!;
     const last = buttons[buttons.length - 1]!;
     expect(last.textContent).toBe('View snapshot');
@@ -878,7 +902,7 @@ describe('ContextUsagePopover', () => {
     expect(compress.disabled).toBe(true);
     expect(compress.parentElement?.title).toBe('');
     expect(h.card!.querySelector('[role="status"]')?.textContent).toBe(
-      'Compressing…',
+      'Compressing context…',
     );
     await act(async () => compress.click());
     expect(h.compress).not.toHaveBeenCalled();

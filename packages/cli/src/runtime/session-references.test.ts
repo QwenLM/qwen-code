@@ -9,6 +9,13 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { ToolMode } from '@qwen-code/qwen-code-core/tools/code-mode.js';
+import {
+  resolveDeferredToolCall,
+  ToolCallTool,
+} from '@qwen-code/qwen-code-core/tools/tool-call.js';
+import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
+import { ToolSearchTool } from '@qwen-code/qwen-code-core/tools/tool-search.js';
 import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import { projectSessionReferenceHistory } from '@qwen-code/qwen-code-core/services/session-reference-context.js';
 import { SessionReferenceService } from '@qwen-code/qwen-code-core/services/session-reference-service.js';
@@ -247,6 +254,101 @@ describe('session references', () => {
     );
   });
 
+  function withBridge() {
+    const setTools = vi.fn();
+    Object.assign(config, {
+      getVisibleTools: () => new Set(),
+      getDisabledTools: () => new Set(),
+      getMcpTransportPool: () => undefined,
+      getLlmClient: () => ({ setTools }),
+    });
+    const registry = new ToolRegistry(config);
+    config.getToolRegistry = () => registry;
+    const search = new ToolSearchTool(config);
+    registry.registerTool(search);
+    registry.registerTool(new ToolCallTool(registry));
+    return { registry, search, setTools };
+  }
+
+  it('reviews and calls read_session without changing declarations, including on retry', async () => {
+    const { registry, search, setTools } = withBridge();
+    const before = registry.getFunctionDeclarations();
+    const id = randomUUID();
+    await seed(id);
+    const scope = new SessionReferenceScope(config, 'turn', () => true);
+    const part = createSessionReferencePart(config, [{ session_id: id }]);
+    const prepared = await scope.prepare([part]);
+    const preparedParts = prepared?.parts as Array<typeof part>;
+    expect(preparedParts).toHaveLength(1);
+    expect(preparedParts[0]!.text).toMatch(
+      /tool_search.*select:read_session.*tool_call/,
+    );
+    expect(preparedParts[0]!.text).toContain(
+      JSON.stringify([{ session_id: id }]),
+    );
+    prepared!.accept();
+    expect(registry.getFunctionDeclarations()).toEqual(before);
+    const envelope = { name: 'read_session', arguments: { session_id: id } };
+    expect(await resolveDeferredToolCall(registry, envelope)).toHaveProperty(
+      'error',
+    );
+    await search
+      .build({ query: 'select:read_session' })
+      .execute(new AbortController().signal);
+    expect(
+      await resolveDeferredToolCall(registry, envelope),
+    ).not.toHaveProperty('error');
+    expect(registry.getFunctionDeclarations()).toEqual(before);
+    const ids = scope.getAuthorizedIds();
+    await scope.close();
+    expect(registry.getTool('read_session')).toBeUndefined();
+    const history = [{ role: 'user', parts: preparedParts }];
+    const expired = projectSessionReferenceHistory(history, config, 'turn')[0]
+      .parts?.[0];
+    expect(expired?.text).toContain('expired');
+    expect(expired?.text).not.toContain('tool_search');
+    const retry = new SessionReferenceScope(config, 'retry', () => true);
+    const pending = await retry.prepare([], ids);
+    expect(retry.getAuthorizedIds()).toEqual([]);
+    pending!.accept();
+    expect(projectSessionReferenceHistory(history, config, 'retry')).toBe(
+      history,
+    );
+    expect(registry.getFunctionDeclarations()).toEqual(before);
+    await retry.close();
+    expect(setTools.mock.calls).toEqual(
+      Array(4).fill([{ skipHistoryReveal: true }]),
+    );
+  });
+
+  it('uses exec in code mode even with both bridge tools registered', async () => {
+    config.getToolMode = () => ToolMode.CodeModeOnly;
+    withBridge();
+    const scope = new SessionReferenceScope(config, 'turn', () => true);
+    const part = createSessionReferencePart(config, [
+      { session_id: randomUUID() },
+    ]);
+    expect((await scope.prepare([part]))?.parts).toEqual([part]);
+    expect(part.text).toContain('tools.read_session via exec');
+    await scope.close();
+  });
+
+  it('honors disabled read_session with a complete bridge', async () => {
+    const { registry } = withBridge();
+    Object.assign(config, {
+      getPermissionManager: () => ({
+        getToolRegistrationStatus: () => 'disabled',
+      }),
+    });
+    const scope = new SessionReferenceScope(config, 'turn', () => true);
+    const part = createSessionReferencePart(config, [
+      { session_id: randomUUID() },
+    ]);
+    expect((await scope.prepare([part]))?.parts).toEqual([]);
+    expect(registry.getTool('read_session')).toBeUndefined();
+    await scope.close();
+  });
+
   it('authorizes IDs only after admission and drops them on close', async () => {
     const id = randomUUID();
     const added = randomUUID();
@@ -271,6 +373,8 @@ describe('session references', () => {
     const part = createSessionReferencePart(config, [{ session_id: id }]);
     const first = await scope.prepare([part]);
     const tool = tools.get('read_session')!;
+    expect(tool.shouldDefer).toBe(false);
+    expect(first?.parts).toEqual([part]);
     const readInTurn = (target: string) =>
       promptIdContext.run('referencing-turn', () => read(tool, target));
     expect((await readInTurn(id)).error).toBeDefined();

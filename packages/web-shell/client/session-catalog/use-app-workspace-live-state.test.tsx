@@ -91,6 +91,41 @@ function Probe({
   return null;
 }
 
+function LiveProbe({ onResult }: { onResult: (value: unknown) => void }) {
+  const liveWorkspaces: DaemonWorkspaceCapability[] = [
+    {
+      id: 'live-a',
+      cwd: '/live-a',
+      primary: false,
+      trusted: true,
+      kind: 'live',
+    },
+    {
+      id: 'live-b',
+      cwd: '/live-b',
+      primary: false,
+      trusted: true,
+      kind: 'live',
+    },
+  ];
+  onResult(
+    useAppWorkspaceLiveState(client, {
+      connection: {
+        ...connection,
+        sessionId: 'live-session',
+        sessionContext: { kind: 'live' as const },
+      },
+      sidebarEnabled: true,
+      workspaces: liveWorkspaces,
+      trustedLiveWorkspaces: liveWorkspaces,
+      splitPaneWorkspaces: [],
+      overviewLiveStateWorkspaceCwds: [],
+      activePanel: null,
+    }),
+  );
+  return null;
+}
+
 describe('useAppWorkspaceLiveState overview scope', () => {
   it('keeps live-state coverage for the monitor panel and drops it on other panels', () => {
     let result:
@@ -109,12 +144,21 @@ describe('useAppWorkspaceLiveState overview scope', () => {
       });
     };
 
-    render('monitor');
+    render('sessions');
     expect(result?.appLiveStateEnabled).toBe(true);
     expect(result?.appLiveStateWorkspaceCwds).toEqual(['/w1']);
     expect(liveStateCalls.at(-1)).toMatchObject({
       enabled: true,
       workspaceCwds: ['/w1'],
+    });
+
+    // Retired standalone monitor panel no longer activates app live-state.
+    render('monitor');
+    expect(result?.appLiveStateEnabled).toBe(false);
+    expect(result?.appLiveStateWorkspaceCwds).toEqual([]);
+    expect(liveStateCalls.at(-1)).toMatchObject({
+      enabled: false,
+      workspaceCwds: [],
     });
 
     render('event-inbox');
@@ -131,6 +175,27 @@ describe('useAppWorkspaceLiveState overview scope', () => {
     expect(liveStateCalls.at(-1)).toMatchObject({
       enabled: false,
       workspaceCwds: [],
+    });
+  });
+
+  it('polls trusted Live connection workspaces from the App owner when the sidebar is enabled', () => {
+    let result:
+      | { appLiveStateEnabled: boolean; appLiveStateWorkspaceCwds: string[] }
+      | undefined;
+    act(() => {
+      root.render(
+        <LiveProbe
+          onResult={(value) => {
+            result = value as typeof result;
+          }}
+        />,
+      );
+    });
+    expect(result?.appLiveStateEnabled).toBe(true);
+    expect(result?.appLiveStateWorkspaceCwds).toEqual(['/live-a', '/live-b']);
+    expect(liveStateCalls.at(-1)).toMatchObject({
+      enabled: true,
+      workspaceCwds: ['/live-a', '/live-b'],
     });
   });
 });

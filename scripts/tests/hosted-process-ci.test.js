@@ -442,7 +442,7 @@ describe('Hosted real-process gates', () => {
       (step) => step.name === 'Start MySQL without native AIO',
     );
     expect(mysql.run).toContain(
-      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin',
+      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED',
     );
     expect(mysql.run).toContain('type=tmpfs,destination=/var/lib/mysql');
     expect(mysql.run).toContain("--publish '127.0.0.1::3306'");
@@ -472,7 +472,9 @@ describe('Hosted real-process gates', () => {
       nonHostedLane.steps.find(
         (step) => step.name === 'Start the database without native AIO',
       ).run,
-    ).toContain('mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin');
+    ).toContain(
+      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin --transaction-isolation=READ-COMMITTED',
+    );
     // Keep daily coverage and run the same suite before Java publication.
     expect(Object.keys(java.on).sort()).toEqual([
       'schedule',

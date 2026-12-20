@@ -13,11 +13,25 @@ import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
 import { mountManagedLocalAssetsBridgeRoutes } from './managed-local-assets-bridge.js';
 
+export interface ManagedLocalOpsRuntimeInfo {
+  cliVersion?: string;
+  javaVersion?: string;
+  javaSource?: 'bundled' | 'system';
+  serverSha256Prefix?: string;
+  approvalMode?: string;
+  modelCount?: number;
+  defaultModelId?: string;
+  mcpManifestActive?: boolean;
+  hookManifestActive?: boolean;
+}
+
 export interface ManagedLocalOpsRuntimeContext {
   startedAt: string;
   javaPid?: number;
   harnessPid?: number;
+  harnessToken?: string;
   redactedSecrets?: readonly string[];
+  runtimeInfo?: ManagedLocalOpsRuntimeInfo;
 }
 
 export interface ManagedLocalWebOptions {
@@ -28,6 +42,7 @@ export interface ManagedLocalWebOptions {
   productScope: string;
   agentId: string;
   managedOnly?: boolean;
+  approvalMode?: 'default' | 'auto-edit';
   dataDirectory?: string;
   resolveTrustedWorkspaceCwd?: (cwd: string) => string | null;
   modelPresets?: ReadonlyArray<{
@@ -248,7 +263,32 @@ const ACP_REQUEST_HEADERS = [
   'last-event-id',
 ];
 const ARTIFACT_CONTENT =
-  /^\/v1\/agents\/sessions\/[^/?]+\/artifacts\/[^/?]+\/content$/u;
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/artifacts\/(?!\.\.?\/)[^/?]+\/content$/u;
+const DELIVERABLE_CONTENT =
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/deliverables\/(?!\.\.?\/)[^/?]+\/content$/u;
+const HOOK_CATALOG =
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/hook-catalog$/u;
+
+function hasSafePathSegments(rawPath: string): boolean {
+  for (const segment of rawPath.split('/')) {
+    if (!segment) continue;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return false;
+    }
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function parseManagedLocalJavaUrl(javaUrl: string): URL {
   const java = new URL(javaUrl);
@@ -271,6 +311,7 @@ export function mountManagedLocalWeb(
   options: ManagedLocalWebOptions,
 ): void {
   const java = parseManagedLocalJavaUrl(options.javaUrl);
+  const localOpsAvailable = Boolean(options.localOps && options.dataDirectory);
   app.get('/managed/boot', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({
       mode: 'managed',
@@ -279,6 +320,7 @@ export function mountManagedLocalWeb(
       enableWorkspaceBinding: true,
       modelPresets: options.modelPresets,
       ...(options.managedOnly ? { managedOnly: true } : {}),
+      ...(localOpsAvailable ? { localOpsAvailable: true } : {}),
     });
   });
   if (options.dataDirectory) {
@@ -292,7 +334,13 @@ export function mountManagedLocalWeb(
   // keeps `/acp` for the local daemon and exposes Managed ACP at `/managed/acp`.
   const acpMountPath = options.managedOnly ? '/acp' : '/managed/acp';
   app.use(
-    [acpMountPath, '/api/agent/web-shell/v1', ARTIFACT_CONTENT],
+    [
+      acpMountPath,
+      '/api/agent/web-shell/v1',
+      ARTIFACT_CONTENT,
+      DELIVERABLE_CONTENT,
+      HOOK_CATALOG,
+    ],
     express.raw({ type: () => true, limit: 10 * 1024 * 1024, inflate: false }),
     (req, res) => {
       const queryIndex = req.originalUrl.indexOf('?');
@@ -305,13 +353,16 @@ export function mountManagedLocalWeb(
           req.method === 'GET' ||
           req.method === 'DELETE');
       if (
+        !hasSafePathSegments(rawPath) ||
         !(
           isAcp ||
           /^\/api\/agent\/web-shell\/v1\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*\/?$/iu.test(
             rawPath,
           ) ||
           ((req.method === 'GET' || req.method === 'HEAD') &&
-            ARTIFACT_CONTENT.test(rawPath))
+            (ARTIFACT_CONTENT.test(rawPath) ||
+              DELIVERABLE_CONTENT.test(rawPath))) ||
+          (req.method === 'GET' && HOOK_CATALOG.test(rawPath))
         )
       ) {
         res.status(404).json({ error: 'not_found' });
@@ -346,6 +397,7 @@ export function mountManagedLocalWeb(
         'content-type',
         'accept',
         'if-match',
+        'if-range',
         'range',
         'traceparent',
         'tracestate',

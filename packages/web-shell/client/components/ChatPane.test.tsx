@@ -450,6 +450,9 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           handle: new Proxy(
             {
               hasAttachments: () => false,
+              insertText,
+              getText: () => '',
+              isShellMode: () => false,
               selectFollowupChip: (text: string, commitAccepted: () => void) =>
                 args[0].onSubmit(text, undefined, undefined, commitAccepted) !==
                 false,
@@ -494,6 +497,8 @@ vi.mock('./ChatEditor', () => ({
     latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText,
+      getText: () => '',
+      isShellMode: () => false,
       selectFollowupChip: (text: string, commitAccepted: () => void) =>
         props.onSubmit(text, undefined, undefined, commitAccepted) !== false,
       focus: () => {
@@ -880,7 +885,7 @@ describe('ChatPane', () => {
     await act(async () => {
       expect(latestOnSubmit!('/compress')).toBe(true);
     });
-    expect(onCompress).toHaveBeenCalledWith('sess-1');
+    expect(onCompress).toHaveBeenCalledWith('sess-1', expect.any(AbortSignal));
     expect(sendPrompt).not.toHaveBeenCalled();
   });
 
@@ -3728,7 +3733,7 @@ describe('ChatPane', () => {
     expect(testid('pane-followup')?.textContent).toBe('next idea');
   });
 
-  it('renders live daemon followup suggestions and sends only the chosen text once', async () => {
+  it('fills the pane draft once for a live suggestion without sending', async () => {
     renderRealFollowup = true;
     renderRealChatEditor = true;
     const sessionId: string = connectionState.sessionId;
@@ -3779,23 +3784,15 @@ describe('ChatPane', () => {
       'Cafe\u0301   details',
       'Compare costs',
     ]);
-    sendPrompt.mockImplementationOnce(async (_text, options) => {
-      options?.onAdmitted?.();
-      return {};
-    });
     await act(async () => {
       const chosen = chips()[2];
       chosen.click();
       chosen.click();
     });
-    expect(sendPrompt).toHaveBeenCalledOnce();
-    expect(sendPrompt).toHaveBeenCalledWith(
-      'Compare costs',
-      expect.objectContaining({ submittedPrompt: 'Compare costs' }),
-    );
-    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('images');
-    expect(sendPrompt.mock.calls[0][1]).not.toHaveProperty('files');
-    expect(insertText).not.toHaveBeenCalled();
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(insertText).toHaveBeenCalledExactlyOnceWith('Compare costs', {
+      position: 'end',
+    });
     act(pushRanked);
     expect(chips()).toHaveLength(0);
   });
@@ -5802,7 +5799,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
           text: 'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
         }),
       ]);
-      expect(catalogController.invalidateWorkspace).toHaveBeenCalledWith('/w');
+      expect(catalogController.refreshWorkspace).toHaveBeenCalledWith('/w');
     });
 
     it('echoes the user row when idle and skips it during a silent active-prompt gap', async () => {
@@ -5944,7 +5941,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
             expect.objectContaining({
               type: 'status',
               clearActiveText: false,
-              text: 'Bound PRs: #7 (open)\nUsage: /pr <number | url>',
+              text: 'Bound PRs: #7 (open)\nUsage: /pr [number | url | ~number | unbind <number | url>]',
             }),
           ]);
         });

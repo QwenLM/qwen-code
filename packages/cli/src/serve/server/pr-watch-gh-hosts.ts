@@ -11,7 +11,7 @@ import {
   fetchRemoteWebUrl,
   ghEnv,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
-import { readRegularFile } from '../../commands/autofix-pr/state.js';
+import { readRegularFile } from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
 import { normalizeWatchHost } from './pr-watch-observation.js';
 
@@ -53,13 +53,12 @@ export function ghConfigDir(
  * The caller composes the final allowed set and always includes `github.com`,
  * so a failure here can never silently disable every view.
  */
-export function readGhConfiguredHosts(
+function parseGhHostsRecord(
   env: Readonly<Record<string, string | undefined>>,
   log: (message: string) => void = () => {},
-  options?: { keepPort?: boolean },
-): ReadonlySet<string> {
+): Record<string, unknown> | undefined {
   const dir = ghConfigDir(env);
-  if (!dir) return new Set();
+  if (!dir) return undefined;
   const filePath = path.join(dir, 'hosts.yml');
   let text: string | null;
   try {
@@ -70,9 +69,9 @@ export function readGhConfiguredHosts(
     log(
       `PR watch: cannot read gh hosts ${filePath}; using the default allowed hosts: ${String(error)}`,
     );
-    return new Set();
+    return undefined;
   }
-  if (text === null) return new Set();
+  if (text === null) return undefined;
   // A YAML diagnostic quotes the offending source line, and a hosts.yml line
   // carries an oauth token. Only the non-echoing code and line number may ever
   // reach the log — for warnings as much as for errors.
@@ -101,7 +100,7 @@ export function readGhConfiguredHosts(
           doc.errors[0],
         )}); using the default allowed hosts`,
       );
-      return new Set();
+      return undefined;
     }
     if (doc.warnings.length > 0) {
       log(
@@ -117,11 +116,23 @@ export function readGhConfiguredHosts(
         error,
       )}); using the default allowed hosts`,
     );
-    return new Set();
+    return undefined;
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return new Set();
+    return undefined;
   }
+  return parsed as Record<string, unknown>;
+}
+
+const GH_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})$/;
+
+export function readGhConfiguredHosts(
+  env: Readonly<Record<string, string | undefined>>,
+  log: (message: string) => void = () => {},
+  options?: { keepPort?: boolean },
+): ReadonlySet<string> {
+  const parsed = parseGhHostsRecord(env, log);
+  if (!parsed) return new Set();
   const hosts = new Set<string>();
   for (const key of Object.keys(parsed)) {
     if (!HOSTNAME_RE.test(key)) continue;
@@ -133,6 +144,33 @@ export function readGhConfiguredHosts(
     }
   }
   return hosts;
+}
+
+/**
+ * Reads the configured active `user` login per host from `gh`'s `hosts.yml`
+ * (normalized watch host → lowercased login). Only the `user` scalar is read;
+ * tokens and nested credential maps are never returned or logged.
+ */
+export function readGhConfiguredUsers(
+  env: Readonly<Record<string, string | undefined>>,
+  log: (message: string) => void = () => {},
+): ReadonlyMap<string, string> {
+  const parsed = parseGhHostsRecord(env, log);
+  if (!parsed) return new Map();
+  const users = new Map<string, string>();
+  for (const [key, entry] of Object.entries(parsed)) {
+    if (!HOSTNAME_RE.test(key)) continue;
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      continue;
+    }
+    const rawUser = (entry as Record<string, unknown>)['user'];
+    if (typeof rawUser !== 'string') continue;
+    const trimmed = rawUser.trim();
+    if (!GH_LOGIN_RE.test(trimmed)) continue;
+    const withoutPort = key.replace(/:\d+$/, '');
+    users.set(normalizeWatchHost(withoutPort), trimmed.toLowerCase());
+  }
+  return users;
 }
 
 function normalizeConfiguredHost(raw: string): string | undefined {

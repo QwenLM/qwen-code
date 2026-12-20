@@ -203,6 +203,18 @@ Start the Hosted Harness with `QWEN_SERVE_DEBUG=1`. It writes one `qwen serve de
 - `store`: the Session Store calls the Turn started, each with its start `at` and its time to response headers `ms`. A call still open has no `ms`. The list ends when the line is written, so the Turn's later calls are not in it.
 - `loopBusyMs` and `loopUtilization`: how busy the event loop was from `route` on, for all Sessions together.
 
+When a queued message joins a running Turn, the Harness writes a `qwen serve debug: Hosted guidance timing {...}` line. It covers the pause between two replies of the same Turn. The line has the same fields:
+
+- `receivedAt` is when the claim that found the message started.
+- Its marks are:
+  - `claimed`;
+  - `assistantCommitted` (the previous reply's record);
+  - `guidanceCommitted` (the queued messages);
+  - `requestPrepared`, `modelStarted` and `firstEvent` for the next model request;
+  - `toolsExecuted`, when that request calls tools;
+  - `firstText`, when the next reply's first text reaches the Harness, or `ended`.
+- `store` lists the calls made in between: the claims, the commits and the tools' calls.
+
 Each create or load that takes a cold-open slot writes a `qwen serve debug: Hosted cold open timing {...}` line when it releases the slot, whether or not the open succeeded. It has the same fields without `promptId` and adds `status`, the HTTP status of the route's reply. Its `receivedAt` is when the route started. Its marks are `slot`, `writer` (writer acquired), `journal` (journal read back), `recovered` (journal replayed and activation installed), `sessionDiagnostics` and `executionDiagnostics` (model usage and execution diagnostics restored, when the store supports them) and `ended`.
 
 A `qwen serve debug: Hosted event loop delay {...}` line every 5 seconds gives the delay since the previous line. It includes the 20 ms sampling interval, so an idle process reports about 20. Its `utilization` is the event-loop utilization over the same interval.

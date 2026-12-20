@@ -6,6 +6,7 @@ import { statusCommand } from './channel/status.js';
 import { reloadCommand } from './channel/reload.js';
 import { setCommand } from './channel/set.js';
 import { daemonWorkerCommand } from './channel/daemon-worker.js';
+import { managedChannelCommand } from './channel/managed.js';
 import { managedEmailCommand } from './channel/managed-email.js';
 import { managedDingtalkCommand } from './channel/managed-dingtalk.js';
 import { managedGithubCommand } from './channel/managed-github.js';
@@ -34,6 +35,7 @@ export const channelCommand: CommandModule = {
     yargs
       .command(startCommand)
       .command(daemonWorkerCommand)
+      .command(managedChannelCommand)
       .command(managedEmailCommand)
       .command(managedDingtalkCommand)
       .command(managedGithubCommand)

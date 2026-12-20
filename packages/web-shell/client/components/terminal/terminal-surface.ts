@@ -6,7 +6,7 @@
 
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
-import type { WebShellTheme } from '../../themeContext';
+import type { TerminalTheme } from './terminal-protocol';
 import {
   TERMINAL_BASE_FONT_SIZE,
   computeTerminalFontSize,
@@ -28,7 +28,7 @@ export interface TerminalSurfaceOptions {
    */
   runtime: { Terminal: typeof Terminal; FitAddon: typeof FitAddon };
   container: HTMLElement;
-  theme: WebShellTheme;
+  theme: TerminalTheme;
   /** Live accessor so locale switches reach notices without a remount. */
   translate(): TranslateFn;
   getSocket(): WebSocket | null;
@@ -64,7 +64,7 @@ interface TerminalHost {
 export class TerminalSurface {
   private readonly opts: TerminalSurfaceOptions;
   private readonly container: HTMLElement;
-  private theme: WebShellTheme;
+  private theme: TerminalTheme;
   private term: Terminal | null = null;
   private fitAddon: FitAddon | null = null;
   private input: { dispose(): void };
@@ -189,7 +189,7 @@ export class TerminalSurface {
     this.opts.sendInput(data);
   };
 
-  setTheme(theme: WebShellTheme): void {
+  setTheme(theme: TerminalTheme): void {
     this.theme = theme;
     if (this.term) this.term.options.theme = xtermTheme(theme);
   }

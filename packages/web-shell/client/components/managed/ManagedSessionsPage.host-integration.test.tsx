@@ -4,6 +4,7 @@ import { act, useContext, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getManagedClientId } from './managed-session-storage';
+import * as pendingStorage from './managed-pending-storage';
 import { I18nProvider } from '../../i18n';
 import {
   WebShellCustomizationProvider,
@@ -389,6 +390,7 @@ describe('ManagedSessionsPage host integration', () => {
     text: string;
     draftText?: string;
     sessionId?: string;
+    queued?: boolean;
   }) {
     const clientId = getManagedClientId(provider.storageKey);
     sessionStorage.setItem(
@@ -509,5 +511,105 @@ describe('ManagedSessionsPage host integration', () => {
     } finally {
       host.remove();
     }
+  });
+
+  it('keeps the empty-state marker when a pending restore fails while a retry is busy', async () => {
+    const command = vi.fn(() => new Promise<void>(() => {}));
+    provider = {
+      ...provider,
+      userMessages: {
+        query: vi.fn().mockResolvedValue({
+          sessionId: 's1',
+          revision: 0,
+          paused: false,
+          messages: [],
+        }),
+        command,
+      },
+    };
+    mocks.client.getTranscript.mockResolvedValue({
+      events: [],
+      lastEventId: 0,
+    });
+    seedPending({
+      idempotencyKey: 'queued-1',
+      text: 'Queued prompt',
+      sessionId: 's1',
+      queued: true,
+    });
+    await render('s1', 'en', provider, null);
+    expect(mocks.messageListProps?.showRetryHint).toBe(true);
+
+    let failRestore!: (reason?: unknown) => void;
+    const readSpy = vi
+      .spyOn(pendingStorage, 'readManagedPending')
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            failRestore = reject;
+          }),
+      );
+    try {
+      // Changing hostSessionOnly switches pendingKey while keeping sessionId,
+      // starting a new restore while the previous key's pendingHere stays active.
+      await render('s1', 'en', provider, null, true, { hostSessionOnly: true });
+      await act(async () => {
+        mocks.messageListProps?.onRetryClick?.();
+        await flush();
+      });
+      expect(command).toHaveBeenCalledOnce();
+      expect(mocks.editorProps?.isPreparing).toBe(true);
+      expect(
+        container
+          .querySelector('[data-managed-home]')
+          ?.getAttribute('data-managed-empty'),
+      ).toBeNull();
+
+      await act(async () => {
+        failRestore(new Error('storage failed'));
+        await flush();
+      });
+      expect(container.textContent).toContain(
+        'may already have been submitted',
+      );
+      expect(mocks.editorProps?.isPreparing).toBe(true);
+      expect(
+        container
+          .querySelector('[data-managed-home]')
+          ?.getAttribute('data-managed-empty'),
+      ).toBe('true');
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('keeps managed placeholder copy on the creation screen when host alignment is off', async () => {
+    provider.workspaceBinding = {
+      agentId: 'agent-a',
+      modelPresets: [{ agentId: 'agent-a', label: 'agent-a' }],
+      list: vi.fn(async () => ({
+        data: [],
+        defaultWorkspace: null,
+        supported: true,
+      })),
+      get: vi.fn(),
+      createEmpty: vi.fn(),
+      createSession: vi.fn(async () => ({ sessionId: 's-created' }) as never),
+    };
+    await render(
+      undefined,
+      'en',
+      provider,
+      null,
+      true,
+      {},
+      {
+        composerPlaceholders: { idle: 'Host idle hint' },
+      },
+    );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(
+      container.querySelector('textarea')?.getAttribute('aria-label'),
+    ).toBe('Message the managed agent');
   });
 });

@@ -70,7 +70,7 @@ import {
   hashProjectHooks,
   loadHookApprovals,
   summarizeProjectHooks,
-} from '../../config/hook-approvals.js';
+} from '@qwen-code/serve/support/config/hook-approvals.js';
 import {
   evaluateDaemonWorkspaceTrust,
   readDaemonTrustPolicySnapshot,
@@ -88,7 +88,7 @@ import {
   voiceSettingsScopeToWire,
   WorkspaceVoiceError,
   type WorkspaceVoiceSettingsWrite,
-} from '../../services/voice-service.js';
+} from '@qwen-code/serve/support/services/voice-service.js';
 import { WorkspaceVoiceStatusCache } from '../voice/voice-status-cache.js';
 import {
   writeStderrLine,

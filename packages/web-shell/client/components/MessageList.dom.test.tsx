@@ -14,6 +14,7 @@ import {
   reduceDaemonTranscriptEvents,
 } from '@qwen-code/sdk/daemon';
 import type { Message, PermissionRequest } from '../adapters/types';
+import type { UserShellMessageActions } from './messages/UserShellMessage';
 import { transcriptBlocksToDaemonMessages } from '../adapters/transcriptToMessages';
 import {
   WebShellCustomizationProvider,
@@ -40,6 +41,7 @@ const virtualizerTestState = vi.hoisted(() => ({
 }));
 const messageItemTestState = vi.hoisted(() => ({
   toolArrays: [] as unknown[][],
+  shellActions: [] as unknown[],
   renderActualToolGroup: false,
 }));
 
@@ -83,6 +85,9 @@ vi.mock('./MessageItem', async (importOriginal) => {
       } = props;
       if (message.role === 'tool_group') {
         messageItemTestState.toolArrays.push(message.tools);
+      }
+      if (message.role === 'user_shell') {
+        messageItemTestState.shellActions.push(props.userShellActions);
       }
       const assistantTurnFooter = assistantTurnFooterInfo
         ? renderAssistantTurnFooter?.(assistantTurnFooterInfo)
@@ -263,6 +268,7 @@ afterEach(() => {
   virtualizerTestState.getItemKeys.length = 0;
   virtualizerTestState.overscan.mockClear();
   messageItemTestState.toolArrays.length = 0;
+  messageItemTestState.shellActions.length = 0;
   messageItemTestState.renderActualToolGroup = false;
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -417,6 +423,7 @@ function mount(
     failedPromptStatus?: 'failed' | 'uncertain';
     onRetryFailedPrompt?: () => void;
     onEditUserMessage?: (turnIndex: number, content: string) => void;
+    userShellActions?: UserShellMessageActions;
     language?: WebShellLanguage;
   } = {},
 ): HTMLElement {
@@ -461,6 +468,7 @@ function mount(
                 failedPromptStatus={opts.failedPromptStatus}
                 onRetryFailedPrompt={opts.onRetryFailedPrompt}
                 onEditUserMessage={opts.onEditUserMessage}
+                userShellActions={opts.userShellActions}
               />
             </TranscriptRenderModeProvider>
           </CompactModeContext.Provider>
@@ -489,6 +497,7 @@ function rerenderMessages(
     loadingOlderHistory?: boolean;
     onLoadOlderHistory?: (options?: { force?: boolean }) => Promise<void>;
     sessionKey?: string;
+    userShellActions?: UserShellMessageActions;
   } = {},
 ): void {
   const entry = mounted.find((item) => item.container === container);
@@ -510,6 +519,7 @@ function rerenderMessages(
                 loadingOlderHistory={opts.loadingOlderHistory}
                 onLoadOlderHistory={opts.onLoadOlderHistory}
                 sessionKey={opts.sessionKey}
+                userShellActions={opts.userShellActions}
               />
             </TranscriptRenderModeProvider>
           </CompactModeContext.Provider>
@@ -1252,6 +1262,20 @@ describe('MessageList — compact mode', () => {
   );
 });
 
+function readDesktopTurnTooltip(c: HTMLElement): string {
+  const trigger = c.querySelector<HTMLElement>('[data-turn-summary-trigger]')!;
+  act(() => {
+    trigger.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    trigger.dispatchEvent(new Event('pointermove', { bubbles: true }));
+  });
+  act(() => {
+    vi.advanceTimersByTime(250);
+  });
+  return (
+    document.querySelector('[data-turn-summary-tooltip]')?.textContent ?? ''
+  );
+}
+
 describe('MessageList — turn collapse (DOM)', () => {
   it('preserves an expanded turn and scroll container when the same session temporarily loses its Mod asker', () => {
     const container = document.createElement('div');
@@ -1318,8 +1342,10 @@ describe('MessageList — turn collapse (DOM)', () => {
         { compactMode },
       );
       const summary = c.querySelector<HTMLElement>('[data-turn-execution]')!;
-      expect(summary.parentElement!.title).toContain('2 tool calls');
-      expect(summary.textContent).toBe('2 file reads');
+      expect(summary.getAttribute('data-turn-execution-mode')).toBe('icons');
+      const readStat = summary.querySelector('[data-turn-stat="readFiles"]')!;
+      expect(readStat.textContent).toBe('2');
+      expect(readStat.getAttribute('aria-label')).toBe('2 file reads');
       expect(c.textContent).not.toContain('3 tool calls');
       const assertAnswerVisible = () => {
         expect(c.querySelectorAll('[data-tool-ids="call-ask"]')).toHaveLength(
@@ -1593,6 +1619,7 @@ describe('MessageList — turn collapse (DOM)', () => {
   });
 
   it('hides only the first user message and overrides first-turn metrics', () => {
+    vi.useFakeTimers();
     const c = mount(
       [
         { ...userMsg('u1'), content: 'first prompt' },
@@ -1613,11 +1640,10 @@ describe('MessageList — turn collapse (DOM)', () => {
         },
       },
     );
-
     expect(has(c, 'u1')).toBe(false);
     expect(has(c, 'u2')).toBe(true);
     expect(c.textContent).toContain('9s');
-    expect(c.textContent).toContain('↑1.2k (800 cached, 67%) ↓45');
+    expect(readDesktopTurnTooltip(c)).toContain('↑1.2k (800 cached, 67%) ↓45');
   });
 
   it('collapses a completed turn: hides the step, keeps prompt + answer, shows the toggle', () => {
@@ -4691,7 +4717,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     },
   );
 
-  it('summarizes completed calls separately from failures and cancellations', () => {
+  it('folds settled failed calls into categories and excludes cancellations', () => {
     const group = toolMsg('read');
     group.tools.push(
       { callId: 'a', toolName: 'edit', status: 'completed' },
@@ -4708,12 +4734,16 @@ describe('MessageList — turn collapse (DOM)', () => {
     ]);
     const summaries = c.querySelectorAll('[data-turn-execution]');
     expect(summaries).toHaveLength(1);
-    expect(summaries[0].textContent).toBe(
-      '1 failed call · 2 file edits · 1 file read',
-    );
+    expect(summaries[0].getAttribute('data-turn-execution-mode')).toBe('icons');
+    expect(summaries[0].querySelector('.text-destructive')).toBeNull();
+    const statLabels = [
+      ...summaries[0].querySelectorAll('[data-turn-stat]'),
+    ].map((el) => `${el.getAttribute('aria-label')}:${el.textContent}`);
+    expect(statLabels).toEqual(['3 file edits:3', '1 file read:1']);
   });
 
   it('renders collapse metrics in the standalone turn row', () => {
+    vi.useFakeTimers();
     const c = mount([
       { ...userMsg('u1'), timestamp: 1_000 },
       { ...toolMsg('g1'), timestamp: 2_000 },
@@ -4731,21 +4761,23 @@ describe('MessageList — turn collapse (DOM)', () => {
     ]);
     const text = c.textContent ?? '';
     const execution = c.querySelector('[data-turn-execution]')!;
-    expect(execution.textContent).toBe('1 file read');
-    expect(execution.parentElement!.textContent).not.toContain('1 tool call');
-    expect(execution.parentElement!.title).toContain('1 tool call');
-    expect(execution.parentElement!.title).toContain('13s');
+    expect(execution.getAttribute('data-turn-execution-mode')).toBe('icons');
+    const readStat = execution.querySelector('[data-turn-stat="readFiles"]')!;
+    expect(readStat.textContent).toBe('1');
+    expect(readStat.getAttribute('aria-label')).toBe('1 file read');
+    expect(c.querySelector('[data-turn-duration]')?.textContent).toBe('13s');
     expect(toggleRow(c, 'u1').firstElementChild).toBe(queryToggle(c, 'u1'));
-    expect(text).not.toContain('Processed');
-    expect(text).toContain('1 file read · 13s · ↑3.1k');
-    expect(text).toContain('↑3.1k (2.8k cached, 90%) ↓5.1k');
-    expect(text).not.toContain('1 tool call');
-    expect(text).toContain('1 thought');
-    expect(text).not.toContain('1 step');
-    expect(text.indexOf('1 file read')).toBeLessThan(text.indexOf('↓5.1k'));
+    expect(text).not.toMatch(/Processed|1 tool call|↑3\.1k|1 thought|1 step/);
+    const tooltipText = readDesktopTurnTooltip(c);
+    expect(tooltipText).toContain('1 file read');
+    expect(tooltipText).toContain('13s');
+    expect(tooltipText).toContain('↑3.1k (2.8k cached, 90%) ↓5.1k');
+    expect(tooltipText).toContain('1 tool call');
+    expect(tooltipText).toContain('1 thought');
   });
 
   it('includes final subagent usage in the processing row', () => {
+    vi.useFakeTimers();
     const agent = agentMsg('summary-agent');
     agent.tools[0]!.rawOutput = {
       type: 'task_execution',
@@ -4762,10 +4794,11 @@ describe('MessageList — turn collapse (DOM)', () => {
       { isResponding: true },
     );
     expect(c.textContent).toContain('Processing');
-    expect(c.textContent).toContain('↑3.0k ↓500');
+    expect(readDesktopTurnTooltip(c)).toContain('↑3.0k ↓500');
   });
 
   it('does not add tool summary usage when full transcript usage includes it', () => {
+    vi.useFakeTimers();
     const agent = agentMsg('nested');
     agent.tools[0]!.rawOutput = {
       executionSummary: { inputTokens: 100, outputTokens: 20 },
@@ -4774,20 +4807,18 @@ describe('MessageList — turn collapse (DOM)', () => {
       [
         userMsg('u1'),
         agent,
-        {
-          ...asstMsg('a1'),
-          usage: { inputTokens: 100, outputTokens: 20 },
-        },
+        { ...asstMsg('a1'), usage: { inputTokens: 100, outputTokens: 20 } },
       ],
       undefined,
       { includeSubagentToolUsageInMetrics: false },
     );
-
-    expect(c.textContent).toContain('↑100 ↓20');
-    expect(c.textContent).not.toContain('↑200 ↓40');
+    const tooltipText = readDesktopTurnTooltip(c);
+    expect(tooltipText).toContain('↑100 ↓20');
+    expect(tooltipText).not.toContain('↑200 ↓40');
   });
 
   it('renders step-less metrics without a toggle', () => {
+    vi.useFakeTimers();
     const c = mount([
       { ...userMsg('u1'), timestamp: 1_000 },
       {
@@ -4799,8 +4830,9 @@ describe('MessageList — turn collapse (DOM)', () => {
     const text = c.textContent ?? '';
     expect(queryToggle(c, 'u1')).toBeNull();
     expect(text).toContain('Processed 1s');
-    expect(text).toContain('↑1.2k ↓45');
+    expect(text).not.toContain('↑1.2k ↓45');
     expect(text).not.toContain('step');
+    expect(readDesktopTurnTooltip(c)).toContain('↑1.2k ↓45');
   });
 
   it('omits elapsed-only completed metrics when there is no toggle', () => {
@@ -8974,4 +9006,16 @@ describe('MessageList — turn collapse (DOM)', () => {
       rectSpy.mockRestore();
     }
   });
+});
+
+it('forwards userShellActions and updates shell rows when actions change', () => {
+  const first: UserShellMessageActions = { onRerunCommand: vi.fn() };
+  const second: UserShellMessageActions = { onRerunCommand: vi.fn() };
+  const messages = [userShellMsg('s1')];
+  const container = mount(messages, undefined, {
+    userShellActions: first,
+  });
+  expect(messageItemTestState.shellActions.at(-1)).toBe(first);
+  rerenderMessages(container, messages, { userShellActions: second });
+  expect(messageItemTestState.shellActions.at(-1)).toBe(second);
 });

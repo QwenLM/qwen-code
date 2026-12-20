@@ -31,6 +31,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
@@ -75,6 +76,20 @@ public class JdbcManagedSessionStore
                 null, null, null, null, null, WriterCredentialPolicy.unbound(), null);
     }
 
+    public JdbcManagedSessionStore(JdbcTemplate jdbc,
+            JdbcManagedExtensionRecordStore extensionRecords, JdbcManagedActionStore actions,
+            HarnessRules harnessRules,
+            JdbcWorkspaceExecutionStore lifecycleExecution,
+            SessionQueryStore lifecycleSessions,
+            ToolPublicationObjectStore publicationObjects,
+            JdbcManagedToolResultStore toolResults,
+            JournalEventTransport journalEventTransport,
+            WriterCredentialPolicy credentials,
+            ManagedAgentSettings sessionResourceSettings) {
+        this(jdbc, extensionRecords, actions, harnessRules, lifecycleExecution, lifecycleSessions,
+                publicationObjects, toolResults, journalEventTransport, credentials, sessionResourceSettings, null);
+    }
+
     @Autowired
     public JdbcManagedSessionStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             JdbcManagedExtensionRecordStore extensionRecords, JdbcManagedActionStore actions,
@@ -85,15 +100,16 @@ public class JdbcManagedSessionStore
             @Nullable JdbcManagedToolResultStore toolResults,
             @Nullable JournalEventTransport journalEventTransport,
             WriterCredentialPolicy credentials,
-            @Nullable
-            ManagedAgentSettings sessionResourceSettings) {
+            @Nullable ManagedAgentSettings sessionResourceSettings,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager transactionManager) {
         if (lifecycleExecution == null || lifecycleSessions == null) {
             lifecycleExecution = null;
             lifecycleSessions = null;
         }
-        var manager = new DataSourceTransactionManager(jdbc.getDataSource());
+        PlatformTransactionManager manager = transactionManager != null
+                ? transactionManager : new DataSourceTransactionManager(jdbc.getDataSource());
         this.writerTransactions = new TransactionTemplate(manager);
-        this.writerTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.writerTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.writerTransactions.setTimeout(30);
         ToolPublicationRetentionStore outputRetention = new ToolPublicationRetentionStore(jdbc, manager);
         this.journalPacks = sessionResourceSettings == null ? null
@@ -143,6 +159,7 @@ public class JdbcManagedSessionStore
         lifecycleAuthorization.authorizeOrdinary(tenantId, sessionId, writerToken, request);
     }
 
+    @Override
     public void authorizeOrdinaryReadOnly(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         lifecycleAuthorization.authorizeOrdinaryReadOnly(tenantId, sessionId, writerToken, request);
@@ -301,7 +318,7 @@ public class JdbcManagedSessionStore
         return historyQueries.restore(tenantId, workspaceId, sessionId, writerToken);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public TransactionPage transactions(String tenantId, String workspaceId,
             String sessionId, String writerToken, long afterRevision,
             int limit) {

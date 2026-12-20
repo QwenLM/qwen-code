@@ -29,20 +29,26 @@ const mockResolveExtensionTelemetryProxy = vi.hoisted(() =>
   vi.fn((settingsProxy?: string) => settingsProxy),
 );
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/extension/extensionManager.js', () => ({
   ExtensionManager: mockExtensionManager.mockImplementation(() => ({
     installExtension: mockInstallExtension,
     refreshCache: mockRefreshCache,
     setExtensionScope: mockSetExtensionScope,
   })),
-  parseInstallSource: mockParseInstallSource,
-  resolveUsageStatisticsEnabled: mockResolveUsageStatisticsEnabled,
-  resolveExtensionTelemetryProxy: mockResolveExtensionTelemetryProxy,
   isExtensionCommittedWithWarningsError: (error: unknown) =>
     error instanceof Error &&
     (error as Error & { code?: string; committed?: boolean }).code ===
       'extension_committed_with_warnings' &&
     (error as Error & { committed?: boolean }).committed === true,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/extension/marketplace.js', () => ({
+  parseInstallSource: mockParseInstallSource,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/config.js', () => ({
+  resolveUsageStatisticsEnabled: mockResolveUsageStatisticsEnabled,
+  resolveExtensionTelemetryProxy: mockResolveExtensionTelemetryProxy,
 }));
 
 vi.mock('./consent.js', () => ({

@@ -170,7 +170,7 @@ class ManagedAgentAcpIntegrationTest {
     void toolPermissionUsesAnIndependentRpcAndCompletesTheSameTurn(String option) throws Exception {
         stubApproval();
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq(option))).thenAnswer(invocation -> {
+                any(), eq("policy-1"), eq(option), eq(null), eq(false))).thenAnswer(invocation -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "After"), false));
                     events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
                     return null;
@@ -204,7 +204,7 @@ class ManagedAgentAcpIntegrationTest {
         verify(sessions, times(1)).submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION),
                 eq(List.of(new InputBlock("input_text", "Run the example"))));
         verify(actions, times(1)).respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                eq(json.getNodeFactory().numberNode(1)), eq("policy-1"), eq(option));
+                eq(json.getNodeFactory().numberNode(1)), eq("policy-1"), eq(option), eq(null), eq(false));
     }
 
     @ParameterizedTest
@@ -238,7 +238,7 @@ class ManagedAgentAcpIntegrationTest {
             close(connection);
         }
         verify(actions, never()).respond(anyString(), anyString(), anyString(), anyString(),
-                anyString(), anyString(), any(), anyString(), anyString());
+                anyString(), anyString(), any(), anyString(), anyString(), any(), org.mockito.ArgumentMatchers.anyBoolean());
     }
 
     @Test
@@ -302,7 +302,7 @@ class ManagedAgentAcpIntegrationTest {
     void resumesDetachedSessionStreamWithinGraceUsingLastEventId() throws Exception {
         stubApproval();
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(invocation -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(invocation -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "After resume"), false));
                     events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
                     return null;
@@ -369,7 +369,7 @@ class ManagedAgentAcpIntegrationTest {
                 .thenReturn(new WebShellPage<>(List.of(pendingAction), null, false));
         when(actions.get(TENANT, ACTOR, SESSION, ACTION, true)).thenReturn(pendingAction);
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(invocation -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(invocation -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "Resumed!"), false));
                     events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
                     return null;
@@ -406,7 +406,7 @@ class ManagedAgentAcpIntegrationTest {
             close(connection);
         }
         verify(actions, times(1)).respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                eq(json.getNodeFactory().numberNode(1)), eq("policy-1"), eq("allow"));
+                eq(json.getNodeFactory().numberNode(1)), eq("policy-1"), eq("allow"), isNull(), eq(false));
     }
 
     @Test
@@ -566,7 +566,7 @@ class ManagedAgentAcpIntegrationTest {
                 .thenAnswer(ignored -> new WebShellPage<>(listed.get(), null, false));
         when(actions.get(TENANT, ACTOR, SESSION, "act-0", true)).thenReturn(a0);
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq("act-0"), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(ignored -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(ignored -> {
                     events.add(event(3, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
                     return null;
                 });
@@ -1630,7 +1630,7 @@ class ManagedAgentAcpIntegrationTest {
             return new CommandAdmission(SESSION, TURN, "running", false);
         });
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq("act-read"), anyString(), eq("permission"),
-                any(), eq("policy-r"), eq("allow"))).thenAnswer(inv -> {
+                any(), eq("policy-r"), eq("allow"), isNull(), eq(false))).thenAnswer(inv -> {
                     // Published tool results hardcode name=run_shell_command without a title; update must not clobber.
                     events.add(event(3, TURN, "item.tool_result.updated", readCallItemId,
                             Map.of("name", "run_shell_command", "status", "completed",
@@ -1983,7 +1983,7 @@ class ManagedAgentAcpIntegrationTest {
     void sessionPermissionRpcHandlesPermissionQuestionsAndErrorStatuses() throws Exception {
         stubApproval();
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(invocation -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(invocation -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "Approved"), false));
                     return null;
                 });
@@ -2152,7 +2152,7 @@ class ManagedAgentAcpIntegrationTest {
                 eq("yolo"), eq(0L), isNull()))
                 .thenReturn(new WebShellApprovalChangeResult(SESSION, "yolo", 1L, false, false, null));
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(invocation -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(invocation -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1",
                             Map.of("text", "WS Approved"), false));
                     events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
@@ -2270,7 +2270,7 @@ class ManagedAgentAcpIntegrationTest {
                 return new CommandAdmission(SESSION, "turn-ws-2", "running", false);
             });
             when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq("act-ws-2"), anyString(), eq("permission"),
-                    any(), eq("policy-2"), eq("allow"))).thenAnswer(inv -> {
+                    any(), eq("policy-2"), eq("allow"), isNull(), eq(false))).thenAnswer(inv -> {
                         events.add(event(11, "turn-ws-2", "turn.completed", null,
                                 Map.of("stopReason", "end_turn"), true));
                         return null;
@@ -2690,7 +2690,7 @@ class ManagedAgentAcpIntegrationTest {
         when(sessions.listPublicTurns(TENANT, ACTOR, "s2", null, 20))
                 .thenReturn(new PublicList<>("list", List.of(), false, null));
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(inv -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(inv -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "Approved"), false));
                     events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
                     return null;
@@ -2870,7 +2870,7 @@ class ManagedAgentAcpIntegrationTest {
                             events.stream().filter(e -> e.sequence() > after).toList(), false, null);
                 });
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(inv -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(inv -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1",
                             Map.of("text", "After reattach"), false));
                     events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));

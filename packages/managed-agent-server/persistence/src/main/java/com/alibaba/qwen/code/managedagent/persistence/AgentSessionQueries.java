@@ -57,6 +57,10 @@ final class AgentSessionQueries {
             "turn_record." + String.join(", turn_record.",
                     TURN_SUMMARY_COLUMNS.split(", "));
 
+    boolean hasExternalPackageChildAdmission(String tenantId, String sessionId) {
+        return ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenantId, sessionId);
+    }
+
     JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
         return JdbcSessionWorktreeStore.descriptor(worktreeFiles, jdbc, tenantId, sessionId);
     }

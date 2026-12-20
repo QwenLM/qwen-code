@@ -84,6 +84,13 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
       {tools.map((tool) => {
         const { core, seconds } = describeCommand(tool);
         const description = getShellToolSemanticDescription(tool);
+        const formattedDescription = description
+          ? sanitizeControlChars(truncateText(description, 120))
+          : undefined;
+        const inlineCommand = !formattedDescription && seconds === undefined;
+        const showSecondaryRow =
+          seconds !== undefined ||
+          (formattedDescription !== undefined && core !== 'Shell');
         const start = tool.startTime;
         const elapsed =
           start && Number.isFinite(start)
@@ -97,10 +104,13 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
                   ? 'runningCommands.live.running'
                   : 'runningCommands.live.waiting',
               )}
-              {description && (
-                <bdi className={styles.description}>
-                  {sanitizeControlChars(truncateText(description, 120))}
-                </bdi>
+              {formattedDescription && (
+                <bdi className={styles.description}>{formattedDescription}</bdi>
+              )}
+              {inlineCommand && (
+                <code className={styles.inlineCommand}>
+                  <MachineText>{core}</MachineText>
+                </code>
               )}
             </span>
             {elapsed !== undefined && (
@@ -108,9 +118,11 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
                 {clock(Math.floor(elapsed))}
               </time>
             )}
-            <code className={styles.command}>
-              <MachineText>{core}</MachineText>
-            </code>
+            {showSecondaryRow && (
+              <code className={styles.command}>
+                <MachineText>{core}</MachineText>
+              </code>
+            )}
             {elapsed !== undefined && seconds !== undefined && (
               <span>
                 {t('runningCommands.live.remaining', {

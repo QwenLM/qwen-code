@@ -7,6 +7,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { Transport } from '@modelcontextprotocol/client';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { redactMcpServerError } from './mcp-status.js';
 
 export const DEFAULT_MAX_STDERR_BYTES = 8 * 1024;
 export const DEFAULT_STDERR_TAIL_MAX_LINES = 10;
@@ -374,7 +375,10 @@ export function attachStderrDrain(
         const stderrStr = (
           typeof data === 'string' ? data : Buffer.from(data).toString('utf8')
         ).trim();
-        logger.debug(`MCP STDERR (${serverName}):`, stderrStr);
+        logger.debug(
+          `MCP STDERR (${serverName}):`,
+          redactMcpServerError(serverName, stderrStr),
+        );
       }
     }
   });

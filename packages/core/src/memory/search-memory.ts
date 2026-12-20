@@ -171,6 +171,7 @@ export interface ExecuteSearchMemoryOptions {
   bodyCoverage?: Map<string, MemoryBodyCoverage>;
   exhaustedBodyRefs?: Set<string>;
   snapshot?: AutoMemoryScanSnapshot;
+  onBodyRead?: (filePath: string) => void;
   onComplete?: (observation: {
     mode: SearchMemoryToolParams['mode'];
     docsScanned: number;
@@ -1003,6 +1004,8 @@ export async function executeSearchMemory(
       if (result) {
         const { title: _title, ...fetchResult } = result;
         remaining -= fetchResult.content?.length ?? 0;
+        if (doc.scope !== 'team' && (result.content || result.alreadyAvailable))
+          options.onBodyRead?.(doc.filePath);
         results.push(fetchResult);
       } else {
         missingRefs.push(ref);
@@ -1088,6 +1091,8 @@ export async function executeSearchMemory(
       options.abortSignal?.throwIfAborted();
       if (result) {
         remaining -= result.content?.length ?? 0;
+        if (item.doc.scope !== 'team' && result.content)
+          options.onBodyRead?.(item.doc.filePath);
         results.push({ ...result, matches: item.score.matches });
       }
     }

@@ -2666,6 +2666,29 @@ describe('ContentGenerationPipeline', () => {
       });
     });
 
+    it.each([
+      [131_072, 59_241],
+      [67_433, 59_241],
+      [65_000, 65_000],
+    ])(
+      'fits explicit Qwen4 thinking budget %d only when it conflicts with the final cap',
+      async (budget, expected) => {
+        const wire = await executeWith(
+          {
+            model: 'qwen4-max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://example.com/v1',
+            extra_body: { thinking_budget: budget, enable_thinking: true },
+            samplingParams: undefined,
+          },
+          userRequest('qwen4-max', { maxOutputTokens: 67_433 }),
+          'main',
+          DefaultOpenAICompatibleProvider,
+        );
+        expectFields(wire, { max_tokens: 67_433, thinking_budget: expected });
+      },
+    );
+
     it('maps qwen4 subscription effort to the qwen4 thinking_budget ladder', async () => {
       const wire = await executeWithCapability(
         {

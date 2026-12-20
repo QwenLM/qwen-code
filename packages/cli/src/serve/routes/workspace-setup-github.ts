@@ -15,7 +15,7 @@ import {
   setupGithub,
   type SetupGithubFileOps,
   type SetupGithubResult,
-} from '../../services/setup-github.js';
+} from '@qwen-code/serve/support/services/setup-github.js';
 import {
   loadSettings,
   type Settings,

@@ -31,14 +31,15 @@ On desktop, press `Tab` or `Right Arrow`, or click the suggested text, to fill t
 
 Keyboard completion requires a visible hint, a caret at the end of the draft and no selection. On touch, once typing hides the suggestion, the editing row’s right arrow moves the caret instead of completing the draft.
 
-When Web Shell prioritizes a PR or task action, it hides both the inline prediction and the list of model suggestions. You cannot accept a hidden prediction with a shortcut.
+Use the task toolbar above the composer to open PR details, local conflicts or failed subtasks. Use the left and right arrow keys to move between tasks and shortcuts. Dismissing status suggestions leaves your tasks and inline suggestion available. PR prompts and subtask summaries stay below the reply and fill an editable draft. While status actions are available, the ranked list of model suggestions stays hidden.
 
 ## Clickable follow-up chips
 
 In Web Shell, set `ui.followupSuggestionCount` to `2` or `3` to show a clickable list of follow-up options directly below the latest assistant response instead of the single inline hint, ordered most likely first:
 
-- Clicking a chip submits that follow-up immediately while leaving any existing draft text and attachments intact.
-- To review the full prompt first, use the edit control beside the chip. You can change the text and send it separately or cancel without changing your draft. For PR shortcuts, the editor shows the instructions behind the short label.
+- Select a suggestion to put the full text in the composer. You can also focus it and press `Enter` or `Space`. On touch devices, selecting a suggestion opens the composer if it is collapsed.
+- If you already have a draft, the suggestion starts on a new line after it. Your existing text, tags and attachments stay in place. Review the combined draft before sending it. Suggestions leave shell mode and drafts starting with `!` or `/` unchanged.
+- PR shortcuts below a reply fill the full instructions, including the PR URL. In the separate PR header details, selecting the label still sends the prompt and the pencil opens a preview.
 - Chips replace the inline ghost-text hint (and on touch devices, the single tappable fill chip) for that turn — a turn produces one face or the other, never both.
 - Typing does not hide the list. If you return to the session or reload the page in the same tab within 30 minutes of the list first appearing, Web Shell can restore a cached list without another model call. You must still be using the same server, credentials and workspace, and the list must still match the latest completed foreground reply. Used or dismissed lists do not return. Only prompts you send appear in prompt history.
 - Each chip is 2–80 characters with no word-count cap; slash (`/`) and shell (`!`) commands are never emitted as clickable chips so a single click cannot auto-execute a command.
@@ -63,7 +64,7 @@ The interactive CLI and the daemon decide this separately, and they do not apply
 
 Both sides require all of the following:
 
-- At least 2 model turns have occurred in the conversation
+- The model has replied at least once, even if the first reply contains only text
 - The approval mode is not set to `plan`
 - The feature is enabled (on by default — set `ui.enableFollowupSuggestions` to `false` to turn it off)
 
