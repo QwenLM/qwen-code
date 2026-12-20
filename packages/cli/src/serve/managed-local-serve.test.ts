@@ -744,6 +744,88 @@ describe('Managed local startup supervision', () => {
     }
   });
 
+  it('fails MySQL startup when persisting readiness metadata fails after Java becomes ready', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-mysql-meta-fail-'),
+    );
+    const release = vi.fn(async () => {});
+    const markStartupReady = vi.fn(async () => {
+      throw Object.assign(new Error('EACCES: permission denied'), {
+        code: 'EACCES',
+      });
+    });
+    const state: ManagedLocalState = {
+      schemaVersion: 1,
+      installationId: 'install-mysql-fail',
+      publicToken: 'p'.repeat(64),
+      signingKey: 's'.repeat(64),
+      harnessToken: 'h'.repeat(64),
+      brokerToken: 'b'.repeat(64),
+      writerBindingKey: 'w'.repeat(64),
+      runtimeCredentialKey: Buffer.alloc(32, 5).toString('base64'),
+      capabilityDigest: `sha256:${'d'.repeat(64)}`,
+      javaPort: 45233,
+      harnessPort: 45234,
+    };
+    const children: ChildProcess[] = [];
+    try {
+      await mkdir(path.join(directory, 'logs'), { recursive: true });
+      mocks.stderr.mockClear();
+      mocks.startWeb.mockClear();
+      mocks.loadModels.mockReturnValue({ models: [] });
+      mocks.resolveDatabase.mockResolvedValueOnce({
+        engine: 'mysql',
+        url: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+        username: 'qwen_user',
+        password: 'secret',
+        displayTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+      });
+      mocks.openState.mockResolvedValueOnce({
+        state,
+        directory,
+        storageBackup: { backupCreated: false, prunedBackups: [] },
+        markStartupReady,
+        release,
+      });
+      mocks.spawn.mockImplementation(() => {
+        const pid = 323_456 + children.length;
+        const child = Object.assign(new EventEmitter(), {
+          pid,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill: vi.fn(() => {
+            Object.assign(child, { signalCode: 'SIGTERM' });
+            child.emit('exit', null, 'SIGTERM');
+            return true;
+          }),
+        }) as unknown as ChildProcess;
+        children.push(child);
+        return child;
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValueOnce(new Response('ready')),
+      );
+
+      await expect(
+        runManagedLocalServe({
+          port: 4171,
+          databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+          databaseUsername: 'qwen_user',
+          databasePassword: 'secret',
+        }),
+      ).rejects.toThrow(
+        /Failed to persist Managed local MySQL startup metadata/u,
+      );
+      expect(markStartupReady).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(mocks.startWeb).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === 'win32')(
     'derives a <=36-char Java/H2-safe tenantId from persisted UUID v4 state and keeps it stable across restarts',
     async () => {
@@ -1045,13 +1127,84 @@ describe('Managed local startup supervision', () => {
         expect(webOptions.managedLocalWeb.localOps.redactedSecrets).toContain(
           'mysql-super-secret',
         );
+        expect(process.env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+        expect(process.env['MY_DB_SECRET_VAR']).toBeUndefined();
+        expect(process.env['SPRING_DATASOURCE_URL']).toBeUndefined();
       } finally {
         await handle.close();
       }
+      expect(process.env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBe(
+        'ambient-db-secret',
+      );
+      expect(process.env['MY_DB_SECRET_VAR']).toBe('mysql-super-secret');
+      expect(process.env['SPRING_DATASOURCE_URL']).toBe(
+        'jdbc:mysql://ambient:3306/wrong',
+      );
     } finally {
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();
       await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('scrubs a lower-priority settings passwordEnv credential when a CLI password wins', async () => {
+    vi.stubEnv('OLD_MYSQL_PASSWORD', 'old-settings-secret');
+    vi.stubEnv('QWEN_MANAGED_LOCAL_DB_PASSWORD', 'ambient-db-secret');
+    try {
+      const actualDatabase = await vi.importActual<
+        typeof import('./managed-local-database.js')
+      >('./managed-local-database.js');
+      const database = await actualDatabase.resolveManagedLocalDatabaseConfig(
+        {
+          databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+          databaseUsername: 'qwen_user',
+          databasePassword: 'cli-wins-secret',
+        },
+        {
+          env: process.env,
+          readSettings: () => ({
+            url: 'jdbc:mysql://127.0.0.1:3306/settings_db',
+            username: 'settings_user',
+            passwordEnv: 'OLD_MYSQL_PASSWORD',
+          }),
+        },
+      );
+      expect(database).toMatchObject({
+        engine: 'mysql',
+        password: 'cli-wins-secret',
+        passwordEnvName: 'OLD_MYSQL_PASSWORD',
+      });
+      const state: ManagedLocalState = {
+        schemaVersion: 1,
+        installationId: '55555555-5555-4555-8555-555555555555',
+        publicToken: 'pub',
+        signingKey: 'sig',
+        harnessToken: 'hrn',
+        brokerToken: 'brk',
+        writerBindingKey: 'wrb',
+        runtimeCredentialKey: 'rtc',
+        capabilityDigest: 'sha256:cap',
+        javaPort: 45125,
+        harnessPort: 45126,
+      };
+      const env = managedLocalJavaEnvironment(
+        state,
+        '/private/managed',
+        {
+          java: '/jre/bin/java',
+          serverJar: '/runtime/server.jar',
+          cliEntry: '/cli/index.js',
+        },
+        [],
+        'default',
+        undefined,
+        database,
+      );
+      expect(env['OLD_MYSQL_PASSWORD']).toBeUndefined();
+      expect(env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+      expect(env['SPRING_DATASOURCE_PASSWORD']).toBe('cli-wins-secret');
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

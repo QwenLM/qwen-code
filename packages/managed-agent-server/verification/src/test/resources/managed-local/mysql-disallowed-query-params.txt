@@ -35,3 +35,8 @@ password3
 protocol
 path
 namedpipepath
+host
+port
+dbname
+address
+dnssrv

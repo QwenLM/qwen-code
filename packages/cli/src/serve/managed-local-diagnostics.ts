@@ -129,24 +129,42 @@ const MANAGED_SECRET_PATTERNS: ReadonlyArray<{
 
 function collectExactSecrets(options: ManagedLocalWebOptions): string[] {
   const seen = new Set<string>();
-  const add = (candidate: string | undefined) => {
+  const add = (candidate: string | undefined, minLength: number) => {
     if (!candidate) return;
     const trimmed = candidate.trim();
-    if (trimmed.length < MIN_EXACT_SECRET_LENGTH) return;
+    if (trimmed.length < minLength) return;
     seen.add(trimmed);
     const encoded = encodeURIComponent(trimmed);
-    if (encoded !== trimmed && encoded.length >= MIN_EXACT_SECRET_LENGTH) {
+    if (encoded !== trimmed && encoded.length >= minLength) {
       seen.add(encoded);
     }
   };
-  add(options.signingKey);
-  add(options.localOps?.harnessToken);
+  add(options.signingKey, MIN_EXACT_SECRET_LENGTH);
+  add(options.localOps?.harnessToken, MIN_EXACT_SECRET_LENGTH);
   if (options.localOps?.redactedSecrets) {
     for (const secret of options.localOps.redactedSecrets) {
-      add(secret);
+      add(secret, 1);
     }
   }
   return [...seen].sort((a, b) => b.length - a.length);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function redactExactSecret(text: string, secret: string): string {
+  if (secret.length >= MIN_EXACT_SECRET_LENGTH) {
+    return text.replaceAll(secret, REDACTED);
+  }
+  // Short configured secrets (for example a six-character database password)
+  // still must be redacted, but only as a standalone token so a one- or
+  // two-character password cannot rewrite unrelated log text.
+  const pattern = new RegExp(
+    `(?<![\\p{L}\\p{N}_])${escapeRegExp(secret)}(?![\\p{L}\\p{N}_])`,
+    'gu',
+  );
+  return text.replace(pattern, REDACTED);
 }
 
 export function redactManagedLocalLogLine(
@@ -160,8 +178,8 @@ export function redactManagedLocalLogLine(
     .replace(UNSAFE_INVISIBLE_RE, '');
   let result = cleaned;
   for (const secret of exactSecrets) {
-    if (secret.length >= MIN_EXACT_SECRET_LENGTH && result.includes(secret)) {
-      result = result.replaceAll(secret, REDACTED);
+    if (secret && result.includes(secret)) {
+      result = redactExactSecret(result, secret);
     }
   }
   result = redactLogCredentials(result);

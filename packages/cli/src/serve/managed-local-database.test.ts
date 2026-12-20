@@ -44,7 +44,7 @@ describe('managed-local MySQL database configuration', () => {
     // Pin the fixture bytes so deleting a key from the fixture and both
     // validator copies together cannot silently shrink the denylist.
     expect(createHash('sha256').update(sharedBytes).digest('hex')).toBe(
-      '321df68b787b1659cbe2c3d703d41fd2d1b56f9942e92dc7a76e38bc84934ea5',
+      'dd480101b856fc6590ba8af26d8d40fe6d7248b9fb1a52c2d0edea068196e7c6',
     );
     const shared = sharedBytes
       .toString('utf8')
@@ -99,6 +99,31 @@ describe('managed-local MySQL database configuration', () => {
         url: 'jdbc:mysql+srv://mysql.example.internal/qwen_managed_agent',
         displayTarget: 'mysql+srv://mysql.example.internal/qwen_managed_agent',
       });
+
+      expect(
+        validateAndFormatMySqlJdbcUrl(
+          'jdbc:mysql://127.0.0.1:3306/alpha%2Bbeta',
+        ),
+      ).toEqual({
+        url: 'jdbc:mysql://127.0.0.1:3306/alpha%2Bbeta',
+        displayTarget: 'mysql://127.0.0.1:3306/alpha+beta',
+      });
+    });
+
+    it('rejects target-changing query parameters and raw plus in the catalog', () => {
+      for (const badUrl of [
+        'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?dbname=other',
+        'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?%64bname=other',
+        'jdbc:mysql://127.0.0.1/qwen_managed_agent?port=3307',
+        'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?host=other',
+        'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?address=other:3306',
+        'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?dnsSrv=true',
+        'jdbc:mysql://127.0.0.1:3306/alpha+beta',
+      ]) {
+        expect(() => validateAndFormatMySqlJdbcUrl(badUrl)).toThrow(
+          /disallows query parameter|cannot contain a raw/u,
+        );
+      }
     });
 
     it.each([
@@ -378,7 +403,45 @@ describe('managed-local MySQL database configuration', () => {
         username: 'env_user',
         password: 'env-pass',
         displayTarget: 'mysql://127.0.0.1:3306/env_db',
+        passwordEnvName: 'UNSET_SHOULD_NOT_BE_READ',
       });
+      expect(
+        isManagedLocalDatabaseSecretEnv(
+          'UNSET_SHOULD_NOT_BE_READ',
+          fromEnv,
+          'linux',
+        ),
+      ).toBe(true);
+
+      // A higher-priority CLI password keeps the configured secret name so the
+      // lower-priority credential is still scrubbed from child environments.
+      const cliOverridesSettingsPasswordEnv =
+        await resolveManagedLocalDatabaseConfig(
+          {
+            databaseUrl: 'jdbc:mysql://127.0.0.1:3306/cli_db',
+            databaseUsername: 'cli_user',
+            databasePassword: 'cli-wins-pass',
+          },
+          {
+            env: { OLD_MYSQL_PASSWORD: 'old-settings-secret' },
+            readSettings: () => ({
+              url: 'jdbc:mysql://127.0.0.1:3306/settings_db',
+              username: 'settings_user',
+              passwordEnv: 'OLD_MYSQL_PASSWORD',
+            }),
+          },
+        );
+      expect(cliOverridesSettingsPasswordEnv).toMatchObject({
+        password: 'cli-wins-pass',
+        passwordEnvName: 'OLD_MYSQL_PASSWORD',
+      });
+      expect(
+        isManagedLocalDatabaseSecretEnv(
+          'OLD_MYSQL_PASSWORD',
+          cliOverridesSettingsPasswordEnv,
+          'linux',
+        ),
+      ).toBe(true);
 
       // CLI layer overrides env and settings
       const fromCli = await resolveManagedLocalDatabaseConfig(

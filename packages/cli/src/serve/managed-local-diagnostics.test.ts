@@ -1028,6 +1028,35 @@ describe('managed-local diagnostics routes & helpers', () => {
     expect(res.payload.lines[0]).not.toContain(encoded);
   });
 
+  it('redacts short configured database passwords only as standalone tokens', async () => {
+    await writeFile(
+      path.join(dataDir, 'logs', 'server.log'),
+      'SQLException: password=abc123 for user qwen\nembedded abc123xyz untouched\n',
+    );
+    const res = await readManagedLocalLogTail(
+      makeOptions({
+        localOps: {
+          startedAt: new Date().toISOString(),
+          redactedSecrets: ['abc123'],
+        },
+      }),
+      'server',
+      50,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.payload.redactedLines).toBe(1);
+    expect(res.payload.lines[0]).toBe(
+      'SQLException: password=<redacted> for user qwen',
+    );
+    expect(res.payload.lines[1]).toBe('embedded abc123xyz untouched');
+
+    const tiny = redactManagedLocalLogLine('password=ab and abcd and ab!', [
+      'ab',
+    ]);
+    expect(tiny.text).toBe('password=<redacted> and abcd and <redacted>!');
+  });
+
   it('redacts direct redactManagedLocalLogLine calls with signing and bearer markers', () => {
     const { text, redacted } = redactManagedLocalLogLine(
       `Authorization: Bearer ${SECRETS.publicToken} X-Qwen-Signature: v1=${'a'.repeat(64)}`,

@@ -832,6 +832,7 @@ async function cleanupAbandonedBackupTemps(backupsDir: string): Promise<void> {
 async function checkInterruptedDatabaseSwap(
   canonicalDir: string,
   dbFiles: string[],
+  corruptMetadata = false,
 ): Promise<void> {
   const entries = await readdir(canonicalDir);
   const displaced: string[] = [];
@@ -858,6 +859,11 @@ async function checkInterruptedDatabaseSwap(
     throw new Error(
       `Interrupted database swap detected (${displaced.join(', ')}) while database/ is empty; ` +
         'refusing to initialize a fresh database. Inspect or restore the displaced directory before restarting.',
+    );
+  }
+  if (dbFiles.length === 0 && corruptMetadata) {
+    throw new Error(
+      `Managed local storage metadata (${path.join(canonicalDir, STORAGE_META_FILE)}) is corrupt and no embedded H2 database files exist to establish ownership; inspect or choose a fresh --managed-data-dir.`,
     );
   }
   if (dbFiles.length > 0) {
@@ -1016,6 +1022,26 @@ async function backupMatchesCurrentFiles(
   }
 }
 
+async function persistManagedLocalMySqlBinding(
+  canonical: string,
+  previous: ManagedLocalStorageMeta | undefined,
+  databaseTarget: string | undefined,
+): Promise<void> {
+  if (
+    previous?.databaseEngine === 'mysql' &&
+    (databaseTarget === undefined || previous.databaseTarget === databaseTarget)
+  ) {
+    return;
+  }
+  const updated: ManagedLocalStorageMeta = {
+    ...previous,
+    schemaVersion: 1,
+    databaseEngine: 'mysql',
+    ...(databaseTarget ? { databaseTarget } : {}),
+  };
+  await writeJsonAtomically(path.join(canonical, STORAGE_META_FILE), updated);
+}
+
 export async function prepareManagedLocalStorageForStartup(
   dataDirectory: string,
   options: ManagedLocalStartupPrepareOptions,
@@ -1030,6 +1056,11 @@ export async function prepareManagedLocalStorageForStartup(
   const { meta, corrupt } = await readManagedLocalStorageMeta(canonical);
 
   if (databaseEngine === 'mysql') {
+    if (!options.databaseTarget) {
+      throw new Error(
+        'Managed local MySQL startup preparation requires a database target binding.',
+      );
+    }
     if (dbFiles.length > 0 || meta?.databaseEngine === 'h2') {
       throw new Error(
         `Managed local data directory (${canonical}) already belongs to an embedded H2 database. Use a separate --managed-data-dir for MySQL so H2 sessions, workspaces, and durable workers are not mixed with MySQL.`,
@@ -1050,6 +1081,11 @@ export async function prepareManagedLocalStorageForStartup(
         `Managed local data directory (${canonical}) is bound to MySQL database ${meta.databaseTarget}, not ${options.databaseTarget}. Use a separate --managed-data-dir for each MySQL catalog.`,
       );
     }
+    await persistManagedLocalMySqlBinding(
+      canonical,
+      meta,
+      options.databaseTarget,
+    );
     return {
       backupCreated: false,
       previousCliVersion: meta?.lastSuccessfulCliVersion,
@@ -1065,7 +1101,7 @@ export async function prepareManagedLocalStorageForStartup(
     );
   }
 
-  await checkInterruptedDatabaseSwap(canonical, dbFiles);
+  await checkInterruptedDatabaseSwap(canonical, dbFiles, corrupt);
   await cleanupAbandonedBackupTemps(path.join(canonical, BACKUPS_DIR));
 
   let backupReason: ManagedLocalBackupReason | undefined;

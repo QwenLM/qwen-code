@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.druid.pool.DruidDataSource;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.mysql.cj.conf.ConnectionUrl;
+import com.mysql.cj.conf.HostInfo;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -229,7 +231,7 @@ class ManagedLocalConfigurationTest {
             // Pin the fixture bytes so deleting a key from the fixture and both
             // validator copies together cannot silently shrink the denylist.
             assertThat(DigestUtils.sha256Hex(fixtureBytes))
-                    .isEqualTo("321df68b787b1659cbe2c3d703d41fd2d1b56f9942e92dc7a76e38bc84934ea5");
+                    .isEqualTo("dd480101b856fc6590ba8af26d8d40fe6d7248b9fb1a52c2d0edea068196e7c6");
             shared = new String(fixtureBytes, StandardCharsets.UTF_8).lines()
                     .map(String::trim).filter(line -> !line.isEmpty())
                     .collect(Collectors.toSet());
@@ -244,6 +246,33 @@ class ManagedLocalConfigurationTest {
                         .as("denied parameter: %s", spelling)
                         .isInstanceOf(IllegalStateException.class)
                         .hasMessageContaining("disallows query parameter");
+            }
+        }
+    }
+
+    @Test
+    void acceptedMySqlUrlsResolveToTheSameTargetConnectorJOpens() throws Exception {
+        Path directory = temporary.toRealPath();
+        String[][] cases = {
+                {"jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false", "127.0.0.1", "3306", "qwen_managed_agent"},
+                {"jdbc:mysql://db.example.internal:3306/qwen_managed_agent", "db.example.internal", "3306", "qwen_managed_agent"},
+                {"jdbc:mysql://127.0.0.1:3306/qwen%2Bagent", "127.0.0.1", "3306", "qwen+agent"},
+                {"jdbc:mysql://[::1]:3306/qwen_local", "[::1]", "3306", "qwen_local"},
+                {"jdbc:mysql://a.example.internal:3306,b.example.internal:3307/qwen_multi", "a.example.internal", "3306", "qwen_multi"}
+        };
+        for (String[] testCase : cases) {
+            var dsProps = new DataSourceProperties();
+            dsProps.setUrl(testCase[0]);
+            dsProps.setUsername("qwen_user");
+            dsProps.setPassword("");
+            try (DruidDataSource mysql = configure(directory, dsProps, server(), managed(directory))) {
+                ConnectionUrl parsed = ConnectionUrl.getConnectionUrlInstance(
+                        mysql.getUrl(), mysql.getConnectProperties());
+                HostInfo host = parsed.getMainHost();
+                assertThat(host.getHost()).as("host for %s", testCase[0]).isEqualTo(testCase[1]);
+                assertThat(host.getPort()).as("port for %s", testCase[0])
+                        .isEqualTo(Integer.parseInt(testCase[2]));
+                assertThat(host.getDatabase()).as("catalog for %s", testCase[0]).isEqualTo(testCase[3]);
             }
         }
     }
@@ -300,6 +329,11 @@ class ManagedLocalConfigurationTest {
                 "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?socketFactory=com.example.Evil",
                 "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?propertiesTransform=com.example.Evil",
                 "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?loadBalanceExceptionChecker=com.example.Evil",
+                "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?dbname=other",
+                "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?%64bname=other",
+                "jdbc:mysql://127.0.0.1/qwen_managed_agent?port=3307",
+                "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?dnsSrv=true",
+                "jdbc:mysql://127.0.0.1:3306/alpha+beta",
                 "jdbc:mysql://127.0.0.1:3306/qwen%2Fother",
                 "jdbc:mysql://127.0.0.1:3306/qwen%00null",
                 "jdbc:mysql://127.0.0.1:3306/qwen%0Anewline",

@@ -25,6 +25,7 @@ import {
   resolveManagedLocalDataDirectory,
 } from './managed-local-state.js';
 import { managedLocalJavaEnvironment } from './managed-local-serve.js';
+import { readManagedLocalStorageMeta } from './managed-local-storage-doctor.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -285,6 +286,12 @@ describe.skipIf(process.platform === 'win32')(
       await expect(
         stat(path.join(opened.directory, 'database')),
       ).rejects.toThrow();
+      const binding = await readManagedLocalStorageMeta(mysqlDir);
+      expect(binding.corrupt).toBe(false);
+      expect(binding.meta).toMatchObject({
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_a',
+      });
       const meta = await opened.markStartupReady();
       expect(meta.databaseEngine).toBe('mysql');
       expect(meta.databaseTarget).toBe('mysql://127.0.0.1:3306/qwen_a');
@@ -330,6 +337,36 @@ describe.skipIf(process.platform === 'win32')(
           database: mysqlA,
         }),
       ).rejects.toThrow(/already belongs to an embedded H2 database/u);
+    });
+
+    it('refuses ambiguous recovery from corrupt storage metadata without H2 files', async () => {
+      const corruptDir = path.join(temporary, 'corrupt-meta-data');
+      const created = await openManagedLocalState(corruptDir, {
+        cliVersion: '0.31.0',
+      });
+      await created.release();
+      await writeFile(
+        path.join(corruptDir, 'storage-meta.json'),
+        '{"schemaVersion":1,"databaseEngine":"mysql"',
+        { mode: 0o600 },
+      );
+
+      const mysql = {
+        engine: 'mysql' as const,
+        url: 'jdbc:mysql://127.0.0.1:3306/qwen_a',
+        username: 'qwen',
+        password: 'pw',
+        displayTarget: 'mysql://127.0.0.1:3306/qwen_a',
+      };
+      await expect(
+        openManagedLocalState(corruptDir, { cliVersion: '0.31.0' }),
+      ).rejects.toThrow(/corrupt and no embedded H2 database files/u);
+      await expect(
+        openManagedLocalState(corruptDir, {
+          cliVersion: '0.31.0',
+          database: mysql,
+        }),
+      ).rejects.toThrow(/is corrupt/u);
     });
 
     it('expands leading tilde paths against HOME instead of resolving them inside cwd', async () => {

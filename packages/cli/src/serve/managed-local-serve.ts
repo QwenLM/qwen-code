@@ -25,6 +25,7 @@ import {
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
 import {
+  isManagedLocalDatabaseEnvKey,
   isManagedLocalDatabaseSecretEnv,
   MANAGED_LOCAL_MYSQL_DRIVER,
   resolveManagedLocalDatabaseConfig,
@@ -381,6 +382,13 @@ export async function runManagedLocalServe(
       : {}),
   });
   const { state, directory } = local;
+  const scrubbedDatabaseEnv = new Map<string, string>();
+  for (const name of Object.keys(process.env)) {
+    if (!isManagedLocalDatabaseEnvKey(name, database)) continue;
+    const value = process.env[name];
+    if (value !== undefined) scrubbedDatabaseEnv.set(name, value);
+    delete process.env[name];
+  }
   const children: Array<{
     process: ChildProcess;
     group: boolean;
@@ -421,6 +429,9 @@ export async function runManagedLocalServe(
       process.off('SIGTERM', onSignal);
       process.off('SIGHUP', onSignal);
       await cleanup(local.release);
+      for (const [name, value] of scrubbedDatabaseEnv) {
+        process.env[name] = value;
+      }
       finish(exitCode);
     })();
     return closing;
@@ -537,14 +548,9 @@ export async function runManagedLocalServe(
       HOSTED_HARNESS_HEALTH_FILENAME,
     );
     const harnessBaseEnv: NodeJS.ProcessEnv = Object.fromEntries(
-      Object.entries(process.env).filter(([name]) => {
-        const normalized = name.replace(/\./g, '_').toUpperCase();
-        return (
-          !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
-          !normalized.startsWith('SPRING_DATASOURCE_') &&
-          !isManagedLocalDatabaseSecretEnv(name, database)
-        );
-      }),
+      Object.entries(process.env).filter(
+        ([name]) => !isManagedLocalDatabaseEnvKey(name, database),
+      ),
     );
     const harnessGitCeilingDirectories = withGitCeilingDirectories(
       harnessBaseEnv['GIT_CEILING_DIRECTORIES'],
@@ -712,8 +718,14 @@ export async function runManagedLocalServe(
     try {
       await local.markStartupReady?.();
     } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (database.engine === 'mysql') {
+        throw new Error(
+          `Failed to persist Managed local MySQL startup metadata: ${detail}`,
+        );
+      }
       writeStderrLine(
-        `Warning: failed to persist Managed local startup metadata: ${error instanceof Error ? error.message : String(error)}`,
+        `Warning: failed to persist Managed local startup metadata: ${detail}`,
       );
     }
     await waitFor('Hosted Harness', async () => {

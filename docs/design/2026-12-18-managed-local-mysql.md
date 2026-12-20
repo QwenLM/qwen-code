@@ -105,11 +105,13 @@ settings (`System` > `User` > `SystemDefaults`) > default embedded H2**.
 - **Harness environment hygiene**: `QWEN_MANAGED_LOCAL_DB_*` and
   `SPRING_DATASOURCE_*` are stripped from the Hosted Harness child environment
   because the Harness persists through the control plane's HTTP Session Store
-  and never needs database credentials. When the password came from
-  `managed.database.passwordEnv`, the resolver also reports that variable name
-  and the launcher drops exactly that variable from both the Java and Harness
-  child environments, so an operator-chosen name such as `MYSQL_PWD` does not
-  reach Runtime workers or Workspace shells.
+  and never needs database credentials. When `managed.database.passwordEnv` is
+  configured, the resolver always reports that variable name even if a
+  higher-priority CLI/env/file password wins; the launcher deletes that variable
+  plus `QWEN_MANAGED_LOCAL_DB_*` and `SPRING_DATASOURCE_*` from the launcher's
+  environment before spawning any child, so the fused local daemon, Java,
+  Harness, Runtime workers, and local ACP/Workspace shells never inherit
+  database credentials.
 - **No silent fallback to H2 on partial config**: Providing any username or
   password option/env/setting without a database URL fails fast before touching
   `<dataDir>`, preventing accidental writes into H2 when the operator intended
@@ -129,7 +131,9 @@ settings (`System` > `User` > `SystemDefaults`) > default embedded H2**.
   - An explicitly empty password (`""`) or omitted password across all layers
     resolves to `""` to support passwordless local development MySQL setups.
   - Any non-empty resolved password is added to `localOps.redactedSecrets` and
-    startup failure diagnosis redaction so logs and diagnostics never leak it.
+    startup failure diagnosis redaction so logs and diagnostics never leak it;
+    configured passwords shorter than eight characters are redacted as
+    standalone tokens in the ops log reader.
 
 ### 2. URL Validation and Java `ManagedLocalConfiguration`
 
@@ -156,12 +160,17 @@ Both the CLI (`managed-local-database.ts`) and Java
   `ha.loadBalanceStrategy`, `haLoadBalanceStrategy`,
   `serverRSAPublicKeyFile`, `trustCertificateKeyStoreUrl`,
   `clientCertificateKeyStoreUrl`, `ociConfigFile`, `idTokenFile`, the nth-factor
-  credential properties `password1`, `password2`, `password3`, and the named-pipe
-  local-file properties `protocol`, `path`, `namedPipePath`). Both copies of the
-  denylist are pinned to one shared fixture,
+  credential properties `password1`, `password2`, `password3`, the named-pipe
+  local-file properties `protocol`, `path`, `namedPipePath`, and the
+  target-changing properties `host`, `port`, `dbname`, `address`, `dnsSrv`). Both
+  copies of the denylist are pinned to one shared fixture,
   `packages/managed-agent-server/verification/src/test/resources/managed-local/mysql-disallowed-query-params.txt`;
   the CLI and Java test suites each assert set equality with it and that every
   entry is rejected, so the two copies cannot drift silently.
+- A raw `+` in the catalog path is rejected on both sides because Connector/J
+  decodes it as a space while a literal plus is written `%2B`; the Java test
+  suite parses accepted URLs with Connector/J's own `ConnectionUrl` and asserts
+  the resolved host, port, and database match the validated target.
 - Percent-decoding in the catalog and query parameter names is strict UTF-8 on
   both sides: malformed, overlong, truncated, or surrogate UTF-8 byte sequences
   are rejected instead of being replaced, matching `decodeURIComponent`.
@@ -195,16 +204,20 @@ never containing credentials or query parameters):
 
 - Starting in **MySQL mode** fails closed if `<dataDir>/database/` already
   contains H2 files, or if `storage-meta.json` records `databaseEngine: 'h2'`,
-  or if `storage-meta.json` records a different `databaseTarget`.
+  or if `storage-meta.json` records a different `databaseTarget`. The
+  `databaseEngine` and `databaseTarget` binding is atomically persisted before
+  Java starts, and startup fails if that binding cannot be written, so a MySQL
+  installation cannot serve without a durable binding.
 - Starting in **H2 mode** fails closed if `storage-meta.json` records
-  `databaseEngine: 'mysql'`.
+  `databaseEngine: 'mysql'`, or if the metadata is corrupt and no embedded H2
+  database files exist to establish ownership; existing legacy H2 files keep
+  the pre-upgrade backup recovery path.
 - Existing H2 directories without `databaseEngine` in `storage-meta.json`
   continue opening in H2 mode seamlessly and record `databaseEngine: 'h2'` on
   next healthy startup.
-- In MySQL mode, H2 pre-upgrade file snapshots are skipped; `storage-meta.json`
-  records `databaseEngine`, `databaseTarget`, `lastSuccessfulCliVersion`,
-  `lastSuccessfulRuntimeFingerprint`, and `lastSuccessfulStartupAt` after Java
-  passes readiness.
+- In MySQL mode, H2 pre-upgrade file snapshots are skipped; after Java passes
+  readiness `storage-meta.json` records `lastSuccessfulCliVersion`,
+  `lastSuccessfulRuntimeFingerprint`, and `lastSuccessfulStartupAt`.
 
 ### 4. Failure Diagnosis and Local Ops Visibility
 

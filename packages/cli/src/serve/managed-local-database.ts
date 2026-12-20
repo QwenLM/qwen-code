@@ -63,6 +63,11 @@ export const DISALLOWED_MYSQL_QUERY_PARAMS: ReadonlySet<string> = new Set([
   'protocol',
   'path',
   'namedpipepath',
+  'host',
+  'port',
+  'dbname',
+  'address',
+  'dnssrv',
 ]);
 const HOST_PORT_PATTERN = /^[A-Za-z0-9._-]+(?::([0-9]{1,5}))?$/u;
 const IPV6_PORT_PATTERN = /^\[[0-9A-Fa-f:.]+\](?::([0-9]{1,5}))?$/u;
@@ -110,6 +115,18 @@ export function isManagedLocalDatabaseSecretEnv(
   return platform === 'win32'
     ? name.toUpperCase() === database.passwordEnvName.toUpperCase()
     : name === database.passwordEnvName;
+}
+
+export function isManagedLocalDatabaseEnvKey(
+  name: string,
+  database: ManagedLocalDatabaseConfig,
+): boolean {
+  const normalized = name.replace(/\./g, '_').toUpperCase();
+  return (
+    normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') ||
+    normalized.startsWith('SPRING_DATASOURCE_') ||
+    isManagedLocalDatabaseSecretEnv(name, database)
+  );
 }
 
 export interface ResolveManagedLocalDatabaseDeps {
@@ -218,6 +235,11 @@ export function validateAndFormatMySqlJdbcUrl(rawUrl: string): {
   if (!rawCatalog || rawCatalog.includes('/')) {
     throw new Error(
       'Managed local MySQL URL must specify a single non-empty database name.',
+    );
+  }
+  if (rawCatalog.includes('+')) {
+    throw new Error(
+      "Managed local MySQL URL database name cannot contain a raw '+' because Connector/J decodes it as a space; use %2B for a literal plus.",
     );
   }
   const decodedCatalog = decodePercentStrict(rawCatalog, 'database name');
@@ -463,8 +485,18 @@ export async function resolveManagedLocalDatabaseConfig(
     );
   }
 
+  let configuredPasswordEnvName: string | undefined;
+  if (settings?.passwordEnv !== undefined) {
+    const trimmed = settings.passwordEnv.trim();
+    if (!trimmed || !ENV_NAME_PATTERN.test(trimmed)) {
+      throw new Error(
+        `Setting "managed.database.passwordEnv" must be a valid environment variable name, got "${settings.passwordEnv}".`,
+      );
+    }
+    configuredPasswordEnvName = trimmed;
+  }
+
   let password = '';
-  let passwordEnvName: string | undefined;
   if (cli.databasePassword !== undefined) {
     password = cli.databasePassword;
   } else if (cli.databasePasswordFile !== undefined) {
@@ -509,23 +541,13 @@ export async function resolveManagedLocalDatabaseConfig(
       if (hasSettingsPassword) {
         password = settings.password!;
       } else if (hasSettingsPasswordEnv) {
-        const settingsPasswordEnv = settings.passwordEnv!.trim();
-        if (
-          !settingsPasswordEnv ||
-          !ENV_NAME_PATTERN.test(settingsPasswordEnv)
-        ) {
-          throw new Error(
-            `Setting "managed.database.passwordEnv" must be a valid environment variable name, got "${settings.passwordEnv}".`,
-          );
-        }
-        const resolved = env[settingsPasswordEnv];
+        const resolved = env[configuredPasswordEnvName!];
         if (resolved === undefined) {
           throw new Error(
-            `Managed local MySQL password environment variable "${settingsPasswordEnv}" (configured via managed.database.passwordEnv) is not set.`,
+            `Managed local MySQL password environment variable "${configuredPasswordEnvName}" (configured via managed.database.passwordEnv) is not set.`,
           );
         }
         password = resolved;
-        passwordEnvName = settingsPasswordEnv;
       } else if (hasSettingsPasswordFile) {
         const settingsPasswordFile = settings.passwordFile!.trim();
         if (!settingsPasswordFile) {
@@ -547,6 +569,8 @@ export async function resolveManagedLocalDatabaseConfig(
     username,
     password,
     displayTarget,
-    ...(passwordEnvName ? { passwordEnvName } : {}),
+    ...(configuredPasswordEnvName
+      ? { passwordEnvName: configuredPasswordEnvName }
+      : {}),
   };
 }

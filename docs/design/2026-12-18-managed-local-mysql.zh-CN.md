@@ -92,10 +92,12 @@ Flyway 与 `ManagedSchema` 校验链。当前希望在 `qwen serve --managed` �
   终端里其他 Spring 项目的环境变量误改本地模式数据库连接。
 - **Harness 环境隔离**：从 Hosted Harness 子进程环境中移除
   `QWEN_MANAGED_LOCAL_DB_*` 与 `SPRING_DATASOURCE_*`；Harness 始终通过控制面
-  HTTP Session Store 持久化，无需接触数据库凭据。若密码来自
-  `managed.database.passwordEnv`，解析器还会返回该变量名，启动器据此从 Java 与
-  Harness 两个子进程环境中精确删除这一个变量，使 `MYSQL_PWD` 这类操作员自选的
-  变量名不会流入 Runtime worker 或 Workspace shell。
+  HTTP Session Store 持久化，无需接触数据库凭据。配置了
+  `managed.database.passwordEnv` 时，即使更高优先级的 CLI/环境变量/文件密码
+  胜出，解析器仍会返回该变量名；启动器在创建任何子进程前从自身环境中删除该
+  变量以及 `QWEN_MANAGED_LOCAL_DB_*`、`SPRING_DATASOURCE_*`，使融合本地
+  daemon、Java、Harness、Runtime worker 以及本地 ACP/Workspace shell 都不会
+  继承数据库凭据。
 - **禁止半配置静默回退 H2**：若提供了用户名或密码配置但未配置数据库 URL，在
   锁定或创建数据目录前直接报错，防止用户误以为连上了 MySQL 实际却写入了 H2。
 - **密码安全处理**：
@@ -111,7 +113,7 @@ Flyway 与 `ManagedSchema` 校验链。当前希望在 `qwen serve --managed` �
     fail-closed 拒绝。
   - 显式传入空串 `""` 或各层均未配置密码时解析为 `""`，兼容无密码本地开发库。
   - 非空密码会加入 `localOps.redactedSecrets` 与启动诊断脱敏列表，避免出现在日志
-    或报错片段中。
+    或报错片段中；短于八字符的已配置密码在运维日志读取器中也会按独立 token 脱敏。
 
 ### 2. URL 校验与 Java `ManagedLocalConfiguration`
 
@@ -137,12 +139,16 @@ CLI（`managed-local-database.ts`）与 Java（`ManagedLocalConfiguration.java`�
   `ha.loadBalanceStrategy`、`haLoadBalanceStrategy`、
   `serverRSAPublicKeyFile`、`trustCertificateKeyStoreUrl`、
   `clientCertificateKeyStoreUrl`、`ociConfigFile`、`idTokenFile`、多因子凭据属性
-  `password1`、`password2`、`password3`，以及命名管道本地文件属性 `protocol`、
-  `path`、`namedPipePath`）。两份黑名单共同钉在同一个
+  `password1`、`password2`、`password3`，命名管道本地文件属性 `protocol`、
+  `path`、`namedPipePath`，以及会改变连接目标的属性 `host`、`port`、`dbname`、
+  `address`、`dnsSrv`）。两份黑名单共同钉在同一个
   共享夹具
   `packages/managed-agent-server/verification/src/test/resources/managed-local/mysql-disallowed-query-params.txt`
   上；CLI 与 Java 两侧测试都断言与它集合相等、且其中每一项都被拒绝，两份副本
   不会悄悄漂移。
+- 两侧都拒绝 catalog 路径中裸写的 `+`：Connector/J 会把它解码为空格，字面加号
+  必须写作 `%2B`；Java 测试用 Connector/J 自身的 `ConnectionUrl` 解析已接受的
+  URL，并断言解析出的 host、port 与数据库名与校验目标一致。
 - 两侧对 catalog 与查询参数名的 percent 解码都采用严格 UTF-8：畸形、过长、
   截断或代理项 UTF-8 字节序列一律拒绝而非替换，与 `decodeURIComponent` 保持一致。
 - `application-managed-local.yml` 移除硬编码的 `driver-class-name`，并把用户名
@@ -172,14 +178,16 @@ CLI（`managed-local-database.ts`）与 Java（`ManagedLocalConfiguration.java`�
 - **MySQL 模式启动**：若 `<dataDir>/database/` 已存在 H2 文件，或
   `storage-meta.json` 记录为 `databaseEngine: 'h2'`，或记录了不同的
   `databaseTarget`，均 fail-closed 拒绝启动并引导使用独立 `--managed-data-dir`。
+  `databaseEngine` 与 `databaseTarget` 绑定会在 Java 启动前原子落盘；若绑定
+  无法写入则启动失败，确保 MySQL 安装不会在没有持久绑定的情况下提供服务。
 - **H2 模式启动**：若 `storage-meta.json` 记录为 `databaseEngine: 'mysql'`，
-  fail-closed 拒绝启动，避免忘传 MySQL 参数时静默创建空 H2 库。
+  或元数据已损坏且不存在可确立归属的嵌入式 H2 数据库文件，均 fail-closed
+  拒绝启动；既有 H2 文件继续保留升级前备份恢复路径。
 - 既有 H2 目录（`storage-meta.json` 尚无 `databaseEngine` 字段）继续平滑以 H2
   启动，并在就绪后写入 `databaseEngine: 'h2'`。
-- MySQL 模式下跳过 H2 升级前文件快照；Java 通过 readiness 探针后将
-  `databaseEngine`、`databaseTarget`、`lastSuccessfulCliVersion`、
-  `lastSuccessfulRuntimeFingerprint` 与 `lastSuccessfulStartupAt` 写入
-  `storage-meta.json`。
+- MySQL 模式下跳过 H2 升级前文件快照；Java 通过 readiness 探针后写入
+  `lastSuccessfulCliVersion`、`lastSuccessfulRuntimeFingerprint` 与
+  `lastSuccessfulStartupAt`。
 
 ### 4. 启动失败诊断与本地运维面板适配
 

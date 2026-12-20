@@ -72,7 +72,12 @@ public class ManagedLocalConfiguration {
             "password3",
             "protocol",
             "path",
-            "namedpipepath");
+            "namedpipepath",
+            "host",
+            "port",
+            "dbname",
+            "address",
+            "dnssrv");
     private static final Pattern HOST_PORT_PATTERN = Pattern.compile("^[A-Za-z0-9._-]+(?::([0-9]{1,5}))?$");
     private static final Pattern IPV6_PORT_PATTERN = Pattern.compile("^\\[[0-9A-Fa-f:.]+\\](?::([0-9]{1,5}))?$");
 
@@ -242,6 +247,10 @@ public class ManagedLocalConfiguration {
     private static void validateMySqlCatalog(String rawCatalog) {
         if (rawCatalog.isEmpty() || rawCatalog.indexOf('/') >= 0) {
             throw new IllegalStateException("Managed local MySQL URL must specify a single non-empty database name");
+        }
+        if (rawCatalog.indexOf('+') >= 0) {
+            throw new IllegalStateException("Managed local MySQL URL database name cannot contain a raw '+'"
+                    + " because Connector/J decodes it as a space; use %2B for a literal plus");
         }
         String decoded = decodePercentStrict(rawCatalog, "database name");
         if (decoded.isEmpty() || decoded.indexOf('/') >= 0 || containsControlOrWhitespace(decoded)) {

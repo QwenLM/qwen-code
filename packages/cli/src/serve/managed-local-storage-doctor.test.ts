@@ -922,5 +922,55 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(withOriginal?.formattedMessage).not.toContain('my-secret-pw');
     });
+
+    it('refuses H2 startup when storage metadata is corrupt and no H2 database files establish ownership', async () => {
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-corrupt-meta-'),
+      );
+      const directory = path.join(temporary, 'data');
+      await mkdir(directory, { mode: 0o700 });
+      await chmod(directory, 0o700);
+      await writeFile(
+        path.join(directory, 'storage-meta.json'),
+        '{"schemaVersion":1,"databaseEngine":"mysql"',
+        { mode: 0o600 },
+      );
+
+      await expect(
+        prepareManagedLocalStorageForStartup(directory, {
+          cliVersion: '0.31.0',
+        }),
+      ).rejects.toThrow(
+        /corrupt and no embedded H2 database files exist to establish ownership/u,
+      );
+      await expect(stat(path.join(directory, 'database'))).rejects.toThrow();
+    });
+
+    it('fails MySQL startup preparation when the durable binding cannot be written', async (ctx) => {
+      if (process.getuid?.() === 0) {
+        ctx.skip();
+        return;
+      }
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-readonly-binding-'),
+      );
+      const directory = path.join(temporary, 'data');
+      await mkdir(directory, { mode: 0o700 });
+      await chmod(directory, 0o500);
+      try {
+        await expect(
+          prepareManagedLocalStorageForStartup(directory, {
+            cliVersion: '0.31.0',
+            databaseEngine: 'mysql',
+            databaseTarget: 'mysql://127.0.0.1:3306/qwen_a',
+          }),
+        ).rejects.toThrow(/EACCES|permission denied/u);
+      } finally {
+        await chmod(directory, 0o700);
+      }
+      await expect(
+        stat(path.join(directory, 'storage-meta.json')),
+      ).rejects.toThrow();
+    });
   },
 );
