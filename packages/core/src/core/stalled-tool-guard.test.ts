@@ -268,6 +268,24 @@ it('only counts growing limits for the same complete search', () => {
   expect(grep(31, match + ' changed')).toBeUndefined();
 });
 
+it('counts a complete search whose matches quote the renderer notices', () => {
+  // A matched source line can quote either notice verbatim, so only the
+  // renderer's own trailing notice may discard a search as incomplete.
+  const quoted = (tail: string) =>
+    'Found 2 matches for pattern "notice" in path "/src":\n---\n' +
+    '/src/a:1: llmContent += ` [1 line truncated] ...`;\n' +
+    '/src/a:2: const NOTICE = "[Search did not complete: partial results.]";' +
+    tail;
+  const cycle = (tail: string) => {
+    const send = sequence();
+    return Array.from({ length: 11 }, () =>
+      send('grep_search', { pattern: 'notice', path: '/src' }, quoted(tail)),
+    ).filter(Boolean);
+  };
+  expect(cycle('')).toEqual(['warn', 'compact', 'stop']);
+  expect(cycle('\n---\n[1 line truncated] ...')).toEqual([]);
+});
+
 it('bounds the alternating search cycle in #21548 without treating failures alone as repetition', () => {
   const send = sequence();
   const missing =

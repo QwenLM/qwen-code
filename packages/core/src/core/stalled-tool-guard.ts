@@ -43,6 +43,10 @@ const POLL_INTERVAL_MS = 10_000;
 const SEARCH_HISTORY_LIMIT = 32;
 const READ_WINDOW =
   /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.\n\n---\n\n/;
+// Both search renderers append their notice to the trimmed output's end, so
+// only a trailing one marks a partial result: a matched line can quote it too.
+const PARTIAL_SEARCH =
+  /lines? truncated\] \.\.\.$|\[Search did not complete:[^\]]*\]$/;
 
 type SleepLaunch = {
   id: string;
@@ -121,10 +125,7 @@ function searchEvidence(
     output,
   );
   if (header) {
-    if (
-      output.length === header[0].length ||
-      /lines? truncated\]|\[Search did not complete:/.test(output)
-    )
+    if (output.length === header[0].length || PARTIAL_SEARCH.test(output))
       return undefined;
     // Parallel ripgrep can return identical hits in a different order.
     // Keep the fallback renderer's line numbers attached to their file.
