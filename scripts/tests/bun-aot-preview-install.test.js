@@ -16,6 +16,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -150,7 +151,9 @@ function runInstaller(args, envOverrides = {}) {
   return result;
 }
 
-describe.skipIf(process.platform === 'win32')(
+// The installer only ever activates a build for the platform it runs on, so
+// the behavioral cases below need a host the preview actually supports.
+describe.skipIf(process.platform === 'win32' || !supportsHostTarget)(
   'install-bun-aot-preview.sh',
   () => {
     it('installs side-by-side, upgrades A -> B, rolls back B -> A, and leaves Node/HOME untouched', () => {
@@ -393,6 +396,115 @@ cp "${releaseDir}/$name" "$out"
       expect(bad.stderr).toContain('SHA256 mismatch');
     });
 
+    it('refuses to move or delete a destination tree that is not an AOT preview', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-dir');
+      const target = supportsHostTarget ? hostTarget : 'linux-x64';
+      const archive = buildArchive(root, 'aot', {
+        version: '0.30.8-preview.0',
+        target,
+      });
+      const live = path.join(installDir, 'qwen-code');
+      const snapshot = path.join(installDir, 'qwen-code.previous');
+      // A classic Node.js standalone tree: the same layout, but its manifest
+      // carries no flavor field.
+      const putClassic = (dest) => {
+        put(
+          path.join(dest, 'manifest.json'),
+          JSON.stringify(
+            {
+              name: '@qwen-code/qwen-code',
+              version: '0.30.7',
+              target,
+              runtime: 'node',
+            },
+            null,
+            2,
+          ),
+        );
+        put(
+          path.join(dest, 'bin/qwen'),
+          '#!/usr/bin/env sh\necho node-cli\n',
+          true,
+        );
+      };
+      const refused = (args) => {
+        const before = tree(installDir);
+        const res = runInstaller(args, { HOME: home });
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toContain('not a Bun AOT preview tree');
+        expect(tree(installDir)).toEqual(before);
+      };
+
+      putClassic(live);
+      refused(['--archive', archive, '--target', target, '--dir', installDir]);
+
+      // The snapshot path is what an upgrade deletes when it rotates.
+      rmSync(live, { recursive: true, force: true });
+      putClassic(snapshot);
+      refused(['--archive', archive, '--target', target, '--dir', installDir]);
+
+      // --rollback moves the live tree aside and then deletes it.
+      putClassic(live);
+      refused(['--rollback', '--dir', installDir]);
+    });
+
+    it('rejects a --target for another platform before activation and on rollback', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-dir');
+      const target = supportsHostTarget ? hostTarget : 'linux-x64';
+      const otherTarget = target === 'linux-x64' ? 'darwin-arm64' : 'linux-x64';
+      const hostArchive = buildArchive(root, 'host', {
+        version: '0.30.8-preview.0',
+        target,
+      });
+      expect(
+        runInstaller(
+          ['--archive', hostArchive, '--target', target, '--dir', installDir],
+          { HOME: home },
+        ).status,
+      ).toBe(0);
+      const liveBefore = tree(path.join(installDir, 'qwen-code'));
+
+      const foreign = buildArchive(root, 'foreign', {
+        version: '0.30.9-preview.0',
+        target: otherTarget,
+      });
+      const foreignInstall = runInstaller(
+        ['--archive', foreign, '--target', otherTarget, '--dir', installDir],
+        { HOME: home },
+      );
+      expect(foreignInstall.status).not.toBe(0);
+      expect(foreignInstall.stderr).toContain('does not match this host');
+      expect(tree(path.join(installDir, 'qwen-code'))).toEqual(liveBefore);
+      expect(existsSync(path.join(installDir, 'qwen-code.previous'))).toBe(
+        false,
+      );
+
+      // A foreign snapshot must not be restored into the live path either.
+      const foreignRoot = path.join(root, 'foreign-tree');
+      mkdirSync(foreignRoot, { recursive: true });
+      execFileSync('tar', ['-xzf', foreign, '-C', foreignRoot]);
+      renameSync(
+        path.join(foreignRoot, 'qwen-code'),
+        path.join(installDir, 'qwen-code.previous'),
+      );
+      const foreignRollback = runInstaller(
+        ['--rollback', '--dir', installDir],
+        { HOME: home },
+      );
+      expect(foreignRollback.status).not.toBe(0);
+      expect(foreignRollback.stderr).toContain('target mismatch');
+      expect(tree(path.join(installDir, 'qwen-code'))).toEqual(liveBefore);
+    });
+  },
+);
+
+describe.skipIf(process.platform === 'win32')(
+  'install-bun-aot-preview.sh host preflight',
+  () => {
     it('rejects unsupported targets and non-glibc Linux before downloading', () => {
       const root = makeRoot();
       const home = path.join(root, 'home');

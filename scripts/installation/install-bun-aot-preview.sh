@@ -27,9 +27,10 @@ existing Node.js installation.
 Options:
   --tag TAG        Release tag, e.g. v0.30.8-preview.0. Required unless
                    --archive or --rollback.
-  --target TARGET  linux-x64 | darwin-arm64. Defaults to the current platform.
-                   Public preview targets Linux x64 glibc; macOS arm64 is for
-                   local qualification. Windows remains on Node.js.
+  --target TARGET  linux-x64 | darwin-arm64. Defaults to, and must match, the
+                   current platform: the preview is activated and smoke-tested
+                   here. Public preview targets Linux x64 glibc; macOS arm64 is
+                   for local qualification. Windows remains on Node.js.
   --dir DIR        Install directory. Defaults to ~/.qwen-aot-preview.
   --archive FILE   Install a local archive instead of downloading one.
   --sha256 HEX     Verify --archive against this 64-char SHA-256 hex digest.
@@ -183,6 +184,16 @@ validate_aot_tree() {
     fi
 }
 
+# The flavor field is what separates this preview from a classic Node.js
+# standalone tree, whose manifest carries no flavor at all.
+require_preview_tree() {
+    tree_dir="$1"
+    label="$2"
+    [ -f "${tree_dir}/manifest.json" ] && [ ! -L "${tree_dir}/manifest.json" ] &&
+        [ "$(manifest_field flavor "${tree_dir}/manifest.json")" = "bun-aot-preview" ] ||
+        fail "${label} is not a Bun AOT preview tree; refusing to move or delete it: ${tree_dir}"
+}
+
 work=$(mktemp -d)
 stage=""
 locked=""
@@ -220,7 +231,15 @@ acquire_lock() {
     if [ -e "${dir}/qwen-code.previous" ] && [ ! -d "${dir}/qwen-code.previous" ]; then
         fail "rollback snapshot must be a directory"
     fi
+    if [ -d "${dir}/qwen-code" ]; then
+        require_preview_tree "${dir}/qwen-code" "existing installation at ${dir}/qwen-code"
+    fi
+    if [ -d "${dir}/qwen-code.previous" ]; then
+        require_preview_tree "${dir}/qwen-code.previous" "rollback snapshot at ${dir}/qwen-code.previous"
+    fi
 }
+
+detect_host_target
 
 if [ "${rollback}" -eq 1 ]; then
     [ -z "${tag}" ] && [ -z "${archive}" ] && [ -z "${expected_sha256}" ] ||
@@ -228,7 +247,7 @@ if [ "${rollback}" -eq 1 ]; then
     acquire_lock
     [ -d "${dir}/qwen-code.previous" ] ||
         fail "no previous AOT preview found at ${dir}/qwen-code.previous"
-    validate_aot_tree "${dir}/qwen-code.previous" "" ""
+    validate_aot_tree "${dir}/qwen-code.previous" "${host_target}" ""
     stage=$(mktemp -d "${dir}/.qwen-aot-stage.XXXXXX")
     trap '' INT TERM
     if [ -d "${dir}/qwen-code" ]; then
@@ -267,7 +286,6 @@ case "${tag}" in
     *) [ -n "${archive}" ] || fail "--tag must look like v0.30.8-preview.0 (required unless --archive)" ;;
 esac
 
-detect_host_target
 if [ -z "${target}" ]; then
     [ -n "${host_os_norm}" ] ||
         fail "unsupported platform: ${host_os} (Bun AOT preview supports Linux x64 glibc and local macOS arm64; keep using the Node.js CLI)"
@@ -280,6 +298,9 @@ case "${target}" in
     linux-x64 | darwin-arm64) ;;
     *) fail "unsupported --target: ${target} (Bun AOT preview supports linux-x64 and darwin-arm64; keep using the Node.js CLI)" ;;
 esac
+
+[ "${target}" = "${host_target}" ] ||
+    fail "--target ${target} does not match this host (${host_target:-unknown}); the preview is activated and smoke-tested locally, so install the archive built for this platform"
 
 if [ "${host_os}" = "Linux" ] && [ "${target}" = "linux-x64" ]; then
     check_linux_glibc
@@ -351,17 +372,15 @@ awk 'substr($1,1,1) != "-" && substr($1,1,1) != "d" { exit 1 }' "${work}/types" 
 tar -xzf "${archive_path}" -C "${stage}" || fail "failed to extract AOT preview archive"
 validate_aot_tree "${stage}/qwen-code" "${target}" "${expected_version}"
 
-if [ "${target}" = "${host_target}" ]; then
-    smoke_home="${work}/smoke-home"
-    mkdir -p "${smoke_home}"
-    actual_version=$(env -i HOME="${smoke_home}" PATH="/usr/bin:/bin" "${stage}/qwen-code/bin/qwen" --version 2>"${work}/smoke.err") || {
-        err_detail=$(cat "${work}/smoke.err" 2>/dev/null || true)
-        fail "smoke test failed: staged bin/qwen --version exited non-zero${err_detail:+ (${err_detail})}"
-    }
-    actual_version=$(printf '%s' "${actual_version}" | tr -d '\r\n')
-    [ "${actual_version}" = "${m_version}" ] ||
-        fail "smoke test failed: bin/qwen --version reported '${actual_version}', expected '${m_version}'"
-fi
+smoke_home="${work}/smoke-home"
+mkdir -p "${smoke_home}"
+actual_version=$(env -i HOME="${smoke_home}" PATH="/usr/bin:/bin" "${stage}/qwen-code/bin/qwen" --version 2>"${work}/smoke.err") || {
+    err_detail=$(cat "${work}/smoke.err" 2>/dev/null || true)
+    fail "smoke test failed: staged bin/qwen --version exited non-zero${err_detail:+ (${err_detail})}"
+}
+actual_version=$(printf '%s' "${actual_version}" | tr -d '\r\n')
+[ "${actual_version}" = "${m_version}" ] ||
+    fail "smoke test failed: bin/qwen --version reported '${actual_version}', expected '${m_version}'"
 
 # Keep the existing preview until activation succeeds, then retain it at
 # qwen-code.previous so --rollback can restore it cleanly.
@@ -377,13 +396,12 @@ if ! mv "${stage}/qwen-code" "${dir}/"; then
     fail "failed to activate AOT preview"
 fi
 if [ -d "${stage}/previous" ]; then
-    if [ -d "${dir}/qwen-code.previous" ]; then
-        mv "${dir}/qwen-code.previous" "${stage}/old-previous" || true
-    fi
-    if ! mv "${stage}/previous" "${dir}/qwen-code.previous"; then
-        if [ -d "${stage}/old-previous" ] && [ ! -e "${dir}/qwen-code.previous" ]; then
-            mv "${stage}/old-previous" "${dir}/qwen-code.previous" || true
-        fi
+    # The snapshot being replaced was already superseded; only this move
+    # decides whether --rollback has anything to restore.
+    rm -rf "${dir}/qwen-code.previous" || true
+    if [ -e "${dir}/qwen-code.previous" ] ||
+        ! mv "${stage}/previous" "${dir}/qwen-code.previous"; then
+        printf 'warning: could not preserve the previous build at %s/qwen-code.previous; it stays at %s/previous\n' "${dir}" "${stage}" >&2
     fi
 fi
 trap 'exit 130' INT
