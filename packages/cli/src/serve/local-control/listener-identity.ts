@@ -36,6 +36,8 @@ export interface ListenerIdentity {
   /** Exact browser Origin accepted by the Local Control WebSocket gate. */
   readonly origin?: string;
   readonly allowedOrigins?: OriginMatcher;
+  /** Called when a browser Origin is rejected by this listener's CORS policy. */
+  readonly onRejectedOrigin?: (origin: string) => void;
 }
 
 /**

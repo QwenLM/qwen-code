@@ -679,8 +679,7 @@ describe('getSandboxPassthroughEnvArgs', () => {
         QWEN_CODE_MANAGED_RUNTIME: '1',
         QWEN_CODE_ENABLE_WORKFLOWS: '1',
         QWEN_CODE_DISABLE_WORKFLOWS: '1',
-        QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: '0',
-        QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: '0',
+        QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH: '0',
       }),
     ).toEqual([
       '--env',
@@ -706,9 +705,7 @@ describe('getSandboxPassthroughEnvArgs', () => {
       '--env',
       'QWEN_CODE_DISABLE_WORKFLOWS=1',
       '--env',
-      'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP=0',
-      '--env',
-      'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP=0',
+      'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=0',
     ]);
   });
 });

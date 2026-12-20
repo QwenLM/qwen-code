@@ -17,9 +17,7 @@ export const POPOVER_MIN_HEIGHT = 96;
 const CLIPPING_OVERFLOW = /^(auto|scroll|hidden|clip|overlay)$/;
 
 /**
- * The highest viewport y at which a popover positioned inside `anchor` is still
- * painted: below the top edge of every ancestor that clips its overflow, and
- * below the host's declared safe top.
+ * Intersect the visible viewport with clipping ancestors and the host's safe top.
  *
  * With no declared safe top the bound starts at 0, because an in-flow popover
  * is already bounded by the clipping ancestors this walk measures. A popover
@@ -30,16 +28,22 @@ const CLIPPING_OVERFLOW = /^(auto|scroll|hidden|clip|overlay)$/;
  * into AtMentionPanel would let it rise under a host header that declares
  * nothing.
  */
-export function popoverTopEdge(anchor: Element): number {
-  let top = readPopoverSafeTop(anchor) ?? 0;
+export function popoverVerticalBounds(anchor: Element) {
+  const viewport = window.visualViewport;
+  let bottom = viewport
+    ? viewport.offsetTop + viewport.height
+    : window.innerHeight;
+  let top = Math.max(viewport?.offsetTop ?? 0, readPopoverSafeTop(anchor) ?? 0);
   for (
     let node = anchor.parentElement;
     node && node !== document.body;
     node = node.parentElement
   ) {
     if (CLIPPING_OVERFLOW.test(getComputedStyle(node).overflowY)) {
-      top = Math.max(top, node.getBoundingClientRect().top);
+      const rect = node.getBoundingClientRect();
+      top = Math.max(top, rect.top);
+      bottom = Math.min(bottom, rect.bottom);
     }
   }
-  return top;
+  return { top, bottom };
 }

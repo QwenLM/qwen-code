@@ -41,6 +41,14 @@ export const HIDDEN_SETTING_KEYS = new Set([
   // carries the retired setting, so keep it hidden from the panel.
   'ui.compactMode',
   'mcpServers',
+  // Managed through the dedicated AutofixPrSettingsCard in Daemon settings.
+  'serve.autofixPr',
+  'autofixPr',
+  'autofixPr.defaultInstructions',
+  'autofixPr.auditOnStart',
+  'autofixPr.maxPushes',
+  'autofixPr.autoCompressBeforeRound',
+  'autofixPr.autoCompressContextRatio',
 ]);
 export const LIVE_SETTING_KEYS = new Set([
   'experimental.liveVoice.enabled',

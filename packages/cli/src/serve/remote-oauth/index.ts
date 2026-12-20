@@ -5,6 +5,8 @@
  */
 
 export {
+  DEFAULT_DINGTALK_API_BASE_URL,
+  DEFAULT_DINGTALK_AUTH_BASE_URL,
   DEFAULT_GITHUB_API_BASE_URL,
   DEFAULT_GITHUB_WEB_BASE_URL,
   DEFAULT_OAUTH_MAX_SESSIONS,
@@ -66,20 +68,23 @@ export {
   type PendingOAuthTransaction,
   type RemoteOAuthSessionStoreOptions,
 } from './session-store.js';
-export type {
-  AuthenticatedBrowserSession,
-  OAuthBrowserSessionRecord,
-  OAuthBrowserSessionView,
-  OAuthSessionRevokeListener,
-  PublicOAuthConfigResponse,
-  PublicOAuthProviderInfo,
-  RemoteOAuthConfigInput,
-  RemoteOAuthErrorCode,
-  RemoteOAuthProviderInput,
-  RemoteOAuthProviderType,
-  ResolvedGitHubOAuthProvider,
-  ResolvedOidcOAuthProvider,
-  ResolvedRemoteOAuthConfig,
-  ResolvedRemoteOAuthProvider,
-  VerifiedOAuthIdentity,
+export {
+  REMOTE_OAUTH_PROVIDER_TYPES,
+  isRemoteOAuthProviderType,
+  type AuthenticatedBrowserSession,
+  type OAuthBrowserSessionRecord,
+  type OAuthBrowserSessionView,
+  type OAuthSessionRevokeListener,
+  type PublicOAuthConfigResponse,
+  type PublicOAuthProviderInfo,
+  type RemoteOAuthConfigInput,
+  type RemoteOAuthErrorCode,
+  type RemoteOAuthProviderInput,
+  type RemoteOAuthProviderType,
+  type ResolvedDingTalkOAuthProvider,
+  type ResolvedGitHubOAuthProvider,
+  type ResolvedOidcOAuthProvider,
+  type ResolvedRemoteOAuthConfig,
+  type ResolvedRemoteOAuthProvider,
+  type VerifiedOAuthIdentity,
 } from './types.js';
