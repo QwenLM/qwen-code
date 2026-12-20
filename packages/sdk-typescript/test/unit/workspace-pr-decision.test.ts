@@ -60,6 +60,19 @@ describe('workspace-pr-decision SDK helpers', () => {
         approvedByTotal: 1,
         blockingReviews: [],
         unresolvedReviewThreads: 0,
+        verification: {
+          status: 'passed',
+          reason: 'merge_ready',
+          headSha: HEAD_SHA,
+          assertionsPassed: 4,
+          assertionsFailed: 0,
+          assertionsTotal: 4,
+          updatedAt: '2026-12-17T00:00:00Z',
+          commentId: 'IC_verify',
+          isStale: false,
+          url: 'https://github.com/org/repo/pull/42#issuecomment-1',
+          body: 'Verified.',
+        },
         recentComments: [],
       },
       automationReports: [
@@ -84,6 +97,13 @@ describe('workspace-pr-decision SDK helpers', () => {
       },
     );
     expect(result.decision.number).toBe(42);
+    expect(result.decision.verification).toMatchObject({
+      status: 'passed',
+      reason: 'merge_ready',
+      headSha: HEAD_SHA,
+      assertionsTotal: 4,
+      isStale: false,
+    });
     expect(result.automationReports).toHaveLength(1);
     expect(client.workspaceJsonRequest).toHaveBeenCalledWith(
       '%2Ftmp%2Forg%2Fmy%20repo',
@@ -94,6 +114,48 @@ describe('workspace-pr-decision SDK helpers', () => {
 
     await expect(
       fetchWorkspaceGitHubPrDecision(client, 'primary', 99),
+    ).rejects.toThrow('invalid PR decision response');
+
+    const invalidVerificationClient = makeClient({
+      v: 1,
+      workspaceCwd: '/repo',
+      fetchedAt: 1_700_000_000_000,
+      decision: {
+        viewerPermission: 'maintain',
+        number: 42,
+        url: 'https://github.com/org/repo/pull/42',
+        title: 'Fix bug',
+        state: 'open',
+        isDraft: false,
+        author: 'alice',
+        headSha: HEAD_SHA,
+        labels: [],
+        allowedMergeMethods: ['squash'],
+        autoMergeAllowed: true,
+        autoMergeRequest: null,
+        checks: {
+          items: [],
+          overall: 'passing',
+          passingCount: 1,
+          failingCount: 0,
+          pendingCount: 0,
+          skippedCount: 0,
+          totalCount: 1,
+        },
+        approvedBy: ['bob'],
+        approvedByTotal: 1,
+        blockingReviews: [],
+        unresolvedReviewThreads: 0,
+        verification: {
+          status: 'passed',
+          updatedAt: '2026-12-17T00:00:00Z',
+          isStale: 'no',
+        },
+        recentComments: [],
+      },
+    });
+    await expect(
+      fetchWorkspaceGitHubPrDecision(invalidVerificationClient, 'primary', 42),
     ).rejects.toThrow('invalid PR decision response');
   });
 

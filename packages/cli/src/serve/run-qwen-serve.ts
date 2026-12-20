@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
   readOperatorSandboxSettings,
   InvalidExecutionSandboxConfigError,
@@ -1077,7 +1078,7 @@ export async function verifyWorkerTlsTrust(opts: {
   const timeoutMs = opts.timeoutMs ?? 5_000;
   return new Promise((resolve) => {
     execFile(
-      process.execPath,
+      getJsInterpreterCommand(import.meta.url).command,
       [
         '--input-type=module',
         '--eval',
@@ -2233,6 +2234,7 @@ function createBootstrapCapabilities(input: {
   env: Readonly<Record<string, string | undefined>>;
   hostCapabilities: HostCapabilities;
   gitWorkspaceCloneAvailable: boolean;
+  shell: CapabilitiesEnvelope['shell'];
   executionSandboxEnabled?: boolean;
 }): CapabilitiesEnvelope {
   return {
@@ -2241,6 +2243,7 @@ function createBootstrapCapabilities(input: {
     ...(input.qwenCodeVersion
       ? { qwenCodeVersion: input.qwenCodeVersion }
       : {}),
+    shell: input.shell,
     mode: input.opts.mode,
     features: currentServeFeaturesForRunQwenServe(
       input.opts,
@@ -2524,11 +2527,15 @@ export function createBootstrapServeApp(input: {
       res.status(503).json(runtimeStartupEnvelope(runtimeError));
       return;
     }
-    const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
-      await Promise.all([
-        getWorkspaceGenerationOptionsAvailable(),
-        getGitAvailability(),
-      ]);
+    const [
+      workspaceGenerationOptionsAvailable,
+      gitWorkspaceCloneAvailable,
+      { getShellConfiguration },
+    ] = await Promise.all([
+      getWorkspaceGenerationOptionsAvailable(),
+      getGitAvailability(),
+      import('@qwen-code/qwen-code-core/utils/shell-utils.js'),
+    ]);
     res.status(200).json(
       createBootstrapCapabilities({
         opts,
@@ -2543,6 +2550,7 @@ export function createBootstrapServeApp(input: {
         env: process.env,
         hostCapabilities,
         gitWorkspaceCloneAvailable,
+        shell: getShellConfiguration().shell,
         executionSandboxEnabled,
       }),
     );
@@ -3863,11 +3871,15 @@ async function runQwenServeImpl(
     bootSettings?.serve?.autofixPr,
     writeStderrLine,
   );
-  const [{ AutofixConcurrencyGate }, { peekRegisteredAutofixOwner }] =
-    await Promise.all([
-      import('./server/autofix-concurrency-gate.js'),
-      import('./server/autofix-watch-owner-cache.js'),
-    ]);
+  const [
+    { AutofixConcurrencyGate },
+    { peekRegisteredAutofixOwner },
+    { PrRepairModelRouter },
+  ] = await Promise.all([
+    import('./server/autofix-concurrency-gate.js'),
+    import('./server/autofix-watch-owner-cache.js'),
+    import('./server/pr-repair-model-router.js'),
+  ]);
   const autofixConcurrencyGate = new AutofixConcurrencyGate({
     registeredOwner: peekRegisteredAutofixOwner,
     maxConcurrentRounds: autofixPrConfig.maxConcurrentRounds,
@@ -3896,6 +3908,9 @@ async function runQwenServeImpl(
     baseDir: daemonLogBaseDir,
   });
   loggerLifecycle.initialized(daemonLog);
+  const prRepairModelRouter = new PrRepairModelRouter(autofixPrConfig.repair, {
+    log: (message) => daemonLog.warn(message),
+  });
   let remoteOAuthRuntime: RemoteOAuthRuntime | undefined;
   // Managed local front doors stay bearer-token-only and reject
   // --oauth-config; never bootstrap remote OAuth from ambient settings/env.
@@ -4878,6 +4893,7 @@ async function runQwenServeImpl(
     if (!app) return;
     const locals = app.locals as {
       stopMcpAppSandbox?: () => void;
+      stopPreviewBridge?: () => void;
       stopScheduledTaskKeepalive?: () => void;
       stopWorkspaceGitState?: () => void;
       stopLiveCoordinator?: () => void;
@@ -4903,6 +4919,7 @@ async function runQwenServeImpl(
       }
     };
     stopSafely('MCP App sandbox', locals.stopMcpAppSandbox);
+    stopSafely('preview bridge', locals.stopPreviewBridge);
     stopSafely('scheduled-task keepalive', locals.stopScheduledTaskKeepalive);
     stopSafely('workspace git state', locals.stopWorkspaceGitState);
     stopSafely('Live Host coordinator', locals.stopLiveCoordinator);
@@ -8826,6 +8843,7 @@ async function runQwenServeImpl(
       executionSandbox: pinnedExecutionSandbox,
       autofixFleet: autofixConcurrencyGate,
       getAutofixFleetAuditHooks: () => autofixFleetAuditHooks,
+      repairModelRouter: prRepairModelRouter,
       getPrWatchDiagnostics: () => getPrWatchDiagnosticsSnapshot?.(),
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
@@ -9124,6 +9142,7 @@ async function runQwenServeImpl(
               hostedGithubChannels: () => channels,
               autofixPr: autofixPrConfig,
               autofixGate: autofixConcurrencyGate,
+              repairModelRouter: prRepairModelRouter,
               ...(prWatchDeps?.autofixCentralDriver
                 ? { autofixCentralDriver: prWatchDeps.autofixCentralDriver }
                 : {}),
@@ -11487,6 +11506,12 @@ async function runQwenServeImpl(
                 enabled: true as const,
                 ...(deps.managedLocalWeb.dataDirectory
                   ? { dataDirectory: deps.managedLocalWeb.dataDirectory }
+                  : {}),
+                ...(deps.managedLocalWeb.approvalMode !== undefined
+                  ? { approvalMode: deps.managedLocalWeb.approvalMode }
+                  : {}),
+                ...(deps.managedLocalWeb.managedOnly === true
+                  ? { managedOnly: true }
                   : {}),
               }
             : undefined;
