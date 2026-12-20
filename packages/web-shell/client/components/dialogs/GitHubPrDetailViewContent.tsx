@@ -16,6 +16,7 @@ import {
   GitPullRequestClosedIcon,
   GitPullRequestDraftIcon,
   GitPullRequestIcon,
+  PanelRightIcon,
   RefreshCwIcon,
   SearchIcon,
   XCircleIcon,
@@ -31,6 +32,7 @@ import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import { parseGitHubPrUrl, usePrLinkOpener } from '../pr-panel/pr-link';
 import styles from './GitHubPrDetailView.module.css';
 
 function daemonErrorMessage(err: unknown): string | null {
@@ -190,6 +192,7 @@ export function GitHubPrDetailViewContent({
 }) {
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
+  const openPrLink = usePrLinkOpener();
   const backButtonRef = useRef<HTMLButtonElement>(null);
   const [filesState, setFilesState] = useState<FilesLoadState>({
     kind: 'loading',
@@ -353,6 +356,30 @@ export function GitHubPrDetailViewContent({
         </button>
 
         <div className={styles.topActions}>
+          {openPrLink && (
+            <button
+              type="button"
+              className={styles.openGitHubLink}
+              data-testid="pr-detail-open-in-panel"
+              onClick={() => {
+                const parsed = parseGitHubPrUrl(pr.url);
+                const opened = openPrLink({
+                  prNumber: pr.number,
+                  prUrl: parsed?.url ?? pr.url,
+                  ...(parsed?.repoSlug ? { repo: parsed.repoSlug } : {}),
+                  title: liveDecision?.title ?? pr.title,
+                  prState: liveDecision?.isDraft ? 'draft' : effectiveState,
+                  workspaceCwd,
+                  gitCwd,
+                  gitSessionId,
+                });
+                if (opened) onActionTriggered?.();
+              }}
+            >
+              <PanelRightIcon size={14} aria-hidden="true" />
+              <span>{t('prPanel.actions.openInPanel')}</span>
+            </button>
+          )}
           <a
             href={effectiveUrl}
             target="_blank"
