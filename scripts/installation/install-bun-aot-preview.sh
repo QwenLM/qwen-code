@@ -2,7 +2,8 @@
 # Install an opt-in Bun AOT preview archive into a separate prefix.
 # Does not touch PATH, shell profiles, ~/.qwen, or an existing Node/npm
 # installation. Run with --rollback to restore the previous AOT preview build,
-# or remove the install directory and keep using your existing `qwen` command.
+# or remove qwen-code (and qwen-code.previous) inside the install directory
+# and keep using your existing `qwen` command.
 #
 # Usage:
 #   install-bun-aot-preview.sh --tag v0.30.8-preview.0 [--target TARGET] [--dir DIR]
@@ -156,7 +157,7 @@ validate_aot_tree() {
     req_target="$2"
     req_version="$3"
 
-    for file in manifest.json lib/package.json lib/cli.js; do
+    for file in manifest.json lib/package.json lib/cli.js lib/cli-entry.js; do
         [ -f "${tree_dir}/${file}" ] && [ ! -L "${tree_dir}/${file}" ] &&
             [ -s "${tree_dir}/${file}" ] || fail "AOT preview archive is missing ${file}"
     done
@@ -192,6 +193,17 @@ require_preview_tree() {
     [ -f "${tree_dir}/manifest.json" ] && [ ! -L "${tree_dir}/manifest.json" ] &&
         [ "$(manifest_field flavor "${tree_dir}/manifest.json")" = "bun-aot-preview" ] ||
         fail "${label} is not a Bun AOT preview tree; refusing to move or delete it: ${tree_dir}"
+}
+
+run_smoke_version() {
+    cli_bin="$1"
+    smoke_home="${work}/smoke-home"
+    mkdir -p "${smoke_home}"
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 15 env -i HOME="${smoke_home}" PATH="/usr/bin:/bin" "${cli_bin}" --version 2>"${work}/smoke.err"
+    else
+        env -i HOME="${smoke_home}" PATH="/usr/bin:/bin" "${cli_bin}" --version 2>"${work}/smoke.err"
+    fi
 }
 
 work=$(mktemp -d)
@@ -278,9 +290,7 @@ if [ "${rollback}" -eq 1 ]; then
     [ -d "${dir}/qwen-code.previous" ] ||
         fail "no previous AOT preview found at ${dir}/qwen-code.previous"
     validate_aot_tree "${dir}/qwen-code.previous" "${host_target}" ""
-    smoke_home="${work}/smoke-home"
-    mkdir -p "${smoke_home}"
-    actual_version=$(env -i HOME="${smoke_home}" PATH="/usr/bin:/bin" "${dir}/qwen-code.previous/bin/qwen" --version 2>"${work}/smoke.err") || {
+    actual_version=$(run_smoke_version "${dir}/qwen-code.previous/bin/qwen") || {
         err_detail=$(cat "${work}/smoke.err" 2>/dev/null || true)
         fail "rollback aborted: preserved bin/qwen --version exited non-zero${err_detail:+ (${err_detail})}; current installation left unchanged"
     }
@@ -411,9 +421,7 @@ awk 'substr($1,1,1) != "-" && substr($1,1,1) != "d" { exit 1 }' "${work}/types" 
 tar -xzf "${archive_path}" -C "${stage}" || fail "failed to extract AOT preview archive"
 validate_aot_tree "${stage}/qwen-code" "${target}" "${expected_version}"
 
-smoke_home="${work}/smoke-home"
-mkdir -p "${smoke_home}"
-actual_version=$(env -i HOME="${smoke_home}" PATH="/usr/bin:/bin" "${stage}/qwen-code/bin/qwen" --version 2>"${work}/smoke.err") || {
+actual_version=$(run_smoke_version "${stage}/qwen-code/bin/qwen") || {
     err_detail=$(cat "${work}/smoke.err" 2>/dev/null || true)
     fail "smoke test failed: staged bin/qwen --version exited non-zero${err_detail:+ (${err_detail})}"
 }
@@ -445,7 +453,11 @@ if [ -d "${stage}/previous" ]; then
     fi
     if [ -e "${dir}/qwen-code.previous" ] ||
         ! mv "${stage}/previous" "${dir}/qwen-code.previous"; then
-        printf '%s\n' "${stage}/previous" > "${dir}/.qwen-aot-rollback-stale" || true
+        if ! printf '%s\n' "${stage}/previous" > "${dir}/.qwen-aot-rollback-stale"; then
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            fail "installed ${dir}/qwen-code (version ${m_version}), but could not rotate ${dir}/qwen-code.previous or record ${dir}/.qwen-aot-rollback-stale; remove ${dir}/qwen-code.previous before running --rollback (displaced build preserved at ${stage}/previous)"
+        fi
         printf 'warning: could not preserve the previous build at %s/qwen-code.previous; it stays at %s/previous\n' "${dir}" "${stage}" >&2
         snapshot_stale=1
     else

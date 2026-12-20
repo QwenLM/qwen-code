@@ -110,6 +110,9 @@ function buildArchive(
   if (!omitSet.has('lib/cli.js')) {
     put(path.join(pkg, 'lib/cli.js'), 'export {};\n');
   }
+  if (!omitSet.has('lib/cli-entry.js')) {
+    put(path.join(pkg, 'lib/cli-entry.js'), 'export {};\n');
+  }
   if (!omitSet.has('lib/qwen-aot')) {
     put(path.join(pkg, 'lib/qwen-aot'), '#!/usr/bin/env sh\nexit 0\n', true);
   }
@@ -394,6 +397,18 @@ describe.skipIf(process.platform === 'win32' || !supportsHostTarget)(
       );
       expect(platformRes.status).not.toBe(0);
       expect(platformRes.stderr).toContain('target mismatch');
+
+      const missingCliEntry = buildArchive(root, 'missing-cli-entry', {
+        version: '0.30.9-preview.0',
+        target,
+        omit: ['lib/cli-entry.js'],
+      });
+      const cliEntryRes = runInstaller(
+        ['--archive', missingCliEntry, '--target', target, '--dir', installDir],
+        { HOME: home },
+      );
+      expect(cliEntryRes.status).not.toBe(0);
+      expect(cliEntryRes.stderr).toContain('lib/cli-entry.js');
 
       const symlinkArchive = buildArchive(root, 'symlink', {
         version: '0.30.9-preview.0',
