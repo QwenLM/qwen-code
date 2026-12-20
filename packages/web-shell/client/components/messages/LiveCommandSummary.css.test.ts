@@ -58,6 +58,22 @@ describe('live command summary row layout', () => {
     }
   });
 
+  it('ellipsizes the description before the command core', () => {
+    expect(Number(effectiveFlexShrink('.description'))).toBeGreaterThan(
+      Number(effectiveFlexShrink('.command')),
+    );
+  });
+
+  it('wraps the clock rather than squeezing both text cells to zero', () => {
+    expect(declsOf('.row').get('flex-wrap')).toBe('wrap');
+    const label = declsOf('.label');
+    expect(label.get('flex')).toBe('1 1 0');
+    expect(label.get('min-width')).toBe('min(14em, 100%)');
+    const cell = declsOf('.metricCell');
+    expect(cell.get('display')).toBe('flex');
+    expect(cell.get('flex-shrink')).toBe('0');
+  });
+
   it('has no output-tail rule: the collapsed row never renders command output', () => {
     const selectors: string[] = [];
     postcss.parse(css).walkRules((rule) => selectors.push(...rule.selectors));

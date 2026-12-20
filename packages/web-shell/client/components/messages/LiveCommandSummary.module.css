@@ -1,5 +1,6 @@
 .row {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   min-width: 0;
   gap: 0.45em;
@@ -13,11 +14,14 @@
   margin-top: 2px;
 }
 
+/* Zero basis keeps the row on one line while it fits. The em floor is what the
+   clock wraps against: without it a large font scale lets the non-shrinking
+   state and clock consume the whole row and squeeze both text cells to zero. */
 .label {
   display: flex;
   align-items: baseline;
-  min-width: 0;
-  flex: 0 1 auto;
+  min-width: min(14em, 100%);
+  flex: 1 1 0;
   gap: 0.45em;
 }
 
@@ -36,9 +40,11 @@
   opacity: 0.55;
 }
 
+/* Shrinks far harder than the command core so prose is ellipsized first and
+   the command stays readable when the row runs out of room. */
 .description {
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 0 20 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -53,6 +59,16 @@
   font-size: 0.95em;
   white-space: nowrap;
   color: var(--muted-foreground);
+}
+
+/* Keeps the dot with its clock so a wrapped row never strands the separator
+   at the end of the first line. */
+.metricCell {
+  display: flex;
+  align-items: baseline;
+  flex-shrink: 0;
+  gap: 0.45em;
+  margin-inline-start: auto;
 }
 
 .metric {

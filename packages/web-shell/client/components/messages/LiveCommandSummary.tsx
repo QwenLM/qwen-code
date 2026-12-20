@@ -154,7 +154,7 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
               )}
             </span>
             {remainingSeconds !== undefined && (
-              <>
+              <span className={styles.metricCell}>
                 <span className={styles.separator} aria-hidden="true">
                   ·
                 </span>
@@ -163,10 +163,10 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
                     time: clock(remainingSeconds),
                   })}
                 </span>
-              </>
+              </span>
             )}
             {elapsedSeconds !== undefined && (
-              <>
+              <span className={styles.metricCell}>
                 <span className={styles.separator} aria-hidden="true">
                   ·
                 </span>
@@ -177,7 +177,7 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
                 >
                   {clock(elapsedSeconds)}
                 </time>
-              </>
+              </span>
             )}
           </span>
         );
