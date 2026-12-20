@@ -8,7 +8,6 @@
   "cli/src/acp-integration/session/session-todo.test.ts": 16,
   "cli/src/acp-integration/session/session-tools.test.ts": 11,
   "cli/src/commands/autofix-pr/chain.integration.test.ts": 50,
-  "cli/src/commands/autofix-pr/cleanup.test.ts": 12,
   "cli/src/commands/autofix-pr/prepare.test.ts": 52,
   "cli/src/commands/autofix-pr/push.test.ts": 20,
   "cli/src/commands/autofix-pr/sync.test.ts": 79,

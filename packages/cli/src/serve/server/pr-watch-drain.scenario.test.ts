@@ -38,7 +38,7 @@ import {
   vouchedScanRoots,
   writeState,
   type AutofixPrState,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { cloneWorktreesOf } from '../routes/autofix-pr-watches.js';
 import {
