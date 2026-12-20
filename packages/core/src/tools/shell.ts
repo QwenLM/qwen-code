@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
 import { measureToolOutput } from './tool-output-size.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -3184,6 +3185,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     const display = this.makeSedEditDisplay(edit);
     let fileHistoryBackupRecorded = false;
+    let recordFileEdit: RecordFileEdit | undefined;
     const userModifiedSedContent = this.confirmedSedNewContent !== undefined;
 
     try {
@@ -3191,7 +3193,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         return this.sedEditCancelledResult(signal, effectiveTimeout);
       }
       try {
-        await this.waitForSedOperation(
+        recordFileEdit = await this.waitForSedOperation(
           () => this.config.getFileHistoryService().trackEdit(edit.filePath),
           signal,
         );
@@ -3217,6 +3219,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         toolWriteOrigin: 'shell_sed_edit',
         _meta: edit.meta,
       });
+      await recordFileEdit?.(edit.originalContent, edit.newContent, edit.meta);
 
       if (!userModifiedSedContent) {
         try {
