@@ -269,21 +269,24 @@ it('only counts growing limits for the same complete search', () => {
 });
 
 it('counts a complete search whose matches quote the renderer notices', () => {
-  // A matched source line can quote either notice verbatim, so only the
+  // A matched source line can end with either notice verbatim, so only the
   // renderer's own trailing notice may discard a search as incomplete.
-  const quoted = (tail: string) =>
-    'Found 2 matches for pattern "notice" in path "/src":\n---\n' +
-    '/src/a:1: llmContent += ` [1 line truncated] ...`;\n' +
-    '/src/a:2: const NOTICE = "[Search did not complete: partial results.]";' +
-    tail;
-  const cycle = (tail: string) => {
+  const truncated = '/src/a:1: [1 line truncated] ...';
+  const incomplete = '/src/a:2: [Search did not complete: partial results.]';
+  const cycle = (body: string, tail = '') => {
     const send = sequence();
+    const output =
+      'Found 2 matches for pattern "notice" in path "/src":\n---\n' +
+      body +
+      tail;
     return Array.from({ length: 11 }, () =>
-      send('grep_search', { pattern: 'notice', path: '/src' }, quoted(tail)),
+      send('grep_search', { pattern: 'notice', path: '/src' }, output),
     ).filter(Boolean);
   };
-  expect(cycle('')).toEqual(['warn', 'compact', 'stop']);
-  expect(cycle('\n---\n[1 line truncated] ...')).toEqual([]);
+  const escalated = ['warn', 'compact', 'stop'];
+  expect(cycle(`${truncated}\n${incomplete}`)).toEqual(escalated);
+  expect(cycle(`${incomplete}\n${truncated}`)).toEqual(escalated);
+  expect(cycle(truncated, '\n---\n[1 line truncated] ...')).toEqual([]);
 });
 
 it('bounds the alternating search cycle in #21548 without treating failures alone as repetition', () => {
