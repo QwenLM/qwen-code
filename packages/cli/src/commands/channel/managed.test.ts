@@ -12,12 +12,18 @@ const mocks = vi.hoisted(() => ({
   loadSettings: vi.fn(() => ({
     merged: { proxy: 'http://proxy.internal:8080' },
   })),
-  resolveProxyUrl: vi.fn(() => 'http://proxy.internal:8080'),
+  resolveProxyUrl: vi.fn<() => string | undefined>(
+    () => 'http://proxy.internal:8080',
+  ),
   wecomConnect: vi.fn(async () => undefined),
   wecomDisconnect: vi.fn(async () => undefined),
   feishuConnect: vi.fn(async () => undefined),
   feishuDisconnect: vi.fn(async () => undefined),
   createManagedFeishuDeps: vi.fn(() => ({})),
+  gitlabCtor: vi.fn(),
+  gitlabConnect: vi.fn(async () => undefined),
+  gitlabDisconnect: vi.fn(async () => undefined),
+  createManagedGitlabDeps: vi.fn(() => ({})),
 }));
 
 vi.mock('./runtime.js', () => ({
@@ -53,6 +59,17 @@ vi.mock('@qwen-code/channel-feishu', () => ({
     clientSecret: 'sec_a',
     pollInterval: 2000,
   })),
+}));
+vi.mock('@qwen-code/channel-gitlab', () => ({
+  ManagedGitlabAdapter: vi.fn().mockImplementation((options: unknown) => {
+    mocks.gitlabCtor(options);
+    return {
+      connect: mocks.gitlabConnect,
+      disconnect: mocks.gitlabDisconnect,
+      generation: 1,
+    };
+  }),
+  createManagedGitlabDeps: mocks.createManagedGitlabDeps,
 }));
 
 import { managedChannelCommand } from './managed.js';
@@ -120,12 +137,68 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     expect(mocks.feishuDisconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('dispatches gitlab channels with rawConfig and scoped proxy fetch through the unified entry', async () => {
+    const rawConfig = {
+      type: 'gitlab',
+      token: 'glpat-secret',
+      allowedUsers: ['alice'],
+    };
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      {
+        name: 'gl',
+        config: {
+          ...rawConfig,
+          cwd: '/workspace',
+        },
+        rawConfig,
+      },
+    ]);
+    const running = handler(argv('gl'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+    expect(mocks.loadSettings).toHaveBeenCalledWith('/workspace');
+    expect(mocks.createManagedGitlabDeps).toHaveBeenCalledWith({
+      createFetch: expect.any(Function),
+    });
+    expect(mocks.gitlabCtor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'gl',
+        cwd: '/workspace',
+        rawConfig,
+      }),
+    );
+    expect(mocks.gitlabConnect).toHaveBeenCalledTimes(1);
+    expect(mocks.gitlabDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispatches gitlab channels without createFetch when no proxy is configured', async () => {
+    mocks.resolveProxyUrl.mockReturnValueOnce(undefined);
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      {
+        name: 'gl-direct',
+        config: {
+          type: 'gitlab',
+          token: 'glpat-secret',
+          cwd: '/workspace',
+        },
+      },
+    ]);
+    const running = handler(argv('gl-direct'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+    expect(mocks.createManagedGitlabDeps).toHaveBeenCalledWith(undefined);
+    expect(mocks.gitlabConnect).toHaveBeenCalledTimes(1);
+    expect(mocks.gitlabDisconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects channel types that are not enabled on the managed path', async () => {
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
       { name: 'tg', config: { type: 'telegram', cwd: '/workspace' } },
     ]);
     await expect(handler(argv('tg'))).rejects.toThrow(
-      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu/,
+      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, gitlab/,
     );
   });
 });

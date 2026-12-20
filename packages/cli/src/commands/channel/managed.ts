@@ -9,7 +9,13 @@ import {
   createManagedFeishuDeps,
   feishuSettings,
 } from '@qwen-code/channel-feishu';
+import {
+  ManagedGitlabAdapter,
+  createManagedGitlabDeps,
+  type ManagedGitlabFetchHandle,
+} from '@qwen-code/channel-gitlab';
 import { loadSettings } from '../../config/settings.js';
+import { loadUndici } from '../../utils/load-undici.js';
 import {
   createManagedChannelDispatcherCommand,
   type ManagedChannelCommandSpec,
@@ -19,6 +25,32 @@ import { managedEmailSpec } from './managed-email.js';
 import { managedGithubSpec } from './managed-github.js';
 import { managedWecomSpec } from './managed-wecom.js';
 import { resolveProxyUrl } from './proxy.js';
+
+function createScopedProxyFetchFactory(
+  proxyUrl: string,
+): () => Promise<ManagedGitlabFetchHandle> {
+  return async () => {
+    const { EnvHttpProxyAgent, fetch: undiciFetch } = await loadUndici();
+    const dispatcher = new EnvHttpProxyAgent({
+      httpProxy: proxyUrl,
+      httpsProxy: proxyUrl,
+    });
+    const proxiedFetch: typeof fetch = (input, init) =>
+      undiciFetch(
+        input as Parameters<typeof undiciFetch>[0],
+        {
+          ...init,
+          dispatcher,
+        } as Parameters<typeof undiciFetch>[1],
+      ) as unknown as Promise<Response>;
+    return {
+      fetch: proxiedFetch,
+      close: () => {
+        void dispatcher.destroy().catch(() => undefined);
+      },
+    };
+  };
+}
 
 const managedFeishuSpec: ManagedChannelCommandSpec = {
   command: 'managed-feishu <name>',
@@ -47,6 +79,34 @@ const managedFeishuSpec: ManagedChannelCommandSpec = {
   },
 };
 
+const managedGitlabSpec: ManagedChannelCommandSpec = {
+  command: 'managed-gitlab <name>',
+  adapterType: 'gitlab',
+  label: 'GitLab',
+  nameDescribe: 'The configured GitLab channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane, cwd) => {
+    const settings = loadSettings(cwd);
+    const proxy = resolveProxyUrl(
+      undefined,
+      settings.merged.proxy as string | undefined,
+    );
+    return new ManagedGitlabAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      rawConfig: channel.rawConfig,
+      controlPlane,
+      deps: createManagedGitlabDeps(
+        proxy
+          ? { createFetch: createScopedProxyFetchFactory(proxy) }
+          : undefined,
+      ),
+    });
+  },
+};
+
 // Adding a platform to the managed path is one entry here: the dispatcher resolves
 // the configured channel type against these specs, so no new per-platform command
 // file is needed.
@@ -56,6 +116,7 @@ const specs: readonly ManagedChannelCommandSpec[] = [
   managedGithubSpec,
   managedWecomSpec,
   managedFeishuSpec,
+  managedGitlabSpec,
 ];
 
 export const managedChannelCommand =
