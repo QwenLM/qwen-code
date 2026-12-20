@@ -20,6 +20,7 @@ import {
   GitPullRequestClosedIcon,
   GitPullRequestDraftIcon,
   GitPullRequestIcon,
+  MessageSquareIcon,
   PlusIcon,
   XIcon,
 } from 'lucide-react';
@@ -300,6 +301,31 @@ function PullRequestRow({
         >
           <ExternalLinkIcon size={14} aria-hidden="true" />
         </a>
+        {readOnly && linkedSessions.length > 0 && onOpenSession && (
+          <button
+            type="button"
+            data-testid={`github-pr-linked-session-${pr.number}`}
+            className={styles.linkedSessionBadge}
+            title={t('workspacePrsS2.linkedSessionTitle', {
+              label: linkedSessions[0]!.label,
+            })}
+            onClick={() => onOpenSession(linkedSessions[0]!.sessionId)}
+          >
+            <MessageSquareIcon size={11} />
+            <span className={styles.linkedSessionLabel}>
+              {t('workspacePrsS2.linkedSessionBadge', {
+                label: linkedSessions[0]!.label,
+              })}
+            </span>
+            {linkedSessions.length > 1 && (
+              <span className={styles.linkedSessionExtra}>
+                {t('workspacePrsS2.linkedSessionExtra', {
+                  count: linkedSessions.length - 1,
+                })}
+              </span>
+            )}
+          </button>
+        )}
         {!readOnly && (
           <>
             <AutofixPrActionButton

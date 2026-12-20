@@ -25,27 +25,29 @@ flowchart TB
     DC --> SC
   end
 
-  subgraph CP["Java Control Plane (Thin Ledger & Authz)"]
-    API["WebShell PR & Credential Routes<br/>bind / unbind / refresh / list / resolve / files / credentials"]
-    SVC["ManagedGitHubPrService<br/>3-tier credential resolution:<br/>1. Workspace token -> 2. Active GitHub Channel token -> 3. Local-only gh<br/>Remote missing credential: HTTP 409 fail-closed"]
-    CH["ManagedChannelService<br/>syncs GitHub channel credential on register"]
+  subgraph CP["Java Control Plane & Persistence (Thin Ledger & Authz)"]
+    API["ManagedGitHubPrController<br/>WebShell PR / Credential Routes + Internal /prs:record"]
+    SVC["ManagedGitHubPrService<br/>3-tier credential resolution (generation-bound channel fallback)<br/>Transactional writer lease check + concurrent-safe refresh merge<br/>Remote missing credential: HTTP 409 fail-closed"]
+    WFS["WorkspaceFileStore (Java)<br/>Local / SSH scope, READER vs OPERATOR authz & root identity"]
+    CH["ManagedChannelService<br/>syncs generation-bound GitHub channel credential on register"]
     DB[("Zero-Migration SQL<br/>ma_session_record + ma_resource (PR bindings)<br/>ma_extension_settings (AES-GCM credentials)")]
     API --> SVC
     SVC --> DB
+    SVC --> WFS
     CH --> DB
   end
 
   subgraph EXEC["Node Execution Surface (Reuses packages/core)"]
-    WFS["Local / SSH WorkspaceFileStore<br/>managed-runtime-bootstrap probe.github<br/>-> managed-workspace-github, isolated GH_CONFIG_DIR"]
+    WORKER["Node Bootstrap Worker<br/>managed-runtime-bootstrap probe.github -> managed-workspace-github<br/>Host/port allowlist, workspace Git root ceiling, isolated GH_CONFIG_DIR"]
     TOOL["ManagedToolExecutor + Hosted Harness<br/>broker & v3 publication acceptShell"]
     CORE["Shared packages/core Engine<br/>github-prs.ts + shell-pr-binding.ts -> gh CLI"]
-    WFS --> CORE
+    WORKER --> CORE
     TOOL --> CORE
   end
 
-  MC -->|"WebShell REST + defaultCwdRelative"| API
-  SVC -->|"Read / Refresh over stdin JSON"| WFS
-  TOOL -->|"gh pr create -> createdPrs -> POST .../prs:record"| DB
+  MC -->|"WebShell REST + defaultCwdRelative / session bind(ref)"| API
+  WFS -->|"Read / Refresh over stdin JSON"| WORKER
+  TOOL -->|"gh pr create -> createdPrs -> POST .../prs:record"| API
 ```
 
 | Layer                      | Shared Implementation                                                                                                                                                                                                     | Explicit Divergence                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -60,10 +62,10 @@ flowchart TB
 For every workspace GitHub operation, `ManagedGitHubPrService` resolves credentials in strict priority order:
 
 1. **Workspace explicit GitHub token** — stored encrypted with `SecretProtector` (`AesGcmSecretProtector`) in `ma_extension_settings` under reserved `extension_id = "__qwen_workspace_github__"` (newest `settings_revision`). API responses never return plaintext tokens; status endpoints return only `{ configured, source, host, localGhFallbackEnabled }`.
-2. **Active GitHub Channel token fallback** — when a GitHub channel registers via `ManagedChannelControlPlane.register`, the GitHub adapter carries its `{ token, host }` credential and `ManagedChannelService` stores it best-effort in `ma_extension_settings` under `extension_id = "__qwen_channel_github__:" + channelId`. If no explicit workspace token is set, `ManagedGitHubPrService` looks up an active (`state <> 'disconnected'`) `ma_channel_instance` row with `(tenant_id, workspace_id, platform = 'github')` and resolves its encrypted token.
+2. **Active GitHub Channel token fallback** — when a GitHub channel registers via `ManagedChannelControlPlane.register`, the GitHub adapter carries its `{ token, host }` credential (preserving non-default ports) and `ManagedChannelService` stores it together with `stored.accountGeneration()` under the bounded key `"__qwen_ch_gh__:" + sha256(channelId)` (79 chars, fitting within the 128-char `extension_id` column even for max-length 128-char channel IDs). Re-registering at a newer generation without a credential clears the channel credential, stale-generation writes are refused, and `resolve` matches `stored.accountGeneration == channel.account_generation` so older tokens are never reused across generations.
 3. **Host `gh` fallback (Local Managed only)** — allowed **only** when `qwen.managed-agent.runtime-broker.local-github-auth-enabled=true`. Startup validation in `ManagedAgentProperties` rejects `local-github-auth-enabled=true` whenever the provisioner is not `local-process` or external/SSH provisioners are configured.
 
-When executing with an explicit token (`mode: "token"`), the Node worker constructs a minimal `env` carrying `GH_TOKEN` (and optional `GH_HOST`) together with a non-existent isolated `GH_CONFIG_DIR` sentinel so `gh` never falls back to the host user's `~/.config/gh/hosts.yml`. Tokens are passed only over stdin JSON to the short-lived worker process, never in CLI arguments, logs, or error strings (error messages scrub the token before returning).
+When executing with an explicit token (`mode: "token"`), the Node worker constructs a minimal `env` carrying `GH_TOKEN` (and `GH_HOST` / `GH_ENTERPRISE_TOKEN` for enterprise hosts) together with a non-existent isolated `GH_CONFIG_DIR` sentinel so `gh` never falls back to the host user's `~/.config/gh/hosts.yml`. Before invoking `gh`, the worker validates every target URL or repository remote endpoint (canonical host and port) against the credential's bound host (defaulting to `github.com` for unset host; `local_gh` mode checks trusted `gh` hosts), refusing mismatched hosts without spawning `gh`. It also enforces `GIT_CEILING_DIRECTORIES` and checks that any discovered Git root stays inside the verified Workspace root so parent repositories outside the Workspace are never queried. Tokens are passed only over stdin JSON to the short-lived worker process, never in CLI arguments, logs, or error strings (error messages scrub the token before returning).
 
 When no credential is available in remote mode (`local-github-auth-enabled=false`), the server fails closed with HTTP `409` (`github_credential_required`) without spawning `gh`.
 
@@ -86,14 +88,15 @@ Reuses the existing `WorkspaceFileStore` scope validation (`LOCAL` via `LocalWor
 
 - Supported operations: `list`, `resolve`, `files`, `refresh`.
 - Directly calls `fetchGitHubPullRequests`, `fetchPullRequestByReference`, `fetchGitHubPullRequestFiles`, `fetchGitHubPullRequestViewsBatch`, and `fetchGitHubPullRequestCommentActivitiesBatch` from `@qwen-code/qwen-code-core/utils/github-prs.js`.
-- Dedicated bounded stdout limit (`2 MiB`) and timeout (`30s`) on `LocalWorkspaceFiles.readGitHub` so large PR lists / diffs do not trip the `64 KiB` workspace-file cap.
+- Dedicated bounded stdout limit (`2 MiB`) and timeout (`30s`) on `LocalWorkspaceFiles.readGitHub` so large PR lists and changed file lists do not trip the `64 KiB` workspace-file cap.
 
 ### 5.2 Automatic `gh pr create` Capture
 
 - `packages/core/src/tools/shell-pr-binding.ts` gains an optional `onPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void` callback (default behavior unchanged for Daemon).
 - `packages/core/src/tools/shell.ts` forwards an optional per-invocation `onSessionPrCreated` hook from `ShellToolInvocation.execute` options to `bindGhPrCreateOutcomes`.
 - `ManagedToolExecutor` passes an `onSessionPrCreated` collector per shell invocation and attaches verified created PRs to `ManagedToolResultPayload.createdPrs` (and v3 `ToolResultEnvelope.createdPrs`, outside the model-facing `managedToolDigest`).
-- `hosted-workspace-tool-turn.ts` forwards `createdPrs` best-effort to `POST /internal/managed-session-store/v1/sessions/{sessionId}/prs:record` on both the v2 broker result path and the v3 publication `acceptShell` path using the existing writer credential, upserting the binding into `JdbcManagedSessionPrStore`.
+- `hosted-workspace-tool-turn.ts` forwards `createdPrs` best-effort to `POST /internal/managed-session-store/v1/sessions/{sessionId}/prs:record` on both the v2 broker result path and the v3 publication `acceptShell` path using the existing writer credential; the control plane executes the locked `authorizeOrdinary` writer lease check and `JdbcManagedSessionPrStore` upsert in the same SQL transaction so superseded or draining writers cannot commit stale bindings.
+- Refresh never holds SQL locks across GitHub network calls; after the worker returns, `JdbcManagedSessionPrStore.applyRefreshUpdates` re-reads under the session row lock and updates only bindings that still exist, preserving concurrent binds and unbinds. Unbind validates that any supplied URL matches `number` and requires both number and canonical URL to match when a URL is given.
 
 ## 6. Control Plane API Surface
 
@@ -106,15 +109,15 @@ All new routes are registered in `SurfaceRegistry` with tenant and actor/workspa
 | `POST /api/agent/web-shell/v1/sessions/prs/refresh`                       | Session reader          | Refresh state, checks, and comment activity for bound PRs via shared worker and persist updated snapshot.       |
 | `POST /api/agent/web-shell/v1/workspaces/github/prs/list`                 | Workspace reader        | Read-only PR list (`state`, `author`, `search`, `limit`) via shared worker.                                     |
 | `POST /api/agent/web-shell/v1/workspaces/github/prs/resolve`              | Workspace reader        | Resolve a PR reference (`#123`, `123`, or URL) via shared worker.                                               |
-| `POST /api/agent/web-shell/v1/workspaces/github/prs/files`                | Workspace reader        | Read-only PR changed files & patches via shared worker.                                                         |
+| `POST /api/agent/web-shell/v1/workspaces/github/prs/files`                | Workspace reader        | Read-only PR changed file list and line counts (`additions`/`deletions`) via shared worker.                     |
 | `POST /api/agent/web-shell/v1/workspaces/github/credentials/status`       | Workspace reader        | Return credential status (`configured`, `source`, `host`, `localGhFallbackEnabled`) without secrets.            |
 | `POST /api/agent/web-shell/v1/workspaces/github/credentials/set`          | Workspace operator      | Save or clear encrypted workspace GitHub token & optional host.                                                 |
 | `POST /internal/managed-session-store/v1/sessions/{sessionId}/prs:record` | Internal session writer | Upsert auto-captured `gh pr create` PR bindings from Hosted Harness.                                            |
 
 ## 7. Web Shell UI Reuse
 
-- `BindSessionPrDialogContent` / `BindSessionPrDialog`: split into a daemon-free content module (exporting the generic `useSessionPrBindController` and adapter-driven `BindSessionPrDialog`) and a thin Daemon container that wires `useWorkspace()`. Managed imports the daemon-free content module and injects an adapter backed by `JavaManagedAgentClient`.
-- `GitHubPrsDialogContent` / `GitHubPrDetailViewContent` / `GitHubPrsDialog` / `GitHubPrDetailView`: split into daemon-free content modules (with render-slot props for Daemon-only row actions and the PR decision console, plus `useWorkspacePrSessionLinks` isolated in `github-prs-session-links-daemon.ts`) so the `managed-host` bundle never pulls in `daemon-react-sdk`. Managed imports `GitHubPrsContent` from `GitHubPrsDialogContent` with a read-only adapter (passing the workspace's `defaultCwdRelative`, defaulting to `.`) that preserves list, search, quick filters, detail diff view, and linked sessions while hiding PR creation, autofix, and write actions.
+- `BindSessionPrDialogContent` / `BindSessionPrDialog`: split into a daemon-free content module (exporting the generic `useSessionPrBindController` and adapter-driven `BindSessionPrDialog`) and a thin Daemon container that wires `useWorkspace()`. Managed imports the daemon-free content module and injects an adapter backed by `JavaManagedAgentClient` using session-scoped `bindReference` for `#number` inputs (supporting isolated session worktrees) while keeping full URLs offline.
+- `GitHubPrsDialogContent` / `GitHubPrDetailViewContent` / `GitHubPrsDialog` / `GitHubPrDetailView`: split into daemon-free content modules (with render-slot props for Daemon-only row actions and the PR decision console, plus `useWorkspacePrSessionLinks` isolated in `github-prs-session-links-daemon.ts`) so the `managed-host` bundle never pulls in `daemon-react-sdk`. Managed imports `GitHubPrsContent` from `GitHubPrsDialogContent` with a read-only adapter (passing the workspace's `defaultCwdRelative`, defaulting to `.`) that preserves list, search, quick filters, changed file list and line counts in the detail view, and linked-session jump buttons while hiding PR creation, autofix, and write actions.
 - `ManagedSessionNavigationRow`: renders `SessionPrBadge` for `session.prs`.
 - `ManagedSessionsPage` & `ManagedWorkspaceNavigation`: expose session PR bind/refresh actions, workspace Pull Requests dialog entry (forwarding `defaultCwdRelative`), and workspace GitHub token setup/status control.
 

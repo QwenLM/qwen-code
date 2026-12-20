@@ -306,4 +306,154 @@ describe('Managed shared GitHub PR UI', () => {
       'project',
     );
   });
+
+  it('keeps linked session jump entry visible in read-only Managed PR list while hiding write actions', async () => {
+    const onOpenSession = vi.fn();
+    const onClose = vi.fn();
+    const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
+      bindSessionPr: vi.fn(),
+      unbindSessionPr: vi.fn(),
+      refreshSessionPrs: vi.fn(),
+      listWorkspacePrs: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: 'ws-1',
+        available: true,
+        truncated: false,
+        fetchedAt: Date.parse('2026-12-19T08:00:00Z'),
+        limit: 30,
+        pullRequests: [
+          {
+            number: 88,
+            title: 'Linked session PR',
+            url: 'https://github.com/org/repo/pull/88',
+            state: 'open',
+            headRefName: 'feat/linked',
+            baseRefName: 'main',
+            author: 'alice',
+            updatedAt: Math.floor(Date.parse('2026-12-19T08:00:00Z') / 1000),
+            reviewDecision: null,
+            checks: 'passing',
+          },
+        ],
+      }),
+      resolveWorkspacePr: vi.fn(),
+      listWorkspacePrFiles: vi.fn(),
+      getCredentialStatus: vi.fn().mockResolvedValue({
+        workspaceId: 'ws-1',
+        configured: true,
+        source: 'workspace',
+        host: 'github.com',
+        localGhFallbackEnabled: false,
+      }),
+      setCredential: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={githubPrs}
+              workspaceId="ws-1"
+              workspaceLabel="Repo"
+              clientId="client-1"
+              sessions={[
+                makeSession({
+                  sessionId: 'session-linked-88',
+                  title: 'Working on PR 88',
+                  prs: [
+                    {
+                      number: 88,
+                      url: 'https://github.com/org/repo/pull/88',
+                      state: 'open',
+                    },
+                  ],
+                }),
+              ]}
+              onOpenSession={onOpenSession}
+              onClose={onClose}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const jumpBtn = portal.querySelector<HTMLButtonElement>(
+      '[data-testid="github-pr-linked-session-88"]',
+    );
+    expect(jumpBtn).not.toBeNull();
+    expect(
+      portal.querySelector('[data-testid="github-pr-more-actions-88"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      jumpBtn!.click();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith('session-linked-88', 'ws-1');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses session-scoped bindReference for #number while preserving offline URL bind', async () => {
+    const bindReference = vi.fn().mockResolvedValue(undefined);
+    const resolvePullRequest = vi.fn();
+    const onSubmit = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <BindSessionPrDialog
+              workspaceCwd="ws-1"
+              busy={false}
+              adapter={{ bindReference, resolvePullRequest }}
+              onSubmit={onSubmit}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const input = portal.querySelector<HTMLInputElement>('input');
+    expect(input).not.toBeNull();
+    const form = portal.querySelector('form');
+    expect(form).not.toBeNull();
+
+    const setInputValue = (el: HTMLInputElement, next: string) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(el, next);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    // #123 uses bindReference (never workspace-scoped resolvePullRequest)
+    await act(async () => {
+      setInputValue(input!, '#123');
+    });
+    await act(async () => {
+      form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(bindReference).toHaveBeenCalledWith('123');
+    expect(resolvePullRequest).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Full URL still binds offline via onSubmit without calling bindReference
+    await act(async () => {
+      setInputValue(input!, 'https://github.com/org/repo/pull/456');
+    });
+    await act(async () => {
+      form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onSubmit).toHaveBeenCalledWith({
+      number: 456,
+      url: 'https://github.com/org/repo/pull/456',
+    });
+    expect(bindReference).toHaveBeenCalledTimes(1);
+  });
 });

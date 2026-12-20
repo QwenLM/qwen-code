@@ -252,6 +252,8 @@ function prRepoLabel(url: string): string | undefined {
 
 /** PR resolver/lister injected by the host (Daemon workspace or Managed client). */
 export interface SessionPrBindAdapter {
+  /** Direct session-scoped bind by ref (e.g. `#123`), used by Managed worktree sessions. */
+  bindReference?: (ref: string) => Promise<void> | void;
   resolvePullRequest?: (
     ref: string,
   ) => Promise<DaemonGitHubPullRequestResolution>;
@@ -368,6 +370,24 @@ export function BindSessionPrDialog({
     // against; asking for the URL beats a request no route resolves.
     if (!workspaceCwd) {
       setLocalError(t('sessionsOverview.bindPrListFailed'));
+      return;
+    }
+
+    if (typeof adapter.bindReference === 'function') {
+      setResolving(true);
+      try {
+        await adapter.bindReference(String(number));
+      } catch (err) {
+        if (aliveRef.current) {
+          setLocalError(
+            err instanceof Error
+              ? `${t('sessionsOverview.bindPrFailed')}: ${err.message}`
+              : t('sessionsOverview.bindPrFailed'),
+          );
+        }
+      } finally {
+        if (aliveRef.current) setResolving(false);
+      }
       return;
     }
 

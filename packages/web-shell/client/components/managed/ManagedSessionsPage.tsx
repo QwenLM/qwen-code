@@ -1118,18 +1118,20 @@ function ManagedSessionsContent({
   );
 
   const handleBindSessionPr = useCallback(
-    async (pr: BindSessionPrPayload) => {
+    async (pr: BindSessionPrPayload | { ref: string }) => {
       if (!bindPrTarget || !provider.githubPrs) return;
       setBindPrBusy(true);
       setBindPrError(undefined);
       try {
         const res = await provider.githubPrs.bindSessionPr(
-          {
-            sessionId: bindPrTarget.sessionId,
-            number: pr.number,
-            url: pr.url,
-            ...(pr.state ? { state: pr.state } : {}),
-          },
+          'ref' in pr
+            ? { sessionId: bindPrTarget.sessionId, ref: pr.ref }
+            : {
+                sessionId: bindPrTarget.sessionId,
+                number: pr.number,
+                url: pr.url,
+                ...(pr.state ? { state: pr.state } : {}),
+              },
           { clientId },
         );
         applySessionPrs(bindPrTarget.sessionId, res.prs);
@@ -4703,22 +4705,8 @@ function ManagedSessionsContent({
               boundPrs={bindPrTarget.prs}
               unbindingPrNumber={unbindingPrNumber}
               adapter={{
-                resolvePullRequest: bindPrTarget.workspace?.workspaceId
-                  ? (ref) =>
-                      provider.githubPrs!.resolveWorkspacePr(
-                        bindPrTarget.workspace!.workspaceId,
-                        ref,
-                        { clientId },
-                        bindPrTarget.workspace!.cwdRelative,
-                      )
-                  : undefined,
-                listPullRequests: bindPrTarget.workspace?.workspaceId
-                  ? () =>
-                      provider.githubPrs!.listWorkspacePrs(
-                        bindPrTarget.workspace!.workspaceId,
-                        undefined,
-                        bindPrTarget.workspace!.cwdRelative,
-                      )
+                bindReference: bindPrTarget.workspace?.workspaceId
+                  ? (ref) => handleBindSessionPr({ ref })
                   : undefined,
               }}
               onSubmit={(pr) => void handleBindSessionPr(pr)}
