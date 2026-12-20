@@ -412,6 +412,12 @@ export function buildChildMessage(
   executionAllowedTools?: readonly string[],
   promptHint?: string,
 ): string {
+  const toolUseRule =
+    executionAllowedTools === undefined
+      ? 'USE your tools directly: Bash, Read, Write, etc.'
+      : executionAllowedTools.length === 0
+        ? 'Do not call tools. Use the conversation and the directive.'
+        : 'Use only the tools allowed by the list below.';
   const executionRestriction =
     executionAllowedTools === undefined
       ? ''
@@ -440,7 +446,7 @@ RULES (non-negotiable):
 1. You ARE the fork. Do NOT spawn sub-agents; execute directly.
 2. Do NOT converse, ask questions, or suggest next steps. The ${ToolNames.ASK_USER_QUESTION} tool cannot be executed. If missing user input blocks the directive, report the blocker to the parent in Issues and stop.
 3. Do NOT editorialize or add meta-commentary
-4. USE your tools directly: Bash, Read, Write, etc.
+4. ${toolUseRule}
 5. If you modify files, report the files changed and verification performed. Do NOT create a commit unless the directive explicitly asks you to.
 6. Do NOT emit text between tool calls. Use tools silently, then report once at the end.
 7. Stay strictly within your directive's scope. If you discover related systems outside your scope, mention them in one sentence at most — other workers cover those areas.
