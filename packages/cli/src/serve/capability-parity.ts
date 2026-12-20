@@ -814,6 +814,9 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'HARNESS_WORK_POLL',
   'HARNESS_WORK_REPLY',
   'HARNESS_WORK_ABANDON',
+  // Internal control-plane status probe the local daemon diagnostics read with
+  // the harness token, never a client capability.
+  'MANAGED_OPS_STATUS',
   // Internal writer and publication routes: between the control plane and its
   // own stores, behind writer credentials, never a client capability.
   'PUB_ADMISSION_PREPARE',
@@ -916,6 +919,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SESSION_RECOVERY_QUERY',
   'SESSION_RECOVERY_RECHECK',
   'SESSION_TURN_TIMELINE',
+  'SESSION_TURN_TIMINGS',
   'SESSION_WORKTREE',
   'SIDE_QUERY_CANCEL',
   'SIDE_QUERY_CONTEXT',

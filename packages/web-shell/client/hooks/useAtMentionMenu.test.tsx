@@ -60,6 +60,7 @@ function Harness({
   builtinProviders,
   providers,
   shellMode = false,
+  shellKind,
   view,
   createInlineTagEffect,
   onUploadRequest,
@@ -69,6 +70,7 @@ function Harness({
   builtinProviders?: WebShellBuiltinAtProvidersConfig;
   providers?: readonly WebShellAtProvider[];
   shellMode?: boolean;
+  shellKind?: 'bash' | 'powershell' | 'cmd';
   view?: EditorView | null;
   createInlineTagEffect?: (range: {
     from: number;
@@ -82,6 +84,7 @@ function Harness({
     viewRef: { current: view ?? null },
     disabledRef: harnessDisabledRef,
     shellModeRef: { current: shellMode },
+    shellKind,
     workspaceActionsRef: { current: actions },
     builtinProviders,
     providers,
@@ -97,6 +100,7 @@ function mount({
   builtinProviders,
   providers,
   shellMode,
+  shellKind,
   view,
   createInlineTagEffect,
   onUploadRequest,
@@ -106,6 +110,7 @@ function mount({
   builtinProviders?: WebShellBuiltinAtProvidersConfig;
   providers?: readonly WebShellAtProvider[];
   shellMode?: boolean;
+  shellKind?: 'bash' | 'powershell' | 'cmd';
   view?: EditorView | null;
   createInlineTagEffect?: (range: {
     from: number;
@@ -125,6 +130,7 @@ function mount({
         builtinProviders={builtinProviders}
         providers={providers}
         shellMode={shellMode}
+        shellKind={shellKind}
         view={view}
         createInlineTagEffect={createInlineTagEffect}
         onUploadRequest={onUploadRequest}
@@ -340,14 +346,16 @@ describe('useAtMentionMenu', () => {
     expect(latest!.state).toBeNull();
   });
 
-  it('does not open in shell mode', () => {
-    mount({ shellMode: true });
+  it('opens only the files provider in shell mode', () => {
+    mount({ shellMode: true, shellKind: 'bash' });
 
     act(() => {
-      expect(latest!.refreshForView(makeView('@'))).toBe(false);
+      expect(latest!.refreshForView(makeView('@'))).toBe(true);
     });
 
-    expect(latest!.state).toBeNull();
+    expect(latest!.state?.providers.map((provider) => provider.id)).toEqual([
+      'files',
+    ]);
   });
 
   it('can disable all built-in @ providers', () => {

@@ -5,6 +5,13 @@
  */
 
 import { arPlural, ruPlural } from '../../utils/plural.js';
+import {
+  ENVIRONMENT_TASK_MESSAGES_AR,
+  ENVIRONMENT_TASK_MESSAGES_EN,
+  ENVIRONMENT_TASK_MESSAGES_RU,
+  ENVIRONMENT_TASK_MESSAGES_ZH,
+  ENVIRONMENT_TASK_MESSAGES_ZH_TW,
+} from '../panels/environment-task-messages.js';
 
 type MessageEntry =
   | string
@@ -17,6 +24,7 @@ type MessageEntry =
  * builds so `/export html` stays lean.
  */
 export const TASK_OBSERVABILITY_MESSAGES_EN: Record<string, MessageEntry> = {
+  ...ENVIRONMENT_TASK_MESSAGES_EN,
   'tasks.action.stopping': 'Stopping…',
   'tasks.obs.processState': 'Process state',
   'tasks.obs.state.R': 'Running (R)',
@@ -68,6 +76,7 @@ export const TASK_OBSERVABILITY_MESSAGES_EN: Record<string, MessageEntry> = {
 };
 
 export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
+  ...ENVIRONMENT_TASK_MESSAGES_ZH,
   'tasks.action.stopping': '正在停止…',
   'tasks.obs.processState': '进程状态',
   'tasks.obs.state.R': '运行中 (R)',
@@ -119,6 +128,7 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const TASK_OBSERVABILITY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  ...ENVIRONMENT_TASK_MESSAGES_ZH_TW,
   'tasks.action.stopping': '正在停止…',
   'tasks.obs.processState': '處理程序狀態',
   'tasks.obs.state.R': '執行中 (R)',
@@ -170,6 +180,7 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const TASK_OBSERVABILITY_MESSAGES_RU: Record<string, MessageEntry> = {
+  ...ENVIRONMENT_TASK_MESSAGES_RU,
   'tasks.action.stopping': 'Остановка…',
   'tasks.obs.processState': 'Состояние процесса',
   'tasks.obs.state.R': 'Выполняется (R)',
@@ -223,6 +234,7 @@ export const TASK_OBSERVABILITY_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const TASK_OBSERVABILITY_MESSAGES_AR: Record<string, MessageEntry> = {
+  ...ENVIRONMENT_TASK_MESSAGES_AR,
   'tasks.action.stopping': 'جارٍ الإيقاف…',
   'tasks.obs.processState': 'حالة العملية',
   'tasks.obs.state.R': 'قيد التشغيل (R)',

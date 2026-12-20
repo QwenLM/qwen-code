@@ -21,9 +21,14 @@ SDK v2 在 HTTP `server/discover` 探测超时后会直接拒绝，不回退到 
 所以自动协商会丢弃那些忽略初始化前未知方法、原本可用的远程服务器。
 在 SDK 修复此问题前，暂不支持只实现 2026-07-28 的远程服务器。
 
+更新：[与远程服务器协商 2026-07-28 MCP 协议](2026-12-19-mcp-remote-negotiation.zh-CN.md)
+在 Qwen Code 中补上了缺失的回退，并允许 Streamable HTTP（`httpUrl`）服务器选择启用协商。
+SSE 和 TCP 服务器仍使用 `legacy`。
+
 以下内容仍为独立后续工作：
 
-- 仅支持现代协议的远程（HTTP / SSE / TCP）协议协商；
+- 仅支持现代协议的远程（HTTP / SSE / TCP）协议协商（Streamable HTTP 已由
+  [远程协商](2026-12-19-mcp-remote-negotiation.zh-CN.md)完成）；
 - 跨 TUI、WebShell、无头模式与 ACP 的交互式 MRTR 信息征询和审批；
 - MCP 链接、下载、消息、模型上下文更新和全屏展示；
 - Qwen Code 内部 IDE、Computer Use 和内嵌 MCP 服务器集成的迁移，
@@ -43,7 +48,8 @@ SDK 会在启动会话进程前，使用一次性兄弟进程执行可选的 std
 以兼容具有非幂等启动副作用或锁文件等单一所有者资源的服务器。
 
 远程 HTTP / SSE / TCP 客户端使用 `versionNegotiation.mode = 'legacy'`，
-不发送 `server/discover`。
+不发送 `server/discover`。（对 Streamable HTTP 而言，已由
+[远程协商](2026-12-19-mcp-remote-negotiation.zh-CN.md)取代。）
 
 现代会话使用带类型的 v2 列表/读取方法，使 SDK 能汇总分页并遵守 `ttlMs` 和
 `cacheScope`。旧版会话继续使用 Qwen Code 原有的提示词和资源请求路径，
@@ -156,7 +162,8 @@ AppBridge 和 postMessage 向内层 iframe 传递 HTML、工具输入及结果�
 - 仅支持现代协议的控制传输必须通过 `server/discover` 连接，列举和调用工具时
   不使用 `initialize`，并携带现代请求元数据。
 - 真实 Streamable HTTP 传输使用旧版 `initialize` 握手，仍须发送协议和方法请求头，
-  并在 `tools/call` 中发送工具名请求头。不包含仅支持现代协议的远程协商。
+  并在 `tools/call` 中发送工具名请求头。本文不包含仅支持现代协议的远程协商，见
+  [远程协商](2026-12-19-mcp-remote-negotiation.zh-CN.md)。
 - 旧版控制传输必须回退到 `initialize`，保留现有发现和调用行为。
 - 带缓存提示的现代列表结果必须无需第二次线路请求即可复用。
 - 模拟 stdio MCP 服务器必须声明 Apps 扩展，返回 `ui://` 仪表盘资源，
