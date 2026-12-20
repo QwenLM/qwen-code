@@ -367,7 +367,7 @@ describe('local file rewind', () => {
     await edit(other, other.replace('line 6', 'fourth'));
     await service.rewind('B', false);
     expect(await readFile(file, 'utf8')).toBe(original);
-    await service.retainSnapshots(service.getSnapshots().slice(0, 3));
+    service.retainSnapshots(service.getSnapshots().slice(0, 3));
     const saved = service.getSnapshots().map(serializeSnapshot);
     service = create();
     service.restoreFromSnapshots(deserializeSnapshots(saved));
@@ -404,9 +404,10 @@ describe('local file rewind', () => {
     expect(await readFile(file, 'utf8')).toBe(after);
   });
 
-  it.each([false, true])(
-    'retains the code-only target across a conversation cut and resume (outside save before D: %s)',
-    async (outside) => {
+  it.each(['plain', 'outside save', 'undo E'])(
+    'retains the code-only target across a conversation cut and resume (%s)',
+    async (scenario) => {
+      const outside = scenario === 'outside save';
       const first = original.replace('line 4', 'A');
       const second = first.replace('light', 'dark');
       const third = second.replace('line 8', 'C');
@@ -423,11 +424,16 @@ describe('local file rewind', () => {
       expect((await service.rewind('first', false)).filesFailed).toEqual([]);
       const result = outside ? withTitle(original) : original;
       expect(await readFile(file, 'utf8')).toBe(result);
-      await service.retainSnapshots(service.getSnapshots().slice(0, 3));
+      if (scenario === 'undo E') {
+        await service.makeSnapshot('E');
+        await edit(result, result.replace('line 5', 'E'));
+        expect((await service.rewind('E', false)).filesFailed).toEqual([]);
+      }
+      service.retainSnapshots(service.getSnapshots().slice(0, 3));
       expect(await readFile(file, 'utf8')).toBe(result);
       expect((await service.getDiffStats('B'))?.filesChanged).toEqual([file]);
       const saved = service.getSnapshots().map(serializeSnapshot);
-      expect(saved.at(-1)?.edits?.['file.txt']?.codeOnly).toEqual({
+      expect(saved.at(-1)?.rewinds?.['file.txt']).toEqual({
         targetPromptId: 'first',
         resultHash: createHash('sha256').update(result).digest('hex'),
       });
@@ -447,6 +453,29 @@ describe('local file rewind', () => {
       }
     },
   );
+
+  it('keeps tool diffs and read-only turns intact after a code-only restore', async () => {
+    await edit(original, after);
+    await service.makeSnapshot('read');
+    const before = await service.getTurnDiff('first');
+    await service.rewind('first', false);
+    expect(await readFile(file, 'utf8')).toBe(original);
+    expect((await service.getTurnDiff('read'))?.files).toEqual([]);
+    expect(await service.getTurnDiff('first')).toEqual(before);
+  });
+
+  it('restores only the net edit and still protects the title when moving forward', async () => {
+    const title = original.replace('Home', 'Dashboard');
+    await edit(original, title);
+    await service.makeSnapshot('B');
+    await edit(title, after);
+    await writeFile(file, after.replace('Home', 'External'));
+    expect((await service.rewind('first', false)).filesFailed).toEqual([]);
+    const expected = original.replace('Home', 'External');
+    expect(await readFile(file, 'utf8')).toBe(expected);
+    expect((await service.rewind('B', false)).filesFailed).toEqual([file]);
+    expect(await readFile(file, 'utf8')).toBe(expected);
+  });
 
   it('does not attribute a save during C to read-only B', async () => {
     await edit(original, after);

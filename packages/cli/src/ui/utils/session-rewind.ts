@@ -226,7 +226,7 @@ export async function rewindSession(
     if (option === 'conversation' && survivingFileHistorySnapshots) {
       const files = config.getFileHistoryService();
       if (files.getSnapshots().length > survivingFileHistorySnapshots.length) {
-        await files.retainSnapshots(survivingFileHistorySnapshots);
+        files.retainSnapshots(survivingFileHistorySnapshots);
       }
     }
     recordingService?.rewindRecording(

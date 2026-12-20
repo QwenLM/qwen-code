@@ -19,8 +19,6 @@ import {
 interface Edit {
   before: string | null;
   after: string | null;
-  // The actual result can include outside edits that must never become ours.
-  codeOnly?: { targetPromptId: string; resultHash: string | null };
 }
 
 export type TurnEdits = Record<string, Edit | null>;
@@ -124,31 +122,9 @@ function reverse(current: Buffer, original: Buffer, output: Buffer) {
 }
 
 interface RewindStep {
-  edit?: Edit;
+  edit: Edit;
   backupPath: string | null;
   afterPath: string | null;
-}
-
-async function readOriginal(step: RewindStep) {
-  const bytes =
-    step.backupPath === null ? null : await readRegular(step.backupPath);
-  if (step.edit && digest(bytes) !== step.edit.before)
-    throw new Error('Backup mismatch');
-  return bytes;
-}
-
-async function undo(
-  current: Buffer | null,
-  original: Buffer | null,
-  { edit, afterPath }: RewindStep,
-) {
-  if (!edit || edit.before === edit.after || same(original, current))
-    return current;
-  if (digest(current) === edit.after) return original;
-  if (!current || !original || !afterPath) throw new Error('File changed');
-  const output = await readRegular(afterPath);
-  if (digest(output) !== edit.after) throw new Error('Output mismatch');
-  return reverse(current, original, output);
 }
 
 function same(a: Buffer | null, b: Buffer | null) {
@@ -160,32 +136,25 @@ function same(a: Buffer | null, b: Buffer | null) {
 async function undoWrites(current: Buffer | null, steps: RewindStep[]) {
   for (let i = 0; i < steps.length; i++) {
     const newest = steps[i];
-    if (!newest.edit) continue;
     let oldest = newest;
-    while (
-      steps[i + 1]?.edit &&
-      steps[i + 1].edit?.after === oldest.edit?.before
-    )
-      oldest = steps[++i];
-    const original = await readOriginal(oldest);
-    current = await undo(current, original, {
-      ...newest,
-      edit: { before: digest(original), after: newest.edit.after },
-    });
+    while (steps[i + 1]?.edit.after === oldest.edit.before) oldest = steps[++i];
+    const { before } = oldest.edit;
+    const { after } = newest.edit;
+    if (before === after) continue;
+    const original =
+      oldest.backupPath === null ? null : await readRegular(oldest.backupPath);
+    if (digest(original) !== before) throw new Error('Backup mismatch');
+    if (same(original, current)) continue;
+    if (digest(current) === after) current = original;
+    else {
+      if (!current || !original || !newest.afterPath)
+        throw new Error('File changed');
+      const output = await readRegular(newest.afterPath);
+      if (digest(output) !== after) throw new Error('Output mismatch');
+      current = reverse(current, original, output);
+    }
   }
   return current;
-}
-
-// Compute what this session owns independently of the live workspace.
-// This also works when conversation truncation removes the last checkpoint.
-export async function projectRewind([latest, ...earlier]: RewindStep[]) {
-  const base = await readOriginal(latest);
-  const projected = await undoWrites(base, earlier);
-  return {
-    base,
-    projected,
-    change: { before: digest(base), after: digest(projected) },
-  };
 }
 
 export async function planFileRewind(filePath: string, steps: RewindStep[]) {
@@ -195,25 +164,12 @@ export async function planFileRewind(filePath: string, steps: RewindStep[]) {
       throw err;
     },
   );
-  const latest = steps[0];
-  if (steps.at(-1)?.edit?.before === digest(current)) return;
+  if (steps.at(-1)?.edit.before === digest(current)) return;
   const result = await undoWrites(current, steps);
   if (same(current, result)) return;
-  const { base, projected, change } = await projectRewind(steps);
-  if (!same(result, projected)) {
-    const start = await undo(current, base, latest);
-    const restored = same(base, projected)
-      ? result
-      : result && base && projected
-        ? reverse(result, base, projected)
-        : undefined;
-    if (restored === undefined || !same(restored, start))
-      throw new Error('Cannot preserve independent file changes');
-  }
-
   const createMode =
-    !current && latest.backupPath
-      ? (await lstat(latest.backupPath)).mode & 0o777
+    !current && steps[0].backupPath
+      ? (await lstat(steps[0].backupPath)).mode & 0o777
       : undefined;
   const assertCanCommit = () => {
     if (
@@ -225,8 +181,6 @@ export async function planFileRewind(filePath: string, steps: RewindStep[]) {
   };
   return {
     filePath,
-    change,
-    projected,
     resultHash: digest(result),
     // Execution only needs the verified bytes, not preview statistics.
     diff: () =>
