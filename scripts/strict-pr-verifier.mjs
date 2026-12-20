@@ -335,12 +335,17 @@ export function classifyChangedFiles(checkout, changedFiles) {
     }
   }
 
-  // The serve suites that use a module tested in the CLI still compare against
-  // its base version.
+  // A module tested in the CLI and the serve files changed with it compare
+  // against their base versions together in both packages' suites.
+  const cliBucket = byPackage.get('packages/cli');
   const serveBucket = byPackage.get('packages/serve');
-  for (const relPath of byPackage.get('packages/cli')?.prodFiles ?? []) {
-    if (serveBucket && autofixCliPathForTests(relPath)) {
-      serveBucket.abOnlyFiles.add(relPath);
+  const remapped = [...(cliBucket?.prodFiles ?? [])].filter((relPath) =>
+    autofixCliPathForTests(relPath),
+  );
+  if (serveBucket && remapped.length > 0) {
+    for (const relPath of remapped) serveBucket.abOnlyFiles.add(relPath);
+    for (const relPath of serveBucket.prodFiles) {
+      cliBucket.abOnlyFiles.add(relPath);
     }
   }
 

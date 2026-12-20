@@ -144,6 +144,22 @@ describe('strict-pr-verifier', () => {
     });
   });
 
+  it('compares a module tested in the CLI with the serve files changed alongside it', () => {
+    const dir = 'packages/serve/src/support/commands/autofix-pr';
+    const { byPackage } = classifyChangedFiles(REPO_ROOT, [
+      `${dir}/fix.ts`,
+      `${dir}/state.ts`,
+    ]);
+    expect(byPackage.get('packages/cli')).toMatchObject({
+      prodFiles: new Set([`${dir}/fix.ts`]),
+      abOnlyFiles: new Set([`${dir}/state.ts`]),
+    });
+    expect(byPackage.get('packages/serve')).toMatchObject({
+      prodFiles: new Set([`${dir}/state.ts`]),
+      abOnlyFiles: new Set([`${dir}/fix.ts`]),
+    });
+  });
+
   it('strips ANSI escapes before parsing vitest summary lines', () => {
     const out =
       '\x1B[2m Test Files \x1B[22m \x1B[1m\x1B[32m2 passed\x1B[39m\x1B[22m\n' +
