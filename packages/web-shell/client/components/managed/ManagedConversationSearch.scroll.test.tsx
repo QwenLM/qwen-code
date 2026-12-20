@@ -35,7 +35,10 @@ function assistantMessage(id: string, content: string): Message {
 }
 
 function spyScrollIntoView() {
-  const scrollIntoView = vi.fn();
+  const scrollTargets: Element[] = [];
+  const scrollIntoView = vi.fn(function (this: Element) {
+    scrollTargets.push(this);
+  });
   const descriptor = Object.getOwnPropertyDescriptor(
     Element.prototype,
     'scrollIntoView',
@@ -47,6 +50,7 @@ function spyScrollIntoView() {
   });
   return {
     scrollIntoView,
+    scrollTargets,
     restore() {
       if (descriptor) {
         Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor);
@@ -102,7 +106,7 @@ afterEach(() => {
 });
 
 it('scrolls when refining the query changes the first result at the same index', async () => {
-  const { scrollIntoView, restore } = spyScrollIntoView();
+  const { scrollIntoView, scrollTargets, restore } = spyScrollIntoView();
   try {
     const messages = Array.from({ length: 60 }, (_, index) =>
       assistantMessage(
@@ -124,13 +128,14 @@ it('scrolls when refining the query changes the first result at the same index',
     await setQuery('alpi');
     expect(options()[0]?.textContent).toContain('alpine 1');
     expect(scrollIntoView).toHaveBeenCalled();
+    expect(scrollTargets.at(-1)).toBe(options()[0]);
   } finally {
     restore();
   }
 });
 
 it('scrolls the active result with keyboard navigation inside a shadow-root portal', async () => {
-  const { scrollIntoView, restore } = spyScrollIntoView();
+  const { scrollIntoView, scrollTargets, restore } = spyScrollIntoView();
   const host = document.createElement('div');
   document.body.append(host);
   const shadow = host.attachShadow({ mode: 'open' });
@@ -173,18 +178,20 @@ it('scrolls the active result with keyboard navigation inside a shadow-root port
     );
     expect(options).toHaveLength(30);
     scrollIntoView.mockClear();
-    await act(async () => {
-      for (let index = 0; index < 12; index++) {
+    for (let index = 0; index < 12; index++) {
+      await act(async () => {
         input!.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
         );
-      }
-    });
-    expect(scrollIntoView).toHaveBeenCalled();
-    const selected = shadow.querySelector<HTMLElement>(
+      });
+    }
+    const selected = shadow.querySelector<HTMLButtonElement>(
       '[data-conversation-search] [role="option"][aria-selected="true"]',
     );
-    expect(selected).not.toBeNull();
+    expect(selected).toBe(options[12]);
+    expect(selected!.getAttribute('aria-selected')).toBe('true');
+    expect(scrollIntoView).toHaveBeenCalledTimes(12);
+    expect(scrollTargets.at(-1)).toBe(selected);
     expect(document.getElementById(selected!.id)).toBeNull();
   } finally {
     await act(async () => shadowRoot.unmount());
