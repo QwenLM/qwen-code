@@ -20,13 +20,26 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 @Repository
 public class JdbcPersonalWorkerRecoveryStore implements PersonalWorkerRecoveryRepository {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String UI_BLOCKED_CONDITION =
+            "(b.binding_state='RECOVERY_BLOCKED'"
+                    + " OR (b.binding_state='LOST' AND (b.loss_evidence_json IS NULL OR EXISTS"
+                    + " (SELECT 1 FROM ma_runtime_slot sl"
+                    + " WHERE sl.active_binding_id=b.binding_id))))";
+    private static final String CONFIRMABLE_CONDITION =
+            "(b.binding_state='RECOVERY_BLOCKED'"
+                    + " OR (b.binding_state='LOST' AND b.loss_evidence_json IS NULL))";
+    private static final String CONFIRMABLE_UNALIASED_CONDITION =
+            "(binding_state='RECOVERY_BLOCKED'"
+                    + " OR (binding_state='LOST' AND loss_evidence_json IS NULL))";
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final ObjectProvider<SecretProtector> secretProtectorProvider;
@@ -49,41 +62,33 @@ public class JdbcPersonalWorkerRecoveryStore implements PersonalWorkerRecoveryRe
             String nodeId,
             String agentBootId,
             String hostBootId,
+            List<ReattachTarget> verifiedBindings,
             long confirmedAtMillis) {
         return transaction.execute(
                 status -> {
-                    List<Map<String, Object>> blocked =
-                            jdbc.queryForList(
-                                    "SELECT b.binding_id, b.runtime_generation,"
-                                            + " b.provisioner_kind, b.provision_request_id,"
-                                            + " b.provision_seed_ciphertext, b.credential_key_id,"
-                                            + " b.runtime_instance_id, b.runtime_lease_id,"
-                                            + " b.runtime_epoch, b.resource_handle_version,"
-                                            + " b.resource_handle_json"
-                                            + " FROM ma_runtime_binding b"
-                                            + " WHERE b.tenant_id=? AND b.workspace_id=?"
-                                            + " AND b.provisioner_kind=?"
-                                            + " AND b.binding_state='RECOVERY_BLOCKED'"
-                                            + " AND EXISTS (SELECT 1 FROM ma_runtime_session s"
-                                            + " WHERE s.binding_id=b.binding_id"
-                                            + " AND s.runtime_generation=b.runtime_generation"
-                                            + " AND s.tenant_id=? AND s.harness_session_id=?)"
-                                            + " FOR UPDATE",
-                                    tenantId,
-                                    workspaceId,
-                                    RuntimeProviderKinds.PERSONAL_WORKER,
-                                    tenantId,
-                                    sessionId);
-                    if (blocked.isEmpty()) {
+                    requireUnchangedNodeBootIdentity(
+                            tenantId, nodeId, agentBootId, hostBootId);
+                    if (verifiedBindings == null || verifiedBindings.isEmpty()) {
                         return new ReattachResult(
                                 sessionId, workspaceId, nodeId, false, "already_ready", 0);
                     }
 
                     int released = 0;
-                    for (Map<String, Object> row : blocked) {
-                        String bindingId = String.valueOf(row.get("binding_id"));
-                        long generation = ((Number) row.get("runtime_generation")).longValue();
+                    for (ReattachTarget target : verifiedBindings) {
+                        Map<String, Object> row =
+                                requireMatchingBlockedBinding(
+                                        tenantId, workspaceId, target);
+                        String bindingId = target.bindingId();
+                        long generation = target.generation();
                         RuntimeProvisionSeed seed = requireDecodedSeed(row, bindingId);
+                        if (target.runtimeInstanceId() == null
+                                || !target.runtimeInstanceId()
+                                        .equals(seed.getProvisionalRuntimeId())) {
+                            throw new ManagedAgentException(
+                                    409,
+                                    "personal_worker_recovery_conflict",
+                                    "Probed runtime identity does not match the binding being recovered; retry confirmation.");
+                        }
                         RuntimeResourceHandle handle = requireDecodedHandle(row);
                         Instant confirmedAt = Instant.ofEpochMilli(confirmedAtMillis);
                         String hostDomain = boundedId("personal-worker:" + tenantId + ":" + nodeId);
@@ -121,26 +126,33 @@ public class JdbcPersonalWorkerRecoveryStore implements PersonalWorkerRecoveryRe
                                                 + " record_version=record_version+1,"
                                                 + " last_active_at=?"
                                                 + " WHERE binding_id=? AND runtime_generation=?"
-                                                + " AND binding_state='RECOVERY_BLOCKED'",
+                                                + " AND tenant_id=? AND workspace_id=?"
+                                                + " AND " + CONFIRMABLE_UNALIASED_CONDITION,
                                         lossEvidence.toJson(),
                                         stopEvidence.toJson(),
                                         confirmedAtMillis,
                                         bindingId,
-                                        generation);
-                        if (updated > 0) {
-                            released++;
-                            jdbc.update(
-                                    "UPDATE ma_runtime_session SET session_state='RELEASED',"
-                                            + " record_version=record_version+1, last_active_at=?"
-                                            + " WHERE binding_id=? AND runtime_generation=?"
-                                            + " AND tenant_id=? AND harness_session_id=?"
-                                            + " AND session_state<>'RELEASED'",
-                                    confirmedAtMillis,
-                                    bindingId,
-                                    generation,
-                                    tenantId,
-                                    sessionId);
+                                        generation,
+                                        tenantId,
+                                        workspaceId);
+                        if (updated != 1) {
+                            throw new ManagedAgentException(
+                                    409,
+                                    "personal_worker_recovery_conflict",
+                                    "Personal worker binding changed during recovery confirmation; retry.");
                         }
+                        released++;
+                        jdbc.update(
+                                "UPDATE ma_runtime_session SET session_state='RELEASED',"
+                                        + " record_version=record_version+1, last_active_at=?"
+                                        + " WHERE binding_id=? AND runtime_generation=?"
+                                        + " AND tenant_id=? AND harness_session_id=?"
+                                        + " AND session_state<>'RELEASED'",
+                                confirmedAtMillis,
+                                bindingId,
+                                generation,
+                                tenantId,
+                                sessionId);
                     }
                     return new ReattachResult(
                             sessionId,
@@ -152,9 +164,81 @@ public class JdbcPersonalWorkerRecoveryStore implements PersonalWorkerRecoveryRe
                 });
     }
 
+    private void requireUnchangedNodeBootIdentity(
+            String tenantId, String nodeId, String expectedAgentBootId, String expectedHostBootId) {
+        List<Map<String, Object>> nodes =
+                jdbc.queryForList(
+                        "SELECT state, agent_boot_id, host_boot_id FROM ma_personal_worker_node"
+                                + " WHERE tenant_id=? AND node_id=? FOR UPDATE",
+                        tenantId,
+                        nodeId);
+        if (nodes.isEmpty() || !"ACTIVE".equals(str(nodes.getFirst().get("state")))) {
+            throw new ManagedAgentException(
+                    409,
+                    "personal_worker_revoked",
+                    "Personal worker device is not active.");
+        }
+        String actualAgentBootId = str(nodes.getFirst().get("agent_boot_id"));
+        String actualHostBootId = str(nodes.getFirst().get("host_boot_id"));
+        if (!Objects.equals(actualAgentBootId, normalizeBlank(expectedAgentBootId))
+                || !Objects.equals(actualHostBootId, normalizeBlank(expectedHostBootId))) {
+            throw new ManagedAgentException(
+                    409,
+                    "personal_worker_recovery_boot_changed",
+                    "Personal worker boot identity changed during recovery confirmation; retry.");
+        }
+    }
+
+    private Map<String, Object> requireMatchingBlockedBinding(
+            String tenantId, String workspaceId, ReattachTarget target) {
+        List<Map<String, Object>> rows =
+                jdbc.queryForList(
+                        "SELECT b.binding_id, b.runtime_generation,"
+                                + " b.provisioner_kind, b.provision_request_id,"
+                                + " b.provision_seed_ciphertext, b.credential_key_id,"
+                                + " b.runtime_instance_id, b.runtime_lease_id,"
+                                + " b.runtime_epoch, b.resource_handle_version,"
+                                + " b.resource_handle_json"
+                                + " FROM ma_runtime_binding b"
+                                + " WHERE b.binding_id=? AND b.runtime_generation=?"
+                                + " AND b.tenant_id=? AND b.workspace_id=?"
+                                + " AND b.provisioner_kind=?"
+                                + " AND " + CONFIRMABLE_CONDITION
+                                + " FOR UPDATE",
+                        target.bindingId(),
+                        target.generation(),
+                        tenantId,
+                        workspaceId,
+                        RuntimeProviderKinds.PERSONAL_WORKER);
+        if (rows.size() != 1) {
+            throw new ManagedAgentException(
+                    409,
+                    "personal_worker_recovery_conflict",
+                    "Probed binding is no longer awaiting recovery confirmation; retry.");
+        }
+        return rows.getFirst();
+    }
+
     @Override
     public BlockedPersonalWorker findBlockedPersonalWorker(
             String tenantId, String workspaceId, String sessionId) {
+        List<BlockedPersonalWorker> workers =
+                findBlockedWorkers(tenantId, workspaceId, sessionId, UI_BLOCKED_CONDITION, 1);
+        return workers.isEmpty() ? null : workers.getFirst();
+    }
+
+    @Override
+    public List<BlockedPersonalWorker> findBlockedPersonalWorkers(
+            String tenantId, String workspaceId, String sessionId) {
+        return findBlockedWorkers(tenantId, workspaceId, sessionId, CONFIRMABLE_CONDITION, 50);
+    }
+
+    private List<BlockedPersonalWorker> findBlockedWorkers(
+            String tenantId,
+            String workspaceId,
+            String sessionId,
+            String stateCondition,
+            int limit) {
         List<Map<String, Object>> rows =
                 jdbc.queryForList(
                         "SELECT b.binding_id, b.runtime_generation, b.runtime_instance_id,"
@@ -163,76 +247,76 @@ public class JdbcPersonalWorkerRecoveryStore implements PersonalWorkerRecoveryRe
                                 + " FROM ma_runtime_binding b"
                                 + " WHERE b.tenant_id=? AND b.workspace_id=?"
                                 + " AND b.provisioner_kind=?"
-                                + " AND (b.binding_state='RECOVERY_BLOCKED'"
-                                + " OR (b.binding_state='LOST' AND EXISTS ("
-                                + " SELECT 1 FROM ma_runtime_slot sl"
-                                + " WHERE sl.active_binding_id=b.binding_id)))"
+                                + " AND " + stateCondition
                                 + " AND EXISTS (SELECT 1 FROM ma_runtime_session s"
                                 + " WHERE s.binding_id=b.binding_id"
                                 + " AND s.runtime_generation=b.runtime_generation"
                                 + " AND s.tenant_id=? AND s.harness_session_id=?)"
-                                + " ORDER BY b.runtime_generation DESC LIMIT 1",
+                                + " ORDER BY b.runtime_generation DESC LIMIT ?",
                         tenantId,
                         workspaceId,
                         RuntimeProviderKinds.PERSONAL_WORKER,
                         tenantId,
-                        sessionId);
-        if (rows.isEmpty()) {
-            return null;
-        }
-        Map<String, Object> row = rows.getFirst();
-        String bindingId = String.valueOf(row.get("binding_id"));
-        long generation = ((Number) row.get("runtime_generation")).longValue();
-        String storageId = str(row.get("storage_id"));
-        String nodeId = null;
-        String deviceName = null;
-        String ownerActorId = null;
-        if (storageId != null) {
-            List<Map<String, Object>> owners =
-                    jdbc.queryForList(
-                            "SELECT n.node_id, n.display_name, n.actor_id"
-                                    + " FROM ma_storage_owner o"
-                                    + " JOIN ma_personal_worker_node n"
-                                    + " ON n.tenant_id=o.tenant_id AND n.node_id=o.mount_host_id"
-                                    + " WHERE o.tenant_id=? AND o.storage_id=?"
-                                    + " AND o.storage_kind='PERSONAL' LIMIT 1",
-                            tenantId,
-                            storageId);
-            if (!owners.isEmpty()) {
-                nodeId = str(owners.getFirst().get("node_id"));
-                deviceName = str(owners.getFirst().get("display_name"));
-                ownerActorId = str(owners.getFirst().get("actor_id"));
+                        sessionId,
+                        limit);
+        List<BlockedPersonalWorker> result = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            String bindingId = String.valueOf(row.get("binding_id"));
+            long generation = ((Number) row.get("runtime_generation")).longValue();
+            String storageId = str(row.get("storage_id"));
+            String nodeId = null;
+            String deviceName = null;
+            String ownerActorId = null;
+            if (storageId != null) {
+                List<Map<String, Object>> owners =
+                        jdbc.queryForList(
+                                "SELECT n.node_id, n.display_name, n.actor_id"
+                                        + " FROM ma_storage_owner o"
+                                        + " JOIN ma_personal_worker_node n"
+                                        + " ON n.tenant_id=o.tenant_id AND n.node_id=o.mount_host_id"
+                                        + " WHERE o.tenant_id=? AND o.storage_id=?"
+                                        + " AND o.storage_kind='PERSONAL' LIMIT 1",
+                                tenantId,
+                                storageId);
+                if (!owners.isEmpty()) {
+                    nodeId = str(owners.getFirst().get("node_id"));
+                    deviceName = str(owners.getFirst().get("display_name"));
+                    ownerActorId = str(owners.getFirst().get("actor_id"));
+                }
             }
-        }
-        String runtimeInstanceId = str(row.get("runtime_instance_id"));
-        String runtimeIncarnation = null;
-        SecretProtector protector = secretProtectorProvider.getIfAvailable();
-        String ciphertext = str(row.get("provision_seed_ciphertext"));
-        String keyId = str(row.get("credential_key_id"));
-        if (protector != null && ciphertext != null && keyId != null) {
-            try {
-                byte[] decoded =
-                        protector.unprotect(
-                                "runtime-provision-seed:" + RuntimeRequestKeys.valueKey(bindingId),
-                                new ProtectedSecret(keyId, ciphertext));
-                RuntimeProvisionSeed seed = RuntimeProvisionSeed.decode(decoded);
-                runtimeInstanceId = seed.getProvisionalRuntimeId();
-                runtimeIncarnation = seed.getGatewayIncarnation();
-            } catch (RuntimeException ignored) {
-                // Read-only projection; confirmPersonalWorkerReattach fails closed on decrypt error.
+            String runtimeInstanceId = str(row.get("runtime_instance_id"));
+            String runtimeIncarnation = null;
+            SecretProtector protector = secretProtectorProvider.getIfAvailable();
+            String ciphertext = str(row.get("provision_seed_ciphertext"));
+            String keyId = str(row.get("credential_key_id"));
+            if (protector != null && ciphertext != null && keyId != null) {
+                try {
+                    byte[] decoded =
+                            protector.unprotect(
+                                    "runtime-provision-seed:"
+                                            + RuntimeRequestKeys.valueKey(bindingId),
+                                    new ProtectedSecret(keyId, ciphertext));
+                    RuntimeProvisionSeed seed = RuntimeProvisionSeed.decode(decoded);
+                    runtimeInstanceId = seed.getProvisionalRuntimeId();
+                    runtimeIncarnation = seed.getGatewayIncarnation();
+                } catch (RuntimeException ignored) {
+                    // Read-only projection; confirmation decrypts fail-closed.
+                }
             }
+            String interruptedToolSummary =
+                    buildInterruptedToolSummary(bindingId, generation, sessionId, deviceName);
+            result.add(
+                    new BlockedPersonalWorker(
+                            bindingId,
+                            generation,
+                            nodeId,
+                            deviceName,
+                            ownerActorId,
+                            runtimeInstanceId,
+                            runtimeIncarnation,
+                            interruptedToolSummary));
         }
-        String interruptedToolSummary =
-                buildInterruptedToolSummary(bindingId, generation, sessionId, deviceName);
-        return new BlockedPersonalWorker(
-                bindingId,
-                generation,
-                nodeId,
-                deviceName,
-                ownerActorId,
-                runtimeInstanceId,
-                runtimeIncarnation,
-                interruptedToolSummary);
+        return result;
     }
 
     @Override
@@ -344,6 +428,10 @@ public class JdbcPersonalWorkerRecoveryStore implements PersonalWorkerRecoveryRe
                     "Original runtime resource handle is unreadable; cannot confirm recovery.",
                     error);
         }
+    }
+
+    private static String normalizeBlank(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     private static String boundedId(String raw) {

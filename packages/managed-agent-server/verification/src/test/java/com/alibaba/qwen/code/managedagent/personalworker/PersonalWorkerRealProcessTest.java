@@ -261,6 +261,89 @@ class PersonalWorkerRealProcessTest {
                                     .get(20, TimeUnit.SECONDS))
                     .isTrue();
 
+            // 5c. Thread #3 real scenario: same Broker stays alive while the idle Node worker
+            // restarts between turns (new agent boot identity, empty runtime map). The next
+            // Runtime Session acquisition for the same session must verify the old lease,
+            // replace the stale generation, and execute a real read_file on the restarted worker.
+            workerProc.destroy();
+            assertThat(workerProc.waitFor(15, TimeUnit.SECONDS)).isTrue();
+            Path workerRestartLog = tempDir.resolve("worker-restart.log");
+            workerProc =
+                    new ProcessBuilder(
+                                    "node",
+                                    cliEntry.toString(),
+                                    "worker",
+                                    "start",
+                                    "--config",
+                                    configPath.toString())
+                            .redirectErrorStream(true)
+                            .redirectOutput(workerRestartLog.toFile())
+                            .start();
+            waitForRestartedWorker(http, baseUrl, nodeId, repoDir);
+            String runtimeSessionIdAfterRestart = "rs-real-2-" + UUID.randomUUID();
+            RuntimeSessionRecord acquiredAfterRestart =
+                    brokerService
+                            .acquire(sessionId, runtimeSessionIdAfterRestart, "continuation")
+                            .toCompletableFuture()
+                            .get(60, TimeUnit.SECONDS);
+            assertThat(acquiredAfterRestart.getState())
+                    .isEqualTo(RuntimeSessionRecord.State.READY);
+            assertThat(acquiredAfterRestart.getRuntimeGeneration())
+                    .isGreaterThan(acquired.getRuntimeGeneration());
+            assertThat(acquiredAfterRestart.getBindingId())
+                    .isNotEqualTo(acquired.getBindingId());
+
+            String readPayloadAfterRestart =
+                    "{\"toolName\":\"read_file\",\"input\":{\"file_path\":\"hello.txt\"}}";
+            Map<String, Object> readRefAfterRestart =
+                    Map.of(
+                            "sessionId", runtimeSessionIdAfterRestart,
+                            "promptId", "turn-real-2",
+                            "callId", "call-real-read-2",
+                            "argsDigest",
+                                    "sha256:" + DigestUtils.sha256Hex(readPayloadAfterRestart));
+            ToolExecutionRecord preparedAfterRestart =
+                    brokerService
+                            .prepareExecution(
+                                    sessionId,
+                                    runtimeSessionIdAfterRestart,
+                                    "exec-idem-" + UUID.randomUUID(),
+                                    readRefAfterRestart)
+                            .toCompletableFuture()
+                            .get(20, TimeUnit.SECONDS);
+            ToolExecutionRecord executedAfterRestart =
+                    brokerService
+                            .startExecution(
+                                    sessionId,
+                                    runtimeSessionIdAfterRestart,
+                                    preparedAfterRestart.getExecutionCallId(),
+                                    readPayloadAfterRestart)
+                            .toCompletableFuture()
+                            .get(30, TimeUnit.SECONDS);
+            long restartExecDeadline = System.currentTimeMillis() + 20_000L;
+            while (!executedAfterRestart.isTerminal()
+                    && System.currentTimeMillis() < restartExecDeadline) {
+                Thread.sleep(100);
+                executedAfterRestart =
+                        brokerService
+                                .getExecution(
+                                        sessionId,
+                                        runtimeSessionIdAfterRestart,
+                                        preparedAfterRestart.getExecutionCallId())
+                                .toCompletableFuture()
+                                .get(20, TimeUnit.SECONDS);
+            }
+            assertThat(executedAfterRestart.getState())
+                    .isEqualTo(ToolExecutionRecord.State.SETTLED);
+            assertThat(objectMapper.writeValueAsString(executedAfterRestart.getResult()))
+                    .contains(sentinelText);
+            assertThat(
+                            brokerService
+                                    .release(sessionId, runtimeSessionIdAfterRestart)
+                                    .toCompletableFuture()
+                                    .get(20, TimeUnit.SECONDS))
+                    .isTrue();
+
             // 6. Provision & attest a REAL managed-context/1 worker inside the live Node subprocess!
             RuntimeScope scope =
                     new RuntimeScope(
@@ -330,6 +413,31 @@ class PersonalWorkerRealProcessTest {
                 workerProc.waitFor(5, TimeUnit.SECONDS);
             }
         }
+    }
+
+    private void waitForRestartedWorker(
+            HttpClient http, String baseUrl, String nodeId, Path repoDir) throws Exception {
+        long deadline = System.currentTimeMillis() + 20_000L;
+        Throwable last = null;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                Map<String, Object> probe =
+                        postWebShell(
+                                http,
+                                baseUrl,
+                                "/api/agent/web-shell/v1/personal-workers/check-directory",
+                                "tenant-real",
+                                "alice",
+                                Map.of("nodeId", nodeId, "path", repoDir.toString()));
+                if (Boolean.TRUE.equals(probe.get("allowed"))) {
+                    return;
+                }
+            } catch (Throwable error) {
+                last = error;
+            }
+            Thread.sleep(200);
+        }
+        throw new AssertionError("Restarted real Node worker never responded to directory probe", last);
     }
 
     @SuppressWarnings("unchecked")

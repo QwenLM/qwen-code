@@ -168,6 +168,16 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public boolean requiresIdleBeforeLostRecovery(RuntimeProvisionRequest request) {
+        return provider(request).requiresIdleBeforeLostRecovery(request);
+    }
+
+    @Override
+    public boolean replacesInvalidatedBinding(RuntimeProvisionRequest request) {
+        return provider(request).replacesInvalidatedBinding(request);
+    }
+
+    @Override
     public boolean isUsable(RuntimeLease lease) {
         String kind = issued.get(leaseKey(lease));
         return kind != null && provider(kind).isUsable(lease);

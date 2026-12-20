@@ -79,6 +79,26 @@ export function normalizeServerUrl(
   return parsed.toString().replace(/\/+$/, '');
 }
 
+export function assertPersonalWorkerShellTransportSecure(
+  serverUrl: string,
+  allowShell: boolean,
+): void {
+  if (!allowShell) {
+    return;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(serverUrl);
+  } catch {
+    return;
+  }
+  if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
+    throw new Error(
+      `Shell execution requires HTTPS (or loopback http://) because remote shell publications carry device credentials; refusing non-loopback http://${parsed.hostname}. Use https:// or connect/start with --no-shell for file-only mode.`,
+    );
+  }
+}
+
 export function isUnsafeRoot(canonicalPath: string): boolean {
   const parsed = path.parse(canonicalPath);
   if (canonicalPath === parsed.root) {

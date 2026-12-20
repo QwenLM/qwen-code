@@ -17,6 +17,7 @@ import {
 } from '../serve/managed-runtime-attestation-worker.js';
 import { RemoteShellResultPublisher } from '../serve/remote-shell-result-publication.js';
 import {
+  assertPersonalWorkerShellTransportSecure,
   evaluateDirectoryAccess,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
@@ -248,6 +249,10 @@ export class PersonalWorkerAgent {
   readonly #runtimes = new Map<string, LiveRuntimeEntry>();
 
   constructor(options: PersonalWorkerAgentOptions) {
+    assertPersonalWorkerShellTransportSecure(
+      options.config.serverUrl,
+      options.config.allowShell,
+    );
     this.#config = options.config;
     this.#clientVersion = options.clientVersion;
     this.#pollWaitMillis = options.pollWaitMillis ?? 20_000;

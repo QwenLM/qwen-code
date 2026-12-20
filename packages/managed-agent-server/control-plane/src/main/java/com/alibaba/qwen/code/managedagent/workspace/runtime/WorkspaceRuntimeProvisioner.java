@@ -198,6 +198,16 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public boolean requiresIdleBeforeLostRecovery(RuntimeProvisionRequest request) {
+        return delegate.requiresIdleBeforeLostRecovery(request);
+    }
+
+    @Override
+    public boolean replacesInvalidatedBinding(RuntimeProvisionRequest request) {
+        return delegate.replacesInvalidatedBinding(request);
+    }
+
+    @Override
     public CompletionStage<Void> release(RuntimeProvisionRequest request, RuntimeLease lease) {
         return delegate.release(request, lease);
     }

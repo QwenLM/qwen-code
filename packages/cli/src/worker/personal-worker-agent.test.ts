@@ -119,6 +119,53 @@ describe('Personal NAT Worker policy and agent', () => {
     expect(deniedSymlink.reason).toBe('outside_allowed_roots');
   });
 
+  it('rejects allowShell over non-loopback http even with allowInsecureHttp and advertises only files/1 in file-only mode (Thread #5)', () => {
+    expect(
+      normalizeServerUrl('http://agent.example.invalid/managed', true),
+    ).toBe('http://agent.example.invalid/managed');
+    const insecureShellConfig: PersonalWorkerConfig = {
+      version: 1,
+      serverUrl: 'http://agent.example.invalid/managed',
+      nodeId: 'pwn_http_shell',
+      deviceToken: 'qw_wrk_pwn_http_shell.secret',
+      displayName: 'NAT Box',
+      allowedRoots: ['/tmp'],
+      allowShell: true,
+      allowInsecureHttp: true,
+    };
+    expect(
+      () =>
+        new PersonalWorkerAgent({
+          config: insecureShellConfig,
+          clientVersion: '0.31.0',
+          transport: 'http',
+        }),
+    ).toThrow(/Shell execution requires HTTPS/);
+
+    const fileOnlyAgent = new PersonalWorkerAgent({
+      config: { ...insecureShellConfig, allowShell: false },
+      clientVersion: '0.31.0',
+      transport: 'http',
+    });
+    expect(fileOnlyAgent.capabilities()).toEqual(['files/1']);
+    expect(fileOnlyAgent.capabilities(true)).toEqual(['files/1']);
+
+    // Loopback http and HTTPS still allow shell capabilities.
+    const loopbackAgent = new PersonalWorkerAgent({
+      config: {
+        ...insecureShellConfig,
+        serverUrl: 'http://127.0.0.1:8080',
+      },
+      clientVersion: '0.31.0',
+      transport: 'http',
+    });
+    expect(loopbackAgent.capabilities()).toEqual([
+      'files/1',
+      'fg-shell/1',
+      'bg-shell/1',
+    ]);
+  });
+
   it('provisions a real managed-context/1 worker, proxies attest, enforces allowShell, and stops cleanly', async () => {
     const base = await makeTempDir('pw-agent-');
     const allowedDir = path.join(base, 'work');

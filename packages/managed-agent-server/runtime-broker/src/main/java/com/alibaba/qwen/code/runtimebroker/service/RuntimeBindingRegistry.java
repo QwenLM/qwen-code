@@ -287,6 +287,23 @@ final class RuntimeBindingRegistry {
         }
     }
 
+    void invalidateBindingToRecoveryBlocked(RuntimeBindingRecord record) {
+        liveBindings.remove(record.getBindingId());
+        RuntimeBindingRecord claimed = bindingRepository.claimOperation(
+                record.getBindingId(), brokerOwnerId, operationLeaseDuration);
+        if (claimed != null) {
+            try {
+                if (claimed.getState() == RuntimeBindingRecord.State.READY) {
+                    bindingRepository.compareAndSet(claimed, claimed.withState(
+                            RuntimeBindingRecord.State.RECOVERY_BLOCKED,
+                            claimed.getLease(), clock.instant()));
+                }
+            } finally {
+                releaseOperationQuietly(claimed.getBindingId(), claimed.getOperationGeneration());
+            }
+        }
+    }
+
     void requireUsableLease(SessionContext context) {
         if (!provisioner.isUsable(context.lease())) {
             invalidateBinding(context.binding());

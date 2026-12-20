@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.PersonalWorkerHttpAdapter;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import org.junit.jupiter.api.Test;
+import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
@@ -31,6 +32,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class PersonalWorkerTerminalHandoffTest {
@@ -141,6 +144,106 @@ class PersonalWorkerTerminalHandoffTest {
             handler.handleTextMessage(browser, new TextMessage("after"));
 
             assertThat(delivered).containsExactly("resize", "release", "after");
+        }
+    }
+
+    @Test
+    void browserCloseDuringPersonalChannelHandoffClosesWorkerChannelExactlyOnce() throws Exception {
+        RuntimeBrokerOperations broker = mock(RuntimeBrokerOperations.class);
+        PersonalWorkerStreamRegistry streams = mock(PersonalWorkerStreamRegistry.class);
+
+        CompletableFuture<TerminalHoldAdmission> holdFuture = new CompletableFuture<>();
+        when(broker.admitTerminalHold("sess-t", "term-t")).thenReturn(holdFuture);
+
+        List<String> delivered = new CopyOnWriteArrayList<>();
+        CountDownLatch resizeEntered = new CountDownLatch(1);
+        CountDownLatch releaseResize = new CountDownLatch(1);
+
+        when(streams.openTerminalChannel(
+                        eq("tenant-t"),
+                        eq("pwn_node_1"),
+                        eq("rt-1"),
+                        eq("tok-1"),
+                        eq("lease-1"),
+                        eq(1L),
+                        eq("sess-t"),
+                        eq("term-t"),
+                        any()))
+                .thenReturn("pwt_chan_1");
+        when(streams.sendTerminalText(eq("pwt_chan_1"), anyString()))
+                .thenAnswer(
+                        inv -> {
+                            String payload = inv.getArgument(1, String.class);
+                            if ("resize".equals(payload)) {
+                                resizeEntered.countDown();
+                                assertThat(releaseResize.await(5, TimeUnit.SECONDS)).isTrue();
+                            }
+                            delivered.add(payload);
+                            return true;
+                        });
+
+        RuntimeScope scope =
+                new RuntimeScope(
+                        "tenant-t",
+                        "ws-t",
+                        "1",
+                        "/repo",
+                        WorkspaceExecutionProfile.CAPABILITY_DIGEST,
+                        "session");
+        RuntimeProvisionRequest req =
+                new RuntimeProvisionRequest(
+                        scope, "iso-1", RuntimeProviderKinds.PERSONAL_WORKER, "pw_t");
+        RuntimeLease personalLease =
+                new RuntimeLease(
+                        "rt-1",
+                        PersonalWorkerHttpAdapter.syntheticOrigin("rt-1"),
+                        "tok-1",
+                        "lease-1",
+                        1L);
+        RuntimeResourceHandle handle =
+                new RuntimeResourceHandle(
+                        RuntimeProviderKinds.PERSONAL_WORKER, 1, Map.of("nodeId", "pwn_node_1"));
+        RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
+        when(binding.getRequest()).thenReturn(req);
+        when(binding.getLease()).thenReturn(personalLease);
+        when(binding.getResourceHandle()).thenReturn(handle);
+
+        Map<String, Object> attrs = new ConcurrentHashMap<>();
+        attrs.put(TerminalRelayHandshakeInterceptor.BINDING_ATTRIBUTE, binding);
+        attrs.put(TerminalRelayHandshakeInterceptor.SESSION_ATTRIBUTE, "sess-t");
+        attrs.put(TerminalRelayHandshakeInterceptor.TERMINAL_ATTRIBUTE, "term-t");
+
+        WebSocketSession browser = mock(WebSocketSession.class);
+        when(browser.getAttributes()).thenReturn(attrs);
+        when(browser.isOpen()).thenReturn(true);
+
+        ToolExecutionRecord hold = mock(ToolExecutionRecord.class);
+        when(hold.getExecutionCallId()).thenReturn("hold-1");
+
+        try (TerminalRelayHandler handler = new TerminalRelayHandler(broker, streams);
+                ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            handler.afterConnectionEstablished(browser);
+            handler.handleTextMessage(browser, new TextMessage("resize"));
+
+            Future<?> handoffFuture =
+                    pool.submit(() -> holdFuture.complete(new TerminalHoldAdmission(hold, true)));
+            assertThat(resizeEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // Browser disconnects while handoff holds sendLock and is flushing preAttach
+            Future<?> closeFuture =
+                    pool.submit(
+                            () ->
+                                    handler.afterConnectionClosed(
+                                            browser, new CloseStatus(1000, "browser_closed")));
+            Thread.sleep(100);
+            releaseResize.countDown();
+
+            handoffFuture.get(5, TimeUnit.SECONDS);
+            closeFuture.get(5, TimeUnit.SECONDS);
+
+            assertThat(delivered).containsExactly("resize");
+            verify(streams, times(1))
+                    .closeTerminalChannel(eq("pwt_chan_1"), eq(1000), eq("browser_closed"));
         }
     }
 }

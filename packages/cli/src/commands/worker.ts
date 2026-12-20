@@ -9,6 +9,7 @@ import type { Argv, CommandModule } from 'yargs';
 import { getCliVersion } from '../utils/version.js';
 import { commandMetadata } from './command-metadata.js';
 import {
+  assertPersonalWorkerShellTransportSecure,
   canonicalizeAllowedRoots,
   defaultPersonalWorkerConfigPath,
   deletePersonalWorkerConfig,
@@ -92,6 +93,8 @@ const connectCommand: CommandModule<object, ConnectArgs> = {
   handler: async (argv) => {
     const allowInsecureHttp = argv.allowInsecureHttp ?? false;
     const serverUrl = normalizeServerUrl(argv.server, allowInsecureHttp);
+    const allowShell = argv.shell !== false;
+    assertPersonalWorkerShellTransportSecure(serverUrl, allowShell);
     const configPath = argv.config ?? defaultPersonalWorkerConfigPath();
     const displayName = argv.name?.trim() || os.hostname();
     const rawRoots =
@@ -161,7 +164,7 @@ const connectCommand: CommandModule<object, ConnectArgs> = {
       deviceToken,
       displayName: resolvedName,
       allowedRoots,
-      allowShell: argv.shell !== false,
+      allowShell,
       ...(allowInsecureHttp ? { allowInsecureHttp: true } : {}),
     };
     await savePersonalWorkerConfig(config, configPath);
@@ -225,6 +228,10 @@ const startCommand: CommandModule<object, StartArgs> = {
       allowedRoots,
       allowShell: argv.shell !== undefined ? argv.shell : loaded.allowShell,
     };
+    assertPersonalWorkerShellTransportSecure(
+      effectiveConfig.serverUrl,
+      effectiveConfig.allowShell,
+    );
     const clientVersion = await getCliVersion();
     const { PersonalWorkerAgent } = await import(
       '../worker/personal-worker-agent.js'

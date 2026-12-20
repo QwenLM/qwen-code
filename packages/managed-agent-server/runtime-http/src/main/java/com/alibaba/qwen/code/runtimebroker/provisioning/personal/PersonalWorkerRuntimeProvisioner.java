@@ -48,6 +48,8 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
     private final RuntimeTransport transport;
     private final PersonalWorkerHttpAdapter httpAdapter;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final java.util.concurrent.ConcurrentHashMap<String, String> incarnations =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public PersonalWorkerRuntimeProvisioner(
             PersonalWorkerRelayPort relay,
@@ -61,6 +63,138 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
     @Override
     public String kind() {
         return RuntimeProviderKinds.PERSONAL_WORKER;
+    }
+
+    @Override
+    public boolean requiresIdleBeforeLostRecovery() {
+        return true;
+    }
+
+    @Override
+    public boolean replacesInvalidatedBinding() {
+        return true;
+    }
+
+    @Override
+    public boolean canRetryFailedConfirm(RuntimeLease lease) {
+        return true;
+    }
+
+    @Override
+    public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
+        return CompletableFuture.supplyAsync(
+                () -> {
+                    RuntimeScope scope = request.getScope();
+                    PersonalWorkerStorage storage =
+                            relay.findStorage(
+                                    scope.getTenantId(),
+                                    scope.getWorkspaceId(),
+                                    request.getStorageId());
+                    if (storage == null) {
+                        throw new RuntimeBrokerException(
+                                409,
+                                "managed_runtime_identity_conflict",
+                                "Personal worker storage is no longer registered.",
+                                false);
+                    }
+                    WorkerNode node = relay.findNode(scope.getTenantId(), storage.nodeId());
+                    if (node == null || !node.active()) {
+                        throw new RuntimeBrokerException(
+                                409,
+                                "managed_runtime_identity_conflict",
+                                "Personal worker device is not active.",
+                                false);
+                    }
+                    if (!node.online()) {
+                        throw new RuntimeBrokerException(
+                                503,
+                                "personal_worker_unreachable",
+                                "Personal worker device is offline; retry runtime confirmation.",
+                                true);
+                    }
+                    RelayResponse reply;
+                    try {
+                        reply =
+                                relay.send(
+                                        scope.getTenantId(),
+                                        node.nodeId(),
+                                        null,
+                                        0L,
+                                        PersonalWorkerModels.KIND_OBSERVE,
+                                        "POST",
+                                        "/observe",
+                                        Map.of("content-type", "application/json"),
+                                        encodeJson(
+                                                Map.of(
+                                                        "runtimeInstanceId",
+                                                        lease.getRuntimeInstanceId(),
+                                                        "runtimeIncarnation",
+                                                        incarnations.getOrDefault(
+                                                                lease.getRuntimeInstanceId(),
+                                                                ""))),
+                                        CONTROL_TIMEOUT);
+                    } catch (RuntimeException unreachable) {
+                        throw new RuntimeBrokerException(
+                                503,
+                                "personal_worker_unreachable",
+                                "Personal worker did not answer runtime confirmation; retry.",
+                                true,
+                                unreachable);
+                    }
+                    if (reply == null || !reply.ok()) {
+                        throw new RuntimeBrokerException(
+                                503,
+                                "personal_worker_unreachable",
+                                "Personal worker runtime confirmation failed; retry.",
+                                true);
+                    }
+                    Map<String, Object> observed;
+                    try {
+                        observed = decodeJson(reply.body());
+                    } catch (RuntimeBrokerException invalid) {
+                        throw new RuntimeBrokerException(
+                                503,
+                                "personal_worker_unreachable",
+                                "Personal worker runtime confirmation was unreadable; retry.",
+                                true,
+                                invalid);
+                    }
+                    String state = String.valueOf(observed.getOrDefault("state", "unknown"));
+                    boolean sameRuntime =
+                            lease.getRuntimeInstanceId().equals(observed.get("runtimeInstanceId"));
+                    if ("alive".equals(state) && sameRuntime) {
+                        Object incarnation = observed.get("runtimeIncarnation");
+                        String expected = incarnations.get(lease.getRuntimeInstanceId());
+                        if (expected != null
+                                && incarnation instanceof String got
+                                && !expected.equals(got)) {
+                            throw new RuntimeBrokerException(
+                                    409,
+                                    "managed_runtime_identity_conflict",
+                                    "Personal worker runtime incarnation changed.",
+                                    false);
+                        }
+                        if (expected == null
+                                && incarnation instanceof String got
+                                && !got.isBlank()) {
+                            incarnations.put(lease.getRuntimeInstanceId(), got);
+                        }
+                        return null;
+                    }
+                    if ("absent".equals(state) && sameRuntime) {
+                        throw new RuntimeBrokerException(
+                                409,
+                                "managed_runtime_identity_conflict",
+                                "Personal worker runtime is no longer present on the device.",
+                                false);
+                    }
+                    throw new RuntimeBrokerException(
+                            503,
+                            "personal_worker_unreachable",
+                            "Personal worker runtime confirmation was inconclusive; retry.",
+                            true);
+                },
+                executor);
     }
 
     @Override
@@ -168,6 +302,7 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
                     String status = String.valueOf(observed.getOrDefault("state", "unknown"));
                     if ("absent".equals(status)) {
                         unregisterRoute(origin);
+                        incarnations.remove(seed.getProvisionalRuntimeId());
                         Instant observedAt = Instant.now();
                         String rawDomain = "personal-worker:" + tenantId + ":" + nodeId;
                         String hostDomain =
@@ -204,6 +339,7 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
                     if (!"alive".equals(status)) {
                         return RuntimeObservation.unknown(handle);
                     }
+                    incarnations.put(seed.getProvisionalRuntimeId(), seed.getGatewayIncarnation());
                     RuntimeLease lease =
                             new RuntimeLease(
                                     seed.getProvisionalRuntimeId(),
@@ -232,6 +368,9 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
 
     @Override
     public CompletionStage<Void> recoverResources(RuntimeBindingRecord binding) {
+        if (binding != null && binding.getProvisionSeed() != null) {
+            incarnations.remove(binding.getProvisionSeed().getProvisionalRuntimeId());
+        }
         if (binding != null && binding.getLease() != null) {
             unregisterRoute(binding.getLease().getEndpoint());
         }
@@ -296,6 +435,7 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
     @Override
     public CompletionStage<Void> release(RuntimeProvisionRequest request, RuntimeLease lease) {
         if (lease != null) {
+            incarnations.remove(lease.getRuntimeInstanceId());
             unregisterRoute(lease.getEndpoint());
         }
         return CompletableFuture.completedFuture(null);
@@ -355,6 +495,7 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
         }
         URI origin = PersonalWorkerHttpAdapter.syntheticOrigin(seed.getProvisionalRuntimeId());
         registerRoute(tenantId, nodeId, null, 0L, seed.getProvisionalRuntimeId(), origin);
+        incarnations.put(seed.getProvisionalRuntimeId(), seed.getGatewayIncarnation());
         return new RuntimeLease(
                 seed.getProvisionalRuntimeId(),
                 origin,

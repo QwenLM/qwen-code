@@ -4,7 +4,9 @@ import com.alibaba.qwen.code.managedagent.ManagedAgentServerApplication;
 import com.alibaba.qwen.code.managedagent.api.ToolPublicationController;
 import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorkerModels;
 import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorkerModels.AuthenticatedWorkerNode;
+import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorkerModels.RelayRequest;
 import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorkerModels.WorkerPollCommand;
+import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorkerModels.WorkerReplyCommand;
 import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerWorkspaceRepository;
 import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerWorkspaceRepository.RegisteredPersonalWorkspace;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -36,8 +38,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -76,6 +81,61 @@ class PersonalWorkerS2Test {
     @Autowired private RuntimeBindingRepository bindingRepository;
     @Autowired private PersonalWorkerNodeService nodeService;
     @Autowired private PersonalWorkerWorkspaceRepository workspaceRepository;
+    @Autowired private PersonalWorkerRelayService relayService;
+
+    private AutoCloseable respondToObserve(
+            AuthenticatedWorkerNode auth,
+            String connectionId,
+            Function<Map<String, Object>, WorkerReplyCommand> responder) {
+        ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
+        AutoCloseable listener =
+                relayService.addEnqueueListener(
+                        (tenant, node) -> {
+                            if (!auth.tenantId().equals(tenant)
+                                    || !auth.nodeId().equals(node)) {
+                                return;
+                            }
+                            pool.submit(
+                                    () -> {
+                                        for (RelayRequest request :
+                                                relayService.claimQueued(auth, connectionId, 4)) {
+                                            if (!PersonalWorkerModels.KIND_OBSERVE.equals(
+                                                            request.kind())
+                                                    || !"/observe".equals(request.path())) {
+                                                continue;
+                                            }
+                                            try {
+                                                Map<String, Object> payload =
+                                                        request.bodyPayload() == null
+                                                                ? Map.of()
+                                                                : objectMapper.readValue(
+                                                                        request.bodyPayload(),
+                                                                        MAP_TYPE);
+                                                relayService.reply(
+                                                        auth,
+                                                        request.requestId(),
+                                                        responder.apply(payload));
+                                            } catch (Exception ignored) {
+                                                // Leave un-replied to exercise failure paths.
+                                            }
+                                        }
+                                    });
+                        });
+        return () -> {
+            listener.close();
+            pool.shutdownNow();
+        };
+    }
+
+    private WorkerReplyCommand absentReply(String connectionId, Map<String, Object> payload) {
+        String runtimeInstanceId = String.valueOf(payload.get("runtimeInstanceId"));
+        return new WorkerReplyCommand(
+                connectionId,
+                200,
+                Map.of("content-type", "application/json"),
+                "{\"state\":\"absent\",\"runtimeInstanceId\":\"" + runtimeInstanceId + "\"}",
+                null);
+    }
 
     @Test
     void enforcesMinClientVersionFloorWith426UpgradeRequired() throws Exception {
@@ -235,12 +295,14 @@ class PersonalWorkerS2Test {
                         + " tenant_id, workspace_id, workspace_generation, canonical_cwd,"
                         + " capability_digest, isolation_class, isolation_key,"
                         + " provisioner_kind, storage_id, runtime_generation, binding_state,"
-                        + " provision_request_id, provision_seed_ciphertext, credential_key_id,"
+                        + " runtime_instance_id, runtime_endpoint, runtime_lease_id,"
+                        + " runtime_epoch, provision_request_id,"
+                        + " provision_seed_ciphertext, credential_key_id,"
                         + " resource_handle_version, resource_handle_json,"
                         + " attestation_generation, is_drain_requested, operation_generation,"
                         + " record_version, last_active_at)"
                         + " VALUES (?, ?, ?, ?, ?, '1', ?, ?, 'session', 'iso-1',"
-                        + " ?, ?, 1, 'RECOVERY_BLOCKED', ?, ?, ?, ?, ?, 1, 0, 0, 1, 1000)",
+                        + " ?, ?, 1, 'RECOVERY_BLOCKED', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, 1, 1000)",
                 bindingId,
                 reqIdBytes,
                 scopeIdBytes,
@@ -250,6 +312,10 @@ class PersonalWorkerS2Test {
                 WorkspaceExecutionProfile.CAPABILITY_DIGEST,
                 RuntimeProviderKinds.PERSONAL_WORKER,
                 ws.storageId(),
+                persistedSeed.getProvisionalRuntimeId(),
+                "http://127.0.0.1:1",
+                persistedSeed.getLeaseId(),
+                persistedSeed.getEpoch(),
                 persistedSeed.getProvisionRequestId(),
                 sealedSeed.getCiphertext(),
                 sealedSeed.getKeyId().getBytes(java.nio.charset.StandardCharsets.UTF_8),
@@ -409,12 +475,20 @@ class PersonalWorkerS2Test {
                 "UPDATE ma_runtime_binding SET credential_key_id=? WHERE binding_id=?",
                 "wrong-key-id".getBytes(java.nio.charset.StandardCharsets.UTF_8),
                 bindingId);
-        mockMvc.perform(
-                        post("/v1/agents/sessions/" + sessionId + "/recovery:confirm-personal-worker-reattach")
-                                .header("X-Qwen-Tenant-Id", "tenant-s2")
-                                .header("X-Qwen-Actor-Id", "alice"))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.error.code").value("personal_worker_recovery_unavailable"));
+        try (AutoCloseable observe =
+                respondToObserve(
+                        aliceAuth,
+                        "conn-s2-1",
+                        payload -> absentReply("conn-s2-1", payload))) {
+            mockMvc.perform(
+                            post("/v1/agents/sessions/"
+                                            + sessionId
+                                            + "/recovery:confirm-personal-worker-reattach")
+                                    .header("X-Qwen-Tenant-Id", "tenant-s2")
+                                    .header("X-Qwen-Actor-Id", "alice"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error.code").value("personal_worker_recovery_unavailable"));
+        }
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT binding_state FROM ma_runtime_binding WHERE binding_id=?",
@@ -440,18 +514,27 @@ class PersonalWorkerS2Test {
 
         // 4. Thread #2: Alice confirms restart -> binding transitions RECOVERY_BLOCKED -> LOST -> RELEASED,
         // slot is cleared, interrupted UNKNOWN tool is ABANDONED (never replayed), and fresh generation can be allocated
-        String body =
-                mockMvc.perform(
-                                post("/v1/agents/sessions/" + sessionId + "/recovery:confirm-personal-worker-reattach")
-                                        .header("X-Qwen-Tenant-Id", "tenant-s2")
-                                        .header("X-Qwen-Actor-Id", "alice"))
-                        .andExpect(status().isOk())
-                        .andExpect(jsonPath("$.recovered").value(true))
-                        .andExpect(jsonPath("$.state").value("recovered"))
-                        .andExpect(jsonPath("$.releasedBindings").value(1))
-                        .andReturn()
-                        .getResponse()
-                        .getContentAsString();
+        String body;
+        try (AutoCloseable observe =
+                respondToObserve(
+                        aliceAuth,
+                        "conn-s2-1",
+                        payload -> absentReply("conn-s2-1", payload))) {
+            body =
+                    mockMvc.perform(
+                                    post("/v1/agents/sessions/"
+                                                    + sessionId
+                                                    + "/recovery:confirm-personal-worker-reattach")
+                                            .header("X-Qwen-Tenant-Id", "tenant-s2")
+                                            .header("X-Qwen-Actor-Id", "alice"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.recovered").value(true))
+                            .andExpect(jsonPath("$.state").value("recovered"))
+                            .andExpect(jsonPath("$.releasedBindings").value(1))
+                            .andReturn()
+                            .getResponse()
+                            .getContentAsString();
+        }
         assertThat(objectMapper.readValue(body, MAP_TYPE).get("nodeId"))
                 .isEqualTo(aliceEnroll.nodeId());
 

@@ -380,30 +380,36 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        int code = status == null ? CloseStatus.NORMAL.getCode() : status.getCode();
+        String reason = status == null ? null : status.getReason();
         String channelId = (String) session.getAttributes().remove(PERSONAL_CHANNEL_ATTRIBUTE);
-        if (channelId != null && personalStreams != null) {
-            personalStreams.closeTerminalChannel(
-                    channelId,
-                    status == null ? CloseStatus.NORMAL.getCode() : status.getCode(),
-                    status == null ? null : status.getReason());
-        }
         Relay relay = relay(session);
         if (relay != null) {
-            relay.fail();
+            String relayChannel = relay.detachPersonalChannelForClose();
+            if (channelId == null) {
+                channelId = relayChannel;
+            }
             relay.closeWorker();
+        }
+        if (channelId != null && personalStreams != null) {
+            personalStreams.closeTerminalChannel(channelId, code, reason);
         }
     }
 
     @Override
     public void handleTransportError(WebSocketSession session, Throwable exception) {
         String channelId = (String) session.getAttributes().remove(PERSONAL_CHANNEL_ATTRIBUTE);
+        Relay relay = relay(session);
+        if (relay != null) {
+            String relayChannel = relay.detachPersonalChannelForClose();
+            if (channelId == null) {
+                channelId = relayChannel;
+            }
+            relay.fail();
+        }
         if (channelId != null && personalStreams != null) {
             personalStreams.closeTerminalChannel(
                     channelId, TERMINAL_LOST_CLOSE_CODE, "browser_transport_error");
-        }
-        Relay relay = relay(session);
-        if (relay != null) {
-            relay.fail();
         }
         closeQuietly(session, CloseStatus.SERVER_ERROR);
     }
@@ -503,10 +509,23 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                 }
                 preAttach.clear();
                 pendingBytes.set(0);
+                if (failed || !target.isOpen()) {
+                    return false;
+                }
                 this.personalChannelId = channelId;
                 this.personalStreams = streams;
                 target.getAttributes().put(PERSONAL_CHANNEL_ATTRIBUTE, channelId);
                 return true;
+            }
+        }
+
+        private String detachPersonalChannelForClose() {
+            synchronized (sendLock) {
+                failed = true;
+                String channelId = this.personalChannelId;
+                this.personalChannelId = null;
+                this.personalStreams = null;
+                return channelId;
             }
         }
 
@@ -745,7 +764,9 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
         }
 
         void fail() {
-            failed = true;
+            synchronized (sendLock) {
+                failed = true;
+            }
         }
 
         void closeWorker() {

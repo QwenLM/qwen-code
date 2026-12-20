@@ -152,6 +152,32 @@ public interface RuntimeProvisioner extends AutoCloseable {
     }
 
     /**
+     * Whether lost recovery must wait for explicit user confirmation while
+     * unresolved tool executions remain on the binding's generation.
+     */
+    public default boolean requiresIdleBeforeLostRecovery() {
+        return false;
+    }
+
+    /** Request-scoped form for routing or wrapping provisioners. */
+    public default boolean requiresIdleBeforeLostRecovery(RuntimeProvisionRequest request) {
+        return requiresIdleBeforeLostRecovery();
+    }
+
+    /**
+     * Whether an identity conflict on confirmation may transparently reclaim
+     * and replace an idle invalidated binding within the same acquisition.
+     */
+    public default boolean replacesInvalidatedBinding() {
+        return false;
+    }
+
+    /** Request-scoped form for routing or wrapping provisioners. */
+    public default boolean replacesInvalidatedBinding(RuntimeProvisionRequest request) {
+        return replacesInvalidatedBinding();
+    }
+
+    /**
      * Tears down the resource behind a lease the caller has decided to
      * discard, keyed by the complete lease identity so a fenced loser can
      * never kill the winning resource for the same request. The default

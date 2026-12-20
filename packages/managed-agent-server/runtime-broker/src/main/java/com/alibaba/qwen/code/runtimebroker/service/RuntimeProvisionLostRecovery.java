@@ -169,13 +169,22 @@ final class RuntimeProvisionLostRecovery {
                 // have run for most of the lease, and the guarded writes below
                 // need the post-renewal snapshot to CAS deterministically.
                 RuntimeBindingRecord latest = renewRecoveryClaim(claimed);
-                if (observed != null && observed.getOutcome() == RuntimeObservation.Outcome.NOT_FOUND
-                        && observed.getLossEvidence() != null) {
-                    latest = bindingRepository.compareAndSet(latest, latest.withRecoveryEvidence(
-                            observed.getLossEvidence(), observed.getStopEvidence(), clock.instant()));
-                }
                 if (latest == null) {
                     return failed(unavailable("runtime_provision_fenced", "Runtime recovery claim expired"));
+                }
+                if (observed != null && observed.getOutcome() == RuntimeObservation.Outcome.NOT_FOUND
+                        && observed.getLossEvidence() != null) {
+                    if (!latest.hasStoppedWriters()
+                            && provisioner.requiresIdleBeforeLostRecovery(latest.getRequest())
+                            && executionRepository.hasActiveByBinding(latest.getBindingId(),
+                                    latest.getGeneration())) {
+                        return CompletableFuture.completedFuture(latest);
+                    }
+                    latest = bindingRepository.compareAndSet(latest, latest.withRecoveryEvidence(
+                            observed.getLossEvidence(), observed.getStopEvidence(), clock.instant()));
+                    if (latest == null) {
+                        return failed(unavailable("runtime_provision_fenced", "Runtime recovery claim expired"));
+                    }
                 }
                 RuntimeBindingRecord terminalized = recoverLostDrained(
                         claimed, false);

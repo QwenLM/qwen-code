@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerRecoveryRepository;
 import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerRecoveryRepository.BlockedPersonalWorker;
 import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerRecoveryRepository.ReattachResult;
+import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerRecoveryRepository.ReattachTarget;
 import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerRecoveryRepository.TransitionedBinding;
 import com.alibaba.qwen.code.runtimebroker.spi.PersonalWorkerLostBindingCleaner;
 import com.alibaba.qwen.code.runtimebroker.spi.PersonalWorkerRelayPort;
@@ -23,6 +24,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -36,7 +38,7 @@ import java.util.concurrent.TimeUnit;
 public class PersonalWorkerRecoveryService {
     private static final Logger LOG = LoggerFactory.getLogger(PersonalWorkerRecoveryService.class);
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final Duration OBSERVE_TIMEOUT = Duration.ofSeconds(3);
+    private static final Duration OBSERVE_TIMEOUT = Duration.ofSeconds(5);
     private final PersonalWorkerNodeService nodeService;
     private final PersonalWorkerWorkspaceService workspaceService;
     private final SessionQueryStore sessions;
@@ -94,21 +96,52 @@ public class PersonalWorkerRecoveryService {
                     "Personal worker device has been revoked.");
         }
         String workspaceId = session.workspace().getWorkspaceId();
-        BlockedPersonalWorker blocked =
-                recoveryRepository.findBlockedPersonalWorker(tenantId, workspaceId, sessionId);
-        if (blocked != null) {
-            verifyOldRuntimeNotAlive(tenantId, node, blocked);
+        List<BlockedPersonalWorker> blockedList =
+                recoveryRepository.findBlockedPersonalWorkers(tenantId, workspaceId, sessionId);
+        ReattachResult result;
+        if (blockedList.isEmpty()) {
+            result =
+                    new ReattachResult(
+                            sessionId, workspaceId, node.nodeId(), false, "already_ready", 0);
+        } else {
+            PersonalWorkerRelayPort relay = relayProvider.getIfAvailable();
+            if (relay == null) {
+                throw recoveryUnverified(
+                        "Personal worker relay is unavailable; retry recovery confirmation.",
+                        null);
+            }
+            if (!node.online()) {
+                throw recoveryUnverified(
+                        "Personal worker device is offline; retry recovery confirmation once it reconnects.",
+                        null);
+            }
+            List<ReattachTarget> verifiedTargets = new ArrayList<>();
+            for (BlockedPersonalWorker blocked : blockedList) {
+                if (blocked.nodeId() == null || !node.nodeId().equals(blocked.nodeId())) {
+                    throw new ManagedAgentException(
+                            409,
+                            "personal_worker_recovery_conflict",
+                            "Blocked binding belongs to another Personal worker device.");
+                }
+                verifyOldRuntimeStopped(tenantId, node, blocked, relay);
+                verifiedTargets.add(
+                        new ReattachTarget(
+                                blocked.bindingId(),
+                                blocked.generation(),
+                                blocked.runtimeInstanceId()));
+            }
+            result =
+                    recoveryRepository.confirmPersonalWorkerReattach(
+                            tenantId,
+                            actorId,
+                            sessionId,
+                            workspaceId,
+                            node.nodeId(),
+                            node.agentBootId(),
+                            node.hostBootId(),
+                            verifiedTargets,
+                            clock.millis());
         }
-        ReattachResult result =
-                recoveryRepository.confirmPersonalWorkerReattach(
-                        tenantId,
-                        actorId,
-                        sessionId,
-                        workspaceId,
-                        node.nodeId(),
-                        node.agentBootId(),
-                        node.hostBootId(),
-                        clock.millis());
 
         PersonalWorkerLostBindingCleaner cleaner = cleanerProvider.getIfAvailable();
         List<TransitionedBinding> lostBindings =
@@ -156,15 +189,16 @@ public class PersonalWorkerRecoveryService {
         return result;
     }
 
-    private void verifyOldRuntimeNotAlive(
-            String tenantId, WorkerNode node, BlockedPersonalWorker blocked) {
-        if (!node.online() || blocked.runtimeInstanceId() == null) {
-            return;
+    private void verifyOldRuntimeStopped(
+            String tenantId,
+            WorkerNode node,
+            BlockedPersonalWorker blocked,
+            PersonalWorkerRelayPort relay) {
+        if (blocked.runtimeInstanceId() == null || blocked.runtimeInstanceId().isBlank()) {
+            throw recoveryUnverified(
+                    "Original runtime identity is unavailable; retry recovery confirmation.", null);
         }
-        PersonalWorkerRelayPort relay = relayProvider.getIfAvailable();
-        if (relay == null) {
-            return;
-        }
+        RelayResponse reply;
         try {
             String body =
                     JSON.writeValueAsString(
@@ -174,34 +208,63 @@ public class PersonalWorkerRecoveryService {
                                             blocked.runtimeIncarnation() == null
                                                     ? ""
                                                     : blocked.runtimeIncarnation()));
-            RelayResponse reply =
+            reply =
                     relay.send(
                             tenantId,
                             node.nodeId(),
-                            null,
-                            0L,
+                            blocked.bindingId(),
+                            blocked.generation(),
                             PersonalWorkerModels.KIND_OBSERVE,
                             "POST",
                             "/observe",
                             Map.of("content-type", "application/json"),
                             body,
                             OBSERVE_TIMEOUT);
-            if (reply != null && reply.ok() && reply.body() != null) {
-                JsonNode parsed = JSON.readTree(reply.body());
-                if ("alive".equals(parsed.path("state").asText())) {
-                    throw new ManagedAgentException(
-                            409,
-                            "personal_worker_runtime_still_alive",
-                            "The original runtime process is still running on this device.");
-                }
-            }
         } catch (ManagedAgentException refusal) {
             if ("personal_worker_runtime_still_alive".equals(refusal.getCode())) {
                 throw refusal;
             }
-            // Transient relay timeout/offline must not block owner-confirmed restart recovery.
-        } catch (Exception ignored) {
-            // If observe fails transiently during recovery, allow owner-confirmed recovery to proceed.
+            throw recoveryUnverified(
+                    "Unable to verify the original runtime stopped on this device; retry recovery confirmation.",
+                    refusal);
+        } catch (Exception error) {
+            throw recoveryUnverified(
+                    "Unable to verify the original runtime stopped on this device; retry recovery confirmation.",
+                    error);
         }
+        if (reply == null || !reply.ok() || reply.body() == null) {
+            throw recoveryUnverified(
+                    "Personal worker did not confirm the original runtime stopped; retry recovery confirmation.",
+                    null);
+        }
+        JsonNode parsed;
+        try {
+            parsed = JSON.readTree(reply.body());
+        } catch (Exception invalid) {
+            throw recoveryUnverified(
+                    "Personal worker returned an unreadable observe result; retry recovery confirmation.",
+                    invalid);
+        }
+        String state = parsed.path("state").asText("");
+        String observedRuntimeInstanceId = parsed.path("runtimeInstanceId").asText("");
+        if ("alive".equals(state)) {
+            throw new ManagedAgentException(
+                    409,
+                    "personal_worker_runtime_still_alive",
+                    "The original runtime process is still running on this device.");
+        }
+        if (!"absent".equals(state)
+                || !blocked.runtimeInstanceId().equals(observedRuntimeInstanceId)) {
+            throw recoveryUnverified(
+                    "Personal worker did not confirm the exact original runtime stopped; retry recovery confirmation.",
+                    null);
+        }
+    }
+
+    private static ManagedAgentException recoveryUnverified(String message, Throwable cause) {
+        return cause == null
+                ? new ManagedAgentException(503, "personal_worker_recovery_unverified", message)
+                : new ManagedAgentException(
+                        503, "personal_worker_recovery_unverified", message, cause);
     }
 }

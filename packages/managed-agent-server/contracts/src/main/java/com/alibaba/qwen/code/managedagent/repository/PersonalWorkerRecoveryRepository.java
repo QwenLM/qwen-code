@@ -12,9 +12,13 @@ public interface PersonalWorkerRecoveryRepository {
             String nodeId,
             String agentBootId,
             String hostBootId,
+            List<ReattachTarget> verifiedBindings,
             long confirmedAtMillis);
 
     BlockedPersonalWorker findBlockedPersonalWorker(
+            String tenantId, String workspaceId, String sessionId);
+
+    List<BlockedPersonalWorker> findBlockedPersonalWorkers(
             String tenantId, String workspaceId, String sessionId);
 
     List<TransitionedBinding> findLostBindingsForSession(
@@ -29,6 +33,8 @@ public interface PersonalWorkerRecoveryRepository {
             int releasedBindings) {}
 
     record TransitionedBinding(String bindingId, long generation) {}
+
+    record ReattachTarget(String bindingId, long generation, String runtimeInstanceId) {}
 
     record BlockedPersonalWorker(
             String bindingId,
