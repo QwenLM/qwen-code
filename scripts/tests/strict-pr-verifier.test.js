@@ -94,6 +94,9 @@ describe('strict-pr-verifier', () => {
     expect(
       classify('packages/serve/src/support/serve/stat-cache-utils.ts'),
     ).toMatchObject({ touchesAutofixCli: false, touchesServeRuntime: true });
+    expect(
+      classify('packages/serve/src/support/serve/ssh-workspace-store.ts'),
+    ).toMatchObject({ touchesServeRuntime: false });
     expect(classify('packages/serve/src/support/utils/host.ts')).toMatchObject({
       touchesAutofixCli: false,
       touchesServeRuntime: false,
