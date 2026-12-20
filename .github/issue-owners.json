@@ -74,19 +74,22 @@
     },
     {
       "name": "cli-acp-integration",
-      "paths": ["packages/cli/src/acp-integration/"],
+      "paths": [
+        "packages/cli/src/acp-integration/",
+        "packages/serve/src/support/acp-integration/"
+      ],
       "owners": ["qqqys"],
       "backups": ["yiliang114"]
     },
     {
       "name": "cli-serve",
-      "paths": ["packages/cli/src/serve/"],
+      "paths": ["packages/cli/src/serve/", "packages/serve/src/support/serve/"],
       "owners": ["wenshao"],
       "backups": ["qqqys", "yiliang114"]
     },
     {
       "name": "cli-ui",
-      "paths": ["packages/cli/src/ui/"],
+      "paths": ["packages/cli/src/ui/", "packages/serve/src/support/ui/"],
       "owners": ["qqqys"],
       "backups": ["yiliang114", "chiga0"]
     },
@@ -104,7 +107,12 @@
     },
     {
       "name": "core-config",
-      "paths": ["packages/core/src/config/", "packages/cli/src/config/"],
+      "paths": [
+        "packages/core/src/config/",
+        "packages/cli/src/config/",
+        "packages/serve/src/support/config/",
+        "packages/settings/src/config/"
+      ],
       "owners": ["qqqys"],
       "backups": ["yiliang114"]
     },
