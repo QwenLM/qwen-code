@@ -28,6 +28,7 @@ import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-d
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { BACKGROUND_STATUS_MESSAGES_EN } from './components/background-status-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
@@ -212,6 +213,12 @@ const EN: Messages = {
     'HTTP is unencrypted. Use this address on a trusted network; HTTPS pages require an HTTPS endpoint.',
   'remoteAccess.encrypted':
     'This endpoint uses HTTPS. The client must trust its certificate.',
+  'remoteAccess.certificateSubject': 'Subject',
+  'remoteAccess.certificateIssuer': 'Issuer',
+  'remoteAccess.certificateFingerprint': 'SHA-256 fingerprint',
+  'remoteAccess.certificateValidTo': 'Valid until',
+  'remoteAccess.certificateTrust':
+    'For a private CA certificate, trust its issuing root CA on the browser machine (for example mkcert’s rootCA.pem), accept the certificate once when opening this address, or front the daemon with a trusted HTTPS proxy.',
   'remoteAccess.advanced': 'Advanced connection settings',
   'remoteAccess.port': 'Port (blank uses the current server port)',
   'remoteAccess.origins': 'Additional page origins (one per line)',
@@ -221,6 +228,12 @@ const EN: Messages = {
   'remoteAccess.copied': 'Copied.',
   'remoteAccess.copyFailed':
     'Could not copy. Reveal and select the value to copy it manually.',
+  'remoteAccess.rejectedOrigins': 'Blocked page origins',
+  'remoteAccess.rejectedOriginsHint':
+    'Allowing an origin applies the new origin allowlist and disconnects existing remote connections.',
+  'remoteAccess.rejectedOriginCount': (v) =>
+    `Blocked attempts: ${v?.count ?? 0}`,
+  'remoteAccess.allowOrigin': 'Allow',
 
   'capacityChoice.persistenceUnconfirmed':
     'Saving the last interrupted turn could not be confirmed.',
@@ -1861,6 +1874,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'The server or proxy refused the request (HTTP 403). Check its access rules, Host policy, and allowed page origins.',
   'daemon.connection.mixedContent':
     'This HTTPS page cannot connect to a remote HTTP daemon. Use an HTTPS address for the remote service.',
+  'daemon.connection.copyOrigin': 'Copy page origin',
+  'daemon.connection.copyOriginCopied': 'Copied',
+  'daemon.connection.copyOriginFailed': 'Copy failed. Copy it manually.',
   'daemon.connection.setup': 'Remote connection setup',
   'daemon.connection.pageOrigin': "This page's origin",
   'daemon.connection.setupCommand':
@@ -2716,6 +2732,29 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Live page. Opening a link from an earlier message shows its current content, not a saved version.',
   'webPreview.invalidUrl':
     'Use a separate HTTP/HTTPS development address with a hostname or IPv4 address, without login credentials. Web Shell and daemon addresses cannot be previewed.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'webPreview.inspect': 'Inspect',
+        'webPreview.inspectHint':
+          'Click any element in the preview to send its selector and HTML to chat',
+        'webPreview.inspectLoopbackOnly':
+          'Inspect is available for local loopback development servers (localhost / 127.0.0.1)',
+        'webPreview.inspectActive':
+          'Inspect mode active — click an element to send it to chat (Shift+click to pick multiple, Esc to cancel).',
+        'webPreview.diagnostics': 'Console',
+        'webPreview.diagnosticsHint':
+          'Capture console errors and runtime exceptions from this preview',
+        'webPreview.diagnosticsEmpty':
+          'No console warnings or runtime errors captured yet.',
+        'webPreview.sendDiagnostics': 'Send to chat',
+        'webPreview.clearDiagnostics': 'Clear captured diagnostics',
+        'webPreview.bridgeFailed':
+          'Could not start the local preview inspector bridge.',
+        'webPreview.stopCapture': 'Stop capture',
+        'webPreview.stopCaptureHint':
+          'Revoke the inspector bridge session and return to the direct preview',
+      } satisfies Messages)),
   'terminal.title': 'Terminal',
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>
@@ -3227,6 +3266,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.sessionPr': (v) => `Pull Request #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `Pull Request #${v?.number ?? ''} (${v?.count ?? 0} total)`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `Open pull request #${v?.number ?? ''} on GitHub`,
   'sidebar.sessionGoal': (v) =>
     `Goal: ${v?.status ?? ''} — ${v?.objective ?? ''}`,
   'sidebar.sessionPrStateMerged': 'Merged',
@@ -6076,6 +6117,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
   ...SESSION_STACK_MESSAGES_EN,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : BACKGROUND_STATUS_MESSAGES_EN),
   ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...OAUTH_SESSION_MESSAGES_EN,

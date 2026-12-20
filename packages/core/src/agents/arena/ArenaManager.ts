@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { aotBundleDir } from '../../utils/bundlePaths.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { GitWorktreeService } from '../../services/gitWorktreeService.js';
@@ -1094,7 +1095,7 @@ export class ArenaManager {
     const spawnConfig: AgentSpawnConfig = {
       agentId,
       command: process.execPath, // Use the same Node.js binary
-      args: [path.resolve(process.argv[1]!), ...args], // Re-launch the CLI entry point (must be absolute path since cwd changes)
+      args: aotBundleDir() ? args : [path.resolve(process.argv[1]!), ...args],
       cwd: worktree.path,
       env,
       cols: this.terminalCols,

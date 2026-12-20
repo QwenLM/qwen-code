@@ -24,6 +24,7 @@ import {
   clearSidechannelFollowupGhost,
   clearSidechannelFollowupSuggestion,
   followupGroup,
+  getRestoredFollowupSuggestion,
   ignoreSidechannelFollowupSuggestion,
   isIgnoredFollowupTurn,
   rememberGroup,
@@ -486,7 +487,19 @@ export function useDaemonFollowupSuggestion(
     () => followupGroup(owner),
     () => undefined,
   );
-  const liveTurn = pending ?? saved;
+  const restored = useSyncExternalStore(
+    subscribeSidechannelFollowupSuggestion,
+    () => getRestoredFollowupSuggestion(owner),
+    () => undefined,
+  );
+  const restoredTurn = useMemo(
+    () =>
+      owner && restored?.daemonPromptId && restored.suggestions?.length
+        ? { owner, promptId: restored.daemonPromptId }
+        : undefined,
+    [owner, restored],
+  );
+  const liveTurn = pending ?? saved ?? restoredTurn;
   const liveTurnRef = useRef<typeof liveTurn>(undefined);
   const firingRef = useRef(false);
   const getMessagesRef = useRef(getMessages);
@@ -500,7 +513,11 @@ export function useDaemonFollowupSuggestion(
             event.outcome !== 'completed' ||
             event.stopReason !== 'end_turn'
           ) {
-            if (followupGroup(owner)?.promptId === event.promptId)
+            if (
+              followupGroup(owner)?.promptId === event.promptId ||
+              getRestoredFollowupSuggestion(owner)?.daemonPromptId ===
+                event.promptId
+            )
               clearSidechannelFollowupSuggestion(owner);
             setLiveTurn((current) =>
               current?.promptId === event.promptId ? undefined : current,
@@ -510,7 +527,7 @@ export function useDaemonFollowupSuggestion(
           if (event.replay || followupGroup(owner)?.promptId === event.promptId)
             return;
           if (
-            (saved || pending) &&
+            (saved || pending || restoredTurn) &&
             !hasSettledLiveTurnAnswer(
               getMessagesRef.current?.() ?? messages ?? [],
               event.promptId,
@@ -536,7 +553,9 @@ export function useDaemonFollowupSuggestion(
     () => undefined,
   );
   const getRankedSuggestion = () =>
-    pending ? getSidechannelFollowupSuggestion(owner, pending.promptId) : saved;
+    pending
+      ? getSidechannelFollowupSuggestion(owner, pending.promptId)
+      : (saved ?? restored);
   const rankedSuggestion = useSyncExternalStore(
     subscribeSidechannelFollowupSuggestion,
     getRankedSuggestion,
@@ -674,10 +693,15 @@ export function useDaemonFollowupSuggestion(
   );
   const followupSuggestions = useMemo(() => {
     const raw = rankedSuggestion?.suggestions;
-    return answer && raw && (pending || answer === saved?.answer)
+    const verified = pending
+      ? true
+      : saved
+        ? answer === saved.answer
+        : Boolean(restoredTurn);
+    return answer && raw && verified
       ? normalizeFollowupSuggestions(raw)
       : EMPTY_FOLLOWUP_SUGGESTIONS;
-  }, [answer, pending, rankedSuggestion, saved]);
+  }, [answer, pending, rankedSuggestion, restoredTurn, saved]);
   const groupPrimary =
     followupSuggestions.length > 0 && !isTouch
       ? followupSuggestions[0]

@@ -3097,10 +3097,10 @@ describe('useComposerCore paste', () => {
 
       readAsDataURL() {
         CompletingFileReader.calls += 1;
-        setTimeout(() => {
+        queueMicrotask(() => {
           this.result = 'data:image/png;base64,AAAA';
           this.onload?.({} as ProgressEvent<FileReader>);
-        }, 0);
+        });
       }
     }
     vi.stubGlobal('FileReader', CompletingFileReader);
@@ -3113,7 +3113,6 @@ describe('useComposerCore paste', () => {
 
     await act(async () => {
       expect(latest!.ingestFiles(files)).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 20));
     });
 
     expect(CompletingFileReader.calls).toBe(10);
