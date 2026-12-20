@@ -748,82 +748,85 @@ describe('ManagedContextWorker sibling ownership optimization & safety', () => {
     expect(JSON.stringify(fenced)).not.toContain('solo-secret');
   });
 
-  it('does not leak sessionProjectDir or sessionModel when an extension-enabled session fails its first extension call', async () => {
-    const root = makeWorkspace(['services/api']);
-    const cacheDirectory = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'qwen-ext-leak-'),
-    );
-    onTestFinished(() =>
-      fs.rmSync(cacheDirectory, { recursive: true, force: true }),
-    );
-    const runtimeId = 'runtime-ext-first-fail';
-    const worker = await startCustomWorker(root, undefined, runtimeId, {
-      capabilityDigest:
-        process.platform === 'linux'
-          ? MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST
-          : MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
-      managedExtensions: {
-        enabled: true,
-        mode:
+  it.skipIf(!['darwin', 'linux'].includes(process.platform))(
+    'does not leak sessionProjectDir or sessionModel when an extension-enabled session fails its first extension call',
+    async () => {
+      const root = makeWorkspace(['services/api']);
+      const cacheDirectory = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-ext-leak-'),
+      );
+      onTestFinished(() =>
+        fs.rmSync(cacheDirectory, { recursive: true, force: true }),
+      );
+      const runtimeId = 'runtime-ext-first-fail';
+      const worker = await startCustomWorker(root, undefined, runtimeId, {
+        capabilityDigest:
           process.platform === 'linux'
-            ? 'linux-cgroup'
-            : 'developer-process-group',
-        cacheDirectory,
-        ...(process.platform === 'linux'
-          ? { cgroupRoot: path.join(cacheDirectory, 'cgroup') }
-          : {}),
-      },
-    });
-
-    const install = installBody(
-      worker.boot,
-      'session-ext-fail',
-      'services/api',
-    );
-    expect((await post(worker.origin, CONTEXT, install)).status).toBe(200);
-    expect(
-      (await post(worker.origin, ACTIVATION, activationBody(install))).status,
-    ).toBe(200);
-
-    // First call on this active session carries a conflicting managedExtension
-    // context, hitting extensionToolSet's Session binding conflict check.
-    const failed = await post(
-      worker.origin,
-      EXECUTE,
-      executeBody('session-ext-fail', 'ext-fail-1', 'read_file', {
-        file_path: 'any.txt',
-        managedExtension: {
-          harnessSessionId: 'unbound-logical-session',
-          configRevision: 1,
-          pin: {
-            extensionId: 'ext-a',
-            revision: '1',
-            digest: 'sha256:' + 'a'.repeat(64),
-          },
+            ? MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST
+            : MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+        managedExtensions: {
+          enabled: true,
+          mode:
+            process.platform === 'linux'
+              ? 'linux-cgroup'
+              : 'developer-process-group',
+          cacheDirectory,
+          ...(process.platform === 'linux'
+            ? { cgroupRoot: path.join(cacheDirectory, 'cgroup') }
+            : {}),
         },
-      }),
-    );
-    expect(failed.status).toBe(500);
-    const failedBody = await failed.text();
-    expect(failedBody).toContain('Extension tool Session binding conflicts');
+      });
 
-    expect(
-      (
-        await post(
-          worker.origin,
-          ACTIVATION,
-          activationBody(install, 'release'),
-        )
-      ).status,
-    ).toBe(200);
-    await worker.close();
-    openWorkers.delete(worker);
+      const install = installBody(
+        worker.boot,
+        'session-ext-fail',
+        'services/api',
+      );
+      expect((await post(worker.origin, CONTEXT, install)).status).toBe(200);
+      expect(
+        (await post(worker.origin, ACTIVATION, activationBody(install))).status,
+      ).toBe(200);
 
-    const registryKey = `${runtimeId}.${createHash('sha256')
-      .update('session-ext-fail')
-      .digest('hex')
-      .slice(0, 32)}`;
-    expect(getSessionProjectDir(registryKey)).toBeUndefined();
-    expect(getSessionModel(registryKey)).toBeUndefined();
-  });
+      // First call on this active session carries a conflicting managedExtension
+      // context, hitting extensionToolSet's Session binding conflict check.
+      const failed = await post(
+        worker.origin,
+        EXECUTE,
+        executeBody('session-ext-fail', 'ext-fail-1', 'read_file', {
+          file_path: 'any.txt',
+          managedExtension: {
+            harnessSessionId: 'unbound-logical-session',
+            configRevision: 1,
+            pin: {
+              extensionId: 'ext-a',
+              revision: '1',
+              digest: 'sha256:' + 'a'.repeat(64),
+            },
+          },
+        }),
+      );
+      expect(failed.status).toBe(500);
+      const failedBody = await failed.text();
+      expect(failedBody).toContain('Extension tool Session binding conflicts');
+
+      expect(
+        (
+          await post(
+            worker.origin,
+            ACTIVATION,
+            activationBody(install, 'release'),
+          )
+        ).status,
+      ).toBe(200);
+      await worker.close();
+      openWorkers.delete(worker);
+
+      const registryKey = `${runtimeId}.${createHash('sha256')
+        .update('session-ext-fail')
+        .digest('hex')
+        .slice(0, 32)}`;
+      expect(getSessionProjectDir(registryKey)).toBeUndefined();
+      expect(getSessionModel(registryKey)).toBeUndefined();
+    },
+  );
 });
