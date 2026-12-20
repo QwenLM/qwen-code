@@ -880,3 +880,114 @@ if [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi
     });
   },
 );
+
+describe.skipIf(!supportsHostTarget)(
+  'install-bun-aot-preview.sh isolated bun-aot-preview-v* tags',
+  () => {
+    it('reads -r<N> as the revision, verifies the manifest version, and rejects malformed tags before fetching', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-tag-dir');
+      const fixtureDir = path.join(root, 'release-fixtures');
+      mkdirSync(fixtureDir, { recursive: true });
+
+      // A prerelease version, so a trailing -r<N> in the tag can only be the
+      // revision: the workflow refuses versions that end in -r<digits>.
+      const archive = buildArchive(root, 'isolated-tag', {
+        version: '0.30.8-alpha',
+      });
+      const archiveName = `qwen-code-${hostTarget}-bun-aot-preview.tar.gz`;
+      const archiveSha = hash(readFileSync(archive));
+      const servedArchive = path.join(fixtureDir, archiveName);
+      writeFileSync(servedArchive, readFileSync(archive));
+      put(
+        path.join(fixtureDir, 'SHA256SUMS'),
+        `${archiveSha}  ${archiveName}\n`,
+      );
+
+      const fakeBin = path.join(root, 'fake-curl-bin');
+      put(
+        path.join(fakeBin, 'curl'),
+        `#!/usr/bin/env sh
+set -eu
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    --connect-timeout|--max-time) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+printf '%s\\n' "$url" >> '${fixtureDir}/curl-calls.log'
+file=$(basename "$url")
+cp '${fixtureDir}'/"$file" "$out"
+`,
+        true,
+      );
+      const envWithFakeCurl = {
+        HOME: home,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+      };
+      const curlCallLog = path.join(fixtureDir, 'curl-calls.log');
+      const curlCalls = () =>
+        existsSync(curlCallLog)
+          ? readFileSync(curlCallLog, 'utf8').split('\n').filter(Boolean)
+          : [];
+
+      // Isolated tag without a revision suffix
+      const res1 = runInstaller(
+        ['--tag', 'bun-aot-preview-v0.30.8-alpha', '--dir', installDir],
+        envWithFakeCurl,
+      );
+      expect(res1.status, res1.stderr).toBe(0);
+      expect(
+        execFileSync(
+          path.join(installDir, 'qwen-code/bin/qwen'),
+          ['--version'],
+          { encoding: 'utf8' },
+        ).trim(),
+      ).toBe('0.30.8-alpha');
+
+      // -r2 is the revision, so the expected manifest version stays 0.30.8-alpha
+      const res2 = runInstaller(
+        ['--tag', 'bun-aot-preview-v0.30.8-alpha-r2', '--dir', installDir],
+        envWithFakeCurl,
+      );
+      expect(res2.status, res2.stderr).toBe(0);
+
+      // Version mismatch must fail closed
+      const mismatch = runInstaller(
+        ['--tag', 'bun-aot-preview-v0.30.8-r2', '--dir', installDir],
+        envWithFakeCurl,
+      );
+      expect(mismatch.status).not.toBe(0);
+      expect(mismatch.stderr).toContain('archive version mismatch');
+
+      // A nonzero exit alone would also be produced by a later download or
+      // manifest failure, so assert no fetch was attempted for any of them.
+      const callsBefore = curlCalls().length;
+      for (const badTag of [
+        'bun-aot-preview-v',
+        'bun-aot-preview-v1',
+        'bun-aot-preview-v0.30.8-r0',
+        'bun-aot-preview-v0.30.8-r01',
+        'bun-aot-preview-v0.30.8-r',
+        'bun-aot-preview-v0.30.8-alpha-r2-r3',
+        'v0.30.8/../evil',
+        '0.30.8',
+      ]) {
+        const bad = runInstaller(
+          ['--tag', badTag, '--dir', installDir],
+          envWithFakeCurl,
+        );
+        expect(bad.status, `expected ${badTag} to fail`).not.toBe(0);
+      }
+      expect(
+        curlCalls().length,
+        'malformed tags must be rejected before any download is attempted',
+      ).toBe(callsBefore);
+    });
+  },
+);
