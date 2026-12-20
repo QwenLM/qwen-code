@@ -1428,6 +1428,15 @@ button.livePendingSession:hover {
   color: var(--session-running-color, var(--agent-blue-500));
 }
 
+.sidebar.mobileOpen .sessionTreeToggle {
+  border-color: transparent;
+  background: transparent;
+}
+
+.sidebar.mobileOpen .sessionTreeToggle:active {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
 .sessionTreeCountBadgeDot {
   width: 5px;
   height: 5px;
