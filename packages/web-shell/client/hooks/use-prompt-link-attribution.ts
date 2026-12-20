@@ -35,6 +35,7 @@ export interface PromptLinkAttributionController {
     submittedText: string,
     current: PromptLinkSubmitTarget,
   ): PromptLinkSubmissionMeta | undefined;
+  restoreResolved(linkId: string | undefined): void;
 }
 
 function releasesDraftAttribution(
@@ -75,8 +76,25 @@ export function resolvePromptLinkAttribution(
 
 export function usePromptLinkAttribution(): PromptLinkAttributionController {
   const ref = useRef<PromptLinkDraftAttribution | null>(null);
+  const lastResolvedRef = useRef<{
+    attribution: PromptLinkDraftAttribution;
+    linkId: string;
+  } | null>(null);
 
   const arm = useCallback((attribution: PromptLinkDraftAttribution) => {
+    const previous = ref.current;
+    if (
+      previous &&
+      previous.linkId === attribution.linkId &&
+      previous.appliedText === attribution.appliedText &&
+      previous.sourceVersion === attribution.sourceVersion &&
+      previous.sessionId === attribution.sessionId &&
+      previous.cwd === attribution.cwd &&
+      previous.previousDraft !== undefined
+    ) {
+      ref.current = { ...attribution, previousDraft: previous.previousDraft };
+      return;
+    }
     ref.current = attribution;
   }, []);
 
@@ -93,19 +111,36 @@ export function usePromptLinkAttribution(): PromptLinkAttributionController {
 
   const resolve = useCallback(
     (submittedText: string, current: PromptLinkSubmitTarget) => {
+      const attribution = ref.current;
       const resolved = resolvePromptLinkAttribution(
-        ref.current,
+        attribution,
         submittedText,
         current,
       );
+      if (attribution) {
+        lastResolvedRef.current = resolved
+          ? { attribution, linkId: resolved.promptLinkId }
+          : null;
+      }
       ref.current = null;
       return resolved;
     },
     [],
   );
 
+  const restoreResolved = useCallback((linkId: string | undefined) => {
+    if (
+      linkId &&
+      ref.current === null &&
+      lastResolvedRef.current?.linkId === linkId
+    ) {
+      ref.current = lastResolvedRef.current.attribution;
+      lastResolvedRef.current = null;
+    }
+  }, []);
+
   return useMemo(
-    () => ({ arm, clear, reconcileDraftText, resolve }),
-    [arm, clear, reconcileDraftText, resolve],
+    () => ({ arm, clear, reconcileDraftText, resolve, restoreResolved }),
+    [arm, clear, reconcileDraftText, resolve, restoreResolved],
   );
 }

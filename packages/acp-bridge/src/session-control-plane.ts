@@ -16506,7 +16506,11 @@ export function createSessionControlPlane(
             sameMedia &&
             (existing.eventDetailMode ?? 'full') === eventDetailMode
           ) {
-            return { accepted: true, messageId: requestedMessageId };
+            return {
+              accepted: true,
+              messageId: requestedMessageId,
+              duplicate: true,
+            };
           }
           writeStderrLine(
             `[mid-turn] session=${JSON.stringify(entry.sessionId)} rejected id ${JSON.stringify(requestedMessageId)}: text, content or mode mismatch`,
@@ -16531,7 +16535,11 @@ export function createSessionControlPlane(
             sameMedia &&
             (promoted.eventDetailMode ?? 'full') === eventDetailMode
           ) {
-            return { accepted: true, messageId: requestedMessageId };
+            return {
+              accepted: true,
+              messageId: requestedMessageId,
+              duplicate: true,
+            };
           }
           writeStderrLine(
             `[mid-turn] session=${JSON.stringify(entry.sessionId)} rejected promoted id ${JSON.stringify(requestedMessageId)}: text, content or mode mismatch`,
@@ -16539,10 +16547,18 @@ export function createSessionControlPlane(
           return { accepted: false };
         }
         if (entry.settledMidTurnMessageIds.includes(requestedMessageId)) {
-          return { accepted: true, messageId: requestedMessageId };
+          return {
+            accepted: true,
+            messageId: requestedMessageId,
+            duplicate: true,
+          };
         }
         if (entry.promotedMidTurnMessageIds.includes(requestedMessageId)) {
-          return { accepted: true, messageId: requestedMessageId };
+          return {
+            accepted: true,
+            messageId: requestedMessageId,
+            duplicate: true,
+          };
         }
       }
       // Answer retries for daemon-owned ids before rejecting genuinely new

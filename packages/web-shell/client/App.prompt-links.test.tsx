@@ -105,11 +105,38 @@ describe('App tracked prompt-link attribution', () => {
     container = null;
   });
 
-  function mountAppWithTrackedLink() {
+  function mountAppWithTrackedLink(
+    options: { sessionId?: string | null } = {},
+  ) {
+    const linkSessionId =
+      options.sessionId === null
+        ? undefined
+        : (options.sessionId ?? 'session-1');
+    if (options.sessionId === null) {
+      const client = mockWorkspace.client as unknown as Record<string, unknown>;
+      const basePromptLinks = client.promptLinks as () => Record<
+        string,
+        unknown
+      >;
+      client.promptLinks = () => ({
+        ...basePromptLinks(),
+        get: vi.fn().mockResolvedValue({
+          link: {
+            id: linkId,
+            text: linkedPrompt,
+            workspaceId: 'ws-1',
+            createdAt: 1_700_000_000_000,
+            maxUses: 1,
+            createdBy: { kind: 'local' },
+            status: 'active',
+          },
+        }),
+      });
+    }
     const link: ParsedPromptLink = {
       kind: 'tracked',
       linkId,
-      sessionId: 'session-1',
+      sessionId: linkSessionId,
       workspaceId: 'ws-1',
     };
     const dismiss = vi.fn();
@@ -424,6 +451,79 @@ describe('App tracked prompt-link attribution', () => {
       expect.objectContaining({
         promptLinkId: linkId,
         promptLinkEdited: true,
+      }),
+    );
+  });
+
+  it('sends prompt-link attribution on a new chat first message before early commit clears the editor', async () => {
+    mockConnection.sessionId = undefined;
+    mountAppWithTrackedLink({ sessionId: null });
+    await confirmTrackedPromptDialog();
+    const commit = vi.fn(() => {
+      testState.prompt = '';
+      testState.latestChatEditorProps?.onInputTextChange?.('');
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        linkedPrompt,
+        undefined,
+        undefined,
+        commit,
+      );
+      await Promise.resolve();
+    });
+    await flush();
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(mockSessionActions.sendPrompt.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        promptLinkId: linkId,
+        promptLinkEdited: false,
+      }),
+    );
+  });
+
+  it('restores attribution when session creation fails and the original draft is restored', async () => {
+    mockConnection.sessionId = undefined;
+    mockSessionActions.createSession.mockRejectedValueOnce(
+      new Error('session creation failed'),
+    );
+    mountAppWithTrackedLink({ sessionId: null });
+    await confirmTrackedPromptDialog();
+    const commit = vi.fn(() => {
+      testState.prompt = '';
+      testState.latestChatEditorProps?.onInputTextChange?.('');
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        linkedPrompt,
+        undefined,
+        undefined,
+        commit,
+      );
+      await Promise.resolve();
+    });
+    await flush();
+    expect(testState.prompt).toBe(linkedPrompt);
+    mockSessionActions.sendPrompt.mockClear();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        linkedPrompt,
+        undefined,
+        undefined,
+        commit,
+      );
+      await Promise.resolve();
+    });
+    await flush();
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      linkedPrompt,
+      expect.objectContaining({
+        promptLinkId: linkId,
+        promptLinkEdited: false,
       }),
     );
   });

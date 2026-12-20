@@ -10483,7 +10483,7 @@ export function registerSessionRoutes(
             ...(mediaBlocks ? { content: mediaBlocks } : {}),
           },
         );
-        if (result.accepted && !alreadyRecordedMidTurn)
+        if (result.accepted && !alreadyRecordedMidTurn && !result.duplicate)
           recordPromptLinkSent(
             result.messageId,
             result.messageId ? `${sessionId}:${result.messageId}` : undefined,

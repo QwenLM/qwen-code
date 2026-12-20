@@ -631,6 +631,46 @@ describe('PromptLinkStore', () => {
     },
   );
 
+  it('does not mix raw event prompt ids into explicit composite dedup keys', async () => {
+    const { storagePath, store } = await makeStore();
+    const link = await store.create(
+      { text: 'Composite key collision link', maxUses: 2 },
+      ALICE,
+    );
+    const sessionId = 'S';
+    const record = (
+      target: PromptLinkStore,
+      promptId: string,
+      dedupKey: string,
+    ) =>
+      target.recordSent({
+        id: link.id,
+        actor: ALICE,
+        sessionId,
+        workspaceCwd: '/repo/a',
+        promptId,
+        dedupKey,
+        edited: false,
+      });
+
+    expect(
+      await record(store, `${sessionId}:m`, `${sessionId}:${sessionId}:m`),
+    ).toBe(true);
+    const reloaded = new PromptLinkStore({ storagePath });
+    expect(
+      await record(reloaded, `${sessionId}:m`, `${sessionId}:${sessionId}:m`),
+    ).toBe(true);
+    let stored = (await reloaded.list(ALICE)).find(
+      (item) => item.id === link.id,
+    );
+    expect(stored?.sentCount).toBe(1);
+
+    expect(await record(reloaded, 'm', `${sessionId}:m`)).toBe(true);
+    stored = (await reloaded.list(ALICE)).find((item) => item.id === link.id);
+    expect(stored?.sentCount).toBe(2);
+    expect(stored?.status).toBe('exhausted');
+  });
+
   it('scopes explicit dedup keys per session while keeping same-session retries idempotent', async () => {
     const { store } = await makeStore();
     const link = await store.create(

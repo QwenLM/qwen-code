@@ -22712,6 +22712,8 @@ export function App({
         let admitted = false;
         let admissionStarted = false;
         let earlyAllocatedSessionId: string | undefined;
+        const submissionIdempotencyKey = createPromptIdempotencyKey();
+        const link = promptLinkAttribution.resolve(promptText, admissionOwner);
         const earlyCommit = createEarlyPromptCommit({
           startedWithoutSession,
           deferred: deferComposerCommit,
@@ -22732,11 +22734,11 @@ export function App({
           getCurrentSessionId: () => connectionRef.current.sessionId,
           getCurrentSourceVersion: () => composerSourceVersionRef.current,
           getAllocatedSessionId: () => earlyAllocatedSessionId,
+          onRestored: () =>
+            promptLinkAttribution.restoreResolved(link?.promptLinkId),
         });
         const clearOnPromptStart =
           clearComposerOnPromptStart && !earlyCommit.committed;
-        const submissionIdempotencyKey = createPromptIdempotencyKey();
-        const link = promptLinkAttribution.resolve(promptText, admissionOwner);
         const releaseUnusedImages = () =>
           discardSubmittedPastedImages(promptImages);
         const attempt = (

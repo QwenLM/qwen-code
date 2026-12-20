@@ -74,7 +74,11 @@ function makeHarness(sharedPromptLinkStore?: PromptLinkStore) {
   mkdirSync(runtimeBaseDir, { recursive: true });
   const sessionId = randomUUID();
   const warn = vi.fn();
-  const midTurnMessages: Array<{ messageId: string; text: string }> = [];
+  const midTurnMessages: Array<{
+    messageId: string;
+    text: string;
+    originatorClientId?: string;
+  }> = [];
   const daemonLog = {
     debug: vi.fn(),
     info: vi.fn(),
@@ -97,16 +101,30 @@ function makeHarness(sharedPromptLinkStore?: PromptLinkStore) {
       throw new SessionNotFoundError(requestedId);
     }),
     getMidTurnMessages: vi.fn(() => ({
-      messages: [...midTurnMessages],
+      messages: midTurnMessages
+        .filter((item) => item.originatorClientId !== undefined)
+        .map(({ messageId, text }) => ({ messageId, text })),
       settledMessageIds: [],
       promotedMessageIds: [],
     })),
     enqueueMidTurnMessage: vi.fn(
-      (_id: string, text: string, _ctx?: unknown, messageId?: string) => {
+      (
+        _id: string,
+        text: string,
+        context?: { clientId?: string },
+        messageId?: string,
+      ) => {
         const resolvedId = messageId ?? 'mid-turn-1';
-        if (!midTurnMessages.some((item) => item.messageId === resolvedId)) {
-          midTurnMessages.push({ messageId: resolvedId, text });
+        if (midTurnMessages.some((item) => item.messageId === resolvedId)) {
+          return { accepted: true, messageId: resolvedId, duplicate: true };
         }
+        midTurnMessages.push({
+          messageId: resolvedId,
+          text,
+          ...(context?.clientId
+            ? { originatorClientId: context.clientId }
+            : {}),
+        });
         return { accepted: true, messageId: resolvedId };
       },
     ),
@@ -283,15 +301,12 @@ describe('session input-history write ordering', () => {
       { kind: 'local' },
     );
     const send = (promptLinkId: string) =>
-      request(app)
-        .post(`/session/${sessionId}/mid-turn-message`)
-        .set('X-Qwen-Client-Id', 'client-retry-1')
-        .send({
-          message: 'same mid-turn prompt',
-          messageId: 'msg-retry-link-1',
-          promptLinkId,
-          promptLinkEdited: false,
-        });
+      request(app).post(`/session/${sessionId}/mid-turn-message`).send({
+        message: 'same mid-turn prompt',
+        messageId: 'msg-retry-link-1',
+        promptLinkId,
+        promptLinkEdited: false,
+      });
 
     expect((await send(firstLink.id)).status).toBe(200);
     await vi.waitFor(async () => {

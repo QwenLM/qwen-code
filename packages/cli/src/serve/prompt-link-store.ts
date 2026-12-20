@@ -363,7 +363,15 @@ function isStoredEntry(value: unknown): value is StoredPromptLink {
 }
 
 function hydrateSentPromptIds(entry: StoredPromptLink): void {
-  const seen = new Set<string>(entry.sentPromptIds ?? []);
+  if (entry.sentPromptIds !== undefined) {
+    const unique = Array.from(new Set(entry.sentPromptIds));
+    entry.sentPromptIds =
+      unique.length > MAX_SENT_PROMPT_IDS_PER_LINK
+        ? unique.slice(unique.length - MAX_SENT_PROMPT_IDS_PER_LINK)
+        : unique;
+    return;
+  }
+  const seen = new Set<string>();
   for (const event of entry.events) {
     if (event.kind === 'sent' && typeof event.promptId === 'string') {
       seen.add(event.promptId);
