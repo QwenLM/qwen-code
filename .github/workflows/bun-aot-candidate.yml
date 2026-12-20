@@ -39,10 +39,11 @@ jobs:
           candidate_version=$(env -i HOME="$RUNNER_TEMP/clean home" PATH=/usr/bin:/bin "$cli" --version)
           echo "candidate --version: '$candidate_version', expected: '$expected_version'"
           [ "$candidate_version" = "$expected_version" ]
-          PATH=/usr/bin:/bin "$(command -v node)" "$GITHUB_WORKSPACE/scripts/startup-benchmark/installed-acp.mjs" --bin "$cli" --turns 20 > replay.jsonl
+          PATH=/usr/bin:/bin "$(command -v node)" "$GITHUB_WORKSPACE/scripts/startup-benchmark/installed-acp.mjs" --bin "$cli" --turns 20 --single-process | tee replay.jsonl
       - uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
         with:
           name: 'qwen-code-linux-x64-bun-aot-candidate'
           if-no-files-found: 'error'
           retention-days: 7
+          overwrite: true
           path: '${{ runner.temp }}/candidate/'

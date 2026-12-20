@@ -28,13 +28,17 @@ describe.skipIf(process.platform === 'win32')('installed-acp replay', () => {
   // Stands in for the installed CLI: answers ACP over stdio and asks the
   // harness's own model server for the reply, so the harness counts the
   // request and records the answer exactly as it does for a real candidate.
-  function stubAgent(stopReason) {
-    const bin = join(root, `acp-agent-${stopReason}.mjs`);
+  function stubAgent(stopReason, { stream = false } = {}) {
+    const bin = join(
+      root,
+      `acp-agent-${stopReason}-${stream ? 'sse' : 'json'}.mjs`,
+    );
     writeFileSync(
       bin,
       `#!/usr/bin/env node
 import { createInterface } from 'node:readline';
 const send = (row) => process.stdout.write(JSON.stringify(row) + '\\n');
+const stream = ${JSON.stringify(stream)};
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line);
   if (request.method === 'session/new') {
@@ -45,13 +49,24 @@ for await (const line of createInterface({ input: process.stdin })) {
       {
         method: 'POST',
         body: JSON.stringify({
+          stream,
           messages: [
             { role: 'user', content: request.params.prompt.at(-1).text },
           ],
         }),
       },
     );
-    const completion = await response.json();
+    let text = '';
+    if (stream) {
+      const sse = await response.text();
+      for (const line of sse.split('\\n')) {
+        if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
+        text += JSON.parse(line.slice(6)).choices[0].delta?.content ?? '';
+      }
+    } else {
+      const completion = await response.json();
+      text = completion.choices[0].message.content;
+    }
     send({
       jsonrpc: '2.0',
       method: 'session/update',
@@ -61,7 +76,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           sessionUpdate: 'agent_message_chunk',
           content: {
             type: 'text',
-            text: completion.choices[0].message.content,
+            text,
           },
         },
       },
@@ -81,10 +96,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     return bin;
   }
 
-  function replay(stopReason) {
+  function replay(stopReason, options) {
     const run = spawnSync(
       process.execPath,
-      [harness, '--bin', stubAgent(stopReason), '--turns', '1'],
+      [harness, '--bin', stubAgent(stopReason, options), '--turns', '1'],
       { encoding: 'utf8', timeout: 60_000 },
     );
     return {
@@ -99,6 +114,16 @@ for await (const line of createInterface({ input: process.stdin })) {
 
   it('records the reply and completion reason of each turn', () => {
     const run = replay('end_turn');
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.rows.find((row) => row.type === 'turn')).toMatchObject({
+      turn: 1,
+      reply: 'ACK_1',
+      stopReason: 'end_turn',
+    });
+  });
+
+  it('exercises the SSE streaming branch used by the installed CLI', () => {
+    const run = replay('end_turn', { stream: true });
     expect(run.status, run.stderr).toBe(0);
     expect(run.rows.find((row) => row.type === 'turn')).toMatchObject({
       turn: 1,

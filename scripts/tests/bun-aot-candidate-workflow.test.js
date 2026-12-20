@@ -20,8 +20,10 @@ it('only builds AOT candidates on a manual main dispatch with read-only permissi
   expect(workflow.permissions).toEqual({ contents: 'read' });
   expect(workflow.jobs.candidate.if).toBe("github.ref == 'refs/heads/main'");
   expect(steps.at(-1).uses).toMatch(/^actions\/upload-artifact@/);
+  expect(steps.at(-1).with.overwrite).toBe(true);
   expect(steps.at(-2).run).toContain('sha256sum -c SHA256SUMS');
   expect(steps.at(-2).run).toContain('installed-acp.mjs');
+  expect(steps.at(-2).run).toContain('--single-process | tee replay.jsonl');
 });
 
 it('uploads only a candidate that reports the built version', () => {
