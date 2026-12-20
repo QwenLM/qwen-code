@@ -988,6 +988,11 @@ export function PrDecisionConsole({
               )}
             {automationReports.map((report) => {
               const expanded = expandedReportIds.has(report.id);
+              const truncatedVerificationReport =
+                verificationWindowTruncated &&
+                !verification &&
+                report.source === 'bot_comment' &&
+                report.sandboxedVerification === true;
               const findingEntries = FINDING_ORDER.filter(
                 (sev) =>
                   typeof report.findings?.[sev] === 'number' &&
@@ -1002,7 +1007,12 @@ export function PrDecisionConsole({
                   <div className={styles.reportHeader}>
                     <div className={styles.pillRow}>
                       <span
-                        className={`${styles.pill} ${reportToneClass(report.status)}`}
+                        className={`${styles.pill} ${
+                          truncatedVerificationReport
+                            ? styles.pillNeutral
+                            : reportToneClass(report.status)
+                        }`}
+                        data-testid={`pr-automation-report-status-${report.id}`}
                       >
                         {report.isStale && report.headSha
                           ? t('prDecision.reports.staleCommit', {
@@ -1010,6 +1020,19 @@ export function PrDecisionConsole({
                             })
                           : t(`prDecision.reports.status.${report.status}`)}
                       </span>
+                      {truncatedVerificationReport && (
+                        <span
+                          className={`${styles.pill} ${styles.pillWarning}`}
+                          title={t(
+                            'prDecision.verification.windowTruncatedHint',
+                          )}
+                          data-testid={`pr-automation-report-window-truncated-${report.id}`}
+                        >
+                          <span>
+                            {t('prDecision.verification.windowTruncated')}
+                          </span>
+                        </span>
+                      )}
                       <strong>{report.name}</strong>
                       {report.verdict && (
                         <code className={styles.monoCode}>

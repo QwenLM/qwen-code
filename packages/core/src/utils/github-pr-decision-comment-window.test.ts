@@ -454,4 +454,202 @@ describe('PR decision comment window paging and truncation', () => {
     }
     expect(vi.mocked(execFile)).toHaveBeenCalledTimes(2);
   });
+
+  function makeFullPageComments(
+    startIndex: number,
+    count: number,
+    overrides?: Map<number, Record<string, unknown>>,
+  ): Array<Record<string, unknown>> {
+    return Array.from({ length: count }, (_, offset) => {
+      const idx = startIndex + offset;
+      const custom = overrides?.get(idx);
+      if (custom) return custom;
+      const iso = new Date(Date.UTC(2026, 11, 17, 0, 0, idx)).toISOString();
+      return makeHumanComment(`IC_full_${idx}`, iso);
+    });
+  }
+
+  function mockAdjacentFullPages(
+    totalCount: number,
+    overrides?: Map<number, Record<string, unknown>>,
+  ) {
+    const pageSize = 100;
+    const tailStart = totalCount - pageSize + 1;
+    mockExecOnce({
+      stdout: makeDecisionPayload({
+        totalCount,
+        pageInfo: {
+          hasPreviousPage: tailStart > 1,
+          startCursor: `CUR_${tailStart}`,
+        },
+        nodes: makeFullPageComments(tailStart, pageSize, overrides),
+      }),
+    });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              number: 42,
+              earlyComments: {
+                pageInfo: { hasNextPage: totalCount > pageSize },
+                nodes: makeFullPageComments(1, pageSize, overrides),
+              },
+            },
+          },
+        },
+      }),
+    });
+    let cursorStart = tailStart;
+    for (let page = 1; page <= DECISION_MIDDLE_COMMENTS_PAGE_MAX; page += 1) {
+      const pageEnd = cursorStart - 1;
+      if (pageEnd < 1) break;
+      const pageStart = Math.max(1, pageEnd - pageSize + 1);
+      const count = pageEnd - pageStart + 1;
+      mockExecOnce({
+        stdout: JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                number: 42,
+                comments: {
+                  pageInfo: {
+                    hasPreviousPage: pageStart > 1,
+                    startCursor: pageStart > 1 ? `CUR_${pageStart}` : null,
+                  },
+                  nodes: makeFullPageComments(pageStart, count, overrides),
+                },
+              },
+            },
+          },
+        }),
+      });
+      cursorStart = pageStart;
+    }
+  }
+
+  it('closes on adjacent full pages for 300 comments in 3 requests without re-fetching early comments', async () => {
+    const overrides = new Map<number, Record<string, unknown>>([
+      [
+        10,
+        makeVerifyComment(
+          'IC_full_10',
+          'passed:merge_ready',
+          '2026-12-17T00:00:10Z',
+        ),
+      ],
+      [
+        150,
+        makeVerifyComment(
+          'IC_full_150',
+          'failed:blocked',
+          '2026-12-17T00:02:30Z',
+        ),
+      ],
+    ]);
+    mockAdjacentFullPages(300, overrides);
+
+    const result = await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
+      env: { PATH: process.env['PATH'] },
+    });
+    expect(result.kind).toBe('ok');
+    if (result.kind === 'ok') {
+      expect(result.decision.verification?.commentId).toBe('IC_full_150');
+      expect(result.decision.verification?.status).toBe('failed');
+      expect(result.decision.verificationWindowTruncated).toBeUndefined();
+    }
+    expect(vi.mocked(execFile)).toHaveBeenCalledTimes(3);
+  });
+
+  it('closes without truncation at exactly 1,000 comments across 10 adjacent full pages', async () => {
+    const overrides = new Map<number, Record<string, unknown>>([
+      [
+        10,
+        makeVerifyComment(
+          'IC_full_10',
+          'passed:merge_ready',
+          '2026-12-17T00:00:10Z',
+        ),
+      ],
+      [
+        125,
+        makeVerifyComment(
+          'IC_full_125',
+          'failed:blocked',
+          '2026-12-17T00:02:05Z',
+        ),
+      ],
+    ]);
+    mockAdjacentFullPages(1000, overrides);
+
+    const result = await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
+      env: { PATH: process.env['PATH'] },
+    });
+    expect(result.kind).toBe('ok');
+    if (result.kind === 'ok') {
+      expect(result.decision.verification?.commentId).toBe('IC_full_125');
+      expect(result.decision.verification?.status).toBe('failed');
+      expect(result.decision.verificationWindowTruncated).toBeUndefined();
+    }
+    expect(vi.mocked(execFile)).toHaveBeenCalledTimes(10);
+  });
+
+  it('marks verificationWindowTruncated at 1,001 comments when 1 comment stays uncovered after the 10-page budget', async () => {
+    const overrides = new Map<number, Record<string, unknown>>([
+      [
+        10,
+        makeVerifyComment(
+          'IC_full_10',
+          'passed:merge_ready',
+          '2026-12-17T00:00:10Z',
+        ),
+      ],
+    ]);
+    mockAdjacentFullPages(1001, overrides);
+
+    const result = await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
+      env: { PATH: process.env['PATH'] },
+    });
+    expect(result.kind).toBe('ok');
+    if (result.kind === 'ok') {
+      expect(result.decision.verification?.commentId).toBe('IC_full_10');
+      expect(result.decision.verificationWindowTruncated).toBe(true);
+    }
+    expect(vi.mocked(execFile)).toHaveBeenCalledTimes(10);
+  });
+
+  it('does not treat a contradictory totalCount=0 with hasPreviousPage=true as closed', async () => {
+    mockExecOnce({
+      stdout: makeDecisionPayload({
+        totalCount: 0,
+        pageInfo: { hasPreviousPage: true, startCursor: 'CUR_BAD' },
+        nodes: [],
+      }),
+    });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              number: 42,
+              earlyComments: {
+                pageInfo: { hasNextPage: true },
+                nodes: [],
+              },
+            },
+          },
+        },
+      }),
+    });
+    mockExecOnce({ error: new Error('middle failed'), stdout: '' });
+
+    const result = await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
+      env: { PATH: process.env['PATH'] },
+    });
+    expect(result.kind).toBe('ok');
+    if (result.kind === 'ok') {
+      expect(result.decision.verificationWindowTruncated).toBe(true);
+    }
+    expect(vi.mocked(execFile)).toHaveBeenCalledTimes(3);
+  });
 });

@@ -184,12 +184,38 @@ describe('PrDecisionConsole verification window truncation guard', () => {
     ).not.toBeNull();
   });
 
-  it('shows the truncation notice even when no verification verdict was found in the sampled window', async () => {
-    const container = await mountConsole(
-      makeDecisionResponse({
-        verificationWindowTruncated: true,
-      }),
-    );
+  it('shows the truncation notice and downgrades only sandboxedVerification bot_comment reports when structured verification is absent', async () => {
+    const response = makeDecisionResponse({
+      verificationWindowTruncated: true,
+    });
+    response.automationReports = [
+      {
+        id: 'rule:qwen-triage-verify',
+        name: 'Sandboxed Verification',
+        source: 'bot_comment',
+        status: 'passed',
+        verdict: 'passed:merge_ready',
+        isStale: false,
+        sandboxedVerification: true,
+      },
+      {
+        id: 'check:ci-summary',
+        name: 'CI Summary',
+        source: 'check_run',
+        status: 'passed',
+        verdict: 'green',
+        isStale: false,
+      },
+      {
+        id: 'rule:triage-note',
+        name: 'Triage Bot',
+        source: 'bot_comment',
+        status: 'passed',
+        verdict: 'ready',
+        isStale: false,
+      },
+    ];
+    const container = await mountConsole(response);
 
     expect(
       container.querySelector('[data-testid="pr-decision-verification"]'),
@@ -198,6 +224,38 @@ describe('PrDecisionConsole verification window truncation guard', () => {
       '[data-testid="pr-decision-verification-window-truncated"]',
     );
     expect(notice?.textContent).toContain('Comment history was truncated');
+
+    // The sandboxedVerification bot_comment report must NOT render green.
+    const verifyReportStatus = container.querySelector(
+      '[data-testid="pr-automation-report-status-rule:qwen-triage-verify"]',
+    );
+    expect(verifyReportStatus?.className).not.toContain('pillSuccess');
+    expect(verifyReportStatus?.className).toContain('pillNeutral');
+    const verifyReportWarning = container.querySelector(
+      '[data-testid="pr-automation-report-window-truncated-rule:qwen-triage-verify"]',
+    );
+    expect(verifyReportWarning?.textContent).toContain('Possibly superseded');
+
+    // Unrelated automation reports keep their original green styling.
+    const checkReportStatus = container.querySelector(
+      '[data-testid="pr-automation-report-status-check:ci-summary"]',
+    );
+    expect(checkReportStatus?.className).toContain('pillSuccess');
+    expect(
+      container.querySelector(
+        '[data-testid="pr-automation-report-window-truncated-check:ci-summary"]',
+      ),
+    ).toBeNull();
+
+    const otherBotStatus = container.querySelector(
+      '[data-testid="pr-automation-report-status-rule:triage-note"]',
+    );
+    expect(otherBotStatus?.className).toContain('pillSuccess');
+    expect(
+      container.querySelector(
+        '[data-testid="pr-automation-report-window-truncated-rule:triage-note"]',
+      ),
+    ).toBeNull();
   });
 
   it('keeps the success tone and hides the truncation pill when the comment window is complete', async () => {

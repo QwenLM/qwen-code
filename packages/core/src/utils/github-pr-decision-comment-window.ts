@@ -14,7 +14,7 @@ export const DECISION_EARLY_COMMENTS_QUERY = `query($owner: String!, $repo: Stri
     pullRequest(number: $number) {
       number
       earlyComments: comments(first: ${DECISION_COMMENTS_WINDOW}) {
-        pageInfo { hasNextPage endCursor }
+        pageInfo { hasNextPage }
         nodes { id author { login } createdAt updatedAt body url }
       }
     }
@@ -235,19 +235,17 @@ export async function expandDecisionCommentWindow(
     return { stdout: initialStdout, truncated: true };
   }
 
+  const seenIds = new Set<string>(initial.nodeIds);
+  for (const id of earlyMeta.nodeIds) seenIds.add(id);
+  const hasPositiveTotalCount =
+    initial.totalCount !== undefined && initial.totalCount > 0;
   const overlapsInitial = hasAnyIntersection(
     earlyMeta.nodeIds,
     initial.nodeIds,
   );
-  const totalWithinTwoPages =
-    initial.totalCount !== undefined &&
-    initial.totalCount <= 2 * DECISION_COMMENTS_WINDOW &&
-    earlyMeta.nodeIds.size + initial.nodeIds.size >= initial.totalCount;
-  if (
-    overlapsInitial ||
-    earlyMeta.hasNextPage === false ||
-    totalWithinTwoPages
-  ) {
+  const coveredTotalCount =
+    hasPositiveTotalCount && seenIds.size >= initial.totalCount!;
+  if (overlapsInitial || earlyMeta.hasNextPage === false || coveredTotalCount) {
     return { stdout: mergedEarly, truncated: false };
   }
 
@@ -269,10 +267,14 @@ export async function expandDecisionCommentWindow(
     const pageData = extractMiddleCommentsPage(extra.stdout, prNumber);
     if (!pageData) break;
     middleNodes.push(...pageData.nodes);
-    if (
-      !pageData.hasPreviousPage ||
-      hasAnyIntersection(pageData.nodeIds, earlyMeta.nodeIds)
-    ) {
+    const overlapsEarly = hasAnyIntersection(
+      pageData.nodeIds,
+      earlyMeta.nodeIds,
+    );
+    for (const id of pageData.nodeIds) seenIds.add(id);
+    const reachedTotalCount =
+      hasPositiveTotalCount && seenIds.size >= initial.totalCount!;
+    if (!pageData.hasPreviousPage || overlapsEarly || reachedTotalCount) {
       closed = true;
       break;
     }
