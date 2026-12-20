@@ -619,8 +619,12 @@ public class JdbcManagedWorkspaceRegistry
             return null;
         }
         var row = rows.getFirst();
-        if (!"SSH_LOCAL".equals(String.valueOf(row.get("storage_kind")))) {
+        String storageKind = String.valueOf(row.get("storage_kind"));
+        if ("LOCAL".equals(storageKind)) {
             return "local";
+        }
+        if (!"SSH_LOCAL".equals(storageKind)) {
+            return null;
         }
         try {
             String nodeId = JSON.readTree(String.valueOf(row.get("registration_json")))
