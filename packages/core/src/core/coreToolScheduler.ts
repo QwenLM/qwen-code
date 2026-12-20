@@ -16,6 +16,10 @@ export {
   TOOL_DISCARDED_FOR_USER_MESSAGE,
 } from './tool-interruption.js';
 import {
+  recordRetryableToolError,
+  type RetryCauseClass,
+} from './retry-loop-counter.js';
+import {
   BRIDGE_REFUSAL_RETRY_LOOP_DIRECTIVE,
   INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE,
   RETRY_LOOP_STOP_DIRECTIVE,
@@ -3352,35 +3356,6 @@ export class CoreToolScheduler {
     }
   }
 
-  /**
-   * Increments the retry counter for a (tool, cause class) pair and prunes any
-   * other cause counters for the same tool, so a different failure cause on
-   * the same tool restarts the count rather than tripping the loop threshold.
-   * Differently-worded failures of the SAME cause accumulate toward one
-   * counter (#13073: the #12970 shape produced three message variants from one
-   * root cause, so per-message keying never reached the threshold). Shared by
-   * the Edit-rejection path (truncation / incomplete-args classes, kept apart
-   * so each appends its own directive) and the schema-validation failure path.
-   */
-  private recordRetryableToolError(
-    toolName: string,
-    causeClass:
-      | 'validation'
-      | 'truncation'
-      | 'incomplete-args'
-      | 'bridge-refusal',
-  ): number {
-    const errorKey = `${toolName}:${causeClass}`;
-    const count = (this.validationRetryCounts.get(errorKey) ?? 0) + 1;
-    for (const key of this.validationRetryCounts.keys()) {
-      if (key.startsWith(`${toolName}:`) && key !== errorKey) {
-        this.validationRetryCounts.delete(key);
-      }
-    }
-    this.validationRetryCounts.set(errorKey, count);
-    return count;
-  }
-
   private async _schedule(
     request: ToolCallRequestInfo | ToolCallRequestInfo[],
     signal: AbortSignal,
@@ -3464,11 +3439,7 @@ export class CoreToolScheduler {
       const retryErrorsRecordedInBatch = new Map<string, number>();
       const recordBatchRetryableToolError = (
         toolName: string,
-        causeClass:
-          | 'validation'
-          | 'truncation'
-          | 'incomplete-args'
-          | 'bridge-refusal',
+        causeClass: RetryCauseClass,
       ): number => {
         const key = `${toolName}:${causeClass}`;
         const existingCount = retryErrorsRecordedInBatch.get(key);
@@ -3488,7 +3459,11 @@ export class CoreToolScheduler {
           this.validationRetryCounts.set(key, existingCount);
           return existingCount;
         }
-        const count = this.recordRetryableToolError(toolName, causeClass);
+        const count = recordRetryableToolError(
+          this.validationRetryCounts,
+          toolName,
+          causeClass,
+        );
         retryErrorsRecordedInBatch.set(key, count);
         return count;
       };
