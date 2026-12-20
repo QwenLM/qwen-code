@@ -150,7 +150,7 @@ helper 返回最新页与实时流续传所需的覆盖序列号。
 - **独立 Shell 行不归入模型请求。** 已完成的 `user_shell` 行在 Session 空闲时
   执行，因此不带 request index，也不继承上一轮模型请求的折叠组；首条真实提问
   之前的独立 Shell 命令由第一个真实回合接管，不会在其前面多出一个不完整回合
-  （partial turn）。
+  （partial turn）；仅含 Shell 命令的历史也不会标成不完整回合（不显示「接上文」）。
 - **纯附件提问仍然开启轮次。** 只要存在 image/resource 块，服务端就把规范化
   后的原始 input 存为 `attributes.inputAttachments`，TS 投影器把该数组原样
   当作 prompt——因此仅图片或仅文件的提问不带任何文本块。对没有文本块的

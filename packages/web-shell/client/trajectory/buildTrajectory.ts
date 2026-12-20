@@ -173,6 +173,7 @@ export function buildTrajectory(
     recordId: string | undefined,
   ) => {
     const active = turn ?? openTurn(true);
+    if (leadingShellOnly && turn) turn.partial = true;
     leadingShellOnly = false;
     const subagentId =
       timing.subagentId ?? subagentIdFromPromptId(timing.promptId);
@@ -329,10 +330,11 @@ export function buildTrajectory(
       return;
     }
     const hadTurn = turn !== undefined;
-    const active = turn ?? openTurn(true);
+    const active = turn ?? openTurn(!standaloneShell);
     if (standaloneShell) {
       if (!hadTurn) leadingShellOnly = true;
     } else {
+      if (leadingShellOnly && turn) turn.partial = true;
       leadingShellOnly = false;
     }
     const base = {
@@ -394,6 +396,7 @@ export function buildTrajectory(
         : undefined;
     if (!phaseTimings && traceId === undefined) return;
     const active = turn ?? openTurn(true);
+    if (leadingShellOnly && turn) turn.partial = true;
     leadingShellOnly = false;
     if (traceId !== undefined) {
       active.traceId = traceId;

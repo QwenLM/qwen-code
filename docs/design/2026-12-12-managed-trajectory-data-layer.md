@@ -174,7 +174,9 @@ sequence the live stream resumes after.
   `user_shell` row runs while the Session is idle, so it carries no request
   index and does not inherit the previous model round's collapse group; a
   leading shell command before the first prompt is adopted by the first real
-  turn instead of creating an extra partial turn before it.
+  turn instead of creating an extra partial turn before it, while a history
+  containing only shell commands is not marked partial (no continued-turn
+  label).
 - **Attachment-only prompts still open their turn.** When any image/resource
   block is present, the server stores the raw normalized input as
   `attributes.inputAttachments` and the TS projector hands that array over

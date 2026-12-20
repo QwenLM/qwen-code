@@ -635,6 +635,27 @@ describe('buildTrajectory', () => {
       ]);
       expect(turns[0]?.rowKeys).toEqual(rows.map((row) => row.key));
     });
+
+    it('does not mark a shell-only turn as partial', () => {
+      const { turns, rows } = buildTrajectory([
+        block(userShellBlock({ id: 'shell-only', segmentId: 'cmd-only' })),
+      ]);
+
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({ index: 1, partial: false });
+      expect(turns[0]?.userRowKey).toBeUndefined();
+      expect(rows.map((row) => row.kind)).toEqual(['other']);
+    });
+
+    it('marks a shell-first turn partial when a request arrives without a prompt', () => {
+      const { turns } = buildTrajectory([
+        block(userShellBlock({ id: 'shell-mid', segmentId: 'cmd-mid' })),
+        requestTiming(),
+      ]);
+
+      expect(turns).toHaveLength(1);
+      expect(turns[0]?.partial).toBe(true);
+    });
   });
 
   describe('row identity', () => {
