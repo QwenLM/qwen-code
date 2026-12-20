@@ -586,5 +586,29 @@ describe('session-pr-merge-route', () => {
         commitMessage: '',
       }),
     );
+
+    const rebaseNonEmpty = await request(app)
+      .post(
+        `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/42/merge`,
+      )
+      .send({
+        method: 'rebase',
+        expectedHeadSha: headSha,
+        commitMessage: 'Not allowed for rebase',
+      });
+    expect(rebaseNonEmpty.status).toBe(400);
+    expect(rebaseNonEmpty.body.code).toBe('invalid_pr_action');
+
+    const rebaseAutoNonEmpty = await request(app)
+      .post(
+        `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/42/auto-merge`,
+      )
+      .send({
+        method: 'rebase',
+        expectedHeadSha: headSha,
+        commitMessage: 'Not allowed for rebase',
+      });
+    expect(rebaseAutoNonEmpty.status).toBe(400);
+    expect(rebaseAutoNonEmpty.body.code).toBe('invalid_pr_action');
   });
 });

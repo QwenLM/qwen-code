@@ -163,6 +163,64 @@ describe('WorkspaceDaemonClient session PR merge & auto-merge', () => {
         .workspaceById('ws-1')
         .getSessionPrMergeInfo('s-1', 42),
     ).rejects.toThrow(/invalid PR merge-info response/i);
+
+    // Exact length boundaries and valid surrogate-pair emoji are accepted.
+    const boundaryOk = recordingFetch(() =>
+      jsonResponse(200, {
+        state: 'open',
+        isDraft: false,
+        allowedMergeMethods: ['squash'],
+        autoMergeAllowed: true,
+        autoMergeRequest: null,
+        defaultCommitMessages: {
+          squash: {
+            title: `${'t'.repeat(254)}🚀`,
+            message: `${'m'.repeat(3998)}🚀`,
+          },
+        },
+      }),
+    );
+    const boundaryInfo = await new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: boundaryOk.fetch,
+    })
+      .workspaceById('ws-1')
+      .getSessionPrMergeInfo('s-1', 42);
+    expect(boundaryInfo.defaultCommitMessages?.squash?.title?.length).toBe(256);
+    expect(boundaryInfo.defaultCommitMessages?.squash?.message?.length).toBe(
+      4000,
+    );
+
+    // Oversized title/message and bidi/C1/BOM/lone-surrogate payloads are rejected.
+    const invalidDefaultCases = [
+      { title: 't'.repeat(257), message: 'ok' },
+      { title: 'ok', message: 'm'.repeat(4001) },
+      { title: 'bad\u202Etitle', message: 'ok' },
+      { title: 'ok', message: 'bad\u202Emessage' },
+      { title: 'bad\u0085title', message: 'ok' },
+      { title: 'ok', message: 'bad\u0085message' },
+      { title: '\uFEFFtitle', message: 'ok' },
+      { title: 'ok', message: '\uFEFFmessage' },
+      { title: 'bad\uD800title', message: 'ok' },
+      { title: 'ok', message: 'bad\uD800message' },
+    ];
+    for (const invalidSquash of invalidDefaultCases) {
+      const rejected = recordingFetch(() =>
+        jsonResponse(200, {
+          state: 'open',
+          isDraft: false,
+          allowedMergeMethods: ['squash'],
+          autoMergeAllowed: true,
+          autoMergeRequest: null,
+          defaultCommitMessages: { squash: invalidSquash },
+        }),
+      );
+      await expect(
+        new DaemonClient({ baseUrl: 'http://daemon', fetch: rejected.fetch })
+          .workspaceById('ws-1')
+          .getSessionPrMergeInfo('s-1', 42),
+      ).rejects.toThrow(/invalid PR merge-info response/i);
+    }
   });
 
   it('mergeSessionPr POSTs method + expectedHeadSha and validates returned PR', async () => {

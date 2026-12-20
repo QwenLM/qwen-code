@@ -612,6 +612,16 @@ describe('workspace-github-pr-actions route', () => {
       }),
     );
 
+    const badRebaseMessage = await request(app)
+      .post(`${base}/auto-merge`)
+      .send({
+        method: 'rebase',
+        expectedHeadSha: HEAD,
+        commitMessage: 'Custom message not allowed on rebase',
+      });
+    expect(badRebaseMessage.status).toBe(400);
+    expect(badRebaseMessage.body.code).toBe('invalid_pr_action');
+
     const disabled = await request(app)
       .post(`${base}/auto-merge/disable`)
       .send({});

@@ -682,8 +682,18 @@ describe('github-pr-merge', () => {
     const queryArg = (vi.mocked(execFile).mock.calls[0]?.[1] as string[]).find(
       (arg) => arg.startsWith('query='),
     );
-    expect(queryArg).toContain('viewerMergeHeadlineText(mergeType: SQUASH)');
-    expect(queryArg).toContain('viewerMergeBodyText(mergeType: MERGE)');
+    expect(queryArg).toContain(
+      'squashMergeHeadline: viewerMergeHeadlineText(mergeType: SQUASH)',
+    );
+    expect(queryArg).toContain(
+      'squashMergeBody: viewerMergeBodyText(mergeType: SQUASH)',
+    );
+    expect(queryArg).toContain(
+      'mergeCommitHeadline: viewerMergeHeadlineText(mergeType: MERGE)',
+    );
+    expect(queryArg).toContain(
+      'mergeCommitBody: viewerMergeBodyText(mergeType: MERGE)',
+    );
 
     mockExecOnce({
       stdout: makeMergeInfoGraphqlPayload({

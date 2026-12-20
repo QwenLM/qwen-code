@@ -472,12 +472,31 @@ function isDaemonSessionPrAutoMergeRequest(
 const MAX_SESSION_PR_MERGE_DEFAULT_TITLE_LENGTH = 256;
 const MAX_SESSION_PR_MERGE_DEFAULT_MESSAGE_LENGTH = 4000;
 
-function hasDisallowedMultilineControlCharacter(value: string): boolean {
+function isDisallowedDefaultTextCodePoint(
+  code: number,
+  allowMultilineWhitespace: boolean,
+): boolean {
+  if (allowMultilineWhitespace && (code === 9 || code === 10 || code === 13)) {
+    return false;
+  }
+  if (code <= 31 || (code >= 127 && code <= 159)) return true;
+  if (code >= 0x200b && code <= 0x200f) return true;
+  if (code >= 0x202a && code <= 0x202e) return true;
+  if (code >= 0x2066 && code <= 0x2069) return true;
+  if (code === 0xfeff) return true;
+  return code >= 0xd800 && code <= 0xdfff;
+}
+
+function hasDisallowedDefaultTextCharacter(
+  value: string,
+  allowMultilineWhitespace: boolean,
+): boolean {
   for (const ch of value) {
-    const code = ch.charCodeAt(0);
     if (
-      (code <= 31 && code !== 9 && code !== 10 && code !== 13) ||
-      code === 127
+      isDisallowedDefaultTextCodePoint(
+        ch.codePointAt(0) ?? 0,
+        allowMultilineWhitespace,
+      )
     ) {
       return true;
     }
@@ -496,11 +515,11 @@ function isDaemonSessionPrMergeCommitDefault(
     (v['title'] === undefined ||
       (typeof v['title'] === 'string' &&
         v['title'].length <= MAX_SESSION_PR_MERGE_DEFAULT_TITLE_LENGTH &&
-        !hasControlCharacter(v['title']))) &&
+        !hasDisallowedDefaultTextCharacter(v['title'], false))) &&
     (v['message'] === undefined ||
       (typeof v['message'] === 'string' &&
         v['message'].length <= MAX_SESSION_PR_MERGE_DEFAULT_MESSAGE_LENGTH &&
-        !hasDisallowedMultilineControlCharacter(v['message']))) &&
+        !hasDisallowedDefaultTextCharacter(v['message'], true))) &&
     (v['messageTruncated'] === undefined ||
       typeof v['messageTruncated'] === 'boolean')
   );

@@ -470,6 +470,164 @@ describe('MergePrDialog', () => {
         commitMessage: 'Short clean summary',
       },
     );
+
+    // 4) Reverting an edit on a truncated preview restores the hint, omits commitMessage,
+    //    and restores method-switch sync for both Merge now and Enable auto-merge, while
+    //    explicitly clearing the truncated preview still sends commitMessage: ''.
+    const truncatedPreview = 'x'.repeat(4000);
+    const truncatedWithMergeDefault = {
+      squash: {
+        title: 'feat: huge PR (#42)',
+        message: truncatedPreview,
+        messageTruncated: true,
+      },
+      merge: {
+        title: 'Merge pull request #42 from wenshao/feat/pr-merge',
+        message: 'Short merge commit description',
+      },
+    };
+
+    for (const actionKind of ['merge', 'auto_merge'] as const) {
+      const submitSelector =
+        actionKind === 'merge'
+          ? '[data-web-shell-merge-pr-submit]'
+          : '[data-web-shell-merge-pr-enable-auto]';
+
+      // Direct submit after edit -> revert to truncated preview.
+      const revertDirect = renderDialog({
+        mergeInfo: makeMergeInfo({
+          mergeStateStatus: actionKind === 'merge' ? 'clean' : 'blocked',
+          defaultCommitMessages: truncatedWithMergeDefault,
+        }),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const msgDirect =
+        revertDirect.portalRoot.querySelector<HTMLTextAreaElement>(
+          '[data-web-shell-merge-commit-message]',
+        )!;
+      act(() => {
+        setInputValue(msgDirect, truncatedPreview.slice(0, -1));
+      });
+      expect(
+        revertDirect.portalRoot.querySelector(
+          '[data-web-shell-merge-commit-message-truncated]',
+        ),
+      ).toBeNull();
+      act(() => {
+        setInputValue(msgDirect, truncatedPreview);
+      });
+      expect(
+        revertDirect.portalRoot.querySelector(
+          '[data-web-shell-merge-commit-message-truncated]',
+        ),
+      ).not.toBeNull();
+      await act(async () => {
+        revertDirect.portalRoot
+          .querySelector<HTMLButtonElement>(submitSelector)!
+          .click();
+        await Promise.resolve();
+      });
+      const directSpy =
+        actionKind === 'merge'
+          ? revertDirect.handlers.merge
+          : revertDirect.handlers.enableAutoMerge;
+      expect(directSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ number: 42 }),
+        { method: 'squash', expectedHeadSha: headSha },
+      );
+
+      // Switch to Merge commit after edit -> revert to truncated Squash preview.
+      const revertSwitch = renderDialog({
+        mergeInfo: makeMergeInfo({
+          mergeStateStatus: actionKind === 'merge' ? 'clean' : 'blocked',
+          defaultCommitMessages: truncatedWithMergeDefault,
+        }),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const titleSwitch =
+        revertSwitch.portalRoot.querySelector<HTMLInputElement>(
+          '[data-web-shell-merge-commit-title]',
+        )!;
+      const msgSwitch =
+        revertSwitch.portalRoot.querySelector<HTMLTextAreaElement>(
+          '[data-web-shell-merge-commit-message]',
+        )!;
+      act(() => {
+        setInputValue(msgSwitch, truncatedPreview.slice(0, -1));
+        setInputValue(msgSwitch, truncatedPreview);
+      });
+      act(() => {
+        revertSwitch.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-merge-method="merge"]',
+          )!
+          .click();
+      });
+      expect(titleSwitch.value).toBe(
+        'Merge pull request #42 from wenshao/feat/pr-merge',
+      );
+      expect(msgSwitch.value).toBe('Short merge commit description');
+      expect(
+        revertSwitch.portalRoot.querySelector(
+          '[data-web-shell-merge-commit-message-truncated]',
+        ),
+      ).toBeNull();
+      await act(async () => {
+        revertSwitch.portalRoot
+          .querySelector<HTMLButtonElement>(submitSelector)!
+          .click();
+        await Promise.resolve();
+      });
+      const switchSpy =
+        actionKind === 'merge'
+          ? revertSwitch.handlers.merge
+          : revertSwitch.handlers.enableAutoMerge;
+      expect(switchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ number: 42 }),
+        { method: 'merge', expectedHeadSha: headSha },
+      );
+    }
+
+    // Explicitly clearing a truncated preview still sends commitMessage: ''.
+    const truncatedClear = renderDialog({
+      mergeInfo: makeMergeInfo({
+        defaultCommitMessages: truncatedWithMergeDefault,
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      setInputValue(
+        truncatedClear.portalRoot.querySelector<HTMLTextAreaElement>(
+          '[data-web-shell-merge-commit-message]',
+        )!,
+        '',
+      );
+    });
+    expect(
+      truncatedClear.portalRoot.querySelector(
+        '[data-web-shell-merge-commit-message-truncated]',
+      ),
+    ).toBeNull();
+    await act(async () => {
+      truncatedClear.portalRoot
+        .querySelector<HTMLButtonElement>('[data-web-shell-merge-pr-submit]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(truncatedClear.handlers.merge).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 42 }),
+      {
+        method: 'squash',
+        expectedHeadSha: headSha,
+        commitMessage: '',
+      },
+    );
   });
 
   it('disables merge and auto-merge on draft or conflicting PRs and preserves input across parent re-renders', async () => {

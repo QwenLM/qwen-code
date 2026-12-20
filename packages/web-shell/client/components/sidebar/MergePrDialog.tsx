@@ -249,11 +249,7 @@ export function MergePrDialog({
 
   let commitMessageOverride: string | undefined;
   if (messageEdited) {
-    if (
-      activeDefaults.hasDefault &&
-      !activeDefaults.messageTruncated &&
-      trimmedMessage === defaultMessageTrimmed
-    ) {
+    if (activeDefaults.hasDefault && trimmedMessage === defaultMessageTrimmed) {
       commitMessageOverride = undefined;
     } else if (trimmedMessage.length > 0) {
       commitMessageOverride = trimmedMessage;
@@ -634,7 +630,6 @@ export function MergePrDialog({
                       setCommitMessage(nextValue);
                       setMessageEdited(
                         !activeDefaults.hasDefault ||
-                          activeDefaults.messageTruncated ||
                           nextValue.trim() !== defaultMessageTrimmed,
                       );
                     }}
