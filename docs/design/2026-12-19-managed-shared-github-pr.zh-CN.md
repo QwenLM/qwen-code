@@ -13,21 +13,54 @@ Daemon（`qwen serve`）已经基于 `packages/core/src/utils/github-prs.ts`、`
 - PR 写操作（`merge`、`auto-merge`、`update-branch`、`dismiss`）、`workspace/setup-github` 与 `/autofix-pr` watch 均不在 Slice 1+2 范围内。
 - 将 `pr-watch-evaluator.ts` 下沉至 `packages/core` 并统一 Daemon 与 Managed 的 PR Watch 状态机及 8 种转换词表，归入 Slice 3。
 
-## 2. 共享与分叉边界
+## 2. 总体架构与共享/分叉边界
 
-| 层次                 | 共享实现                                                                                                                                                                                                                        | 显式分叉点                                                                                                                                                                                                                                                                                                                                        |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **GitHub / PR 引擎** | `packages/core/src/utils/github-prs.ts`、`packages/core/src/tools/shell-pr-binding.ts`、`packages/core/src/services/session-pr-service.ts`，运行于 Node 执行面（`managed-runtime-bootstrap` worker 与 `ManagedToolExecutor`）。 | 无分叉——Java 控制面不重写任何 `gh` CLI 调用或 GraphQL 解析。                                                                                                                                                                                                                                                                                      |
-| **持久化模型**       | 与 Daemon 同形的 JSON 结构（`SessionPrInfo` / `WebShellSessionPr`）。                                                                                                                                                           | Daemon 写本地 `chats/<sid>.pr.json`；Managed 落控制面 SQL（`ma_session_record` + `ma_resource`，零表结构迁移），保障多实例一致性。                                                                                                                                                                                                                |
-| **凭据与安全边界**   | 相同的 `env` 注入接口传入 `github-prs.ts`。                                                                                                                                                                                     | 远端多租户 Managed **严格仅认显式 token**（工作区显式凭据优先，其次回退到同工作区绑定的活跃 GitHub Channel 凭据），并隔离 `GH_CONFIG_DIR` 防止宿主机 `gh` 跨租户泄露；本地 `qwen serve --managed` 显式开启 `qwen.managed-agent.runtime-broker.local-github-auth-enabled=true`（非 `local-process` provisioner 时启动即拒）以允许回退宿主机 `gh`。 |
-| **Web Shell UI**     | `SessionPrBadge`、`BindSessionPrDialog`、`GitHubPrsDialog`、`GitHubPrDetailView`。                                                                                                                                              | 为 `BindSessionPrDialog` 和 `GitHubPrsDialog` 增加薄可选 `adapter` 属性；Daemon 默认沿用 `useWorkspace()`，行为零变化。                                                                                                                                                                                                                           |
+```mermaid
+flowchart TB
+  subgraph UI["Web Shell（共享 daemon-free UI）"]
+    MC["Managed 宿主<br/>ManagedSessionsPage + ManagedGitHubPrsDialog"]
+    DC["Daemon 容器<br/>useWorkspace + PR 写操作/决策槽位"]
+    SC["共享 Daemon-Free 组件<br/>SessionPrBadge, BindSessionPrDialogContent,<br/>GitHubPrsDialogContent, GitHubPrDetailViewContent"]
+    MC --> SC
+    DC --> SC
+  end
+
+  subgraph CP["Java 控制面（薄账本与鉴权）"]
+    API["WebShell PR 与凭据路由<br/>bind / unbind / refresh / list / resolve / files / credentials"]
+    SVC["ManagedGitHubPrService<br/>三级凭据解析：<br/>1. 工作区显式 Token -> 2. 活跃 GitHub Channel Token -> 3. 仅本地宿主机 gh<br/>远端无凭据：HTTP 409 fail-closed"]
+    CH["ManagedChannelService<br/>GitHub Channel 注册时同步凭据"]
+    DB[("零迁移 SQL<br/>ma_session_record + ma_resource（PR 绑定）<br/>ma_extension_settings（AES-GCM 加密凭据）")]
+    API --> SVC
+    SVC --> DB
+    CH --> DB
+  end
+
+  subgraph EXEC["Node 执行面（直接复用 packages/core）"]
+    WFS["本地 / SSH WorkspaceFileStore<br/>managed-runtime-bootstrap probe.github<br/>-> managed-workspace-github（隔离 GH_CONFIG_DIR）"]
+    TOOL["ManagedToolExecutor + Hosted Harness<br/>broker 路径与 v3 publication acceptShell"]
+    CORE["共享 packages/core 引擎<br/>github-prs.ts + shell-pr-binding.ts -> gh CLI"]
+    WFS --> CORE
+    TOOL --> CORE
+  end
+
+  MC -->|"WebShell REST + defaultCwdRelative"| API
+  SVC -->|"通过 stdin JSON 执行读/刷新"| WFS
+  TOOL -->|"gh pr create -> createdPrs -> POST .../prs:record"| DB
+```
+
+| 层次                 | 共享实现                                                                                                                                                                                                                        | 显式分叉点                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GitHub / PR 引擎** | `packages/core/src/utils/github-prs.ts`、`packages/core/src/tools/shell-pr-binding.ts`、`packages/core/src/services/session-pr-service.ts`，运行于 Node 执行面（`managed-runtime-bootstrap` worker 与 `ManagedToolExecutor`）。 | 无分叉——Java 控制面不重写任何 `gh` CLI 调用或 GraphQL 解析。                                                                                                                                                                                                                                                                                                  |
+| **持久化模型**       | 与 Daemon 同形的 JSON 结构（`SessionPrInfo` / `WebShellSessionPr`）。                                                                                                                                                           | Daemon 写本地 `chats/<sid>.pr.json`；Managed 落控制面 SQL（`ma_session_record` + `ma_resource`，零表结构迁移），保障多实例一致性。                                                                                                                                                                                                                            |
+| **凭据与安全边界**   | 相同的 `env` 注入接口传入 `github-prs.ts`。                                                                                                                                                                                     | 远端多租户 Managed **严格仅认显式 token**（工作区显式凭据优先，其次回退到同工作区在渠道注册时同步的活跃 GitHub Channel 凭据），并隔离 `GH_CONFIG_DIR` 防止宿主机 `gh` 跨租户泄露；本地 `qwen serve --managed` 显式开启 `qwen.managed-agent.runtime-broker.local-github-auth-enabled=true`（非 `local-process` provisioner 时启动即拒）以允许回退宿主机 `gh`。 |
+| **Web Shell UI**     | `SessionPrBadge`、`BindSessionPrDialogContent`、`GitHubPrsDialogContent`、`GitHubPrDetailViewContent`。                                                                                                                         | 拆分为 daemon-free `*Content.tsx` 模块（adapter 与 render-slot 驱动，供 Managed 导入以确保 `managed-host` bundle 不含 `daemon-react-sdk`）与薄 Daemon 容器封装（`BindSessionPrDialog`、`GitHubPrsDialog`、`GitHubPrDetailView`），Daemon 默认继续接线 `useWorkspace()`、行动作与决策面板，行为零回归。                                                        |
 
 ## 3. 凭据解析优先级与隔离策略
 
 每次工作区 GitHub 操作均由 `ManagedGitHubPrService` 按严格顺序解析凭据：
 
 1. **工作区显式 GitHub Token（最高优先）**：使用 `SecretProtector`（`AesGcmSecretProtector`）加密存入 `ma_extension_settings` 保留命名空间 `extension_id = "__qwen_workspace_github__"`（取最新 `settings_revision`）。API 永不返回明文 token，状态接口仅返回 `{ configured, source, host, localGhFallbackEnabled }`。
-2. **同工作区 GitHub Channel Token 回退**：若工作区未配置显式 token，则查询同 `(tenant_id, workspace_id)` 下 `platform = 'github'` 且 `state <> 'disconnected'` 的 `ma_channel_instance`，并在 `ma_extension_settings` 的保留命名空间 `extension_id = "__qwen_channel_github__:" + channelId` 读取其加密 token。
+2. **同工作区 GitHub Channel Token 回退**：GitHub Channel 通过 `ManagedChannelControlPlane.register` 注册时携带 `{ token, host }` 凭据，`ManagedChannelService` 以 best-effort 方式将其加密存入 `ma_extension_settings` 保留命名空间 `extension_id = "__qwen_channel_github__:" + channelId`。若工作区未配置显式 token，`ManagedGitHubPrService` 查询同 `(tenant_id, workspace_id)` 下 `platform = 'github'` 且 `state <> 'disconnected'` 的 `ma_channel_instance` 并解析其加密 token。
 3. **宿主机 `gh` 回退（仅本地 Managed 模式）**：仅当 `qwen.managed-agent.runtime-broker.local-github-auth-enabled=true` 时允许。`ManagedAgentProperties` 启动校验强制要求仅在 `local-process` 且未启用外部/SSH provisioner 时才允许开启该开关。
 
 显式 token 执行（`mode: "token"`）时，Node worker 仅向 `gh` 注入 `GH_TOKEN`（及可选 `GH_HOST`）并指定隔离的不存在 `GH_CONFIG_DIR` 路径，彻底杜绝 `gh` 回读宿主机 `~/.config/gh/hosts.yml`。Token 仅经 stdin JSON 传给短生命周期 worker，绝不出现在命令行参数、日志或错误文本中（报错返回前会先对 token 脱敏）。
@@ -60,7 +93,7 @@ Daemon（`qwen serve`）已经基于 `packages/core/src/utils/github-prs.ts`、`
 - `packages/core/src/tools/shell-pr-binding.ts` 新增可选回调 `onPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void`（Daemon 默认行为不变）。
 - `packages/core/src/tools/shell.ts` 将 `ShellToolInvocation.execute` 单次执行选项中的 `onSessionPrCreated` 透传给 `bindGhPrCreateOutcomes`。
 - `ManagedToolExecutor` 为每次 shell 调用传入收集回调，将已校验的新建 PR 放入 `ManagedToolResultPayload.createdPrs`（及 v3 `ToolResultEnvelope.createdPrs`，不进入模型侧 `managedToolDigest`）。
-- `hosted-workspace-tool-turn.ts` 使用现有 writer 凭据 best-effort 调用 `POST /internal/managed-session-store/v1/sessions/{sessionId}/prs:record`，落库至 `JdbcManagedSessionPrStore`。
+- `hosted-workspace-tool-turn.ts` 在 v2 broker 路径与 v3 publication `acceptShell` 路径上均使用现有 writer 凭据 best-effort 调用 `POST /internal/managed-session-store/v1/sessions/{sessionId}/prs:record`，落库至 `JdbcManagedSessionPrStore`。
 
 ## 6. 控制面 API 清单
 
@@ -80,10 +113,10 @@ Daemon（`qwen serve`）已经基于 `packages/core/src/utils/github-prs.ts`、`
 
 ## 7. Web Shell UI 复用
 
-- `BindSessionPrDialog`：新增可选 `adapter?: SessionPrBindAdapter`（默认回退 `useWorkspace()`），Managed 侧注入基于 `JavaManagedAgentClient` 的薄适配层。
-- `GitHubPrsDialog`：新增可选 `adapter?: GitHubPrsAdapter`（默认回退 `useWorkspace()`），Managed 侧注入只读适配层（隐藏创建、autofix 与写动作，完整复用列表、筛选、搜索、文件 diff 详情与关联会话跳转）。
+- `BindSessionPrDialogContent` / `BindSessionPrDialog`：拆分为 daemon-free 内容模块（导出泛型 `useSessionPrBindController` 与 adapter 驱动的 `BindSessionPrDialog`）和薄 Daemon 容器（默认接线 `useWorkspace()`），Managed 导入内容模块并注入基于 `JavaManagedAgentClient` 的适配层。
+- `GitHubPrsDialogContent` / `GitHubPrDetailViewContent` / `GitHubPrsDialog` / `GitHubPrDetailView`：拆分为 daemon-free 内容模块（通过 render-slot 注入 Daemon 独有的行动作与 PR 决策面板，并将 `useWorkspacePrSessionLinks` 隔离至 `github-prs-session-links-daemon.ts`），确保 `managed-host` bundle 不引入 `daemon-react-sdk`。Managed 从 `GitHubPrsDialogContent` 导入 `GitHubPrsContent`，注入只读适配层并透传工作区 `defaultCwdRelative`（默认 `.`），隐藏创建、autofix 与写动作，完整复用列表、筛选、搜索、文件 diff 详情与关联会话跳转。
 - `ManagedSessionNavigationRow`：直接复用 `SessionPrBadge` 渲染 `session.prs`。
-- `ManagedSessionsPage` 与 `ManagedWorkspaceNavigation`：接入会话 PR 绑定/刷新入口、工作区 Pull Requests 只读弹窗入口，以及工作区 GitHub Token 配置/状态入口。
+- `ManagedSessionsPage` 与 `ManagedWorkspaceNavigation`：接入会话 PR 绑定/刷新入口、工作区 Pull Requests 只读弹窗入口（透传 `defaultCwdRelative`），以及工作区 GitHub Token 配置/状态入口。
 
 ## 8. 验收标准
 
