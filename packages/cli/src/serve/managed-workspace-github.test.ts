@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   fetchGitHubPullRequestFiles: vi.fn(),
   fetchGitHubPullRequestViewsBatch: vi.fn(),
   fetchGitHubPullRequestCommentActivitiesBatch: vi.fn(),
+  fetchRemoteWebUrl: vi.fn(),
 }));
 
 vi.mock(
@@ -32,6 +33,7 @@ vi.mock(
       fetchGitHubPullRequestViewsBatch: mocks.fetchGitHubPullRequestViewsBatch,
       fetchGitHubPullRequestCommentActivitiesBatch:
         mocks.fetchGitHubPullRequestCommentActivitiesBatch,
+      fetchRemoteWebUrl: mocks.fetchRemoteWebUrl,
     };
   },
 );
@@ -46,7 +48,7 @@ describe('managed-workspace-github', () => {
   let rootIdentity: { device: string; inode: string };
 
   beforeEach(async () => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'managed-gh-test-'));
     rootDir = await fs.realpath(tmp);
     const stat = await fs.lstat(rootDir, { bigint: true });
@@ -211,8 +213,16 @@ describe('managed-workspace-github', () => {
       expect(mocks.fetchPullRequestByReference).toHaveBeenCalledWith(
         rootDir,
         '123',
-        undefined,
+        expect.objectContaining({
+          GIT_CEILING_DIRECTORIES: expect.stringContaining(
+            path.dirname(rootDir),
+          ),
+        }),
       );
+      const passedEnv = mocks.fetchPullRequestByReference.mock.calls[0]?.[2] as
+        | Record<string, string | undefined>
+        | undefined;
+      expect(passedEnv?.['GH_CONFIG_DIR']).toBeUndefined();
     });
 
     it('delegates files to core fetchGitHubPullRequestFiles', async () => {
@@ -336,6 +346,333 @@ describe('managed-workspace-github', () => {
           rootIdentity,
         ),
       ).rejects.toThrow();
+    });
+
+    it('blocks resolve when target URL host or port does not match token host without calling gh', async () => {
+      const mismatchedEnterprise = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'resolve',
+          ref: 'https://other-ghe.example.com/org/repo/pull/9',
+          auth: {
+            mode: 'token',
+            token: 'ghp_ghe_secret',
+            host: 'ghe.example.com',
+          },
+        },
+        rootIdentity,
+      );
+      expect(mismatchedEnterprise).toEqual({
+        protocolVersion: 1,
+        kind: 'error',
+        reason: 'failed',
+      });
+
+      const mismatchedPort = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'resolve',
+          ref: 'https://ghe.example.com:8443/org/repo/pull/9',
+          auth: {
+            mode: 'token',
+            token: 'ghp_ghe_secret',
+            host: 'ghe.example.com',
+          },
+        },
+        rootIdentity,
+      );
+      expect(mismatchedPort).toEqual({
+        protocolVersion: 1,
+        kind: 'error',
+        reason: 'failed',
+      });
+
+      const localUntrusted = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'resolve',
+          ref: 'https://untrusted.example.invalid/org/repo/pull/9',
+          auth: { mode: 'local_gh' },
+        },
+        rootIdentity,
+      );
+      expect(localUntrusted).toEqual({
+        protocolVersion: 1,
+        kind: 'error',
+        reason: 'failed',
+      });
+
+      expect(mocks.fetchPullRequestByReference).not.toHaveBeenCalled();
+    });
+
+    it('filters mismatched hosts out of refresh without invoking gh for disallowed URLs', async () => {
+      const allowedUrl = 'https://ghe.example.com:8443/org/repo/pull/10';
+      const evilUrl = 'https://evil-ghe.example.com/org/repo/pull/11';
+      mocks.fetchGitHubPullRequestViewsBatch.mockResolvedValue(
+        new Map([
+          [
+            allowedUrl,
+            {
+              kind: 'ok',
+              view: {
+                url: allowedUrl,
+                state: 'open',
+                checks: 'passing',
+                failingChecks: [],
+              },
+            },
+          ],
+        ]),
+      );
+      mocks.fetchGitHubPullRequestCommentActivitiesBatch.mockResolvedValue(
+        new Map(),
+      );
+
+      const mixed = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'refresh',
+          urls: [allowedUrl, evilUrl],
+          auth: {
+            mode: 'token',
+            token: 'ghp_ghe_secret',
+            host: 'ghe.example.com:8443',
+          },
+        },
+        rootIdentity,
+      );
+
+      expect(mocks.fetchGitHubPullRequestViewsBatch).toHaveBeenCalledWith(
+        [allowedUrl],
+        rootDir,
+        expect.objectContaining({
+          GH_HOST: 'ghe.example.com:8443',
+          GH_ENTERPRISE_TOKEN: 'ghp_ghe_secret',
+        }),
+      );
+      const entries = mixed['results'] as Array<Record<string, unknown>>;
+      expect(entries).toHaveLength(2);
+      expect(entries[0]).toMatchObject({ url: allowedUrl, kind: 'ok' });
+      expect(entries[1]).toMatchObject({ url: evilUrl, kind: 'failed' });
+
+      vi.clearAllMocks();
+      const allDisallowed = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'refresh',
+          urls: [evilUrl],
+          auth: { mode: 'token', token: 'ghp_github_secret' },
+        },
+        rootIdentity,
+      );
+      expect(allDisallowed['kind']).toBe('ok');
+      expect(mocks.fetchGitHubPullRequestViewsBatch).not.toHaveBeenCalled();
+      expect(
+        mocks.fetchGitHubPullRequestCommentActivitiesBatch,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('blocks list, files, and bare-number resolve when workspace remote host mismatches token host', async () => {
+      await fs.mkdir(path.join(rootDir, '.git'));
+      mocks.fetchRemoteWebUrl.mockResolvedValue(
+        'https://other-ghe.example.com/org/repo',
+      );
+
+      const listRes = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: {
+            mode: 'token',
+            token: 'ghp_ghe_secret',
+            host: 'ghe.example.com',
+          },
+        },
+        rootIdentity,
+      );
+      expect(listRes['kind']).toBe('error');
+
+      const filesRes = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'files',
+          number: 5,
+          auth: {
+            mode: 'token',
+            token: 'ghp_ghe_secret',
+            host: 'ghe.example.com',
+          },
+        },
+        rootIdentity,
+      );
+      expect(filesRes['kind']).toBe('error');
+
+      const resolveRes = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'resolve',
+          ref: '#5',
+          auth: {
+            mode: 'token',
+            token: 'ghp_ghe_secret',
+            host: 'ghe.example.com',
+          },
+        },
+        rootIdentity,
+      );
+      expect(resolveRes).toEqual({
+        protocolVersion: 1,
+        kind: 'error',
+        reason: 'failed',
+      });
+
+      expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
+      expect(mocks.fetchGitHubPullRequestFiles).not.toHaveBeenCalled();
+      expect(mocks.fetchPullRequestByReference).not.toHaveBeenCalled();
+    });
+
+    it('refuses parent git repositories that escape the workspace root', async () => {
+      await fs.mkdir(path.join(rootDir, '.git'));
+      const subdir = path.join(rootDir, 'child-workspace');
+      await fs.mkdir(subdir);
+      const subStat = await fs.lstat(subdir, { bigint: true });
+      const subIdentity = {
+        device: String(subStat.dev),
+        inode: String(subStat.ino),
+      };
+
+      const listRes = await runManagedWorkspaceGitHub(
+        subdir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'ghp_test_token' },
+        },
+        subIdentity,
+      );
+      expect(listRes).toEqual({ protocolVersion: 1, kind: 'not_a_repo' });
+
+      const filesRes = await runManagedWorkspaceGitHub(
+        subdir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'files',
+          number: 12,
+          auth: { mode: 'token', token: 'ghp_test_token' },
+        },
+        subIdentity,
+      );
+      expect(filesRes).toEqual({ protocolVersion: 1, kind: 'not_a_repo' });
+
+      const resolveRes = await runManagedWorkspaceGitHub(
+        subdir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'resolve',
+          ref: '#12',
+          auth: { mode: 'token', token: 'ghp_test_token' },
+        },
+        subIdentity,
+      );
+      expect(resolveRes).toEqual({
+        protocolVersion: 1,
+        kind: 'error',
+        reason: 'failed',
+      });
+
+      expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
+      expect(mocks.fetchGitHubPullRequestFiles).not.toHaveBeenCalled();
+      expect(mocks.fetchPullRequestByReference).not.toHaveBeenCalled();
+    });
+
+    it('sets GIT_CEILING_DIRECTORIES to the parent of the workspace root', () => {
+      const tokenEnv = buildManagedGitHubEnv(
+        { mode: 'token', token: 'ghp_secret' },
+        { PATH: '/usr/bin' },
+        rootDir,
+      );
+      expect(tokenEnv?.['GIT_CEILING_DIRECTORIES']).toBe(path.dirname(rootDir));
+
+      const localEnv = buildManagedGitHubEnv(
+        { mode: 'local_gh' },
+        { PATH: '/usr/bin', AMBIENT: 'ok' },
+        rootDir,
+      );
+      expect(localEnv?.['GIT_CEILING_DIRECTORIES']).toBe(path.dirname(rootDir));
+      expect(localEnv?.['AMBIENT']).toBe('ok');
+      expect(localEnv?.['GH_CONFIG_DIR']).toBeUndefined();
+    });
+
+    it('rejects a gitdir pointer escaping the workspace while accepting an in-workspace worktree gitdir', async () => {
+      const outsideGit = path.join(rootDir, 'outside-repo', '.git');
+      await fs.mkdir(outsideGit, { recursive: true });
+      const wsDir = path.join(rootDir, 'ws-escape');
+      await fs.mkdir(wsDir);
+      await fs.writeFile(
+        path.join(wsDir, '.git'),
+        `gitdir: ${outsideGit}\n`,
+        'utf8',
+      );
+      const wsStat = await fs.lstat(wsDir, { bigint: true });
+      const escaped = await runManagedWorkspaceGitHub(
+        wsDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'ghp_test_token' },
+        },
+        { device: String(wsStat.dev), inode: String(wsStat.ino) },
+      );
+      expect(escaped).toEqual({ protocolVersion: 1, kind: 'not_a_repo' });
+      expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
+
+      const wsOk = path.join(rootDir, 'ws-ok');
+      const internalWorktreeGit = path.join(wsOk, '.git', 'worktrees', 'wt-1');
+      const wtSubdir = path.join(wsOk, 'worktree-sub');
+      await fs.mkdir(internalWorktreeGit, { recursive: true });
+      await fs.mkdir(wtSubdir, { recursive: true });
+      await fs.writeFile(
+        path.join(wtSubdir, '.git'),
+        'gitdir: ../.git/worktrees/wt-1\n',
+        'utf8',
+      );
+      const okStat = await fs.lstat(wsOk, { bigint: true });
+      mocks.fetchGitHubPullRequests.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [],
+      });
+      const allowed = await runManagedWorkspaceGitHub(
+        wsOk,
+        'worktree-sub',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'ghp_test_token' },
+        },
+        { device: String(okStat.dev), inode: String(okStat.ino) },
+      );
+      expect(allowed['kind']).toBe('ok');
+      expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledTimes(1);
     });
   });
 });

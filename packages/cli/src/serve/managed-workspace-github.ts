@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -15,6 +16,7 @@ import {
   fetchGitHubPullRequestViewsBatch,
   fetchGitHubPullRequests,
   fetchPullRequestByReference,
+  fetchRemoteWebUrl,
   isValidGitHubPrAuthor,
   isValidGitHubPrListState,
   isValidGitHubPrSearch,
@@ -32,6 +34,7 @@ import {
   type SessionWorkspaceFileScope,
 } from './managed-workspace-files.js';
 import { sanitizeGitHubPrErrorMessage } from './routes/workspace-github-prs.js';
+import { isAllowedPrSelectorHost } from './server/pr-watch-gh-hosts.js';
 
 export type ManagedGitHubAuth =
   | { mode: 'token'; token: string; host?: string }
@@ -39,7 +42,12 @@ export type ManagedGitHubAuth =
 
 const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d{0,8})$/;
-const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?$/i;
+const HOST_PATTERN =
+  /^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?(?::([1-9]\d{0,4}))?$/i;
+const HOST_MISMATCH_MESSAGE =
+  'Pull request host does not match the configured GitHub credential.';
+const REMOTE_HOST_MISMATCH_MESSAGE =
+  'Repository remote host does not match the configured GitHub credential.';
 
 const ISOLATED_GH_CONFIG_DIR = path.join(
   os.tmpdir(),
@@ -81,6 +89,41 @@ function asObject(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function parseConfiguredHost(raw: string): string {
+  const trimmed = raw.trim().toLowerCase();
+  const match = HOST_PATTERN.exec(trimmed);
+  if (!match) refuse('invalid_auth');
+  if (match[1] !== undefined) {
+    const port = Number(match[1]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      refuse('invalid_auth');
+    }
+  }
+  const canonical = canonicalGhRepoHost(trimmed);
+  if (!canonical) refuse('invalid_auth');
+  return canonical;
+}
+
+function urlEndpointHost(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return undefined;
+    }
+    if (parsed.protocol === 'http:') {
+      const port = parsed.port || '80';
+      return `${parsed.hostname.toLowerCase()}:${port}`;
+    }
+    return canonicalGhRepoHost(parsed.host) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseAuth(raw: unknown): ManagedGitHubAuth {
   const auth = asObject(raw);
   if (auth['mode'] === 'local_gh') {
@@ -99,10 +142,8 @@ function parseAuth(raw: unknown): ManagedGitHubAuth {
     let host: string | undefined;
     if (auth['host'] !== undefined && auth['host'] !== null) {
       if (typeof auth['host'] !== 'string') refuse('invalid_auth');
-      const trimmed = auth['host'].trim().toLowerCase();
-      if (trimmed.length > 0) {
-        if (!HOST_PATTERN.test(trimmed)) refuse('invalid_auth');
-        host = trimmed;
+      if (auth['host'].trim().length > 0) {
+        host = parseConfiguredHost(auth['host']);
       }
     }
     return { mode: 'token', token: token.trim(), ...(host ? { host } : {}) };
@@ -110,12 +151,36 @@ function parseAuth(raw: unknown): ManagedGitHubAuth {
   refuse('invalid_auth');
 }
 
+function applyGitCeiling(
+  env: Record<string, string | undefined>,
+  workspaceRoot: string | undefined,
+  baseEnv: NodeJS.ProcessEnv,
+): void {
+  if (!workspaceRoot) return;
+  const ceiling = path.dirname(workspaceRoot);
+  if (!ceiling || ceiling === workspaceRoot) return;
+  const existing = baseEnv['GIT_CEILING_DIRECTORIES'];
+  env['GIT_CEILING_DIRECTORIES'] = existing
+    ? `${ceiling}${path.delimiter}${existing}`
+    : ceiling;
+}
+
 export function buildManagedGitHubEnv(
   auth: ManagedGitHubAuth,
   baseEnv: NodeJS.ProcessEnv = process.env,
+  workspaceRoot?: string,
 ): Readonly<Record<string, string | undefined>> | undefined {
   if (auth.mode === 'local_gh') {
-    return undefined;
+    if (!workspaceRoot) {
+      return undefined;
+    }
+    const ceiling = path.dirname(workspaceRoot);
+    if (!ceiling || ceiling === workspaceRoot) {
+      return undefined;
+    }
+    const env: Record<string, string | undefined> = { ...baseEnv };
+    applyGitCeiling(env, workspaceRoot, baseEnv);
+    return env;
   }
   const env: Record<string, string | undefined> = {};
   for (const key of PASSTHROUGH_ENV_KEYS) {
@@ -123,6 +188,7 @@ export function buildManagedGitHubEnv(
       env[key] = baseEnv[key];
     }
   }
+  applyGitCeiling(env, workspaceRoot, baseEnv);
   // Pin GH_CONFIG_DIR to an isolated non-existent path so `gh` never falls back
   // to the host operator's ~/.config/gh/hosts.yml in remote multi-tenant mode.
   env['GH_CONFIG_DIR'] = ISOLATED_GH_CONFIG_DIR;
@@ -134,6 +200,102 @@ export function buildManagedGitHubEnv(
     }
   }
   return env;
+}
+
+function isPathWithin(target: string, boundaryReal: string): boolean {
+  return target === boundaryReal || target.startsWith(boundaryReal + path.sep);
+}
+
+function isDotGitWithin(gitRootReal: string, boundaryReal: string): boolean {
+  const dotGitPath = path.join(gitRootReal, '.git');
+  const dotGitReal = fs.realpathSync(dotGitPath);
+  if (!isPathWithin(dotGitReal, boundaryReal)) {
+    return false;
+  }
+  if (fs.statSync(dotGitReal).isFile()) {
+    const content = fs.readFileSync(dotGitReal, 'utf8');
+    const match = /^\s*gitdir:\s*(.+?)\s*$/m.exec(content);
+    if (!match?.[1]) {
+      return false;
+    }
+    const resolvedGitDir = path.resolve(gitRootReal, match[1]);
+    const gitDirReal = fs.realpathSync(resolvedGitDir);
+    if (!isPathWithin(gitDirReal, boundaryReal)) {
+      return false;
+    }
+    const commonDirFile = path.join(gitDirReal, 'commondir');
+    if (fs.existsSync(commonDirFile)) {
+      const commonRel = fs.readFileSync(commonDirFile, 'utf8').trim();
+      if (!commonRel) {
+        return false;
+      }
+      const commonDirReal = fs.realpathSync(
+        path.resolve(gitDirReal, commonRel),
+      );
+      if (!isPathWithin(commonDirReal, boundaryReal)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function findGitRootWithin(
+  cwd: string,
+  workspaceRoot: string,
+): { gitRoot?: string; escaped: boolean } {
+  const found = findGitRoot(cwd);
+  if (!found) {
+    return { gitRoot: undefined, escaped: false };
+  }
+  try {
+    const boundaryReal = fs.realpathSync(workspaceRoot);
+    const gitRootReal = fs.realpathSync(found);
+    if (
+      isPathWithin(gitRootReal, boundaryReal) &&
+      isDotGitWithin(gitRootReal, boundaryReal)
+    ) {
+      return { gitRoot: gitRootReal, escaped: false };
+    }
+    return { gitRoot: undefined, escaped: true };
+  } catch {
+    return { gitRoot: undefined, escaped: true };
+  }
+}
+
+async function isAllowedTargetHost(
+  endpointHost: string | undefined,
+  auth: ManagedGitHubAuth,
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  options: { allowWorkspaceRemote: boolean },
+): Promise<boolean> {
+  if (!endpointHost) return false;
+  if (auth.mode === 'token') {
+    const boundHost = auth.host ? canonicalGhRepoHost(auth.host) : 'github.com';
+    return endpointHost === boundHost;
+  }
+  return isAllowedPrSelectorHost(endpointHost, cwd, env, options);
+}
+
+async function isWorkspaceRemoteAllowed(
+  auth: ManagedGitHubAuth,
+  cwd: string,
+  gitRoot: string | undefined,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): Promise<boolean> {
+  if (!gitRoot) return true;
+  let remoteWebUrl: string | undefined;
+  try {
+    remoteWebUrl = await fetchRemoteWebUrl(cwd, env);
+  } catch {
+    return true;
+  }
+  if (!remoteWebUrl) return true;
+  const remoteHost = urlEndpointHost(remoteWebUrl);
+  return isAllowedTargetHost(remoteHost, auth, cwd, env, {
+    allowWorkspaceRemote: false,
+  });
 }
 
 function scrubError(
@@ -197,8 +359,9 @@ export async function runManagedWorkspaceGitHub(
     sessionScope,
   );
   const cwd = directories.base;
-  const gitRoot = findGitRoot(cwd) ?? undefined;
-  const env = buildManagedGitHubEnv(auth);
+  const gitRootCheck = findGitRootWithin(cwd, root);
+  const gitRoot = gitRootCheck.gitRoot;
+  const env = buildManagedGitHubEnv(auth, undefined, root);
   const operation = request['operation'];
 
   if (operation === 'list') {
@@ -240,6 +403,18 @@ export async function runManagedWorkspaceGitHub(
       }
       limit = num;
     }
+    if (gitRootCheck.escaped) {
+      await directories.verify();
+      return { protocolVersion: 1, kind: 'not_a_repo' };
+    }
+    if (!(await isWorkspaceRemoteAllowed(auth, cwd, gitRoot, env))) {
+      await directories.verify();
+      return {
+        protocolVersion: 1,
+        kind: 'error',
+        message: REMOTE_HOST_MISMATCH_MESSAGE,
+      };
+    }
     const result = await fetchGitHubPullRequests(cwd, env, {
       state,
       ...(author !== undefined ? { author } : {}),
@@ -274,6 +449,33 @@ export async function runManagedWorkspaceGitHub(
 
   if (operation === 'resolve') {
     const reference = parseReference(request['ref']);
+    if (/^https?:\/\//i.test(reference)) {
+      const targetHost = urlEndpointHost(reference);
+      if (
+        !(await isAllowedTargetHost(targetHost, auth, cwd, env, {
+          allowWorkspaceRemote: !gitRootCheck.escaped,
+        }))
+      ) {
+        await directories.verify();
+        return {
+          protocolVersion: 1,
+          kind: 'error',
+          reason: 'failed',
+        };
+      }
+    } else {
+      if (
+        gitRootCheck.escaped ||
+        !(await isWorkspaceRemoteAllowed(auth, cwd, gitRoot, env))
+      ) {
+        await directories.verify();
+        return {
+          protocolVersion: 1,
+          kind: 'error',
+          reason: 'failed',
+        };
+      }
+    }
     const result = await fetchPullRequestByReference(cwd, reference, env);
     await directories.verify();
     if (result.status === 'pr') {
@@ -298,6 +500,18 @@ export async function runManagedWorkspaceGitHub(
     const prNumber = Number(request['number']);
     if (!Number.isInteger(prNumber) || prNumber < 1 || prNumber > 999_999_999) {
       refuse('invalid_pr_number');
+    }
+    if (gitRootCheck.escaped) {
+      await directories.verify();
+      return { protocolVersion: 1, kind: 'not_a_repo' };
+    }
+    if (!(await isWorkspaceRemoteAllowed(auth, cwd, gitRoot, env))) {
+      await directories.verify();
+      return {
+        protocolVersion: 1,
+        kind: 'error',
+        message: REMOTE_HOST_MISMATCH_MESSAGE,
+      };
     }
     const result = await fetchGitHubPullRequestFiles(cwd, prNumber, env);
     await directories.verify();
@@ -346,14 +560,39 @@ export async function runManagedWorkspaceGitHub(
       }
       urls.push(canonical);
     }
-    const [viewsMap, activitiesMap] = await Promise.all([
-      fetchGitHubPullRequestViewsBatch(urls, cwd, env),
-      fetchGitHubPullRequestCommentActivitiesBatch(urls, cwd, env),
-    ]);
+    const allowedUrls: string[] = [];
+    const disallowedUrls = new Set<string>();
+    for (const url of urls) {
+      const targetHost = urlEndpointHost(url);
+      const allowed = await isAllowedTargetHost(targetHost, auth, cwd, env, {
+        allowWorkspaceRemote: false,
+      });
+      if (allowed) {
+        allowedUrls.push(url);
+      } else {
+        disallowedUrls.add(url);
+      }
+    }
+    const [viewsMap, activitiesMap] =
+      allowedUrls.length > 0
+        ? await Promise.all([
+            fetchGitHubPullRequestViewsBatch(allowedUrls, cwd, env),
+            fetchGitHubPullRequestCommentActivitiesBatch(allowedUrls, cwd, env),
+          ])
+        : [new Map(), new Map()];
     await directories.verify();
     const observedAt = new Date().toISOString();
     const results: Array<Record<string, unknown>> = [];
     for (const url of urls) {
+      if (disallowedUrls.has(url)) {
+        results.push({
+          url,
+          requestedUrl: url,
+          kind: 'failed',
+          message: HOST_MISMATCH_MESSAGE,
+        });
+        continue;
+      }
       const viewResult = viewsMap.get(url);
       const activityResult = activitiesMap.get(url);
       if (viewResult?.kind === 'ok') {

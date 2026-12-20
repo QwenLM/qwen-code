@@ -499,7 +499,7 @@ export class ManagedGithubAdapter {
         token: this.settings.token,
         host: new URL(
           resolveGithubWebOrigin(this.settings.baseUrl),
-        ).hostname.toLowerCase(),
+        ).host.toLowerCase(),
       }),
       // Re-check both the sender policy and the repository allowlist before
       // re-driving a persisted claim: a claim staged under a wider filter must
