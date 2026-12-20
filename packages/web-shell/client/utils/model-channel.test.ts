@@ -19,6 +19,12 @@ const sample = (id: number) => ({
   success: true,
   channelKey: key,
 });
+const record = (
+  channelKey: string,
+  executionId: string,
+  at: number,
+  success: boolean,
+) => recordChannelSample({ channelKey, executionId, at, success });
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -75,20 +81,10 @@ it('dedupes replay of an attempt evicted from the 20-sample window', () => {
   const channelKey = 'e'.repeat(64);
   const executionId = (i: number) => i.toString(16).padStart(36, '0');
   for (let i = 0; i < 20; i++) {
-    recordChannelSample({
-      channelKey,
-      executionId: executionId(i),
-      at: i + 1,
-      success: i !== 0,
-    });
+    record(channelKey, executionId(i), i + 1, i !== 0);
   }
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 95 });
-  recordChannelSample({
-    channelKey,
-    executionId: executionId(0),
-    at: 1000,
-    success: true,
-  });
+  record(channelKey, executionId(0), 1000, true);
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 95 });
 });
 it('refreshes alias subscribers on cross-tab storage events', () => {
@@ -117,20 +113,10 @@ it('bounds the recent attempt-ID set per key', () => {
   const channelKey = 'd'.repeat(64);
   const executionId = (i: number) => i.toString(16).padStart(36, '0');
   for (let i = 0; i < 101; i++) {
-    recordChannelSample({
-      channelKey,
-      executionId: executionId(i),
-      at: i + 1,
-      success: false,
-    });
+    record(channelKey, executionId(i), i + 1, false);
   }
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 0 });
-  recordChannelSample({
-    channelKey,
-    executionId: executionId(0),
-    at: 1000,
-    success: true,
-  });
+  record(channelKey, executionId(0), 1000, true);
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 5 });
 });
 it('keeps a newer sample when timestamps tie at the 20-sample cap', () => {
@@ -139,19 +125,9 @@ it('keeps a newer sample when timestamps tie at the 20-sample cap', () => {
   const executionId = (i: number) => i.toString(16).padStart(36, '0');
   const now = Date.now();
   for (let i = 0; i < 20; i++) {
-    recordChannelSample({
-      channelKey,
-      executionId: executionId(i),
-      at: now,
-      success: false,
-    });
+    record(channelKey, executionId(i), now, false);
   }
-  recordChannelSample({
-    channelKey,
-    executionId: executionId(20),
-    at: now,
-    success: true,
-  });
+  record(channelKey, executionId(20), now, true);
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 5 });
 });
 it('keeps a freshly received sample when the page clock moves backwards', () => {
@@ -160,20 +136,10 @@ it('keeps a freshly received sample when the page clock moves backwards', () => 
   const executionId = (i: number) => i.toString(16).padStart(36, '0');
   const now = Date.now();
   for (let i = 0; i < 20; i++) {
-    recordChannelSample({
-      channelKey,
-      executionId: executionId(i),
-      at: now,
-      success: false,
-    });
+    record(channelKey, executionId(i), now, false);
   }
   vi.setSystemTime(now - 1000);
-  recordChannelSample({
-    channelKey,
-    executionId: executionId(20),
-    at: now - 1000,
-    success: true,
-  });
+  record(channelKey, executionId(20), now - 1000, true);
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 5 });
 });
 it('keeps a fresh sample when daemon timestamps are skewed ahead', () => {
@@ -182,19 +148,9 @@ it('keeps a fresh sample when daemon timestamps are skewed ahead', () => {
   const executionId = (i: number) => i.toString(16).padStart(36, '0');
   const now = Date.now();
   for (let i = 0; i < 20; i++) {
-    recordChannelSample({
-      channelKey,
-      executionId: executionId(i),
-      at: now + 61_000,
-      success: false,
-    });
+    record(channelKey, executionId(i), now + 61_000, false);
   }
-  recordChannelSample({
-    channelKey,
-    executionId: executionId(20),
-    at: now,
-    success: true,
-  });
+  record(channelKey, executionId(20), now, true);
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 5 });
 });
 it('drops remembered attempt IDs with an LRU-evicted channel key', () => {
@@ -233,12 +189,7 @@ it('keeps attempt dedupe for exactly the newest 100 IDs per key', () => {
       success: false,
     });
   }
-  recordChannelSample({
-    channelKey,
-    executionId: executionId(0),
-    at: 1000,
-    success: true,
-  });
+  record(channelKey, executionId(0), 1000, true);
   expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 0 });
   recordChannelSample({
     channelKey,
