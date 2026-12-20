@@ -894,6 +894,8 @@ describe('registerDaemonLogsRoutes', () => {
       `2026-12-19T00:01:20.000Z [WARN] [DAEMON] Cookie: private key=bsF2CookiePrivateSecret`,
       `2026-12-19T00:01:21.000Z [WARN] [DAEMON] Cookie: api key="bsF2CookieQuotedSecret"`,
       String.raw`2026-12-19T00:01:22.000Z [WARN] [DAEMON] {\"password\\u0022:\"bsF3MixedSecret\"}`,
+      String.raw`2026-12-19T00:01:23.000Z [WARN] [DAEMON] upstream password=\"multiFieldSecret\" host=\"orders.example\" status=503`,
+      String.raw`2026-12-19T00:01:24.000Z [WARN] [DAEMON] upstream password=\"truncLineSecret tail`,
     ];
     await fs.writeFile(logPath, `${lines.join('\n')}\n`);
 
@@ -927,6 +929,8 @@ describe('registerDaemonLogsRoutes', () => {
       'bsF2CookiePrivateSecret',
       'bsF2CookieQuotedSecret',
       'bsF3MixedSecret',
+      'multiFieldSecret',
+      'truncLineSecret',
     ]) {
       expect(combined).not.toContain(secret);
       const probeRes = await fetch(
@@ -956,6 +960,8 @@ describe('registerDaemonLogsRoutes', () => {
       'private key=[REDACTED]',
       'api key="[REDACTED]"',
       'z=1',
+      String.raw`host=\"orders.example\"`,
+      String.raw`password=\"[REDACTED]`,
     ]) {
       expect(combined).toContain(benign);
     }
@@ -964,6 +970,12 @@ describe('registerDaemonLogsRoutes', () => {
     );
     expect(
       ((await benignProbe.json()) as DaemonLogsResponse).returnedCount,
+    ).toBe(1);
+    const siblingProbe = await fetch(
+      `${url}/daemon/logs?search=orders.example`,
+    );
+    expect(
+      ((await siblingProbe.json()) as DaemonLogsResponse).returnedCount,
     ).toBe(1);
   });
 
@@ -1013,6 +1025,84 @@ describe('registerDaemonLogsRoutes', () => {
     );
     expect(
       ((await benignProbe.json()) as DaemonLogsResponse).returnedCount,
+    ).toBe(1);
+  });
+
+  it('redacts a record-cap truncation that cuts the secret before its closing quote', async () => {
+    const maxRecordBytes = 256 * 1024;
+    const secret = 'truncCapSecret';
+    const probeDir = await makeTempDir();
+    const probeLogger = await initDaemonLogger({
+      boundWorkspace: probeDir,
+      baseDir: probeDir,
+      runId: 'run-redact-cap',
+      stderr: () => {},
+      policy: { maxRecordBytes: 500_000 },
+    });
+    const baseError = `${'P'.repeat(1000)} password="${secret}" ${'Q'.repeat(200)}`;
+    probeLogger.warn('msg', { error: baseError });
+    await probeLogger.flush();
+    const baseRecord = (await fs.readFile(probeLogger.getLogPath(), 'utf8'))
+      .split('\n')
+      .find((line) => line.includes(secret))!;
+    await probeLogger.close();
+    const baseLayoutBytes = Buffer.byteLength(baseRecord);
+    const secretStart =
+      Buffer.byteLength(baseRecord.slice(0, baseRecord.indexOf(secret))) - 1000;
+    const markerBytes = (originalBytes: number) =>
+      Buffer.byteLength(`\n[truncated originalBytes=${originalBytes}]\n`);
+    let padding = -1;
+    for (let extra = 1000; extra < maxRecordBytes; extra += 1) {
+      const recordBytes = baseLayoutBytes - 1000 + extra;
+      if (recordBytes <= maxRecordBytes) continue;
+      const cut = maxRecordBytes - markerBytes(recordBytes);
+      const start = secretStart + extra;
+      if (cut >= start + secret.length && cut <= start + secret.length + 1) {
+        padding = extra;
+        break;
+      }
+    }
+    expect(padding).toBeGreaterThan(0);
+
+    const dir = await makeTempDir();
+    const logger = await initDaemonLogger({
+      boundWorkspace: dir,
+      baseDir: dir,
+      runId: 'run-redact-cap',
+      stderr: () => {},
+    });
+    logger.warn('msg', {
+      error: `${'P'.repeat(padding)} password="${secret}" ${'Q'.repeat(200)}`,
+    });
+    logger.warn('after', { user: 'afterTruncAlice' });
+    await logger.flush();
+    const logPath = logger.getLogPath();
+    await logger.close();
+
+    const rawLog = await fs.readFile(logPath, 'utf8');
+    // Fixture premise: the cap keeps the whole secret and cuts its closing
+    // escaped quote, leaving an unterminated value on the record line.
+    expect(rawLog).toContain('[truncated originalBytes=');
+    expect(rawLog).toContain(secret);
+    expect(rawLog).not.toContain(`${secret}\\"`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs?tailLines=50`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries
+      .map((entry) => `${entry.message}\n${entry.raw}`)
+      .join('\n');
+    expect(combined).not.toContain(secret);
+    expect(combined).toContain(String.raw`password=\"[REDACTED]`);
+    const secretProbe = await fetch(`${url}/daemon/logs?search=${secret}`);
+    expect(
+      ((await secretProbe.json()) as DaemonLogsResponse).returnedCount,
+    ).toBe(0);
+    // The next record after the truncated one stays intact and searchable.
+    const afterProbe = await fetch(`${url}/daemon/logs?search=afterTruncAlice`);
+    expect(
+      ((await afterProbe.json()) as DaemonLogsResponse).returnedCount,
     ).toBe(1);
   });
 

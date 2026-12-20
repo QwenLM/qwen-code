@@ -86,16 +86,10 @@ const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
 // the fail-safe direction; leaking the value is not.
 // A JSON-encoded log field keeps the key bare while the value's quotes are
 // escaped (`error: 'upstream password="v" refused'` serialized as
-// `password=\"v\"`). Match that escaped-quoted value as a unit so the raw
-// pattern cannot settle for its leading backslash.
-const ESCAPED_JSON_DOUBLE_QUOTED_VALUE = `\\\\"(?:[^"\\\\]|\\\\.)*\\\\"`;
-const ESCAPED_JSON_SINGLE_QUOTED_VALUE = `\\\\'(?:[^'\\\\]|\\\\.)*\\\\'`;
-const SENSITIVE_KV_ESCAPED_DOUBLE_QUOTED_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)${ESCAPED_JSON_DOUBLE_QUOTED_VALUE}`,
-  'gi',
-);
-const SENSITIVE_KV_ESCAPED_SINGLE_QUOTED_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)${ESCAPED_JSON_SINGLE_QUOTED_VALUE}`,
+// `password=\"v\"`). The escaped scanner reads this shape: this pattern marks
+// where a sensitive bare key ends right before an escaped quote token.
+const BARE_KEY_BEFORE_ESCAPED_VALUE_RE = new RegExp(
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?=\\\\+["']|\\\\+u002[27])`,
   'gi',
 );
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
@@ -271,17 +265,73 @@ function collectEscapedQuoteTokens(line: string): EscapedQuoteToken[] {
   return tokens;
 }
 
+function findEscapedValueEnd(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  openIndex: number,
+  open: EscapedQuoteToken,
+): { valueEnd: number; next: number } {
+  let closing = openIndex + 1;
+  while (
+    closing < tokens.length &&
+    !closesEscapedValueAt(line, tokens, closing, open) &&
+    !closesBeforeSiblingField(line, tokens, closing, open)
+  ) {
+    closing += 1;
+  }
+  const closingToken = tokens[closing];
+  // Keep the closing escape itself; backslashes ahead of it belong to the
+  // value and must not survive redaction.
+  return {
+    valueEnd: closingToken
+      ? Math.max(
+          closingToken.start,
+          closingToken.end - (open.run + (open.unicode ? 5 : 1)),
+        )
+      : line.length,
+    next: closing + 1,
+  };
+}
+
 // Redacts sensitive values between matching escaped quote tokens, so escape
 // depth, inner escaped quotes and sibling fields are handled without a greedy
 // regex that could swallow the rest of the line.
 function redactEscapedJsonPairs(line: string): string {
   const tokens = collectEscapedQuoteTokens(line);
+  const bareKeyOpeners = new Set<number>();
+  BARE_KEY_BEFORE_ESCAPED_VALUE_RE.lastIndex = 0;
+  for (
+    let match = BARE_KEY_BEFORE_ESCAPED_VALUE_RE.exec(line);
+    match;
+    match = BARE_KEY_BEFORE_ESCAPED_VALUE_RE.exec(line)
+  ) {
+    bareKeyOpeners.add(match.index + match[0].length);
+  }
 
   let out = '';
   let cursor = 0;
   let index = 0;
-  while (index < tokens.length - 1) {
+  while (index < tokens.length) {
     const keyOpen = tokens[index]!;
+    if (bareKeyOpeners.has(keyOpen.start)) {
+      // A bare `password=` key introduced an escaped-quoted value: reuse the
+      // depth and boundary rules, and redact through end of line when the
+      // closing quote is missing (a record truncated at the write cap).
+      const { valueEnd, next } = findEscapedValueEnd(
+        line,
+        tokens,
+        index,
+        keyOpen,
+      );
+      const valueStart = keyOpen.end;
+      if (valueEnd > valueStart) {
+        out += `${line.slice(cursor, valueStart)}[REDACTED]`;
+        cursor = valueEnd;
+      }
+      index = next;
+      continue;
+    }
+    if (index >= tokens.length - 1) break;
     const keyClose = tokens[index + 1]!;
     ESCAPED_COLON_RE.lastIndex = keyClose.end;
     const colon = ESCAPED_COLON_RE.exec(line);
@@ -310,24 +360,9 @@ function redactEscapedJsonPairs(line: string): string {
     let next: number;
     if (valueOpen && valueOpen.start === valueStart) {
       valueStart = valueOpen.end;
-      let closing = index + 3;
-      while (
-        closing < tokens.length &&
-        !closesEscapedValueAt(line, tokens, closing, valueOpen) &&
-        !closesBeforeSiblingField(line, tokens, closing, valueOpen)
-      ) {
-        closing += 1;
-      }
-      const closingToken = tokens[closing];
-      // Keep the closing escape itself; backslashes ahead of it belong to the
-      // value and must not survive redaction.
-      valueEnd = closingToken
-        ? Math.max(
-            closingToken.start,
-            closingToken.end - (valueOpen.run + (valueOpen.unicode ? 5 : 1)),
-          )
-        : line.length;
-      next = closing + 1;
+      const found = findEscapedValueEnd(line, tokens, index + 2, valueOpen);
+      valueEnd = found.valueEnd;
+      next = found.next;
     } else {
       valueEnd = valueStart;
       // Backslashes stay inside the value (a password may be a Windows path);
@@ -356,8 +391,6 @@ function redactSingleLogLine(line: string): string {
     .replace(DIGEST_AUTH_RE, '$1[REDACTED]')
     .replace(AUTH_HEADER_UNQUOTED_RE, '$1[REDACTED]')
     .replace(COOKIE_HEADER_UNQUOTED_RE, '$1[REDACTED]')
-    .replace(SENSITIVE_KV_ESCAPED_DOUBLE_QUOTED_RE, '$1\\"[REDACTED]\\"')
-    .replace(SENSITIVE_KV_ESCAPED_SINGLE_QUOTED_RE, "$1\\'[REDACTED]\\'")
     .replace(SENSITIVE_KV_QUOTED_RE, '$1"[REDACTED]"')
     .replace(SENSITIVE_KV_UNQUOTED_RE, '$1[REDACTED]')
     .replace(SK_TOKEN_RE, '[REDACTED]')
