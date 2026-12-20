@@ -70,24 +70,22 @@ describe('package asset scripts', () => {
   it('copies the manifest and service worker into the published shell', () => {
     const rootDir = createFixtureRoot();
     stubConsole();
-    writeFile(rootDir, 'packages/web-shell/dist/index.html', '<!doctype html>');
-    writeFile(
-      rootDir,
-      'packages/web-shell/dist/assets/index-abc.js',
-      'export {};',
-    );
-    writeFile(
-      rootDir,
-      'packages/web-shell/dist/manifest.webmanifest',
-      '{"name":"Qwen Code"}',
-    );
-    writeFile(
-      rootDir,
-      'packages/web-shell/dist/sw.js',
-      'self.addEventListener("fetch", () => {});',
-    );
+    const files = [
+      ['index.html', '<!doctype html>'],
+      ['index.html.br', 'br-html'],
+      ['index.html.gz', 'gz-html'],
+      ['assets/index-abc.js', 'export {};'],
+      ['manifest.webmanifest', '{"name":"Qwen Code"}'],
+      ['manifest.webmanifest.gz', 'gz-manifest'],
+      ['sw.js', 'self.addEventListener("fetch", () => {});'],
+      ['sw.js.br', 'br-sw'],
+      ['sw.js.gz', 'gz-sw'],
+    ];
+    for (const [file, content] of files) {
+      writeFile(rootDir, `packages/web-shell/dist/${file}`, content);
+    }
     copyBundleAssets({ root: rootDir });
-    for (const file of ['manifest.webmanifest', 'sw.js']) {
+    for (const [file] of files) {
       expect(
         readFileSync(path.join(rootDir, 'dist/web-shell', file), 'utf8'),
       ).toBe(
@@ -97,6 +95,9 @@ describe('package asset scripts', () => {
         ),
       );
     }
+    expect(
+      existsSync(path.join(rootDir, 'dist/web-shell/manifest.webmanifest.br')),
+    ).toBe(false);
   });
 
   it('warns and skips a missing service worker from a stale shell build', () => {
@@ -113,6 +114,7 @@ describe('package asset scripts', () => {
       'packages/web-shell/dist/manifest.webmanifest',
       '{"name":"Qwen Code"}',
     );
+    writeFile(rootDir, 'packages/web-shell/dist/sw.js.br', 'orphan-br');
 
     expect(() => copyBundleAssets({ root: rootDir })).not.toThrow();
 
@@ -123,6 +125,9 @@ describe('package asset scripts', () => {
       ),
     ).toBe('{"name":"Qwen Code"}');
     expect(existsSync(path.join(rootDir, 'dist/web-shell/sw.js'))).toBe(false);
+    expect(existsSync(path.join(rootDir, 'dist/web-shell/sw.js.br'))).toBe(
+      false,
+    );
     expect(
       console.warn.mock.calls
         .map(([message]) => String(message))

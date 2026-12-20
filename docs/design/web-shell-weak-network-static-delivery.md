@@ -6,8 +6,8 @@
 
 - **Date**: 2026-12-20
 - **Branch**: `feat/web-shell-weak-net-s1-static-compression`
-- **Implemented**: Build-time Brotli/Gzip precompression plugin (`packages/web-shell/static-compression-build.ts` wired into `packages/web-shell/vite.config.ts`), RFC 9110 static content negotiation in `packages/cli/src/serve/web-shell-static.ts`, and two-stage slow-network/offline boot watchdog in `packages/web-shell/client/index.html`.
-- **Verified**: Unit tests (`packages/web-shell`: 8 suites / 217 tests; `packages/cli`: 5 suites / 331 tests), package builds, TypeScript typechecks, `oxlint`/`eslint`/`prettier`, `verify-publish-artifacts.mjs`, real-daemon `curl` wire byte & conditional-request checks, and real-Chromium CDP-throttled before/after A/B verification against isolated built daemons.
+- **Implemented**: Build-time Brotli/Gzip precompression plugin (`packages/web-shell/static-compression-build.ts` wired into `packages/web-shell/vite.config.ts`), bundle-copy inclusion of root `.br`/`.gz` companions in `scripts/copy_bundle_assets.js`, RFC 9110 static content negotiation in `packages/cli/src/serve/web-shell-static.ts`, and two-stage slow-network/offline boot watchdog in `packages/web-shell/client/index.html`.
+- **Verified**: Unit tests (`packages/web-shell`: 8 suites / 217 tests; `packages/cli`: 5 suites / 331 tests; `scripts/tests/package-assets.test.js`), package builds, `node scripts/copy_bundle_assets.js` byte-level companion parity in `dist/web-shell/`, TypeScript typechecks, `oxlint`/`eslint`/`prettier`, `verify-publish-artifacts.mjs`, real-daemon `curl` wire byte & conditional-request checks, and real-Chromium CDP-throttled before/after A/B verification against isolated built daemons.
 
 ## Problem statement
 
@@ -38,7 +38,6 @@ Before this slice (baseline `a4cd82606bdb`):
 
 - Transport-level SSE/WebSocket reconnect, heartbeat watchdog, or client daemon connection banners (tracked separately in Slice S2 under `packages/sdk-typescript/**` and `packages/web-shell/client/daemon/**`).
 - Code-splitting or reducing the uncompressed JS/CSS bundle size itself.
-- Modifying `scripts/copy_bundle_assets.js` packaging behavior for root HTML/SW companion files within this slice (tracked as a follow-up note below).
 
 ## Proposed solution
 
@@ -51,6 +50,7 @@ Before this slice (baseline `a4cd82606bdb`):
   - Gzip: `Z_BEST_COMPRESSION` (level 9).
   - Bounded worker pool concurrency (`min(8, max(2, availableParallelism()))`).
   - Write `.br` / `.gz` companion files only when the compressed output is strictly smaller than the raw input.
+- Update `scripts/copy_bundle_assets.js` so copying Web Shell root assets (`index.html`, `manifest.webmanifest`, `sw.js`) into `dist/web-shell/` also copies any present `.br`/`.gz` companions alongside the recursive `dist/web-shell/assets/` copy (skipping orphan companions when the primary file is absent).
 
 ### 2. Server-side precompressed content negotiation
 
@@ -126,5 +126,4 @@ Before this slice (baseline `a4cd82606bdb`):
 
 ## Open questions and follow-ups
 
-1. **Bundled CLI root assets in `scripts/copy_bundle_assets.js`**: `copy_bundle_assets.js` uses `copyRecursiveSync` for `packages/web-shell/dist/assets` (so all `dist/web-shell/assets/*.{br,gz}` are automatically bundled), but copies `index.html`, `manifest.webmanifest`, and `sw.js` individually via `copyFileSync`. Packaged CLI bundles therefore serve `index.html` and `sw.js` as `identity` until `copy_bundle_assets.js` is updated to optionally copy their `.br`/`.gz` companions as well.
-2. **Runtime transport resilience (Slice S2)**: Keeping SSE/WebSocket connections healthy and surfacing degraded transport states after initial boot is handled in Slice S2.
+- **Runtime transport resilience (Slice S2)**: Keeping SSE/WebSocket connections healthy and surfacing degraded transport states after initial boot is handled in Slice S2.

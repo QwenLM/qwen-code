@@ -6,8 +6,8 @@
 
 - **日期**：2026-12-20
 - **分支**：`feat/web-shell-weak-net-s1-static-compression`
-- **已实现**：构建期 Brotli/Gzip 预压缩插件（`packages/web-shell/static-compression-build.ts` 并接入 `packages/web-shell/vite.config.ts`）、`packages/cli/src/serve/web-shell-static.ts` 中的 RFC 9110 静态内容协商、以及 `packages/web-shell/client/index.html` 中的两阶段慢网/离线 Boot Watchdog。
-- **已验证**：单元测试（`packages/web-shell`：8 个套件 / 217 条用例；`packages/cli`：5 个套件 / 331 条用例）、双包生产构建、TypeScript 类型检查、`oxlint`/`eslint`/`prettier`、`verify-publish-artifacts.mjs`、隔离真实 daemon 上的 `curl` 线上传输字节与条件请求校验，以及真实 Chromium CDP 弱网限速下的前后双臂 A/B 对比验证。
+- **已实现**：构建期 Brotli/Gzip 预压缩插件（`packages/web-shell/static-compression-build.ts` 并接入 `packages/web-shell/vite.config.ts`）、`scripts/copy_bundle_assets.js` 随包复制根文件 `.br`/`.gz` 伴随产物、`packages/cli/src/serve/web-shell-static.ts` 中的 RFC 9110 静态内容协商、以及 `packages/web-shell/client/index.html` 中的两阶段慢网/离线 Boot Watchdog。
+- **已验证**：单元测试（`packages/web-shell`：8 个套件 / 217 条用例；`packages/cli`：5 个套件 / 331 条用例；`scripts/tests/package-assets.test.js`）、双包生产构建、`node scripts/copy_bundle_assets.js` 产出的 `dist/web-shell/` 伴随文件逐字节核对、TypeScript 类型检查、`oxlint`/`eslint`/`prettier`、`verify-publish-artifacts.mjs`、隔离真实 daemon 上的 `curl` 线上传输字节与条件请求校验，以及真实 Chromium CDP 弱网限速下的前后双臂 A/B 对比验证。
 
 ## 问题陈述
 
@@ -38,7 +38,6 @@
 
 - 运行期 SSE/WebSocket 断线重连、心跳 watchdog 或连接横幅改造（由独立切片 S2 在 `packages/sdk-typescript/**` 与 `packages/web-shell/client/daemon/**` 内实现）。
 - 对未压缩主 JS/CSS bundle 本身做代码拆包或瘦身。
-- 在本切片内改动 `scripts/copy_bundle_assets.js` 对根文件伴随产物的打包复制逻辑（记录于文末后续工作）。
 
 ## 方案设计
 
@@ -51,6 +50,7 @@
   - Gzip：`Z_BEST_COMPRESSION`（level 9）。
   - 使用有界并发 worker 池（`min(8, max(2, availableParallelism()))`）控制内存与 libuv 线程池压力。
   - 仅在压缩结果字节数严格小于原始文件时才写出 `.br` / `.gz` 伴随文件，杜绝负压缩。
+- 更新 `scripts/copy_bundle_assets.js`：将 Web Shell 根资产（`index.html`、`manifest.webmanifest`、`sw.js`）复制到 `dist/web-shell/` 时，若同目录存在 `.br`/`.gz` 伴随文件则一并复制，与递归复制的 `dist/web-shell/assets/` 保持一致（原文件缺失时跳过孤立伴随文件）。
 
 ### 2. 服务端静态资产预压缩内容协商
 
@@ -126,5 +126,4 @@
 
 ## 遗留问题与后续工作
 
-1. **CLI 打包脚本 `scripts/copy_bundle_assets.js` 对根文件伴随产物的复制**：`copy_bundle_assets.js` 对 `packages/web-shell/dist/assets` 使用 `copyRecursiveSync`（所有 `dist/web-shell/assets/*.{br,gz}` 自动随包带走），但对 `index.html`、`manifest.webmanifest` 与 `sw.js` 采用单文件 `copyFileSync`。在集成阶段补充可选拷贝 `index.html.{br,gz}` 与 `sw.js.{br,gz}` 前，打包版 CLI 会对这两个根文件安全降级为 `identity`。
-2. **运行期长连接弱网韧性（切片 S2）**：挂载后的 SSE/WebSocket 断线重连与状态呈现由独立切片 S2 负责。
+- **运行期长连接弱网韧性（切片 S2）**：挂载后的 SSE/WebSocket 断线重连与状态呈现由独立切片 S2 负责。
