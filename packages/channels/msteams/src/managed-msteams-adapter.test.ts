@@ -522,6 +522,24 @@ describe('ManagedTeamsAdapter connect and ingress', () => {
     expect(harness.releaseCalls).toBe(1);
   });
 
+  it('deregisters the channel when the listener fails to bind', async () => {
+    const blocker = createNetServer();
+    await new Promise<void>((resolve) =>
+      blocker.listen(0, '127.0.0.1', () => resolve()),
+    );
+    const port = (blocker.address() as AddressInfo).port;
+    const plane = new FakeControlPlane();
+    const harness = createHarness({ plane, port });
+    try {
+      await expect(harness.adapter.connect()).rejects.toThrow();
+      expect(plane.registrations).toHaveLength(1);
+      expect(plane.disconnected).toBe(1);
+      expect(harness.releaseCalls).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    }
+  });
+
   it('routes only POST webhookPath and enforces body parsing limits', async () => {
     const event = makeEvent({ id: 'route-1' });
     const { adapter, port, state } = await startHarness({
@@ -956,6 +974,24 @@ describe('ManagedTeamsAdapter outbound delivery', () => {
     expect(harness.sent.map((item) => item.text).join('')).toBe(text);
     expect(plane.receipts).toEqual([
       accepted('delivery-1', `receipt-${harness.sent.length}`),
+    ]);
+  });
+
+  it('stops sending remaining chunks and reports unknown when ownership is lost mid-send', async () => {
+    const event = makeEvent({ id: 'lost-1' });
+    const plane = new FakeControlPlane();
+    const harness = await startHarness({ plane });
+    harness.setSendImpl(async (_target, _text, callIndex) => {
+      if (callIndex === 1) harness.compromise!();
+      return `receipt-${callIndex}`;
+    });
+    plane.pushDelivery(stagedReplyContext(event), [
+      { ordinal: 0, text: 'a'.repeat(13 * 1024) },
+    ]);
+    await harness.adapter.tick();
+    expect(harness.sent).toHaveLength(1);
+    expect(plane.receipts).toEqual([
+      { deliveryId: 'delivery-1', receipt: { outcome: 'unknown' } },
     ]);
   });
 

@@ -13,7 +13,6 @@ import {
   ManagedChannelDriver,
   managedPersistErrorText,
   resolveManagedPollInterval,
-  resolveManagedPrivatePolicy,
   sanitizeLogText,
 } from '@qwen-code/channel-base';
 import type {
@@ -105,32 +104,26 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function normalizeAoneUsers(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const users: string[] = [];
-  for (const entry of raw) {
-    if (typeof entry !== 'string') continue;
-    const lower = entry.trim().toLowerCase();
-    if (lower.length > 0 && !seen.has(lower)) {
-      seen.add(lower);
-      users.push(lower);
-    }
-  }
-  return users;
-}
-
 function parseAoneGroups(raw: unknown): Map<string, AoneGroupRule> {
   const rules = new Map<string, AoneGroupRule>();
   if (raw === undefined || raw === null) return rules;
   if (!isPlainObject(raw)) {
     throw new Error('Aone channel field "groups" must be an object.');
   }
+  const rawKeysByNormalized = new Map<string, string>();
   for (const [rawKey, value] of Object.entries(raw)) {
-    const key = rawKey.trim().toLowerCase();
+    const trimmedKey = rawKey.trim();
+    const key = trimmedKey.toLowerCase();
     if (key.length === 0) {
       throw new Error('Aone channel field "groups" contains an empty key.');
     }
+    const conflicting = rawKeysByNormalized.get(key);
+    if (conflicting !== undefined && conflicting !== trimmedKey) {
+      throw new Error(
+        `Aone channel field "groups" contains conflicting repository keys "${conflicting}" and "${trimmedKey}".`,
+      );
+    }
+    rawKeysByNormalized.set(key, trimmedKey);
     if (key !== '*' && !REPO_PATH_RE.test(key)) {
       throw new Error(
         `Aone channel field "groups" contains an invalid repository path "${rawKey}".`,
@@ -209,63 +202,42 @@ function resolveAonePolicy(
     }
     groupPolicy = rawGroupPolicy;
   }
-  const hasExplicitPrivate =
-    raw['privatePolicy'] !== undefined || raw['senderPolicy'] !== undefined;
   const dispatchMode =
     config['dispatchMode'] === 'steer' ? 'steer' : 'followup';
-  const allowedRaw =
-    raw['allowedUsers'] !== undefined
-      ? raw['allowedUsers']
-      : config['allowedUsers'];
   const groups = parseAoneGroups(raw['groups'] ?? config['groups']);
-  let policy: ManagedChannelPolicy;
-  if (hasExplicitPrivate) {
-    const policySource = {
-      ...config,
-      privatePolicy: raw['privatePolicy'] ?? config['privatePolicy'],
-      senderPolicy: raw['senderPolicy'] ?? config['senderPolicy'],
-      dmPolicy: raw['dmPolicy'] ?? config['dmPolicy'],
-      allowedUsers: allowedRaw,
-    };
-    const base = resolveManagedPrivatePolicy('aone', policySource, 'Aone');
-    policy = {
-      ...base,
-      allowedSenders: normalizeAoneUsers(base.allowedSenders),
-      dispatchMode,
-    };
-  } else {
-    if (!groupPolicy) {
-      throw new Error(
-        'Aone channel requires "groupPolicy" ("open" or "allowlist") on the managed path.',
-      );
-    }
-    // Mirror the Legacy group gate exactly: groupPolicy open admits every
-    // watched repo, allowlist admits only repos listed in groups; sender rules
-    // resolve repo -> "*" -> open/empty. The registered senderPolicy is the
-    // narrowest envelope that covers those rules; per-repo narrowing stays in
-    // groupAllowsSender.
-    const repos = normalizeRepos(config['repos'], 'aone');
-    const sendersFor = (repo: string): AoneGroupSenderPolicy =>
-      groups.get(repo)?.senders ?? groups.get('*')?.senders ?? 'open';
-    const allowedFor = (repo: string): string[] =>
-      groups.get(repo)?.allowedUsers ?? groups.get('*')?.allowedUsers ?? [];
-    const reachable = repos.filter(
-      (repo) => groupPolicy === 'open' || groups.has(repo),
+  if (!groupPolicy) {
+    throw new Error(
+      'Aone channel requires "groupPolicy" ("open" or "allowlist") on the managed path.',
     );
-    const anyOpen = reachable.some((repo) => sendersFor(repo) === 'open');
-    const union = new Set<string>();
-    if (!anyOpen) {
-      for (const repo of reachable) {
-        for (const user of allowedFor(repo)) union.add(user);
-      }
-    }
-    policy = {
-      adapter: 'aone',
-      senderPolicy: anyOpen ? 'open' : 'allowlist',
-      allowedSenders: anyOpen ? [] : [...union],
-      dispatchMode,
-    };
   }
+  // Aone comments are group messages: only groupPolicy and groups govern them.
+  // privatePolicy/senderPolicy/dmPolicy apply to DMs and must never admit or
+  // block repository comments. Mirror the Legacy group gate exactly:
+  // groupPolicy open admits every watched repo, allowlist admits only repos
+  // listed in groups; sender rules resolve repo -> "*" -> open/empty. The
+  // registered senderPolicy is the narrowest envelope that covers those rules;
+  // per-repo narrowing stays in groupAllowsSender.
+  const repos = normalizeRepos(config['repos'], 'aone');
+  const sendersFor = (repo: string): AoneGroupSenderPolicy =>
+    groups.get(repo)?.senders ?? groups.get('*')?.senders ?? 'open';
+  const allowedFor = (repo: string): string[] =>
+    groups.get(repo)?.allowedUsers ?? groups.get('*')?.allowedUsers ?? [];
+  const reachable = repos.filter(
+    (repo) => groupPolicy === 'open' || groups.has(repo),
+  );
+  const anyOpen = reachable.some((repo) => sendersFor(repo) === 'open');
+  const union = new Set<string>();
+  if (!anyOpen) {
+    for (const repo of reachable) {
+      for (const user of allowedFor(repo)) union.add(user);
+    }
+  }
+  const policy: ManagedChannelPolicy = {
+    adapter: 'aone',
+    senderPolicy: anyOpen ? 'open' : 'allowlist',
+    allowedSenders: anyOpen ? [] : [...union],
+    dispatchMode,
+  };
   return { policy, groupPolicy, groups };
 }
 
@@ -492,13 +464,11 @@ export class ManagedAoneAdapter {
   }
 
   private groupAllowsRepo(repo: string): boolean {
-    if (this.groupPolicy === undefined) return true;
     if (this.groupPolicy === 'open') return true;
     return this.groups.has(repo);
   }
 
   private groupAllowsSender(repo: string, senderId: string): boolean {
-    if (this.groupPolicy === undefined && this.groups.size === 0) return true;
     const repoRule = this.groups.get(repo);
     const starRule = this.groups.get('*');
     const senders = repoRule?.senders ?? starRule?.senders ?? 'open';
@@ -801,14 +771,6 @@ export class ManagedAoneAdapter {
       return;
     }
     const state = this.state!;
-    if (
-      state.pending.some((entry) => entry.eventId === eventId) ||
-      state.recent.includes(eventId)
-    ) {
-      skip();
-      return;
-    }
-
     const rawChatId = event.projectDetail?.path_with_namespace;
     const candidate = (
       typeof rawChatId === 'string' && rawChatId.trim().length > 0
@@ -816,6 +778,17 @@ export class ManagedAoneAdapter {
         : repo
     ).toLowerCase();
     const chatId = REPO_PATH_RE.test(candidate) ? candidate : repo;
+    if (!this.repoAllowedForSender(chatId, author)) {
+      skip();
+      return;
+    }
+    if (
+      state.pending.some((entry) => entry.eventId === eventId) ||
+      state.recent.includes(eventId)
+    ) {
+      skip();
+      return;
+    }
     const rawNoteId = event.note?.id;
     const commentId = String(
       typeof rawNoteId === 'number' || typeof rawNoteId === 'string'

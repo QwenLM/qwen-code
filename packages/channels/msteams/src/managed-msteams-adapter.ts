@@ -395,6 +395,13 @@ export class ManagedTeamsAdapter {
     } catch (error) {
       this.stop();
       await this.stopListener();
+      if (
+        !this.ownershipLost &&
+        this.state &&
+        this.driver.registeredGeneration === this.state.generation
+      ) {
+        await this.controlPlane.disconnect().catch(() => undefined);
+      }
       await this.release();
       throw error;
     }
@@ -459,9 +466,14 @@ export class ManagedTeamsAdapter {
           const messenger = this.messenger;
           if (!messenger) return { outcome: 'unknown' };
           let lastReceiptId = '';
+          let sentChunks = 0;
           try {
             for (const chunk of chunks) {
+              if (!this.running || this.ownershipLost) {
+                return { outcome: 'unknown' };
+              }
               const receiptId = await messenger.sendMessage(target, chunk);
+              sentChunks += 1;
               if (typeof receiptId !== 'string' || !receiptId) {
                 throw new Error(
                   'Microsoft Teams did not return a message receipt.',
@@ -475,6 +487,12 @@ export class ManagedTeamsAdapter {
             // including the first chunk — stays unknown. Only local
             // pre-validation (blank text, oversized reply, invalid target) is
             // a definitive rejected.
+            return { outcome: 'unknown' };
+          }
+          if (!this.running || this.ownershipLost) {
+            return { outcome: 'unknown' };
+          }
+          if (sentChunks !== chunks.length) {
             return { outcome: 'unknown' };
           }
           return {

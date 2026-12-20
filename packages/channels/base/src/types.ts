@@ -827,5 +827,5 @@ export interface ChannelPlugin {
    */
   createManagedAdapter?(
     context: ManagedChannelAdapterContext,
-  ): ManagedChannelRuntime;
+  ): ManagedChannelRuntime | Promise<ManagedChannelRuntime>;
 }

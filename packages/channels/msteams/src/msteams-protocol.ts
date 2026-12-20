@@ -4,10 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  fitInboundText,
-  type ManagedInboundEvent,
-} from '@qwen-code/channel-base';
 import { validateTarget } from './activity.js';
 import type {
   TeamsCredentials,
@@ -18,12 +14,45 @@ import type {
 /**
  * Shared Microsoft Teams protocol constants and pure helpers with zero
  * dependency on ChannelBase or TeamsChannel, reused by both the Legacy
- * TeamsChannel and the managed adapter path.
+ * TeamsChannel and the managed adapter path so the legacy 0.23.0 peer remains
+ * importable.
  */
 
 export const TEAMS_MAX_REPLY_BYTES = 64 * 1024;
 export const TEAMS_CHUNK_BYTES = 12 * 1024;
 export const TEAMS_MAX_WEBHOOK_BYTES = 1024 * 1024;
+
+const MAX_WIRE_TEXT_CHARS = 32_000;
+const ENVELOPE_BYTE_LIMIT = 64 * 1024;
+const TEXT_ENVELOPE_OVERHEAD_BYTES = 4096;
+const CHANNEL_INBOUND_TRUNCATION_NOTICE =
+  '\n\n[Message truncated because it exceeded the channel input size limit.]';
+
+function fitTeamsInboundText(text: string): string {
+  const encodedBytes = (s: string): number =>
+    Buffer.byteLength(JSON.stringify(s), 'utf8') - 2;
+  const byteLimit = ENVELOPE_BYTE_LIMIT - TEXT_ENVELOPE_OVERHEAD_BYTES;
+  const notice = CHANNEL_INBOUND_TRUNCATION_NOTICE;
+  let bounded = text.slice(0, MAX_WIRE_TEXT_CHARS);
+  if (/[\uD800-\uDBFF]$/.test(bounded)) bounded = bounded.slice(0, -1);
+  if (bounded === text && encodedBytes(bounded) <= byteLimit) return text;
+  const coreCharLimit = Math.max(0, MAX_WIRE_TEXT_CHARS - notice.length);
+  const coreByteLimit = Math.max(0, byteLimit - encodedBytes(notice));
+  let core = text.slice(0, coreCharLimit);
+  if (/[\uD800-\uDBFF]$/.test(core)) core = core.slice(0, -1);
+  if (encodedBytes(core) > coreByteLimit) {
+    const chars = Array.from(core);
+    let lo = 0;
+    let hi = chars.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (encodedBytes(chars.slice(0, mid).join('')) <= coreByteLimit) lo = mid;
+      else hi = mid - 1;
+    }
+    core = chars.slice(0, lo).join('');
+  }
+  return core + notice;
+}
 
 export class TeamsDeliveryError extends Error {
   constructor(
@@ -64,11 +93,34 @@ export interface TeamsReplyContext {
   readonly target: TeamsTarget;
 }
 
+export interface TeamsManagedInboundEvent {
+  accountGeneration: number;
+  platformEventId: string;
+  semanticRevision: 1;
+  scope: {
+    kind: 'chat_thread';
+    senderId: null;
+    chatId: string;
+    threadId: string;
+  };
+  senderId: string;
+  chatId: string;
+  threadId: string;
+  subject: string | null;
+  text: string;
+  attachments: Array<{
+    fileName: string;
+    mimeType: string;
+    bytesBase64: string;
+  }>;
+  replyContext: TeamsReplyContext;
+}
+
 export function teamsInboundToManagedEvent(
   name: string,
   event: TeamsInboundEvent,
   accountGeneration = 1,
-): ManagedInboundEvent {
+): TeamsManagedInboundEvent {
   if (event.envelope.channelName !== name) {
     throw new Error('Microsoft Teams event does not belong to this channel.');
   }
@@ -87,7 +139,7 @@ export function teamsInboundToManagedEvent(
     chatId: event.envelope.chatId,
     threadId,
     subject: null,
-    text: fitInboundText(event.envelope.text),
+    text: fitTeamsInboundText(event.envelope.text),
     attachments: [],
     replyContext: {
       eventId: event.eventId,

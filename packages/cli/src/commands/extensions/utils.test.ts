@@ -14,9 +14,6 @@ const mockExtensionManagerInstance = {
   refreshCache: mockRefreshCache,
 };
 const mockLoadSettings = vi.hoisted(() => vi.fn());
-const mockIsWorkspaceTrusted = vi.hoisted(() =>
-  vi.fn<() => { isTrusted: boolean | undefined }>(() => ({ isTrusted: true })),
-);
 
 vi.mock(
   '@qwen-code/qwen-code-core/extension/extensionManager.js',
@@ -44,10 +41,6 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mockLoadSettings,
 }));
 
-vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
-  isWorkspaceTrusted: mockIsWorkspaceTrusted,
-}));
-
 vi.mock('./consent.js', () => ({
   requestConsentOrFail: vi.fn(),
   requestConsentNonInteractive: vi.fn(),
@@ -59,8 +52,7 @@ describe('getExtensionManager', () => {
     vi.clearAllMocks();
     vi.stubEnv('QWEN_CODE_LANG', 'en');
     mockRefreshCache.mockResolvedValue(undefined);
-    mockLoadSettings.mockReturnValue({ merged: {} });
-    mockIsWorkspaceTrusted.mockReturnValue({ isTrusted: true });
+    mockLoadSettings.mockReturnValue({ merged: {}, isTrusted: true });
   });
 
   afterEach(() => {
@@ -205,17 +197,29 @@ describe('getExtensionManager', () => {
     }
   });
 
-  it('fails closed on undecided folder trust', async () => {
+  it('uses the requested workspace trust rather than the launch directory trust', async () => {
     const { ExtensionManager } = await import('@qwen-code/qwen-code-core');
-    mockIsWorkspaceTrusted.mockReturnValueOnce({ isTrusted: undefined });
+    mockLoadSettings.mockImplementation((dir: string) => ({
+      merged: {},
+      isTrusted: dir === '/trusted',
+    }));
 
-    await getExtensionManager();
-
-    expect(ExtensionManager).toHaveBeenCalledWith(
+    await getExtensionManager('/untrusted');
+    expect(ExtensionManager).toHaveBeenLastCalledWith(
       expect.objectContaining({
+        workspaceDir: '/untrusted',
         isWorkspaceTrusted: false,
       }),
     );
+    await getExtensionManager('/trusted');
+    expect(ExtensionManager).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workspaceDir: '/trusted',
+        isWorkspaceTrusted: true,
+      }),
+    );
+    expect(mockLoadSettings).toHaveBeenNthCalledWith(1, '/untrusted');
+    expect(mockLoadSettings).toHaveBeenNthCalledWith(2, '/trusted');
   });
 });
 

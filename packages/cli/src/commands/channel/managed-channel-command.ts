@@ -36,7 +36,7 @@ export interface ManagedChannelExtensionAdapterSpec {
     channel: ParsedChannel,
     controlPlane: HttpManagedChannelControlPlane,
     cwd: string,
-  ) => ManagedChannelRuntime;
+  ) => ManagedChannelRuntime | Promise<ManagedChannelRuntime>;
 }
 
 export interface ManagedChannelDispatcherOptions {
@@ -69,7 +69,7 @@ export interface ManagedChannelCommandSpec {
     channel: ParsedChannel,
     controlPlane: HttpManagedChannelControlPlane,
     cwd: string,
-  ) => ManagedChannelRuntime;
+  ) => ManagedChannelRuntime | Promise<ManagedChannelRuntime>;
 }
 
 function buildManagedChannelArgs(
@@ -132,7 +132,7 @@ async function runManagedChannelLifecycle(
     workspaceId: argv.workspace,
     cwdRelative: argv['cwd-relative'],
   });
-  const adapter = spec.createAdapter(channel, controlPlane, argv.cwd);
+  const adapter = await spec.createAdapter(channel, controlPlane, argv.cwd);
   await adapter.connect();
   writeStderrLine(
     `Managed ${spec.label} channel "${channel.name}" is running (generation ${adapter.generation}).`,

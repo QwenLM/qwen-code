@@ -138,7 +138,7 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
   it('dispatches extension plugin channels through createManagedAdapter', async () => {
     const extensionConnect = vi.fn(async () => undefined);
     const extensionDisconnect = vi.fn(async () => undefined);
-    const createManagedAdapter = vi.fn(() => ({
+    const createManagedAdapter = vi.fn(async () => ({
       connect: extensionConnect,
       disconnect: extensionDisconnect,
       generation: 1,

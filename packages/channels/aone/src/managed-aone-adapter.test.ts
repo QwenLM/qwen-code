@@ -445,43 +445,64 @@ describe('ManagedAoneAdapter', () => {
         /allowedUsers must be an array/,
       );
       policyError(
-        { privatePolicy: 'pairing' },
-        /does not support privatePolicy "pairing"/,
+        {
+          groupPolicy: 'open',
+          groups: {
+            'test/repo': { senders: 'allowlist', allowedUsers: ['bob'] },
+            'Test/Repo': { senders: 'open' },
+          },
+        },
+        /conflicting repository keys/,
       );
     });
 
-    it('honors explicit privatePolicy/senderPolicy and maps groupPolicy open on the parsed production shape', async () => {
-      const explicit = createHarness({
-        raw: rawConfig({ privatePolicy: 'allowlist', allowedUsers: ['Alice'] }),
+    it('derives repository comment access only from groupPolicy and ignores private policy', async () => {
+      policyError(
+        { privatePolicy: 'open', groupPolicy: undefined },
+        /requires "groupPolicy"/,
+      );
+      const reverse = createHarness({
+        raw: rawConfig({
+          groupPolicy: 'open',
+          privatePolicy: 'disabled',
+          senderPolicy: 'disabled',
+          allowedUsers: [],
+        }),
       });
-      await explicit.adapter.connect();
-      expect(explicit.plane.registrations[0]).toMatchObject({
-        platform: 'aone',
-        accountId: 'stubbot',
-        accountGeneration: 1,
-        policy: {
-          adapter: 'aone',
-          senderPolicy: 'allowlist',
-          allowedSenders: ['alice'],
-        },
-      });
-      await explicit.adapter.disconnect();
-
-      const explicitOpen = createHarness({
-        raw: rawConfig({ senderPolicy: 'open', groupPolicy: undefined }),
-      });
-      await explicitOpen.adapter.connect();
-      expect(explicitOpen.plane.registrations[0]).toMatchObject({
-        policy: { senderPolicy: 'open' },
-      });
-      await explicitOpen.adapter.disconnect();
-
-      const open = createHarness();
-      expect(open.adapter.policy).toMatchObject({
+      await reverse.adapter.connect();
+      expect(reverse.adapter.policy).toMatchObject({
         adapter: 'aone',
         senderPolicy: 'open',
         allowedSenders: [],
       });
+      await reverse.adapter.tick();
+      reverse.setEvents(() => [makeEvent(500)]);
+      await reverse.adapter.tick();
+      await reverse.adapter.tick();
+      expect(
+        reverse.plane.submitted.map((event) => event.platformEventId),
+      ).toEqual(['aone:500']);
+      await reverse.adapter.disconnect();
+    });
+
+    it('denies a disallowed sender before fetching metadata or staging, advancing the cursor', async () => {
+      const harness = createHarness({
+        raw: rawConfig({
+          groupPolicy: 'open',
+          groups: {
+            'test/repo': { senders: 'allowlist', allowedUsers: ['bob'] },
+          },
+        }),
+      });
+      await harness.adapter.connect();
+      await harness.adapter.tick();
+      harness.setEvents(() => [makeEvent(500, { author: 'alice' })]);
+      await harness.adapter.tick();
+      expect(harness.state().pending).toEqual([]);
+      expect(harness.state().cursor.repos['test/repo']).toBe(500);
+      expect(harness.viewCalls).toEqual([]);
+      expect(harness.plane.submitted).toEqual([]);
+      await harness.adapter.disconnect();
     });
 
     it('maps groupPolicy allowlist to allowedUsers and enforces per-repo groups in poll and outbox', async () => {
@@ -517,14 +538,9 @@ describe('ManagedAoneAdapter', () => {
           : [],
       );
       await harness.adapter.tick();
-      // mallory is blocked by the per-repo group sender allowlist.
+      // mallory is blocked by the per-repo group sender allowlist before staging.
       await harness.adapter.tick();
       expect(harness.plane.submitted.map((e) => e.senderId)).toEqual(['alice']);
-      expect(
-        harness.logs.some((line) =>
-          line.includes('refused by the current sender policy'),
-        ),
-      ).toBe(true);
       const state = harness.state();
       expect(state.cursor.repos['test/repo']).toBe(200);
 
