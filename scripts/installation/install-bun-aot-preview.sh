@@ -174,10 +174,8 @@ validate_aot_tree() {
         fail "unexpected manifest name: ${m_name:-<missing>}"
     [ "${m_runtime}" = "bun" ] && [ "${m_flavor}" = "bun-aot-preview" ] ||
         fail "archive flavor mismatch: expected runtime=bun flavor=bun-aot-preview, got runtime=${m_runtime:-<missing>} flavor=${m_flavor:-<missing>}"
-    if [ -n "${req_target}" ]; then
-        [ "${m_target}" = "${req_target}" ] ||
-            fail "archive target mismatch: expected ${req_target}, got ${m_target:-<missing>}"
-    fi
+    [ "${m_target}" = "${req_target}" ] ||
+        fail "archive target mismatch: expected ${req_target}, got ${m_target:-<missing>}"
     [ -n "${m_version}" ] || fail "manifest is missing version"
     if [ -n "${req_version}" ] && [ "${m_version}" != "${req_version}" ]; then
         fail "archive version mismatch: expected ${req_version}, got ${m_version}"
@@ -244,6 +242,13 @@ detect_host_target
 if [ "${rollback}" -eq 1 ]; then
     [ -z "${tag}" ] && [ -z "${archive}" ] && [ -z "${expected_sha256}" ] ||
         fail "--rollback cannot be combined with --tag, --archive, or --sha256"
+    case "${host_target}" in
+        linux-x64 | darwin-arm64) ;;
+        *) fail "unsupported platform: ${host_os} ${host_arch} (--rollback restores a preview built for linux-x64 or darwin-arm64; keep using the Node.js CLI)" ;;
+    esac
+    if [ "${host_os}" = "Linux" ] && [ "${host_target}" = "linux-x64" ]; then
+        check_linux_glibc
+    fi
     acquire_lock
     [ -d "${dir}/qwen-code.previous" ] ||
         fail "no previous AOT preview found at ${dir}/qwen-code.previous"

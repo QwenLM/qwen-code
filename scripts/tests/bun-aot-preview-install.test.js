@@ -537,5 +537,63 @@ if [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi
       expect(muslRes.status).not.toBe(0);
       expect(muslRes.stderr).toContain('requires glibc');
     });
+
+    it('rejects --rollback on a host the preview does not support', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-dir');
+
+      // A complete, runnable snapshot: with no host preflight on the rollback
+      // path this tree is activated and the displaced build is deleted.
+      const snapshot = buildArchive(root, 'rollback-snapshot', {
+        version: '0.30.8-preview.0',
+        target: 'linux-x64',
+      });
+      mkdirSync(installDir, { recursive: true });
+      execFileSync('tar', ['-xzf', snapshot, '-C', installDir]);
+      renameSync(
+        path.join(installDir, 'qwen-code'),
+        path.join(installDir, 'qwen-code.previous'),
+      );
+      const before = tree(installDir);
+
+      const unknownBin = path.join(root, 'unknown-bin');
+      put(
+        path.join(unknownBin, 'uname'),
+        `#!/usr/bin/env sh
+if [ "$1" = "-s" ]; then echo FreeBSD; else echo armv7l; fi
+`,
+        true,
+      );
+      const unknownRes = runInstaller(['--rollback', '--dir', installDir], {
+        HOME: home,
+        PATH: `${unknownBin}:${process.env.PATH}`,
+      });
+      expect(unknownRes.status).not.toBe(0);
+      expect(unknownRes.stderr).toContain('unsupported platform');
+      expect(tree(installDir)).toEqual(before);
+
+      const muslBin = path.join(root, 'musl-bin');
+      put(
+        path.join(muslBin, 'uname'),
+        `#!/usr/bin/env sh
+if [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi
+`,
+        true,
+      );
+      put(path.join(muslBin, 'getconf'), '#!/usr/bin/env sh\nexit 1\n', true);
+      put(
+        path.join(muslBin, 'ldd'),
+        '#!/usr/bin/env sh\necho "musl libc (x86_64)" >&2\nexit 1\n',
+        true,
+      );
+      const muslRes = runInstaller(['--rollback', '--dir', installDir], {
+        HOME: home,
+        PATH: `${muslBin}:${process.env.PATH}`,
+      });
+      expect(muslRes.status).not.toBe(0);
+      expect(muslRes.stderr).toContain('requires glibc');
+      expect(tree(installDir)).toEqual(before);
+    });
   },
 );

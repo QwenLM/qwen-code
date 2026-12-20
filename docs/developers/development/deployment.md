@@ -124,7 +124,7 @@ The variable decides only what a new release builds. The workflow that mirrors a
 
 **Bun AOT preview flavor (opt-in)**
 
-The Bun AOT preview ships in a separate opt-in channel (`qwen-code-<target>-bun-aot-preview.tar.gz`) and never replaces the default npm package, classic Node.js standalone archives, or OpenTUI preview builds. Install it side-by-side with `scripts/installation/install-bun-aot-preview.sh` (defaults to `~/.qwen-aot-preview` without editing `PATH` or shell profiles).
+The Bun AOT preview is a separate opt-in evaluation channel (`qwen-code-<target>-bun-aot-preview.tar.gz`); no release workflow builds these archives yet, and the flavor never replaces the default npm package, classic Node.js standalone archives, or OpenTUI preview builds. Install an archive side-by-side with `scripts/installation/install-bun-aot-preview.sh` (defaults to `~/.qwen-aot-preview` without editing `PATH` or shell profiles).
 
 - **Supported platforms & limitations**: Linux x64 (glibc required; musl/non-glibc is rejected) is the primary preview target; macOS arm64 is for local qualification until signing and notarization are qualified; Windows remains on Node.js until Bun PTY support is enabled. Enforced ACP V8 heap limits require the Node.js CLI.
 - **Updates & rollback**: Automatic npm update discovery is disabled on AOT installs; update explicitly with `<dir>/qwen-code/bin/qwen update --target-version <version>`, roll back to the previous preview with `scripts/installation/install-bun-aot-preview.sh --rollback --dir <dir>`, or opt out at any time by removing `<dir>` and continuing to use your existing `qwen` command.
