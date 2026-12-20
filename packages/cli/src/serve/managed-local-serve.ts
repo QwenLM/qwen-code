@@ -39,6 +39,7 @@ import {
   type ManagedLocalRuntime,
 } from './managed-local-runtime.js';
 import {
+  invalidateManagedLocalRuntimeCache,
   isManagedLocalRuntimeCacheEnabled,
   JVM_LAUNCH_ENV_KEYS,
   prepareManagedLocalJavaLaunch,
@@ -358,6 +359,8 @@ export async function runManagedLocalServe(
     group: boolean;
   }> = [];
   let harnessEntry: { process: ChildProcess; group: boolean } | undefined;
+  let serverEntry: { process: ChildProcess; group: boolean } | undefined;
+  let javaLaunchPreparation: Promise<unknown> | undefined;
   let cdsTraining: ManagedLocalCdsTrainingHandle | undefined;
   let frontDoor: Pick<RunHandle, 'url' | 'server' | 'close'> | undefined;
   let ready = false;
@@ -384,6 +387,9 @@ export async function runManagedLocalServe(
         }
       };
       await cleanup(async () => frontDoor?.close());
+      // Wait for any in-flight extraction or background CDS training to exit
+      // and finish cleaning up throwaway directories before releasing the lock.
+      await cleanup(async () => javaLaunchPreparation);
       await cleanup(async () => cdsTraining?.cancel());
       // Stop the Hosted Harness before the Java control plane so open work
       // long-poll requests close immediately instead of stalling Tomcat
@@ -439,14 +445,18 @@ export async function runManagedLocalServe(
     group: boolean,
   ) => {
     const { child, logPath } = spawnLoggedChild(name, command, args, env);
-    children.push({ process: child, group });
+    const entry = { process: child, group };
+    children.push(entry);
     let handled = false;
+    let superseded = false;
+    let ownFailure: Error | undefined;
     const failed = (reason: string) => {
-      if (handled) return;
+      if (handled || superseded) return;
       handled = true;
       if (closing) return;
       const detail = `${name} ${reason} (pid=${child.pid ?? 'unknown'}). See ${logPath}`;
-      failure ??= new Error(`${name} ${reason}. See ${logPath}`);
+      ownFailure = new Error(`${name} ${reason}. See ${logPath}`);
+      failure ??= ownFailure;
       appendLifecycleLog(logPath, detail);
       if (ready) {
         writeStderrLine(`qwen serve --managed: ${failure.message}`);
@@ -455,7 +465,19 @@ export async function runManagedLocalServe(
     };
     child.once('error', (error) => failed(error.message));
     child.once('exit', (code, signal) => failed(`exited (${signal ?? code})`));
-    return child;
+    return {
+      child,
+      entry,
+      isOwnFailure: () => ownFailure !== undefined && failure === ownFailure,
+      supersede: () => {
+        superseded = true;
+        const idx = children.indexOf(entry);
+        if (idx >= 0) children.splice(idx, 1);
+        if (ownFailure !== undefined && failure === ownFailure) {
+          failure = undefined;
+        }
+      },
+    };
   };
   const waitFor = async (name: string, probe: () => Promise<boolean>) => {
     const startedAt = Date.now();
@@ -464,9 +486,16 @@ export async function runManagedLocalServe(
       if (failure) throw failure;
       if (closing) throw new Error('Managed startup interrupted.');
       try {
-        if (await probe()) return;
-      } catch {
+        if (await probe()) {
+          if (failure) throw failure;
+          if (closing) throw new Error('Managed startup interrupted.');
+          return;
+        }
+      } catch (probeError) {
+        if (failure) throw failure;
+        if (closing) throw new Error('Managed startup interrupted.');
         /* process is still starting */
+        void probeError;
       }
       await delay(Date.now() - startedAt < 10_000 ? 50 : 200);
     }
@@ -483,18 +512,21 @@ export async function runManagedLocalServe(
         'Public --port conflicts with a persisted private service port. Choose another public port.',
       );
     }
-    const [assetManifestPaths, javaLaunch] = await Promise.all([
+    const launchPrepPromise = prepareManagedLocalJavaLaunch({
+      dataDirectory: directory,
+      runtime,
+      env: launcherBaseEnv,
+      enabled: isManagedLocalRuntimeCacheEnabled(
+        launcherBaseEnv['QWEN_MANAGED_LOCAL_RUNTIME_CACHE'],
+      ),
+      signal: shutdownAbort.signal,
+    });
+    javaLaunchPreparation = launchPrepPromise.catch(() => {});
+    const [assetManifestPaths, preparedJavaLaunch] = await Promise.all([
       ensureManagedLocalAssetManifestPaths(directory),
-      prepareManagedLocalJavaLaunch({
-        dataDirectory: directory,
-        runtime,
-        env: launcherBaseEnv,
-        enabled: isManagedLocalRuntimeCacheEnabled(
-          launcherBaseEnv['QWEN_MANAGED_LOCAL_RUNTIME_CACHE'],
-        ),
-        signal: shutdownAbort.signal,
-      }),
+      launchPrepPromise,
     ]);
+    let javaLaunch = preparedJavaLaunch;
     if (closing) throw new Error('Managed startup interrupted.');
     writeStdoutLine(`Starting Managed local services. Data: ${directory}`);
     if (local.ambientGitAncestors?.length) {
@@ -637,22 +669,55 @@ export async function runManagedLocalServe(
     };
     const harnessChild = startHarness(false);
     const serverLogPath = path.join(directory, 'logs', 'server.log');
-    const serverLogOffset = await captureLogOffset(serverLogPath);
     const startedAt = new Date().toISOString();
-    const serverChild = start(
+    const javaEnv = managedLocalJavaEnvironment(
+      state,
+      directory,
+      runtime,
+      models,
+      approvalMode,
+      assetManifestPaths,
+    );
+    const waitForJavaReadiness = () =>
+      waitFor('Java control plane', async () => {
+        const response = await fetch(`${javaUrl}/actuator/health/readiness`, {
+          signal: AbortSignal.timeout(3000),
+        });
+        const ok = response.ok;
+        await response.body?.cancel();
+        return ok;
+      });
+    const diagnoseOrThrowJavaFailure = async (
+      error: unknown,
+      logOffset: number,
+    ): Promise<never> => {
+      const originalError =
+        error instanceof Error ? error.message : String(error);
+      let diagnosis;
+      try {
+        diagnosis = await local.diagnoseJavaFailure?.(
+          serverLogPath,
+          logOffset,
+          originalError,
+        );
+      } catch {
+        diagnosis = undefined;
+      }
+      if (diagnosis) {
+        throw new Error(diagnosis.formattedMessage);
+      }
+      throw error;
+    };
+
+    let serverLogOffset = await captureLogOffset(serverLogPath);
+    let activeServer = start(
       'server',
       runtime.java,
       javaLaunch.args,
-      managedLocalJavaEnvironment(
-        state,
-        directory,
-        runtime,
-        models,
-        approvalMode,
-        assetManifestPaths,
-      ),
+      javaEnv,
       false,
     );
+    serverEntry = activeServer.entry;
     // Warm lazy front-door serve modules while waiting for the Java control plane.
     if (!options.managedOnly) {
       prewarmServeRuntimeModules?.();
@@ -661,14 +726,7 @@ export async function runManagedLocalServe(
       runtime,
     ).catch(() => ({}));
     try {
-      await waitFor('Java control plane', async () => {
-        const response = await fetch(`${javaUrl}/actuator/health/readiness`, {
-          signal: AbortSignal.timeout(3000),
-        });
-        const ok = response.ok;
-        await response.body?.cancel();
-        return ok;
-      });
+      await waitForJavaReadiness();
     } catch (error) {
       const originalError =
         error instanceof Error ? error.message : String(error);
@@ -685,7 +743,38 @@ export async function runManagedLocalServe(
       if (diagnosis) {
         throw new Error(diagnosis.formattedMessage);
       }
-      throw error;
+      const canFallbackToFatJar =
+        javaLaunch.mode !== 'fat-jar' &&
+        !closing &&
+        (failure === undefined || activeServer.isOwnFailure());
+      if (!canFallbackToFatJar) {
+        throw error;
+      }
+      writeStderrLine(
+        'Warning: Managed local cached runtime failed during startup; invalidating cache and retrying with verified server.jar.',
+      );
+      activeServer.supersede();
+      await stopChild(activeServer.child, false).catch(() => {});
+      await invalidateManagedLocalRuntimeCache(javaLaunch.cacheDir);
+      javaLaunch = {
+        args: ['-jar', runtime.serverJar],
+        mode: 'fat-jar',
+        needsCdsTraining: false,
+      };
+      serverLogOffset = await captureLogOffset(serverLogPath);
+      activeServer = start(
+        'server',
+        runtime.java,
+        javaLaunch.args,
+        javaEnv,
+        false,
+      );
+      serverEntry = activeServer.entry;
+      try {
+        await waitForJavaReadiness();
+      } catch (retryError) {
+        await diagnoseOrThrowJavaFailure(retryError, serverLogOffset);
+      }
     }
     const tenantId = resolveManagedLocalTenantId(state);
     const actorId = 'local-user';
@@ -800,7 +889,9 @@ export async function runManagedLocalServe(
       modelPresets,
       localOps: {
         startedAt,
-        javaPid: serverChild.pid,
+        get javaPid() {
+          return serverEntry?.process.pid;
+        },
         get harnessPid() {
           return harnessEntry?.process.pid;
         },

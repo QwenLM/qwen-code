@@ -20,6 +20,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import {
+  invalidateManagedLocalRuntimeCache,
   isManagedLocalRuntimeCacheEnabled,
   prepareManagedLocalJavaLaunch,
   scrubJvmLaunchEnv,
@@ -117,19 +118,23 @@ describe('managed-local-runtime-cache', () => {
     });
     expect(noSha.mode).toBe('fat-jar');
   });
+});
 
-  it('extracts on cold miss, trains AppCDS in an isolated directory, and reuses CDS on subsequent launches', async () => {
-    const root = await makeTempDir('managed-cache-e2e-');
-    const dataDir = path.join(root, 'data');
-    await mkdir(dataDir, { mode: 0o700 });
-    const serverJar = path.join(root, 'server.jar');
-    await writeFile(serverJar, 'fake-fat-jar-bytes');
-    const envDumpFile = path.join(root, 'captured-env.txt');
-    const invocationsFile = path.join(root, 'invocations.log');
+describe.skipIf(process.platform === 'win32')(
+  'managed-local-runtime-cache (POSIX process & symlink)',
+  () => {
+    it('extracts on cold miss, trains AppCDS in an isolated directory, and reuses CDS on subsequent launches', async () => {
+      const root = await makeTempDir('managed-cache-e2e-');
+      const dataDir = path.join(root, 'data');
+      await mkdir(dataDir, { mode: 0o700 });
+      const serverJar = path.join(root, 'server.jar');
+      await writeFile(serverJar, 'fake-fat-jar-bytes');
+      const envDumpFile = path.join(root, 'captured-env.txt');
+      const invocationsFile = path.join(root, 'invocations.log');
 
-    const fakeJava = await createFakeJava(
-      root,
-      `
+      const fakeJava = await createFakeJava(
+        root,
+        `
 echo "$*" >> "${invocationsFile}"
 case "$1" in
   -Djarmode=tools)
@@ -168,109 +173,111 @@ case "$1" in
 esac
 exit 1
 `,
-    );
+      );
 
-    // 1. Cold miss extracts fat JAR and requests background CDS training.
-    const cold = await prepareManagedLocalJavaLaunch({
-      dataDirectory: dataDir,
-      runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
-      env: {
-        PATH: process.env['PATH'],
-        JAVA_TOOL_OPTIONS: '-Xmx8m',
-        JDK_JAVA_OPTIONS: '-Xms4m',
-        _JAVA_OPTIONS: '-Dbad=1',
-      },
+      // 1. Cold miss extracts fat JAR and requests background CDS training.
+      const cold = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
+        env: {
+          PATH: process.env['PATH'],
+          JAVA_TOOL_OPTIONS: '-Xmx8m',
+          JDK_JAVA_OPTIONS: '-Xms4m',
+          _JAVA_OPTIONS: '-Dbad=1',
+        },
+      });
+      expect(cold.mode).toBe('extracted');
+      expect(cold.needsCdsTraining).toBe(true);
+      expect(cold.extractedJar).toBeDefined();
+      expect(cold.args).toEqual(['-jar', cold.extractedJar]);
+
+      // 2. Warm launch before CDS training finishes reuses extracted JAR without re-extracting.
+      const warmExtracted = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(warmExtracted.mode).toBe('extracted');
+      expect(warmExtracted.needsCdsTraining).toBe(true);
+      expect(
+        (await readFile(invocationsFile, 'utf8')).trim().split('\n'),
+      ).toHaveLength(1);
+
+      // 3. Background AppCDS training isolates env & throwaway data dir and writes application.jsa.
+      const training = startManagedLocalCdsTraining({
+        dataDirectory: dataDir,
+        plan: cold,
+        env: {
+          PATH: process.env['PATH'],
+          SPRING_DATASOURCE_URL: 'jdbc:mysql://ambient:3306/bad',
+          SERVER_PORT: '9999',
+          MANAGEMENT_ENDPOINTS: 'bad',
+          QWEN_SERVER_TOKEN: 'real-secret-token',
+          QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY: 'real-user-signing-key',
+          JAVA_TOOL_OPTIONS: '-Xmx8m',
+        },
+      });
+      expect(await training.done).toBe(true);
+
+      const capturedEnv = await readFile(envDumpFile, 'utf8');
+      expect(capturedEnv).toContain('SPRING_PROFILES_ACTIVE=managed-local');
+      expect(capturedEnv).toContain('"server.port":"0"');
+      expect(capturedEnv).toContain(
+        'QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL=http://127.0.0.1:1',
+      );
+      expect(capturedEnv).toContain('SPRING_DATASOURCE_URL=\n');
+      expect(capturedEnv).toContain('SERVER_PORT=\n');
+      expect(capturedEnv).toContain('MANAGEMENT_ENDPOINTS=\n');
+      expect(capturedEnv).toContain('QWEN_SERVER_TOKEN=\n');
+      expect(capturedEnv).toContain('JAVA_TOOL_OPTIONS=\n');
+      expect(capturedEnv).not.toContain('real-user-signing-key');
+      expect(capturedEnv).not.toContain(`=${dataDir}\n`);
+
+      // Throwaway training directory must be cleaned up after completion.
+      const cacheRootEntries = await readdir(
+        path.join(dataDir, 'runtime-cache'),
+      );
+      expect(cacheRootEntries.some((name) => name.startsWith('.train-'))).toBe(
+        false,
+      );
+
+      // 4. Subsequent launch hits AppCDS directly without spawning extra processes.
+      const warmCds = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(warmCds.mode).toBe('cds');
+      expect(warmCds.needsCdsTraining).toBe(false);
+      expect(warmCds.args).toEqual([
+        '-Xshare:auto',
+        `-XX:SharedArchiveFile=${cold.jsaPath}`,
+        '-jar',
+        cold.extractedJar,
+      ]);
+      expect(
+        (await readFile(invocationsFile, 'utf8')).trim().split('\n'),
+      ).toHaveLength(2);
+
+      // 5. Updating serverSha256 prunes the previous cache entry and rebuilds cleanly.
+      const upgraded = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: UPDATED_SHA },
+      });
+      expect(upgraded.mode).toBe('extracted');
+      expect(upgraded.cacheDir).not.toBe(cold.cacheDir);
+      expect(existsSync(cold.cacheDir!)).toBe(false);
     });
-    expect(cold.mode).toBe('extracted');
-    expect(cold.needsCdsTraining).toBe(true);
-    expect(cold.extractedJar).toBeDefined();
-    expect(cold.args).toEqual(['-jar', cold.extractedJar]);
 
-    // 2. Warm launch before CDS training finishes reuses extracted JAR without re-extracting.
-    const warmExtracted = await prepareManagedLocalJavaLaunch({
-      dataDirectory: dataDir,
-      runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
-    });
-    expect(warmExtracted.mode).toBe('extracted');
-    expect(warmExtracted.needsCdsTraining).toBe(true);
-    expect(
-      (await readFile(invocationsFile, 'utf8')).trim().split('\n'),
-    ).toHaveLength(1);
+    it('cancels in-flight background CDS training and removes temporary files and directories', async () => {
+      const root = await makeTempDir('managed-cache-cancel-');
+      const dataDir = path.join(root, 'data');
+      await mkdir(dataDir, { mode: 0o700 });
+      const serverJar = path.join(root, 'server.jar');
+      await writeFile(serverJar, 'fake-fat-jar-bytes');
+      const startedMarker = path.join(root, 'training-started');
 
-    // 3. Background AppCDS training isolates env & throwaway data dir and writes application.jsa.
-    const training = startManagedLocalCdsTraining({
-      dataDirectory: dataDir,
-      plan: cold,
-      env: {
-        PATH: process.env['PATH'],
-        SPRING_DATASOURCE_URL: 'jdbc:mysql://ambient:3306/bad',
-        SERVER_PORT: '9999',
-        MANAGEMENT_ENDPOINTS: 'bad',
-        QWEN_SERVER_TOKEN: 'real-secret-token',
-        QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY: 'real-user-signing-key',
-        JAVA_TOOL_OPTIONS: '-Xmx8m',
-      },
-    });
-    expect(await training.done).toBe(true);
-
-    const capturedEnv = await readFile(envDumpFile, 'utf8');
-    expect(capturedEnv).toContain('SPRING_PROFILES_ACTIVE=managed-local');
-    expect(capturedEnv).toContain('"server.port":"0"');
-    expect(capturedEnv).toContain(
-      'QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL=http://127.0.0.1:1',
-    );
-    expect(capturedEnv).toContain('SPRING_DATASOURCE_URL=\n');
-    expect(capturedEnv).toContain('SERVER_PORT=\n');
-    expect(capturedEnv).toContain('MANAGEMENT_ENDPOINTS=\n');
-    expect(capturedEnv).toContain('QWEN_SERVER_TOKEN=\n');
-    expect(capturedEnv).toContain('JAVA_TOOL_OPTIONS=\n');
-    expect(capturedEnv).not.toContain('real-user-signing-key');
-    expect(capturedEnv).not.toContain(`=${dataDir}\n`);
-
-    // Throwaway training directory must be cleaned up after completion.
-    const cacheRootEntries = await readdir(path.join(dataDir, 'runtime-cache'));
-    expect(cacheRootEntries.some((name) => name.startsWith('.train-'))).toBe(
-      false,
-    );
-
-    // 4. Subsequent launch hits AppCDS directly without spawning extra processes.
-    const warmCds = await prepareManagedLocalJavaLaunch({
-      dataDirectory: dataDir,
-      runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
-    });
-    expect(warmCds.mode).toBe('cds');
-    expect(warmCds.needsCdsTraining).toBe(false);
-    expect(warmCds.args).toEqual([
-      '-Xshare:auto',
-      `-XX:SharedArchiveFile=${cold.jsaPath}`,
-      '-jar',
-      cold.extractedJar,
-    ]);
-    expect(
-      (await readFile(invocationsFile, 'utf8')).trim().split('\n'),
-    ).toHaveLength(2);
-
-    // 5. Updating serverSha256 prunes the previous cache entry and rebuilds cleanly.
-    const upgraded = await prepareManagedLocalJavaLaunch({
-      dataDirectory: dataDir,
-      runtime: { java: fakeJava, serverJar, serverSha256: UPDATED_SHA },
-    });
-    expect(upgraded.mode).toBe('extracted');
-    expect(upgraded.cacheDir).not.toBe(cold.cacheDir);
-    expect(existsSync(cold.cacheDir!)).toBe(false);
-  });
-
-  it('cancels in-flight background CDS training and removes temporary files and directories', async () => {
-    const root = await makeTempDir('managed-cache-cancel-');
-    const dataDir = path.join(root, 'data');
-    await mkdir(dataDir, { mode: 0o700 });
-    const serverJar = path.join(root, 'server.jar');
-    await writeFile(serverJar, 'fake-fat-jar-bytes');
-    const startedMarker = path.join(root, 'training-started');
-
-    const fakeJava = await createFakeJava(
-      root,
-      `
+      const fakeJava = await createFakeJava(
+        root,
+        `
 case "$1" in
   -Djarmode=tools)
     dest=""
@@ -281,6 +288,7 @@ case "$1" in
     done
     mkdir -p "$dest/lib"
     printf 'thin-jar' > "$dest/server.jar"
+    printf 'dep-jar' > "$dest/lib/dep.jar"
     exit 0
     ;;
   -XX:ArchiveClassesAtExit=*)
@@ -293,96 +301,111 @@ case "$1" in
 esac
 exit 1
 `,
-    );
+      );
 
-    const plan = await prepareManagedLocalJavaLaunch({
-      dataDirectory: dataDir,
-      runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
-    });
-    expect(plan.needsCdsTraining).toBe(true);
+      const plan = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(plan.needsCdsTraining).toBe(true);
 
-    const training = startManagedLocalCdsTraining({
-      dataDirectory: dataDir,
-      plan,
-    });
-    const deadline = Date.now() + 5_000;
-    while (!existsSync(startedMarker) && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    expect(existsSync(startedMarker)).toBe(true);
+      const training = startManagedLocalCdsTraining({
+        dataDirectory: dataDir,
+        plan,
+      });
+      const deadline = Date.now() + 5_000;
+      while (!existsSync(startedMarker) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(existsSync(startedMarker)).toBe(true);
 
-    await training.cancel();
-    expect(await training.done).toBe(false);
-    expect(existsSync(plan.jsaPath!)).toBe(false);
-    const cacheRootEntries = await readdir(path.join(dataDir, 'runtime-cache'));
-    expect(cacheRootEntries.some((name) => name.startsWith('.train-'))).toBe(
-      false,
-    );
-    const activeEntries = await readdir(plan.cacheDir!);
-    expect(
-      activeEntries.some((name) => name.startsWith('application.jsa.tmp-')),
-    ).toBe(false);
-  });
-
-  it('falls back safely when extraction fails, is aborted, or encounters a symlinked cache root', async () => {
-    const root = await makeTempDir('managed-cache-errors-');
-    const dataDir = path.join(root, 'data');
-    await mkdir(dataDir, { mode: 0o700 });
-    const serverJar = path.join(root, 'server.jar');
-    await writeFile(serverJar, 'fake-fat-jar-bytes');
-
-    const failingJava = await createFakeJava(root, 'exit 1');
-    const failed = await prepareManagedLocalJavaLaunch({
-      dataDirectory: dataDir,
-      runtime: { java: failingJava, serverJar, serverSha256: VALID_SHA },
-    });
-    expect(failed).toEqual({
-      args: ['-jar', serverJar],
-      mode: 'fat-jar',
-      needsCdsTraining: false,
+      await training.cancel();
+      expect(await training.done).toBe(false);
+      expect(existsSync(plan.jsaPath!)).toBe(false);
+      const cacheRootEntries = await readdir(
+        path.join(dataDir, 'runtime-cache'),
+      );
+      expect(cacheRootEntries.some((name) => name.startsWith('.train-'))).toBe(
+        false,
+      );
+      const activeEntries = await readdir(plan.cacheDir!);
+      expect(
+        activeEntries.some((name) => name.startsWith('application.jsa.tmp-')),
+      ).toBe(false);
     });
 
-    const controller = new AbortController();
-    controller.abort();
-    const aborted = await prepareManagedLocalJavaLaunch({
-      dataDirectory: dataDir,
-      runtime: { java: failingJava, serverJar, serverSha256: VALID_SHA },
-      signal: controller.signal,
-    });
-    expect(aborted.mode).toBe('fat-jar');
+    it('falls back safely when extraction fails, is aborted, or encounters a symlinked cache root', async () => {
+      const root = await makeTempDir('managed-cache-errors-');
+      const dataDir = path.join(root, 'data');
+      await mkdir(dataDir, { mode: 0o700 });
+      const serverJar = path.join(root, 'server.jar');
+      await writeFile(serverJar, 'fake-fat-jar-bytes');
 
-    const symlinkDataDir = path.join(root, 'symlink-data');
-    const decoyDir = path.join(root, 'decoy');
-    await mkdir(symlinkDataDir, { mode: 0o700 });
-    await mkdir(decoyDir, { mode: 0o700 });
-    await symlink(decoyDir, path.join(symlinkDataDir, 'runtime-cache'));
-    expect(
-      (
-        await lstat(path.join(symlinkDataDir, 'runtime-cache'))
-      ).isSymbolicLink(),
-    ).toBe(true);
-    const symlinkFallback = await prepareManagedLocalJavaLaunch({
-      dataDirectory: symlinkDataDir,
-      runtime: { java: failingJava, serverJar, serverSha256: VALID_SHA },
-    });
-    expect(symlinkFallback).toEqual({
-      args: ['-jar', serverJar],
-      mode: 'fat-jar',
-      needsCdsTraining: false,
-    });
-  });
+      const failingJava = await createFakeJava(root, 'exit 1');
+      const failed = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: failingJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(failed).toEqual({
+        args: ['-jar', serverJar],
+        mode: 'fat-jar',
+        needsCdsTraining: false,
+      });
 
-  it('waits for timed-out training child to exit before cleaning up throwaway directory', async () => {
-    const root = await makeTempDir('managed-cache-timeout-');
-    const dataDir = path.join(root, 'data');
-    await mkdir(dataDir, { mode: 0o700 });
-    const serverJar = path.join(root, 'server.jar');
-    await writeFile(serverJar, 'fake-fat-jar-bytes');
-    const exitedMarker = path.join(root, 'training-exited');
+      const controller = new AbortController();
+      controller.abort();
+      const aborted = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: failingJava, serverJar, serverSha256: VALID_SHA },
+        signal: controller.signal,
+      });
+      expect(aborted.mode).toBe('fat-jar');
 
-    const slowJava = await createFakeJava(
-      root,
-      `
+      const symlinkDataDir = path.join(root, 'symlink-data');
+      const decoyDir = path.join(root, 'decoy');
+      await mkdir(symlinkDataDir, { mode: 0o700 });
+      await mkdir(decoyDir, { mode: 0o700 });
+      await symlink(decoyDir, path.join(symlinkDataDir, 'runtime-cache'));
+      expect(
+        (
+          await lstat(path.join(symlinkDataDir, 'runtime-cache'))
+        ).isSymbolicLink(),
+      ).toBe(true);
+      const symlinkFallback = await prepareManagedLocalJavaLaunch({
+        dataDirectory: symlinkDataDir,
+        runtime: { java: failingJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(symlinkFallback).toEqual({
+        args: ['-jar', serverJar],
+        mode: 'fat-jar',
+        needsCdsTraining: false,
+      });
+    });
+
+    it('waits for timed-out training child to exit before cleaning up throwaway directory', async () => {
+      const root = await makeTempDir('managed-cache-timeout-');
+      const dataDir = path.join(root, 'data');
+      await mkdir(dataDir, { mode: 0o700 });
+      const serverJar = path.join(root, 'server.jar');
+      await writeFile(serverJar, 'fake-fat-jar-bytes');
+      const exitedMarker = path.join(root, 'training-exited');
+      const handlerScript = path.join(root, 'slow-train.mjs');
+      await writeFile(
+        handlerScript,
+        `import { writeFileSync } from 'node:fs';
+process.on('SIGTERM', () => {
+  setTimeout(() => {
+    writeFileSync(${JSON.stringify(exitedMarker)}, 'exited');
+    process.exit(143);
+  }, 100);
+});
+setInterval(() => {}, 10_000);
+`,
+      );
+
+      const slowJava = await createFakeJava(
+        root,
+        `
 case "$1" in
   -Djarmode=tools)
     dest=""
@@ -393,35 +416,202 @@ case "$1" in
     done
     mkdir -p "$dest/lib"
     printf 'thin-jar' > "$dest/server.jar"
+    printf 'dep-jar' > "$dest/lib/dep.jar"
     exit 0
     ;;
   -XX:ArchiveClassesAtExit=*)
-    trap 'sleep 0.1; printf exited > "${exitedMarker}"; exit 143' TERM
-    sleep 30 &
-    wait
+    exec "${process.execPath}" "${handlerScript}"
     ;;
 esac
 exit 1
 `,
-    );
+      );
 
-    const plan = await prepareManagedLocalJavaLaunch({
-      dataDirectory: dataDir,
-      runtime: { java: slowJava, serverJar, serverSha256: VALID_SHA },
-    });
-    expect(plan.needsCdsTraining).toBe(true);
+      const plan = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: slowJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(plan.needsCdsTraining).toBe(true);
 
-    const training = startManagedLocalCdsTraining({
-      dataDirectory: dataDir,
-      plan,
-      timeoutMs: 150,
+      const training = startManagedLocalCdsTraining({
+        dataDirectory: dataDir,
+        plan,
+        timeoutMs: 1_000,
+      });
+      expect(await training.done).toBe(false);
+      expect(existsSync(exitedMarker)).toBe(true);
+      expect(existsSync(plan.jsaPath!)).toBe(false);
+      const cacheRootEntries = await readdir(
+        path.join(dataDir, 'runtime-cache'),
+      );
+      expect(cacheRootEntries.some((name) => name.startsWith('.train-'))).toBe(
+        false,
+      );
     });
-    expect(await training.done).toBe(false);
-    expect(existsSync(exitedMarker)).toBe(true);
-    expect(existsSync(plan.jsaPath!)).toBe(false);
-    const cacheRootEntries = await readdir(path.join(dataDir, 'runtime-cache'));
-    expect(cacheRootEntries.some((name) => name.startsWith('.train-'))).toBe(
-      false,
-    );
-  });
-});
+
+    it('detects truncated app/server.jar, missing or extra lib jars, and truncated application.jsa and rebuilds cleanly', async () => {
+      const root = await makeTempDir('managed-cache-corrupt-');
+      const dataDir = path.join(root, 'data');
+      await mkdir(dataDir, { mode: 0o700 });
+      const serverJar = path.join(root, 'server.jar');
+      await writeFile(serverJar, 'fake-fat-jar-bytes');
+      const invocationsFile = path.join(root, 'invocations.log');
+
+      const fakeJava = await createFakeJava(
+        root,
+        `
+echo "$1" >> "${invocationsFile}"
+case "$1" in
+  -Djarmode=tools)
+    dest=""
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "--destination" ]; then dest="$arg"; fi
+      prev="$arg"
+    done
+    mkdir -p "$dest/lib"
+    printf 'thin-jar-valid-payload-content' > "$dest/server.jar"
+    printf 'spring-boot-jar-content' > "$dest/lib/spring-boot.jar"
+    exit 0
+    ;;
+  -XX:ArchiveClassesAtExit=*)
+    out="\${1#-XX:ArchiveClassesAtExit=}"
+    printf 'valid-cds-archive-payload-bytes' > "$out"
+    exit 0
+    ;;
+esac
+exit 1
+`,
+      );
+
+      // Build extracted cache + AppCDS.
+      const initial = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(initial.mode).toBe('extracted');
+      expect(
+        await startManagedLocalCdsTraining({
+          dataDirectory: dataDir,
+          plan: initial,
+        }).done,
+      ).toBe(true);
+
+      // 1. Truncate application.jsa -> drops corrupt .jsa and falls back to extracted + re-train.
+      await writeFile(initial.jsaPath!, 'bad');
+      const afterJsaTrunc = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(afterJsaTrunc.mode).toBe('extracted');
+      expect(afterJsaTrunc.needsCdsTraining).toBe(true);
+      expect(existsSync(initial.jsaPath!)).toBe(false);
+
+      // 2. Truncate cached app/server.jar -> detected by size/sha256 check and re-extracted.
+      await writeFile(initial.extractedJar!, 'x');
+      const afterJarTrunc = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(afterJarTrunc.mode).toBe('extracted');
+      expect(await readFile(afterJarTrunc.extractedJar!, 'utf8')).toBe(
+        'thin-jar-valid-payload-content',
+      );
+
+      // 3. Remove a cached lib jar -> detected by libFiles inventory check and re-extracted.
+      const libJar = path.join(
+        path.dirname(afterJarTrunc.extractedJar!),
+        'lib',
+        'spring-boot.jar',
+      );
+      await rm(libJar, { force: true });
+      const afterLibDelete = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(afterLibDelete.mode).toBe('extracted');
+      expect(existsSync(libJar)).toBe(true);
+
+      // 4. Add an unexpected extra file in lib/ -> detected and re-extracted cleanly.
+      const strayLib = path.join(
+        path.dirname(afterLibDelete.extractedJar!),
+        'lib',
+        'stray.jar',
+      );
+      await writeFile(strayLib, 'unexpected');
+      const afterStray = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(afterStray.mode).toBe('extracted');
+      expect(existsSync(strayLib)).toBe(false);
+    });
+
+    it('never traverses or deletes files through a symlinked active <key> directory', async () => {
+      const root = await makeTempDir('managed-cache-key-symlink-');
+      const dataDir = path.join(root, 'data');
+      await mkdir(dataDir, { mode: 0o700 });
+      const serverJar = path.join(root, 'server.jar');
+      await writeFile(serverJar, 'fake-fat-jar-bytes');
+      const fakeJava = await createFakeJava(
+        root,
+        `
+dest=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--destination" ]; then dest="$arg"; fi
+  prev="$arg"
+done
+mkdir -p "$dest/lib"
+printf 'thin-jar' > "$dest/server.jar"
+printf 'dep-jar' > "$dest/lib/dep.jar"
+exit 0
+`,
+      );
+
+      // First run computes the exact active <key> directory path.
+      const initial = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(initial.cacheDir).toBeDefined();
+      const activeKeyDir = initial.cacheDir!;
+      await rm(activeKeyDir, { recursive: true, force: true });
+
+      // Point runtime-cache/<key> at an external directory with matching temp-file names.
+      const externalDir = path.join(root, 'external-target');
+      await mkdir(externalDir, { mode: 0o700 });
+      const tmpJsaFixture = path.join(
+        externalDir,
+        'application.jsa.tmp-fixture',
+      );
+      const tmpMetaFixture = path.join(externalDir, '.cache-meta.json.fixture');
+      const sentinelFile = path.join(externalDir, 'keep-me.txt');
+      await writeFile(tmpJsaFixture, 'keep-tmp-jsa');
+      await writeFile(tmpMetaFixture, 'keep-tmp-meta');
+      await writeFile(sentinelFile, 'keep-sentinel');
+      await symlink(externalDir, activeKeyDir);
+
+      const fallback = await prepareManagedLocalJavaLaunch({
+        dataDirectory: dataDir,
+        runtime: { java: fakeJava, serverJar, serverSha256: VALID_SHA },
+      });
+      expect(fallback).toEqual({
+        args: ['-jar', serverJar],
+        mode: 'fat-jar',
+        needsCdsTraining: false,
+      });
+
+      // Neither the symlink itself nor any file in its external target may be touched.
+      expect((await lstat(activeKeyDir)).isSymbolicLink()).toBe(true);
+      expect(await readFile(tmpJsaFixture, 'utf8')).toBe('keep-tmp-jsa');
+      expect(await readFile(tmpMetaFixture, 'utf8')).toBe('keep-tmp-meta');
+      expect(await readFile(sentinelFile, 'utf8')).toBe('keep-sentinel');
+
+      // invalidateManagedLocalRuntimeCache also refuses to follow or delete a symlink.
+      await invalidateManagedLocalRuntimeCache(activeKeyDir);
+      expect((await lstat(activeKeyDir)).isSymbolicLink()).toBe(true);
+      expect(await readFile(sentinelFile, 'utf8')).toBe('keep-sentinel');
+    });
+  },
+);

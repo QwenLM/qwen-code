@@ -6,6 +6,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createReadStream, type Stats } from 'node:fs';
 import {
   chmod,
   lstat,
@@ -22,7 +23,7 @@ import path from 'node:path';
 import type { ManagedLocalRuntime } from './managed-local-runtime.js';
 
 const CACHE_DIR_NAME = 'runtime-cache';
-const CACHE_SCHEMA_VERSION = 1;
+const CACHE_SCHEMA_VERSION = 2;
 const CACHE_META_FILENAME = 'cache-meta.json';
 const CDS_ARCHIVE_FILENAME = 'application.jsa';
 const OWNER_DIRECTORY_MODE = 0o700;
@@ -37,14 +38,21 @@ export const JVM_LAUNCH_ENV_KEYS = new Set([
   '_JAVA_OPTIONS',
 ]);
 
-interface ManagedLocalRuntimeCacheMeta {
-  schemaVersion: 1;
+interface ExtractedInventory {
+  extractedJarSha256: string;
+  extractedJarSize: number;
+  libFiles: Record<string, number>;
+}
+
+interface ManagedLocalRuntimeCacheMeta extends ExtractedInventory {
+  schemaVersion: 2;
   cacheKey: string;
   serverSha256: string;
   javaPath: string;
   javaSize: number;
   javaMtimeMs: number;
   cdsReady: boolean;
+  jsaSize?: number;
 }
 
 export interface ManagedLocalJavaLaunchPlan {
@@ -145,6 +153,25 @@ function deriveCacheKey(
     .slice(0, 24);
 }
 
+async function hashFileSha256(filePath: string): Promise<string> {
+  const digest = createHash('sha256');
+  for await (const chunk of createReadStream(filePath)) {
+    digest.update(chunk);
+  }
+  return digest.digest('hex');
+}
+
+async function lstatIfExists(targetPath: string): Promise<Stats | undefined> {
+  try {
+    return await lstat(targetPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 async function isRegularNonSymlinkFile(
   filePath: string,
   requireNonEmpty = false,
@@ -168,20 +195,131 @@ async function isNonSymlinkDirectory(dirPath: string): Promise<boolean> {
 }
 
 async function ensurePrivateDirectory(dirPath: string): Promise<boolean> {
-  await mkdir(dirPath, { recursive: true, mode: OWNER_DIRECTORY_MODE });
-  const info = await lstat(dirPath);
-  if (info.isSymbolicLink() || !info.isDirectory()) {
+  // Check lstat before mkdir/chmod so a symlink at dirPath is never followed.
+  const existing = await lstatIfExists(dirPath);
+  if (existing) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      return false;
+    }
+    await chmod(dirPath, OWNER_DIRECTORY_MODE);
+    return true;
+  }
+  await mkdir(dirPath, { mode: OWNER_DIRECTORY_MODE });
+  const created = await lstat(dirPath);
+  if (created.isSymbolicLink() || !created.isDirectory()) {
     return false;
   }
   await chmod(dirPath, OWNER_DIRECTORY_MODE);
   return true;
 }
 
+async function collectExtractedInventory(
+  appDir: string,
+): Promise<ExtractedInventory | undefined> {
+  if (!(await isNonSymlinkDirectory(appDir))) return undefined;
+  const extractedJar = path.join(appDir, 'server.jar');
+  const libDir = path.join(appDir, 'lib');
+  if (!(await isNonSymlinkDirectory(libDir))) return undefined;
+  let jarInfo;
+  try {
+    jarInfo = await lstat(extractedJar);
+    if (jarInfo.isSymbolicLink() || !jarInfo.isFile() || jarInfo.size <= 0) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+
+  let libEntries: string[];
+  try {
+    libEntries = (await readdir(libDir)).sort();
+  } catch {
+    return undefined;
+  }
+  if (libEntries.length === 0) return undefined;
+
+  const libFiles: Record<string, number> = {};
+  const stats = await Promise.all(
+    libEntries.map(async (name) => {
+      try {
+        const info = await lstat(path.join(libDir, name));
+        if (info.isSymbolicLink() || !info.isFile() || info.size <= 0) {
+          return undefined;
+        }
+        return [name, info.size] as const;
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+  for (const entry of stats) {
+    if (!entry) return undefined;
+    libFiles[entry[0]] = entry[1];
+  }
+
+  try {
+    const extractedJarSha256 = await hashFileSha256(extractedJar);
+    return {
+      extractedJarSha256,
+      extractedJarSize: jarInfo.size,
+      libFiles,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function verifyExtractedInventory(
+  appDir: string,
+  meta: ManagedLocalRuntimeCacheMeta,
+): Promise<boolean> {
+  if (!(await isNonSymlinkDirectory(appDir))) return false;
+  const extractedJar = path.join(appDir, 'server.jar');
+  const libDir = path.join(appDir, 'lib');
+  if (!(await isNonSymlinkDirectory(libDir))) return false;
+  try {
+    const jarInfo = await lstat(extractedJar);
+    if (
+      jarInfo.isSymbolicLink() ||
+      !jarInfo.isFile() ||
+      jarInfo.size !== meta.extractedJarSize
+    ) {
+      return false;
+    }
+    const entries = await readdir(libDir);
+    const expectedNames = Object.keys(meta.libFiles);
+    if (entries.length !== expectedNames.length) return false;
+    const libChecks = await Promise.all(
+      entries.map(async (name) => {
+        if (!Object.hasOwn(meta.libFiles, name)) return false;
+        const expectedSize = meta.libFiles[name];
+        if (typeof expectedSize !== 'number') return false;
+        const info = await lstat(path.join(libDir, name));
+        return (
+          !info.isSymbolicLink() && info.isFile() && info.size === expectedSize
+        );
+      }),
+    );
+    if (!libChecks.every(Boolean)) return false;
+    const actualSha = await hashFileSha256(extractedJar);
+    return actualSha === meta.extractedJarSha256;
+  } catch {
+    return false;
+  }
+}
+
 async function writeMetaAtomically(
   cacheDir: string,
   meta: ManagedLocalRuntimeCacheMeta,
 ): Promise<void> {
+  if (!(await isNonSymlinkDirectory(cacheDir))) {
+    throw new Error('Managed local cache directory is invalid.');
+  }
   const metaPath = path.join(cacheDir, CACHE_META_FILENAME);
+  const existingMeta = await lstatIfExists(metaPath);
+  if (existingMeta?.isSymbolicLink()) {
+    throw new Error('Managed local cache metadata cannot be a symbolic link.');
+  }
   const tmpPath = path.join(
     cacheDir,
     `.${CACHE_META_FILENAME}.${randomUUID()}`,
@@ -200,8 +338,17 @@ async function writeMetaAtomically(
 
 async function readValidMeta(
   cacheDir: string,
-  expected: Omit<ManagedLocalRuntimeCacheMeta, 'cdsReady'>,
+  expected: Pick<
+    ManagedLocalRuntimeCacheMeta,
+    | 'schemaVersion'
+    | 'cacheKey'
+    | 'serverSha256'
+    | 'javaPath'
+    | 'javaSize'
+    | 'javaMtimeMs'
+  >,
 ): Promise<ManagedLocalRuntimeCacheMeta | undefined> {
+  if (!(await isNonSymlinkDirectory(cacheDir))) return undefined;
   const metaPath = path.join(cacheDir, CACHE_META_FILENAME);
   if (!(await isRegularNonSymlinkFile(metaPath))) return undefined;
   try {
@@ -211,15 +358,42 @@ async function readValidMeta(
     }
     const candidate = parsed as Partial<ManagedLocalRuntimeCacheMeta>;
     if (
-      candidate.schemaVersion !== CACHE_SCHEMA_VERSION ||
+      candidate.schemaVersion !== expected.schemaVersion ||
       candidate.cacheKey !== expected.cacheKey ||
       candidate.serverSha256 !== expected.serverSha256 ||
       candidate.javaPath !== expected.javaPath ||
       candidate.javaSize !== expected.javaSize ||
       candidate.javaMtimeMs !== expected.javaMtimeMs ||
-      typeof candidate.cdsReady !== 'boolean'
+      typeof candidate.cdsReady !== 'boolean' ||
+      typeof candidate.extractedJarSha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(candidate.extractedJarSha256) ||
+      typeof candidate.extractedJarSize !== 'number' ||
+      !Number.isInteger(candidate.extractedJarSize) ||
+      candidate.extractedJarSize <= 0 ||
+      !candidate.libFiles ||
+      typeof candidate.libFiles !== 'object' ||
+      Array.isArray(candidate.libFiles)
     ) {
       return undefined;
+    }
+    if (
+      candidate.jsaSize !== undefined &&
+      (!Number.isInteger(candidate.jsaSize) || candidate.jsaSize <= 0)
+    ) {
+      return undefined;
+    }
+    const libEntries = Object.entries(candidate.libFiles);
+    if (libEntries.length === 0) return undefined;
+    for (const [name, size] of libEntries) {
+      if (
+        !name ||
+        name !== path.basename(name) ||
+        typeof size !== 'number' ||
+        !Number.isInteger(size) ||
+        size <= 0
+      ) {
+        return undefined;
+      }
     }
     return candidate as ManagedLocalRuntimeCacheMeta;
   } catch {
@@ -231,6 +405,7 @@ async function pruneStaleCacheEntries(
   cacheRoot: string,
   activeCacheKey: string,
 ): Promise<void> {
+  if (!(await isNonSymlinkDirectory(cacheRoot))) return;
   let entries: string[];
   try {
     entries = await readdir(cacheRoot);
@@ -240,14 +415,22 @@ async function pruneStaleCacheEntries(
   await Promise.all(
     entries
       .filter((entry) => entry !== activeCacheKey)
-      .map((entry) =>
-        rm(path.join(cacheRoot, entry), { recursive: true, force: true }).catch(
-          () => {},
-        ),
-      ),
+      .map(async (entry) => {
+        const entryPath = path.join(cacheRoot, entry);
+        try {
+          const info = await lstat(entryPath);
+          // Never follow or delete unexpected symlinks placed inside cacheRoot.
+          if (info.isSymbolicLink()) return;
+          await rm(entryPath, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup of stale cache entries.
+        }
+      }),
   );
-  // Also clear any leftover temporary CDS archive files from an interrupted run.
+  // Check that the active cache entry is a real directory before traversing it
+  // so a symlinked <key> directory can never cause deletions outside cacheRoot.
   const activeDir = path.join(cacheRoot, activeCacheKey);
+  if (!(await isNonSymlinkDirectory(activeDir))) return;
   try {
     const activeEntries = await readdir(activeDir);
     await Promise.all(
@@ -257,13 +440,27 @@ async function pruneStaleCacheEntries(
             entry.startsWith(`${CDS_ARCHIVE_FILENAME}.tmp-`) ||
             entry.startsWith(`.${CACHE_META_FILENAME}.`),
         )
-        .map((entry) =>
-          rm(path.join(activeDir, entry), { force: true }).catch(() => {}),
-        ),
+        .map(async (entry) => {
+          const filePath = path.join(activeDir, entry);
+          if (!(await isRegularNonSymlinkFile(filePath))) return;
+          await rm(filePath, { force: true }).catch(() => {});
+        }),
     );
   } catch {
-    // Active cache dir does not exist yet on cold start.
+    // Active cache dir disappeared concurrently.
   }
+}
+
+/**
+ * Safely deletes a cached runtime entry after verifying it is a real directory
+ * (never following or removing symlinks).
+ */
+export async function invalidateManagedLocalRuntimeCache(
+  cacheDir: string | undefined,
+): Promise<void> {
+  if (!cacheDir) return;
+  if (!(await isNonSymlinkDirectory(cacheDir))) return;
+  await rm(cacheDir, { recursive: true, force: true }).catch(() => {});
 }
 
 function waitForSpawnedCommand(
@@ -360,8 +557,9 @@ function fatJarPlan(serverJar: string): ManagedLocalJavaLaunchPlan {
 /**
  * Prepares an extracted Spring Boot layout and optional JDK 21 AppCDS archive
  * inside the private Managed local data directory so subsequent starts avoid
- * nested fat-JAR scanning and class verification overhead. Any failure falls
- * back cleanly to launching the verified fat JAR directly.
+ * nested fat-JAR scanning and class verification overhead. Any failure,
+ * integrity mismatch, or symlink anomaly falls back cleanly to launching the
+ * verified fat JAR directly.
  */
 export async function prepareManagedLocalJavaLaunch(
   options: PrepareManagedLocalJavaLaunchOptions,
@@ -409,8 +607,8 @@ export async function prepareManagedLocalJavaLaunch(
     javaStat.size,
     javaMtimeMs,
   );
-  const expectedMeta: Omit<ManagedLocalRuntimeCacheMeta, 'cdsReady'> = {
-    schemaVersion: CACHE_SCHEMA_VERSION,
+  const expectedMetaHeader = {
+    schemaVersion: CACHE_SCHEMA_VERSION as 2,
     cacheKey,
     serverSha256: runtime.serverSha256,
     javaPath: javaRealPath,
@@ -423,21 +621,48 @@ export async function prepareManagedLocalJavaLaunch(
   const cacheDir = path.join(cacheRoot, cacheKey);
   const appDir = path.join(cacheDir, 'app');
   const extractedJar = path.join(appDir, 'server.jar');
-  const extractedLibDir = path.join(appDir, 'lib');
   const jsaPath = path.join(cacheDir, CDS_ARCHIVE_FILENAME);
 
-  const existingMeta = await readValidMeta(cacheDir, expectedMeta);
-  if (
-    existingMeta &&
-    (await isNonSymlinkDirectory(cacheDir)) &&
-    (await isNonSymlinkDirectory(appDir)) &&
-    (await isRegularNonSymlinkFile(extractedJar, true)) &&
-    (await isNonSymlinkDirectory(extractedLibDir))
-  ) {
+  // If <key> or <key>/app already exists and is a symlink or non-directory,
+  // leave it and its target untouched and fall back immediately to the fat JAR.
+  try {
+    const existingCacheDirInfo = await lstatIfExists(cacheDir);
     if (
-      existingMeta.cdsReady &&
-      (await isRegularNonSymlinkFile(jsaPath, true))
+      existingCacheDirInfo &&
+      (existingCacheDirInfo.isSymbolicLink() ||
+        !existingCacheDirInfo.isDirectory())
     ) {
+      return fatJarPlan(runtime.serverJar);
+    }
+    if (existingCacheDirInfo) {
+      const existingAppDirInfo = await lstatIfExists(appDir);
+      if (
+        existingAppDirInfo &&
+        (existingAppDirInfo.isSymbolicLink() ||
+          !existingAppDirInfo.isDirectory())
+      ) {
+        return fatJarPlan(runtime.serverJar);
+      }
+    }
+  } catch {
+    return fatJarPlan(runtime.serverJar);
+  }
+
+  const existingMeta = await readValidMeta(cacheDir, expectedMetaHeader);
+  if (existingMeta && (await verifyExtractedInventory(appDir, existingMeta))) {
+    const jsaInfo = await lstatIfExists(jsaPath).catch(() => undefined);
+    if (jsaInfo?.isSymbolicLink()) {
+      return fatJarPlan(runtime.serverJar);
+    }
+    const jsaValid = Boolean(
+      existingMeta.cdsReady &&
+        jsaInfo &&
+        jsaInfo.isFile() &&
+        jsaInfo.size > 0 &&
+        (existingMeta.jsaSize === undefined ||
+          jsaInfo.size === existingMeta.jsaSize),
+    );
+    if (jsaValid) {
       return {
         args: [
           '-Xshare:auto',
@@ -453,6 +678,9 @@ export async function prepareManagedLocalJavaLaunch(
         meta: existingMeta,
       };
     }
+    if (jsaInfo && jsaInfo.isFile()) {
+      await rm(jsaPath, { force: true }).catch(() => {});
+    }
     return {
       args: ['-jar', extractedJar],
       mode: 'extracted',
@@ -460,7 +688,11 @@ export async function prepareManagedLocalJavaLaunch(
       cacheDir,
       extractedJar,
       jsaPath,
-      meta: { ...expectedMeta, cdsReady: false },
+      meta: {
+        ...existingMeta,
+        cdsReady: false,
+        jsaSize: undefined,
+      },
     };
   }
 
@@ -468,7 +700,7 @@ export async function prepareManagedLocalJavaLaunch(
   if (options.signal?.aborted) {
     return fatJarPlan(runtime.serverJar);
   }
-  await rm(cacheDir, { recursive: true, force: true }).catch(() => {});
+  await invalidateManagedLocalRuntimeCache(cacheDir);
   const tmpExtractDir = path.join(cacheRoot, `.extract-${randomUUID()}`);
   try {
     if (!(await ensurePrivateDirectory(tmpExtractDir))) {
@@ -489,6 +721,7 @@ export async function prepareManagedLocalJavaLaunch(
         cwd: dataDirectory,
         env: scrubbedEnv,
         timeoutMs: options.extractTimeoutMs ?? EXTRACT_TIMEOUT_MS,
+        detached: true,
       },
     );
     const onAbort = () => {
@@ -505,15 +738,13 @@ export async function prepareManagedLocalJavaLaunch(
     } finally {
       options.signal?.removeEventListener('abort', onAbort);
     }
-    if (
-      options.signal?.aborted ||
-      !extracted ||
-      !(await isRegularNonSymlinkFile(
-        path.join(tmpExtractDir, 'server.jar'),
-        true,
-      )) ||
-      !(await isNonSymlinkDirectory(path.join(tmpExtractDir, 'lib')))
-    ) {
+    if (options.signal?.aborted || !extracted) {
+      await rm(tmpExtractDir, { recursive: true, force: true }).catch(() => {});
+      return fatJarPlan(runtime.serverJar);
+    }
+
+    const inventory = await collectExtractedInventory(tmpExtractDir);
+    if (!inventory) {
       await rm(tmpExtractDir, { recursive: true, force: true }).catch(() => {});
       return fatJarPlan(runtime.serverJar);
     }
@@ -524,7 +755,8 @@ export async function prepareManagedLocalJavaLaunch(
     }
     await rename(tmpExtractDir, appDir);
     const meta: ManagedLocalRuntimeCacheMeta = {
-      ...expectedMeta,
+      ...expectedMetaHeader,
+      ...inventory,
       cdsReady: false,
     };
     await writeMetaAtomically(cacheDir, meta);
@@ -539,7 +771,7 @@ export async function prepareManagedLocalJavaLaunch(
     };
   } catch {
     await rm(tmpExtractDir, { recursive: true, force: true }).catch(() => {});
-    await rm(cacheDir, { recursive: true, force: true }).catch(() => {});
+    await invalidateManagedLocalRuntimeCache(cacheDir);
     return fatJarPlan(runtime.serverJar);
   }
 }
@@ -626,6 +858,8 @@ export function startManagedLocalCdsTraining(
   const done = (async (): Promise<boolean> => {
     try {
       if (cancelled) return false;
+      if (!(await isNonSymlinkDirectory(cacheRoot))) return false;
+      if (!(await isNonSymlinkDirectory(plan.cacheDir!))) return false;
       if (!(await ensurePrivateDirectory(trainDir))) return false;
       const canonicalTrainDir = await realpath(trainDir);
       const placeholderEntry = path.join(canonicalTrainDir, 'cli.js');
@@ -664,10 +898,16 @@ export function startManagedLocalCdsTraining(
       }
 
       const ok = await spawned.done;
+      if (cancelled || !ok) return false;
+      if (!(await isNonSymlinkDirectory(plan.cacheDir!))) return false;
+      const existingJsa = await lstatIfExists(plan.jsaPath!);
+      if (existingJsa?.isSymbolicLink()) return false;
+      const tmpJsaInfo = await lstatIfExists(tmpJsaPath);
       if (
-        cancelled ||
-        !ok ||
-        !(await isRegularNonSymlinkFile(tmpJsaPath, true))
+        !tmpJsaInfo ||
+        tmpJsaInfo.isSymbolicLink() ||
+        !tmpJsaInfo.isFile() ||
+        tmpJsaInfo.size <= 0
       ) {
         return false;
       }
@@ -676,6 +916,7 @@ export function startManagedLocalCdsTraining(
       await writeMetaAtomically(plan.cacheDir!, {
         ...plan.meta!,
         cdsReady: true,
+        jsaSize: tmpJsaInfo.size,
       });
       return true;
     } catch {
