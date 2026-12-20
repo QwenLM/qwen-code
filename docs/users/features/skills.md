@@ -516,9 +516,9 @@ Accepted shapes:
 - A list of server names: `mcp: [jira, confluence]`
 - Comma-separated shorthand is accepted, and surrounding whitespace is ignored: `mcp: "jira, confluence"`
 
-As a single name or in the shorthand, a name is made of letters, digits, `_` and `-`, as `qwen mcp add` requires; a server whose name has other characters goes in a list, where an element is taken as written. A field of any other shape is ignored.
+As a single name or in the shorthand, every name is made of ASCII letters, digits, `_` and `-`, the characters accepted for a server registered at runtime. One name with other characters makes the whole string be ignored; declare such a server in a list instead, where an element is taken as written. A field of any other shape is ignored.
 
-When the frontmatter has a YAML error and is read by the lenient fallback parser, a value is read from its own line only: a list written across several lines is not seen there, and the field then names nothing.
+When the frontmatter has a YAML error and is read by the lenient fallback parser, a value is read from its own line, and so is a block list indented by two spaces. A flow list written across several lines and a block list indented otherwise are not seen there, and the field then names nothing.
 
 The check distinguishes four cases:
 

@@ -327,10 +327,10 @@ export function parseAllowedToolsField(
  * or, on one bracketed line, a list the simple parser used as a fallback
  * hands over as written; padding never becomes part of a name (#17323 F4,
  * R14-1). From that fallback a mapping, a block scalar's header, an anchor, a
- * tag, an alias and a value it could not read arrive as text as well, so an
- * element of the shorthand counts as a name only by its characters (#17323
- * R23-1). Anything else, a malformed list included, is ignored so it never
- * breaks skill loading.
+ * tag, an alias and a value it could not read arrive as text as well, so a
+ * string is the shorthand only when every element of it that is not empty is
+ * a name (#17323 R23-1). Anything else, a malformed list included, is ignored
+ * so it never breaks skill loading.
  */
 export function parseMcpServersField(
   frontmatter: Record<string, unknown>,
@@ -350,32 +350,38 @@ export function parseMcpServersField(
 
 /**
  * A name in the comma-separated shorthand of a string `mcp:` field: the
- * characters `qwen mcp add` accepts for a server. That rule lives in the
- * serve package, which depends on this one, so it is written out here.
+ * characters `isValidServerName` accepts for a server registered at runtime —
+ * ASCII letters, digits, `_` and `-`. That rule lives in the serve package, which
+ * depends on this one, so it is written out here. A server named otherwise in
+ * the settings is declared in a list, where an element is taken as written.
  */
 const SHORTHAND_NAME = /^[A-Za-z0-9_-]+$/;
 
 /**
  * A string `mcp:` value as a list: a bracketed one is a flow list, parsed as
- * YAML; any other is the comma-separated shorthand.
+ * YAML; any other is the comma-separated shorthand, and only when every
+ * element that is not empty is a name. Dropped one by one, a clean-looking
+ * element between two broken ones would still name a server — `jira` out of
+ * `{a, jira, b}`, a flow mapping the fallback kept as text.
  */
 function parseMcpList(value: string): unknown[] {
-  const text = value.trim();
-  if (!text.startsWith('[')) {
-    return value
-      .split(',')
-      .map((name) => name.trim())
-      .filter((name) => SHORTHAND_NAME.test(name));
-  }
-  try {
-    const list: unknown = parseYaml(value, { schema: 'core' });
-    if (Array.isArray(list)) {
-      return list;
+  if (value.trim().startsWith('[')) {
+    try {
+      const list: unknown = parseYaml(value, { schema: 'core' });
+      if (Array.isArray(list)) {
+        return list;
+      }
+    } catch {
+      // A bracketed value that is not a list is malformed; no names follow.
     }
-  } catch {
-    // A bracketed value that is not a list is malformed; no names follow.
+    return [];
   }
-  return [];
+  const elements = value.split(',').map((element) => element.trim());
+  return elements.every(
+    (element) => element === '' || SHORTHAND_NAME.test(element),
+  )
+    ? elements
+    : [];
 }
 
 /**

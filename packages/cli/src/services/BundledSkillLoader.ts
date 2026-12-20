@@ -198,9 +198,11 @@ export class BundledSkillLoader implements ICommandLoader {
           }
           // Same MCP dependency warning the Skill tool emits, so a
           // user-invoked bundled activation also learns before the first
-          // tool call fails opaquely (#17323 F3).
+          // tool call fails opaquely (#17323 F3). The skill the turn
+          // selected, as the body above: the one the command was registered
+          // with may have changed since.
           const mcpWarning = this.config
-            ? buildMcpDependencyWarning(this.config, skill)
+            ? buildMcpDependencyWarning(this.config, selected)
             : '';
           if (mcpWarning) {
             content = appendToLastTextPart(content, mcpWarning);

@@ -234,9 +234,11 @@ export class SkillCommandLoader implements ICommandLoader {
             // user-invoked activation also learns before the first tool
             // call fails opaquely (#17323 F3). The config is nullable on
             // this loader — without it there is nothing to check (#17323
-            // R7-1).
+            // R7-1). The skill the turn selected, as the body and the side
+            // effects above: the one the command was registered with may
+            // have changed since.
             const mcpWarning = this.config
-              ? buildMcpDependencyWarning(this.config, skill)
+              ? buildMcpDependencyWarning(this.config, selected)
               : '';
             if (mcpWarning) {
               content = appendToLastTextPart(content, mcpWarning);

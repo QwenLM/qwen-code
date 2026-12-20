@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommandKind, type CommandContext } from '../ui/commands/types.js';
 import type { Config, SkillConfig } from '@qwen-code/qwen-code-core';
+import { runWithTurnSkillSnapshot } from '@qwen-code/qwen-code-core/skills/turn-skill-snapshot.js';
 import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 
 function makeSkill(overrides: Partial<SkillConfig> = {}): SkillConfig {
@@ -178,6 +179,39 @@ describe('BundledSkillLoader', () => {
       (result as { content: Array<{ text?: string }> }).content[0]?.text ?? '';
     expect(text).toContain('configured but currently unusable');
     expect(text).toContain('remove them from mcp.excluded');
+  });
+
+  it('warns about the dependencies of the skill the turn selected', async () => {
+    // The command is registered once, with the skill as it was then; the
+    // skill that runs is the one in the turn's snapshot. When the two
+    // differ, the warning follows the one that runs (#17323).
+    const registered = makeSkill({ mcpServers: ['jira'] });
+    const selected = {
+      ...makeSkill({ mcpServers: ['confluence'] }),
+      sourceFilePath: '/bundled/review/SKILL.md',
+    };
+    mockSkillManager.listSkills.mockResolvedValue([registered]);
+    (
+      mockConfig as unknown as {
+        getMcpServerUnavailableReason: ReturnType<typeof vi.fn>;
+      }
+    ).getMcpServerUnavailableReason = vi.fn().mockReturnValue('excluded');
+
+    const loader = new BundledSkillLoader(mockConfig);
+    const commands = await loader.loadCommands(signal);
+    const result = await runWithTurnSkillSnapshot(
+      { version: 1, id: 'turn', digest: 'digest', skills: [selected] },
+      () =>
+        commands[0]!.action!(
+          { invocation: { raw: '/my-skill', args: '' } } as never,
+          '',
+        ),
+    );
+
+    const text =
+      (result as { content: Array<{ text?: string }> }).content[0]?.text ?? '';
+    expect(text).toContain('configured but currently unusable: confluence');
+    expect(text).not.toContain('jira');
   });
 
   it('should propagate argumentHint from bundled skills to slash commands', async () => {
