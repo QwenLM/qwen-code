@@ -73,7 +73,6 @@ async function render(
     onStandaloneSessionsChange?: (
       sessions: readonly DaemonSessionSummary[] | null,
     ) => void;
-    consumeLiveStateDirtyWorkspaces?: () => ReadonlySet<string> | undefined;
   },
 ) {
   const client = (stableClient ??= {
@@ -112,7 +111,6 @@ async function render(
         refreshPaused={refreshPaused}
         sortBy={sortBy}
         onStandaloneSessionsChange={extra?.onStandaloneSessionsChange}
-        consumeLiveStateDirtyWorkspaces={extra?.consumeLiveStateDirtyWorkspaces}
         renderSession={
           renderSessionOverride ??
           ((entry) => (
@@ -179,39 +177,6 @@ describe('recent sessions', () => {
     await render('standalone', false, undefined, undefined, undefined, {
       ...extra,
       refreshKey: 1,
-    });
-    expect(reports.at(-1)).toEqual([]);
-  });
-
-  it('keeps reporting null on a targeted reload after a rejected standalone fetch', async () => {
-    const reports: Array<readonly DaemonSessionSummary[] | null> = [];
-    let dirty: ReadonlySet<string> = new Set(['/project']);
-    const extra = {
-      onStandaloneSessionsChange: (
-        sessions: readonly DaemonSessionSummary[] | null,
-      ) => {
-        reports.push(sessions);
-      },
-      consumeLiveStateDirtyWorkspaces: () => dirty,
-    };
-    listStandaloneSessionsPage.mockRejectedValue(new Error('unavailable'));
-    await render('standalone', false, undefined, undefined, undefined, extra);
-    expect(reports.at(-1)).toBeNull();
-
-    // A live-state wake refetches only the dirty workspaces, so the emptied
-    // standalone cache stays invalid and must still not be reported as real.
-    await render('standalone', false, undefined, undefined, undefined, {
-      ...extra,
-      liveStateChangeToken: 1,
-    });
-    expect(reports.at(-1)).toBeNull();
-
-    // The next full poll succeeds, which is what makes the cache valid again.
-    listStandaloneSessionsPage.mockResolvedValue({ sessions: [] });
-    dirty = new Set();
-    await render('standalone', false, undefined, undefined, undefined, {
-      ...extra,
-      liveStateChangeToken: 2,
     });
     expect(reports.at(-1)).toEqual([]);
   });
