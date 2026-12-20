@@ -653,6 +653,40 @@ describe('PATCH /workspaces/:workspace/models', () => {
     expect(h.primaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
   });
 
+  // The snapshot only covers scopes the patch writes: a concurrent edit to a
+  // writable scope the patch does not touch must not reject it.
+  it('tolerates a concurrent write to a writable scope the patch does not write', async () => {
+    const oldUrl = 'https://old.example/v1';
+    const newUrl = 'https://new.example/v1';
+    writeSettings(path.join(secondaryCwd, '.qwen'), {
+      modelProviders: { openai: [{ id: 'ws-model', baseUrl: oldUrl }] },
+    });
+    const h = makeQualifiedHarness({
+      persistSettings: async (_ws, writes, assertOpen) => {
+        writeSettings(path.join(homeDir, '.qwen'), {
+          model: { preferences: { 'openai/other': { contextWindow: 1024 } } },
+        });
+        assertOpen?.();
+        const loaded = readSettingsSnapshot(secondaryCwd, {
+          environment: { QWEN_HOME: homeDir },
+          workspaceTrusted: true,
+        });
+        loaded.setValues(writes, undefined, assertOpen);
+      },
+    });
+    const listed = await request(h.app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    const key = listed.body.models[0].key as string;
+
+    const res = await request(h.app)
+      .patch('/workspaces/secondary/models')
+      .set('X-Qwen-Client-Id', 'sec-client')
+      .send({ key, baseUrl: newUrl })
+      .expect(200);
+    expect(res.body).toMatchObject({ updated: true });
+  });
+
   // A partial persist whose cause is a closed generation must surface the
   // runtime-unavailable response, not a generic 500.
   it('maps a wrapped generation-closed cause in partial persist to 503', async () => {

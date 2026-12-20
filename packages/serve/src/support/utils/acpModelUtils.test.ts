@@ -10,6 +10,7 @@ import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   buildAcpModelOptions,
   getCurrentAcpModelId,
+  getModelConfigurationPurpose,
   isInlineModelOverrideAllowed,
   channelEndpointDigest,
   parseAcpBaseModelId,
@@ -591,6 +592,20 @@ describe('acpModelUtils', () => {
     it('rejects when no active auth type is available', () => {
       const config = makeConfig(undefined, []);
       expect(isInlineModelOverrideAllowed(config, 'anything')).toBe(false);
+    });
+  });
+
+  describe('getModelConfigurationPurpose', () => {
+    it.each([
+      [{ imageOnly: true, voiceOnly: true }, 'image'],
+      [{ voiceOnly: true, realtimeOnly: true }, 'voice'],
+      [{ realtimeOnly: true, fastOnly: true }, 'realtime'],
+      [{ fastOnly: true, visionOnly: true }, 'fast'],
+      [{ visionOnly: true }, 'vision'],
+      [{}, 'chat'],
+      [{ visionOnly: false }, 'chat'],
+    ] as const)('maps %j to %s', (model, expected) => {
+      expect(getModelConfigurationPurpose(model)).toBe(expected);
     });
   });
 });

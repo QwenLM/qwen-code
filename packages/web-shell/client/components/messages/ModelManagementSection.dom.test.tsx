@@ -1081,6 +1081,42 @@ describe('Current column semantics and disabled states', () => {
     expect(props.onSelectModel).not.toHaveBeenCalled();
   });
 
+  // Operator scopes (System/SystemDefaults) can shadow a writable route while
+  // staying out of `configurations`. The provider row carries the registry's
+  // effective purpose, which must win over the shadowed writable config.
+  it.each([
+    ['registry vision shadows writable chat', 'vision', 'chat', true],
+    ['registry chat shadows writable vision', 'chat', 'vision', false],
+  ] as const)(
+    'uses the registry-resolved purpose over the writable configuration list (%s)',
+    (_label, registryPurpose, writablePurpose, expectDisabled) => {
+      const shadowed = providers();
+      delete shadowed[0].models[1].configurationKey;
+      shadowed[0].models[1].purpose = registryPurpose;
+      const { container, props } = renderSection({
+        providers: shadowed,
+        configurations: [
+          {
+            key: 'writable-key',
+            authType: 'openai',
+            modelId: 'deepseek-v4',
+            purpose: writablePurpose,
+            scope: 'user',
+          },
+        ],
+      });
+      const rowRadio = radio(container, 'DeepSeek V4');
+      expect(rowRadio.disabled).toBe(expectDisabled);
+      // The synthesized row for the shadowed writable configuration carries its
+      // own badge, so scope the badge assertion to the provider-backed row.
+      expect(
+        rowRadio.closest('[role="row"]')?.textContent?.includes('Vision'),
+      ).toBe(expectDisabled);
+      act(() => rowRadio.click());
+      expect(props.onSelectModel).toHaveBeenCalledTimes(expectDisabled ? 0 : 1);
+    },
+  );
+
   // Two scopes can describe one route under different keys. The registry serves
   // the user-scope entry first, so that entry decides the purpose.
   it.each([

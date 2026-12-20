@@ -310,6 +310,8 @@ function buildEntries(
       // also list the same key twice. The window editor stays withheld in that
       // case, but the purpose must still resolve — otherwise an ambiguous
       // non-chat route silently becomes selectable as the chat model.
+      // The row prefers the provider row's registry-effective `purpose`; this
+      // fallback only runs when a daemon omits it (or for a synthesized row).
       // Match the route, not the key: two scopes can describe the same route
       // under different keys, and the registry serves the user-scope entry
       // first. Endpoints reach the two sides through different normalizers, so
@@ -1296,9 +1298,10 @@ function ModelRow({
   const canDelete = allowDelete && model !== undefined && !model.isRuntime;
   const currentLabel = t('settings.models.current');
   const purposeSource = entry.purposeConfiguration ?? configuration;
+  const effectivePurpose = model?.purpose ?? purposeSource?.purpose;
   const nonChatPurpose: NonChatModelPurpose | undefined =
-    purposeSource && purposeSource.purpose !== 'chat'
-      ? purposeSource.purpose
+    effectivePurpose && effectivePurpose !== 'chat'
+      ? effectivePurpose
       : undefined;
   const purposeBadgeLabel = nonChatPurpose
     ? t(PURPOSE_BADGE_KEYS[nonChatPurpose])

@@ -368,6 +368,55 @@ describe('computeModelDeleteImpact', () => {
     ).toEqual([{ kind: 'modelFallbacks', scopes: ['user'] }]);
   });
 
+  it('matches endpoint-pinned selectors across trailing-slash and host-case normalization', () => {
+    const baseUrl = 'https://api.example/v1';
+    const entry = makeEntry({
+      rowKey: 'openai:gpt-4o:https://api.example/v1',
+      modelId: 'gpt-4o',
+      baseUrl,
+      configuration: cfg('cfg-gpt-4o', 'gpt-4o', {
+        baseUrl,
+        scope: 'user',
+      }),
+    });
+    const settings: DaemonSettingDescriptor[] = [
+      same('fastModel', `openai:gpt-4o\0${baseUrl}/`),
+      same('compactionModel', 'openai:gpt-4o\0https://api.example/v1?key=1'),
+      same('visionModel', 'openai:gpt-4o\0https://API.EXAMPLE/v1/'),
+    ];
+    expect(
+      computeModelDeleteImpact(entry, [entry], settings).affectedReferences,
+    ).toEqual([
+      { kind: 'fastModel', scopes: ['user'] },
+      { kind: 'compactionModel', scopes: ['user'] },
+      { kind: 'visionModel', scopes: ['user'] },
+    ]);
+  });
+
+  it('ignores auxiliary selectors that name a different model id', () => {
+    const baseUrl = 'https://api.example/v1';
+    const entry = makeEntry({
+      rowKey: 'openai:gpt-4o:https://api.example/v1',
+      modelId: 'gpt-4o',
+      baseUrl,
+      configuration: cfg('cfg-gpt-4o', 'gpt-4o', {
+        baseUrl,
+        scope: 'user',
+      }),
+    });
+    const settings: DaemonSettingDescriptor[] = [
+      same('fastModel', `openai:gpt-5-mini\0${baseUrl}`),
+      same('compactionModel', 'openai:other-model'),
+      same('visionModel', 'other-model'),
+      same('advisorModel', 'gpt-4o-mini'),
+      same('voiceModel', 'openai:other-voice'),
+      same('imageModel', `openai:other-image\0${baseUrl}`),
+    ];
+    expect(
+      computeModelDeleteImpact(entry, [entry], settings).affectedReferences,
+    ).toEqual([]);
+  });
+
   it('does not treat unconfigured qwen-subscription catalog rows as modelProviders survivors', () => {
     const customOpenAi = makeEntry({
       rowKey: 'openai:qwen3-coder-plus',

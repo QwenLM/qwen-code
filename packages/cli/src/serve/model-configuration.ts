@@ -29,7 +29,10 @@ import {
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import { getWritableScopes } from '@qwen-code/settings/config/modelProvidersScope.js';
-import { publicProviderBaseUrl } from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import {
+  getModelConfigurationPurpose,
+  publicProviderBaseUrl,
+} from '@qwen-code/serve/support/utils/acpModelUtils.js';
 
 export function modelKey(
   scope: SettingScope,
@@ -265,18 +268,7 @@ export function listModelConfigurations(loaded: LoadedSettings) {
             ? model.generationConfig.contextWindowSize
             : undefined,
         canEditContextWindow: uniqueRoute,
-        purpose:
-          model.imageOnly === true
-            ? ('image' as const)
-            : model.voiceOnly === true
-              ? ('voice' as const)
-              : model.realtimeOnly === true
-                ? ('realtime' as const)
-                : model.fastOnly === true
-                  ? ('fast' as const)
-                  : model.visionOnly === true
-                    ? ('vision' as const)
-                    : ('chat' as const),
+        purpose: getModelConfigurationPurpose(model),
         ...(imageModel ? { imageModel } : {}),
         ...(advisorModel ? { advisorModel } : {}),
       };

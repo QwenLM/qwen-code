@@ -12,6 +12,29 @@ import { sortModelEntriesForDisplay } from './model-display-order.js';
 
 export const ACP_ROUTE_ID_PREFIX = 'qwen-route:v1:';
 
+type ModelConfigurationPurpose =
+  | 'chat'
+  | 'fast'
+  | 'vision'
+  | 'image'
+  | 'voice'
+  | 'realtime';
+
+export function getModelConfigurationPurpose(model: {
+  imageOnly?: boolean;
+  voiceOnly?: boolean;
+  realtimeOnly?: boolean;
+  fastOnly?: boolean;
+  visionOnly?: boolean;
+}): ModelConfigurationPurpose {
+  if (model.imageOnly === true) return 'image';
+  if (model.voiceOnly === true) return 'voice';
+  if (model.realtimeOnly === true) return 'realtime';
+  if (model.fastOnly === true) return 'fast';
+  if (model.visionOnly === true) return 'vision';
+  return 'chat';
+}
+
 export function publicProviderBaseUrl(baseUrl: string): string | undefined {
   const trimmed = baseUrl.trim();
   if (!/^https?:\/\//i.test(trimmed) || trimmed.includes('\\')) {

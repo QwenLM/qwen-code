@@ -483,6 +483,74 @@ describe('planModelConfigurationPatch & listModelConfigurations metadata', () =>
     });
   });
 
+  it('migrates preferences stored in another writable scope when baseUrl changes', () => {
+    const oldUrl = 'https://old.example/v1';
+    const newUrl = 'https://new.example/v1';
+    const oldPrefKey = getModelPreferenceKey('openai', 'gpt-4o', oldUrl);
+    const newPrefKey = getModelPreferenceKey('openai', 'gpt-4o', newUrl);
+
+    // User owns the route; the workspace stores a preference for it.
+    writeUser({
+      modelProviders: { openai: [{ id: 'gpt-4o', baseUrl: oldUrl }] },
+    });
+    writeWorkspace({
+      model: { preferences: { [oldPrefKey]: { contextWindow: 64000 } } },
+    });
+
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, { baseUrl: newUrl });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes).toContainEqual({
+      scope: SettingScope.Workspace,
+      key: 'model.preferences',
+      value: { [newPrefKey]: { contextWindow: 64000 } },
+    });
+    loaded.setValues(plan.writes);
+
+    const savedWorkspace = JSON.parse(
+      fs.readFileSync(path.join(workspace, '.qwen', 'settings.json'), 'utf8'),
+    );
+    expect(savedWorkspace.model.preferences[oldPrefKey]).toBeUndefined();
+    expect(savedWorkspace.model.preferences[newPrefKey]).toEqual({
+      contextWindow: 64000,
+    });
+  });
+
+  it('migrates preferences stored in the user scope when editing a workspace route', () => {
+    const oldUrl = 'https://old.example/v1';
+    const newUrl = 'https://new.example/v1';
+    const oldPrefKey = getModelPreferenceKey('openai', 'gpt-4o', oldUrl);
+    const newPrefKey = getModelPreferenceKey('openai', 'gpt-4o', newUrl);
+
+    writeUser({
+      model: { preferences: { [oldPrefKey]: { contextWindow: 32000 } } },
+    });
+    writeWorkspace({
+      modelProviders: { openai: [{ id: 'gpt-4o', baseUrl: oldUrl }] },
+    });
+
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, { baseUrl: newUrl });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.settingScope).toBe(SettingScope.Workspace);
+    expect(plan.writes).toContainEqual({
+      scope: SettingScope.User,
+      key: 'model.preferences',
+      value: { [newPrefKey]: { contextWindow: 32000 } },
+    });
+    loaded.setValues(plan.writes);
+
+    const saved = readSaved();
+    expect(saved.model.preferences[oldPrefKey]).toBeUndefined();
+    expect(saved.model.preferences[newPrefKey]).toEqual({
+      contextWindow: 32000,
+    });
+  });
+
   it('migrates OpenAI default-endpoint preference when setting a custom baseUrl', () => {
     const defaultKey = getModelPreferenceKey(
       'openai',
@@ -513,6 +581,38 @@ describe('planModelConfigurationPatch & listModelConfigurations metadata', () =>
     const saved = readSaved();
     expect(saved.model.preferences[defaultKey]).toBeUndefined();
     expect(saved.model.preferences[newKey]).toEqual({ contextWindow: 48000 });
+  });
+
+  it('migrates the default Anthropic endpoint preference when setting a custom baseUrl', () => {
+    const defaultKey = getModelPreferenceKey(
+      'anthropic',
+      'claude-4',
+      'https://api.anthropic.com',
+    );
+    const newUrl = 'https://proxy.example/v1';
+    const newKey = getModelPreferenceKey('anthropic', 'claude-4', newUrl);
+
+    writeUser({
+      model: {
+        preferences: {
+          [defaultKey]: { contextWindow: 200000 },
+        },
+      },
+      modelProviders: {
+        anthropic: [{ id: 'claude-4' }],
+      },
+    });
+
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, { baseUrl: newUrl });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+
+    const saved = readSaved();
+    expect(saved.model.preferences[defaultKey]).toBeUndefined();
+    expect(saved.model.preferences[newKey]).toEqual({ contextWindow: 200000 });
   });
 
   it('updates model.baseUrl in every writable scope that selects the edited route', () => {

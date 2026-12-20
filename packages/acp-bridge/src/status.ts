@@ -697,6 +697,8 @@ export interface ServeWorkspaceProviderCurrent {
 
 export interface ServeWorkspaceProviderModel {
   configurationKey?: string;
+  /** Registry-effective purpose of this route (first registration wins). */
+  purpose?: 'chat' | 'fast' | 'vision' | 'image' | 'voice' | 'realtime';
   /** Key of this route in the workspace model-preferences catalog. */
   preferenceKey?: string;
   /** Model route identity using the registered endpoint. */

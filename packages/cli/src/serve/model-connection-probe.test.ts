@@ -15,6 +15,7 @@ import {
   probeModelConfigurationConnection,
   type ProbeModelConnectionOptions,
 } from './model-connection-probe.js';
+import { Agent } from 'undici';
 
 const asFetch = (impl: unknown): typeof fetch => impl as typeof fetch;
 const PUBLIC_LOOKUP = async () => [{ address: '93.184.216.34' }];
@@ -378,6 +379,49 @@ describe('probeModelConfigurationConnection', () => {
       expect(JSON.stringify(res)).not.toContain('sk-never-leak');
     },
   );
+
+  it('pins the validated DNS records on the fetch dispatcher', async () => {
+    const env = { API_KEY: 'sk-pin' };
+    const { loaded, key } = singleOpenAI(env);
+    const fetchMock = vi.fn(
+      async (_url: string | URL, _init?: RequestInit) =>
+        new Response('{}', { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const res = await probe(loaded, key, env, {
+        lookupHost: PUBLIC_LOOKUP,
+      });
+      expect(res).toMatchObject({ ok: true, code: 'ok' });
+      const init = fetchMock.mock.calls[0]?.[1] as
+        | (RequestInit & { dispatcher?: unknown })
+        | undefined;
+      expect(init?.dispatcher).toBeInstanceOf(Agent);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reports an opaque redirect response as a redirect error', async () => {
+    const env = { API_KEY: 'sk-never-leak' };
+    const { loaded, key } = singleOpenAI(env);
+    const opaque = {
+      type: 'opaqueredirect',
+      status: 0,
+      ok: false,
+    } as unknown as Response;
+    const res = await probe(loaded, key, env, {
+      fetchImpl: asFetch(async () => opaque),
+      lookupHost: PUBLIC_LOOKUP,
+    });
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'http_error',
+      httpStatus: 0,
+    });
+    expect(res?.message).toContain('redirect');
+    expect(JSON.stringify(res)).not.toContain('sk-never-leak');
+  });
 
   it('classifies timeout and TLS/network errors safely without echoing raw error messages', async () => {
     const env = { API_KEY: 'sk-secret-value' };
