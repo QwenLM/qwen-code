@@ -263,8 +263,25 @@ describe('managed-status-wire-adapter', () => {
             cacheHitRate: 0.6667,
           },
         ],
+        heatmap: [
+          {
+            date: '2026-11-01',
+            requestsTotal: 10,
+            requestsError: 0,
+            promptTokens: 1000,
+            outputTokens: 200,
+            totalTokens: 1200,
+            cachedTokens: 400,
+            cacheKnownPromptTokens: 1000,
+            unknownCachePromptTokens: 0,
+            cacheKnownRequests: 10,
+            cacheHitUnknown: false,
+            cacheHitRate: 0.4,
+          },
+        ],
       },
       'week',
+      365,
     );
 
     expect(adapted.range).toBe('week');
@@ -276,6 +293,8 @@ describe('managed-status-wire-adapter', () => {
     expect(adapted.byModel[1]?.cacheReadRate).toBeNull();
     expect(adapted.byWorkspace[0]?.label).toBe('etl-pipelines');
     expect(adapted.heatmap).toHaveLength(1);
+    expect(adapted.heatmap[0]?.date).toBe('2026-11-01');
+    expect(adapted.heatmapDays).toBe(365);
   });
 
   it('adapts Java performance, sessions, incidents, and channel retry payloads', () => {

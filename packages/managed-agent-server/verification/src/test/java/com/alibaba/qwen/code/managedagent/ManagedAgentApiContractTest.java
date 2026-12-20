@@ -2099,7 +2099,7 @@ class ManagedAgentApiContractTest {
                 "{\"channelId\":\"missing-channel\",\"deliveryId\":\"missing-delivery\",\"idempotencyKey\":\"contract-retry\"}");
         exchange(drift, "queryManagedStatusUsage", 200,
                 post(WEB_SHELL + "/status/usage/query").header(TENANT, tenant).principal(actor(tenant)),
-                "{\"range\":\"today\"}");
+                "{\"range\":\"today\",\"heatmapDays\":365}");
         exchange(drift, "queryManagedStatusPerformance", 200,
                 post(WEB_SHELL + "/status/performance/query").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"window\":\"1h\"}");

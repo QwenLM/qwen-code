@@ -40,7 +40,8 @@ public class ManagedUsageStatusController {
                         body.toMs(),
                         body.utcOffsetMinutes(),
                         body.sourceKind(),
-                        body.modelKey());
+                        body.modelKey(),
+                        body.heatmapDays());
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(rollupService.queryUsage(context, query));
@@ -76,7 +77,8 @@ public class ManagedUsageStatusController {
             Long toMs,
             Integer utcOffsetMinutes,
             String sourceKind,
-            String modelKey) {
+            String modelKey,
+            Integer heatmapDays) {
     }
 
     public record PerformanceQueryRequest(

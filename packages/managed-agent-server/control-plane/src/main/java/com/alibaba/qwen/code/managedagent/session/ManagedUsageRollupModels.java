@@ -52,9 +52,21 @@ public final class ManagedUsageRollupModels {
             Long toMs,
             Integer utcOffsetMinutes,
             String sourceKind,
-            String modelKey) {
+            String modelKey,
+            Integer heatmapDays) {
+        public UsageQuery(
+                String workspaceId,
+                String range,
+                Long fromMs,
+                Long toMs,
+                Integer utcOffsetMinutes,
+                String sourceKind,
+                String modelKey) {
+            this(workspaceId, range, fromMs, toMs, utcOffsetMinutes, sourceKind, modelKey, null);
+        }
+
         public static final UsageQuery EMPTY =
-                new UsageQuery(null, null, null, null, null, null, null);
+                new UsageQuery(null, null, null, null, null, null, null, null);
     }
 
     public record PerformanceQuery(
@@ -178,7 +190,8 @@ public final class ManagedUsageRollupModels {
             List<SourceUsageEntry> bySource,
             List<WorkspaceUsageEntry> byWorkspace,
             List<HourlyUsagePoint> hourlySeries,
-            List<DailyUsagePoint> dailySeries) {
+            List<DailyUsagePoint> dailySeries,
+            List<DailyUsagePoint> heatmap) {
     }
 
     public record PerformanceSummary(

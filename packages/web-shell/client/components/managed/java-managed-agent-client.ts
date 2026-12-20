@@ -1558,7 +1558,7 @@ export class JavaManagedAgentClient {
       query,
       signal,
     );
-    return adaptManagedStatusUsage(raw, query.range);
+    return adaptManagedStatusUsage(raw, query.range, query.heatmapDays);
   }
 
   async queryStatusPerformance(

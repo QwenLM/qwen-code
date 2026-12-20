@@ -594,7 +594,9 @@ public class ManagedStatusService {
         Optional<DeliveryRetryReceipt> existing = queryStore.findDeliveryRetryReceipt(
                 tenant.tenantId(), cleanChannelId, cleanIdempotencyKey);
         if (existing.isPresent()) {
-            return replayBatchOrReject(existing.get(), requestDigest);
+            return resumeOrReplayBatch(
+                    tenant, actorId, cleanChannelId, cleanIdempotencyKey,
+                    existing.get(), requestDigest);
         }
         long now = clock.millis();
         boolean reserved = queryStore.tryReserveDeliveryRetryReceipt(
@@ -605,47 +607,19 @@ public class ManagedStatusService {
                             tenant.tenantId(), cleanChannelId, cleanIdempotencyKey)
                     .orElseThrow(() -> new ManagedAgentException(
                             409, "retry_in_progress", "Channel delivery retry is in progress."));
-            return replayBatchOrReject(raced, requestDigest);
+            return resumeOrReplayBatch(
+                    tenant, actorId, cleanChannelId, cleanIdempotencyKey,
+                    raced, requestDigest);
         }
+        List<String> targetIds;
         try {
-            List<String> targetIds = normalizedExplicit != null
+            targetIds = normalizedExplicit != null
                     ? normalizedExplicit
                     : queryStore.listRetryableDeliveryIds(
                             tenant.tenantId(), actorId, cleanChannelId, DEFAULT_PAGE_LIMIT);
-            int accepted = 0;
-            int skipped = 0;
-            boolean allReplayed = true;
-            ChannelDeliveryRetryResult last = null;
-            for (String deliveryId : targetIds) {
-                String subKey = batchDeliveryRetryKey(cleanIdempotencyKey, deliveryId);
-                try {
-                    ChannelDeliveryRetryResult result = retryChannelDelivery(
-                            tenant, cleanChannelId, deliveryId, subKey);
-                    last = result;
-                    accepted++;
-                    if (!result.replayed()) {
-                        allReplayed = false;
-                    }
-                } catch (ManagedAgentException ex) {
-                    if ("delivery_not_retryable".equals(ex.getCode())) {
-                        skipped++;
-                    } else {
-                        throw ex;
-                    }
-                }
-            }
-            ChannelDeliveryBatchRetryResult outcome = new ChannelDeliveryBatchRetryResult(
-                    cleanChannelId,
-                    last == null ? null : last.deliveryId(),
-                    last == null ? null : last.resentDeliveryId(),
-                    last == null ? null : last.state(),
-                    accepted,
-                    skipped,
-                    allReplayed && accepted > 0);
-            queryStore.completeDeliveryRetryReceipt(
+            queryStore.updatePendingDeliveryRetryReceiptResult(
                     tenant.tenantId(), cleanChannelId, cleanIdempotencyKey,
-                    serializeBatchRetryResult(outcome, targetIds), clock.millis());
-            return outcome;
+                    serializeBatchRetryResult(null, targetIds), clock.millis());
         } catch (ManagedAgentException domainError) {
             queryStore.deletePendingDeliveryRetryReceipt(
                     tenant.tenantId(), cleanChannelId, cleanIdempotencyKey);
@@ -656,6 +630,8 @@ public class ManagedStatusService {
             throw new ManagedAgentException(
                     500, "delivery_retry_failed", "Failed to schedule channel delivery retry.");
         }
+        return executeBatchTargets(
+                tenant, cleanChannelId, cleanIdempotencyKey, targetIds);
     }
 
     private ChannelTargetRow requireChannelOperator(
@@ -682,27 +658,108 @@ public class ManagedStatusService {
         return ManagedSchemaKeys.key("status-delivery-batch-item", baseKey, deliveryId);
     }
 
-    private ChannelDeliveryBatchRetryResult replayBatchOrReject(
-            DeliveryRetryReceipt receipt, String requestDigest) {
-        if (!requestDigest.equals(receipt.requestDigest())) {
+    private ChannelDeliveryBatchRetryResult resumeOrReplayBatch(
+            TenantContext tenant,
+            String actorId,
+            String cleanChannelId,
+            String cleanIdempotencyKey,
+            DeliveryRetryReceipt receipt,
+            String requestDigest) {
+        if (!actorId.equals(receipt.actorId())
+                || !requestDigest.equals(receipt.requestDigest())) {
             throw new ManagedAgentException(
                     409,
                     "idempotency_conflict",
-                    "The idempotencyKey was already used for a different delivery retry request.");
+                    "The idempotencyKey is bound to another actor or retry request.");
         }
-        if (!"COMPLETED".equalsIgnoreCase(receipt.state()) || receipt.resultJson() == null) {
-            throw new ManagedAgentException(
-                    409,
-                    "retry_in_progress",
-                    "A delivery retry with this idempotencyKey is currently in progress.");
-        }
-        try {
-            BatchRetryStored stored = objectMapper.readValue(
-                    receipt.resultJson(), BatchRetryStored.class);
+        BatchRetryStored stored = parseBatchReceipt(receipt.resultJson());
+        if ("COMPLETED".equalsIgnoreCase(receipt.state()) && stored != null
+                && stored.result() != null) {
+            verifyBatchTargetsVisible(
+                    tenant.tenantId(), actorId, cleanChannelId, stored.targetDeliveryIds());
             ChannelDeliveryBatchRetryResult result = stored.result();
             return new ChannelDeliveryBatchRetryResult(
                     result.channelId(), result.deliveryId(), result.resentDeliveryId(),
                     result.state(), result.acceptedCount(), result.skippedCount(), true);
+        }
+        if ("PENDING".equalsIgnoreCase(receipt.state()) && stored != null
+                && stored.result() == null && stored.targetDeliveryIds() != null) {
+            verifyBatchTargetsVisible(
+                    tenant.tenantId(), actorId, cleanChannelId, stored.targetDeliveryIds());
+            return executeBatchTargets(
+                    tenant, cleanChannelId, cleanIdempotencyKey, stored.targetDeliveryIds());
+        }
+        throw new ManagedAgentException(
+                409,
+                "retry_in_progress",
+                "A delivery retry with this idempotencyKey is currently in progress.");
+    }
+
+    private ChannelDeliveryBatchRetryResult executeBatchTargets(
+            TenantContext tenant,
+            String cleanChannelId,
+            String cleanIdempotencyKey,
+            List<String> targetIds) {
+        int accepted = 0;
+        int skipped = 0;
+        boolean allReplayed = true;
+        ChannelDeliveryRetryResult last = null;
+        for (String deliveryId : targetIds) {
+            String subKey = batchDeliveryRetryKey(cleanIdempotencyKey, deliveryId);
+            try {
+                ChannelDeliveryRetryResult result = retryChannelDelivery(
+                        tenant, cleanChannelId, deliveryId, subKey);
+                last = result;
+                accepted++;
+                if (!result.replayed()) {
+                    allReplayed = false;
+                }
+            } catch (ManagedAgentException ex) {
+                if ("delivery_not_retryable".equals(ex.getCode())) {
+                    skipped++;
+                } else {
+                    throw ex;
+                }
+            }
+        }
+        ChannelDeliveryBatchRetryResult outcome = new ChannelDeliveryBatchRetryResult(
+                cleanChannelId,
+                last == null ? null : last.deliveryId(),
+                last == null ? null : last.resentDeliveryId(),
+                last == null ? null : last.state(),
+                accepted,
+                skipped,
+                allReplayed && accepted > 0);
+        queryStore.completeDeliveryRetryReceipt(
+                tenant.tenantId(), cleanChannelId, cleanIdempotencyKey,
+                serializeBatchRetryResult(outcome, targetIds), clock.millis());
+        return outcome;
+    }
+
+    private void verifyBatchTargetsVisible(
+            String tenantId, String actorId, String cleanChannelId, List<String> targetIds) {
+        if (targetIds == null) {
+            return;
+        }
+        for (String deliveryId : targetIds) {
+            ChannelDeliveryRow delivery = queryStore.findChannelDelivery(
+                            tenantId, cleanChannelId, deliveryId)
+                    .orElseThrow(() -> new ManagedAgentException(
+                            404, "delivery_not_found", "The requested delivery was not found."));
+            if (queryStore.isSessionHiddenByOwnerOnly(
+                    tenantId, delivery.sourceSessionId(), actorId)) {
+                throw new ManagedAgentException(
+                        404, "delivery_not_found", "The requested delivery was not found.");
+            }
+        }
+    }
+
+    private BatchRetryStored parseBatchReceipt(String resultJson) {
+        if (resultJson == null) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(resultJson, BatchRetryStored.class);
         } catch (Exception parseError) {
             throw new ManagedAgentException(
                     500, "delivery_retry_failed", "Failed to read channel delivery retry receipt.");
@@ -754,7 +811,7 @@ public class ManagedStatusService {
         Optional<DeliveryRetryReceipt> existing = queryStore.findDeliveryRetryReceipt(
                 tenant.tenantId(), cleanChannelId, cleanIdempotencyKey);
         if (existing.isPresent()) {
-            return replayOrReject(existing.get(), requestDigest);
+            return replayOrReject(existing.get(), requestDigest, actorId);
         }
 
         String currentState = safeState(delivery.transportState(), "");
@@ -778,7 +835,7 @@ public class ManagedStatusService {
                             tenant.tenantId(), cleanChannelId, cleanIdempotencyKey)
                     .orElseThrow(() -> new ManagedAgentException(
                             409, "retry_in_progress", "Channel delivery retry is in progress."));
-            return replayOrReject(raced, requestDigest);
+            return replayOrReject(raced, requestDigest, actorId);
         }
 
         try {
@@ -835,12 +892,14 @@ public class ManagedStatusService {
 
     private ChannelDeliveryRetryResult replayOrReject(
             DeliveryRetryReceipt receipt,
-            String requestDigest) {
-        if (!requestDigest.equals(receipt.requestDigest())) {
+            String requestDigest,
+            String actorId) {
+        if (!actorId.equals(receipt.actorId())
+                || !requestDigest.equals(receipt.requestDigest())) {
             throw new ManagedAgentException(
                     409,
                     "idempotency_conflict",
-                    "The idempotencyKey was already used for a different delivery retry request.");
+                    "The idempotencyKey is bound to another actor or retry request.");
         }
         if (!"COMPLETED".equalsIgnoreCase(receipt.state()) || receipt.resultJson() == null) {
             throw new ManagedAgentException(

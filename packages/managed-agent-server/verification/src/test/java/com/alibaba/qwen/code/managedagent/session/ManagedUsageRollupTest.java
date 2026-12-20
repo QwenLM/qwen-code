@@ -151,6 +151,45 @@ class ManagedUsageRollupTest {
     }
 
     @Test
+    void returnsRequestedHeatmapWindowIndependentlyOfSelectedRange() {
+        long oldHour = HOUR_12 - 10 * 86_400_000L;
+        service.recordSettledUsage(input(
+                "tenant-a", "ws-1", "main", "model-a", HOUR_12,
+                1, 1, 0, 100, 20, 0, 100, 1,
+                50, 1, 100, 1, 20, 50, 100,
+                0, 0, 0, 0, 0, 0, 0, 0, 0));
+        service.recordSettledUsage(input(
+                "tenant-a", "ws-1", "main", "model-a", oldHour,
+                3, 3, 0, 300, 60, 0, 300, 3,
+                150, 3, 300, 3, 60, 150, 300,
+                0, 0, 0, 0, 0, 0, 0, 0, 0));
+
+        UsageQueryResult result = service.queryUsage(
+                new TenantContext("tenant-a", "actor-1"),
+                new UsageQuery("ws-1", "today", null, null, 0, null, null, 365));
+        assertThat(result.totals().requestsTotal()).isEqualTo(1);
+        assertThat(result.dailySeries()).hasSize(1);
+        assertThat(result.heatmap())
+                .extracting(point -> point.date())
+                .containsExactly("2026-12-09", "2026-12-19");
+
+        UsageQueryResult fallback = service.queryUsage(
+                new TenantContext("tenant-a", "actor-1"),
+                new UsageQuery("ws-1", "today", null, null, 0, null, null));
+        assertThat(fallback.heatmap()).isEqualTo(fallback.dailySeries());
+
+        assertThatThrownBy(() -> service.queryUsage(
+                new TenantContext("tenant-a", "actor-1"),
+                new UsageQuery("ws-1", "today", null, null, 0, null, null, 0)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException ex = (ManagedAgentException) error;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_usage_query");
+                });
+    }
+
+    @Test
     void enforcesCrossTenantIsolationAndWorkspaceAccessFailClosed() {
         service.recordSettledUsage(input(
                 "tenant-a", "ws-1", "main", "model-a", HOUR_12,
@@ -374,10 +413,16 @@ class ManagedUsageRollupTest {
     void usesTurnPhaseTimingsForQueueProvisionAveragesAndKeepsMissingSamplesUnavailable() {
         seedSession("tenant-a", "ws-1", "sess-phase-1");
         seedSession("tenant-a", "ws-1", "sess-phase-2");
+        seedSession("tenant-a", "ws-1", "sess-private");
+        jdbc.update("UPDATE ma_session SET owner_only = 1, owner_actor_key = 'other-actor'"
+                        + " WHERE tenant_id = 'tenant-a' AND session_id = 'sess-private'");
         seedTurnPhase("tenant-a", "sess-phase-1", "turn-phase-1",
                 HOUR_12 + 5 * 60_000L, "{\"claimWaitMs\":300,\"environmentProvisionMs\":900}");
         seedTurnPhase("tenant-a", "sess-phase-2", "turn-phase-2",
                 HOUR_12 + 20 * 60_000L, "{\"claimWaitMs\":100,\"environmentProvisionMs\":1500}");
+        seedTurnPhase("tenant-a", "sess-private", "turn-private",
+                HOUR_12 + 25 * 60_000L,
+                "{\"claimWaitMs\":9000,\"environmentProvisionMs\":20000}");
 
         PerformanceQueryResult perf = service.queryPerformance(
                 new TenantContext("tenant-a", "actor-1"),

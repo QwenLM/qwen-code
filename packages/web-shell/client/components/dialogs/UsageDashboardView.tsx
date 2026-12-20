@@ -477,6 +477,7 @@ export function UsageDashboardView({
   }
 
   const { summary, models, daily, heatmap, heatmapDays } = snapshot;
+  const heatmapMonths = Math.max(1, Math.round(heatmapDays / 30));
   const skills = snapshot.skills ?? [];
   const hasChanges =
     summary.linesAdded !== undefined || summary.linesRemoved !== undefined;
@@ -552,7 +553,7 @@ export function UsageDashboardView({
           {t('daemon.usage.heatmapTitle')}
         </h4>
         <div className={styles.sectionSub}>
-          {t('daemon.usage.heatmapSub', { months: HEATMAP_MONTHS })}
+          {t('daemon.usage.heatmapSub', { months: heatmapMonths })}
         </div>
         {hasHeatmap ? (
           <TokenHeatmap heatmap={heatmap} days={heatmapDays} />

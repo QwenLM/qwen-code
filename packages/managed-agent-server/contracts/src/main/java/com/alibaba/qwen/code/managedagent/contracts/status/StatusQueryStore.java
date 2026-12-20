@@ -121,7 +121,8 @@ public interface StatusQueryStore {
     record DeliveryRetryReceipt(
             String requestDigest,
             String resultJson,
-            String state) {
+            String state,
+            String actorId) {
     }
 
     List<ReadableWorkspaceRow> listReadableWorkspaces(
@@ -200,6 +201,13 @@ public interface StatusQueryStore {
             long nowMs);
 
     void completeDeliveryRetryReceipt(
+            String tenantId,
+            String channelId,
+            String idempotencyKey,
+            String resultJson,
+            long nowMs);
+
+    void updatePendingDeliveryRetryReceiptResult(
             String tenantId,
             String channelId,
             String idempotencyKey,

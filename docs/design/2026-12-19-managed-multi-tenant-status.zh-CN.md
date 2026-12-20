@@ -48,18 +48,17 @@
 
 表面 A **仅**聚合已认证 `(tenantId, actorId)` 在 `ma_workspace_access` 中存在授权记录的工作区（以及归属该 `actorId` 的 `owner_only` 会话）。缺失、外租户或无权访问的工作区在单一抛错点 fail-closed，不泄露存在性。
 
-| 能力                                                       | `READER`               | `OPERATOR` | `OWNER` |
-| ---------------------------------------------------------- | ---------------------- | ---------- | ------- |
-| 查看工作区逻辑 Runtime / 存储状态与计数                    | 支持（仅已授权工作区） | 支持       | 支持    |
-| 查看租户/工作区配额水位与限流计数                          | 支持（已授权范围只读） | 支持       | 支持    |
-| 查看工作区渠道、定时调度与 PR Watch 状态                   | 支持（只读，零凭证）   | 支持       | 支持    |
-| 查看预聚合用量统计看板                                     | 支持（仅已授权工作区） | 支持       | 支持    |
-| 触发恢复重检（`/session-recovery/recheck`）                | 禁止                   | 支持       | 支持    |
-| 重试失败的渠道投递                                         | 禁止                   | 支持       | 支持    |
-| 取消本人会话的 Turn / 暂停恢复本人会话队列                 | 支持                   | 支持       | 支持    |
-| 取消工作区内他人非 `owner_only` 会话的 Turn / 暂停恢复队列 | 禁止                   | 支持       | 支持    |
-| 访问他人的 `owner_only` 会话                               | 禁止                   | 禁止       | 禁止    |
-| 导出脱敏 Support Bundle JSON                               | 支持（仅已授权范围）   | 支持       | 支持    |
+| 能力                                               | `READER`               | `OPERATOR` | `OWNER` |
+| -------------------------------------------------- | ---------------------- | ---------- | ------- |
+| 查看工作区逻辑 Runtime / 存储状态与计数            | 支持（仅已授权工作区） | 支持       | 支持    |
+| 查看租户/工作区配额水位与限流计数                  | 支持（已授权范围只读） | 支持       | 支持    |
+| 查看工作区渠道、定时调度与 PR Watch 状态           | 支持（只读，零凭证）   | 支持       | 支持    |
+| 查看预聚合用量统计看板                             | 支持（仅已授权工作区） | 支持       | 支持    |
+| 触发恢复重检（`/session-recovery/recheck`）        | 禁止                   | 支持       | 支持    |
+| 重试失败的渠道投递                                 | 禁止                   | 支持       | 支持    |
+| 取消工作区会话的 Turn / 暂停恢复队列（含本人会话） | 禁止                   | 支持       | 支持    |
+| 访问他人的 `owner_only` 会话                       | 禁止                   | 禁止       | 禁止    |
+| 导出脱敏 Support Bundle JSON                       | 支持（仅已授权范围）   | 支持       | 支持    |
 
 ### 单机 Daemon Status 到多租户能力映射
 
@@ -118,6 +117,8 @@
 | `POST /api/agent/web-shell/v1/status/sessions/query`           | 跨工作区活跃/异常会话分诊                | `{ workspaceId?: string, filter?: 'all' \| 'approval' \| 'recovery' \| 'retry' \| 'queued', cursor?: string, limit?: number }` | `items[]`（会话摘要、`workspaceId`、`role`、`canMutate`、`phase`、`startedAt`、`queuedCount`、`pendingApprovalCount`、`retryCount`、`subSessionCount`、`hasActiveTerminal`）、`nextCursor`                                    |
 | `POST /api/agent/web-shell/v1/status/incidents/query`          | 近 24h 受控租户异常事件流                | `{ workspaceId?: string, cursor?: string, limit?: number }`                                                                    | `items[]`（`kind`、`workspaceId`、`errorCode`、`remediationKey`、`requestId`、`traceparent`、`occurredAt`）、`nextCursor`                                                                                                     |
 | `POST /api/agent/web-shell/v1/status/channel-deliveries/retry` | 受 `OPERATOR`/`OWNER` 门控的幂等渠道重试 | `{ channelId, deliveryIds?: string[], idempotencyKey }`                                                                        | `{ acceptedCount, skippedCount, replayed }`                                                                                                                                                                                   |
+
+`/status/usage/query` 支持可选 `heatmapDays`（1–366）；`heatmap[]` 按该回溯自然日窗口独立于所选 `range` 计算，`dailySeries[]` 仍只覆盖所选 `range`。
 
 直接复用、不重复建设的既有端点：
 

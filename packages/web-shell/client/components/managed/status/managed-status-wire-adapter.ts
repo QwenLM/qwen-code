@@ -336,6 +336,7 @@ function adaptUsageBucket(
 export function adaptManagedStatusUsage(
   raw: unknown,
   requestedRange: ManagedStatusUsageRange,
+  requestedHeatmapDays?: number,
 ): ManagedStatusUsageResponse {
   const obj = asRecord(raw);
   if (!obj) {
@@ -363,7 +364,10 @@ export function adaptManagedStatusUsage(
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
 
-  const heatmap = dailySeriesRaw
+  const heatmapSeriesRaw = Array.isArray(obj['heatmap'])
+    ? asArray(obj['heatmap'])
+    : dailySeriesRaw;
+  const heatmap = heatmapSeriesRaw
     .map((entry) => {
       const d = asRecord(entry);
       if (!d) return null;
@@ -410,7 +414,7 @@ export function adaptManagedStatusUsage(
       cacheHitUnknown,
     },
     heatmap,
-    heatmapDays: heatmap.length,
+    heatmapDays: requestedHeatmapDays ?? heatmap.length,
     byModel,
     byWorkspace,
     bySource,

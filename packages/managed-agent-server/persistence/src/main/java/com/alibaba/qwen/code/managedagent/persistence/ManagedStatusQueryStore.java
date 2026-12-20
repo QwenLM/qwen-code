@@ -547,12 +547,13 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
             String idempotencyKey) {
         String receiptKey = receiptKey(tenantId, channelId, idempotencyKey);
         List<DeliveryRetryReceipt> rows = jdbc.query(
-                "SELECT request_digest, result_json, state FROM ma_request_receipt"
+                "SELECT request_digest, result_json, state, actor_id FROM ma_request_receipt"
                         + " WHERE receipt_key = ?",
                 (rs, rowNum) -> new DeliveryRetryReceipt(
                         rs.getString("request_digest"),
                         rs.getString("result_json"),
-                        rs.getString("state")),
+                        rs.getString("state"),
+                        rs.getString("actor_id")),
                 receiptKey);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
     }
@@ -608,6 +609,22 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
         jdbc.update(
                 "UPDATE ma_request_receipt SET state = 'COMPLETED', result_json = ?,"
                         + " gmt_modified = ? WHERE receipt_key = ?",
+                resultJson,
+                nowMs,
+                receiptKey);
+    }
+
+    @Override
+    public void updatePendingDeliveryRetryReceiptResult(
+            String tenantId,
+            String channelId,
+            String idempotencyKey,
+            String resultJson,
+            long nowMs) {
+        String receiptKey = receiptKey(tenantId, channelId, idempotencyKey);
+        jdbc.update(
+                "UPDATE ma_request_receipt SET result_json = ?, gmt_modified = ?"
+                        + " WHERE receipt_key = ? AND state = 'PENDING'",
                 resultJson,
                 nowMs,
                 receiptKey);

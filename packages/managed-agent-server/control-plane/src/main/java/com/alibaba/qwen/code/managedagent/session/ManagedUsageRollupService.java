@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepositor
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.RollupRow;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.WorkspaceSummary;
+import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupModels.DailyUsagePoint;
 import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupModels.PerformanceQuery;
 import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupModels.PerformanceQueryResult;
 import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupModels.RollupRecordInput;
@@ -162,6 +163,7 @@ public class ManagedUsageRollupService implements DisposableBean {
                 normalized.utcOffsetMinutes(), "7d");
         String sourceFilter = validateSourceFilter(normalized.sourceKind());
         String modelFilter = validateModelFilter(normalized.modelKey());
+        Integer heatmapDays = validateHeatmapDays(normalized.heatmapDays());
 
         List<RollupRow> rows = scope.workspaceIds().isEmpty()
                 ? List.of()
@@ -172,6 +174,22 @@ public class ManagedUsageRollupService implements DisposableBean {
                         window.toBucketHourMsExclusive(),
                         sourceFilter,
                         modelFilter);
+        List<DailyUsagePoint> heatmap = null;
+        if (heatmapDays != null) {
+            long heatmapEndMs = ManagedUsageRollupRepository.floorToHour(clock.millis()) + HOUR_MS;
+            long heatmapStartMs = Math.max(0L, heatmapEndMs - heatmapDays * DAY_MS);
+            List<RollupRow> heatmapRows = scope.workspaceIds().isEmpty()
+                    ? List.of()
+                    : rollupRepository.queryRange(
+                            context.tenantId(),
+                            scope.workspaceIds(),
+                            heatmapStartMs,
+                            heatmapEndMs,
+                            sourceFilter,
+                            modelFilter);
+            heatmap = ManagedUsageRollupAggregator.buildDailySeries(
+                    heatmapRows, window.utcOffsetMinutes());
+        }
 
         return ManagedUsageRollupAggregator.buildUsageResult(
                 USAGE_SCHEMA_VERSION,
@@ -182,7 +200,8 @@ public class ManagedUsageRollupService implements DisposableBean {
                 scope.scopeKind(),
                 scope.workspaceIds().size(),
                 scope.displayNames(),
-                rows);
+                rows,
+                heatmap);
     }
 
     public PerformanceQueryResult queryPerformance(
@@ -215,6 +234,7 @@ public class ManagedUsageRollupService implements DisposableBean {
                 ? List.of()
                 : rollupRepository.queryTurnPhaseSamples(
                         context.tenantId(),
+                        actorId,
                         scope.workspaceIds(),
                         window.fromBucketHourMs(),
                         window.toBucketHourMsExclusive(),
@@ -424,6 +444,19 @@ public class ManagedUsageRollupService implements DisposableBean {
             }
             default -> throw invalidQuery("Unsupported range: " + rawRange);
         };
+    }
+
+    private static Integer validateHeatmapDays(Integer heatmapDays) {
+        if (heatmapDays == null) {
+            return null;
+        }
+        if (heatmapDays < 1 || heatmapDays > 366) {
+            throw new ManagedAgentException(
+                    400,
+                    "invalid_usage_query",
+                    "heatmapDays must be between 1 and 366.");
+        }
+        return heatmapDays;
     }
 
     private static String validateSourceFilter(String sourceKind) {

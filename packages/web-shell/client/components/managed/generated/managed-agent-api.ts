@@ -4746,6 +4746,7 @@ export interface components {
             utcOffsetMinutes?: number;
             sourceKind?: string;
             modelKey?: string;
+            heatmapDays?: number;
         };
         ManagedStatusPerformanceQueryRequest: {
             workspaceId?: string;
@@ -5051,29 +5052,32 @@ export interface components {
                 cacheHitUnknown: boolean;
                 cacheHitRate: number | null;
             }[];
-            dailySeries: {
-                date: string;
-                /** Format: int64 */
-                requestsTotal: number;
-                /** Format: int64 */
-                requestsError: number;
-                /** Format: int64 */
-                promptTokens: number;
-                /** Format: int64 */
-                outputTokens: number;
-                /** Format: int64 */
-                totalTokens: number;
-                /** Format: int64 */
-                cachedTokens: number;
-                /** Format: int64 */
-                cacheKnownPromptTokens: number;
-                /** Format: int64 */
-                unknownCachePromptTokens: number;
-                /** Format: int64 */
-                cacheKnownRequests: number;
-                cacheHitUnknown: boolean;
-                cacheHitRate: number | null;
-            }[];
+            dailySeries: components["schemas"]["ManagedStatusUsageDailySeries"];
+            heatmap: components["schemas"]["ManagedStatusUsageDailySeries"];
+        };
+        ManagedStatusUsageDailySeries: components["schemas"]["ManagedStatusUsageDailyPoint"][];
+        ManagedStatusUsageDailyPoint: {
+            date: string;
+            /** Format: int64 */
+            requestsTotal: number;
+            /** Format: int64 */
+            requestsError: number;
+            /** Format: int64 */
+            promptTokens: number;
+            /** Format: int64 */
+            outputTokens: number;
+            /** Format: int64 */
+            totalTokens: number;
+            /** Format: int64 */
+            cachedTokens: number;
+            /** Format: int64 */
+            cacheKnownPromptTokens: number;
+            /** Format: int64 */
+            unknownCachePromptTokens: number;
+            /** Format: int64 */
+            cacheKnownRequests: number;
+            cacheHitUnknown: boolean;
+            cacheHitRate: number | null;
         };
         ManagedStatusPerformanceQueryResult: {
             schemaVersion: string;

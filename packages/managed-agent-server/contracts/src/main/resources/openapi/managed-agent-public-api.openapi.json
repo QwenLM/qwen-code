@@ -27501,6 +27501,11 @@
           },
           "modelKey": {
             "type": "string"
+          },
+          "heatmapDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 366
           }
         }
       },
@@ -28107,7 +28112,8 @@
           "bySource",
           "byWorkspace",
           "hourlySeries",
-          "dailySeries"
+          "dailySeries",
+          "heatmap"
         ],
         "properties": {
           "schemaVersion": {
@@ -28500,72 +28506,81 @@
             }
           },
           "dailySeries": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "date",
-                "requestsTotal",
-                "requestsError",
-                "promptTokens",
-                "outputTokens",
-                "totalTokens",
-                "cachedTokens",
-                "cacheKnownPromptTokens",
-                "unknownCachePromptTokens",
-                "cacheKnownRequests",
-                "cacheHitUnknown",
-                "cacheHitRate"
-              ],
-              "properties": {
-                "date": {
-                  "type": "string"
-                },
-                "requestsTotal": {
-                  "type": "integer",
-                  "format": "int64"
-                },
-                "requestsError": {
-                  "type": "integer",
-                  "format": "int64"
-                },
-                "promptTokens": {
-                  "type": "integer",
-                  "format": "int64"
-                },
-                "outputTokens": {
-                  "type": "integer",
-                  "format": "int64"
-                },
-                "totalTokens": {
-                  "type": "integer",
-                  "format": "int64"
-                },
-                "cachedTokens": {
-                  "type": "integer",
-                  "format": "int64"
-                },
-                "cacheKnownPromptTokens": {
-                  "type": "integer",
-                  "format": "int64"
-                },
-                "unknownCachePromptTokens": {
-                  "type": "integer",
-                  "format": "int64"
-                },
-                "cacheKnownRequests": {
-                  "type": "integer",
-                  "format": "int64"
-                },
-                "cacheHitUnknown": {
-                  "type": "boolean"
-                },
-                "cacheHitRate": {
-                  "type": ["number", "null"]
-                }
-              }
-            }
+            "$ref": "#/components/schemas/ManagedStatusUsageDailySeries"
+          },
+          "heatmap": {
+            "$ref": "#/components/schemas/ManagedStatusUsageDailySeries"
+          }
+        }
+      },
+      "ManagedStatusUsageDailySeries": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/ManagedStatusUsageDailyPoint"
+        }
+      },
+      "ManagedStatusUsageDailyPoint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "date",
+          "requestsTotal",
+          "requestsError",
+          "promptTokens",
+          "outputTokens",
+          "totalTokens",
+          "cachedTokens",
+          "cacheKnownPromptTokens",
+          "unknownCachePromptTokens",
+          "cacheKnownRequests",
+          "cacheHitUnknown",
+          "cacheHitRate"
+        ],
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "requestsTotal": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "requestsError": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "promptTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cachedTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cacheKnownPromptTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unknownCachePromptTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cacheKnownRequests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cacheHitUnknown": {
+            "type": "boolean"
+          },
+          "cacheHitRate": {
+            "type": ["number", "null"]
           }
         }
       },

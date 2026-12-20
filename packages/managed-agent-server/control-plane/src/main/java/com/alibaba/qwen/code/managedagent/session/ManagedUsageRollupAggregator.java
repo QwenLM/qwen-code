@@ -44,7 +44,8 @@ final class ManagedUsageRollupAggregator {
             String workspaceScope,
             int authorizedWorkspaceCount,
             Map<String, String> workspaceDisplayNames,
-            List<RollupRow> rows) {
+            List<RollupRow> rows,
+            List<DailyUsagePoint> heatmap) {
         Accumulator totalAcc = new Accumulator();
         Map<String, ModelAccumulator> byModel = new LinkedHashMap<>();
         Map<String, Accumulator> bySource = new LinkedHashMap<>();
@@ -114,7 +115,25 @@ final class ManagedUsageRollupAggregator {
                 sources,
                 workspaces,
                 hourlySeries,
-                dailySeries);
+                dailySeries,
+                heatmap == null ? dailySeries : heatmap);
+    }
+
+    static List<DailyUsagePoint> buildDailySeries(
+            List<RollupRow> rows, int utcOffsetMinutes) {
+        Map<String, Accumulator> byDay = new LinkedHashMap<>();
+        ZoneOffset offset = ZoneOffset.ofTotalSeconds(utcOffsetMinutes * 60);
+        for (RollupRow row : rows) {
+            String localDay = Instant.ofEpochMilli(row.bucketHourMs())
+                    .atOffset(offset)
+                    .toLocalDate()
+                    .format(ISO_DAY);
+            byDay.computeIfAbsent(localDay, ignored -> new Accumulator()).add(row);
+        }
+        return byDay.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .map(e -> toDailyUsagePoint(e.getKey(), e.getValue()))
+                .toList();
     }
 
     static PerformanceQueryResult buildPerformanceResult(

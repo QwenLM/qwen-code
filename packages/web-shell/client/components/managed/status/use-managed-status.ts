@@ -14,6 +14,7 @@ import type {
   ManagedStatusSessionFilter,
   ManagedStatusSessionsResponse,
   ManagedStatusSummary,
+  ManagedStatusUsageQuery,
   ManagedStatusUsageRange,
   ManagedStatusUsageResponse,
 } from './managed-status-types';
@@ -197,6 +198,18 @@ export function useManagedStatusSummary({
   return { summary, loading, error, unsupported, refresh };
 }
 
+export function buildManagedStatusUsageRequest(
+  range: ManagedStatusUsageRange,
+  workspaceId: string | undefined,
+  heatmapDays: number,
+): ManagedStatusUsageQuery {
+  return {
+    range,
+    ...(workspaceId ? { workspaceId } : {}),
+    heatmapDays,
+  };
+}
+
 export function useManagedStatusUsage({
   statusProvider,
   clientId,
@@ -229,11 +242,7 @@ export function useManagedStatusUsage({
     setLoading(true);
     try {
       const next = await statusProvider.queryUsage(
-        {
-          range,
-          ...(workspaceId ? { workspaceId } : {}),
-          heatmapDays,
-        },
+        buildManagedStatusUsageRequest(range, workspaceId, heatmapDays),
         { clientId, signal: controller.signal },
       );
       if (epoch !== epochRef.current || controller.signal.aborted) return;

@@ -48,18 +48,17 @@ In single-host `qwen serve`, `DaemonStatusDialog` (`packages/web-shell/client/co
 
 Surface A aggregates **only** workspaces where the authenticated `(tenantId, actorId)` holds a row in `ma_workspace_access` (or `owner_only` sessions owned by `actorId`). Missing, foreign, and unreadable workspaces fail closed on a single throw site without existence leaks.
 
-| Capability                                                                            | `READER`                             | `OPERATOR` | `OWNER` |
-| ------------------------------------------------------------------------------------- | ------------------------------------ | ---------- | ------- |
-| View workspace logical runtime/storage status & counts                                | Yes (authorized workspaces only)     | Yes        | Yes     |
-| View tenant/workspace quota headroom & rate-limit counters                            | Yes (read-only for authorized scope) | Yes        | Yes     |
-| View channels, schedules & PR watches for workspace                                   | Yes (read-only, zero credentials)    | Yes        | Yes     |
-| View pre-aggregated usage dashboard                                                   | Yes (authorized workspaces only)     | Yes        | Yes     |
-| Trigger recovery recheck (`/session-recovery/recheck`)                                | No                                   | Yes        | Yes     |
-| Retry failed channel deliveries                                                       | No                                   | Yes        | Yes     |
-| Cancel Turn / pause-resume queue on own sessions                                      | Yes                                  | Yes        | Yes     |
-| Cancel Turn / pause-resume queue on other actors' non-`owner_only` workspace sessions | No                                   | Yes        | Yes     |
-| Access `owner_only` sessions of another actor                                         | No                                   | No         | No      |
-| Export redacted Support Bundle JSON                                                   | Yes (authorized scope only)          | Yes        | Yes     |
+| Capability                                                             | `READER`                             | `OPERATOR` | `OWNER` |
+| ---------------------------------------------------------------------- | ------------------------------------ | ---------- | ------- |
+| View workspace logical runtime/storage status & counts                 | Yes (authorized workspaces only)     | Yes        | Yes     |
+| View tenant/workspace quota headroom & rate-limit counters             | Yes (read-only for authorized scope) | Yes        | Yes     |
+| View channels, schedules & PR watches for workspace                    | Yes (read-only, zero credentials)    | Yes        | Yes     |
+| View pre-aggregated usage dashboard                                    | Yes (authorized workspaces only)     | Yes        | Yes     |
+| Trigger recovery recheck (`/session-recovery/recheck`)                 | No                                   | Yes        | Yes     |
+| Retry failed channel deliveries                                        | No                                   | Yes        | Yes     |
+| Cancel Turn / pause-resume queue on workspace sessions (including own) | No                                   | Yes        | Yes     |
+| Access `owner_only` sessions of another actor                          | No                                   | No         | No      |
+| Export redacted Support Bundle JSON                                    | Yes (authorized scope only)          | Yes        | Yes     |
 
 ### Single-Host Daemon Status to Multi-Tenant Mapping
 
@@ -118,6 +117,8 @@ All endpoints use `POST` JSON bodies matching existing `WebShellAgentController`
 | `POST /api/agent/web-shell/v1/status/sessions/query`           | Cross-workspace active/anomalous session triage                               | `{ workspaceId?: string, filter?: 'all' \| 'approval' \| 'recovery' \| 'retry' \| 'queued', cursor?: string, limit?: number }` | `items[]` (session summary, `workspaceId`, `role`, `canMutate`, `phase`, `startedAt`, `queuedCount`, `pendingApprovalCount`, `retryCount`, `subSessionCount`, `hasActiveTerminal`), `nextCursor`                                     |
 | `POST /api/agent/web-shell/v1/status/incidents/query`          | Controlled 24h tenant incident feed                                           | `{ workspaceId?: string, cursor?: string, limit?: number }`                                                                    | `items[]` (`kind`, `workspaceId`, `errorCode`, `remediationKey`, `requestId`, `traceparent`, `occurredAt`), `nextCursor`                                                                                                             |
 | `POST /api/agent/web-shell/v1/status/channel-deliveries/retry` | Role-gated (`OPERATOR`/`OWNER`) idempotent retry of failed channel deliveries | `{ channelId, deliveryIds?: string[], idempotencyKey }`                                                                        | `{ acceptedCount, skippedCount, replayed }`                                                                                                                                                                                          |
+
+`/status/usage/query` accepts optional `heatmapDays` (1–366); `heatmap[]` covers that trailing calendar-day window independently of the selected `range`, while `dailySeries[]` stays scoped to `range`.
 
 Existing endpoints reused directly without duplication:
 

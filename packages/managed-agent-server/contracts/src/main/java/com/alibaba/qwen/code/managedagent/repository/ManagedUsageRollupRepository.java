@@ -29,6 +29,7 @@ public interface ManagedUsageRollupRepository {
 
     default List<PhaseTimingSample> queryTurnPhaseSamples(
             String tenantId,
+            String actorId,
             Collection<String> workspaceIds,
             long fromMs,
             long toMs,

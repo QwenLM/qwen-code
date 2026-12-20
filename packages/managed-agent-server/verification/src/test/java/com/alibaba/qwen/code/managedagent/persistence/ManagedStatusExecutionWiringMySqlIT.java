@@ -237,7 +237,8 @@ class ManagedStatusExecutionWiringMySqlIT {
                         + " WHERE tenant_id = ? AND session_id = ?",
                 "{\"claimWaitMs\":120,\"environmentProvisionMs\":480}", tenantId, boundSession);
         var phaseSamples = rollupStore.queryTurnPhaseSamples(
-                tenantId, List.of(workspaceId), now - 3_600_000L, now + 3_600_000L, null);
+                tenantId, actorId, List.of(workspaceId),
+                now - 3_600_000L, now + 3_600_000L, null);
         assertThat(phaseSamples).hasSize(1);
         assertThat(phaseSamples.getFirst().claimWaitMs()).isEqualTo(120L);
         assertThat(phaseSamples.getFirst().runtimeProvisionMs()).isEqualTo(480L);

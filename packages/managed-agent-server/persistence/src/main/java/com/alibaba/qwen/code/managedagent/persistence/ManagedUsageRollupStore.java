@@ -145,11 +145,13 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
     @Override
     public List<PhaseTimingSample> queryTurnPhaseSamples(
             String tenantId,
+            String actorId,
             Collection<String> workspaceIds,
             long fromMs,
             long toMs,
             String sourceKindFilter) {
         requireNonBlank(tenantId, "tenantId");
+        requireNonBlank(actorId, "actorId");
         if (fromMs < 0 || toMs <= fromMs) {
             return List.of();
         }
@@ -171,12 +173,14 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
                     .append(" JOIN ma_session s ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id")
                     .append(" WHERE t.tenant_id = ? AND t.phase_timings_json IS NOT NULL")
                     .append(" AND t.gmt_create >= ? AND t.gmt_create < ?")
-                    .append(" AND s.workspace_id IN (").append(marks).append(")");
-            List<Object> args = new ArrayList<>(chunk.size() + 3);
+                    .append(" AND s.workspace_id IN (").append(marks).append(")")
+                    .append(" AND (s.owner_only = 0 OR s.owner_actor_key = ?)");
+            List<Object> args = new ArrayList<>(chunk.size() + 4);
             args.add(tenantId);
             args.add(fromMs);
             args.add(toMs);
             args.addAll(chunk);
+            args.add(actorId);
             if ("main".equals(sourceKindFilter)) {
                 sql.append(" AND s.parent_session_id IS NULL");
             } else if ("sub_session".equals(sourceKindFilter)) {
