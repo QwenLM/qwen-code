@@ -75,7 +75,8 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
     private final Thread exitHook;
     private int inFlight;
     private long spawnFailureCount;
-    private int consecutiveSpawnFailures;
+    private boolean failureStreakWarned;
+    private int consecutiveRetryRounds;
     private boolean retryScheduled;
     private long retryGeneration;
     private ScheduledFuture<?> pendingRetry;
@@ -434,7 +435,8 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                 if (!closed && ready.size() < poolSize && process.isAlive()) {
                     ready.addLast(new WarmWorker(process, readyAt));
                     addedToReady = true;
-                    consecutiveSpawnFailures = 0;
+                    failureStreakWarned = false;
+                    consecutiveRetryRounds = 0;
                     retryScheduled = false;
                     retryGeneration++;
                     retryToCancel = pendingRetry;
@@ -479,13 +481,16 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                 }
                 if (failed && !closed) {
                     spawnFailureCount++;
-                    consecutiveSpawnFailures++;
                     totalFailures = spawnFailureCount;
-                    shouldLogWarn = consecutiveSpawnFailures == 1;
+                    if (!failureStreakWarned) {
+                        failureStreakWarned = true;
+                        shouldLogWarn = true;
+                    }
                     if (!retryScheduled && ready.size() + inFlight < poolSize) {
                         retryScheduled = true;
                         scheduledGeneration = ++retryGeneration;
-                        retryDelayNanos = computeRetryBackoffNanos(consecutiveSpawnFailures);
+                        consecutiveRetryRounds = Math.min(consecutiveRetryRounds + 1, MAX_BACKOFF_SHIFT + 1);
+                        retryDelayNanos = computeRetryBackoffNanos(consecutiveRetryRounds);
                     }
                 }
             } finally {
@@ -505,8 +510,8 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         }
     }
 
-    private long computeRetryBackoffNanos(int consecutiveFailures) {
-        int shift = Math.min(Math.max(0, consecutiveFailures - 1), MAX_BACKOFF_SHIFT);
+    private long computeRetryBackoffNanos(int retryRound) {
+        int shift = Math.min(Math.max(0, retryRound - 1), MAX_BACKOFF_SHIFT);
         long multiplier = 1L << shift;
         long maxNanos = Math.max(failureBackoffNanos, MAX_FAILURE_BACKOFF.toNanos());
         if (failureBackoffNanos > maxNanos / multiplier) {

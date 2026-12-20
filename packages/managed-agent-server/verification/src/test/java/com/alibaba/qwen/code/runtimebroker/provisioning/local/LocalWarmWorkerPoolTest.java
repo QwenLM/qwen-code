@@ -3,7 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
+import ch.qos.logback.core.AppenderBase;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
@@ -28,6 +28,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -303,20 +304,21 @@ class LocalWarmWorkerPoolTest {
                         .directory(temporary.toFile())
                         .redirectError(ProcessBuilder.Redirect.DISCARD),
                 1);
-        ExecutorService callers = Executors.newFixedThreadPool(3);
+        ExecutorService callers = Executors.newFixedThreadPool(
+                3, Thread.ofPlatform().daemon().name("warm-pool-test-caller-", 0).factory());
+        AtomicBoolean stop = new AtomicBoolean();
+        CountDownLatch startGate = new CountDownLatch(1);
         try {
             await().atMost(15, TimeUnit.SECONDS).until(() -> pool.readyCount() == 1);
             assertEquals(0, pool.inFlightCount());
 
             int targetBorrows = 10;
             AtomicInteger borrowedCount = new AtomicInteger();
-            AtomicBoolean stopObserving = new AtomicBoolean();
             AtomicInteger maxObservedSlots = new AtomicInteger();
             Set<Long> borrowedPids = Collections.synchronizedSet(new HashSet<>());
-            CountDownLatch startGate = new CountDownLatch(1);
 
             Future<?> observer = callers.submit(() -> {
-                while (!stopObserving.get()) {
+                while (!stop.get() && !Thread.currentThread().isInterrupted()) {
                     int active = pool.activeSlotCount();
                     maxObservedSlots.accumulateAndGet(active, Math::max);
                     Thread.onSpinWait();
@@ -332,7 +334,8 @@ class LocalWarmWorkerPoolTest {
                         Thread.currentThread().interrupt();
                         return;
                     }
-                    while (borrowedCount.get() < targetBorrows) {
+                    while (!stop.get() && !Thread.currentThread().isInterrupted()
+                            && borrowedCount.get() < targetBorrows) {
                         Process worker = pool.acquire();
                         if (worker == null) {
                             Thread.yield();
@@ -367,7 +370,7 @@ class LocalWarmWorkerPoolTest {
             for (Future<?> borrower : borrowers) {
                 borrower.get(30, TimeUnit.SECONDS);
             }
-            stopObserving.set(true);
+            stop.set(true);
             observer.get(5, TimeUnit.SECONDS);
 
             assertTrue(maxObservedSlots.get() <= 1,
@@ -378,8 +381,12 @@ class LocalWarmWorkerPoolTest {
                     pool.readyCount() == 1 && pool.inFlightCount() == 0);
             assertEquals(0L, pool.spawnFailureCount());
         } finally {
-            callers.shutdownNow();
+            stop.set(true);
+            startGate.countDown();
             pool.close();
+            callers.shutdownNow();
+            assertTrue(callers.awaitTermination(10, TimeUnit.SECONDS),
+                    "concurrent test caller threads must terminate cleanly");
         }
         assertNull(pool.acquire());
         assertNoNewChildren(before);
@@ -403,7 +410,7 @@ class LocalWarmWorkerPoolTest {
                 """.formatted(jsonString(allowMarker.toString())));
 
         Logger poolLogger = (Logger) LoggerFactory.getLogger(LocalWarmWorkerPool.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        CapturingAppender appender = new CapturingAppender();
         appender.start();
         poolLogger.addAppender(appender);
         Set<Long> before = childPids();
@@ -415,14 +422,13 @@ class LocalWarmWorkerPoolTest {
                 Duration.ofMillis(40), System::nanoTime);
         try {
             // Multiple consecutive failures must increment spawnFailureCount and emit only 1 WARN.
-            await().atMost(15, TimeUnit.SECONDS).until(() -> pool.spawnFailureCount() >= 3L);
+            await().atMost(15, TimeUnit.SECONDS).until(() ->
+                    pool.spawnFailureCount() >= 3L && appender.warnCount() >= 1L);
             assertEquals(0, pool.readyCount());
             assertNull(pool.acquire());
-            assertEquals(1L, countWarnEvents(appender),
+            assertEquals(1L, appender.warnCount(),
                     "consecutive pre-warm failures must be rate-limited to a single WARN");
-            assertTrue(appender.list.stream()
-                            .filter(event -> event.getLevel() == Level.WARN)
-                            .anyMatch(event -> event.getFormattedMessage().contains("exitCode=1")),
+            assertTrue(appender.hasWarnContaining("exitCode=1"),
                     "WARN log should report the standby worker's premature exit code");
 
             // Once the worker becomes healthy, backoff retry self-heals the pool and resets the streak.
@@ -449,8 +455,70 @@ class LocalWarmWorkerPoolTest {
 
             await().atMost(15, TimeUnit.SECONDS).until(() ->
                     pool.spawnFailureCount() >= failuresBeforeSecondStreak + 2L);
-            assertEquals(2L, countWarnEvents(appender),
+            // Close before final WARN assertion so all refill threads finish logging
+            // and any late duplicate WARN is also caught.
+            pool.close();
+            assertEquals(2L, appender.warnCount(),
                     "WARN rate limit must reset after a successful admission and warn once on the new streak");
+        } finally {
+            pool.close();
+            poolLogger.detachAppender(appender);
+            appender.stop();
+        }
+        assertNull(pool.acquire());
+        assertNoNewChildren(before);
+    }
+
+    @Test
+    void multiSlotFailuresAdvanceBackoffPerRetryRoundAndRecover() throws Exception {
+        LocalProcessRuntimeProvisionerTest.requireNode();
+        Path okScript = writeStandbyFakeWorker(temporary.resolve("multi-slot-ok.mjs"));
+        Path failScript = temporary.resolve("multi-slot-fail.mjs");
+        Files.writeString(failScript, "import process from 'node:process'; process.exit(1);\n");
+
+        Logger poolLogger = (Logger) LoggerFactory.getLogger(LocalWarmWorkerPool.class);
+        CapturingAppender appender = new CapturingAppender();
+        appender.start();
+        poolLogger.addAppender(appender);
+
+        AtomicInteger attempts = new AtomicInteger();
+        List<Long> launchMs = new CopyOnWriteArrayList<>();
+        long startNanos = System.nanoTime();
+        Set<Long> before = childPids();
+        LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
+                () -> {
+                    int attempt = attempts.incrementAndGet();
+                    launchMs.add(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
+                    Path script = attempt <= 8 ? failScript : okScript;
+                    return new ProcessBuilder("node", script.toString())
+                            .directory(temporary.toFile())
+                            .redirectError(ProcessBuilder.Redirect.DISCARD);
+                },
+                4, Duration.ofMinutes(5), Duration.ofSeconds(10),
+                Duration.ofMillis(200), System::nanoTime);
+        try {
+            // 4 slots * 2 failing rounds (8 failures) followed by 4 healthy spawns.
+            await().atMost(15, TimeUnit.SECONDS).until(() ->
+                    pool.readyCount() == 4 && pool.inFlightCount() == 0);
+            assertEquals(8L, pool.spawnFailureCount());
+            assertTrue(launchMs.size() >= 12, "expected 3 batches of 4 spawns, got " + launchMs);
+            long batch1 = launchMs.get(0);
+            long batch2 = launchMs.get(4);
+            long batch3 = launchMs.get(8);
+            long gap1 = batch2 - batch1;
+            long gap2 = batch3 - batch2;
+            System.out.printf("LocalWarmWorkerPool multi-slot backoff (base=200ms, slots=4): "
+                    + "B1=%dms, B2=%dms (gap1=%dms), B3=%dms (gap2=%dms)%n",
+                    batch1, batch2, gap1, batch3, gap2);
+            // Retry round 1 backs off 1x (200ms); retry round 2 backs off 2x (400ms),
+            // NOT 16x (3200ms) from counting every failed slot in batch 1.
+            assertTrue(gap1 >= 180L && gap1 < 1500L,
+                    "first retry backoff should be ~1x (200ms), got gap1=" + gap1 + "ms, launchMs=" + launchMs);
+            assertTrue(gap2 >= 360L && gap2 < 2000L,
+                    "second retry backoff should be ~2x (400ms), got gap2=" + gap2 + "ms, launchMs=" + launchMs);
+            pool.close();
+            assertEquals(1L, appender.warnCount(),
+                    "8 consecutive failures across 2 multi-slot rounds must emit only 1 WARN");
         } finally {
             pool.close();
             poolLogger.detachAppender(appender);
@@ -463,7 +531,7 @@ class LocalWarmWorkerPoolTest {
     @Test
     void badExecutableLogsSingleWarnAcrossConcurrentSlotsAndFallsBackGracefully() throws Exception {
         Logger poolLogger = (Logger) LoggerFactory.getLogger(LocalWarmWorkerPool.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        CapturingAppender appender = new CapturingAppender();
         appender.start();
         poolLogger.addAppender(appender);
         String missingExecutable = temporary.resolve("missing-node-binary").toString();
@@ -479,7 +547,10 @@ class LocalWarmWorkerPoolTest {
                     pool.spawnFailureCount() == 3L && pool.inFlightCount() == 0);
             assertEquals(0, pool.readyCount());
             assertNull(pool.acquire());
-            assertEquals(1L, countWarnEvents(appender),
+            // Wait for close() to join all refill threads before inspecting WARN events,
+            // guaranteeing log emission completed and catching any late duplicate WARN.
+            pool.close();
+            assertEquals(1L, appender.warnCount(),
                     "concurrent failures across multiple pool slots must emit only 1 WARN");
         } finally {
             pool.close();
@@ -567,10 +638,25 @@ class LocalWarmWorkerPoolTest {
         }
     }
 
-    private static long countWarnEvents(ListAppender<ILoggingEvent> appender) {
-        return appender.list.stream()
-                .filter(event -> event.getLevel() == Level.WARN)
-                .count();
+    private static final class CapturingAppender extends AppenderBase<ILoggingEvent> {
+        private final List<ILoggingEvent> events = new CopyOnWriteArrayList<>();
+
+        @Override
+        protected void append(ILoggingEvent eventObject) {
+            events.add(eventObject);
+        }
+
+        long warnCount() {
+            return events.stream()
+                    .filter(event -> event.getLevel() == Level.WARN)
+                    .count();
+        }
+
+        boolean hasWarnContaining(String text) {
+            return events.stream()
+                    .filter(event -> event.getLevel() == Level.WARN)
+                    .anyMatch(event -> event.getFormattedMessage().contains(text));
+        }
     }
 
     @Test
