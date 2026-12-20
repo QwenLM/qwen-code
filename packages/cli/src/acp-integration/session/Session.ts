@@ -3323,21 +3323,35 @@ export class Session implements SessionContext {
         response,
         offeredPermissionOptions,
       );
-      const rejectionReason = readPermissionRejectionReason(response, outcome);
+      const cause =
+        outcome === ToolConfirmationOutcome.Cancel
+          ? response._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY]
+          : undefined;
+      const daemonCause =
+        cause === 'timeout' || cause === 'session_closed' ? cause : undefined;
+      const rejectionReason = daemonCause
+        ? undefined
+        : readPermissionRejectionReason(response, outcome);
       const resolved = await registry.resolvePendingApproval(
         runId,
         approval.approvalId,
         outcome === ToolConfirmationOutcome.ProceedOnce
           ? outcome
           : ToolConfirmationOutcome.Cancel,
-        rejectionReason !== undefined
-          ? { cancelMessage: rejectionReason }
-          : undefined,
+        daemonCause
+          ? {
+              cancelMessage: unattendedPermissionNotice(daemonCause),
+              cancelReason: daemonCause === 'timeout' ? 'expired' : 'aborted',
+            }
+          : rejectionReason !== undefined
+            ? { cancelMessage: rejectionReason }
+            : undefined,
       );
       await this.#finishWorkflowApprovalToolCall(
         params.toolCall,
         resolved && outcome === ToolConfirmationOutcome.ProceedOnce,
         rejectionReason,
+        daemonCause,
       );
     } catch (error) {
       debugLogger.error('Workflow permission request failed:', error);
@@ -3354,10 +3368,16 @@ export class Session implements SessionContext {
     toolCall: RequestPermissionRequest['toolCall'],
     success: boolean,
     rejectionReason?: string,
+    daemonCause?: 'timeout' | 'session_closed',
   ): Promise<void> {
     try {
       await this.sendUpdate(
-        buildWorkflowApprovalUpdate(toolCall, success, rejectionReason),
+        buildWorkflowApprovalUpdate(
+          toolCall,
+          success,
+          rejectionReason,
+          daemonCause,
+        ),
       );
     } catch (error) {
       debugLogger.warn(

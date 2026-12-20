@@ -29,7 +29,7 @@ import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.j
 import { CANCEL_SETTLEMENT_CAP_MS } from '@qwen-code/qwen-code-core/event-bus/conversation.js';
 
 describe('ACP batch rejection reasons', () => {
-  it.each([
+  const decisions = [
     {
       outcome: { outcome: 'cancelled' },
       cause: undefined,
@@ -55,9 +55,14 @@ describe('ACP batch rejection reasons', () => {
           'The session closed during permission approval. Stop and do not retry.',
       },
     ].map((row) => ({ ...row, outcome: { outcome: 'cancelled' } })),
-  ] as const)(
-    'preserves the rejection reason in the model result from the real scheduler ($outcome, $cause)',
-    async ({ outcome, cause, expected }) => {
+  ] as const;
+  it.each(
+    decisions.flatMap((row) =>
+      [false, true].map((gated) => ({ ...row, gated })),
+    ),
+  )(
+    'preserves the rejection reason in the model result from the real scheduler ($outcome, $cause, gated sibling: $gated)',
+    async ({ outcome, cause, expected, gated }) => {
       batch.useRealExecutor = true;
       const config = makeFakeConfig({
         approvalMode: ApprovalMode.DEFAULT,
@@ -82,7 +87,16 @@ describe('ACP batch rejection reasons', () => {
         }),
       );
       registry.registerTool(
-        new MockTool({ name: remaining.name, execute: executeRemaining }),
+        new MockTool({
+          name: remaining.name,
+          execute: executeRemaining,
+          ...(gated
+            ? {
+                getDefaultPermission: async () => 'ask' as const,
+                getConfirmationDetails: async () => editDetails(),
+              }
+            : {}),
+        }),
       );
       const rejectionReason = 'Use a read-only operation.';
       requestPermission.mockResolvedValue({
@@ -98,8 +112,10 @@ describe('ACP batch rejection reasons', () => {
         result.parts.find((p) => p.functionResponse?.id === remaining.callId)
           ?.functionResponse?.response,
       ).toEqual({
-        error:
-          '[Operation Cancelled] Reason: Tool call cancelled before execution.',
+        error: gated
+          ? '[Operation Cancelled] Reason: ' +
+            (expected ?? 'Tool call cancelled by user.')
+          : '[Operation Cancelled] Reason: Tool call cancelled before execution.',
       });
       const notice =
         expected ??

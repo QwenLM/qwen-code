@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { USER_CANCEL_ABORT_REASON } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  USER_CANCEL_ABORT_REASON,
+  DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import { PERMISSION_REJECTION_REASON_META_KEY } from '@qwen-code/acp-bridge/permission';
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
@@ -92,6 +95,7 @@ export function buildWorkflowApprovalUpdate(
   toolCall: RequestPermissionRequest['toolCall'],
   success: boolean,
   rejectionReason?: string,
+  daemonCause?: 'timeout' | 'session_closed',
 ): SessionUpdate {
   return {
     sessionUpdate: 'tool_call_update',
@@ -100,7 +104,10 @@ export function buildWorkflowApprovalUpdate(
     content: [],
     _meta: {
       ...toolCall._meta,
-      approvalOutcome: success ? 'approved' : 'denied',
+      approvalOutcome: success ? 'approved' : daemonCause ? 'cancel' : 'denied',
+      ...(daemonCause
+        ? { [DAEMON_PERMISSION_CANCEL_REASON_META_KEY]: daemonCause }
+        : {}),
       ...(rejectionReason !== undefined
         ? { [PERMISSION_REJECTION_REASON_META_KEY]: rejectionReason }
         : {}),
