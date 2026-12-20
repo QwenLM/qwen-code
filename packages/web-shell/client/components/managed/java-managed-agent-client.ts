@@ -545,10 +545,16 @@ export class JavaManagedAgentClient {
     );
   }
 
-  getDiagnosticStatistics(sessionId: string, signal?: AbortSignal) {
+  getDiagnosticStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { includeChildren?: boolean },
+  ) {
     return this.post<Schemas['ManagedDiagnosticStats']>(
       '/session-stats/query',
-      { sessionId },
+      options?.includeChildren === true
+        ? { sessionId, includeChildren: true }
+        : { sessionId },
       signal,
     );
   }
@@ -564,10 +570,16 @@ export class JavaManagedAgentClient {
     );
   }
 
-  getActivityStatistics(sessionId: string, signal?: AbortSignal) {
+  getActivityStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { includeChildren?: boolean },
+  ) {
     return this.post<Schemas['ManagedDiagnosticActivityStats']>(
       '/session-activity-stats/query',
-      { sessionId },
+      options?.includeChildren === true
+        ? { sessionId, includeChildren: true }
+        : { sessionId },
       signal,
     );
   }
@@ -598,6 +610,22 @@ export class JavaManagedAgentClient {
     return this.post<Schemas['ManagedDiagnosticAgentTrace']>(
       '/session-agent-trace/query',
       request,
+      signal,
+    );
+  }
+
+  getComponentTimings(sessionId: string, signal?: AbortSignal) {
+    return this.post<Schemas['WebShellSessionComponentTimings']>(
+      '/session-component-timings/query',
+      { sessionId },
+      signal,
+    );
+  }
+
+  getTurnTimeline(sessionId: string, signal?: AbortSignal) {
+    return this.post<Schemas['ManagedTurnTimeline']>(
+      '/session-turn-timeline/query',
+      { sessionId },
       signal,
     );
   }
