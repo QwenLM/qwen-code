@@ -1,0 +1,241 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  fetchGitHubPullRequests: vi.fn(),
+  fetchPullRequestByReference: vi.fn(),
+  fetchGitHubPullRequestFiles: vi.fn(),
+  fetchRemoteWebUrl: vi.fn(),
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-prs.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
+      >();
+    return {
+      ...actual,
+      fetchGitHubPullRequests: mocks.fetchGitHubPullRequests,
+      fetchPullRequestByReference: mocks.fetchPullRequestByReference,
+      fetchGitHubPullRequestFiles: mocks.fetchGitHubPullRequestFiles,
+      fetchRemoteWebUrl: mocks.fetchRemoteWebUrl,
+    };
+  },
+);
+
+import { runManagedWorkspaceGitHub } from './managed-workspace-github.js';
+
+async function writeGitRepo(
+  dir: string,
+  remotes: Record<string, { url?: string; ghResolved?: string }> = {
+    origin: { url: 'https://github.com/org/repo.git' },
+  },
+): Promise<void> {
+  const gitDir = path.join(dir, '.git');
+  await fs.mkdir(path.join(gitDir, 'objects'), { recursive: true });
+  await fs.mkdir(path.join(gitDir, 'refs'), { recursive: true });
+  await fs.writeFile(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+  let config = '[core]\n\trepositoryformatversion = 0\n\tbare = false\n';
+  for (const [name, entry] of Object.entries(remotes)) {
+    config += `[remote "${name}"]\n`;
+    if (entry.url) config += `\turl = ${entry.url}\n`;
+    if (entry.ghResolved) config += `\tgh-resolved = ${entry.ghResolved}\n`;
+  }
+  await fs.writeFile(path.join(gitDir, 'config'), config);
+}
+
+describe('managed-workspace-github repository selection', () => {
+  let rootDir: string;
+  let rootIdentity: { device: string; inode: string };
+
+  beforeEach(async () => {
+    vi.resetAllMocks();
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'managed-gh-test-'));
+    rootDir = await fs.realpath(tmp);
+    await writeGitRepo(rootDir);
+    const stat = await fs.lstat(rootDir, { bigint: true });
+    rootIdentity = {
+      device: String(stat.dev),
+      inode: String(stat.ino),
+    };
+  });
+
+  afterEach(async () => {
+    await fs.rm(rootDir, { recursive: true, force: true });
+  });
+
+  it('pins host-qualified github.com repo and ignores ambient GIT_DIR and GH_HOST in local_gh mode', async () => {
+    const otherRepo = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'managed-gh-other-'),
+    );
+    const prevGitDir = process.env['GIT_DIR'];
+    const prevGhHost = process.env['GH_HOST'];
+    try {
+      await writeGitRepo(otherRepo, {
+        origin: { url: 'https://github.com/alternate/app.git' },
+      });
+      process.env['GIT_DIR'] = path.join(otherRepo, '.git');
+      process.env['GH_HOST'] = 'ghe.example.test';
+
+      mocks.fetchGitHubPullRequests.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [],
+      });
+      mocks.fetchGitHubPullRequestFiles.mockResolvedValue({
+        kind: 'ok',
+        files: { files: [], hiddenCount: 0, additions: 0, deletions: 0 },
+      });
+      mocks.fetchPullRequestByReference.mockResolvedValue({
+        status: 'pr',
+        number: 3,
+        url: 'https://github.com/org/repo/pull/3',
+        state: 'open',
+      });
+      const auth = { mode: 'local_gh' };
+      await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        { protocolVersion: 1, operation: 'list', auth },
+        rootIdentity,
+      );
+      await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        { protocolVersion: 1, operation: 'files', number: 3, auth },
+        rootIdentity,
+      );
+      await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        { protocolVersion: 1, operation: 'resolve', ref: '#3', auth },
+        rootIdentity,
+      );
+
+      expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
+        rootDir,
+        expect.anything(),
+        expect.objectContaining({ repo: 'github.com/org/repo' }),
+      );
+      expect(mocks.fetchGitHubPullRequestFiles).toHaveBeenCalledWith(
+        rootDir,
+        3,
+        expect.anything(),
+        'github.com/org/repo',
+      );
+      expect(mocks.fetchPullRequestByReference).toHaveBeenCalledWith(
+        rootDir,
+        '3',
+        expect.anything(),
+        { repo: 'github.com/org/repo', skipGitRootLookup: true },
+      );
+      const envArg = mocks.fetchGitHubPullRequests.mock.calls[0]?.[1] as
+        | Record<string, string | undefined>
+        | undefined;
+      expect(envArg?.['GIT_DIR']).toBeUndefined();
+      expect(envArg?.['GH_HOST']).toBe('ghe.example.test');
+      expect(envArg?.['GIT_CEILING_DIRECTORIES']).toContain(
+        path.dirname(rootDir),
+      );
+    } finally {
+      if (prevGitDir === undefined) delete process.env['GIT_DIR'];
+      else process.env['GIT_DIR'] = prevGitDir;
+      if (prevGhHost === undefined) delete process.env['GH_HOST'];
+      else process.env['GH_HOST'] = prevGhHost;
+      await fs.rm(otherRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('validates the effective fetch URL after url.*.insteadOf rewriting', async () => {
+    await writeGitRepo(rootDir, {
+      origin: { url: 'test/app.git' },
+    });
+    await fs.appendFile(
+      path.join(rootDir, '.git', 'config'),
+      '[url "https://github.com/actual/"]\n\tinsteadOf = test/\n',
+    );
+    mocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+    await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      {
+        protocolVersion: 1,
+        operation: 'list',
+        auth: { mode: 'token', token: 'ghp_tok' },
+      },
+      rootIdentity,
+    );
+    expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
+      rootDir,
+      expect.anything(),
+      expect.objectContaining({ repo: 'github.com/actual/app' }),
+    );
+
+    // gh-resolved = base must also resolve through the rewritten URL.
+    vi.clearAllMocks();
+    await writeGitRepo(rootDir, {
+      alt: { url: 'corp/canonical.git', ghResolved: 'base' },
+    });
+    await fs.appendFile(
+      path.join(rootDir, '.git', 'config'),
+      '[url "https://github.com/actual/"]\n\tinsteadOf = corp/\n',
+    );
+    mocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+    await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      {
+        protocolVersion: 1,
+        operation: 'list',
+        auth: { mode: 'token', token: 'ghp_tok' },
+      },
+      rootIdentity,
+    );
+    expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
+      rootDir,
+      expect.anything(),
+      expect.objectContaining({ repo: 'github.com/actual/canonical' }),
+    );
+
+    // A rewrite landing on an unauthorized host fails closed before gh runs.
+    vi.clearAllMocks();
+    await writeGitRepo(rootDir, {
+      origin: { url: 'corp/app.git' },
+    });
+    await fs.appendFile(
+      path.join(rootDir, '.git', 'config'),
+      '[url "https://other-ghe.example.com/"]\n\tinsteadOf = corp/\n',
+    );
+    const blocked = await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      {
+        protocolVersion: 1,
+        operation: 'list',
+        auth: {
+          mode: 'token',
+          token: 'ghp_ghe_tok',
+          host: 'ghe.example.com',
+        },
+      },
+      rootIdentity,
+    );
+    expect(blocked).toMatchObject({ protocolVersion: 1, kind: 'failed' });
+    expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
+  });
+});

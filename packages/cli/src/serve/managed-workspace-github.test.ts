@@ -177,7 +177,7 @@ describe('managed-workspace-github', () => {
       expect(optionsArg).toEqual({
         state: 'open',
         limit: 10,
-        repo: 'org/repo',
+        repo: 'github.com/org/repo',
       });
     });
 
@@ -242,7 +242,7 @@ describe('managed-workspace-github', () => {
             path.dirname(rootDir),
           ),
         }),
-        { repo: 'org/repo', skipGitRootLookup: true },
+        { repo: 'github.com/org/repo', skipGitRootLookup: true },
       );
       const passedEnv = mocks.fetchPullRequestByReference.mock.calls[0]?.[2] as
         | Record<string, string | undefined>
@@ -672,19 +672,19 @@ describe('managed-workspace-github', () => {
       expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
         rootDir,
         expect.anything(),
-        expect.objectContaining({ repo: 'acme/widget' }),
+        expect.objectContaining({ repo: 'github.com/acme/widget' }),
       );
       expect(mocks.fetchGitHubPullRequestFiles).toHaveBeenCalledWith(
         rootDir,
         9,
         expect.anything(),
-        'acme/widget',
+        'github.com/acme/widget',
       );
       expect(mocks.fetchPullRequestByReference).toHaveBeenCalledWith(
         rootDir,
         '9',
         expect.anything(),
-        { repo: 'acme/widget', skipGitRootLookup: true },
+        { repo: 'github.com/acme/widget', skipGitRootLookup: true },
       );
 
       // Upstream on mismatched host blocks even when origin is github.com
@@ -732,7 +732,7 @@ describe('managed-workspace-github', () => {
       expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
         rootDir,
         expect.anything(),
-        expect.objectContaining({ repo: 'org/canonical' }),
+        expect.objectContaining({ repo: 'github.com/org/canonical' }),
       );
 
       // 5. Ambiguous non-standard multi-remotes without gh-resolved fail closed
@@ -856,11 +856,18 @@ describe('managed-workspace-github', () => {
 
       const localEnv = buildManagedGitHubEnv(
         { mode: 'local_gh' },
-        { PATH: '/usr/bin', AMBIENT: 'ok' },
+        {
+          PATH: '/usr/bin',
+          AMBIENT: 'ok',
+          GIT_DIR: '/outside/repo/.git',
+          GIT_WORK_TREE: '/outside/repo',
+        },
         rootDir,
       );
       expect(localEnv?.['GIT_CEILING_DIRECTORIES']).toBe(path.dirname(rootDir));
       expect(localEnv?.['AMBIENT']).toBe('ok');
+      expect(localEnv?.['GIT_DIR']).toBeUndefined();
+      expect(localEnv?.['GIT_WORK_TREE']).toBeUndefined();
       expect(localEnv?.['GH_CONFIG_DIR']).toBeUndefined();
     });
 
@@ -928,7 +935,7 @@ describe('managed-workspace-github', () => {
       expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
         wtSubdir,
         expect.anything(),
-        expect.objectContaining({ repo: 'org/wt-repo' }),
+        expect.objectContaining({ repo: 'github.com/org/wt-repo' }),
       );
     });
   });

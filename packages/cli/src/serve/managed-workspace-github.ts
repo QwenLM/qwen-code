@@ -28,6 +28,7 @@ import {
   type GitHubPullRequestListState,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import {
   isValidSessionPrUrl,
   SESSION_PR_LIST_LIMIT,
@@ -183,11 +184,9 @@ export function buildManagedGitHubEnv(
     if (!workspaceRoot) {
       return undefined;
     }
-    const ceiling = path.dirname(workspaceRoot);
-    if (!ceiling || ceiling === workspaceRoot) {
-      return undefined;
-    }
-    const env: Record<string, string | undefined> = { ...baseEnv };
+    // Scrub repository-selection variables (GIT_DIR, GIT_WORK_TREE, ...) so git
+    // and gh read the workspace's own checkout instead of an ambient repo.
+    const env: Record<string, string | undefined> = gitEnv(baseEnv);
     applyGitCeiling(env, workspaceRoot, baseEnv);
     return env;
   }
@@ -318,10 +317,9 @@ function parseRemoteTargetFromUrl(
   if (owner === '.' || owner === '..' || name === '.' || name === '..') {
     return undefined;
   }
-  const repo =
-    endpointHost === 'github.com'
-      ? `${owner}/${name}`
-      : `${endpointHost}/${owner}/${name}`;
+  // Always host-qualify the slug: gh resolves a hostless OWNER/REPO against
+  // its default host (GH_HOST), which can point somewhere else entirely.
+  const repo = `${endpointHost}/${owner}/${name}`;
   if (!isSafeGhRepoArg(repo)) return undefined;
   return { host: endpointHost, repo };
 }
@@ -340,14 +338,13 @@ function parseGhResolvedTarget(
   if (explicitHost) {
     const slash = trimmed.indexOf('/');
     const rest = trimmed.slice(slash + 1);
-    const repo =
-      explicitHost === 'github.com' ? rest : `${explicitHost}/${rest}`;
+    const repo = `${explicitHost}/${rest}`;
     return isSafeGhRepoArg(repo) ? { host: explicitHost, repo } : undefined;
   }
   // Hostless OWNER/REPO in gh-resolved inherits the remote's host when present.
   const fromUrl = remoteUrl ? parseRemoteTargetFromUrl(remoteUrl) : undefined;
   const host = fromUrl?.host ?? 'github.com';
-  const repo = host === 'github.com' ? trimmed : `${host}/${trimmed}`;
+  const repo = `${host}/${trimmed}`;
   return isSafeGhRepoArg(repo) ? { host, repo } : undefined;
 }
 
@@ -355,52 +352,61 @@ async function readLocalGitRemotes(
   gitRoot: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): Promise<Map<string, { url?: string; ghResolved?: string }> | undefined> {
-  try {
-    const { stdout } = await execFileAsync(
-      'git',
-      [
-        'config',
-        '--local',
-        '--get-regexp',
-        '^remote\\..*\\.(url|gh-resolved)$',
-      ],
-      {
+  const runGit = async (args: string[]): Promise<string | undefined> => {
+    try {
+      const { stdout } = await execFileAsync('git', args, {
         cwd: gitRoot,
         env: env as NodeJS.ProcessEnv | undefined,
         timeout: GIT_CONFIG_TIMEOUT_MS,
-      },
-    );
-    const remotes = new Map<string, { url?: string; ghResolved?: string }>();
-    for (const line of stdout.split(/\r?\n/)) {
-      if (!line) continue;
-      const space = line.indexOf(' ');
-      if (space <= 0) continue;
-      const key = line.slice(0, space);
-      const val = line.slice(space + 1).trim();
-      if (!val) continue;
-      if (key.startsWith('remote.') && key.endsWith('.url')) {
-        const name = key.slice('remote.'.length, -'.url'.length);
-        if (!name) continue;
-        const entry = remotes.get(name) ?? {};
-        if (!entry.url) entry.url = val;
-        remotes.set(name, entry);
-      } else if (key.startsWith('remote.') && key.endsWith('.gh-resolved')) {
-        const name = key.slice('remote.'.length, -'.gh-resolved'.length);
-        if (!name) continue;
-        const entry = remotes.get(name) ?? {};
-        entry.ghResolved = val;
-        remotes.set(name, entry);
-      }
+      });
+      return stdout;
+    } catch (error) {
+      // git config --get-regexp exits 1 when no remote.* key exists; other errors fail closed.
+      if ((error as { code?: unknown }).code === 1) return '';
+      return undefined;
     }
-    return remotes;
-  } catch (error) {
-    // git config --get-regexp exits 1 when no remote.* key exists; other errors fail closed.
-    const code = (error as { code?: unknown }).code;
-    if (code === 1) {
-      return new Map();
+  };
+  const [remoteOut, resolvedOut] = await Promise.all([
+    // `git remote -v` reports the effective fetch URL after url.*.insteadOf
+    // rewriting, which is what gh's own remote resolution sees.
+    runGit(['remote', '-v']),
+    runGit([
+      'config',
+      '--local',
+      '--get-regexp',
+      '^remote\\..*\\.gh-resolved$',
+    ]),
+  ]);
+  if (remoteOut === undefined || resolvedOut === undefined) return undefined;
+  const remotes = new Map<string, { url?: string; ghResolved?: string }>();
+  for (const line of resolvedOut.split(/\r?\n/)) {
+    if (!line) continue;
+    const space = line.indexOf(' ');
+    if (space <= 0) continue;
+    const key = line.slice(0, space);
+    const val = line.slice(space + 1).trim();
+    if (!val || !key.startsWith('remote.') || !key.endsWith('.gh-resolved')) {
+      continue;
     }
-    return undefined;
+    const name = key.slice('remote.'.length, -'.gh-resolved'.length);
+    if (!name) continue;
+    const entry = remotes.get(name) ?? {};
+    entry.ghResolved = val;
+    remotes.set(name, entry);
   }
+  for (const line of remoteOut.split(/\r?\n/)) {
+    const tab = line.indexOf('\t');
+    if (tab <= 0) continue;
+    const name = line.slice(0, tab);
+    const match = /^(.*) \((fetch|push)\)$/.exec(line.slice(tab + 1));
+    if (!name || !match?.[1] || match[2] !== 'fetch') continue;
+    const url = match[1].trim();
+    if (!url) continue;
+    const entry = remotes.get(name) ?? {};
+    if (!entry.url) entry.url = url;
+    remotes.set(name, entry);
+  }
+  return remotes;
 }
 
 async function resolveVerifiedWorkspaceRepo(
