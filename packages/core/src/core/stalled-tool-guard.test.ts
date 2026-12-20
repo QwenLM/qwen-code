@@ -60,6 +60,55 @@ function waitSequence() {
   return { send, launch, poll, elapse: (ms: number) => (now += ms), clock };
 }
 
+const FOUND = {
+  name: 'grep_search',
+  args: { pattern: 'rule', path: '/src' },
+  output:
+    'Found 1 match for pattern "rule" in path "/src":\n---\n/src/a:1: rule',
+};
+const EMPTY = {
+  name: 'grep_search',
+  args: { pattern: 'rule', path: '/skill' },
+  output: 'No matches found for pattern "rule" in the workspace directory.',
+};
+
+function batchSequence() {
+  const guard = new StalledToolGuard();
+  let serial = 0;
+  return (
+    calls: Array<{
+      name: string;
+      args: Record<string, unknown>;
+      output: string;
+    }>,
+  ) => {
+    const round = calls.map((call) => ({ ...call, id: String(++serial) }));
+    return guard.observe(
+      {
+        role: 'model',
+        parts: round.map(({ id, name, args }) => ({
+          functionCall: { id, name, args },
+        })),
+      },
+      {
+        role: 'user',
+        parts: round.map(
+          ({ id, name, output }) =>
+            attachToolOutputProvenance(
+              [{ functionResponse: { id, name, response: { output } } }],
+              {
+                callId: id,
+                toolName: name,
+                promptId: 'test',
+                toolType: 'native',
+              },
+            )[0],
+        ),
+      },
+    )?.action;
+  };
+}
+
 it('only stops consecutive unavailable approvals for this compacted transcript', () => {
   const guard = new StalledToolGuard();
   const transcript = '/chat/current.jsonl';
@@ -277,51 +326,47 @@ it.each(['ripgrep', 'grouped'])(
 );
 
 it('escalates an unchanged search batch whose response order alternates', () => {
-  const guard = new StalledToolGuard();
-  const calls = [
-    {
-      name: 'grep_search',
-      args: { pattern: 'rule', path: '/src' },
-      output:
-        'Found 1 match for pattern "rule" in path "/src":\n---\n/src/a:1: rule',
-    },
-    {
-      name: 'grep_search',
-      args: { pattern: 'rule', path: '/skill' },
-      output: 'No matches found for pattern "rule" in the workspace directory.',
-    },
-  ];
-  const send = (order: number[]) => {
-    const round = order.map((i) => ({ ...calls[i], id: String(i) }));
-    return guard.observe(
-      {
-        role: 'model',
-        parts: round.map(({ id, name, args }) => ({
-          functionCall: { id, name, args },
-        })),
-      },
-      {
-        role: 'user',
-        parts: round.map(
-          ({ id, name, output }) =>
-            attachToolOutputProvenance(
-              [{ functionResponse: { id, name, response: { output } } }],
-              {
-                callId: id,
-                toolName: name,
-                promptId: 'test',
-                toolType: 'native',
-              },
-            )[0],
-        ),
-      },
-    )?.action;
-  };
+  const send = batchSequence();
   // The same two results keep coming back; only their order changes, so the
   // positive search still separates one empty result from the next.
   const actions = Array.from({ length: 11 }, (_, i) =>
-    send(i % 2 ? [1, 0] : [0, 1]),
+    send(i % 2 ? [EMPTY, FOUND] : [FOUND, EMPTY]),
   );
+  expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
+});
+
+it('bounds an empty search alternating with a mixed batch in either order', () => {
+  for (const mixed of [
+    [EMPTY, FOUND],
+    [FOUND, EMPTY],
+  ]) {
+    const send = batchSequence();
+    // The mixed batch's positive result also separates the empty-only batch's
+    // result from its own, so neither order may clear the streak.
+    const actions = Array.from({ length: 12 }, (_, i) =>
+      send(i % 2 ? mixed : [EMPTY]),
+    );
+    expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
+  }
+});
+
+it('bounds a repeated batch whose searches differ only by filter', () => {
+  const send = batchSequence();
+  const filtered = (glob: string, output: string) => ({
+    name: 'grep_search',
+    args: { pattern: 'rule', path: '/src', glob },
+    output,
+  });
+  // Both filters keep returning their own unchanged outcome, so neither one
+  // may overwrite the other's comparison baseline.
+  const batch = [
+    filtered(
+      '*.ts',
+      'Found 1 match for pattern "rule" in path "/src" (filter: "*.ts"):\n---\n/src/a.ts:1: rule',
+    ),
+    filtered('*.md', 'No matches found for pattern "rule" in path "/src".'),
+  ];
+  const actions = Array.from({ length: 11 }, () => send(batch));
   expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
 });
 

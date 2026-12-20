@@ -53,6 +53,7 @@ type SleepLaunch = {
 type WaitStatus =
   | { pattern: 'wait'; output: string; name?: string; args?: object }
   | { pattern: 'completed' };
+type SearchEntry = { query: object; matched: boolean; evidence: string };
 
 function sleepStatus(
   sleep: SleepLaunch,
@@ -103,6 +104,45 @@ function targetsTranscript(
   );
 }
 
+// Only the hits are evidence: a limit, a filter or the result header can change
+// without making the same matches new information.
+function searchEvidence(
+  args: Record<string, unknown>,
+  output: string,
+): SearchEntry | undefined {
+  const { limit: _limit, glob: _glob, path, ...rest } = args;
+  const query = { ...rest, path: localPath(path) };
+  const header = /^Found [1-9]\d* match(?:es)? for pattern [^\n]*\n---\n/.exec(
+    output,
+  );
+  if (header) {
+    if (
+      output.length === header[0].length ||
+      /lines? truncated\]|\[Search did not complete:/.test(output)
+    )
+      return undefined;
+    // Parallel ripgrep can return identical hits in a different order.
+    // Keep the fallback renderer's line numbers attached to their file.
+    const body = output.slice(header[0].length);
+    const hits = body.startsWith('File: ')
+      ? body.split(/\n(?=File: )/)
+      : body.split('\n');
+    // Avoid retaining up to 32 full tool outputs beyond compaction.
+    const evidence = createHash('sha256')
+      .update(hits.sort().join('\n'))
+      .digest('hex');
+    return { query, matched: true, evidence };
+  }
+  // Never infer absence from a failure, so an incomplete search keeps its own
+  // outcome instead of sharing the empty one.
+  const outcome = output.startsWith('No matches found for pattern ')
+    ? 'empty'
+    : output.startsWith('Search did not complete for pattern ')
+      ? 'incomplete'
+      : undefined;
+  return outcome && { query, matched: false, evidence: outcome };
+}
+
 // Scope evidence to one live conversation turn. A batch earns at most one
 // strike, and only when every result supports the same conclusion.
 export class StalledToolGuard {
@@ -112,12 +152,7 @@ export class StalledToolGuard {
     { total: number; exact: boolean }
   >();
   private storedChars = 0;
-  private readonly searches: Array<{
-    query: object;
-    evidence: string;
-    matched: boolean;
-    batch: number;
-  }> = [];
+  private readonly searches: Array<SearchEntry & { batch: number }> = [];
   private matchedBatch = 0;
   private batch = 0;
   private transcript?: string;
@@ -197,6 +232,7 @@ export class StalledToolGuard {
     if (hasText) this.resetProgress();
     this.batch++;
     const results: Array<Pattern | undefined> = [];
+    const searched: Array<{ at: number; entry: SearchEntry }> = [];
     for (const part of parts) {
       const result = part.functionResponse;
       const call = byId.get(result?.id);
@@ -327,15 +363,24 @@ export class StalledToolGuard {
             : undefined,
         );
       } else if (name === ToolNames.GREP) {
-        results.push(
-          !getToolOutputProvenance(part)?.truncated && this.search(args, output)
-            ? 'search'
-            : undefined,
-        );
+        const entry = getToolOutputProvenance(part)?.truncated
+          ? undefined
+          : searchEvidence(args, output);
+        if (entry) searched.push({ at: results.length, entry });
+        results.push(undefined);
       } else {
         this.reset();
         return;
       }
+    }
+    // One verdict per batch: a positive search belongs to every result in it,
+    // so which result the provider returned first cannot decide the streak.
+    if (searched.some(({ entry }) => entry.matched))
+      this.matchedBatch = this.batch;
+    for (const { at, entry } of searched) {
+      if (this.repeated(entry)) results[at] = 'search';
+      this.searches.unshift({ ...entry, batch: this.batch });
+      if (this.searches.length > SEARCH_HISTORY_LIMIT) this.searches.pop();
     }
     const first = results[0];
     if (first && results.every((p) => p === first))
@@ -393,52 +438,19 @@ export class StalledToolGuard {
     return;
   }
 
-  private search(args: Record<string, unknown>, output: string): boolean {
-    const { limit: _limit, glob: _glob, path, ...rest } = args;
-    const query = { ...rest, path: localPath(path) };
-    const header =
-      /^Found [1-9]\d* match(?:es)? for pattern [^\n]*\n---\n/.exec(output);
-    const matched = !!header;
-    let evidence: string;
-    if (header) {
-      if (
-        output.length === header[0].length ||
-        /lines? truncated\]|\[Search did not complete:/.test(output)
-      )
-        return false;
-      // Parallel ripgrep can return identical hits in a different order.
-      // Keep the fallback renderer's line numbers attached to their file.
-      const body = output.slice(header[0].length);
-      const hits = body.startsWith('File: ')
-        ? body.split(/\n(?=File: )/)
-        : body.split('\n');
-      // Avoid retaining up to 32 full tool outputs beyond compaction.
-      evidence = createHash('sha256')
-        .update(hits.sort().join('\n'))
-        .digest('hex');
-    } else if (output.startsWith('No matches found for pattern ')) {
-      evidence = 'empty';
-    } else if (output.startsWith('Search did not complete for pattern ')) {
-      evidence = 'incomplete';
-    } else {
-      return false;
-    }
-    // Empty or incomplete searches only contribute when the same target
-    // recurs around a positive search. Never infer absence from a failure.
-    // Compare batches, not history positions: response order within a batch
-    // must not decide whether that positive search sits between the two.
-    if (matched) this.matchedBatch = this.batch;
-    const prior = this.searches.findIndex((s) =>
-      isDeepStrictEqual(s.query, query),
+  // Empty or incomplete searches only contribute when the same target recurs
+  // around a positive search. Compare against the last search of the same
+  // kind: another filter's outcome is not this search's baseline.
+  private repeated(entry: SearchEntry): boolean {
+    const prior = this.searches.find(
+      (s) =>
+        s.matched === entry.matched && isDeepStrictEqual(s.query, entry.query),
     );
-    const repeated =
-      prior >= 0 &&
-      this.searches[prior].matched === matched &&
-      this.searches[prior].evidence === evidence &&
-      (matched || this.matchedBatch >= this.searches[prior].batch);
-    this.searches.unshift({ query, matched, evidence, batch: this.batch });
-    if (this.searches.length > SEARCH_HISTORY_LIMIT) this.searches.pop();
-    return repeated;
+    return (
+      prior !== undefined &&
+      prior.evidence === entry.evidence &&
+      (entry.matched || this.matchedBatch >= prior.batch)
+    );
   }
 
   private read(path: string, offset: number, output: string): boolean {
