@@ -374,7 +374,7 @@ describe('MessageItem tool group spacing', () => {
     ).toBe('false');
   });
 
-  it('uses tighter row spacing only in compact mode', () => {
+  it('uses larger row spacing only in compact mode', () => {
     const compact = render(
       <I18nProvider language="en">
         <CompactModeContext.Provider value={true}>

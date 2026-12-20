@@ -28,7 +28,7 @@ interface MessageTimestampProps {
   children: ReactNode;
   /** When true, show the timestamp permanently at bottom-right instead of hover tooltip. */
   chatMode?: boolean;
-  /** Use the compact vertical rhythm for tool summaries in thinking-hidden mode. */
+  /** Use the larger vertical rhythm for tool summaries in thinking-hidden mode. */
   toolGroupSpacing?: boolean;
   copyText?: string;
   copyTitle?: string;

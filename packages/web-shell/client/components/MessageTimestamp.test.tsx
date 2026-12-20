@@ -125,7 +125,7 @@ describe('MessageTimestamp', () => {
     expect(child?.parentElement).toBe(container);
   });
 
-  it('uses tighter spacing only when requested for a tool group', () => {
+  it('uses larger spacing only when requested for a tool group', () => {
     const defaultRow = render(
       <MessageTimestamp>
         <div>default</div>
