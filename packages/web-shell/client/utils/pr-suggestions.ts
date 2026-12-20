@@ -193,17 +193,3 @@ export function derivePrSuggestionPlan(
   }
   return { kinds: [], reasons: [] };
 }
-
-export function prSuggestions(
-  attention: PrAttentionState,
-  watched: boolean,
-): PrSuggestionKind[] {
-  return derivePrSuggestionPlan(attention, watched).kinds;
-}
-
-export function prSuggestionReasons(
-  attention: PrAttentionState,
-  watched: boolean,
-): PrSuggestionReason[] {
-  return derivePrSuggestionPlan(attention, watched).reasons;
-}

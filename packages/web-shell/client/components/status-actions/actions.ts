@@ -18,6 +18,7 @@ export interface StatusInput {
   git?: DaemonWorkspaceGitStatus;
   checkout?: string;
   tasks?: readonly DaemonSessionSubSessionTaskStatus[];
+  skipPrNumbers?: ReadonlySet<number>;
 }
 
 type Action = {
@@ -29,7 +30,15 @@ type Action = {
 export const statusLifetime = 5 * 60_000;
 
 export function statusActions(
-  { sessionId, workspaceCwd, summary, git, checkout, tasks }: StatusInput,
+  {
+    sessionId,
+    workspaceCwd,
+    summary,
+    git,
+    checkout,
+    tasks,
+    skipPrNumbers,
+  }: StatusInput,
   now: number,
 ): Action[] {
   if (!sessionId || !workspaceCwd) return [];
@@ -43,8 +52,9 @@ export function statusActions(
   ) {
     const prs = openableSessionPrs(summary.prs ?? []).reverse();
     for (const kind of ['review', 'checks', 'conflict'] as const) {
-      const pr = prs.find(({ state, activity: a }) => {
+      const pr = prs.find(({ number, state, activity: a }) => {
         if (
+          skipPrNumbers?.has(number) ||
           state !== 'open' ||
           !a?.headSha?.trim() ||
           !fresh(Date.parse(a.observedAt))

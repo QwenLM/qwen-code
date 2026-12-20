@@ -40,6 +40,9 @@ export interface PrSuggestionBarProps {
   readonly onFill: (action: PrSuggestionBarAction) => boolean;
   readonly onInspect?: (button: HTMLButtonElement) => void;
   readonly onWatch?: () => Promise<string | undefined>;
+  readonly watchBusy?: boolean;
+  readonly watchError?: string | null;
+  readonly watchLabel?: string;
   readonly onDismiss: () => void;
 }
 
@@ -53,10 +56,13 @@ export function PrSuggestionBar({
   onFill,
   onInspect,
   onWatch,
+  watchBusy = false,
+  watchError,
+  watchLabel,
   onDismiss,
 }: PrSuggestionBarProps) {
   const [startingWatch, setStartingWatch] = useState(false);
-  const [watchError, setWatchError] = useState<string | null>(null);
+  const [localWatchError, setLocalWatchError] = useState<string | null>(null);
   const aliveRef = useRef(true);
   const startingWatchRef = useRef(false);
   const pendingMenuActionRef = useRef<PrSuggestionBarAction | null>(null);
@@ -69,7 +75,7 @@ export function PrSuggestionBar({
   }, []);
 
   useEffect(() => {
-    setWatchError(null);
+    setLocalWatchError(null);
   }, [prNumber, reasonSummary]);
 
   const analyzeAction = actions.find((action) => action.kind === 'analyze');
@@ -79,20 +85,24 @@ export function PrSuggestionBar({
   );
 
   const isSplitFix = Boolean(primaryAction && deepAction);
-  const watchDisabled = disabled || startingWatch;
+  const isWatchBusy = watchBusy || startingWatch;
+  const watchDisabled = disabled || isWatchBusy;
+  const displayedWatchError =
+    watchError !== undefined ? watchError : localWatchError;
+  const effectiveWatchLabel = watchLabel ?? text.bar.watch;
 
   const handleWatch = () => {
     if (!onWatch || watchDisabled || startingWatchRef.current) return;
     startingWatchRef.current = true;
     setStartingWatch(true);
-    setWatchError(null);
+    setLocalWatchError(null);
     void onWatch()
       .then((error) => {
         if (!aliveRef.current) return;
-        if (error) setWatchError(error);
+        if (error) setLocalWatchError(error);
       })
       .catch(() => {
-        if (aliveRef.current) setWatchError(text.bar.watchFailed);
+        if (aliveRef.current) setLocalWatchError(text.bar.watchFailed);
       })
       .finally(() => {
         startingWatchRef.current = false;
@@ -110,11 +120,18 @@ export function PrSuggestionBar({
         className="size-3.5 shrink-0 text-muted-foreground"
         aria-hidden="true"
       />
-      <span className="shrink-0 font-medium text-foreground">#{prNumber}</span>
+      <span
+        data-web-shell-pr-suggestion-number=""
+        className="shrink-0 font-medium text-foreground"
+      >
+        #{prNumber}
+      </span>
       <span aria-hidden="true" className="shrink-0 opacity-50">
         ·
       </span>
-      <span className="min-w-0 truncate">{reasonSummary}</span>
+      <span data-web-shell-pr-suggestion-reason="" className="min-w-0 truncate">
+        {reasonSummary}
+      </span>
       {stale && (
         <ClockIcon className="size-3 shrink-0 opacity-65" aria-hidden="true" />
       )}
@@ -137,7 +154,7 @@ export function PrSuggestionBar({
         <button
           type="button"
           data-web-shell-pr-suggestion-summary=""
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-0.5 py-0.5 text-start text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 pointer-coarse:min-h-[44px]"
+          className="flex min-w-[min(100%,11rem)] flex-1 cursor-pointer items-center gap-1.5 overflow-hidden rounded-md border-0 bg-transparent px-0.5 py-0.5 text-start text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 pointer-coarse:min-h-[44px]"
           aria-label={`PR #${prNumber}: ${reasonSummary} — ${text.bar.inspectPr}`}
           title={summaryTitle}
           onMouseDown={(event) => event.preventDefault()}
@@ -152,13 +169,13 @@ export function PrSuggestionBar({
         <div
           data-web-shell-pr-suggestion-summary=""
           title={stale ? text.bar.staleHint : reasonSummary}
-          className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5"
+          className="flex min-w-[min(100%,11rem)] flex-1 items-center gap-1.5 overflow-hidden py-0.5"
         >
           {summaryContent}
         </div>
       )}
 
-      <div className="flex shrink-0 flex-wrap items-center gap-1">
+      <div className="ms-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1">
         {analyzeAction && (
           <Button
             type="button"
@@ -272,11 +289,11 @@ export function PrSuggestionBar({
             size="xs"
             disabled={watchDisabled}
             title={
-              startingWatch
+              isWatchBusy
                 ? text.bar.startingWatch
-                : `PR #${prNumber}: ${text.bar.watch}`
+                : `PR #${prNumber}: ${effectiveWatchLabel}`
             }
-            aria-label={`PR #${prNumber}: ${text.bar.watch}`}
+            aria-label={`PR #${prNumber}: ${effectiveWatchLabel}`}
             data-web-shell-pr-suggestion-watch=""
             className="font-normal text-muted-foreground hover:text-foreground pointer-coarse:min-h-[44px]"
             onMouseDown={(event) => event.preventDefault()}
@@ -287,7 +304,7 @@ export function PrSuggestionBar({
           >
             <EyeIcon className="size-3" aria-hidden="true" />
             <span>
-              {startingWatch ? text.bar.startingWatch : text.bar.watch}
+              {isWatchBusy ? text.bar.startingWatch : effectiveWatchLabel}
             </span>
           </Button>
         )}
@@ -310,13 +327,13 @@ export function PrSuggestionBar({
         </Button>
       </div>
 
-      {watchError && (
+      {displayedWatchError && (
         <span
           role="alert"
           data-web-shell-pr-suggestion-watch-error=""
           className="w-full text-xs text-destructive"
         >
-          {watchError}
+          {displayedWatchError}
         </span>
       )}
     </div>
