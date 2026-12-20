@@ -16,6 +16,7 @@ function sequence(isCompleted?: () => boolean) {
     args: Record<string, unknown>,
     output: string,
     truncated = false,
+    text = '',
   ) => {
     const id = String(++serial);
     const parts = attachToolOutputProvenance(
@@ -29,7 +30,13 @@ function sequence(isCompleted?: () => boolean) {
       },
     );
     return guard.observe(
-      { role: 'model', parts: [{ functionCall: { name, args, id } }] },
+      {
+        role: 'model',
+        parts: [
+          ...(text ? [{ text }] : []),
+          { functionCall: { name, args, id } },
+        ],
+      },
       { role: 'user', parts },
     )?.action;
   };
@@ -205,21 +212,34 @@ it('only counts fast unchanged reads after the same sleep has completed', () => 
   const { send, clock, elapse } = waitSequence();
   const path = '/tmp/shell-bg_1.status';
   const command = 'sleep 40';
-  const read = (status: string, limit: number, truncated = false) =>
+  const read = (
+    status: string,
+    limit: number,
+    truncated = false,
+    text?: string,
+  ) =>
     send(
       'read_file',
       { file_path: path, limit },
       JSON.stringify({ id: 'bg_1', command, status }),
       truncated,
+      text,
     );
   try {
     send(
       'run_shell_command',
       { command, is_background: true },
       `Background shell started.\nid: bg_1\nstatus file: ${path}\n`,
+      false,
+      'I will monitor this task until it finishes.',
     );
     for (let i = 0; i < 12; i++)
       expect(read('running', i + 20)).toBeUndefined();
+    expect(read('running', 20, false, 'Still running.')).toBeUndefined();
+    for (let i = 0; i < 8; i++) {
+      elapse(13_000);
+      expect(read('running', i + 20)).toBeUndefined();
+    }
     for (let i = 0; i < 12; i++) {
       elapse(10_000);
       expect(read('completed', i + 20)).toBeUndefined();

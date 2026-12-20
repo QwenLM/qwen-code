@@ -86,13 +86,17 @@ export class StalledToolGuard {
   constructor(private readonly isCompleted?: (sleep: SleepLaunch) => boolean) {}
 
   reset(): void {
+    this.sleep = undefined;
+    this.resetProgress();
+  }
+
+  private resetProgress(): void {
     this.files.clear();
     this.extents.clear();
     this.storedChars = 0;
     this.search = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
-    this.sleep = undefined;
     this.lastStatusAt = undefined;
     this.pattern = undefined;
     this.rounds = 0;
@@ -104,12 +108,15 @@ export class StalledToolGuard {
     if (
       last?.role !== 'model' ||
       !calls.length ||
-      calls.length !== parts.length ||
-      last.parts?.some((p) => !p.thought && p.text?.trim())
+      calls.length !== parts.length
     ) {
       this.reset();
       return;
     }
+    // Narration breaks the streak, but a narrated launch still identifies
+    // a running job whose polls must not count as ordinary file rereads.
+    const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
+    if (hasText) this.resetProgress();
     const byId = new Map(calls.map((call) => [call.id, call]));
     const results: Array<Pattern | undefined> = [];
     for (const part of parts) {
@@ -161,7 +168,7 @@ export class StalledToolGuard {
           this.pattern = undefined;
           this.rounds = 0;
         }
-        this.waitStarted = now;
+        this.waitStarted = hasText ? undefined : now;
         const id = /^id: ([^\r\n]+)/m.exec(output)?.[1];
         const path = /^status file: ([^\r\n]+)/m.exec(output)?.[1];
         const description = args['description'];
@@ -179,6 +186,7 @@ export class StalledToolGuard {
             : undefined;
         return;
       }
+      if (hasText) return;
       // A shell command prints the same thing while its side effects advance,
       // so only a tool that reports status gives evidence here.
       const quick = started !== undefined && now - started < POLL_INTERVAL_MS;
