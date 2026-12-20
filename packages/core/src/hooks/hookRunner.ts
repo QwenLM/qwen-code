@@ -2193,8 +2193,19 @@ export class HookRunner {
         );
       }
     } else if (isBlockingError && eventName === HookEventName.PreToolUse) {
-      // The tool trigger only sees the merged output, not the process exit code.
-      output = { decision: 'deny' };
+      // Keep the reason with the denial. Top-level reasons also include
+      // messages from successful hooks after aggregation.
+      const hook = hookConfig.name
+        ? `Hook "${hookConfig.name}"`
+        : 'Command hook';
+      output = {
+        decision: 'deny',
+        hookSpecificOutput: {
+          hookEventName: eventName,
+          permissionDecision: 'deny',
+          permissionDecisionReason: `${hook} blocked with exit code 2`,
+        },
+      };
     } else if (isMissingCommandCandidate) {
       isMissingCommand = true;
       output = this.buildMissingCommandOutput(eventName, hookConfig, '');

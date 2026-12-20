@@ -1134,6 +1134,35 @@ describe('HookAggregator', () => {
       },
     );
 
+    it.each([
+      [undefined, '', 'Command hook blocked with exit code 2'],
+      ['guard', '  ', 'Hook "guard" blocked with exit code 2'],
+    ])('keeps the silent exit-2 reason for hook %s', (name, stderr, reason) => {
+      const runner = new HookRunner();
+      const event = HookEventName.PreToolUse;
+      const command = { type: HookType.Command, command: 'check' } as const;
+      const blocked = runner.commandResult(
+        { ...command, name },
+        event,
+        '',
+        stderr,
+        2,
+        0,
+      );
+      const allowed = runner.commandResult(command, event, 'ok', '', 0, 0);
+
+      for (const results of [
+        [blocked, allowed],
+        [allowed, blocked],
+        [blocked],
+      ]) {
+        const { finalOutput } = aggregator.aggregateResults(results, event);
+        const output = finalOutput as PreToolUseHookOutput;
+        expect(output.isDenied()).toBe(true);
+        expect(output.getPermissionDecisionReason()).toBe(reason);
+      }
+    });
+
     it('deny wins over ask', () => {
       const result = aggregatePreToolUse([
         preToolUseOutput('ask', 'ask-hook: ASK'),
