@@ -85,8 +85,11 @@ public class ManagedComponentTimingsController {
         }
         SessionComponentTimingCollector.Snapshot snapshot =
                 collector.snapshot(tenantId, sessionId);
-        List<WebShellComponentTimingTurn> recentTurns =
-                recentTurns(tenantId, sessionId, properties.getTelemetry().getTraceUrlTemplate());
+        List<WebShellComponentTimingTurn> recentTurns = recentTurns(
+                tenantId,
+                sessionId,
+                properties.getDiagnostics().isExposeTraceId(),
+                properties.getTelemetry().getTraceUrlTemplate());
         String availability = snapshot.recorded() ? "available" : "not_recorded";
         return ResponseEntity.ok()
                 .cacheControl(NO_STORE)
@@ -106,6 +109,7 @@ public class ManagedComponentTimingsController {
     private List<WebShellComponentTimingTurn> recentTurns(
             String tenantId,
             String sessionId,
+            boolean exposeTraceId,
             String traceUrlTemplate) {
         TurnPage page = store.listTurns(tenantId, sessionId, null, null, MAX_RECENT_TURNS);
         if (page == null || page.turns() == null || page.turns().isEmpty()) {
@@ -113,8 +117,12 @@ public class ManagedComponentTimingsController {
         }
         List<WebShellComponentTimingTurn> result = new ArrayList<>(page.turns().size());
         for (TurnSummary summary : page.turns()) {
-            String traceId = extractTraceId(store.findTurn(tenantId, sessionId, summary.turnId()).orElse(null));
-            String traceUrl = ManagedAgentProperties.Telemetry.renderTraceUrl(traceUrlTemplate, traceId);
+            String traceId = exposeTraceId
+                    ? extractTraceId(store.findTurn(tenantId, sessionId, summary.turnId()).orElse(null))
+                    : null;
+            String traceUrl = exposeTraceId
+                    ? ManagedAgentProperties.Telemetry.renderTraceUrl(traceUrlTemplate, traceId)
+                    : null;
             result.add(new WebShellComponentTimingTurn(
                     summary.turnId(),
                     summary.status(),

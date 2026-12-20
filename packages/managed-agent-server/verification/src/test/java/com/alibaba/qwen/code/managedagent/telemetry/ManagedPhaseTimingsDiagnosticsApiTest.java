@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.telemetry;
 
+import com.alibaba.druid.pool.DruidDataSource;
 import com.alibaba.qwen.code.managedagent.api.ManagedDiagnosticsController;
 import com.alibaba.qwen.code.managedagent.catalog.ManagedSessionResourcesService;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
@@ -33,8 +34,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.springframework.aop.support.AopUtils;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
+
+import javax.sql.DataSource;
 
 import java.util.List;
 import java.util.Map;
@@ -467,6 +477,104 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
         assertThat(items.get(1).path("traceId").isNull()).isTrue();
         assertThat(items.get(2).path("phaseTimings").isNull()).isTrue();
         assertThat(items.get(2).path("traceId").isNull()).isTrue();
+    }
+
+    @Test
+    void activityListReusesTransactionConnectionOnSingleConnectionDruidPool() throws Exception {
+        try (DruidDataSource pool = new DruidDataSource()) {
+            pool.setUrl("jdbc:h2:mem:phase_diag_pool_" + UUID.randomUUID().toString().replace("-", "")
+                    + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+            pool.setUsername("sa");
+            pool.setPassword("");
+            pool.setDriverClassName("org.h2.Driver");
+            pool.setInitialSize(1);
+            pool.setMinIdle(1);
+            pool.setMaxActive(1);
+            pool.setMaxWait(250L);
+            pool.init();
+
+            ManagedSchema.initialize(pool);
+            JdbcTemplate jdbc = new JdbcTemplate(pool);
+            AesGcmSecretProtector protector = new AesGcmSecretProtector("test", new byte[32]);
+            JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(pool, protector);
+            JdbcToolExecutionRepository repo = new JdbcToolExecutionRepository(pool);
+
+            RuntimeBindingRecord binding = bindings.findOrCreate(new RuntimeProvisionRequest(
+                    new RuntimeScope(TENANT, "ws-pool", "1", "/tmp/ws-pool",
+                            WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace"),
+                    null, "local-process", "storage-pool"));
+            repo.findOrCreate(new ToolExecutionRecord(
+                    "exec-call-1", "idem-1", binding.getBindingId(), binding.getGeneration(),
+                    SESSION, "rt-pool", "turn-1", "call-1",
+                    "sha256:" + "a".repeat(64),
+                    Map.of("sessionId", "rt-pool", "promptId", "turn-1",
+                            "callId", "call-1", "argsDigest", "sha256:" + "a".repeat(64)),
+                    ToolExecutionRecord.State.PREPARED, null, null, 0L, false,
+                    null, null, 0L, 0L, null));
+            repo.findOrCreate(new ToolExecutionRecord(
+                    "exec-call-2", "idem-2", binding.getBindingId(), binding.getGeneration(),
+                    SESSION, "rt-pool", "turn-1", "call-2",
+                    "sha256:" + "b".repeat(64),
+                    Map.of("sessionId", "rt-pool", "promptId", "turn-1",
+                            "callId", "call-2", "argsDigest", "sha256:" + "b".repeat(64)),
+                    ToolExecutionRecord.State.PREPARED, null, null, 0L, false,
+                    null, null, 0L, 0L, null));
+            repo.mergePhaseTimings("exec-call-1", new ToolPhaseTimings(15L, 25L, 35L, 45L));
+            repo.mergePhaseTimings("exec-call-2", new ToolPhaseTimings(55L, null, null, null));
+            jdbc.update("UPDATE ma_tool_execution SET traceparent = ? WHERE execution_call_id = ?",
+                    "00-" + TRACE_ID_A + "-1111111111111111-01", "exec-call-1");
+            jdbc.update("UPDATE ma_tool_execution SET traceparent = ? WHERE execution_call_id = ?",
+                    "00-" + TRACE_ID_B + "-2222222222222222-01", "exec-call-2");
+
+            ManagedAgentService sessions = mock(ManagedAgentService.class);
+            ManagedExtensionRecordStore records = mock(ManagedExtensionRecordStore.class);
+            // Item 1 exercises listPhaseDiagnosticsByToolCalls; item 2 (no functionCallId)
+            // forces the session-scoped listPhaseDiagnosticsBySession fallback inside the same
+            // REPEATABLE_READ transaction.
+            stubReadyActivityStore(records, List.of(
+                    toolActivityItem("inv-1", "call-1", null, "100"),
+                    toolActivityItem("inv-2", null, "exec-call-2", "200")));
+
+            try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+                context.getBeanFactory().registerSingleton("managedAgentDataSource", pool);
+                context.getBeanFactory().registerSingleton("managedAgentService", sessions);
+                context.getBeanFactory().registerSingleton("managedExtensionRecordStore", records);
+                context.getBeanFactory().registerSingleton("toolExecutionRepository", repo);
+                context.register(SinglePoolActivityTxConfig.class);
+                context.refresh();
+
+                ManagedSessionActivityService proxied = context.getBean(ManagedSessionActivityService.class);
+                assertThat(AopUtils.isAopProxy(proxied)).isTrue();
+
+                JsonNode result = proxied.list(TENANT, ACTOR, SESSION, "tools", null, 50);
+                JsonNode items = result.path("items");
+                assertThat(items).hasSize(2);
+                assertThat(items.get(0).at("/measurements/executionDurationMs").asText()).isEqualTo("100");
+                assertThat(items.get(0).at("/phaseTimings/approvalWaitMs").asLong()).isEqualTo(15L);
+                assertThat(items.get(0).path("traceId").asText()).isEqualTo(TRACE_ID_A);
+                assertThat(items.get(1).at("/measurements/executionDurationMs").asText()).isEqualTo("200");
+                assertThat(items.get(1).at("/phaseTimings/approvalWaitMs").asLong()).isEqualTo(55L);
+                assertThat(items.get(1).path("traceId").asText()).isEqualTo(TRACE_ID_B);
+            }
+        }
+    }
+
+    @Configuration
+    @EnableTransactionManagement(proxyTargetClass = true)
+    static class SinglePoolActivityTxConfig {
+        @Bean(name = "managedAgentTransactionManager")
+        PlatformTransactionManager managedAgentTransactionManager(DataSource dataSource) {
+            return new DataSourceTransactionManager(dataSource);
+        }
+
+        @Bean
+        ManagedSessionActivityService managedSessionActivityService(
+                ManagedAgentService sessions,
+                ManagedExtensionRecordStore records,
+                ToolExecutionRepository toolExecutions) {
+            return new ManagedSessionActivityService(
+                    sessions, records, null, toolExecutions, new ManagedAgentProperties());
+        }
     }
 
     private static void stubReadyActivityStore(

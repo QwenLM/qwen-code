@@ -5,6 +5,8 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
+import org.springframework.jdbc.datasource.DataSourceUtils;
 
 import javax.sql.DataSource;
 
@@ -204,7 +206,7 @@ final class JdbcToolExecutionPhaseTimings {
                 || harnessSessionId == null || harnessSessionId.isBlank()) {
             return List.of();
         }
-        return JdbcRepositorySupport.read(dataSource, connection -> {
+        return readInTransactionOrStandalone(connection -> {
             String sql = "SELECT e.execution_call_id, e.harness_session_id, e.turn_id,"
                     + " e.tool_call_id, e.phase_timings_json, e.traceparent, b.tenant_id"
                     + " FROM ma_tool_execution e"
@@ -292,7 +294,7 @@ final class JdbcToolExecutionPhaseTimings {
         if (unique.isEmpty()) {
             return List.of();
         }
-        return JdbcRepositorySupport.read(dataSource, connection -> {
+        return readInTransactionOrStandalone(connection -> {
             List<ToolExecutionPhaseDiagnostics> rows = new ArrayList<>();
             for (int start = 0; start < unique.size(); start += BATCH_SIZE) {
                 List<String> chunk = unique.subList(start, Math.min(start + BATCH_SIZE, unique.size()));
@@ -382,6 +384,25 @@ final class JdbcToolExecutionPhaseTimings {
             return null;
         }
         return null;
+    }
+
+    private <T> T readInTransactionOrStandalone(JdbcRepositorySupport.SqlWork<T> work) {
+        Connection connection;
+        try {
+            connection = DataSourceUtils.getConnection(dataSource);
+        } catch (CannotGetJdbcConnectionException exception) {
+            if (exception.getCause() instanceof SQLException sqlException) {
+                throw JdbcRepositorySupport.failure(sqlException);
+            }
+            throw exception;
+        }
+        try {
+            return work.run(connection);
+        } catch (SQLException exception) {
+            throw JdbcRepositorySupport.failure(exception);
+        } finally {
+            DataSourceUtils.releaseConnection(connection, dataSource);
+        }
     }
 
     private static ToolExecutionPhaseDiagnostics mapDiagnostics(ResultSet result)

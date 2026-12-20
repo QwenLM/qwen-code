@@ -144,7 +144,7 @@ Read-only Session diagnostics controls, including whether persisted W3C trace ID
 
 | Property | Variable | Type | Default | Description |
 | --- | --- | --- | --- | --- |
-| `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | boolean | `true` | Whether read-only Turn and Tool phase timing diagnostics responses expose the validated 32-character lowercase hexadecimal W3C `traceId` extracted from persisted `traceparent` metadata. When false, `traceId` is always returned as `null`. `tracestate` and `spanId` are never exposed. |
+| `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | boolean | `true` | Whether read-only Turn, Tool, and component-timing diagnostics responses expose the validated 32-character lowercase hexadecimal W3C `traceId` extracted from persisted `traceparent` metadata (and any `traceUrl` rendered from it). When false, `traceId` and `traceUrl` are always returned as `null`. `tracestate` and `spanId` are never exposed. |
 
 ## `qwen.managed-agent.dispatch`
 

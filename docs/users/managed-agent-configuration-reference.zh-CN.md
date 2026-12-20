@@ -144,7 +144,7 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | 布尔 | `true` | 只读 Turn 与 Tool 阶段耗时诊断响应是否暴露从持久化 `traceparent` 元数据中提取并校验过的 32 位小写十六进制 W3C `traceId`。设为 false 时 `traceId` 一律返回 `null`；`tracestate` 与 `spanId` 永远不会暴露。 |
+| `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | 布尔 | `true` | 只读 Turn、Tool 与组件耗时诊断响应是否暴露从持久化 `traceparent` 元数据中提取并校验过的 32 位小写十六进制 W3C `traceId`（以及据此渲染的 `traceUrl`）。设为 false 时 `traceId` 与 `traceUrl` 一律返回 `null`；`tracestate` 与 `spanId` 永远不会暴露。 |
 
 ## `qwen.managed-agent.dispatch`
 
