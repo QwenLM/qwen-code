@@ -181,7 +181,10 @@ export class ManagedDwsAdapter {
   private connecting = false;
   private running = false;
   private ownershipLost = false;
+  private connectInFlight?: Promise<void>;
+  private disconnectInFlight?: Promise<void>;
   private loop?: Promise<void>;
+  private activeTick?: Promise<void>;
   private abort?: AbortController;
   private loggedNoClaimSlot = false;
   private lastDropCause?: string;
@@ -232,6 +235,18 @@ export class ManagedDwsAdapter {
     if (this.running || this.connecting || this.releaseLock) {
       throw new Error('Managed DWS adapter is already connected.');
     }
+    const run = this.performConnect();
+    this.connectInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (this.connectInFlight === run) {
+        this.connectInFlight = undefined;
+      }
+    }
+  }
+
+  private async performConnect(): Promise<void> {
     this.connecting = true;
     this.ownershipLost = false;
     this.abort = new AbortController();
@@ -360,39 +375,66 @@ export class ManagedDwsAdapter {
         });
       }
     } catch (error) {
+      this.stop();
       const wasRegistered =
         !this.ownershipLost &&
         this.driver.registeredGeneration !== undefined &&
         this.driver.registeredGeneration > 0;
-      this.stop();
-      if (wasRegistered) {
+      this.driver.resetSessionState();
+      if (wasRegistered && !this.ownershipLost) {
         await this.controlPlane.disconnect().catch(() => undefined);
       }
-      this.driver.resetSessionState();
       await this.release();
       throw error;
     }
   }
 
   async disconnect(): Promise<void> {
+    if (this.disconnectInFlight) {
+      await this.disconnectInFlight;
+      return;
+    }
+    const closing = this.performDisconnect();
+    this.disconnectInFlight = closing;
+    try {
+      await closing;
+    } finally {
+      if (this.disconnectInFlight === closing) {
+        this.disconnectInFlight = undefined;
+      }
+    }
+  }
+
+  private async performDisconnect(): Promise<void> {
     const closingSubscription = this.subscription?.closed;
     const pendingReconnect = this.reconnectInFlight;
-    const wasRegistered =
-      !this.ownershipLost &&
-      this.driver.registeredGeneration !== undefined &&
-      this.driver.registeredGeneration > 0;
     this.stop();
+    if (this.connectInFlight) {
+      await this.connectInFlight.catch(() => undefined);
+    }
     await this.loop;
+    if (this.activeTick) {
+      await this.activeTick.catch(() => undefined);
+    }
     if (pendingReconnect) {
       await pendingReconnect.catch(() => undefined);
     }
     if (closingSubscription) {
       await closingSubscription.catch(() => undefined);
     }
-    if (wasRegistered && !this.ownershipLost) {
+    // Evaluate registration and lock ownership only after any in-flight poll
+    // tick (including a 409-triggered re-registration PUT) finishes, so an
+    // in-flight PUT that restores registration before shutdown still
+    // disconnects cleanly while unregistered or compromised instances never
+    // deregister a shared row.
+    const shouldDisconnect =
+      !this.ownershipLost &&
+      this.driver.registeredGeneration !== undefined &&
+      this.driver.registeredGeneration > 0;
+    this.driver.resetSessionState();
+    if (shouldDisconnect && !this.ownershipLost) {
       await this.controlPlane.disconnect().catch(() => undefined);
     }
-    this.driver.resetSessionState();
     await this.release();
   }
 
@@ -401,13 +443,36 @@ export class ManagedDwsAdapter {
     if (!this.running || this.ownershipLost || !this.state || !this.accountId) {
       return;
     }
+    const run = this.runTick();
+    this.activeTick = run;
+    try {
+      await run;
+    } finally {
+      if (this.activeTick === run) {
+        this.activeTick = undefined;
+      }
+    }
+  }
+
+  private async runTick(): Promise<void> {
+    if (!this.running || this.ownershipLost || !this.state || !this.accountId) {
+      return;
+    }
     await this.driver.ensureRegistered(
       'dws',
       this.accountId,
       this.state.generation,
     );
-    await this.driver.resubmitPending(this.state);
+    if (!this.running || this.ownershipLost) return;
+    // Retain persisted pending inbound work while private chats are disabled
+    // (matching DWS disabled-source semantics) instead of dropping it, while
+    // continuing to settle outbound receipts.
+    if (this.policy.senderPolicy !== 'disabled') {
+      await this.driver.resubmitPending(this.state);
+    }
+    if (!this.running || this.ownershipLost) return;
     await this.driver.reportOrphanedOutbound(this.state);
+    if (!this.running || this.ownershipLost) return;
     await this.driver.pullOutbox<
       DwsReplyContext,
       { readonly messageId: string }

@@ -135,6 +135,7 @@ describe('ManagedDwsAdapter', () => {
       useRealLock?: boolean;
       sendMessage?: ManagedDwsAdapterDeps['sendMessage'];
       now?: () => number;
+      pollLoop?: boolean;
     } = {},
   ) {
     const plane = new FakeControlPlane();
@@ -239,7 +240,7 @@ describe('ManagedDwsAdapter', () => {
       config,
       controlPlane: plane,
       deps,
-      pollLoop: false,
+      pollLoop: options.pollLoop ?? false,
     });
 
     return {
@@ -791,7 +792,26 @@ describe('ManagedDwsAdapter', () => {
     await ctx.adapter.disconnect();
   });
 
-  it('does not subscribe to direct events when privatePolicy is disabled', async () => {
+  it('skips subscriptions, retains persisted pending work, and still settles orphan receipts when privatePolicy is disabled', async () => {
+    const enabled = setup({ privatePolicy: 'open' });
+    await enabled.adapter.connect();
+    enabled.push(
+      makeDwsMessage({ eventId: 'e-retained', content: 'keep while disabled' }),
+    );
+    enabled.plane.refuseSubmit = { status: 503 };
+    enabled.plane.refuseReceipt = { status: 503 };
+    enabled.plane.outbox.push({
+      deliveryId: 'd-orphan-disabled',
+      replyContext: {
+        conversationId: 'cid-1',
+        senderId: 'ding-alice',
+        accountId: 'corp-a',
+      },
+      segments: [{ ordinal: 0, segmentId: 's0', text: 'sent before disable' }],
+    });
+    await enabled.adapter.tick();
+    await enabled.adapter.disconnect();
+
     const disabled = setup(
       { privatePolicy: 'disabled' },
       { identity: { profile: 'corp-a', selfSenderIds: [] } },
@@ -802,9 +822,90 @@ describe('ManagedDwsAdapter', () => {
     ]);
     expect(disabled.getSubscribeCount()).toBe(0);
     await disabled.adapter.tick();
+    expect(disabled.plane.admitted).toHaveLength(0);
+    expect(disabled.plane.receipts).toEqual([
+      {
+        deliveryId: 'd-orphan-disabled',
+        receipt: expect.objectContaining({ outcome: 'accepted' }),
+      },
+    ]);
     const state = JSON.parse(readFileSync(disabled.adapter.stateFile!, 'utf8'));
     expect(state.recent).toEqual([]);
+    expect(state.pending.map((p: { eventId: string }) => p.eventId)).toEqual([
+      'dws:e-retained',
+    ]);
     await disabled.adapter.disconnect();
+
+    const reenabled = setup({ privatePolicy: 'open' });
+    await reenabled.adapter.connect();
+    await reenabled.adapter.tick();
+    expect(reenabled.plane.admitted.map((e) => e.platformEventId)).toEqual([
+      'dws:e-retained',
+    ]);
+    await reenabled.adapter.disconnect();
+  });
+
+  it('disconnects after an in-flight 409 re-registration PUT settles, unless ownership is lost', async () => {
+    const run = async (mode: 'in-flight' | 'settled' | 'compromised') => {
+      const ctx = setup({ pollInterval: 250 }, { pollLoop: true });
+      let registerCalls = 0;
+      let onSecondPut!: () => void;
+      const secondPutStarted = new Promise<void>((r) => {
+        onSecondPut = r;
+      });
+      let releaseSecondPut!: () => void;
+      const secondPutGate = new Promise<void>((r) => {
+        releaseSecondPut = r;
+      });
+      const origRegister = ctx.plane.register.bind(ctx.plane);
+      ctx.plane.register = async (req) => {
+        registerCalls += 1;
+        if (registerCalls === 2) {
+          onSecondPut();
+          await secondPutGate;
+        }
+        return origRegister(req);
+      };
+      let claimCalls = 0;
+      const origClaim = ctx.plane.claimDeliveries.bind(ctx.plane);
+      ctx.plane.claimDeliveries = async (limit) => {
+        claimCalls += 1;
+        if (claimCalls === 1) {
+          throw Object.assign(new Error('HTTP 409'), {
+            status: 409,
+            code: 'channel_disconnected',
+          });
+        }
+        return origClaim(limit);
+      };
+
+      await ctx.adapter.connect();
+      await secondPutStarted;
+      if (mode === 'in-flight') {
+        const closing = ctx.adapter.disconnect();
+        releaseSecondPut();
+        await closing;
+      } else if (mode === 'settled') {
+        releaseSecondPut();
+        await new Promise((r) => setTimeout(r, 30));
+        await ctx.adapter.disconnect();
+      } else {
+        ctx.compromise();
+        releaseSecondPut();
+        await ctx.adapter.disconnect();
+      }
+      return { registerCalls, disconnected: ctx.plane.disconnected };
+    };
+
+    expect(await run('in-flight')).toEqual({
+      registerCalls: 2,
+      disconnected: 1,
+    });
+    expect(await run('settled')).toEqual({ registerCalls: 2, disconnected: 1 });
+    expect(await run('compromised')).toEqual({
+      registerCalls: 2,
+      disconnected: 0,
+    });
   });
 
   it('grows reconnect backoff exponentially when subscriptions exit right after ready without delivering a message, and resets after a message', async () => {
