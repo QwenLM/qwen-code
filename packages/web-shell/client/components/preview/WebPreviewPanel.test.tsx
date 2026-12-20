@@ -406,6 +406,21 @@ describe('WebPreviewPanel', () => {
     }
   });
 
+  it('opens Console on the first retry after session creation fails', async () => {
+    mockBridgeFetch().mockRejectedValueOnce(new Error('preview unavailable'));
+    await mountPanel('http://localhost:4000', vi.fn());
+    await act(async () => findButton('Console')!.click());
+    expect(container!.textContent).toContain('preview unavailable');
+    await act(async () => findButton('Console')!.click());
+    await dispatchBridgeMessage(fakeBridgeWindow(), 'bridge-ready', {
+      href: 'http://localhost:55101/',
+    });
+    expect(container!.textContent).not.toContain('preview unavailable');
+    expect(
+      container!.querySelector('[data-web-shell-preview-diagnostics]'),
+    ).not.toBeNull();
+  });
+
   it('revokes a session that never becomes ready and allows a retry', async () => {
     vi.useFakeTimers();
     try {

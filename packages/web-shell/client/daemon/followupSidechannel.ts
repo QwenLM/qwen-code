@@ -44,7 +44,14 @@ export function invalidateFollowupOnPrompt(
     if (typeof source === 'string' && NON_FOREGROUND_USER_SOURCES.has(source))
       continue;
     const group = followupGroup(owner);
-    if (group && event.promptId !== group.promptId)
+    const restored = restoredByOwner.get(owner);
+    const ghost = suggestionsBySession.get(owner);
+    if (
+      (group && event.promptId !== group.promptId) ||
+      (restored && event.promptId !== restored.daemonPromptId) ||
+      (ghost &&
+        (!ghost.daemonPromptId || event.promptId !== ghost.daemonPromptId))
+    )
       clearSidechannelFollowupSuggestion(owner);
   }
 }
@@ -143,6 +150,7 @@ export function rememberGroup(
 const listeners = new Set<() => void>();
 const suggestionsBySession = new Map<string, DaemonFollowupSuggestionData>();
 const rankedByTurn = new Map<string, DaemonFollowupSuggestionData>();
+const restoredByOwner = new Map<string, DaemonFollowupSuggestionData>();
 
 function remember<T>(cache: Map<string, T>, key: string, suggestion: T): void {
   cache.delete(key);
@@ -158,6 +166,13 @@ export function getSidechannelFollowupSuggestion(
   return daemonPromptId
     ? rankedByTurn.get(JSON.stringify([sessionId, daemonPromptId]))
     : suggestionsBySession.get(sessionId);
+}
+
+export function getRestoredFollowupSuggestion(
+  owner: string | undefined,
+): DaemonFollowupSuggestionData | undefined {
+  if (!owner) return undefined;
+  return restoredByOwner.get(owner);
 }
 
 export function subscribeSidechannelFollowupSuggestion(
@@ -182,6 +197,7 @@ export function publishSidechannelFollowupSuggestion(
       : {}),
   };
   const { daemonPromptId, suggestions } = snapshot;
+  if (!replayed) restoredByOwner.delete(sessionId);
   remember(suggestionsBySession, sessionId, snapshot);
   if (!replayed && daemonPromptId && suggestions?.length) {
     remember(
@@ -189,6 +205,62 @@ export function publishSidechannelFollowupSuggestion(
       JSON.stringify([sessionId, daemonPromptId]),
       snapshot,
     );
+  }
+  notifySidechannelFollowupListeners();
+}
+
+export function publishRestoredFollowupSuggestion(
+  suggestion: DaemonFollowupSuggestionData,
+  owner = suggestion.sessionId,
+): void {
+  if (
+    typeof suggestion.sessionId !== 'string' ||
+    !suggestion.sessionId ||
+    typeof suggestion.promptId !== 'string' ||
+    !suggestion.promptId
+  )
+    return;
+  const ghostText =
+    typeof suggestion.suggestion === 'string' &&
+    suggestion.suggestion.length <= MAX_TEXT
+      ? suggestion.suggestion
+      : '';
+  const list = Array.isArray(suggestion.suggestions)
+    ? suggestion.suggestions
+        .filter(
+          (item): item is string =>
+            typeof item === 'string' &&
+            item.length > 0 &&
+            item.length <= MAX_TEXT,
+        )
+        .slice(0, 3)
+    : [];
+  if (!ghostText && list.length === 0) return;
+  const daemonPromptId =
+    typeof suggestion.daemonPromptId === 'string' && suggestion.daemonPromptId
+      ? suggestion.daemonPromptId
+      : undefined;
+  const snapshot: DaemonFollowupSuggestionData = {
+    sessionId: suggestion.sessionId,
+    promptId: suggestion.promptId,
+    ...(daemonPromptId ? { daemonPromptId } : {}),
+    suggestion: ghostText,
+    ...(list.length > 0 ? { suggestions: list } : {}),
+  };
+  const existingGroup = followupGroup(owner);
+  if (
+    existingGroup &&
+    daemonPromptId &&
+    existingGroup.promptId !== daemonPromptId
+  ) {
+    groups!.delete(owner);
+    persist();
+  }
+  if (ghostText) {
+    remember(suggestionsBySession, owner, snapshot);
+  }
+  if (daemonPromptId && list.length > 0) {
+    remember(restoredByOwner, owner, snapshot);
   }
   notifySidechannelFollowupListeners();
 }
@@ -213,8 +285,13 @@ export function clearSidechannelFollowupSuggestion(sessionId?: string): void {
       rankedByTurn.clear();
       changed = true;
     }
+    if (restoredByOwner.size > 0) {
+      restoredByOwner.clear();
+      changed = true;
+    }
   } else {
     if (suggestionsBySession.delete(sessionId)) changed = true;
+    if (restoredByOwner.delete(sessionId)) changed = true;
     for (const [key, suggestion] of rankedByTurn) {
       if (key === JSON.stringify([sessionId, suggestion.daemonPromptId])) {
         rankedByTurn.delete(key);

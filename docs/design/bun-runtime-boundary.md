@@ -238,6 +238,26 @@ This shared authority serves `HybridTokenStorage` OAuth/file fallback, selected 
 
 The original real Node-write/Bun-read counterexample and crypto/identity diagnostics are retained. Regression controls use independent authenticated ciphertext for OAuth and multi-service secrets, canonical and legacy reads in both runtimes, empty `USER`, no-write failures and canonical atomic updates. These source tests do not replace fresh actual runtime, cold scoped-reader, final artifact or platform acceptance; the OS utility and its failure contract require verification on each supported POSIX platform.
 
+## Linux x64 AOT server pool
+
+Cold session lists can stage and sync up to 16 recency files concurrently.
+[The pagination measurements](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7879097640)
+show that waiting for four filesystem workers can dominate later pages.
+Use 16 workers for the installed Linux x64 AOT server. An explicit
+`UV_THREADPOOL_SIZE` wins, including an empty value. Use `8` to trade some
+throughput for lower peak memory, or `4` to reproduce the previous default.
+
+Bun 1.5.0 reads this setting before JavaScript runs. Both `qwen serve` and
+`qwen daemon start` reach the compiled entry, even when the latter bypasses
+the shell launcher. One process replacement preserves the PID and arguments
+and costs an extra startup. The replacement removes its PID marker and default
+from the JavaScript environment before launching workers. Other commands,
+runtimes and targets keep their current behavior.
+
+Verify the serving PID, worker count, explicit overrides and child environment.
+Compare startup, later pages, tail latency and peak RSS on the same transcripts.
+Keep file identity, locking, cancellation and per-file sync intact.
+
 ## Cross-runtime test coverage
 
 `packages/core/src/utils/runtime-boundary.node-bun.test.ts` runs the same

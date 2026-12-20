@@ -15617,6 +15617,10 @@ describe('CoreToolScheduler telemetry spans', () => {
     const completed = onAllToolCallsComplete.mock.calls[0][0];
     expect(completed[0].status).toBe('error');
     expect(completed[0].response.approvalRequired).toBe(true);
+    expect(
+      getToolOutputProvenance(completed[0].response.responseParts[0])
+        ?.approvalRequired,
+    ).toBe(true);
     expect(completed[0].response.error?.message).toContain(
       "was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.",
     );

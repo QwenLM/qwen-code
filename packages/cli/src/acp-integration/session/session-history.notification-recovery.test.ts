@@ -651,7 +651,7 @@ describe('Session daemon notification recovery (#12042)', () => {
       });
 
       // The send rejects before it returns, so nothing reaches history and no
-      // response stream exists: neither loop reaches its own recording site.
+      // response stream exists: the loop never reaches its recording site.
       const preSendFailure = new Error('simulated pre-send failure');
       Object.assign(mockChat, {
         getUserContentPushCount: vi.fn(() => 0),

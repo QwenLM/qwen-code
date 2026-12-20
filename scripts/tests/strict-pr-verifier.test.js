@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  classifyChangedFiles,
   isNonExecutableDocFile,
   parseVitestSummary,
   verifyCheckout,
@@ -83,6 +84,80 @@ describe('strict-pr-verifier', () => {
     expect(isNonExecutableDocFile('scripts/strict-pr-verifier.mjs')).toBe(
       false,
     );
+  });
+
+  it('probes modules moved to the serve package like their CLI originals', () => {
+    const classify = (relPath) => classifyChangedFiles(REPO_ROOT, [relPath]);
+    expect(
+      classify('packages/serve/src/support/commands/autofix-pr/state.ts'),
+    ).toMatchObject({ touchesAutofixCli: true, touchesServeRuntime: false });
+    expect(
+      classify('packages/serve/src/support/serve/stat-cache-utils.ts'),
+    ).toMatchObject({ touchesAutofixCli: false, touchesServeRuntime: true });
+    expect(
+      classify('packages/serve/src/support/serve/ssh-workspace-store.ts'),
+    ).toMatchObject({ touchesServeRuntime: false });
+    expect(
+      classify(
+        'packages/serve/src/support/commands/autofix-pr/state.lock-race.test.ts',
+      ),
+    ).toMatchObject({ touchesAutofixCli: true });
+    expect(
+      classify(
+        'packages/serve/src/support/commands/autofix-pr/bot-report-comments.ts',
+      ),
+    ).toMatchObject({ touchesAutofixCli: false });
+    expect(classify('packages/serve/src/support/utils/host.ts')).toMatchObject({
+      touchesAutofixCli: false,
+      touchesServeRuntime: false,
+    });
+  });
+
+  it.each(['fix', 'refusal', 'schedule'])(
+    'selects the retained CLI test when only the moved %s module changes',
+    (name) => {
+      const source = `packages/serve/src/support/commands/autofix-pr/${name}.ts`;
+      const { byPackage } = classifyChangedFiles(REPO_ROOT, [source]);
+      expect(byPackage.has('packages/serve')).toBe(false);
+      expect(byPackage.get('packages/cli')).toMatchObject({
+        prodFiles: new Set([source]),
+        collocatedTests: new Set([
+          `packages/cli/src/commands/autofix-pr/${name}.test.ts`,
+        ]),
+      });
+    },
+  );
+
+  it('compares changed serve tests against the base of a module tested in the CLI', () => {
+    const source = 'packages/serve/src/support/commands/autofix-pr/fix.ts';
+    const test =
+      'packages/serve/src/support/commands/autofix-pr/status.test.ts';
+    const { byPackage } = classifyChangedFiles(REPO_ROOT, [source, test]);
+    expect(byPackage.get('packages/cli')).toMatchObject({
+      prodFiles: new Set([source]),
+      abOnlyFiles: new Set(),
+    });
+    expect(byPackage.get('packages/serve')).toMatchObject({
+      prodFiles: new Set(),
+      abOnlyFiles: new Set([source]),
+      changedTests: new Set([test]),
+    });
+  });
+
+  it('compares a module tested in the CLI with the serve files changed alongside it', () => {
+    const dir = 'packages/serve/src/support/commands/autofix-pr';
+    const { byPackage } = classifyChangedFiles(REPO_ROOT, [
+      `${dir}/fix.ts`,
+      `${dir}/state.ts`,
+    ]);
+    expect(byPackage.get('packages/cli')).toMatchObject({
+      prodFiles: new Set([`${dir}/fix.ts`]),
+      abOnlyFiles: new Set([`${dir}/state.ts`]),
+    });
+    expect(byPackage.get('packages/serve')).toMatchObject({
+      prodFiles: new Set([`${dir}/state.ts`]),
+      abOnlyFiles: new Set([`${dir}/fix.ts`]),
+    });
   });
 
   it('strips ANSI escapes before parsing vitest summary lines', () => {
