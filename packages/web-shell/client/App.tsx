@@ -26680,44 +26680,45 @@ export function App({
     editorRef,
     effectiveComposerCollapsed ? expandMobileComposerIfCollapsed : undefined,
   );
-  const { leadingTail, intents, prDetails, hasStatusActions } = useStatusTail({
-    language: selectedLanguage,
-    prOptions:
-      sessionIsStandalone ||
-      hasQueuedPrompts ||
-      !canStartAutofixInWorkspace(activeWorkspaceCwd)
-        ? undefined
-        : {
-            watch: autofixPrContextValue,
-            preparing:
-              isPreparingPrompt && connected && !sessionHasActivePrompt,
-            fill: fillFollowup,
-            submit: (prompt, commit) =>
-              editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
-            clear: clearFollowup,
-          },
-    leading: sessionAgentTail,
-    blocked: tailDisabled || !connected || sessionHasActivePrompt,
-    idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
-    connection,
-    primary: mainVoiceTarget?.route === 'legacy-primary',
-    workspaceSettingsState,
-    qualifiedWorkspaceSettings,
-    sessionKey: logicalSessionKey,
-    workspaceCwd: activeWorkspaceCwd,
-    summary: currentSessionSummary,
-    worktreeResolvedSessionId,
-    gitDiffWorkspaceCwd,
-    worktreePath: sessionWorktree?.path,
-    git: selectedWorkspaceGitStatus,
-    tasks: subSessions.currentTasks,
-    showTasks: environmentPanelItems.includes('subSessions'),
-    onTasks: subSessions.fleet.onOpenPanel,
-    onGit: handleOpenGitDiff,
-    empty: !hasComposerText && !hasComposerAttachments,
-    editorRef,
-    expand: expandMobileComposerIfCollapsed,
-  });
+  const { leadingTail, intents, prBar, prDetails, hasStatusActions } =
+    useStatusTail({
+      language: selectedLanguage,
+      prOptions:
+        sessionIsStandalone ||
+        hasQueuedPrompts ||
+        !canStartAutofixInWorkspace(activeWorkspaceCwd)
+          ? undefined
+          : {
+              watch: autofixPrContextValue,
+              preparing:
+                isPreparingPrompt && connected && !sessionHasActivePrompt,
+              fill: fillFollowup,
+              submit: (prompt, commit) =>
+                editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
+              clear: clearFollowup,
+            },
+      leading: sessionAgentTail,
+      blocked: tailDisabled || !connected || sessionHasActivePrompt,
+      idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
+      connection,
+      primary: mainVoiceTarget?.route === 'legacy-primary',
+      workspaceSettingsState,
+      qualifiedWorkspaceSettings,
+      sessionKey: logicalSessionKey,
+      workspaceCwd: activeWorkspaceCwd,
+      summary: currentSessionSummary,
+      worktreeResolvedSessionId,
+      gitDiffWorkspaceCwd,
+      worktreePath: sessionWorktree?.path,
+      git: selectedWorkspaceGitStatus,
+      tasks: subSessions.currentTasks,
+      showTasks: environmentPanelItems.includes('subSessions'),
+      onTasks: subSessions.fleet.onOpenPanel,
+      onGit: handleOpenGitDiff,
+      empty: !hasComposerText && !hasComposerAttachments,
+      editorRef,
+      expand: expandMobileComposerIfCollapsed,
+    });
   const longSession = useLongSessionReminder({
     connection,
     workspace,
@@ -31175,6 +31176,7 @@ export function App({
                             />
                           )}
                         </div>
+                        {prBar}
                         {(queuedPrompts.length > 0 ||
                           liveGoalSnapshot?.goal ||
                           Boolean(compression.controls)) && (
