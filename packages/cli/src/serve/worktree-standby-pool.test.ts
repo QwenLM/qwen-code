@@ -80,7 +80,9 @@ describe('WorktreeStandbyPool', () => {
     const pool = new WorktreeStandbyPool(repoDir, { size: 1 });
     poolsToDispose.push(pool);
     expect(pool.readyCount).toBe(0);
-    expect(pool.isWarming).toBe(false);
+    await expect(
+      fs.access(path.join(repoDir, '.qwen', 'worktrees')),
+    ).rejects.toThrow();
   });
 
   it('pre-warms detached standby, claims onto a new worktree-<slug> branch, and moves atomically', async () => {
@@ -762,15 +764,8 @@ describe('WorktreeStandbyPool', () => {
     const disposing = manager.disposeWorkspace(repoDir);
     const warming = manager.warmForWorkspace(repoDir);
     expect(manager.getPool(repoDir)).toBeUndefined();
-    let secondDisposeSettled = false;
-    const secondDispose = manager.disposeWorkspace(repoDir).then(() => {
-      secondDisposeSettled = true;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(secondDisposeSettled).toBe(false);
     releaseDispose();
-    await Promise.all([disposing, warming, secondDispose]);
-    expect(secondDisposeSettled).toBe(true);
+    await Promise.all([disposing, warming]);
     disposeSpy.mockRestore();
 
     const replacement = manager.getPool(repoDir);

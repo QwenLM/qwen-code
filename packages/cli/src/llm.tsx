@@ -1015,9 +1015,9 @@ export async function main() {
     }
     // `--json-schema` accepts either an inline schema or `@<path>`. The
     // `@`-prefixed form is read from disk inside `resolveJsonSchemaArg`
-    // (`packages/cli/src/config/config.ts`), AFTER chdir, so a relative
-    // value would resolve against the worktree — fix the prefix path
-    // here.
+    // (`packages/serve/src/support/config/config.ts`), AFTER chdir, so a
+    // relative value would resolve against the worktree — fix the prefix
+    // path here.
     if (typeof argv.jsonSchema === 'string') {
       const trimmedSchema = argv.jsonSchema.trim();
       if (trimmedSchema.startsWith('@')) {
@@ -1572,9 +1572,6 @@ export async function main() {
         './ui/opentui/renderer-selection.js'
       );
       const selection = selectTuiRenderer(undefined, undefined, process.env);
-      const { setTuiRendererOfRecord } = await import(
-        './ui/tui-renderer-of-record.js'
-      );
       if (selection.renderer === 'opentui') {
         try {
           const { startOpenTuiUI } = await import(
@@ -1592,7 +1589,6 @@ export async function main() {
             },
           );
           if (started) {
-            setTuiRendererOfRecord('opentui');
             clearCorruptionEnvVars();
             return;
           }
@@ -1616,9 +1612,6 @@ export async function main() {
       } else {
         debugLogger.debug(`TUI renderer: ${selection.reason}`);
       }
-      // Reached for the default ink renderer and for every non-strict OpenTUI
-      // boot fallback, so the diagnostic records the renderer actually serving.
-      setTuiRendererOfRecord('ink');
       const { startInteractiveUI } = await import('./ui/startInteractiveUI.js');
       await startInteractiveUI(
         config,

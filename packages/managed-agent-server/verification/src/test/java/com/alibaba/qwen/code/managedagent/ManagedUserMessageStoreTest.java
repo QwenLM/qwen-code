@@ -725,25 +725,28 @@ class ManagedUserMessageStoreTest {
         };
         var sweep = new JdbcManagedUserMessageStore(observed, json, digests, mock(ManagedAgentService.class));
         sweep.retireClosed();
-        assertThat(stateReads).hasSize(32);
+        // Only the one Session in page 1 that actually has queued input locks ma_session; empty queues stay lock-free.
+        assertThat(stateReads).containsExactly(session);
         assertThat(queueRevision("legacy-closed")).isZero();
         jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
         sweep.retireClosed();
-        assertThat(stateReads).hasSize(64);
+        assertThat(stateReads).containsExactly(session);
         assertThat(queueRevision("legacy-closed")).isZero();
         sweep.retireClosed();
-        assertThat(stateReads).hasSize(66);
+        assertThat(stateReads).containsExactly(session, "legacy-closed");
         assertThat(queueRevision("legacy-closed")).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT state FROM ma_user_message WHERE tenant_id = ? AND session_id = ?",
                 String.class, TENANT, "legacy-closed")).containsExactly("withdrawn", "withdrawn");
         assertThat(state(active)).isEqualTo("queued");
         sweep.retireClosed();
+        assertThat(stateReads).containsExactly(session, "legacy-closed", session);
         assertThat(state(active)).isEqualTo("withdrawn");
         assertThat(cursors).containsExactly(0L, ids.get(31), ids.get(63), 0L);
         assertThat(jdbc.queryForList("SELECT queue_revision FROM ma_user_message_queue WHERE tenant_id = ?"
                 + " AND session_id NOT IN (?, ?)", Long.class, TENANT, session, "legacy-closed")).hasSize(64).containsOnly(0L);
         sweep.retireClosed();
         sweep.retireClosed();
+        assertThat(stateReads).containsExactly(session, "legacy-closed", session);
         assertThat(queueRevision("legacy-closed")).isEqualTo(1);
         assertThat(queueRevision(session)).isEqualTo(2);
         assertThat(maxima).containsExactly(ids.getLast(), ids.getLast());
@@ -825,6 +828,35 @@ class ManagedUserMessageStoreTest {
                 String.class, TENANT, "repair-0")).isEqualTo("withdrawn");
         assertThat(jdbc.queryForObject("SELECT revision FROM ma_user_message WHERE tenant_id = ? AND session_id = ?",
                 Long.class, TENANT, "repair-0")).isEqualTo(1);
+    }
+
+    @Test
+    void compatibilitySweepSkipsPageReadWhenQueueTableIsEmpty() {
+        List<String> scalarQueries = new ArrayList<>();
+        List<String> queries = new ArrayList<>();
+        var observed = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public <T> T queryForObject(String sql, Class<T> type) {
+                scalarQueries.add(sql);
+                return super.queryForObject(sql, type);
+            }
+
+            @Override
+            public <T> List<T> query(String sql, RowMapper<T> mapper, Object... arguments) {
+                queries.add(sql);
+                return super.query(sql, mapper, arguments);
+            }
+
+            @Override
+            public void query(String sql, org.springframework.jdbc.core.RowCallbackHandler rch, Object... arguments) {
+                queries.add(sql);
+                super.query(sql, rch, arguments);
+            }
+        };
+        var sweep = new JdbcManagedUserMessageStore(observed, json, digests, mock(ManagedAgentService.class));
+        sweep.retireClosed();
+        assertThat(scalarQueries).containsExactly("SELECT MAX(id) FROM ma_user_message_queue");
+        assertThat(queries).isEmpty();
     }
 
     private long queueRevision(String target) {

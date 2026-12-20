@@ -1256,6 +1256,68 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('provider status stamps the registry-effective purpose on each model', async () => {
+    setMockConfig({
+      ...mockConfig,
+      getTargetDir: vi.fn().mockReturnValue('/work/status'),
+      getAuthType: vi.fn().mockReturnValue('qwen'),
+      getActiveRuntimeModelSnapshot: vi.fn().mockReturnValue(undefined),
+      getModel: vi.fn().mockReturnValue('qwen-plus'),
+      getAllConfiguredModels: vi.fn().mockReturnValue([
+        {
+          id: 'qwen-plus',
+          label: 'Qwen Plus',
+          authType: 'qwen',
+        },
+        {
+          id: 'qwen-vl',
+          label: 'Qwen VL',
+          authType: 'qwen',
+          visionOnly: true,
+        },
+      ]),
+    } as unknown as Config);
+
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+
+    const status = await agent.extMethod(
+      SERVE_STATUS_EXT_METHODS.workspaceProviders,
+      {},
+    );
+    const models = (
+      status['providers'] as Array<{
+        models: Array<{ modelId: string; purpose?: string }>;
+      }>
+    ).flatMap((provider) => provider.models);
+    expect(models).toHaveLength(2);
+    expect(models).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          modelId: 'qwen-plus(qwen)',
+          purpose: 'chat',
+        }),
+        expect.objectContaining({
+          modelId: 'qwen-vl(qwen)',
+          purpose: 'vision',
+        }),
+      ]),
+    );
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
   it('provider status uses runtime model ids for base id and token limit', async () => {
     setMockConfig({
       ...mockConfig,

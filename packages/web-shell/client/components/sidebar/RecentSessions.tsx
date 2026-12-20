@@ -545,6 +545,13 @@ interface RecentSessionsProps {
   newSessionDisabled: boolean;
   renderSession: (entry: RecentSessionEntry, ambiguousId: boolean) => ReactNode;
   onVisibleRowsChange?: (keys: string) => void;
+  /** Reports the standalone summaries this list already fetches, so the
+   * sidebar can count them for the Event Inbox badge without a new fetch.
+   * Emits the last-known set on each completed load while `includeStandalone`
+   * is true, and `null` when disabled, reset, or unmounted. */
+  onStandaloneSessionsChange?: (
+    sessions: readonly DaemonSessionSummary[] | null,
+  ) => void;
 }
 
 export function RecentSessions({
@@ -565,6 +572,7 @@ export function RecentSessions({
   refreshPaused = false,
   renderSession,
   onVisibleRowsChange,
+  onStandaloneSessionsChange,
   onNewSession,
   newSessionDisabled,
 }: RecentSessionsProps) {
@@ -592,6 +600,10 @@ export function RecentSessions({
     ((dirtyWorkspaces?: ReadonlySet<string>) => void) | undefined
   >(undefined);
   const lastLiveStateTokenRef = useRef(liveStateChangeToken);
+  // Read through a ref so a changing callback identity never tears down and
+  // restarts the load/poll effect.
+  const onStandaloneSessionsChangeRef = useRef(onStandaloneSessionsChange);
+  onStandaloneSessionsChangeRef.current = onStandaloneSessionsChange;
   if (!batchCatalogEnabled && batchUnsupportedClientRef.current === client) {
     batchUnsupportedClientRef.current = undefined;
   }
@@ -617,6 +629,7 @@ export function RecentSessions({
     setAmbiguousScopes(new Map());
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
+    onStandaloneSessionsChangeRef.current?.(null);
   }, [
     client,
     workspaceKey,
@@ -626,6 +639,13 @@ export function RecentSessions({
     sortBy,
     groupByParent,
   ]);
+
+  useEffect(
+    () => () => {
+      onStandaloneSessionsChangeRef.current?.(null);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!expanded) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
@@ -800,6 +820,11 @@ export function RecentSessions({
         const shouldFetchStandalone = includeStandalone && !targeted;
 
         let anyFailed = false;
+        // A rejected fetch empties the cache for the list's own error state,
+        // but that empty array must not be reported as a real standalone
+        // result: it would overwrite the other attention source's healthy
+        // report instead of falling back to it.
+        let standaloneFetchRejected = false;
         if (useBatch) {
           const [batchResult, standaloneResult] = await Promise.all([
             cwdsToFetch.length > 0
@@ -845,6 +870,7 @@ export function RecentSessions({
             standaloneEntriesCache = standaloneResult.value;
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
+            standaloneFetchRejected = true;
             standaloneEntriesCache = [];
           }
         } else {
@@ -876,6 +902,7 @@ export function RecentSessions({
             standaloneEntriesCache = standaloneResult.value;
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
+            standaloneFetchRejected = true;
             standaloneEntriesCache = [];
           }
         }
@@ -895,6 +922,11 @@ export function RecentSessions({
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(anyFailed);
         setLoading(false);
+        onStandaloneSessionsChangeRef.current?.(
+          includeStandalone && !standaloneFetchRejected
+            ? standaloneEntriesCache.map((entry) => entry.session)
+            : null,
+        );
       } finally {
         inFlight = undefined;
         lastLoadCompletedAt = Date.now();

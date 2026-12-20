@@ -5,6 +5,7 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -639,16 +640,51 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
     expect(jsRes.entries).toEqual([]);
   });
 
+  it('falls back to JS when an uncontained searchDir has a symlinked ancestor, keeping ignore filtering lexical', async () => {
+    await put(sessionDir, '.gitignore', 'ignored.ts\n');
+    await put(outsideDir, 'sub/keep.ts', 'keep');
+    await put(outsideDir, 'sub/ignored.ts', 'ignored');
+    const ancestorLink = path.join(sessionDir, 'ancestor-link');
+    await fs.symlink(outsideDir, ancestorLink, 'dir');
+
+    const events: ContainedGlobNativeEvent[] = [];
+    setContainedGlobNativeHookForTesting((e) => events.push(e));
+
+    const opts = makeSearch({
+      searchDir: path.join(ancestorLink, 'sub'),
+      projectRoot: sessionDir,
+      containmentRoot: undefined,
+      pattern: '**/*.ts',
+    });
+    const fileService = new FileDiscoveryService(sessionDir);
+    const signal = new AbortController().signal;
+
+    const nativeRes = await searchGlobDirectoryContainedNative(
+      opts,
+      fileService,
+      signal,
+      5_000,
+    );
+    expect(nativeRes).toBeNull();
+    expect(events.at(-1)).toEqual({
+      mode: 'fallback',
+      reason: 'plan_ineligible',
+    });
+
+    const jsRes = await searchGlobDirectory(opts, fileService, signal);
+    expect(jsRes.entries.map((entry) => entry.fullpath())).toEqual([
+      path.join(ancestorLink, 'sub', 'keep.ts'),
+    ]);
+  });
+
   it('matches JS parity for wildcard and post-globstar patterns traversing symlinked directories', async () => {
     await put(sessionDir, 'real/index.ts', 'idx');
     await put(sessionDir, 'real/sub/deep.ts', 'deep');
     await put(sessionDir, 'top/keep.ts', 'keep');
     await put(sessionDir, 'a/real2/x.ts', 'x');
-    await put(sessionDir, 'src/a.ts', 'a');
     await put(sessionDir, 'other/b.ts', 'b');
     await put(sessionDir, 'uni-real/index.ts', 'u');
     await put(sessionDir, 'uni-other/b.ts', 'ub');
-    await put(sessionDir, 'µdir/a.ts', 'm');
     await put(outsideDir, 'secret.txt', 'secret');
     await fs.symlink(
       path.join(sessionDir, 'uni-real'),
@@ -662,6 +698,10 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       path.join(sessionDir, 'uni-other'),
       path.join(sessionDir, 'μdir'),
     );
+    // Only case-sensitive volumes can hold both spellings of each pair.
+    if (!existsSync(path.join(sessionDir, 'µdir'))) {
+      await put(sessionDir, 'µdir/a.ts', 'm');
+    }
     await fs.symlink(
       path.join(sessionDir, 'real'),
       path.join(sessionDir, 'inlink'),
@@ -674,6 +714,9 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       path.join(sessionDir, 'other'),
       path.join(sessionDir, 'SRC'),
     );
+    if (!existsSync(path.join(sessionDir, 'src'))) {
+      await put(sessionDir, 'src/a.ts', 'a');
+    }
     await fs.symlink(sessionDir, path.join(sessionDir, 'loop_self'));
     await fs.symlink(outsideDir, path.join(sessionDir, 'peek'));
 

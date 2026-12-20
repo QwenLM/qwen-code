@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 export interface ManagedStdioLaunch {
   readonly executable: string;
   readonly args: string[];
@@ -117,7 +118,7 @@ export function launchManagedStdio(
   env: NodeJS.ProcessEnv,
 ): ManagedStdioLaunch {
   return {
-    executable: process.execPath,
+    executable: getJsInterpreterCommand(import.meta.url).command,
     args: [
       '--input-type=commonjs',
       '--eval',

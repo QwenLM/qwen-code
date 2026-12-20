@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import {
+  applyServeSandboxWsRoutes,
+  installServeExecutionSandboxMiddleware,
+} from './execution-sandbox/guards.js';
 import express from 'express';
 import { registerWorkspaceRuntimeStopRoutes } from './routes/workspace-runtime-stop.js';
 import type { Application } from 'express';
@@ -39,6 +44,7 @@ import type {
   DaemonSlowRouteSummary,
   DaemonPerfSnapshot,
   DaemonStartupSnapshot,
+  DaemonTurnTimingSummary,
 } from './daemon-status.js';
 import { resolveSseAdmissionCaps } from './daemon-status.js';
 import { getSseOccupancy } from './sse-occupancy.js';
@@ -161,6 +167,7 @@ import {
 } from './inbox/runtime-adapter.js';
 import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
+import type { PrRepairModelRouter } from './server/pr-repair-model-router.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
 import { registerWorkspaceSubscriptionRoutes } from './routes/workspace-subscription.js';
@@ -182,6 +189,8 @@ import {
 } from './routes/workspace-trust.js';
 import { registerPermissionRoutes } from './routes/permission.js';
 import { registerSessionRoutes } from './routes/session.js';
+import { registerSessionSupervisorRoutes } from './routes/session-supervisor.js';
+import { createSupervisorScope } from './supervisor/scope.js';
 import {
   resolveRuntimeWorktreeRootSetting,
   resolveWorkspaceWorktreeRootSetting,
@@ -399,12 +408,14 @@ import {
 import {
   registerAutofixPrWatchesRoutes,
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
+  type ReadWatchEvidence,
 } from './routes/autofix-pr-watches.js';
 import {
   registerAutofixPrFleetRoutes,
   type AutofixPrFleetAuditRouteHooks,
 } from './routes/autofix-pr-fleet.js';
-import type { AutofixPrFleetController } from './server/autofix-concurrency-gate.js';
+import { registerPrWatchDiagnosticsRoutes } from './routes/pr-watch-diagnostics.js';
+import type { AutofixConcurrencyGate } from './server/autofix-concurrency-gate.js';
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './routes/workspace-git-worktrees.js';
 import { registerWorkspaceLocalOpenRoutes } from './routes/workspace-local-open.js';
 import { WorkspaceGitState } from './workspace-git-state.js';
@@ -619,6 +630,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   bridge?: AcpSessionBridge;
   /** Optional worktree standby pool manager (tests/embeds may inject). */
   worktreeStandbyPools?: WorktreeStandbyPoolManager;
+  executionSandbox?: ExecutionSandboxSettings;
   /**
    * Enables resident management of scheduled-task-owned sessions: a periodic
    * keepalive (so their schedulers aren't idle-reaped) and a boot-time
@@ -751,6 +763,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   resolveConfiguredProviderHealthTargets?: () => ConfiguredProviderHealthTarget[];
   /** Top recent slow HTTP routes for overload diagnostics. */
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
+  /** Rolling turn critical-path timing summary across retained windows. */
+  getTurnTiming?: () => DaemonTurnTimingSummary;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   managedChildProcesses?: {
@@ -805,7 +819,6 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   ) => Promise<void>;
   /** Monotonic invalidation version bumped on daemon-wide settings/env changes. */
   getVoiceCacheVersion?: () => number;
-  updateModelContextWindow?: import('./routes/workspace-models.js').WorkspaceModelsRouteDeps['updateModelContextWindow'];
   sessionArtifactsPersistenceAvailable?: boolean;
   /**
    * Test/embed override for the native directory picker probe. Production
@@ -878,8 +891,17 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   validateLiveProviderCredential?: (
     credential: LiveProviderCredential,
   ) => Promise<void>;
-  autofixFleet?: AutofixPrFleetController;
+  autofixFleet?: AutofixConcurrencyGate;
+  readWatchEvidence?: ReadWatchEvidence;
   getAutofixFleetAuditHooks?: () => AutofixPrFleetAuditRouteHooks | undefined;
+  repairModelRouter?: PrRepairModelRouter;
+  getPrWatchDiagnostics?: () =>
+    | import('./server/pr-watch-store.js').PrWatchDiagnosticsSnapshot
+    | Promise<
+        | import('./server/pr-watch-store.js').PrWatchDiagnosticsSnapshot
+        | undefined
+      >
+    | undefined;
 }
 
 /**
@@ -1040,7 +1062,10 @@ export function createServeApp(
     );
   }
   const app = express();
-  const enableInbox = deps.serveAppLifecycle !== undefined;
+  const sandboxed = deps.executionSandbox !== undefined;
+  const manageScheduledTaskSessions =
+    deps.manageScheduledTaskSessions === true && !sandboxed;
+  const enableInbox = deps.serveAppLifecycle !== undefined && !sandboxed;
   const serveAppLifecycle = installServeAppLifecycle(
     app,
     deps.serveAppLifecycle,
@@ -1144,7 +1169,9 @@ export function createServeApp(
       trusted: false,
     });
   const sessionShellCommandEnabled =
-    opts.enableSessionShell === true && (authConfigured || trustedLoopbackMode);
+    !sandboxed &&
+    opts.enableSessionShell === true &&
+    (authConfigured || trustedLoopbackMode);
   // Reverse tool channel (issue #5626, Phase 2). Process-scoped registry that
   // bridges the daemon WS (per-connection `ClientMcpRegistrar`) and the ACP
   // child's `client_mcp/message` ext-method. Prefer the registry `runQwenServe`
@@ -1227,6 +1254,7 @@ export function createServeApp(
   // Shell page itself (`/live/web`) on every platform; the native macOS Host
   // (`/live/host`) is opt-in through QWEN_SERVE_LIVE_NATIVE_HOST=1.
   const liveVoiceSurfaceAvailable =
+    !sandboxed &&
     opts.serveWebShell !== false &&
     typeof deps.webShellDir === 'string' &&
     acpHttpEnabledAtBoot;
@@ -1270,12 +1298,14 @@ export function createServeApp(
   // daemon restart — the setting keeps `requiresRestart: true` for that case.
   let standaloneSessionsAvailable = false;
   const gitWorkspaceCloneAvailable =
+    !sandboxed &&
     deps.createWorkspaceRuntime !== undefined &&
     (deps.gitWorkspaceCloneAvailable ?? isGitAvailable());
   const { languageCodes, currentServeFeatures, ...serveFeatures } =
     createServeFeatures({
       opts,
       boundWorkspace,
+      executionSandboxEnabled: sandboxed,
       persistSettingAvailable: deps.persistSetting !== undefined,
       modelPreferencesAvailable:
         deps.persistSettings !== undefined &&
@@ -1659,7 +1689,9 @@ export function createServeApp(
         ...createServerSameHostBridgeOptions({
           workspaceCwd: boundWorkspace,
           fsFactory,
-          allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
+          allowSameHostToolWritesOutsideWorkspace:
+            !sandboxed && deps.fsFactory === undefined,
+          blockDelegatedWrites: sandboxed,
           isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
           daemonLog: deps.daemonLog,
         }),
@@ -2222,7 +2254,7 @@ export function createServeApp(
   if (liveVoiceEnabled) {
     serveAppLifecycle.setBootStarter(startConversationRuntimeBoot);
   }
-  if (deps.manageScheduledTaskSessions && deps.liveConversationWorkspace) {
+  if (manageScheduledTaskSessions && deps.liveConversationWorkspace) {
     const readTasks =
       deps.readLiveConversationScheduledTasks ??
       (() => readCronTasks(deps.liveConversationWorkspace!.rootPath));
@@ -2495,14 +2527,16 @@ export function createServeApp(
   }
   const workspaceGitState = new WorkspaceGitState();
   const ownedStandbyPools =
-    deps.worktreeStandbyPools === undefined
+    !sandboxed && deps.worktreeStandbyPools === undefined
       ? createServeWorktreeStandbyPools({
-          residentDaemon: deps.manageScheduledTaskSessions === true,
+          residentDaemon: manageScheduledTaskSessions,
           getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
           getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
         })
       : undefined;
-  const worktreeStandbyPools = deps.worktreeStandbyPools ?? ownedStandbyPools;
+  const worktreeStandbyPools = sandboxed
+    ? undefined
+    : (deps.worktreeStandbyPools ?? ownedStandbyPools);
   const gitStateLocals = app.locals as {
     stopWorkspaceGitState?: () => void;
     stopWorkspaceGitStateForWorkspace?: (workspaceCwd: string) => void;
@@ -2524,19 +2558,20 @@ export function createServeApp(
   //
   // The allowlist middleware owns both halves of the policy (matched → CORS
   // headers + pass-through or 204 preflight; unmatched → 403). It is now
-  // installed unconditionally: with an empty allowlist every Origin-bearing
-  // request gets the same 403 envelope the `denyBrowserOriginCors` wall
-  // returned, so the no-`--allow-origin` posture is unchanged, and there is
-  // one middleware to reason about instead of two interchangeable ones.
+  // installed unconditionally: with an empty allowlist every non-null
+  // Origin-bearing request gets the runtime wall's readable 403 envelope
+  // (`code: cors_origin_denied` plus the echoed `Access-Control-Allow-Origin`
+  // and `Vary: Origin`), the same envelope as any unmatched origin. The
+  // bootstrap `denyBrowserOriginCors` wall stays bare. One middleware to
+  // reason about instead of two interchangeable ones.
   // Pattern parsing and tokenless embedded-caller restrictions run before
   // bridge construction so invalid origins reject before allocating a monitor.
   // One CORS middleware for both deployments, over a set that can change.
-  // With no `--allow-origin` the behavior is byte-for-byte the
-  // `denyBrowserOriginCors` wall this replaces — every Origin-bearing request
-  // gets the same `Vary: Origin` + 403 body — but the set behind it can now
-  // gain the LAN origin while Local Control is on and lose it again on
-  // disable. Re-registering middleware at that point is not an option:
-  // Express fixes middleware order when the app is built.
+  // With no `--allow-origin` an empty allowlist rejects every non-null
+  // Origin with that runtime envelope (not the bootstrap wall's bare body),
+  // but the set behind it can now gain the LAN origin while Local Control is
+  // on and lose it again on disable. Re-registering middleware at that point
+  // is not an option: Express fixes middleware order when the app is built.
   const originAllowlist = new MutableOriginAllowlist(parsedAllowOrigins);
   const credentials = new CredentialStore(
     opts.token,
@@ -2653,11 +2688,11 @@ export function createServeApp(
       app,
       webShellDir,
       webShellFrameAncestors,
-      opts.clientMcpOverWs === true,
+      !sandboxed && opts.clientMcpOverWs === true,
       deps.managedLocalWeb !== undefined,
     );
     const mcpAppSandboxHandle = mountLazyRoutes(app, {
-      match: (req) => /^\/mcp-app-sandbox\/?$/i.test(req.path),
+      match: (req) => !sandboxed && /^\/mcp-app-sandbox\/?$/i.test(req.path),
       register: async (r) =>
         (await import('./mcp-app-sandbox.js')).mountMcpAppSandbox(
           r,
@@ -2677,7 +2712,7 @@ export function createServeApp(
       mcpAppSandboxHandle.stopSync;
   }
 
-  if (deps.enqueueChannelWebhookTask) {
+  if (!sandboxed && deps.enqueueChannelWebhookTask) {
     let channelWebhookConfigVersion = -1;
     let channelWebhookConfigs: Record<
       string,
@@ -2728,11 +2763,13 @@ export function createServeApp(
   // the bearer gate: the MCP child holds only a per-run token, and the route
   // answers loopback peers only. Mounted whatever the collaboration flag
   // says, like the rest of being a runtime.
-  registerAgentHostRelayRoutes(app, {
-    hostname: opts.hostname,
-    getPort,
-    tls: Boolean(opts.tlsCert && opts.tlsKey),
-  });
+  if (!sandboxed) {
+    registerAgentHostRelayRoutes(app, {
+      hostname: opts.hostname,
+      getPort,
+      tls: Boolean(opts.tlsCert && opts.tlsKey),
+    });
+  }
   // The URL this daemon's own loopback-only routes are reached on, for the
   // `session_send` MCP child of an agent this daemon runs (read lazily: the
   // port is 0 until `listen()` resolves).
@@ -2743,7 +2780,7 @@ export function createServeApp(
       tls: Boolean(opts.tlsCert && opts.tlsKey),
     });
 
-  if (anyAgentCollaborationEnabled()) {
+  if (!sandboxed && anyAgentCollaborationEnabled()) {
     const a2aPathRe = new RegExp(
       `^\\/(?:${A2A_AGENT_CARD_PATH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|a2a\\/v1)(?:\\/|$)`,
       'i',
@@ -2789,7 +2826,7 @@ export function createServeApp(
 
   // Sub-sessions started by another daemon. Before the bearer gate: these
   // routes accept only a link grant this daemon's operator issued.
-  if (deps.subSessionWorkspaces) {
+  if (!sandboxed && deps.subSessionWorkspaces) {
     const subSessionWorkspaces = deps.subSessionWorkspaces;
     mountLazyRoutes(app, {
       match: (req) => /^\/daemon-link(?:\/|$)/i.test(req.path),
@@ -2889,6 +2926,18 @@ export function createServeApp(
     opts.profile === 'hosted-harness'
       ? createHostedHarnessContract(opts.hostedHarnessCapabilityDigest!)
       : undefined;
+  if (webShellDir && !hostedHarness) {
+    const previewBridgeHandle = mountLazyRoutes(app, {
+      match: (req) =>
+        /^\/api\/preview-bridge\/sessions(?:\/[^/]+)?\/?$/i.test(req.path),
+      register: async (r) =>
+        (await import('./preview-bridge.js')).mountPreviewBridge(r, {
+          getDaemonPort: getPort,
+        }),
+    });
+    (app.locals as { stopPreviewBridge?: () => void }).stopPreviewBridge =
+      previewBridgeHandle.stopSync;
+  }
   // Ahead of the Hosted routes: they answer before anything mounted below, and
   // a Hosted turn takes its trace parent from this request span.
   app.use(
@@ -2901,6 +2950,7 @@ export function createServeApp(
     ),
   );
   installHostedHarnessContractMiddleware(app, hostedHarness);
+  installServeExecutionSandboxMiddleware(app, deps.executionSandbox);
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
   let drainHostedHarness: (() => Promise<void>) | undefined;
@@ -3086,6 +3136,7 @@ export function createServeApp(
     getPerfSnapshot: deps.getPerfSnapshot,
     getMetricsSeries: deps.getMetricsSeries,
     getSlowRoutes: deps.getSlowRoutes,
+    getTurnTiming: deps.getTurnTiming,
     getTotalSessionAdmissionSnapshot:
       deps.getTotalSessionAdmissionSnapshot ?? totalSessionAdmission?.snapshot,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
@@ -3146,6 +3197,9 @@ export function createServeApp(
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,
         auditFilePath: resolveInboxAuditFilePath(workspaceRegistry, opts.port),
+        ...(deps.repairModelRouter
+          ? { repairModelRouter: deps.repairModelRouter }
+          : {}),
       }),
     });
   }
@@ -3415,7 +3469,10 @@ export function createServeApp(
   });
   // The /autofix-pr watches of a registered workspace's clone (the Web
   // Shell's "PR watches" page and scheduled-task cards). Read-only.
-  registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, { workspaceRegistry });
+  registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+    workspaceRegistry,
+    readWatchEvidence: deps.readWatchEvidence,
+  });
   registerWorkspaceQualifiedGitWorktreeRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
@@ -3741,6 +3798,7 @@ export function createServeApp(
       boundWorkspace: primaryBoundWorkspace,
       env: primaryRuntimeEffectiveEnv,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+      workspaceRegistry,
       policyEnvAvailable: () => {
         const runtime = workspaceRegistry.primary;
         return (
@@ -3753,8 +3811,8 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSetting,
-      syncImageModel: (scope) =>
-        syncModelProvidersRuntime('POST /workspace/settings imageModel', scope),
+      syncAuxModel: (scope, key, routeLabel) =>
+        syncModelProvidersRuntime(`${routeLabel} ${key}`, scope),
       updateSessionWorkflow: (enabled) =>
         primaryBridge.invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
@@ -3927,12 +3985,15 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSettings: deps.persistSettings,
-      updateModelContextWindow: deps.updateModelContextWindow,
+      allowPrivateAuthBaseUrl: opts.allowPrivateAuthBaseUrl === true,
       broadcastSettingsChanged,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, primaryBridge),
-      syncModelProvidersRuntime: (writeScope, method) =>
-        syncModelProvidersRuntime(`${method} /workspace/models`, writeScope),
+      syncModelProvidersRuntime: (writeScope, method, route) =>
+        syncModelProvidersRuntime(
+          route ?? `${method} /workspace/models`,
+          writeScope,
+        ),
     });
   }
 
@@ -4044,7 +4105,25 @@ export function createServeApp(
   const liveConversationWorkspaceForRoutes = deps.liveConversationWorkspace;
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
+  registerSessionSupervisorRoutes(app, {
+    ...createSupervisorScope({
+      onInvalid: (event) =>
+        daemonLog?.warn('session supervisor rejected model item', {
+          workspaceId: event.workspaceId,
+          sessionId: event.sessionId,
+          reason: event.reason,
+        }),
+    }),
+    workspaceRegistry,
+    archiveCoordinator,
+    runtimeToken: opts.token,
+    strictGate: mutate({ strict: true }),
+    daemonLog,
+    promptDeadlineMs: opts.promptDeadlineMs,
+    isLiveSessionActive: (id) => liveCoordinator.isActiveSession(id),
+  });
   registerAutofixPrSessionStartRoutes(app, {
+    gate: deps.autofixFleet,
     strictSupported: () =>
       deps.getAutofixFleetAuditHooks?.()?.getAuditSnapshot?.()
         ?.strictSupported === true,
@@ -4054,6 +4133,9 @@ export function createServeApp(
     sendBridgeError,
     daemonLog,
     promptDeadlineMs: opts.promptDeadlineMs,
+    ...(deps.repairModelRouter
+      ? { repairModelRouter: deps.repairModelRouter }
+      : {}),
   });
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
     sessionArtifactsPersistenceAvailable:
@@ -4082,6 +4164,7 @@ export function createServeApp(
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
     promptDeadlineMs: opts.promptDeadlineMs,
     sessionShellCommandEnabled,
+    executionSandbox: deps.executionSandbox,
     languageCodes,
     virtualSubagentSessions,
     conversationRuntimeActivity,
@@ -4231,6 +4314,7 @@ export function createServeApp(
     conversationRuntimeActivity,
   });
   registerWorkspaceLifecycleRoutes(app, {
+    workspaceRegistry,
     boundWorkspace: primaryBoundWorkspace,
     workspace: primaryWorkspace,
     mutate,
@@ -4387,6 +4471,7 @@ export function createServeApp(
   // The primary workspace's /autofix-pr watches, read from the clone's files
   // (as `qwen autofix-pr status` lists them). Read-only.
   registerAutofixPrWatchesRoutes(app, {
+    readWatchEvidence: deps.readWatchEvidence,
     boundWorkspace: primaryBoundWorkspace,
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
@@ -4399,6 +4484,11 @@ export function createServeApp(
         : {}),
     });
   }
+  registerPrWatchDiagnosticsRoutes(app, {
+    ...(deps.getPrWatchDiagnostics
+      ? { getSnapshot: deps.getPrWatchDiagnostics }
+      : {}),
+  });
 
   // Being joined as a runtime (`hosts/service`, `hosts/connect`) needs only
   // the bearer gate, a trusted workspace and the mutation gate — not the
@@ -4425,7 +4515,7 @@ export function createServeApp(
   // registered or trusted after boot. The real daemon only, like
   // scheduled-task residency below: tests and embeds that call
   // createServeApp must not dial out on the strength of ~/.qwen.
-  if (deps.manageScheduledTaskSessions) {
+  if (manageScheduledTaskSessions) {
     const agentHostRestore = new AbortController();
     (app.locals as { stopAgentHostRestore?: () => void }).stopAgentHostRestore =
       () => agentHostRestore.abort();
@@ -4514,7 +4604,7 @@ export function createServeApp(
   // Resident management of scheduled-task-owned sessions — opt-in, so tests and
   // embeds that call createServeApp neither spawn sessions on boot nor hold a
   // heartbeat timer (both would read the bound workspace's real tasks file).
-  if (deps.manageScheduledTaskSessions) {
+  if (manageScheduledTaskSessions) {
     const restoreScheduledSession = async (
       runtime: WorkspaceRuntime,
       request: KeepaliveSessionResumeRequest,
@@ -4771,13 +4861,14 @@ export function createServeApp(
       : {}),
     ...(standaloneSessionService ? { standaloneSessionService } : {}),
     checkRate: rateLimiter?.checkRate,
-    clientMcpOverWs: opts.clientMcpOverWs === true,
+    executionSandbox: deps.executionSandbox,
+    clientMcpOverWs: !sandboxed && opts.clientMcpOverWs === true,
     // Reverse tool channel (issue #5626, Phase 2). Per-connection provider:
     // on `mcp_register` it records the WS registrar's sender in the shared
     // registry and adds an SDK-type runtime MCP server in the ACP child
     // (originator = the connection id). Only meaningful when
     // `clientMcpOverWs` is on; the WS layer never builds a provider otherwise.
-    ...(opts.clientMcpOverWs === true
+    ...(!sandboxed && opts.clientMcpOverWs === true
       ? {
           clientMcpProviderFactory: (connectionId: string) =>
             createClientMcpServerProvider(
@@ -4789,8 +4880,8 @@ export function createServeApp(
       : {}),
     // Plan C CDP tunnel (issue #5626): the `/cdp` branch + `cdp_*` routing
     // activate only when the flag is on and a registry is supplied.
-    cdpTunnelOverWs: opts.cdpTunnelOverWs === true,
-    ...(cdpTunnelRegistry ? { cdpTunnelRegistry } : {}),
+    cdpTunnelOverWs: !sandboxed && opts.cdpTunnelOverWs === true,
+    ...(!sandboxed && cdpTunnelRegistry ? { cdpTunnelRegistry } : {}),
     ...(managedLocalJava
       ? {
           managedTerminalUpgrade: {
@@ -4830,7 +4921,7 @@ export function createServeApp(
     // Browser captures audio and streams raw PCM here; the daemon transcribes
     // server-side via the reused CLI voice pipeline. Shares the ACP upgrade
     // listener's loopback/CSRF/bearer checks.
-    extraWsRoutes: [
+    extraWsRoutes: applyServeSandboxWsRoutes(sandboxed, [
       ...(liveVoiceSurfaceAvailable
         ? [
             {
@@ -4913,14 +5004,17 @@ export function createServeApp(
             : {}),
         };
       }),
-    ],
-    workspaceVoiceConnection: (runtime, ws, req) =>
-      createLazyVoiceWsConnectionHandler(runtime.workspaceCwd, {
-        env: getRuntimeEffectiveEnv(runtime.env),
-        isWorkspaceTrusted: () => runtime.trusted,
-        acquireVoiceLease: () => voiceCoordinator.acquire(runtime),
-        recordUsage: (id, u) => runtime.bridge.recordSessionModelUsage(id, u),
-      })(ws, req),
+    ]),
+    workspaceVoiceConnection: sandboxed
+      ? undefined
+      : (runtime, ws, req) =>
+          createLazyVoiceWsConnectionHandler(runtime.workspaceCwd, {
+            env: getRuntimeEffectiveEnv(runtime.env),
+            isWorkspaceTrusted: () => runtime.trusted,
+            acquireVoiceLease: () => voiceCoordinator.acquire(runtime),
+            recordUsage: (id, u) =>
+              runtime.bridge.recordSessionModelUsage(id, u),
+          })(ws, req),
   });
   if (acpHandleRef.current) {
     app.locals['acpHandle'] = acpHandleRef.current;
@@ -5112,6 +5206,7 @@ export function createServeApp(
       };
       const locals = app.locals as {
         stopMcpAppSandbox?: () => void;
+        stopPreviewBridge?: () => void;
         stopScheduledTaskKeepalive?: () => void;
         stopWorkspaceGitState?: () => void;
         stopExtensionGenerationReconciler?: () => void;
@@ -5119,6 +5214,7 @@ export function createServeApp(
         stopHostedMountHandbacks?: () => void;
       };
       stopAppResource(locals.stopMcpAppSandbox);
+      stopAppResource(locals.stopPreviewBridge);
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
       stopAppResource(locals.stopSessionAgentOrchestrators);

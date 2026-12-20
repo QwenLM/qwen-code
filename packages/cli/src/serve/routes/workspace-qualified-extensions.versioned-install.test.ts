@@ -325,14 +325,15 @@ async function pollOperation(
   operationId: string,
   operationBasePath = '/extensions/operations',
 ) {
-  for (let i = 0; i < 100; i++) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
     const response = await auth(
       request(app).get(
         `${operationBasePath}/${encodeURIComponent(operationId)}`,
       ),
     );
+    expect(response.status).toBe(200);
     if (
-      response.status === 200 &&
       response.body.status !== 'queued' &&
       response.body.status !== 'running'
     ) {

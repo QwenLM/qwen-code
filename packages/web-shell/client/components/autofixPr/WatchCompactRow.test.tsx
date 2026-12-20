@@ -8,7 +8,10 @@
 import { act, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonAutofixPrWatch } from '../../daemon/workspace/types';
+import type {
+  DaemonAutofixPrWatch,
+  DaemonPrWatchDiagnosticEntry,
+} from '../../daemon/workspace/types';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import type { ClassifiedFleetPr } from './watch-fleet-model';
 import {
@@ -406,5 +409,106 @@ describe('WatchCompactRow', () => {
     expect(toggleButton()?.getAttribute('aria-label')).toBe('展开 o/r#12');
     await click(toggleButton());
     expect(toggleButton()?.getAttribute('aria-label')).toBe('收起 o/r#12');
+  });
+
+  it('shows a diagnostic badge and expanded diagnostic details only for abnormal watches', async () => {
+    const diagnostic: DaemonPrWatchDiagnosticEntry = {
+      key: 'github.com/o/r#12',
+      observedAt: '2026-01-01T00:00:00.000Z',
+      checks: 'pending',
+      eval: {
+        awaitingBaseline: 'checks',
+        checksPending: true,
+        checksAwaitedSince: '2026-01-01T00:00:00.000Z',
+        conflicting: false,
+      },
+      ended: false,
+      pendingCount: 1,
+      pendingKinds: ['checks_passed'],
+    };
+    await render(
+      <WatchCompactRow
+        kind="watch"
+        row={makeWatchRow()}
+        watchDiagnostic={diagnostic}
+      />,
+    );
+    expect(
+      container
+        ?.querySelector('[data-testid="watch-diagnostic-badge"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Pending watch events: 1');
+    expect(
+      container?.querySelector('[data-testid="watch-diagnostic-details"]'),
+    ).toBeNull();
+    await click(toggleButton());
+    expect(details()?.textContent).toContain('github.com/o/r#12');
+    expect(details()?.textContent).toContain('checks not confirmed');
+    expect(details()?.textContent).toContain('1 pending: checks_passed');
+
+    await render(
+      <WatchCompactRow
+        kind="watch"
+        row={makeWatchRow()}
+        watchDiagnostic={{
+          ...diagnostic,
+          pendingCount: 0,
+          eval: { checksPending: false, conflicting: false },
+        }}
+      />,
+    );
+    expect(
+      container?.querySelector('[data-testid="watch-diagnostic-badge"]'),
+    ).toBeNull();
+  });
+
+  it('renders health labels/data-phase on collapsed watch and catalog rows with terminal precedence', async () => {
+    const cases: Array<
+      [
+        NonNullable<DaemonAutofixPrWatch['health']>,
+        string,
+        string,
+        'merged' | null,
+      ]
+    > = [
+      ['initializing', 'First round', 'initializing', null],
+      ['stalled', 'Interrupted', 'stalled', null],
+      ['degraded', 'Degraded', 'degraded', null],
+      ['paused', 'Paused', 'paused', null],
+      ['needs_human', 'Needs your decision', 'needs_human', null],
+      ['completed', 'Completed', 'completed', null],
+      ['completed', 'PR merged — the watch can be stopped', 'merged', 'merged'],
+    ];
+    for (const [health, label, phase, stopped] of cases) {
+      const base = makeWatchRow();
+      await render(
+        <WatchCompactRow
+          kind="watch"
+          row={{ ...base, watch: { ...base.watch, health, stopped } }}
+        />,
+      );
+      const chip = row()?.querySelector<HTMLElement>('[data-phase]');
+      expect([chip?.dataset['phase'], chip?.textContent]).toEqual([
+        phase,
+        label,
+      ]);
+    }
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={{
+          ...makeCatalogItem(),
+          bucket: 'needs_human',
+          needsHumanCount: 0,
+          watchEntry: {
+            watch: { ...makeWatchRow().watch, health: 'stalled' },
+            phase: 'idle',
+            idleCheckedOnce: true,
+            needsHumanCount: 0,
+          },
+        }}
+      />,
+    );
+    expect(row()?.textContent).toContain('Interrupted');
   });
 });

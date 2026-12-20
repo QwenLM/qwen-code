@@ -30,7 +30,9 @@ on:
       - '!packages/cli/src/ui/**'
       - '!packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts'
       - '!packages/serve/src/support/utils/terminal-text.ts'
+      - '!packages/serve/src/support/ui/utils/history-gap-notice.ts'
       - '!packages/serve/src/support/ui/voice/**'
+      - '!packages/serve/src/support/ui/utils/export/**'
   push:
     branches: ['main']
   schedule:
@@ -50,7 +52,7 @@ defaults:
 
 jobs:
   managed-loop:
-    name: 'Managed loop (shared and kernel)'
+    name: 'Managed loop'
     if: "${{ github.repository == 'QwenLM/qwen-code' }}"
     # The disposable pool is sized for untrusted forks, which have no other
     # self-hosted home. Trusted repo events (push/schedule/dispatch) plus
@@ -115,18 +117,15 @@ jobs:
           QWEN_SKIP_PREPARE: '1'
         run: 'corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only'
       - name: 'Build the CLI and workspace packages'
-        id: 'build'
         run: 'npm run build && npm run bundle'
-      - name: 'Verify both Managed paths (shared)'
-        env:
-          MANAGED_LOOP_MODE: 'shared'
-        run: &verify_loop |-
-          mkdir -p "$MANAGED_LOOP_REPORT_DIR/$MANAGED_LOOP_MODE"
-          node node_modules/vitest/vitest.mjs run --root integration-tests --config vitest.managed-loop.config.ts --reporter=default --reporter=json --outputFile="$MANAGED_LOOP_REPORT_DIR/$MANAGED_LOOP_MODE/tests.json"
+      - name: 'Verify both Managed paths'
+        run: |-
+          mkdir -p "$MANAGED_LOOP_REPORT_DIR"
+          node node_modules/vitest/vitest.mjs run --root integration-tests --config vitest.managed-loop.config.ts --reporter=default --reporter=json --outputFile="$MANAGED_LOOP_REPORT_DIR/tests.json"
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
           import { readFileSync } from 'node:fs';
-          const root = `${process.env.MANAGED_LOOP_REPORT_DIR}/${process.env.MANAGED_LOOP_MODE}`;
+          const root = process.env.MANAGED_LOOP_REPORT_DIR;
           const report = JSON.parse(readFileSync(`${root}/tests.json`, 'utf8'));
           assert.equal(report.numTotalTests, 2);
           assert.equal(report.numPassedTests, 2);
@@ -134,33 +133,15 @@ jobs:
           assert.equal(report.success, true);
           for (const surface of ['hosted-agent-core', 'daemon-acp']) {
             const evidence = JSON.parse(readFileSync(`${root}/${surface}.json`, 'utf8'));
-            assert.equal(evidence.mode, process.env.MANAGED_LOOP_MODE);
             assert.equal(evidence.surface, surface);
             assert.equal(evidence.evidence.status, 'pass');
           }
           NODE
-      - name: 'Verify both Managed paths (kernel)'
-        if: "${{ !cancelled() && steps.build.outcome == 'success' }}"
-        env:
-          MANAGED_LOOP_MODE: 'kernel'
-        run: *verify_loop
-      - name: 'Upload shared evidence'
+      - name: 'Upload evidence'
         if: '${{ always() }}'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v4
         with:
-          name: 'managed-loop-shared-${{ github.run_attempt }}'
-          path: |-
-            test-results/managed-loop/
-            !test-results/managed-loop/kernel/**
-          if-no-files-found: 'warn'
-          retention-days: 7
-      - name: 'Upload kernel evidence'
-        if: '${{ always() }}'
-        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v4
-        with:
-          name: 'managed-loop-kernel-${{ github.run_attempt }}'
-          path: |-
-            test-results/managed-loop/
-            !test-results/managed-loop/shared/**
+          name: 'managed-loop-${{ github.run_attempt }}'
+          path: 'test-results/managed-loop/'
           if-no-files-found: 'warn'
           retention-days: 7

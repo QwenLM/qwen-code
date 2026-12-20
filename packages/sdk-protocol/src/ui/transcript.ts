@@ -1136,12 +1136,56 @@ function finishAssistant(
   clearActiveThought(state, event);
 }
 
+/**
+ * Resolve which tool block an incoming `tool.update` event belongs to.
+ * A Managed tool item stamps a stable `segmentId` (its persisted item id) on
+ * every frame it emits, so a repeated call id from a later item has a
+ * different segment id: only the block carrying that same segment id may
+ * receive the update, and a fresh occurrence creates a new block. Daemon
+ * tool frames omit `segmentId` because one call's create and result frames
+ * legitimately carry different record ids (assistant record vs tool-result
+ * record), so they keep the bare call-id mapping.
+ */
+function resolveToolBlockIdForEvent(
+  state: DaemonTranscriptState,
+  toolCallId: string,
+  segmentId: string | undefined,
+): string | undefined {
+  const mappedId = state.toolBlockByCallId[toolCallId];
+  if (mappedId === TRIMMED_TOOL_BLOCK_ID) return mappedId;
+  const mappedIndex =
+    mappedId !== undefined ? state.blockIndexById[mappedId] : undefined;
+  const mapped =
+    mappedIndex !== undefined ? state.blocks[mappedIndex] : undefined;
+  const occurrenceConflict =
+    mapped?.kind === 'tool' &&
+    Boolean(mapped.segmentId) &&
+    Boolean(segmentId) &&
+    mapped.segmentId !== segmentId;
+  if (!occurrenceConflict) return mappedId;
+  for (let index = state.blocks.length - 1; index >= 0; index -= 1) {
+    const block = state.blocks[index];
+    if (
+      block?.kind === 'tool' &&
+      block.toolCallId === toolCallId &&
+      block.segmentId === segmentId
+    ) {
+      return block.id;
+    }
+  }
+  return undefined;
+}
+
 function upsertToolBlock(
   state: DaemonTranscriptState,
   event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
 ): void {
   if (event.nameOnly) {
-    const namedId = state.toolBlockByCallId[event.toolCallId];
+    const namedId = resolveToolBlockIdForEvent(
+      state,
+      event.toolCallId,
+      event.segmentId,
+    );
     const index =
       namedId !== undefined ? state.blockIndexById[namedId] : undefined;
     const named = index !== undefined ? state.blocks[index] : undefined;
@@ -1178,7 +1222,11 @@ function upsertToolBlock(
     event.rawOutput,
     state.retainSubagentBlocks,
   );
-  const existingId = state.toolBlockByCallId[event.toolCallId];
+  const existingId = resolveToolBlockIdForEvent(
+    state,
+    event.toolCallId,
+    event.segmentId,
+  );
   if (existingId === TRIMMED_TOOL_BLOCK_ID) {
     if (shouldRecreateTrimmedToolBlock(event)) {
       delete state.toolBlockByCallId[event.toolCallId];
@@ -1598,11 +1646,13 @@ function propagateCancellationToInFlightTools(
   // though only 1-3 tools are typically in-flight. The `block.kind` check
   // would correctly reject sentinels later, but only after a redundant
   // index dereference.
-  for (const blockId of Object.values(state.toolBlockByCallId)) {
-    if (blockId === TRIMMED_TOOL_BLOCK_ID) continue;
-    const block = getWritableBlockById(state, blockId);
+  // Walk the live blocks rather than the call-id map: repeated call ids can
+  // hold more than one tool block, and every in-flight occurrence must settle.
+  for (const retained of [...state.blocks]) {
+    if (retained.kind !== 'tool') continue;
+    if (!IN_FLIGHT_TOOL_STATUSES.has(retained.status)) continue;
+    const block = getWritableBlockById(state, retained.id);
     if (!block || block.kind !== 'tool') continue;
-    if (!IN_FLIGHT_TOOL_STATUSES.has(block.status)) continue;
     block.status = 'cancelled';
     block.updatedAt = state.now;
   }

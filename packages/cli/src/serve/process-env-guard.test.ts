@@ -48,6 +48,16 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/inbox/conversation-model.ts',
+    {
+      reason:
+        'Anthropic proxy compatibility sends the build-injected CLI version in the claude-cli User-Agent, mirroring the Anthropic content generator client identity; the value is a read-only process-scoped version string.',
+      accesses: {
+        'key:CLI_VERSION': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/memory-import.ts',
     {
       reason:
@@ -150,6 +160,20 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'The packaged finished-before-commit fault arm sets QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT=<sessionId> on the Harness generation that must crash, so the turn holds after its stream Finished marker is durable but before the assistant output commits. Test-only, read once and fires once.',
       accesses: {
         'key:QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT': 1,
+      },
+    },
+  ],
+  [
+    'packages/cli/src/serve/hosted-settings-cache.ts',
+    {
+      reason:
+        'Hosted Harness settings caching validates the process-scoped settings root overrides (QWEN_HOME, QWEN_RUNTIME_DIR, QWEN_CODE_SYSTEM_SETTINGS_PATH, QWEN_CODE_SYSTEM_DEFAULTS_PATH) and snapshots any $VAR/${VAR} placeholders referenced in the loaded system/user settings, mirroring loadSettings() which resolves placeholders against the daemon process environment.',
+      accesses: {
+        'computed:name': 2,
+        'key:QWEN_CODE_SYSTEM_DEFAULTS_PATH': 1,
+        'key:QWEN_CODE_SYSTEM_SETTINGS_PATH': 1,
+        'key:QWEN_HOME': 1,
+        'key:QWEN_RUNTIME_DIR': 1,
       },
     },
   ],
@@ -671,6 +695,18 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:no_proxy': 2,
         whole: 6,
       },
+    },
+  ],
+  [
+    'packages/cli/src/serve/execution-sandbox/guards.ts',
+    {
+      reason:
+        'The execution-sandbox startup gate and its runtime re-check resolve ' +
+        'LSP opt-in through the shared helper, passing the process ' +
+        'environment so a daemon cannot certify a sandbox boot that would ' +
+        'still start language servers; only the process-scoped opt-in and ' +
+        'kill-switch keys are read.',
+      accesses: { whole: 2 },
     },
   ],
   [

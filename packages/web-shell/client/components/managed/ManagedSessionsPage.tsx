@@ -1,5 +1,8 @@
 import { ManagedUserMessageQueue } from './ManagedUserMessageQueue';
-import { useManagedUserMessages } from './use-managed-user-messages';
+import {
+  useManagedUserMessages,
+  valuesEqual,
+} from './use-managed-user-messages';
 import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { AutoRecapHint } from '../composer/AutoRecapHint';
@@ -21,12 +24,18 @@ import { useManagedRecoveryText } from './managed-recovery-messages';
 import shellStyles from '../../App.module.css';
 import pageStyles from './ManagedSessionsPage.module.css';
 import type { Message } from '../../adapters/types';
+import type { MessageListHandle } from '../MessageList';
+import {
+  managedTrajectoryOwnerKey,
+  useManagedTrajectoryNavigation,
+} from '../../trajectory/use-managed-trajectory-navigation';
 import {
   ToolDetailsContext,
   type ToolDetailsLoader,
 } from '../messages/tools/ToolDetailsContext';
 import { managedToolDetailsLoader } from './managed-tool-details';
 import { ChatSurface } from '../../chat-core/ChatSurface';
+import { ManagedConversationSearch } from './ManagedConversationSearch';
 import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
 import { WelcomeHeader } from '../WelcomeHeader';
 import { useWebShellCustomization } from '../../customization';
@@ -95,6 +104,12 @@ import {
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
 import {
+  planManagedSessionListFetch,
+  syncManagedSessionSummary,
+  type ManagedSessionListScope,
+} from './ManagedStandaloneSearchResults';
+import {
+  replaceManagedSessionCatalog,
   useManagedSidebarBridge,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
@@ -328,6 +343,7 @@ export function ManagedSessionsPage({
   onRightPanelOpen,
   sidebarHostFilters,
   onSidebarSnapshotChange,
+  buildTraceUrl,
 }: {
   sessionId?: string;
   workspaceCreationOpen?: boolean;
@@ -364,6 +380,7 @@ export function ManagedSessionsPage({
   onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
   sidebarHostFilters?: ManagedSidebarHostFilters;
   onSidebarSnapshotChange?: (snapshot: ManagedSidebarSnapshot) => void;
+  buildTraceUrl?: (traceId: string) => string | undefined;
 }) {
   const { t } = useI18n();
   if (managedAgentProvider) {
@@ -399,6 +416,7 @@ export function ManagedSessionsPage({
         onRightPanelOpen={onRightPanelOpen}
         sidebarHostFilters={sidebarHostFilters}
         onSidebarSnapshotChange={onSidebarSnapshotChange}
+        buildTraceUrl={buildTraceUrl}
       />
     );
   }
@@ -512,6 +530,7 @@ function ManagedSessionsContent({
   onRightPanelOpen,
   sidebarHostFilters,
   onSidebarSnapshotChange,
+  buildTraceUrl,
 }: {
   sessionId?: string;
   workspaceCreationOpen?: boolean;
@@ -547,6 +566,7 @@ function ManagedSessionsContent({
   onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
   sidebarHostFilters?: ManagedSidebarHostFilters;
   onSidebarSnapshotChange?: (snapshot: ManagedSidebarSnapshot) => void;
+  buildTraceUrl?: (traceId: string) => string | undefined;
 }) {
   const { t, language } = useI18n();
   // 宿主定制（欢迎头等）经 WebShellCustomizationProvider 已传入；此前 Managed 页未消费，
@@ -567,6 +587,7 @@ function ManagedSessionsContent({
   const home = hostSessionOnly || navigationTarget !== undefined;
   const gateway = useContext(ManagedGatewayContext) && !home;
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
     [provider.storageKey],
@@ -946,15 +967,14 @@ function ManagedSessionsContent({
     kind?: string;
     requestId: number;
   }>();
-  const openRightPanel = (target: {
-    sessionId: string;
-    itemId?: string;
-    kind?: string;
-  }) => {
-    captureOutputTrigger();
-    setDeliverablePanelState(undefined);
-    setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
-  };
+  const openRightPanel = useCallback(
+    (target: { sessionId: string; itemId?: string; kind?: string }) => {
+      captureOutputTrigger();
+      setDeliverablePanelState(undefined);
+      setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
+    },
+    [captureOutputTrigger],
+  );
   const hasAnyRightPanelSurface = hasAnyManagedRightPanelSurface(provider);
   const restoredPanelRef = useRef<{
     provider: ManagedAgentProvider;
@@ -1552,6 +1572,55 @@ function ManagedSessionsContent({
       ),
     [baseMessages, retryableTurnTarget?.errorMessageId],
   );
+  const messageListRef = useRef<MessageListHandle | null>(null);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const trajectoryOwnerRef = useRef<string | undefined>(undefined);
+  trajectoryOwnerRef.current = managedTrajectoryOwnerKey(
+    provider.storageKey,
+    sessionId,
+  );
+  const setRightPanelFullscreen = rightPanelLayout.setFullscreen;
+  const closeRightPanelForLocate = useCallback(() => {
+    if (sessionId) {
+      markManagedPanelClosed(`${provider.storageKey}:${sessionId}`);
+    }
+    setRightPanelFullscreen(false);
+    setOutputTarget(undefined);
+  }, [provider.storageKey, sessionId, setRightPanelFullscreen]);
+  const restoreRightPanelForLocate = useCallback(
+    () => setRightPanelFullscreen(false),
+    [setRightPanelFullscreen],
+  );
+  const openTrajectoryFromChat = useCallback(
+    (targetSessionId: string) =>
+      openRightPanel({ sessionId: targetSessionId, kind: 'trajectory' }),
+    [openRightPanel],
+  );
+  const currentTrajectoryOwner = useCallback(
+    () => trajectoryOwnerRef.current,
+    [],
+  );
+  const currentTrajectoryMessages = useCallback(() => messagesRef.current, []);
+  const currentTrajectoryTranscript = useCallback(
+    () => messageListRef.current,
+    [],
+  );
+  const { trajectorySessionId, openFromChat, trajectoryNavigation } =
+    useManagedTrajectoryNavigation({
+      providerKey: provider.storageKey,
+      sessionId,
+      canOpenTrajectory: typeof provider.getTranscript === 'function',
+      interactive,
+      open: outputPanelVisible,
+      currentOwner: currentTrajectoryOwner,
+      messages: currentTrajectoryMessages,
+      transcript: currentTrajectoryTranscript,
+      floating: !canDockRightPanel || rightPanelFloating,
+      onClosePanel: closeRightPanelForLocate,
+      onRestoreLayout: restoreRightPanelForLocate,
+      onOpenTrajectory: openTrajectoryFromChat,
+    });
   const chatController = useManagedChatControllerFromState({
     provider,
     clientId,
@@ -1775,59 +1844,89 @@ function ManagedSessionsContent({
   }, [pending, sessionId, detail.summary, interactive]);
 
   const listTitleQuery = provider.titleSearch
-    ? home
-      ? navigationSearch
-      : (titleQuery ?? '')
+    ? (home ? navigationSearch : (titleQuery ?? '')).trim()
     : '';
   const searching = gateway && Boolean(listTitleQuery);
+  const [settledListQuery, setSettledListQuery] = useState('');
+  const prevListScope = useRef<ManagedSessionListScope | undefined>(undefined);
   useEffect(() => {
-    if (hostSessionOnly) return;
+    if (hostSessionOnly) {
+      prevListScope.current = undefined;
+      return;
+    }
+    const scope = { provider, clientId, archiveState, listRevision };
+    const { catalogChanged, preserveSessions, delayMs } =
+      planManagedSessionListFetch(prevListScope.current, scope, {
+        gateway,
+        home,
+        titleQuery: listTitleQuery,
+      });
+    prevListScope.current = scope;
     const abort = new AbortController();
     listLifetime.current = abort;
     listBusy.current = false;
-    setSessions([]);
+    if (!preserveSessions) {
+      setSessions([]);
+      if (catalogChanged) setUnfilteredSessions([]);
+      setSettledListQuery('');
+      setListLoaded(false);
+    }
     setNextCursor(undefined);
-    setListLoaded(false);
     setListError(undefined);
     setListLoading(true);
-    void provider
-      .listSessions({
-        clientId,
-        ...(provider.lifecycle ? { archiveState } : {}),
-        ...(listTitleQuery ? { titleQuery: listTitleQuery } : {}),
-        limit: 50,
-        signal: abort.signal,
-      })
-      .then((page) => {
-        if (abort.signal.aborted) return;
-        setSessions((current) =>
-          mergeManagedSessionCatalog(current, page.sessions),
-        );
-        if (!listTitleQuery) {
-          setUnfilteredSessions(page.sessions);
-        }
-        setNextCursor(page.nextCursor);
-        setListLoaded(true);
-      })
-      .catch((failure: unknown) => {
-        if (!abort.signal.aborted)
-          setListError({
-            ...(failure instanceof JavaManagedAgentHttpError
-              ? { httpError: failure }
-              : {}),
-          });
-      })
-      .finally(() => {
-        if (!abort.signal.aborted) setListLoading(false);
-      });
-    return () => abort.abort();
+    const runFetch = () => {
+      void provider
+        .listSessions({
+          clientId,
+          ...(provider.lifecycle ? { archiveState } : {}),
+          ...(listTitleQuery ? { titleQuery: listTitleQuery } : {}),
+          limit: 50,
+          signal: abort.signal,
+        })
+        .then((page) => {
+          if (abort.signal.aborted) return;
+          setSessions((current) =>
+            preserveSessions
+              ? replaceManagedSessionCatalog(current, page.sessions)
+              : mergeManagedSessionCatalog(current, page.sessions),
+          );
+          if (!listTitleQuery) setUnfilteredSessions(page.sessions);
+          setSettledListQuery(listTitleQuery);
+          setNextCursor(page.nextCursor);
+          setListLoaded(true);
+        })
+        .catch((failure: unknown) => {
+          if (!abort.signal.aborted) {
+            if (preserveSessions) {
+              setSessions([]);
+              setSettledListQuery('');
+            }
+            setListError({
+              ...(failure instanceof JavaManagedAgentHttpError
+                ? { httpError: failure }
+                : {}),
+            });
+          }
+        })
+        .finally(() => {
+          if (!abort.signal.aborted) setListLoading(false);
+        });
+    };
+    const timer = delayMs ? setTimeout(runFetch, delayMs) : undefined;
+    if (!delayMs) runFetch();
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      abort.abort();
+    };
   }, [
+    gateway,
     provider,
     clientId,
     listRevision,
     archiveState,
     listTitleQuery,
     hostSessionOnly,
+    home,
   ]);
 
   useEffect(() => {
@@ -1840,15 +1939,10 @@ function ManagedSessionsContent({
           (archiveState === 'archived'))
     )
       return;
-    setSessions((rows) => {
-      const previous = rows.find((row) => row.sessionId === current.sessionId);
-      if (previous === current || (searching && !previous)) return rows;
-      return previous
-        ? rows.map((row) =>
-            row.sessionId === current.sessionId ? current : row,
-          )
-        : [...rows, current];
-    });
+    setSessions((rows) => syncManagedSessionSummary(rows, current, !searching));
+    setUnfilteredSessions((rows) =>
+      syncManagedSessionSummary(rows, current, true),
+    );
   }, [
     detail.summary,
     sessionId,
@@ -1871,35 +1965,85 @@ function ManagedSessionsContent({
     const ids = JSON.parse(backgroundSessionIds) as string[];
     if (!ids.length) return;
     const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      const results = await Promise.allSettled(
-        ids.map((id) =>
-          provider.getSession(id, { clientId, signal: abort.signal }),
-        ),
-      );
-      if (abort.signal.aborted) return;
-      const updates = new Map<string, ManagedAgentSessionSummary>();
-      results.forEach((result, index) => {
-        if (
-          result.status === 'fulfilled' &&
-          result.value.sessionId === ids[index]
-        ) {
-          updates.set(result.value.sessionId, result.value);
-        }
-      });
-      setSessions((rows) =>
-        rows.map((row) => {
-          const update = updates.get(row.sessionId);
-          return update && update.updatedAt >= row.updatedAt ? update : row;
-        }),
-      );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    const isHidden = () =>
+      typeof document !== 'undefined' &&
+      (document.hidden || document.visibilityState === 'hidden');
+    const clearTimer = () => {
+      clearTimeout(timer);
+      timer = undefined;
+    };
+    const schedule = () => {
+      clearTimer();
+      if (abort.signal.aborted || running || isHidden()) return;
       timer = setTimeout(() => void poll(), 3000);
     };
-    timer = setTimeout(() => void poll(), 3000);
+    const poll = async () => {
+      if (abort.signal.aborted || running || isHidden()) return;
+      clearTimer();
+      running = true;
+      try {
+        const results = await Promise.allSettled(
+          ids.map((id) =>
+            provider.getSession(id, { clientId, signal: abort.signal }),
+          ),
+        );
+        if (abort.signal.aborted) return;
+        const updates = new Map<string, ManagedAgentSessionSummary>();
+        results.forEach((result, index) => {
+          if (
+            result.status === 'fulfilled' &&
+            result.value.sessionId === ids[index]
+          ) {
+            updates.set(result.value.sessionId, result.value);
+          }
+        });
+        if (updates.size > 0) {
+          const applyUpdates = (rows: ManagedAgentSessionSummary[]) => {
+            let changed = false;
+            const next = rows.map((row) => {
+              const update = updates.get(row.sessionId);
+              if (
+                update &&
+                (update.updatedAt > row.updatedAt ||
+                  (update.updatedAt === row.updatedAt &&
+                    !valuesEqual(row, update)))
+              ) {
+                changed = true;
+                return update;
+              }
+              return row;
+            });
+            return changed ? next : rows;
+          };
+          setSessions(applyUpdates);
+          setUnfilteredSessions(applyUpdates);
+        }
+      } finally {
+        running = false;
+        schedule();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (abort.signal.aborted) return;
+      if (isHidden()) {
+        clearTimer();
+      } else {
+        clearTimer();
+        void poll();
+      }
+    };
+    schedule();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     return () => {
       abort.abort();
-      clearTimeout(timer);
+      clearTimer();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, [provider, clientId, backgroundSessionIds, listRevision]);
 
@@ -2539,7 +2683,8 @@ function ManagedSessionsContent({
           rename.editor ||
           diagnosticsOwner ||
           childView ||
-          sidebarOpen,
+          sidebarOpen ||
+          conversationSearchOpen,
       ),
     sessionKey: `${provider.storageKey}:${sessionId ?? ''}`,
     pageRef,
@@ -2651,7 +2796,14 @@ function ManagedSessionsContent({
     setError(undefined);
   }
 
-  const grouped = (home || gateway) && !searching && provider.workspaceBinding;
+  const retrySearch = useCallback(() => {
+    setListRevision((current) => current + 1);
+  }, []);
+  const activeManagedWorkspaceId =
+    sessionWorkspaceId === null
+      ? undefined
+      : (sessionWorkspaceId ?? workspaceId);
+  const grouped = (home || gateway) && provider.workspaceBinding;
   const {
     navigationSessions,
     workspaceLabelMap,
@@ -2667,6 +2819,10 @@ function ManagedSessionsContent({
     onWorkspacesChange,
     onSidebarSnapshotChange,
     onSelectSession: openSession,
+    searchLoading: listLoading,
+    searchFailed: Boolean(listError),
+    onRetrySearch: retrySearch,
+    activeWorkspaceId: activeManagedWorkspaceId,
   });
 
   const navigation = (
@@ -2825,7 +2981,7 @@ function ManagedSessionsContent({
         <ManagedWorkspaceNavigation
           provider={provider}
           clientId={clientId}
-          sessions={navigationSessions.filter(
+          sessions={(gateway ? unfilteredSessions : navigationSessions).filter(
             (session) =>
               !provider.lifecycle ||
               (archiveState === 'archived'
@@ -2837,7 +2993,7 @@ function ManagedSessionsContent({
           workspaceId={workspaceId}
           workspaceFilterId={home ? managedWorkspaceFilterId : undefined}
           active={navigationActive}
-          search={home ? navigationSearch : (titleQuery ?? '')}
+          search={home ? navigationSearch : ''}
           revision={workspaceRevision}
           onSelectWorkspace={onSelectWorkspace}
           onSelectSession={openSession}
@@ -2850,7 +3006,7 @@ function ManagedSessionsContent({
           }
         />
       ) : (
-        sessions
+        (gateway ? unfilteredSessions : sessions)
           .filter((session) =>
             `${summary?.sessionId === session.sessionId ? summary.title : session.title} ${session.sessionId}`
               .toLocaleLowerCase()
@@ -2920,11 +3076,11 @@ function ManagedSessionsContent({
       )}
       {listLoaded &&
         !listError &&
-        !sessions.length &&
+        !(gateway ? unfilteredSessions : sessions).length &&
         !listLoading &&
         !grouped && (
           <p className="p-2 text-sm text-muted-foreground">
-            {t(searching ? 'sidebar.searchEmpty' : 'managed.empty')}
+            {t('managed.empty')}
           </p>
         )}
       {listLoading && (
@@ -3561,8 +3717,27 @@ function ManagedSessionsContent({
               <ChatSurface
                 controller={chatController}
                 className={pageStyles.chatSurface}
+                header={
+                  <ManagedConversationSearch
+                    active={interactive}
+                    sessionId={sessionId}
+                    provider={provider}
+                    clientId={clientId}
+                    messages={messages}
+                    olderCursor={detail.olderCursor}
+                    loadingOlder={detail.loadingOlder}
+                    loadOlder={detail.loadOlder}
+                    truncatedLabel={truncatedLabel}
+                    messageListRef={messageListRef}
+                    triggerClassName={pageStyles.conversationSearchTrigger}
+                    onOpenChange={setConversationSearchOpen}
+                  />
+                }
+                transcriptRef={messageListRef}
                 transcriptClassName={`${shellStyles.content} ${pageStyles.chatTranscript}`}
                 transcriptProps={{
+                  trajectorySessionId,
+                  trajectoryOpenFromChat: openFromChat,
                   userShellActions,
                   showRetryHint:
                     (Boolean(pendingHere) ||
@@ -4060,7 +4235,7 @@ function ManagedSessionsContent({
                     compression.blocked ||
                     modelChange.busy ||
                     approvalChange.busy,
-                  dialogOpen: !interactive,
+                  dialogOpen: !interactive || conversationSearchOpen,
                   disabled: composerDisabled,
                   placeholderText: t(
                     alignManagedChatWithHost
@@ -4458,6 +4633,7 @@ function ManagedSessionsContent({
               currentModel={selectedModel ?? modelContext?.modelId ?? undefined}
               compression={compression.controls}
               contextRevision={contextUsageRevision}
+              trajectoryNavigation={trajectoryNavigation}
               initialItemId={outputTarget.itemId}
               openRequestId={outputTarget.requestId}
               initialKind={outputTarget.kind}
@@ -4470,6 +4646,7 @@ function ManagedSessionsContent({
               ensureTerminalId={ensureTerminalId}
               onTerminalReleased={clearTerminalId}
               restoreFocus={restoreOutputFocus}
+              buildTraceUrl={buildTraceUrl}
             />
           )}
         {provider.sideQueries && (
@@ -4547,6 +4724,15 @@ function ManagedSessionsContent({
       loading={listLoading}
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
+      searchSessions={sessions}
+      unfilteredSessions={unfilteredSessions}
+      settledSearchQuery={settledListQuery}
+      workspaceLabelMap={workspaceLabelMap}
+      archiveState={provider.lifecycle ? archiveState : undefined}
+      onArchiveStateChange={provider.lifecycle ? setArchiveState : undefined}
+      searchError={listError}
+      onRetrySearch={retrySearch}
+      onSelectSession={openSession}
     >
       {page}
     </ManagedStandaloneSidebar>

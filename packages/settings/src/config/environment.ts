@@ -18,6 +18,7 @@ import {
   isHardcodedProjectEnvExclusion,
   isLoaderEnvKey,
   isPrivateProvenanceEnvKey,
+  isRetiredEnvKey,
   keepsEmptyHomeEnvValue,
   PRIVATE_RELAUNCH_ENV_PROVENANCE,
   PROJECT_ENV_HARDCODED_EXCLUSIONS,
@@ -761,6 +762,7 @@ function canApplyParsedEnvKey(
   // hardcoded project tier they are rejected at every scope — a home `.env`
   // must not be able to forge sandbox or Conversations runtime state either.
   if (isPrivateProvenanceEnvKey(key)) return false;
+  if (isRetiredEnvKey(key)) return false;
   if (options.reload && isReloadExcludedKey(key)) return false;
   if (!envFile.isHomeScopedEnvFile && isHardcodedProjectEnvExclusion(key)) {
     return false;
@@ -832,25 +834,21 @@ function reportRejectedSettingsEnv(
       `qwen: ${source} cannot set ${entry[0]}; ignored. Set verifyPr.${setting} at user scope in settings.json, or export it in the launch environment.`,
     );
   }
-  // The loop-rollout switches are operator-only. The merged settings.env map
-  // carries a workspace entry indistinguishably from an operator one, so they
-  // are dropped at every settings scope (a home-scoped .env still applies).
-  // Say so instead of dropping the entry silently, and name the channel that
-  // works. The gate folds case, so report whichever spelling was written.
-  for (const key of [
-    'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-    'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
-    'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
-  ]) {
-    const entry = Object.entries(env).find(
-      ([candidate, value]) =>
-        candidate.toUpperCase() === key &&
-        typeof value === 'string' &&
-        value.trim() !== '',
-    );
-    if (!entry) continue;
+  // The streaming tool dispatch switch is operator-only. The merged
+  // settings.env map carries a workspace entry indistinguishably from an
+  // operator one, so it is dropped at every settings scope (a home-scoped .env
+  // still applies). Say so instead of dropping the entry silently, and name
+  // the channel that works. The gate folds case, so report whichever spelling
+  // was written.
+  const dispatch = Object.entries(env).find(
+    ([candidate, value]) =>
+      candidate.toUpperCase() === 'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH' &&
+      typeof value === 'string' &&
+      value.trim() !== '',
+  );
+  if (dispatch) {
     writeStderrLineSafe(
-      `qwen: ${source} cannot set ${entry[0]}; ignored. Export it in the launch environment instead.`,
+      `qwen: ${source} cannot set ${dispatch[0]}; ignored. Export it in the launch environment instead.`,
     );
   }
 }

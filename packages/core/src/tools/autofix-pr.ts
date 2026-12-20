@@ -47,6 +47,7 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import {
   backgroundFixOf,
   canonicalWorktreePath,
+  clearPendingDisable,
   confirmedPrsForTargetDir,
   consumeInitialSchedule,
   settleBackgroundFix,
@@ -55,7 +56,10 @@ import {
   grantInitialSchedule,
   grantUnattendedFixes,
   hasInitialSchedule,
+  pendingDisable,
+  readOwnedWatchState,
   recordConfirmedWatch,
+  recordPendingDisable,
   recordWatchTask,
   revokeUnattendedFixes,
   unattendedFixGranted,
@@ -118,6 +122,7 @@ export interface AutofixPrParams {
   again?: boolean;
   attempt?: string;
   snapshot_round?: string;
+  adopt?: boolean;
 }
 
 type OptionName = Exclude<keyof AutofixPrParams, 'command' | 'pr'>;
@@ -136,7 +141,7 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
   ],
   snapshot: ['repo', 'host', 'task'],
   'ci-log': ['run_id', 'job_ids', 'lines', 'task'],
-  push: ['task', 'snapshot_round'],
+  push: ['task', 'snapshot_round', 'adopt'],
   sync: ['discard', 'task'],
   reply: ['plan', 'plan_data', 'no_post', 'no_resolve', 'task'],
   rerun: ['run_id', 'task'],
@@ -146,6 +151,7 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
     'plan_data',
     'task',
     'snapshot_round',
+    'adopt',
     'skip_push',
     'discard',
     'no_post',
@@ -187,6 +193,7 @@ const BOOLEAN_OPTIONS = new Set<OptionName>([
   'no_reply',
   'instructions',
   'again',
+  'adopt',
 ]);
 
 const INTEGER_OPTIONS = new Set<OptionName>(['lines', 'every']);
@@ -349,6 +356,16 @@ export function validateAutofixPrParams(
   ) {
     return '"discard" needs "skip_push" on "round-finish".';
   }
+  if (
+    command === 'round-finish' &&
+    params.adopt === true &&
+    params.skip_push === true
+  ) {
+    return '"adopt" cannot be combined with "skip_push" on "round-finish".';
+  }
+  if (params.adopt === true && params.snapshot_round === undefined) {
+    return '"adopt" needs "snapshot_round".';
+  }
   return null;
 }
 
@@ -408,6 +425,7 @@ export function autofixPrArgs(params: AutofixPrParams): string[] {
   flag('no-resolve', params.no_resolve);
   flag('instructions', params.instructions);
   flag('again', params.again);
+  flag('adopt', params.adopt);
   return args;
 }
 
@@ -1024,8 +1042,22 @@ class AutofixPrInvocation extends BaseToolInvocation<
             pr: p.pr,
             task: p.task,
             snapshot_round: p.snapshot_round,
+            adopt: p.adopt,
           },
         );
+        // When `snapshot_round` is set, `round-finish` auto-escalates to
+        // `push --adopt` if `sync` reports `alreadyOnRemote: true`, so match
+        // the `--adopt` shell variant too (as `round-begin` does for
+        // `sync --discard`).
+        if (p.adopt !== true && p.snapshot_round !== undefined) {
+          inner.push({
+            command: 'push',
+            pr: p.pr,
+            task: p.task,
+            snapshot_round: p.snapshot_round,
+            adopt: true,
+          });
+        }
       } else if (p.discard === true) {
         inner.push({
           command: 'sync',
@@ -1380,6 +1412,10 @@ class AutofixPrInvocation extends BaseToolInvocation<
       };
     }
     const sessionId = this.config.getSessionId();
+    const hadInitialSchedule =
+      this.params.command === 'schedule' &&
+      this.params.pr !== undefined &&
+      hasInitialSchedule(sessionId, this.params.pr);
     if (
       this.params.pr !== undefined &&
       INITIAL_SCHEDULE_REVOKE_COMMANDS.has(this.params.command)
@@ -1439,11 +1475,33 @@ class AutofixPrInvocation extends BaseToolInvocation<
       }
       execParams = { ...this.params, plan: materialized.planPath };
     }
-    const run = await runAutofixPrHelper(
-      this.config,
-      autofixPrArgs(execParams),
-      signal,
-    );
+    const updateWatch = this.config.updateAutofixWatch;
+    if (updateWatch && this.params.command === 'schedule') {
+      const prepared = preparedWatch(this.config, this.params.pr!);
+      if (!prepared?.host || !prepared.authorCanPush) {
+        const message =
+          'Prepare this watch in the owning session before scheduling';
+        return {
+          llmContent: message,
+          returnDisplay: message,
+          error: { message, type: ToolErrorType.EXECUTION_FAILED },
+        };
+      }
+    }
+    // Cleanup removes the generation from disk even when it keeps the worktree.
+    const stopping =
+      updateWatch && this.params.command === 'cleanup'
+        ? readOwnedWatchState(
+            this.config.getTargetDir(),
+            this.params.pr!,
+            sessionId,
+          )
+        : undefined;
+    const helperArgs =
+      updateWatch && this.params.command === 'schedule'
+        ? [...autofixPrArgs(execParams), '--emit-rollback']
+        : autofixPrArgs(execParams);
+    const run = await runAutofixPrHelper(this.config, helperArgs, signal);
     const out =
       run.stdout.trim() +
       (run.truncated
@@ -1484,7 +1542,171 @@ class AutofixPrInvocation extends BaseToolInvocation<
       };
     }
     if (this.params.command === 'prepare') this.recordPrepared(sessionId, out);
-    if (this.params.command === 'schedule') this.recordTask(sessionId, out);
+    if (this.params.command === 'cleanup')
+      forgetConfirmedWatch(sessionId, this.params.pr!);
+    try {
+      if (this.params.command === 'schedule') {
+        if (updateWatch) {
+          const pr = this.params.pr!;
+          const prepared = preparedWatch(this.config, pr);
+          const printed = lastJsonLine(out) as
+            | Record<string, unknown>
+            | undefined;
+          const task = printed?.['task'];
+          const previousTask = printed?.['previousTask'];
+          const rollbackSnapshot = printed?.['rollbackSnapshot'];
+          if (
+            !prepared?.host ||
+            !prepared.authorCanPush ||
+            typeof task !== 'string' ||
+            !/^[a-f0-9]{12}$/.test(task)
+          ) {
+            throw new Error(
+              'Prepare this watch in the owning session before scheduling',
+            );
+          }
+          const prUrl = `https://${prepared.host}/${prepared.repo}/pull/${pr}`;
+          try {
+            await updateWatch({
+              action: 'register',
+              prUrl,
+              task,
+              autonomous: prepared.autonomous === true,
+            });
+          } catch (registerErr) {
+            const rollbackArgs = [
+              'schedule',
+              String(pr),
+              '--rollback',
+              task,
+              ...(typeof rollbackSnapshot === 'string' &&
+              rollbackSnapshot.length > 0
+                ? ['--restore-snapshot', rollbackSnapshot]
+                : typeof previousTask === 'string' &&
+                    /^[a-f0-9]{12}$/.test(previousTask)
+                  ? ['--restore-task', previousTask]
+                  : []),
+            ];
+            const rollbackController = new AbortController();
+            const rollbackTimer = setTimeout(
+              () => rollbackController.abort(),
+              15_000,
+            );
+            rollbackTimer.unref?.();
+            let rolled: Awaited<ReturnType<typeof runAutofixPrHelper>> | null =
+              null;
+            try {
+              rolled = await runAutofixPrHelper(
+                this.config,
+                rollbackArgs,
+                rollbackController.signal,
+              ).catch(() => null);
+            } finally {
+              clearTimeout(rollbackTimer);
+            }
+            const rolledJson =
+              rolled &&
+              !rolled.failure &&
+              rolled.exitCode === 0 &&
+              !rolled.truncated
+                ? (lastJsonLine(rolled.stdout.trim()) as
+                    | Record<string, unknown>
+                    | undefined)
+                : undefined;
+            const reverted = rolledJson?.['rolledBack'] === true;
+            if (
+              reverted &&
+              !signal.aborted &&
+              hadInitialSchedule &&
+              preparedWatch(this.config, pr) !== undefined
+            ) {
+              grantInitialSchedule(sessionId, pr);
+            }
+            const suffix = reverted
+              ? ' Local schedule state was rolled back.'
+              : ' Local schedule state could not be rolled back automatically; run cleanup before retrying.';
+            throw new Error(`${getErrorMessage(registerErr)}${suffix}`);
+          }
+          this.recordTask(sessionId, out);
+          const receipt = JSON.stringify({
+            ...printed,
+            nativeRegistration: { prUrl, sessionId, task },
+          });
+          return { llmContent: receipt, returnDisplay: receipt };
+        }
+        this.recordTask(sessionId, out);
+      }
+      if (updateWatch && this.params.command === 'cleanup') {
+        const pr = this.params.pr!;
+        const printed = lastJsonLine(out) as
+          | Record<string, unknown>
+          | undefined;
+        const rawStopped = printed?.['stoppedWatch'];
+        const stoppedFromOut =
+          rawStopped && typeof rawStopped === 'object'
+            ? (rawStopped as Record<string, unknown>)
+            : undefined;
+        const candidate =
+          stoppedFromOut &&
+          typeof stoppedFromOut['host'] === 'string' &&
+          typeof stoppedFromOut['owner'] === 'string' &&
+          typeof stoppedFromOut['repo'] === 'string' &&
+          typeof stoppedFromOut['task'] === 'string' &&
+          /^[a-f0-9]{12}$/.test(stoppedFromOut['task']) &&
+          typeof stoppedFromOut['sessionId'] === 'string'
+            ? {
+                host: stoppedFromOut['host'],
+                owner: stoppedFromOut['owner'],
+                repo: stoppedFromOut['repo'],
+                task: stoppedFromOut['task'],
+                takeOver: stoppedFromOut['sessionId'] !== sessionId,
+                allowed:
+                  stoppedFromOut['sessionId'] === sessionId ||
+                  this.params.take_over === true,
+              }
+            : stopping &&
+                typeof stopping.watch.task === 'string' &&
+                typeof stopping.host === 'string' &&
+                typeof stopping.owner === 'string' &&
+                typeof stopping.repo === 'string'
+              ? {
+                  host: stopping.host,
+                  owner: stopping.owner,
+                  repo: stopping.repo,
+                  task: stopping.watch.task,
+                  takeOver: false,
+                  allowed: true,
+                }
+              : (() => {
+                  const prior = pendingDisable(sessionId, pr);
+                  return prior ? { ...prior, allowed: true } : undefined;
+                })();
+        if (candidate?.allowed) {
+          recordPendingDisable(sessionId, pr, {
+            host: candidate.host,
+            owner: candidate.owner,
+            repo: candidate.repo,
+            task: candidate.task,
+            takeOver: candidate.takeOver,
+          });
+          await updateWatch({
+            action: 'disable',
+            prUrl: `https://${candidate.host}/${candidate.owner}/${candidate.repo}/pull/${pr}`,
+            task: candidate.task,
+            autonomous: false,
+            ...(candidate.takeOver ? { takeOver: true } : {}),
+          });
+          clearPendingDisable(sessionId, pr, candidate.task);
+        }
+      }
+    } catch (error) {
+      const message = `autofix-pr ${this.params.command} completed locally but the daemon did not confirm the watch update: ${getErrorMessage(error)}. Do not create a cron task or start a round.`;
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        error: { message, type: ToolErrorType.EXECUTION_FAILED },
+      };
+    }
     if (this.params.command === 'status' && !run.truncated) {
       const annotated = this.annotateStatus(out);
       return { llmContent: annotated, returnDisplay: annotated };
@@ -1492,9 +1714,6 @@ class AutofixPrInvocation extends BaseToolInvocation<
     if (this.params.command === 'round-begin' && !run.truncated) {
       const annotated = this.annotateRoundBegin(out);
       return { llmContent: annotated, returnDisplay: annotated };
-    }
-    if (this.params.command === 'cleanup') {
-      forgetConfirmedWatch(sessionId, this.params.pr!);
     }
     return { llmContent: out, returnDisplay: out };
   }
@@ -1996,6 +2215,11 @@ export class AutofixPrTool extends BaseDeclarativeTool<
             type: 'string',
             description:
               'push / round-finish --snapshot-round (the roundId from the initiating snapshot, round-begin, or fix-end).',
+          },
+          adopt: {
+            type: 'boolean',
+            description:
+              'push / round-finish --adopt (fail-closed adoption of a commit already pushed to the PR outside autofix-pr; requires snapshot_round).',
           },
         },
         required: ['command'],

@@ -101,10 +101,14 @@ import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
 import { HistorySearchPanel } from './composer/HistorySearchPanel';
 import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
+import { ShellHistoryQuickStrip } from './composer/ShellHistoryQuickStrip';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
 import { getShadowAwareActiveElement } from '../utils/dom';
-import { POPOVER_MIN_HEIGHT, popoverTopEdge } from '../utils/popoverRoom';
+import {
+  POPOVER_MIN_HEIGHT,
+  popoverVerticalBounds,
+} from '../utils/popoverRoom';
 import {
   isCoarsePointerDevice,
   MODEL_SHEET_QUERY,
@@ -121,10 +125,11 @@ import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
 import type { ComposerModelHint } from '../utils/composerModels';
-import { getContextUsageLevel } from '../utils/contextUsage';
 import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
 import { ContextUsagePopover } from './ContextUsagePopover';
+import { ContextUsageRingButton } from './composer/ContextUsageRingButton';
+import { isComposerCompressionHighWatermarkUsage } from './composer/composer-compression-strip-policy';
 import type {
   WebShellUnavailableModel,
   WebShellUnavailableModelTooltipMount,
@@ -797,46 +802,6 @@ function WidthModeIcon({ mode }: { mode: '1000' | 'wide' }) {
       <path
         d="M473.532 524.327a8.16 8.16 0 0 1-8.17 8.17h-305.36l111.88 111.88c3.19 3.19 3.19 8.4 0 11.59l-25.09 25.09c-3.19 3.19-8.4 3.19-11.59 0l-168.6-168.61c-3.19-3.19-3.19-8.4 0-11.59l164.47-168.67c3.19-3.19 8.4-3.19 11.59 0l25.61 25.61c3.19 3.19 3.19 8.4 0 11.59l-106.59 110.78 303.62-0.11c4.52 0 8.23 3.71 8.23 8.23v36.04zM550.012 486.537a8.16 8.16 0 0 1 8.17-8.17h305.36l-111.88-111.89c-3.19-3.19-3.19-8.4 0-11.59l25.08-25.08c3.19-3.19 8.4-3.19 11.59 0l168.61 168.6c3.19 3.19 3.19 8.4 0 11.59l-164.47 168.67c-3.19 3.19-8.4 3.19-11.59 0l-25.61-25.61c-3.19-3.19-3.19-8.4 0-11.59l106.58-110.78-303.62 0.11c-4.52 0-8.23-3.71-8.23-8.23v-36.03z"
         fill="currentColor"
-      />
-    </svg>
-  );
-}
-
-const CONTEXT_RING_RADIUS = 6;
-const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS;
-
-// The arc is visually capped at 100%; the numeric label keeps reporting
-// real overflow.
-function ContextUsageRing({ pct }: { pct: number }) {
-  const capped = Math.min(pct, 100);
-  const level = getContextUsageLevel(pct);
-  const valueClass =
-    level === 'error'
-      ? `${styles.contextRingValue} ${styles.contextRingValueError}`
-      : level === 'warning'
-        ? `${styles.contextRingValue} ${styles.contextRingValueWarning}`
-        : styles.contextRingValue;
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <circle
-        cx="8"
-        cy="8"
-        r={CONTEXT_RING_RADIUS}
-        fill="none"
-        strokeWidth="2.5"
-        className={styles.contextRingTrack}
-      />
-      <circle
-        cx="8"
-        cy="8"
-        r={CONTEXT_RING_RADIUS}
-        fill="none"
-        strokeWidth="2.5"
-        strokeLinecap="round"
-        strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
-        strokeDashoffset={CONTEXT_RING_CIRCUMFERENCE * (1 - capped / 100)}
-        transform="rotate(-90 8 8)"
-        className={valueClass}
       />
     </svg>
   );
@@ -3199,8 +3164,8 @@ export const ChatEditor = memo(
 
     // The panel opens upward from the composer; a soft keyboard can leave less
     // room above it than the panel needs, which would slide the search box
-    // under the header. When the room is smaller than the panel, the panel
-    // overlaps the top of the composer instead. The two custom properties are
+    // under the header. Prefer opening below a top-pinned mobile composer
+    // before falling back to overlap. The custom properties are
     // written straight to the panel node: they change on every frame the
     // composer moves, and publishing them through state would re-render the
     // whole composer each time.
@@ -3214,15 +3179,20 @@ export const ChatEditor = memo(
       if (!panel) return undefined;
       let frame: number | null = null;
       const update = () => {
-        const room =
-          container.getBoundingClientRect().top - popoverTopEdge(container) - 8;
+        const rect = container.getBoundingClientRect();
+        const bounds = popoverVerticalBounds(container);
+        const room = rect.top - bounds.top - 8;
         // The panel's height is content-driven — with no matches it is just
         // the search bar — so measure it instead of always charging the
         // minimum height. jsdom reports 0, hence the fallback.
         const panelHeight = panel.offsetHeight || POPOVER_MIN_HEIGHT;
+        const below = bounds.bottom - rect.bottom - 8;
+        const openBelow =
+          isMobile && room < panelHeight && below >= panelHeight;
+        panel.toggleAttribute('data-open-below', openBelow);
         panel.style.setProperty(
           '--chat-editor-search-room',
-          `${Math.max(panelHeight, room)}px`,
+          `${openBelow ? below : Math.max(panelHeight, room)}px`,
         );
         panel.style.setProperty(
           '--chat-editor-search-shift',
@@ -3242,15 +3212,20 @@ export const ChatEditor = memo(
       // The panel is absolutely positioned, so a change in match count does
       // not resize the container; observe it directly to re-fit.
       resizeObserver.observe(panel);
+      const viewport = window.visualViewport;
+      viewport?.addEventListener('resize', scheduleUpdate);
+      viewport?.addEventListener('scroll', scheduleUpdate);
       window.addEventListener('resize', scheduleUpdate);
       window.addEventListener('scroll', scheduleUpdate, true);
       return () => {
         if (frame !== null) window.cancelAnimationFrame(frame);
         resizeObserver.disconnect();
+        viewport?.removeEventListener('resize', scheduleUpdate);
+        viewport?.removeEventListener('scroll', scheduleUpdate);
         window.removeEventListener('resize', scheduleUpdate);
         window.removeEventListener('scroll', scheduleUpdate, true);
       };
-    }, [searchMode, searchUiRef]);
+    }, [isMobile, searchMode, searchUiRef]);
 
     const renderComposerTagContent = (tag: WebShellComposerTag) => {
       const custom = renderComposerTag?.({
@@ -4358,6 +4333,39 @@ export const ChatEditor = memo(
       </div>
     );
 
+    const contextUsageRing = showToolbarAction('contextUsage') &&
+      (contextUsageAlwaysVisible ||
+        knownContextUsage ||
+        Boolean(contextUsageControls?.compressing)) && (
+        <ContextUsagePopover
+          key={sessionId}
+          tokenCount={tokenCount}
+          contextWindow={contextWindow}
+          known={contextUsageKnown}
+          controls={contextUsageControls}
+          onOpenDetails={onOpenContextUsage}
+          onShowSnapshot={contextRingHint ? onShowContextUsage : undefined}
+        >
+          <ContextUsageRingButton
+            className={styles.toolBtn}
+            pct={knownContextUsage ? (tokenCount / contextWindow) * 100 : 0}
+            known={knownContextUsage}
+            compressing={contextUsageControls?.compressing}
+            resultKind={contextUsageControls?.result?.kind}
+            onClick={(e) => e.stopPropagation()}
+            disabled={
+              !contextRingAction && !knownContextUsage && !contextUsageControls
+            }
+          />
+        </ContextUsagePopover>
+      );
+    const showSimpleContextUsageRing =
+      isSimple &&
+      !mobileVoiceActive &&
+      (Boolean(contextUsageControls?.compressing) ||
+        (knownContextUsage &&
+          isComposerCompressionHighWatermarkUsage(tokenCount, contextWindow)));
+
     const toolbarSecondary = (
       <>
         {ToolbarRight && (
@@ -4411,56 +4419,7 @@ export const ChatEditor = memo(
               </span>
             </button>
           )}
-        {showToolbarAction('contextUsage') &&
-          (contextUsageAlwaysVisible || knownContextUsage) && (
-            <ContextUsagePopover
-              key={sessionId}
-              tokenCount={tokenCount}
-              contextWindow={contextWindow}
-              known={contextUsageKnown}
-              controls={contextUsageControls}
-              onOpenDetails={onOpenContextUsage}
-              onShowSnapshot={contextRingHint ? onShowContextUsage : undefined}
-            >
-              <button
-                className={`${styles.toolBtn} ${styles.contextUsageBtn}`}
-                data-hide-during-mobile-voice
-                data-web-shell-context-usage
-                onClick={(e) => e.stopPropagation()}
-                disabled={
-                  !contextRingAction &&
-                  !knownContextUsage &&
-                  !contextUsageControls
-                }
-                aria-label={
-                  knownContextUsage
-                    ? t('status.contextUsed', {
-                        pct: ((tokenCount / contextWindow) * 100).toFixed(1),
-                      })
-                    : t('contextUsage.title')
-                }
-              >
-                <span className={styles.toolBtnIcon}>
-                  <ContextUsageRing
-                    pct={
-                      knownContextUsage ? (tokenCount / contextWindow) * 100 : 0
-                    }
-                  />
-                </span>
-                {knownContextUsage && (
-                  <span
-                    className={styles.contextUsagePercentage}
-                    data-level={getContextUsageLevel(
-                      (tokenCount / contextWindow) * 100,
-                    )}
-                    aria-hidden="true"
-                  >
-                    {((tokenCount / contextWindow) * 100).toFixed(1)}%
-                  </span>
-                )}
-              </button>
-            </ContextUsagePopover>
-          )}
+        {contextUsageRing}
         {!isMobile && showCommandAction && (
           <button
             type="button"
@@ -4650,6 +4609,7 @@ export const ChatEditor = memo(
                 </button>
               )}
             {!isSimple && toolbarSecondary}
+            {showSimpleContextUsageRing && contextUsageRing}
             {modeToggle}
             {showVoiceToolbarAction &&
               (LiveVoiceButtonComponent || VoiceButtonComponent) && (
@@ -5372,8 +5332,14 @@ export const ChatEditor = memo(
                     aria-label={t('composerMobile.history')}
                     title={t('composerMobile.history')}
                     data-web-shell-mobile-history
+                    aria-expanded={searchMode}
+                    onTouchStart={(event) => event.stopPropagation()}
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => core.searchState.openHistorySearch()}
+                    onClick={() =>
+                      searchMode
+                        ? closeSearch(true)
+                        : core.searchState.openHistorySearch()
+                    }
                   >
                     <HistoryIcon />
                   </button>
@@ -5487,6 +5453,18 @@ export const ChatEditor = memo(
                 </button>
               </div>
             )}
+            {!disabled &&
+              core.shellMode &&
+              !core.hasContent &&
+              (core.shellHistoryQuickItems?.length ?? 0) > 0 && (
+                <ShellHistoryQuickStrip
+                  commands={core.shellHistoryQuickItems ?? []}
+                  onSelect={(command) =>
+                    core.fillShellHistoryCommand?.(command)
+                  }
+                  t={t}
+                />
+              )}
             <div
               className={styles.inputRow}
               data-web-shell-simple-editing={simpleEditing || undefined}

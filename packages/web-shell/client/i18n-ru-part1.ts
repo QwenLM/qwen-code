@@ -684,6 +684,11 @@ export const RU_PART1: Record<
   'gitMode.worktreeDesc':
     'Создаёт изолированную копию при отправке первого сообщения',
   'gitMode.confirmBranch': 'Создать ветку',
+  'gitMode.worktreeBaseRefLabel': 'Базовая ссылка',
+  'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+  'gitMode.worktreeHint':
+    'Необязательно — без базовой ссылки используется текущий HEAD; без ветки — отдельный checkout',
+  'gitMode.confirmWorktree': 'Создать worktree',
   'gitMode.resetToCurrent': 'Сбросить на текущую ветку',
   'gitLog.title': 'История',
   'gitLog.subtitle': (v) =>
@@ -794,6 +799,9 @@ export const RU_PART1: Record<
   'sessionsOverview.bindPrFailed': 'Не удалось привязать PR',
   'sessionsOverview.bindPrUnavailable':
     'Эта рабочая область не является git-репозиторием, поэтому номер PR нельзя найти. Вставьте полный URL PR.',
+  'sessionsOverview.boundPrsLabel': 'Привязанные PR',
+  'sessionsOverview.unbindPrAction': (v) => `Убрать PR #${v?.number ?? ''}`,
+  'sessionsOverview.unbindPrFailed': 'Не удалось отвязать PR',
   'workspace.paneLabel': (v) => `Рабочая область: ${v?.name ?? ''}`,
   'about.auth': 'Аутентификация',
   'about.baseUrl': 'Base URL',

@@ -152,6 +152,7 @@ describe('ManagedChannelDriver', () => {
       log: (line) => logs.push(line),
       isRunning: () => true,
       persist: () => {},
+      logFreshStallReset: true,
     });
 
     await driver.resubmitPending(state);
@@ -250,6 +251,97 @@ describe('ManagedChannelDriver', () => {
     expect(sent).toEqual(['hi']);
     expect(receipts).toHaveLength(1);
     expect(receipts[0]?.outcome).toBe('accepted');
+    expect(state.outbound).toEqual([]);
+  });
+
+  it('supports custom settled-event recording with rollback, custom pending policy, and messageId-less outbound', async () => {
+    const dispatched: string[] = [];
+    let failPersist = true;
+    const logs: string[] = [];
+    const controlPlane = makeControlPlane({
+      claimDeliveries: vi.fn(async () => [
+        {
+          deliveryId: 'd-gh',
+          replyContext: { owner: 'o', repo: 'r', issueNumber: 1 },
+          segments: [{ ordinal: 0, segmentId: 's0', text: 'reply' }],
+        },
+      ]),
+    });
+    const state: ManagedLedgerState = {
+      version: 1,
+      generation: 1,
+      pending: [
+        { eventId: 'github:allowed', event: makeEvent('github:allowed') },
+        {
+          eventId: 'github:blocked',
+          event: { ...makeEvent('github:blocked'), chatId: 'denied/repo' },
+        },
+      ],
+      outbound: [],
+      recent: [],
+    };
+    const driver = new ManagedChannelDriver({
+      label: 'GitHub',
+      controlPlane,
+      policy: {
+        adapter: 'github',
+        senderPolicy: 'open',
+        allowedSenders: [],
+        dispatchMode: 'followup',
+      },
+      log: (line) => logs.push(line),
+      isRunning: () => true,
+      persist: () => {
+        if (failPersist) {
+          failPersist = false;
+          throw new Error('disk full');
+        }
+      },
+      itemNoun: 'comment',
+      isPendingAllowed: (event) => event.chatId !== 'denied/repo',
+      policyDropReason: 'the current sender policy or repo allowlist',
+      recordSettledEvent: (eventId) => {
+        const prev = [...dispatched];
+        dispatched.push(eventId);
+        return () => {
+          dispatched.length = 0;
+          dispatched.push(...prev);
+        };
+      },
+    });
+
+    // First resubmit: settle persist fails on github:allowed -> rolls back dispatched;
+    // github:blocked drops on custom policy and records into dispatched.
+    await driver.resubmitPending(state);
+    expect(dispatched).toEqual(['github:blocked']);
+    expect(state.pending.map((p) => p.eventId)).toEqual(['github:allowed']);
+    expect(
+      logs.some((l) =>
+        l.includes('refused by the current sender policy or repo allowlist'),
+      ),
+    ).toBe(true);
+
+    // Second resubmit: settles cleanly.
+    await driver.resubmitPending(state);
+    expect(dispatched).toEqual(['github:blocked', 'github:allowed']);
+    expect(state.pending).toEqual([]);
+
+    // Outbound without pre-assigned messageId does not inject an undefined key.
+    let observedOutboundKeys: string[] = [];
+    await driver.pullOutbox(state, {
+      resolveTarget: () => ({ ok: true, target: 'o/r#1' }),
+      prepareSegment: () => ({}),
+      sendSegment: async (_d, seg) => {
+        observedOutboundKeys = Object.keys(state.outbound[0] ?? {});
+        return {
+          outcome: 'accepted',
+          ordinal: seg.ordinal,
+          providerMessageId: '999',
+          acceptedAt: 300,
+        };
+      },
+    });
+    expect(observedOutboundKeys).toEqual(['deliveryId', 'ordinal']);
     expect(state.outbound).toEqual([]);
   });
 });
