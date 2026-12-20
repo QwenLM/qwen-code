@@ -414,3 +414,307 @@ describe('P2: ordinary re-subscription on shared mux does not disrupt sibling se
     },
   );
 });
+
+describe('P1: isolated per-timeout mux unavailability does not strip workspace selection from healthy buckets', () => {
+  it('keeps workspace-scoped mux routing on the healthy default bucket (and resets the failed 60s bucket) after a 60s mux connect TypeError + legacy 404', async () => {
+    const ownersBySession = new Map<string, string[]>([
+      ['primary', ['/work/primary']],
+      ['sec-live', ['/work/secondary']],
+    ]);
+
+    const muxStreams = new Map<string, ControlledBody>();
+    let muxGetAttempts = 0;
+    let dropSecondMuxGet = true;
+    const legacyCalls: string[] = [];
+    const muxPosts: Array<{
+      streamId: string;
+      sessionId: string;
+      workspace?: string;
+      subId: string;
+    }> = [];
+
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/events/multiplex')) {
+        muxGetAttempts += 1;
+        // Simulate step 2: the second mux GET (for the 60_000ms bucket) drops with TypeError.
+        if (dropSecondMuxGet && muxGetAttempts === 2) {
+          dropSecondMuxGet = false;
+          throw new TypeError('simulated second mux GET disconnect');
+        }
+        const id = `00000000-0000-4000-8000-00000000020${muxGetAttempts}`;
+        const body = createControlledBody();
+        muxStreams.set(id, body);
+        return sseResponse(body.body, {
+          'X-Qwen-Sse-Stream-Id': id,
+          'X-Qwen-Mux-Stream-Token': `tok-${muxGetAttempts}`,
+        });
+      }
+      const postMatch = url.match(
+        /\/events\/multiplex\/([^/]+)\/subscriptions$/,
+      );
+      if (postMatch && init?.method === 'POST') {
+        const streamId = decodeURIComponent(postMatch[1]!);
+        const payload = JSON.parse(String(init.body)) as {
+          sessionId: string;
+          subscriptionId: string;
+          workspace?: string;
+        };
+        muxPosts.push({
+          streamId,
+          sessionId: payload.sessionId,
+          workspace: payload.workspace,
+          subId: payload.subscriptionId,
+        });
+        const owners = ownersBySession.get(payload.sessionId) ?? [];
+        if (payload.workspace && !owners.includes(payload.workspace)) {
+          return Response.json({ code: 'session_not_found' }, { status: 404 });
+        }
+        if (owners.length === 0) {
+          return Response.json({ code: 'session_not_found' }, { status: 404 });
+        }
+        return Response.json({ ok: true, eventEpoch: 'ep-1' });
+      }
+      if (url.includes('/subscriptions/') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      const legacyMatch = url.match(/\/session\/([^/]+)\/events/);
+      if (legacyMatch) {
+        const sid = decodeURIComponent(legacyMatch[1]!);
+        legacyCalls.push(sid);
+        const owners = ownersBySession.get(sid) ?? [];
+        if (owners.length === 0) {
+          return Response.json({ code: 'session_not_found' }, { status: 404 });
+        }
+        const body = createControlledBody();
+        queueMicrotask(() => {
+          body.push(
+            `id: 99\ndata: ${JSON.stringify({
+              v: 1,
+              id: 99,
+              type: 'session_ready',
+              ts: 1,
+              sessionId: sid,
+              data: { leakedFrom: owners[0] },
+            })}\n\n`,
+          );
+        });
+        return sseResponse(body.body);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      fetchFn,
+    );
+    transport.setMultiplexEnabled(true);
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon.local',
+      token: 'secret',
+      transport,
+    });
+
+    // Step 1: Keep a default-timeout secondary subscription active, and confirm
+    // subscribing to primary-only `primary` with workspace=/work/secondary returns 404.
+    const liveCtrl = new AbortController();
+    let liveReady!: () => void;
+    const liveReadyP = new Promise<void>((r) => (liveReady = r));
+    const liveEvents: number[] = [];
+    const liveSession = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'sec-live', workspaceCwd: '/work/secondary' },
+    });
+    const runLive = (async () => {
+      for await (const ev of liveSession.events({
+        signal: liveCtrl.signal,
+        onEventStreamReady: () => liveReady(),
+      })) {
+        if (ev.id !== undefined) liveEvents.push(ev.id);
+      }
+    })();
+    await liveReadyP;
+
+    const primaryProbe1 = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'primary', workspaceCwd: '/work/secondary' },
+    });
+    let err1: unknown;
+    try {
+      for await (const _ of primaryProbe1.events()) {
+        /* empty */
+      }
+    } catch (e) {
+      err1 = e;
+    }
+    expect(err1).toBeInstanceOf(DaemonHttpError);
+    expect((err1 as DaemonHttpError).status).toBe(404);
+    expect(legacyCalls).toEqual([]);
+
+    // Step 2: Subscribe to a missing session with sseReadIdleTimeoutMs=60_000;
+    // the second mux GET throws TypeError and the legacy fallback returns 404.
+    const missing60k = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'missing', workspaceCwd: '/work/secondary' },
+    });
+    let err2: unknown;
+    try {
+      for await (const _ of missing60k.events({
+        sseReadIdleTimeoutMs: 60_000,
+      })) {
+        /* empty */
+      }
+    } catch (e) {
+      err2 = e;
+    }
+    expect(err2).toBeInstanceOf(DaemonHttpError);
+    expect((err2 as DaemonHttpError).status).toBe(404);
+    expect(legacyCalls).toEqual(['missing']);
+
+    // Step 3: Retry `primary` on the default timeout — must STILL use the healthy
+    // default mux with workspace=/work/secondary and return 404 (never hit legacy GET
+    // or receive primary's events).
+    const primaryProbe2 = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'primary', workspaceCwd: '/work/secondary' },
+    });
+    const leakedEvents: DaemonEvent[] = [];
+    let err3: unknown;
+    const probe3Ctrl = new AbortController();
+    try {
+      for await (const ev of primaryProbe2.events({
+        signal: probe3Ctrl.signal,
+      })) {
+        leakedEvents.push(ev);
+        probe3Ctrl.abort();
+      }
+    } catch (e) {
+      err3 = e;
+    }
+    expect(leakedEvents).toEqual([]);
+    expect(err3).toBeInstanceOf(DaemonHttpError);
+    expect((err3 as DaemonHttpError).status).toBe(404);
+    expect(legacyCalls).toEqual(['missing']);
+    expect(muxPosts.at(-1)).toMatchObject({
+      sessionId: 'primary',
+      workspace: '/work/secondary',
+    });
+
+    // Original healthy default mux still delivers secondary events.
+    const livePost = muxPosts.find((p) => p.sessionId === 'sec-live')!;
+    muxStreams.get(livePost.streamId)!.push(
+      `event: mux_event\ndata: ${JSON.stringify({
+        v: 1,
+        type: 'mux_event',
+        subscriptionId: livePost.subId,
+        event: {
+          v: 1,
+          id: 7,
+          type: 'turn_complete',
+          ts: 2,
+          sessionId: 'sec-live',
+          data: {},
+        },
+      })}\n\n`,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    expect(liveEvents).toEqual([7]);
+
+    // Step 4: Retrying `primary` on the previously degraded 60_000ms bucket also
+    // recovers mux routing with workspace=/work/secondary -> 404 instead of leaking.
+    const primaryProbe60k = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'primary', workspaceCwd: '/work/secondary' },
+    });
+    let err4: unknown;
+    const probe4Ctrl = new AbortController();
+    try {
+      for await (const _ of primaryProbe60k.events({
+        signal: probe4Ctrl.signal,
+        sseReadIdleTimeoutMs: 60_000,
+      })) {
+        probe4Ctrl.abort();
+      }
+    } catch (e) {
+      err4 = e;
+    }
+    expect(err4).toBeInstanceOf(DaemonHttpError);
+    expect((err4 as DaemonHttpError).status).toBe(404);
+    expect(legacyCalls).toEqual(['missing']);
+
+    liveCtrl.abort();
+    await runLive;
+    client.dispose();
+  });
+
+  it('releases temporary mux unavailability even when fallback throws SseFramingError (non-SSE proxy page)', async () => {
+    let muxAttempts = 0;
+    let legacyCalls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/events/multiplex')) {
+        muxAttempts += 1;
+        if (muxAttempts === 1) throw new TypeError('transient proxy reset');
+        const body = createControlledBody();
+        return sseResponse(body.body, {
+          'X-Qwen-Sse-Stream-Id': '00000000-0000-4000-8000-000000000301',
+          'X-Qwen-Mux-Stream-Token': 'tok-ok',
+        });
+      }
+      if (url.includes('/subscriptions') && init?.method === 'POST') {
+        return Response.json({ code: 'session_not_found' }, { status: 404 });
+      }
+      if (url.includes('/session/')) {
+        legacyCalls += 1;
+        return new Response('<html>502 maintenance</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      fetchFn,
+    );
+    transport.setMultiplexEnabled(true);
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon.local',
+      token: 'secret',
+      transport,
+    });
+    const session = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'primary', workspaceCwd: '/work/secondary' },
+    });
+
+    await expect(
+      (async () => {
+        for await (const _ of session.events({
+          sseReadIdleTimeoutMs: 60_000,
+        })) {
+          /* empty */
+        }
+      })(),
+    ).rejects.toThrow(/expected text\/event-stream/i);
+    expect(legacyCalls).toBe(1);
+
+    // Next attempt on the same 60_000ms bucket must retry mux (not stay stuck on legacy).
+    let secondErr: unknown;
+    try {
+      for await (const _ of session.events({ sseReadIdleTimeoutMs: 60_000 })) {
+        /* empty */
+      }
+    } catch (e) {
+      secondErr = e;
+    }
+    expect(secondErr).toBeInstanceOf(DaemonHttpError);
+    expect((secondErr as DaemonHttpError).status).toBe(404);
+    expect(muxAttempts).toBe(2);
+    expect(legacyCalls).toBe(1);
+    client.dispose();
+  });
+});
