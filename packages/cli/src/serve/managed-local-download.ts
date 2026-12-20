@@ -315,12 +315,12 @@ export async function installManagedLocalRuntime(
     }
     if (hasIntegrity) {
       throw new Error(
-        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory}: downloaded artifacts failed verification (${details}). Retry later or upgrade to a newer CLI release (for source checkouts, set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally verified runtime directory or run \`npm run dev:managed-local\`).`,
+        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory}: downloaded artifacts failed verification (${details}). Retry later or upgrade to a newer CLI release. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally verified runtime directory, or run \`npm run dev:managed-local\` from a source checkout.`,
       );
     }
     if (allUnpublished) {
       throw new Error(
-        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory}: release artifacts for v${version} are not published yet on the download mirrors (${details}). Retry shortly or upgrade to a newer CLI release (for source checkouts, set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally packaged runtime directory or run \`npm run dev:managed-local\`).`,
+        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory}: release artifacts for v${version} are not published yet on the download mirrors (${details}). Retry shortly or upgrade to a newer CLI release. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally packaged runtime directory, or run \`npm run dev:managed-local\` from a source checkout.`,
       );
     }
     if (allNetwork) {
@@ -335,7 +335,7 @@ export async function installManagedLocalRuntime(
     }
     if (hasNotPublished && hasNetwork) {
       throw new Error(
-        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory}: the release artifact for v${version} was not found on one mirror and another failed with a network error (${details}). Check your network and retry, or upgrade to a newer CLI release if v${version} has no published Managed runtime artifacts (for source checkouts, set QWEN_MANAGED_LOCAL_RUNTIME_DIR or run \`npm run dev:managed-local\`).`,
+        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory}: the release artifact for v${version} was not found on one mirror and another failed with a network error (${details}). Check your network and retry, or upgrade to a newer CLI release if v${version} has no published Managed runtime artifacts. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally packaged runtime directory, or run \`npm run dev:managed-local\` from a source checkout.`,
       );
     }
     throw new Error(
