@@ -46,6 +46,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_RU } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_RU } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_RU } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_RU } from './components/dialogs/workspace-prs-s4-messages.js';
+import { PR_PANEL_MESSAGES_RU } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_RU } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_RU } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_RU } from './components/managed/managed-local-ops-messages.js';
@@ -122,6 +123,7 @@ export const RU: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_RU,
   ...WORKSPACE_PRS_S3_MESSAGES_RU,
   ...WORKSPACE_PRS_S4_MESSAGES_RU,
+  ...PR_PANEL_MESSAGES_RU,
   ...WATCH_FLEET_MESSAGES_RU,
   ...WATCH_FIX_CHECK_MESSAGES_RU,
   ...MANAGED_LOCAL_OPS_MESSAGES_RU,

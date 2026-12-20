@@ -106,12 +106,10 @@ import {
 import { ManagedStatusEmbeddedEntry } from './status/ManagedStatusLauncher';
 import {
   planManagedSessionListFetch,
-  syncManagedSessionSummary,
-  type ManagedSessionListScope,
-} from './ManagedStandaloneSearchResults';
-import {
   replaceManagedSessionCatalog,
+  syncManagedSessionSummary,
   useManagedSidebarBridge,
+  type ManagedSessionListScope,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
 } from './managed-sidebar-bridge';
