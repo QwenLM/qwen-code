@@ -232,6 +232,54 @@ test.describe('table readability, numeric typography, and touch double-tap', () 
     await expect(shell).not.toContainText('Average ');
   });
 
+  test('keeps the fullscreen scroll position when remeasuring expanded text', async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const rows = Array.from(
+      { length: 60 },
+      (_, index) =>
+        `| ${index + 1} | ${LONG_DESCRIPTION.replaceAll('\n', ' ').repeat(3)} |`,
+    );
+    await openTableSession(
+      page,
+      testInfo,
+      [
+        '## Tall table',
+        '',
+        '| ID | Description |',
+        '| --- | --- |',
+        ...rows,
+      ].join('\n'),
+      'Tall table',
+    );
+
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Fullscreen' });
+    const scroller = dialog.getByRole('table').locator('..');
+    await expect(
+      dialog.getByRole('button', { name: 'Collapse text' }),
+    ).toBeVisible();
+    const search = dialog.getByRole('textbox', { name: 'Search table' });
+    await search.focus();
+    const before = await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      return { top: element.scrollTop, height: element.scrollHeight };
+    });
+    expect(before.top).toBeGreaterThan(1000);
+
+    // Filtering remeasures the text while keeping the same rows and geometry.
+    await search.fill('Root cause:');
+    await expect(search).toHaveValue('Root cause:');
+    await expect(dialog.getByRole('row')).toHaveCount(rows.length + 1);
+    expect(
+      await scroller.evaluate((element) => ({
+        top: element.scrollTop,
+        height: element.scrollHeight,
+      })),
+    ).toEqual(before);
+  });
+
   test('renders cell details dialog with regular weight, column title, and responsive height on desktop', async ({
     page,
   }, testInfo) => {

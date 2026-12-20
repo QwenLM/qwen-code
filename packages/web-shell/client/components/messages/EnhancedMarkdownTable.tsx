@@ -3249,6 +3249,8 @@ export function EnhancedTable({
     let layoutAvailable = false;
     // Measure the same clamp in both modes before the browser paints.
     const probeClamp = longTextExpandedRef.current;
+    const scrollTop = probeClamp ? scroller.scrollTop : 0;
+    const scrollLeft = probeClamp ? scroller.scrollLeft : 0;
     if (probeClamp) scroller.classList.add(styles.measureClampedCells);
     try {
       for (const node of nodes) {
@@ -3259,7 +3261,19 @@ export function EnhancedTable({
         }
       }
     } finally {
-      if (probeClamp) scroller.classList.remove(styles.measureClampedCells);
+      if (probeClamp) {
+        scroller.classList.remove(styles.measureClampedCells);
+        // The temporary shorter table can clamp the scroller's position.
+        if (
+          scroller.scrollTop !== scrollTop ||
+          scroller.scrollLeft !== scrollLeft
+        )
+          scroller.scrollTo({
+            top: scrollTop,
+            left: scrollLeft,
+            behavior: 'instant',
+          });
+      }
     }
     setHasLayoutAvailable((current) =>
       current === layoutAvailable ? current : layoutAvailable,
@@ -3750,6 +3764,7 @@ export function EnhancedTable({
     density,
     detailColumns,
     detailRowKey,
+    filteredRows,
     fullscreen,
     isLandscapeRotated,
     longTextExpanded,
@@ -3757,7 +3772,6 @@ export function EnhancedTable({
     orderedVisibleColumnIndexes,
     resizingColumn,
     shell,
-    visibleRows,
   ]);
   const hasLongText =
     hasMeasuredOverflow || (hasStaticLongText && !hasLayoutAvailable);
