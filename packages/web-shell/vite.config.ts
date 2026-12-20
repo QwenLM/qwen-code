@@ -1,6 +1,7 @@
 import { pierreResources } from './pierre-build';
 import { webShellThemes } from './theme-build';
 import { exceljsBrowser } from './exceljs-build';
+import { staticCompression } from './static-compression-build';
 import { createConnection } from 'node:net';
 import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
@@ -252,6 +253,7 @@ export default defineConfig(({ command }) => ({
       configureServer: configureDevelopmentMiddleware,
       configurePreviewServer: configureDevelopmentMiddleware,
     },
+    ...(command === 'build' ? [staticCompression()] : []),
   ],
   worker: {
     plugins: () => [exceljsBrowser()],

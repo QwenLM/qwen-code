@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import * as path from 'node:path';
-import { readFile } from 'node:fs/promises';
-import express from 'express';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib';
 import type { Application, NextFunction, Request, Response } from 'express';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { isServeDebugMode } from './debug-mode.js';
@@ -16,6 +18,327 @@ import {
   WEB_SHELL_PAGE_PATHS,
 } from './web-shell-preauth.js';
 export { resolveWebShellDir } from './web-shell-resolver.js';
+
+export type StaticContentEncoding = 'br' | 'gzip';
+
+const brotliCompressAsync = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
+
+const STATIC_ENCODINGS: readonly StaticContentEncoding[] = ['br', 'gzip'];
+const ENCODING_FILE_SUFFIX: Record<StaticContentEncoding, string> = {
+  br: '.br',
+  gzip: '.gz',
+};
+const NEGOTIABLE_STATIC_EXTENSIONS = new Set([
+  '.js',
+  '.mjs',
+  '.css',
+  '.html',
+  '.svg',
+  '.json',
+  '.webmanifest',
+  '.wasm',
+]);
+const MANAGED_INDEX_COMPRESS_MIN_BYTES = 1024;
+const QVALUE_RE = /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/u;
+
+/**
+ * Parse an RFC 9110 §12.5.3 `Accept-Encoding` header and return acceptable
+ * pre-compressed static encodings ordered by preference (`q` descending,
+ * `br` before `gzip` on ties). Rejects `q=0` (including `q=0.0` / `q="0"`),
+ * respects explicit `identity` preferences over lower-weighted encodings, and
+ * honors `*` wildcards without overriding explicit `q=0` rejections.
+ */
+export function preferredStaticEncodings(
+  headerValue: unknown,
+): StaticContentEncoding[] {
+  const raw = Array.isArray(headerValue)
+    ? headerValue.filter((v): v is string => typeof v === 'string').join(',')
+    : headerValue;
+  if (typeof raw !== 'string' || raw.length === 0) return [];
+
+  const weights = new Map<string, number>();
+  const rejected = new Set<string>();
+
+  for (const rawToken of raw.split(',')) {
+    const parts = rawToken.trim().split(';');
+    const coding = parts[0]?.trim().toLowerCase();
+    if (!coding) continue;
+
+    let q = 1;
+    let hasQ = false;
+    let valid = true;
+    for (const param of parts.slice(1)) {
+      const trimmed = param.trim();
+      if (!trimmed) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq === -1) continue;
+      const key = trimmed.slice(0, eq).trim().toLowerCase();
+      if (key !== 'q') continue;
+      if (hasQ) {
+        valid = false;
+        break;
+      }
+      hasQ = true;
+      const value = trimmed
+        .slice(eq + 1)
+        .trim()
+        .replace(/^"|"$/g, '');
+      if (!QVALUE_RE.test(value)) {
+        valid = false;
+        break;
+      }
+      q = Number.parseFloat(value);
+    }
+    if (!valid) continue;
+
+    if (q === 0) {
+      rejected.add(coding);
+      weights.delete(coding);
+    } else if (!rejected.has(coding)) {
+      const prev = weights.get(coding) ?? 0;
+      if (q > prev) weights.set(coding, q);
+    }
+  }
+
+  const wildcardWeight = rejected.has('*') ? 0 : (weights.get('*') ?? 0);
+  const explicitIdentityWeight = rejected.has('identity')
+    ? 0
+    : (weights.get('identity') ?? 0);
+
+  const candidates: Array<{ encoding: StaticContentEncoding; weight: number }> =
+    [];
+  for (const encoding of STATIC_ENCODINGS) {
+    let weight = 0;
+    if (rejected.has(encoding)) {
+      weight = 0;
+    } else if (weights.has(encoding)) {
+      weight = weights.get(encoding) ?? 0;
+    } else {
+      weight = wildcardWeight;
+    }
+    if (weight > 0 && weight >= explicitIdentityWeight) {
+      candidates.push({ encoding, weight });
+    }
+  }
+
+  candidates.sort((a, b) => b.weight - a.weight);
+  return candidates.map((entry) => entry.encoding);
+}
+
+function isPathInside(rootDir: string, targetPath: string): boolean {
+  const rel = path.relative(rootDir, targetPath);
+  return (
+    rel.length > 0 &&
+    rel !== '..' &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(rel)
+  );
+}
+
+function buildEncodedEtag(
+  size: number,
+  mtimeMs: number,
+  encoding: StaticContentEncoding,
+): string {
+  return `W/"${size.toString(16)}-${Math.trunc(mtimeMs).toString(16)}-${encoding}"`;
+}
+
+function resolveAssetRelativePath(reqPath: string): string | undefined {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(reqPath);
+  } catch {
+    return undefined;
+  }
+  if (!decoded || decoded.includes('\0') || decoded.includes('\\')) {
+    return undefined;
+  }
+  if (decoded.endsWith('/')) return undefined;
+  const trimmed = decoded.replace(/^\/+/u, '');
+  if (!trimmed) return undefined;
+  const segments = trimmed.split('/');
+  for (const segment of segments) {
+    if (
+      segment.length === 0 ||
+      segment === '.' ||
+      segment === '..' ||
+      segment.startsWith('.')
+    ) {
+      return undefined;
+    }
+  }
+  if (/\.(?:br|gz)$/iu.test(trimmed)) return undefined;
+  return path.join(...segments);
+}
+
+interface CompanionFile {
+  encoding: StaticContentEncoding;
+  filePath: string;
+  size: number;
+  mtimeMs: number;
+}
+
+async function resolveCompanionFile(
+  realRoot: string,
+  rawPath: string,
+  encodings: readonly StaticContentEncoding[],
+): Promise<CompanionFile | undefined> {
+  for (const encoding of encodings) {
+    const companionPath = `${rawPath}${ENCODING_FILE_SUFFIX[encoding]}`;
+    try {
+      const entry = await lstat(companionPath);
+      if (entry.isSymbolicLink() || !entry.isFile()) continue;
+      const realCompanion = await realpath(companionPath);
+      if (!isPathInside(realRoot, realCompanion)) continue;
+      return {
+        encoding,
+        filePath: companionPath,
+        size: entry.size,
+        mtimeMs: entry.mtime.getTime(),
+      };
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+type SendFileError = Error & { status?: number; code?: string };
+
+interface NegotiatedStaticFileOptions {
+  rootDir: string;
+  filePath: string;
+  allowNegotiation: boolean;
+  beforeSend?: () => void;
+  onNotFound?: () => void;
+  onSendError: (err: SendFileError) => void;
+}
+
+async function sendNegotiatedStaticFile(
+  req: Request,
+  res: Response,
+  options: NegotiatedStaticFileOptions,
+): Promise<void> {
+  let realRoot: string;
+  let realRaw: string;
+  try {
+    realRoot = await realpath(options.rootDir);
+    const rawStat = await stat(options.filePath);
+    if (!rawStat.isFile()) {
+      if (options.onNotFound) {
+        options.onNotFound();
+        return;
+      }
+      res.sendFile(
+        options.filePath,
+        { cacheControl: false, dotfiles: 'allow' },
+        (err) => {
+          if (err) options.onSendError(err as SendFileError);
+        },
+      );
+      return;
+    }
+    realRaw = await realpath(options.filePath);
+  } catch (error) {
+    const err = error as SendFileError;
+    if (
+      options.onNotFound &&
+      (err.code === 'ENOENT' || err.code === 'ENOTDIR')
+    ) {
+      options.onNotFound();
+      return;
+    }
+    res.sendFile(
+      options.filePath,
+      { cacheControl: false, dotfiles: 'allow' },
+      (sendErr) => {
+        if (sendErr) options.onSendError(sendErr as SendFileError);
+      },
+    );
+    return;
+  }
+
+  if (!isPathInside(realRoot, realRaw)) {
+    if (options.onNotFound) {
+      options.onNotFound();
+    } else if (!res.headersSent) {
+      res.status(404).type('text/plain').send('Not found');
+    }
+    return;
+  }
+
+  if (res.headersSent || res.writableEnded) return;
+  options.beforeSend?.();
+  if (options.allowNegotiation) {
+    res.vary('Accept-Encoding');
+  }
+
+  if (options.allowNegotiation && req.headers.range === undefined) {
+    const encodings = preferredStaticEncodings(req.headers['accept-encoding']);
+    if (encodings.length > 0) {
+      const companion = await resolveCompanionFile(
+        realRoot,
+        options.filePath,
+        encodings,
+      );
+      if (res.headersSent || res.writableEnded) return;
+      if (companion) {
+        if (!res.getHeader('Content-Type')) {
+          res.type(path.extname(options.filePath));
+        }
+        res.setHeader('Content-Encoding', companion.encoding);
+        res.setHeader(
+          'ETag',
+          buildEncodedEtag(
+            companion.size,
+            companion.mtimeMs,
+            companion.encoding,
+          ),
+        );
+        res.sendFile(
+          companion.filePath,
+          {
+            cacheControl: false,
+            dotfiles: 'allow',
+            acceptRanges: false,
+            etag: false,
+          },
+          (err) => {
+            if (!err) return;
+            const sendErr = err as SendFileError;
+            if (!res.headersSent) {
+              res.removeHeader('Content-Encoding');
+              res.removeHeader('ETag');
+              if (sendErr.code === 'ENOENT') {
+                res.sendFile(
+                  options.filePath,
+                  { cacheControl: false, dotfiles: 'allow' },
+                  (fallbackErr) => {
+                    if (fallbackErr) {
+                      options.onSendError(fallbackErr as SendFileError);
+                    }
+                  },
+                );
+                return;
+              }
+            }
+            options.onSendError(sendErr);
+          },
+        );
+        return;
+      }
+    }
+  }
+
+  res.sendFile(
+    options.filePath,
+    { cacheControl: false, dotfiles: 'allow' },
+    (err) => {
+      if (err) options.onSendError(err as SendFileError);
+    },
+  );
+}
 
 /**
  * Content-Security-Policy for the Web Shell HTML shell.
@@ -164,6 +487,44 @@ export {
   isPreAuthWebShellRequest,
 } from './web-shell-preauth.js';
 
+interface ManagedIndexCache {
+  sourceHtml: string;
+  identity: Buffer;
+  br?: Buffer;
+  gzip?: Buffer;
+  etagBase: string;
+}
+
+async function buildManagedIndexCache(
+  sourceHtml: string,
+): Promise<ManagedIndexCache> {
+  const injected = sourceHtml.replace(
+    /<\/head>/iu,
+    '<meta name="qwen-managed-app" content="true"></head>',
+  );
+  const identity = Buffer.from(injected, 'utf8');
+  const etagBase = createHash('sha256')
+    .update(identity)
+    .digest('base64url')
+    .slice(0, 16);
+  const cache: ManagedIndexCache = { sourceHtml, identity, etagBase };
+  if (identity.byteLength >= MANAGED_INDEX_COMPRESS_MIN_BYTES) {
+    const [br, gz] = await Promise.all([
+      brotliCompressAsync(identity, {
+        params: {
+          [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+          [zlibConstants.BROTLI_PARAM_QUALITY]: 6,
+          [zlibConstants.BROTLI_PARAM_SIZE_HINT]: identity.byteLength,
+        },
+      }),
+      gzipAsync(identity, { level: zlibConstants.Z_BEST_COMPRESSION }),
+    ]);
+    if (br.byteLength < identity.byteLength) cache.br = br;
+    if (gz.byteLength < identity.byteLength) cache.gzip = gz;
+  }
+  return cache;
+}
+
 /**
  * Build the `index.html` responder for a Web Shell dir. Sets the security
  * headers + a no-cache policy (a redeploy changes the hashed asset names
@@ -177,6 +538,8 @@ function createSendIndex(
   managedApp = false,
 ): (req: Request, res: Response) => void {
   const indexPath = path.join(webShellDir, 'index.html');
+  let managedCache: ManagedIndexCache | undefined;
+
   return (req: Request, res: Response): void => {
     const csp = buildWebShellCsp(frameAncestors, [
       ...(!managedApp
@@ -215,15 +578,45 @@ function createSendIndex(
     }
     if (managedApp) {
       void readFile(indexPath, 'utf8')
-        .then((html) => {
-          res
-            .type('html')
-            .send(
-              html.replace(
-                /<\/head>/iu,
-                '<meta name="qwen-managed-app" content="true"></head>',
-              ),
-            );
+        .then(async (html) => {
+          const entry =
+            managedCache && managedCache.sourceHtml === html
+              ? managedCache
+              : await buildManagedIndexCache(html);
+          managedCache = entry;
+          if (res.headersSent || res.writableEnded) return;
+
+          res.vary('Accept-Encoding');
+          let encoding: StaticContentEncoding | undefined;
+          let payload = entry.identity;
+          for (const candidate of preferredStaticEncodings(
+            req.headers['accept-encoding'],
+          )) {
+            const compressed = candidate === 'br' ? entry.br : entry.gzip;
+            if (compressed) {
+              encoding = candidate;
+              payload = compressed;
+              break;
+            }
+          }
+          const etag = encoding
+            ? `W/"${entry.etagBase}-${encoding}"`
+            : `W/"${entry.etagBase}"`;
+          res.setHeader('ETag', etag);
+          if (req.fresh) {
+            res.status(304).end();
+            return;
+          }
+          res.type('html');
+          if (encoding) {
+            res.setHeader('Content-Encoding', encoding);
+          }
+          res.setHeader('Content-Length', String(payload.byteLength));
+          if (req.method === 'HEAD') {
+            res.end();
+            return;
+          }
+          res.end(payload);
         })
         .catch(() => {
           if (!res.headersSent) {
@@ -234,32 +627,32 @@ function createSendIndex(
         });
       return;
     }
-    // `dotfiles: 'allow'` is required because the resolved path may pass
-    // through a dotfile directory (e.g. ~/.nvm/.../web-shell/index.html).
-    // The `send` library defaults to 'ignore' which returns a 404 for any
-    // path containing a segment starting with '.', breaking users who
-    // installed qwen via nvm.
-    res.sendFile(
-      indexPath,
-      { cacheControl: false, dotfiles: 'allow' },
-      (err) => {
-        if (!err) return;
-        // Log filesystem failures so an operator can see why the shell stopped
-        // loading (EACCES/ESTALE on a network mount, a permissions change, or
-        // a partial deploy).
-        writeStderrLine(
-          `qwen serve: Web Shell index send failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        if (!res.headersSent) {
-          res.status(500).type('text/plain').send('Failed to load Web Shell');
-        } else {
-          // Failed mid-stream (truncated/corrupt index.html): end the
-          // half-written response instead of leaving the client on a 200 with a
-          // partial body.
-          res.end();
-        }
-      },
-    );
+
+    const onIndexSendError = (err: SendFileError): void => {
+      // Log filesystem failures so an operator can see why the shell stopped
+      // loading (EACCES/ESTALE on a network mount, a permissions change, or
+      // a partial deploy).
+      writeStderrLine(
+        `qwen serve: Web Shell index send failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      if (!res.headersSent) {
+        res.status(500).type('text/plain').send('Failed to load Web Shell');
+      } else {
+        // Failed mid-stream (truncated/corrupt index.html): end the
+        // half-written response instead of leaving the client on a 200 with a
+        // partial body.
+        res.end();
+      }
+    };
+
+    void sendNegotiatedStaticFile(req, res, {
+      rootDir: webShellDir,
+      filePath: indexPath,
+      allowNegotiation: true,
+      onSendError: onIndexSendError,
+    }).catch((err: unknown) => {
+      onIndexSendError(err instanceof Error ? err : new Error(String(err)));
+    });
   };
 }
 
@@ -300,24 +693,63 @@ export function mountWebShellAssets(
     desktopRelayEnabled,
     managedApp,
   );
-  app.use(
-    '/assets',
-    express.static(path.join(webShellDir, 'assets'), {
-      index: false,
-      maxAge: 0,
-      setHeaders(res, filePath) {
-        const fileName = path.basename(filePath);
-        // Vite content hashes are the only safe basis for immutable caching.
-        // Future unhashed assets therefore revalidate by default instead of
-        // silently inheriting a one-year lifetime.
-        const contentAddressed = /-[a-zA-Z0-9_-]{8,}\.[^.]+$/u.test(fileName);
+  const assetsDir = path.resolve(webShellDir, 'assets');
+  app.use('/assets', (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      next();
+      return;
+    }
+    const relPath = resolveAssetRelativePath(req.path);
+    if (!relPath) {
+      next();
+      return;
+    }
+    const filePath = path.resolve(assetsDir, relPath);
+    if (!isPathInside(assetsDir, filePath)) {
+      next();
+      return;
+    }
+    const fileName = path.basename(filePath);
+    // Vite content hashes are the only safe basis for immutable caching.
+    // Future unhashed assets therefore revalidate by default instead of
+    // silently inheriting a one-year lifetime.
+    const contentAddressed = /-[a-zA-Z0-9_-]{8,}\.[^.]+$/u.test(fileName);
+    const allowNegotiation = NEGOTIABLE_STATIC_EXTENSIONS.has(
+      path.extname(fileName).toLowerCase(),
+    );
+    const onAssetError = (err: SendFileError): void => {
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      res.removeHeader('Cache-Control');
+      if (err.status === 404 || err.code === 'ENOENT') {
+        next();
+        return;
+      }
+      writeStderrLine(
+        `qwen serve: Web Shell asset send failed (${req.originalUrl}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+      res.status(500).type('text/plain').send('Failed to load Web Shell asset');
+    };
+    void sendNegotiatedStaticFile(req, res, {
+      rootDir: assetsDir,
+      filePath,
+      allowNegotiation,
+      beforeSend: () => {
         res.setHeader(
           'Cache-Control',
           contentAddressed ? 'public, max-age=31536000, immutable' : 'no-cache',
         );
       },
-    }),
-  );
+      onNotFound: () => {
+        next();
+      },
+      onSendError: onAssetError,
+    }).catch((err: unknown) => {
+      onAssetError(err instanceof Error ? err : new Error(String(err)));
+    });
+  });
   // A request still under /assets here is a missing chunk (e.g. a stale hashed
   // name after a redeploy) — return a clean 404 rather than letting it reach
   // the SPA fallback, which would answer a browser nav to /assets/<anything>
@@ -350,35 +782,39 @@ export function mountWebShellAssets(
     contentType,
     serviceWorkerAllowed,
   } of WEB_SHELL_PWA_ASSETS) {
-    app.get(route, (_req: Request, res: Response) => {
+    const assetPath = path.join(webShellDir, route.slice(1));
+    app.get(route, (req: Request, res: Response) => {
       res
         .set('Content-Type', contentType)
         .set('Cache-Control', 'no-cache')
         .set('X-Content-Type-Options', 'nosniff');
       if (serviceWorkerAllowed) res.set('Service-Worker-Allowed', '/');
-      res.sendFile(
-        path.join(webShellDir, route.slice(1)),
-        { cacheControl: false, dotfiles: 'allow' },
-        (err) => {
-          if (!err) return;
-          if (res.headersSent) {
-            res.end();
-            return;
-          }
-          const status = 'status' in err && err.status === 404 ? 404 : 500;
-          if (status === 500) {
-            writeStderrLine(
-              `qwen serve: Web Shell asset send failed (${route}): ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-          res
-            .status(status)
-            .type('text/plain')
-            .send(
-              status === 404 ? 'Not found' : 'Failed to load Web Shell asset',
-            );
-        },
-      );
+      const onPwaError = (err: SendFileError): void => {
+        if (res.headersSent) {
+          res.end();
+          return;
+        }
+        const status = err.status === 404 || err.code === 'ENOENT' ? 404 : 500;
+        if (status === 500) {
+          writeStderrLine(
+            `qwen serve: Web Shell asset send failed (${route}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        res
+          .status(status)
+          .type('text/plain')
+          .send(
+            status === 404 ? 'Not found' : 'Failed to load Web Shell asset',
+          );
+      };
+      void sendNegotiatedStaticFile(req, res, {
+        rootDir: webShellDir,
+        filePath: assetPath,
+        allowNegotiation: true,
+        onSendError: onPwaError,
+      }).catch((err: unknown) => {
+        onPwaError(err instanceof Error ? err : new Error(String(err)));
+      });
     });
   }
 }

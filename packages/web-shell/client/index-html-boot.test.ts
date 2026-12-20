@@ -16,11 +16,59 @@ import { withThemeBoot } from '../theme-build';
  * a simulated order: a MutationObserver built at install time is constructed
  * against a #root that has not been parsed yet.
  */
+interface ManualClock {
+  advance(ms: number): void;
+}
+
+function createManualClock(): {
+  clock: ManualClock;
+  install: (window: JSDOM['window']) => void;
+} {
+  let now = 0;
+  let nextId = 1;
+  const timers = new Map<number, { due: number; fn: () => void }>();
+  return {
+    clock: {
+      advance(ms: number) {
+        now += ms;
+        while (true) {
+          let dueId: number | undefined;
+          let dueAt = Infinity;
+          for (const [id, entry] of timers) {
+            if (entry.due <= now && entry.due < dueAt) {
+              dueAt = entry.due;
+              dueId = id;
+            }
+          }
+          if (dueId === undefined) break;
+          const task = timers.get(dueId);
+          timers.delete(dueId);
+          task?.fn();
+        }
+      },
+    },
+    install(window: JSDOM['window']) {
+      window.setTimeout = ((fn: () => void, delay = 0) => {
+        const id = nextId++;
+        timers.set(id, { due: now + Number(delay), fn });
+        return id;
+      }) as typeof window.setTimeout;
+      window.clearTimeout = ((id: number) => {
+        timers.delete(id);
+      }) as typeof window.clearTimeout;
+    },
+  };
+}
+
 function bootDocument(
   userAgent?: string,
   unsupportedFeature?: [string, string?],
   theme?: 'light' | 'dark',
   appearance?: string,
+  options?: {
+    onLine?: boolean;
+    installClock?: (window: JSDOM['window']) => void;
+  },
 ): JSDOM {
   // Drop only the module script's src: jsdom would try to fetch /main.tsx,
   // and the app never mounting is precisely the state under test.
@@ -32,6 +80,13 @@ function bootDocument(
       ? `http://localhost:5173/?theme=${theme}`
       : 'http://localhost:5173/',
     beforeParse(window) {
+      options?.installClock?.(window);
+      if (options?.onLine !== undefined) {
+        Object.defineProperty(window.navigator, 'onLine', {
+          configurable: true,
+          get: () => options.onLine,
+        });
+      }
       if (appearance)
         window.localStorage.setItem('qwen-code-web-shell-presets', appearance);
       Object.defineProperty(window, 'CSS', {
@@ -66,6 +121,10 @@ function root(dom: JSDOM): HTMLElement {
 
 function fallback(dom: JSDOM): Element | null {
   return dom.window.document.querySelector('[data-boot-fallback]');
+}
+
+function slowNotice(dom: JSDOM): Element | null {
+  return dom.window.document.querySelector('[data-boot-slow]');
 }
 
 describe('boot watchdog in a really parsed document', () => {
@@ -223,6 +282,92 @@ describe('boot watchdog in a really parsed document', () => {
     root(dom).textContent = '';
     failResource(dom, 'http://localhost:5173/late-chunk.js');
 
+    expect(fallback(dom)).toBeNull();
+    dom.window.close();
+  });
+
+  it('shows a theme-aware slow-network notice at 15s and removes it when the app mounts at 20s', async () => {
+    const { clock, install } = createManualClock();
+    const dom = bootDocument(undefined, undefined, 'light', undefined, {
+      onLine: true,
+      installClock: install,
+    });
+
+    clock.advance(15_000);
+    await new Promise((resolve) => dom.window.queueMicrotask(resolve));
+
+    const notice = slowNotice(dom) as HTMLElement | null;
+    expect(notice).not.toBeNull();
+    expect(notice?.getAttribute('data-boot-slow')).toBe('slow');
+    expect(notice?.style.backgroundColor).toBe('rgb(248, 249, 251)');
+    expect(fallback(dom)).toBeNull();
+
+    clock.advance(5_000);
+    const app = dom.window.document.createElement('div');
+    app.setAttribute('data-app', '');
+    root(dom).appendChild(app);
+    await new Promise((resolve) => dom.window.queueMicrotask(resolve));
+
+    expect(slowNotice(dom)).toBeNull();
+    expect(fallback(dom)).toBeNull();
+    expect(root(dom).firstElementChild).toBe(app);
+
+    clock.advance(60_000);
+    expect(fallback(dom)).toBeNull();
+    dom.window.close();
+  });
+
+  it('shows an offline notice at 15s, updates on online, and escalates to fallback at 60s if unmounted', async () => {
+    const { clock, install } = createManualClock();
+    const dom = bootDocument(undefined, undefined, 'dark', undefined, {
+      onLine: false,
+      installClock: install,
+    });
+
+    clock.advance(15_000);
+    await new Promise((resolve) => dom.window.queueMicrotask(resolve));
+
+    expect(slowNotice(dom)?.getAttribute('data-boot-slow')).toBe('offline');
+    expect(fallback(dom)).toBeNull();
+
+    dom.window.dispatchEvent(new dom.window.Event('online'));
+    expect(slowNotice(dom)?.getAttribute('data-boot-slow')).toBe(
+      'online-recovered',
+    );
+
+    clock.advance(45_000);
+    expect(slowNotice(dom)).toBeNull();
+    expect(fallback(dom)?.textContent).toContain('within 60s');
+    dom.window.close();
+  });
+
+  it('clears the offline recovery notice once the app mounts after network returns', async () => {
+    const { clock, install } = createManualClock();
+    const dom = bootDocument(undefined, undefined, 'dark', undefined, {
+      onLine: false,
+      installClock: install,
+    });
+
+    clock.advance(15_000);
+    await new Promise((resolve) => dom.window.queueMicrotask(resolve));
+    expect(slowNotice(dom)?.getAttribute('data-boot-slow')).toBe('offline');
+
+    dom.window.dispatchEvent(new dom.window.Event('online'));
+    expect(slowNotice(dom)?.getAttribute('data-boot-slow')).toBe(
+      'online-recovered',
+    );
+
+    clock.advance(5_000);
+    const app = dom.window.document.createElement('div');
+    app.setAttribute('data-app', '');
+    root(dom).appendChild(app);
+    await new Promise((resolve) => dom.window.queueMicrotask(resolve));
+
+    expect(slowNotice(dom)).toBeNull();
+    expect(fallback(dom)).toBeNull();
+    expect(root(dom).firstElementChild).toBe(app);
+
+    clock.advance(60_000);
     expect(fallback(dom)).toBeNull();
     dom.window.close();
   });
