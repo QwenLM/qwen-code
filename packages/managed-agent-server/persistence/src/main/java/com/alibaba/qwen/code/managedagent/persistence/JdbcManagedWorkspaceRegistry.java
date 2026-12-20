@@ -490,7 +490,8 @@ public class JdbcManagedWorkspaceRegistry
                             && (!managedExternal(row.storageKind()) || external[index]), ".",
                     "OWNER".equals(row.role()) && "ACTIVE".equals(row.state())
                             && "ROOT".equals(row.workspaceKind())
-                            && !Set.of("SSH_LOCAL", "PERSONAL", "CSI").contains(row.storageKind())
+                            && (row.storageKind() == null
+                                    || !Set.of("SSH_LOCAL", "PERSONAL", "CSI").contains(row.storageKind()))
                             && !managedExternal(row.storageKind()));
         }).toList();
     }
@@ -504,7 +505,8 @@ public class JdbcManagedWorkspaceRegistry
                         && (!managedExternal(row.storageKind()) || external), ".",
                 "OWNER".equals(row.role()) && "ACTIVE".equals(row.state())
                         && "ROOT".equals(row.workspaceKind())
-                        && !Set.of("SSH_LOCAL", "PERSONAL", "CSI").contains(row.storageKind())
+                        && (row.storageKind() == null
+                                || !Set.of("SSH_LOCAL", "PERSONAL", "CSI").contains(row.storageKind()))
                         && !managedExternal(row.storageKind()));
         return withDefaults(tenantId, List.of(summary)).getFirst();
     }

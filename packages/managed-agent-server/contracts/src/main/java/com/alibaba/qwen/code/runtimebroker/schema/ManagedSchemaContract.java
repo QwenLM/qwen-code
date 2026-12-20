@@ -76,10 +76,18 @@ public final class ManagedSchemaContract {
                     "ma_wake_recovery_proof",
                     "ma_recovery_image");
 
+    public static final Set<String> TABLES_V8 =
+            Set.of(
+                    "ma_personal_worker_node",
+                    "ma_personal_worker_pairing",
+                    "ma_personal_worker_request");
+
     public static final Set<String> TABLES =
             Stream.concat(
-                            TABLES_V1.stream(),
-                            Stream.of("ma_session_deliverable", "ma_session_deliverable_turn"))
+                            Stream.concat(
+                                    TABLES_V1.stream(),
+                                    Stream.of("ma_session_deliverable", "ma_session_deliverable_turn")),
+                            TABLES_V8.stream())
                     .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}

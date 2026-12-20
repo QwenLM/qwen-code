@@ -36,7 +36,12 @@ public final class StorageOwnerMembership {
                 + " FROM ma_storage_owner WHERE physical_id = ?" + JdbcLockClauses.clause(connection, mode))) {
             statement.setBytes(1, ManagedSchemaKeys.identity(key));
             try (var rows = statement.executeQuery()) {
-                if (!rows.next() || !Set.of("LOCAL", "SSH_LOCAL", "PERSONAL").contains(rows.getString("storage_kind"))) {
+                if (!rows.next()) {
+                    return false;
+                }
+                String storageKind = rows.getString("storage_kind");
+                if (storageKind == null
+                        || !Set.of("LOCAL", "SSH_LOCAL", "PERSONAL").contains(storageKind)) {
                     return false;
                 }
                 String holder = ManagedSchemaRows.identity(rows, "holder_id");
@@ -45,7 +50,7 @@ public final class StorageOwnerMembership {
                     return true;
                 }
                 long generation = rows.getLong("maintenance_generation");
-                return "LOCAL".equals(rows.getString("storage_kind")) && maintenance != null && generation > 0
+                return "LOCAL".equals(storageKind) && maintenance != null && generation > 0
                         && maintenanceHolderKey(maintenance, generation).equals(holder)
                         && isWorktreePreparation(connection, key, maintenance, generation);
             }
