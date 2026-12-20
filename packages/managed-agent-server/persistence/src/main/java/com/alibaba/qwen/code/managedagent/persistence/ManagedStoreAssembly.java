@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
@@ -10,6 +11,9 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -23,6 +27,7 @@ import java.util.Locale;
  * An ordinary immutable object — Spring wiring stays on the facade.
  */
 final class ManagedStoreAssembly {
+    private final AgentStoreRows storeRows;
     private final AgentEventJournal eventJournal;
     private final AgentSessionQueries sessionQueries;
     private final AgentMessageProjection messageProjection;
@@ -32,6 +37,7 @@ final class ManagedStoreAssembly {
     private final AgentSessionAdmissions sessionAdmissions;
     private final AgentTurnExecution turnExecution;
     private final AgentTurnHandOff turnHandOff;
+    private final AgentTurnPhaseTimings turnPhaseTimings;
     private final AgentActionParking actionParking;
     private final AgentExecutionOperations executionOperations;
 
@@ -44,7 +50,8 @@ final class ManagedStoreAssembly {
             JdbcWorkspaceLifecycleStore lifecycle, JdbcManagedAgentDefinitionStore definitions,
             JdbcSessionWorktreeStore sessionWorktrees,
             JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
-            JdbcJournalPacks journalPacks, ManagedTracer tracer) {
+            JdbcJournalPacks journalPacks, ManagedTracer tracer, ActionParkingMetrics actionParkingMetrics,
+            PlatformTransactionManager transactionManager) {
         String approvalMode =
                 properties.getHarness().getApprovalMode().toLowerCase(Locale.ROOT);
         String agentRevision = properties.getAgentRevision();
@@ -68,7 +75,7 @@ final class ManagedStoreAssembly {
         Duration deltaMaterializeDelay = properties.getEvents().getDeltaMaterializeDelay();
         long deltaMaterializeDelayMs = deltaMaterializeDelay == null
                 ? 0L : Math.max(0L, deltaMaterializeDelay.toMillis());
-        AgentStoreRows storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper, tracer);
+        this.storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper, tracer, actionParkingMetrics);
         this.eventJournal = new AgentEventJournal(storeRows, jdbc, clock, eventPublisher, deltaMaterializeDelayMs);
         this.sessionQueries = new AgentSessionQueries(storeRows, worktreeFiles, jdbc, modelCatalog);
         this.messageProjection = new AgentMessageProjection(eventJournal, storeRows, jdbc, objectMapper, clock);
@@ -80,8 +87,17 @@ final class ManagedStoreAssembly {
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
                 properties.getDispatch().getLeaseDuration());
         this.turnHandOff = new AgentTurnHandOff(turnExecution, storeRows, jdbc, clock);
+        this.turnPhaseTimings = new AgentTurnPhaseTimings(jdbc);
         this.actionParking = new AgentActionParking(storeRows, jdbc, clock);
-        this.executionOperations = new AgentExecutionOperations(eventJournal, lifecycleOperations, sessionPolicies, sessionQueries, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, journalPacks);
+        PlatformTransactionManager txManager = transactionManager != null
+                ? transactionManager
+                : (jdbc.getDataSource() != null ? new DataSourceTransactionManager(jdbc.getDataSource()) : null);
+        TransactionTemplate compactionTx = txManager == null ? null : new TransactionTemplate(txManager);
+        this.executionOperations = new AgentExecutionOperations(eventJournal, lifecycleOperations, sessionPolicies, sessionQueries, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, journalPacks, compactionTx);
+    }
+
+    AgentStoreRows storeRows() {
+        return storeRows;
     }
 
     AgentEventJournal eventJournal() {
@@ -118,6 +134,10 @@ final class ManagedStoreAssembly {
 
     AgentTurnHandOff turnHandOff() {
         return turnHandOff;
+    }
+
+    AgentTurnPhaseTimings turnPhaseTimings() {
+        return turnPhaseTimings;
     }
 
     AgentActionParking actionParking() {

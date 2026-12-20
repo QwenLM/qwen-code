@@ -122,6 +122,7 @@ import {
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { PermissionMode } from '../../hooks/types.js';
 import { approvalModeToPermissionMode } from '../../hooks/permission-mode.js';
+import { applySubagentStartHook } from '../../agents/subagent-start-hook.js';
 import {
   backgroundFixAt,
   backgroundFixHolding,
@@ -139,6 +140,7 @@ import {
   appendStopHookBlockingCapWarning,
   formatStopHookBlockingCapWarning,
 } from '../../hooks/stopHookCap.js';
+import { hasEnabledHostHooks } from '../../hooks/sessionHooksManager.js';
 import { toModelVisibleSubagentResult } from '../../agents/subagent-result.js';
 import {
   ApprovalMode,
@@ -360,17 +362,7 @@ function getExecutionBackendError(
   ) {
     return 'Container execution cannot be combined with a fork.';
   }
-  const hookSystem = config.getHookSystem?.();
-  if (
-    !config.getDisableAllHooks?.() &&
-    (hookSystem
-      ?.getRegistry()
-      .getAllHooks()
-      .some((entry) => entry.enabled) ||
-      hookSystem
-        ?.getSessionHooksManager()
-        .getAllSessionHooks(config.getSessionId()).length)
-  ) {
+  if (hasEnabledHostHooks(config)) {
     return 'Container execution cannot be combined with enabled host hooks.';
   }
   return undefined;
@@ -893,8 +885,7 @@ function trackPendingToolTimeouts(
 
 /**
  * Agent tool that enables primary agents to delegate tasks to specialized agents.
- * The tool dynamically loads available agents and includes them in its description
- * for the model to choose from.
+ * Main sessions receive the live roster through user-role reminders.
  */
 export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
   static readonly Name: string = ToolNames.AGENT;
@@ -922,7 +913,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
   // list_agents is excluded for subagents and teammates, whose registries can
   // still list it. Decided once for the context that builds this instance, so
   // a refresh fired from another scope cannot flip the description.
-  private readonly listAgentsReachable = isTopLevelSession() && !isTeammate();
+  private readonly mainSession = isTopLevelSession() && !isTeammate();
 
   constructor(private readonly config: Config) {
     // Initialize with a basic schema first
@@ -1013,7 +1004,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
     super(
       AgentTool.Name,
       ToolDisplayNames.AGENT,
-      `${AGENT_DESCRIPTION_FIRST_LINE}\n\nThe Agent tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.\n\nAvailable agent types and the tools they have access to:\n`,
+      `${AGENT_DESCRIPTION_FIRST_LINE}\n\nThe Agent tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.`,
       Kind.Agent,
       initialSchema,
       true, // isOutputMarkdown
@@ -1064,8 +1055,11 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
    * Updates the tool's description and schema based on available subagents.
    */
   private updateDescriptionAndSchema(): void {
-    let subagentDescriptions = '';
-    if (this.availableSubagents.length === 0) {
+    let subagentDescriptions: string;
+    if (this.mainSession && !this.config.getExecutionEnvironment?.()) {
+      subagentDescriptions =
+        'Choose a named subagent_type from the current Agent roster in system reminders.';
+    } else if (this.availableSubagents.length === 0) {
       subagentDescriptions =
         'No subagents are currently configured. You can create subagents using the /agents command.';
     } else {
@@ -1101,7 +1095,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
     );
     const registry = this.config.getToolRegistry?.();
     const rosterDiscovery =
-      this.listAgentsReachable &&
+      this.mainSession &&
       registry &&
       isDirectToolBridgeAvailable(registry) &&
       registry.getAllToolNames().includes(ToolNames.LIST_AGENTS)
@@ -1110,7 +1104,6 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
     const baseDescription = `${AGENT_DESCRIPTION_FIRST_LINE}
 The Agent tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.
 
-Available agent types and the tools they have access to:
 ${subagentDescriptions}
 
 When using the Agent tool, specify a subagent_type to select which agent type to use. If omitted, the general-purpose agent is used. Top-level regular subagents use \`agents.defaultBackground\` unless the call or definition overrides it: \`true\` runs in the background with completion notifications; \`false\` waits and returns the result inline. A fork (\`subagent_type: "fork"\`) inherits the parent conversation context. A background fork's result arrives through a completion notification. Forks inherit the full parent conversation by default; set \`fork_turns\` to a positive integer string to limit inheritance to that many recent real user turns. Set \`fork_tools\` to restrict which of the still-visible parent tools the fork may execute, or \`fork_profile\` to load the same restriction from a project profile.
@@ -1119,7 +1112,7 @@ When NOT to use the Agent tool:
 - If you want to read a specific file path, use the ${ToolNames.READ_FILE} tool or the ${ToolNames.GLOB} tool instead of the ${ToolNames.AGENT} tool, to find the match more quickly
 - If you are searching for a specific class definition like "class Foo", use the ${ToolNames.GREP} tool instead, to find the match more quickly
 - If you are searching for code within a specific file or set of 2-3 files, use the ${ToolNames.READ_FILE} tool instead of the ${ToolNames.AGENT} tool, to find the match more quickly
-- Other tasks that are not related to the agent descriptions above
+- Other tasks that are not related to the available agents' descriptions
 
 ${teamGuidance}
 
@@ -2561,6 +2554,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       agentId: string;
       agentType: string;
       resolvedMode: PermissionMode;
+      systemPrompt?: string;
       externalExecutor?: boolean;
       attributeExternalExecution?: boolean;
       signal?: AbortSignal;
@@ -2580,31 +2574,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         ? undefined
         : this.config.getHookSystem();
 
-    // Always set hook_context so ${hook_context} in systemPrompt does not
-    // throw when no hook is configured or the hook returns no additional context.
-    contextState.set('hook_context', '');
-
     try {
-      if (hookSystem) {
-        try {
-          const startHookOutput = await hookSystem.fireSubagentStartEvent(
-            agentId,
-            agentType,
-            resolvedMode,
-            signal,
-          );
-
-          // Inject additional context from hook output into subagent context
-          const additionalContext = startHookOutput?.getAdditionalContext();
-          if (additionalContext) {
-            contextState.set('hook_context', additionalContext);
-          }
-        } catch (hookError) {
-          debugLogger.warn(
-            `[Agent] SubagentStart hook failed, continuing execution: ${hookError}`,
-          );
-        }
-      }
+      await applySubagentStartHook(hookSystem, contextState, opts);
 
       // Execute the subagent (blocking)
       await this.executeSubagent(
@@ -3847,6 +3818,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         // rows, and the meta sidecar all read this field.
         agentType: subagentConfig.name,
         resolvedMode,
+        systemPrompt: subagentConfig.systemPrompt,
         externalExecutor: subagentConfig.executor !== undefined,
         signal,
         updateOutput,
@@ -3969,9 +3941,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
 
       const contextState = new ContextState();
       contextState.set('task_prompt', taskPrompt);
-      // Always set hook_context so ${hook_context} in systemPrompt does not
-      // throw when no hook is configured or the hook returns no additional context.
-      contextState.set('hook_context', '');
 
       // ── Background (async) execution path ──────────────────────
       if (executionEnvironment) {
@@ -3985,26 +3954,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         const hookSystem = executionEnvironment
           ? undefined
           : this.config.getHookSystem();
-        let subagentStartHookCompleted = false;
-        if (hookSystem) {
-          try {
-            const startHookOutput = await hookSystem.fireSubagentStartEvent(
-              hookOpts.agentId,
-              hookOpts.agentType,
-              resolvedMode,
-              signal,
-            );
-            const additionalContext = startHookOutput?.getAdditionalContext();
-            if (additionalContext) {
-              contextState.set('hook_context', additionalContext);
-            }
-            subagentStartHookCompleted = true;
-          } catch (hookError) {
-            debugLogger.warn(
-              `[Agent] SubagentStart hook failed, continuing execution: ${hookError}`,
-            );
-          }
-        }
+        const subagentStartHookCompleted = await applySubagentStartHook(
+          hookSystem,
+          contextState,
+          hookOpts,
+        );
 
         // Create an independent AbortController — background agents
         // survive ESC cancellation of the parent's current turn.
@@ -4027,7 +3981,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         const bgEventEmitter = backgroundEventEmitter!;
         const bgSubagent = subagent;
         const bgInitialMessages = initialMessages;
-        const bgTaskPrompt = taskPrompt;
+        // What the agent is sent, hook context included: a fork's cold
+        // resume replays this as its first message.
+        const bgTaskPrompt = String(contextState.get('task_prompt'));
         const bgToolConfig = toolConfig;
         const bgSubagentDispose = subagentDispose;
 
@@ -4426,32 +4382,15 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           turnRunning = true;
           try {
             while (true) {
-              if (shouldFireStartHook && hookSystem) {
-                try {
-                  const startHookOutput =
-                    await hookSystem.fireSubagentStartEvent(
-                      hookOpts.agentId,
-                      hookOpts.agentType,
-                      resolvedMode,
-                      turnAbortController.signal,
-                    );
-                  const additionalContext =
-                    startHookOutput?.getAdditionalContext();
-                  if (additionalContext) {
-                    turnContextState.set('hook_context', additionalContext);
-                    // The resident chat's system instruction was rendered on
-                    // its first turn, so make new hook context visible in the
-                    // continuation user turn as well.
-                    turnContextState.set(
-                      'task_prompt',
-                      `${String(turnContextState.get('task_prompt'))}\n\n${additionalContext}`,
-                    );
-                  }
-                } catch (hookError) {
-                  debugLogger.warn(
-                    `[Agent] SubagentStart hook failed, continuing execution: ${hookError}`,
-                  );
-                }
+              if (shouldFireStartHook) {
+                // The resident chat's system instruction was rendered on its
+                // first turn, so new hook context goes into this turn's task.
+                await applySubagentStartHook(hookSystem, turnContextState, {
+                  agentId: hookOpts.agentId,
+                  agentType: hookOpts.agentType,
+                  resolvedMode,
+                  signal: turnAbortController.signal,
+                });
               }
               shouldFireStartHook = false;
 

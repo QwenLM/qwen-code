@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   installMockDaemon,
   type MockDaemonController,
@@ -138,6 +138,7 @@ test('selecting worktree defers automatic creation until the first message', asy
 
   // Click "Worktree" option (match by role; see the branch test above)
   await popover.getByRole('radio', { name: /Worktree/ }).click();
+  await page.locator('[data-testid="git-mode-confirm-worktree"]').click();
 
   await expect(popover).not.toBeVisible();
   await expect(chip).toContainText('Worktree');
@@ -207,6 +208,7 @@ for (const mode of ['branch', 'worktree'] as const) {
       await page.locator('[data-testid="git-mode-confirm-branch"]').click();
     } else {
       await popover.getByRole('radio', { name: /Worktree/ }).click();
+      await page.locator('[data-testid="git-mode-confirm-worktree"]').click();
     }
     await expect(popover).not.toBeVisible();
 
@@ -297,6 +299,7 @@ for (const { status, expectedTone } of [
     const popover = page.locator('[data-slot="popover-content"]');
     await expect(popover).toBeVisible({ timeout: 5_000 });
     await popover.getByRole('radio', { name: /Worktree/ }).click();
+    await page.locator('[data-testid="git-mode-confirm-worktree"]').click();
     await expect(popover).not.toBeVisible();
     await expect(chip).toHaveAttribute('data-git-mode', 'worktree');
   });

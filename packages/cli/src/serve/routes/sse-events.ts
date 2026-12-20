@@ -12,10 +12,10 @@ import {
   captureDaemonTelemetryContext,
   emitDaemonLog,
   runWithDaemonTelemetryContext,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { mapDomainErrorToErrorKind } from '@qwen-code/acp-bridge';
 import type { Application, Response } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
 import type { DaemonLogger } from '../daemon-logger.js';
@@ -53,6 +53,11 @@ import {
   resolveWriterIdleBudgetMs,
   type SseAdmissionCaps,
 } from '../daemon-status.js';
+import { registerSseMultiplexRoutes } from './sse-events-multiplex.js';
+import {
+  createSseDeltaCoalescer,
+  type SseCoalescerEmitMeta,
+} from './sse-delta-coalescer.js';
 export {
   DEFAULT_WRITER_IDLE_TIMEOUT_MS,
   resolveWriterIdleBudgetMs,
@@ -63,7 +68,7 @@ import {
   getSurfaceCount,
 } from '../sse-occupancy.js';
 
-const SSE_STREAM_ID_HEADER = 'X-Qwen-SSE-Stream-Id';
+export const SSE_STREAM_ID_HEADER = 'X-Qwen-SSE-Stream-Id';
 // Keep in sync with the REST transport's response-header validator.
 const SSE_STREAM_ID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -80,7 +85,7 @@ const SSE_CONNECT_REASON_SET: ReadonlySet<string> = new Set(
   SSE_CONNECT_REASONS,
 );
 
-type SseConnectReason = (typeof SSE_CONNECT_REASONS)[number];
+export type SseConnectReason = (typeof SSE_CONNECT_REASONS)[number];
 
 type SseCloseReason =
   | 'writer_idle_timeout'
@@ -91,19 +96,19 @@ type SseCloseReason =
   | 'source_complete'
   | 'client_disconnect';
 
-function parseSseConnectReason(raw: unknown): SseConnectReason {
+export function parseSseConnectReason(raw: unknown): SseConnectReason {
   return typeof raw === 'string' && SSE_CONNECT_REASON_SET.has(raw)
     ? (raw as SseConnectReason)
     : 'unknown';
 }
 
-function parsePreviousSseStreamId(raw: unknown): string | undefined {
+export function parsePreviousSseStreamId(raw: unknown): string | undefined {
   return typeof raw === 'string' && SSE_STREAM_ID_RE.test(raw)
     ? raw.toLowerCase()
     : undefined;
 }
 
-function parseSseClientId(raw: unknown): string | undefined {
+export function parseSseClientId(raw: unknown): string | undefined {
   // Observability hints are best-effort and must not reject an SSE handshake.
   return typeof raw === 'string' &&
     raw.length > 0 &&
@@ -113,7 +118,7 @@ function parseSseClientId(raw: unknown): string | undefined {
     : undefined;
 }
 
-function boundedDiagnosticString(value: string): string {
+export function boundedDiagnosticString(value: string): string {
   return Array.from(value.slice(0, 256))
     .slice(0, 128)
     .map((character) => {
@@ -149,7 +154,7 @@ export function getActiveSseCount(): number {
  * (TLSSocket._parent); a final destroy() fallback guarantees the close
  * is at least attempted if both reset paths fail.
  */
-function forceCloseSseResponse(res: Response): void {
+export function forceCloseSseResponse(res: Response): void {
   const socket = res.socket;
   if (!socket || socket.destroyed) {
     try {
@@ -186,11 +191,17 @@ function forceCloseSseResponse(res: Response): void {
   }
 }
 
-interface RegisterSseEventsRoutesDeps {
+export interface RegisterSseEventsRoutesDeps {
   bridge: AcpSessionBridge;
   workspaceRegistry: WorkspaceRegistry;
   daemonLog?: DaemonLogger;
   writerIdleTimeoutMs?: number;
+  /** Test seam: shorten the multiplexed stream heartbeat interval. */
+  muxHeartbeatIntervalMs?: number;
+  /** Test/embed seam: override the SSE adjacent delta coalescing window in ms (0 disables). */
+  sseCoalesceWindowMs?: number;
+  /** Test/embed seam: override the SSE coalesced payload UTF-8 byte cap. */
+  sseCoalesceMaxBytes?: number;
   /**
    * Admission caps shared by every stream surface (issue #17554). Absent
    * means unlimited. Enforced BEFORE the subscription handshake so a
@@ -206,27 +217,13 @@ interface RegisterSseEventsRoutesDeps {
 
 type OmitId<T> = Omit<T, 'id'>;
 
-function formatSseFrame(
+export function prepareSseEventPayload(
   event: BridgeEvent | OmitId<BridgeEvent>,
   workspaceTrusted = false,
-): string {
+): Record<string, unknown> {
   const shaped = omitSkillDetailsForSdkSurface(
     workspaceTrusted ? event : redactWorkflowsFromAvailableCommandsEvent(event),
   );
-  // SSE format: id (optional), event (optional), data, blank line.
-  // The `id:` line is intentionally omitted when `event.id` is absent —
-  // terminal/synthetic frames (e.g. daemon-side `stream_error`) must not
-  // burn a slot in the per-session monotonic sequence the client uses for
-  // `Last-Event-ID` reconnect tracking.
-  //
-  // We always emit the payload as a single `data:` line. The EventSource
-  // spec also allows a frame to span multiple `data:` lines (which a
-  // conformant parser joins with `\n`); we don't emit that form because
-  // our payload is JSON without embedded newlines after `JSON.stringify`.
-  // The SDK parser at `sdk-typescript/src/daemon/sse.ts` handles the
-  // multi-line variant on the receive side — input/output asymmetry is
-  // intentional.
-  //
   // `_meta.serverTimestamp`: EventBus stamps normal session frames when they
   // are published so SSE and load/replay share the same event time. Keep this
   // fallback for synthetic frames that do not pass through EventBus.
@@ -237,14 +234,28 @@ function formatSseFrame(
     Number.isFinite(existingServerTimestamp)
       ? existingServerTimestamp
       : Date.now();
-  const stamped = {
+  return {
     ...shaped,
     _meta: { ...(existingMeta ?? {}), serverTimestamp },
   };
+}
+
+function formatSseFrame(
+  event: BridgeEvent | OmitId<BridgeEvent>,
+  workspaceTrusted = false,
+): string {
+  const stamped = prepareSseEventPayload(event, workspaceTrusted);
+  // SSE format: id (optional), event (optional), data, blank line.
+  // The `id:` line is intentionally omitted when `event.id` is absent —
+  // terminal/synthetic frames (e.g. daemon-side `stream_error`) must not
+  // burn a slot in the per-session monotonic sequence the client uses for
+  // `Last-Event-ID` reconnect tracking.
   const dataJson = JSON.stringify(stamped);
   const idLine =
-    'id' in shaped && shaped.id !== undefined ? `id: ${shaped.id}\n` : '';
-  return `${idLine}event: ${shaped.type}\ndata: ${dataJson}\n\n`;
+    'id' in stamped && stamped['id'] !== undefined
+      ? `id: ${String(stamped['id'])}\n`
+      : '';
+  return `${idLine}event: ${String(stamped['type'])}\ndata: ${dataJson}\n\n`;
 }
 
 export function registerSseEventsRoutes(
@@ -322,6 +333,7 @@ export function registerSseEventsRoutes(
     let eventBusEvictionReason: string | undefined;
     let closeReason: SseCloseReason | undefined;
     let terminalEventType: string | undefined;
+    let disposeCoalescer = () => {};
     const onSubscriberDiagnostic = (
       diagnostic: EventBusSubscriberDiagnostic,
     ): boolean => {
@@ -432,6 +444,7 @@ export function registerSseEventsRoutes(
         );
         closeReason = 'event_bus_evicted';
         terminalEventType = 'client_evicted';
+        disposeCoalescer();
         const evictionData = { ...diagnostic.data };
         Reflect.deleteProperty(evictionData, 'triggerEventType');
         Reflect.deleteProperty(evictionData, 'triggerEventBytes');
@@ -863,11 +876,61 @@ export function registerSseEventsRoutes(
     // (the default) — see writerIdleBudgetMs above.
     let idleTimer: NodeJS.Timeout | undefined;
 
+    const emitEventFrame = async (
+      event: BridgeEvent,
+      meta: SseCoalescerEmitMeta,
+    ): Promise<WriteOutcome> => {
+      if (res.writableEnded || res.destroyed) return 'closed';
+      const liveEvent = liveTimingEnabled;
+      const serverTimestamp =
+        meta.earliestServerTimestamp ?? event._meta?.['serverTimestamp'];
+      const outcome = await writeWithBackpressure(
+        formatSseFrame(event, workspaceTrusted),
+      );
+      if (outcome === 'closed') return 'closed';
+      eventFramesWriteSettled += 1;
+      if (typeof event.id === 'number') {
+        lastEventIdWritten = event.id;
+      }
+      if (
+        liveEvent &&
+        typeof serverTimestamp === 'number' &&
+        Number.isFinite(serverTimestamp)
+      ) {
+        maxLivePublishToWriteSettledMs = Math.max(
+          maxLivePublishToWriteSettledMs,
+          Math.max(0, Date.now() - serverTimestamp),
+        );
+      }
+      if (event.type === 'replay_complete') {
+        liveTimingEnabled = true;
+      }
+      return 'settled';
+    };
+
     const cleanup = () => {
       clearInterval(heartbeatTimer);
       if (idleTimer !== undefined) clearInterval(idleTimer);
+      disposeCoalescer();
       abort.abort();
     };
+
+    const coalescer = createSseDeltaCoalescer({
+      windowMs: deps.sseCoalesceWindowMs,
+      maxCoalescedBytes: deps.sseCoalesceMaxBytes,
+      emit: emitEventFrame,
+      onBackgroundClosed: cleanup,
+      onBackgroundError: () => {
+        if (!closeReason) {
+          closeReason =
+            res.destroyed || res.writableEnded
+              ? 'socket_error'
+              : 'iterator_error';
+        }
+        cleanup();
+      },
+    });
+    disposeCoalescer = () => coalescer.dispose();
 
     // Arm the writer-stall reaper. Distinct from the heartbeat above:
     // heartbeat = "try to ping every 15s"; this = "if a write has been
@@ -1042,7 +1105,11 @@ export function registerSseEventsRoutes(
         while (true) {
           const next = await iter!.next();
           if (next.done) {
-            if (!closeReason) {
+            if (!res.writableEnded && !abort.signal.aborted) {
+              const flushOutcome = await coalescer.flush();
+              if (flushOutcome === 'closed') break;
+            }
+            if (!closeReason && !abort.signal.aborted) {
               closeReason = terminalCandidate ?? 'source_complete';
             }
             break;
@@ -1144,35 +1211,24 @@ export function registerSseEventsRoutes(
               },
             );
           }
-          const liveEvent = liveTimingEnabled;
-          const serverTimestamp = next.value._meta?.['serverTimestamp'];
-          const outcome = await writeWithBackpressure(
-            formatSseFrame(next.value, workspaceTrusted),
-          );
+          const outcome = await coalescer.push(next.value);
           if (outcome === 'closed') break;
-          eventFramesWriteSettled += 1;
-          if (typeof next.value.id === 'number') {
-            lastEventIdWritten = next.value.id;
-          }
-          if (
-            liveEvent &&
-            typeof serverTimestamp === 'number' &&
-            Number.isFinite(serverTimestamp)
-          ) {
-            maxLivePublishToWriteSettledMs = Math.max(
-              maxLivePublishToWriteSettledMs,
-              Math.max(0, Date.now() - serverTimestamp),
-            );
-          }
-          if (next.value.type === 'replay_complete') {
-            liveTimingEnabled = true;
-          }
         }
       } catch (err) {
         if (!closeReason) {
           closeReason = 'iterator_error';
         }
         if (!res.writableEnded && closeReason !== 'socket_error') {
+          const flushOutcome = await coalescer
+            .flush()
+            .catch(() => 'closed' as const);
+          if (
+            flushOutcome === 'closed' ||
+            res.writableEnded ||
+            abort.signal.aborted
+          ) {
+            return;
+          }
           // Don't burn an `id:` slot — `stream_error` is a terminal frame
           // emitted on the daemon side when the bridge iterator throws, so
           // it has no place in the per-session monotonic sequence and a
@@ -1212,4 +1268,6 @@ export function registerSseEventsRoutes(
       }
     })();
   });
+
+  registerSseMultiplexRoutes(app, deps);
 }

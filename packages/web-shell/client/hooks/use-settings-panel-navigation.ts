@@ -9,22 +9,24 @@ import {
 } from 'react';
 import { clearInitialConnectionsSettingsCategory } from '../config/remote-connections';
 import type { WebShellSettingsRouteOptions } from '../navigation';
-import type { ModelManagementProps } from '../components/messages/ModelManagementSection';
 import {
   isItemVisible,
   isSettingVisible,
   type WebShellSettingsOptions,
 } from '../settings';
 import type { SettingsScope, WebShellRoute } from '../utils/navigationUrl';
+import { hasManagedAppMarker } from '../utils/managed-app-marker';
 
 export function resolveSettingsCrossLinkGates({
   settingsAvailable,
   managedMode,
+  managedLocalOpsEnabled = hasManagedAppMarker(),
   hostFooter,
   settingsPresentation,
 }: {
   settingsAvailable: boolean;
   managedMode: boolean;
+  managedLocalOpsEnabled?: boolean;
   hostFooter: false | { items?: readonly string[] } | undefined;
   settingsPresentation: WebShellSettingsOptions | undefined;
 }): { canOpenLocalControlSettings: boolean; canOpenDaemonStatus: boolean } {
@@ -35,62 +37,8 @@ export function resolveSettingsCrossLinkGates({
       settingsAvailable &&
       footerAllowed('settings') &&
       isItemVisible('builtin:local-control', settingsPresentation),
-    canOpenDaemonStatus: !managedMode && footerAllowed('daemonStatus'),
-  };
-}
-
-export function buildSettingsModelManagementProps(args: {
-  enabled: boolean;
-  policy: Pick<ModelManagementProps, 'allowAdd' | 'allowDelete'>;
-  providersState: {
-    providers: ModelManagementProps['providers'];
-    loading: boolean;
-    error: ModelManagementProps['error'];
-  };
-  modelConfigurations: {
-    models: ModelManagementProps['configurations'];
-    loading: boolean;
-    error: ModelManagementProps['error'];
-  };
-  connection: {
-    sessionId?: string;
-    currentModel?: string;
-  };
-  onUpdateContextWindow: ModelManagementProps['onUpdateContextWindow'];
-  currentModel?: string;
-  busy: boolean;
-  onSelectModel: ModelManagementProps['onSelectModel'];
-  onDeleteModel: ModelManagementProps['onDeleteModel'];
-  allowAddRef: MutableRefObject<{ allowAdd?: boolean }>;
-  settingsPresentation: WebShellSettingsOptions | undefined;
-  settingsDialogKeyRef: MutableRefObject<string | undefined>;
-  setShowAuthDialog: (show: boolean) => void;
-}): ModelManagementProps | undefined {
-  if (!args.enabled) return undefined;
-  return {
-    ...args.policy,
-    providers: args.providersState.providers,
-    configurations: args.modelConfigurations.models,
-    onUpdateContextWindow: args.onUpdateContextWindow,
-    currentModelId:
-      (args.connection.sessionId
-        ? args.connection.currentModel
-        : args.currentModel || args.connection.currentModel) ?? undefined,
-    loading: args.providersState.loading || args.modelConfigurations.loading,
-    error: args.providersState.error ?? args.modelConfigurations.error,
-    busy: args.busy,
-    onSelectModel: args.onSelectModel,
-    onDeleteModel: args.onDeleteModel,
-    onAddModel: () => {
-      if (
-        !args.allowAddRef.current.allowAdd ||
-        !isItemVisible('builtin:model-management', args.settingsPresentation)
-      ) {
-        return;
-      }
-      args.settingsDialogKeyRef.current = 'builtin:model-management';
-      args.setShowAuthDialog(true);
-    },
+    canOpenDaemonStatus:
+      (!managedMode || managedLocalOpsEnabled) && footerAllowed('daemonStatus'),
   };
 }
 
@@ -129,18 +77,29 @@ export function dispatchSettingsSubDialog(
     reloadModelConfigurations: () => Promise<unknown>;
     reloadProviders: () => Promise<unknown>;
     setModelSettingScope: (scope: SettingsScope) => void;
-    setModelDialogMode: (mode: 'advisor' | 'image' | 'fast' | 'vision') => void;
+    setModelDialogMode: (
+      mode: 'advisor' | 'compaction' | 'image' | 'fast' | 'vision',
+    ) => void;
     openVoiceModelPicker: (
       scope: SettingsScope,
       source: 'settings',
     ) => Promise<unknown>;
     setShowFallbacksDialog: (show: boolean) => void;
+    setModelSettingWorkspaceCwd: (cwd: string | undefined) => void;
+    settingsWorkspaceCwd: string | undefined;
   },
 ): void {
   if (!isSettingVisible(key, deps.presentation)) return;
   deps.settingsDialogKeyRef.current = key;
+  // Record the Settings-selected workspace so the picker reads and writes there
+  // instead of the session workspace.
+  if (key !== 'voiceModel') {
+    deps.setModelSettingWorkspaceCwd(deps.settingsWorkspaceCwd);
+  }
   if (key === 'advisorModel' || key === 'imageModel') {
     if (key === 'advisorModel') {
+      // Advisor is user-only, so it always reads the session catalogs and must
+      // refresh them even when a Settings workspace is selected.
       void deps.reloadModelConfigurations();
       void deps.reloadProviders();
     }
@@ -149,6 +108,9 @@ export function dispatchSettingsSubDialog(
   } else if (key === 'fastModel') {
     deps.setModelSettingScope(scope);
     deps.setModelDialogMode('fast');
+  } else if (key === 'compactionModel') {
+    deps.setModelSettingScope(scope);
+    deps.setModelDialogMode('compaction');
   } else if (key === 'visionModel') {
     deps.setModelSettingScope(scope);
     deps.setModelDialogMode('vision');

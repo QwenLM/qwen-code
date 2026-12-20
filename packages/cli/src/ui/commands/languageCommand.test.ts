@@ -8,10 +8,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import { type CommandContext, CommandKind } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 // Mock i18n module
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   setLanguageAsync: vi.fn().mockResolvedValue(undefined),
   getCurrentLanguage: vi.fn().mockReturnValue('en'),
   detectSystemLanguage: vi.fn().mockReturnValue('en'),
@@ -30,7 +30,7 @@ vi.mock('../../i18n/index.js', () => ({
 }));
 
 // Mock settings module to avoid Storage side effect
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   SettingScope: {
     User: 'user',
     Workspace: 'workspace',
@@ -57,26 +57,11 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-// Mock Storage from core
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    Storage: {
-      getGlobalQwenDir: vi.fn().mockReturnValue('/mock/.qwen'),
-      getGlobalSettingsPath: vi
-        .fn()
-        .mockReturnValue('/mock/.qwen/settings.json'),
-    },
-  };
-});
-
 // Import modules after mocking
-import * as i18n from '../../i18n/index.js';
+import * as i18n from '@qwen-code/serve/support/i18n/index.js';
 import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
 import { languageCommand } from './languageCommand.js';
-import { initializeLlmOutputLanguage } from '../../i18n/languageUtils.js';
+import { initializeLlmOutputLanguage } from '@qwen-code/serve/support/i18n/languageUtils.js';
 
 describe('languageCommand', () => {
   let mockContext: CommandContext;

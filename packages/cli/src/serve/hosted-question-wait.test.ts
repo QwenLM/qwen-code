@@ -148,6 +148,7 @@ describe('question wait ownership', () => {
 
   it.each([
     new HostedWorkspaceBrokerRejection(409, 'runtime_session_busy'),
+    new HostedWorkspaceBrokerRejection(503, 'tenant_guard_contended'),
     new Error('lost response'),
   ])(
     'keeps the question answerable and retries the same claim: %s',

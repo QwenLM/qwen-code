@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -257,6 +258,11 @@ public final class ApiModels {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PublicSessionCloseProof(PublicCommandOperation operation,
+            @JsonProperty("drain_receipts") List<RuntimeDrainReceipt> drainReceipts) {
+    }
+
     public record PublicList<T>(String object, List<T> data,
             @JsonProperty("has_more") boolean hasMore,
             @JsonProperty("next_cursor") String nextCursor) {
@@ -327,6 +333,9 @@ public final class ApiModels {
     }
 
     public record WebShellTerminalTicket(String ticket, long expiresInSeconds) {
+    }
+
+    public record WebShellAcpTicket(String ticket, long expiresInSeconds) {
     }
 
     public record WebShellUserShellRequest(
@@ -536,13 +545,21 @@ public final class ApiModels {
             @JsonProperty("session_id") String sessionId, String type, String status,
             @JsonProperty("expected_compaction_revision") long expectedCompactionRevision,
             @JsonProperty("compaction_revision") Long compactionRevision,
-            String outcome, @JsonProperty("failure_code") String failureCode, boolean replayed) {
+            String outcome, @JsonProperty("failure_code") String failureCode,
+            @JsonProperty("api_error_detail") String apiErrorDetail, boolean replayed) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellContextCompressionOperation(String operationId,
             String sessionId, String type, String status, long expectedCompactionRevision,
-            Long compactionRevision, String outcome, String failureCode, boolean replayed) {
+            Long compactionRevision, String outcome, String failureCode,
+            String apiErrorDetail, boolean replayed) {
+        public WebShellContextCompressionOperation(String operationId,
+                String sessionId, String type, String status, long expectedCompactionRevision,
+                Long compactionRevision, String outcome, String failureCode, boolean replayed) {
+            this(operationId, sessionId, type, status, expectedCompactionRevision,
+                    compactionRevision, outcome, failureCode, null, replayed);
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -998,7 +1015,8 @@ public final class ApiModels {
 
     public record ToolResultResponse(JsonNode result, ArtifactAccess access) { }
 
-    public record WebShellToolDetails(JsonNode input, String output, boolean truncated,
+    public record WebShellToolDetails(JsonNode input, String inputStatus, String output, String error,
+            boolean truncated, String resultStatus, boolean mediaOmitted,
             @JsonInclude(JsonInclude.Include.NON_NULL) WebShellShellResult shellResult) { }
 
     public record WebShellShellResult(String type, int version, String text, String output,
@@ -1034,6 +1052,15 @@ public final class ApiModels {
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException("Unknown diagnostic trace request field: " + name);
+        }
+    }
+
+    public record WebShellDiagnosticStatsRequest(@NotBlank String sessionId,
+            Boolean includeChildren) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown diagnostic statistics request field: " + name);
         }
     }
 

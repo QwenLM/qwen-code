@@ -895,22 +895,34 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
 
     // Fill to the cap with legit run snapshots (no prune yet at == cap).
     await writeCapOfRuns('', 10_000);
-    // Plant two malicious snapshot files as the OLDEST (pruned first):
+    // Plant two schema-valid snapshot files whose stems match their runIds as
+    // the OLDEST (pruned first) so both pass phase-1 validation and reach the
+    // `isRunDir` guard:
     //   `...json`      → stem `..`      → would rm the parent (project root)
     //   `notarun.json` → stem `notarun` → would rm the sibling dir
-    for (const name of ['...json', 'notarun.json']) {
+    for (const [name, craftedRunId] of [
+      ['...json', '..'],
+      ['notarun.json', 'notarun'],
+    ] as const) {
       const p = path.join(dir, name);
-      await fs.writeFile(p, '{}', 'utf8');
+      await fs.writeFile(
+        p,
+        JSON.stringify(toSnapshot(task({ runId: craftedRunId }))),
+        'utf8',
+      );
       await fs.utimes(p, new Date(0), new Date(0)); // oldest → selected to prune
     }
     // One more legit write tips the count over the cap and triggers prune.
     await write({ runId: 'wf_ff', startTime: 99_999 });
 
-    // The guard spared both the parent canary and the non-run sibling dir.
+    // The guard spared both the parent canary and the non-run sibling dir
+    // while pruning the crafted `.json` files themselves.
     await expect(fs.access(canary)).resolves.toBeUndefined();
     await expect(
       fs.access(path.join(dir, 'notarun', 'keep.txt')),
     ).resolves.toBeUndefined();
+    await expect(fs.access(path.join(dir, '...json'))).rejects.toThrow();
+    await expect(fs.access(path.join(dir, 'notarun.json'))).rejects.toThrow();
   });
 
   // A `.json` that is not a snapshot must not consume the retention cap.

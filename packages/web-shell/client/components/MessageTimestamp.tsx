@@ -41,6 +41,7 @@ interface MessageTimestampProps {
   /** When set, render an action that opens this turn's tool-call list. */
   onOpenTurnCalls?: () => void;
   turnCallsTitle?: string;
+  trailingAction?: ReactNode;
 }
 
 /**
@@ -62,6 +63,7 @@ export function MessageTimestamp({
   deleteTitle = 'Delete messages',
   onOpenTurnCalls,
   turnCallsTitle = 'View tool calls',
+  trailingAction,
 }: MessageTimestampProps) {
   const { t } = useI18n();
   const documentMode = useTranscriptRenderMode() === 'document';
@@ -100,7 +102,8 @@ export function MessageTimestamp({
     !toolGroupSpacing &&
     !onEdit &&
     !onDelete &&
-    !onOpenTurnCalls
+    !onOpenTurnCalls &&
+    !trailingAction
   ) {
     return <>{children}</>;
   }
@@ -213,34 +216,32 @@ export function MessageTimestamp({
     : toolGroupSpacing
       ? `${styles.row} ${styles.toolGroupSpacing}`
       : styles.row;
-  if (timestamp === undefined || hideTimestamp) {
+  const showTimestamp = timestamp !== undefined && !hideTimestamp;
+  if (chatMode && (showTimestamp || trailingAction)) {
     return (
-      <div className={rowClassName}>
+      <div className={rowClassName} data-message-chat-row>
         {children}
-        {copyButton}
-        {moreActions}
+        <span
+          className={styles.chatActions}
+          data-message-chat-actions
+          data-menu-open={menuOpen || undefined}
+        >
+          {showTimestamp && (
+            <span className={styles.chatTip} aria-hidden="true">
+              {formatTimestamp(timestamp)}
+            </span>
+          )}
+          {copyButton}
+          {moreActions}
+          {trailingAction}
+        </span>
       </div>
     );
   }
   return (
     <div className={rowClassName}>
       {children}
-      {chatMode ? (
-        <span
-          className={styles.chatActions}
-          data-menu-open={menuOpen || undefined}
-        >
-          <span className={styles.chatTip} aria-hidden="true">
-            {formatTimestamp(timestamp)}
-          </span>
-          {copyButton}
-          {moreActions}
-        </span>
-      ) : (
-        // Declared row chrome for the selection clamp gate
-        // (selectionClipboard.getReplySelectionRange). Only the non-chat
-        // variant is marked: chat (user-bubble) rows never host a
-        // selection-copy body, so a mark there would be unreachable.
+      {showTimestamp ? (
         <span
           className={styles.tip}
           aria-hidden="true"
@@ -248,8 +249,11 @@ export function MessageTimestamp({
         >
           {formatTimestamp(timestamp)}
         </span>
+      ) : (
+        copyButton
       )}
-      {!chatMode && moreActions}
+      {moreActions}
+      {trailingAction}
     </div>
   );
 }

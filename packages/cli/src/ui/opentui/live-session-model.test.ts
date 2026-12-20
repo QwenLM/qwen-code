@@ -206,6 +206,46 @@ describe('foldLiveEvent confirm-resolved (outcome parity, R1-18)', () => {
     });
     expect(items[0]).toMatchObject({ confirm: 'approved' });
   });
+
+  it('tracks and updates confirmType across re-entered confirmations', () => {
+    let items = foldLiveEvent([], {
+      type: 'confirm',
+      id: 'c1',
+      tool: 'mcp__fs__write_file',
+      title: 'MCP approval',
+      confirmType: 'mcp',
+    });
+    expect(items[0]).toMatchObject({
+      kind: 'tool',
+      confirm: 'pending',
+      confirmType: 'mcp',
+    });
+    items = foldLiveEvent(items, {
+      type: 'confirm-resolved',
+      id: 'c1',
+      outcome: 'approved',
+    });
+    items = foldLiveEvent(items, {
+      type: 'confirm',
+      id: 'c1',
+      tool: 'mcp__fs__write_file',
+      title: 'Hook approval',
+      confirmType: 'info',
+    });
+    expect(items[0]).toMatchObject({
+      kind: 'tool',
+      confirm: 'pending',
+      confirmType: 'info',
+    });
+    items = foldLiveEvent(items, {
+      type: 'confirm',
+      id: 'c1',
+      tool: 'mcp__fs__write_file',
+      title: 'Untyped approval',
+    });
+    expect(items[0]).toMatchObject({ kind: 'tool', confirm: 'pending' });
+    expect('confirmType' in items[0]).toBe(false);
+  });
 });
 
 describe('foldLiveEvent tool-queued (approved but not started)', () => {
