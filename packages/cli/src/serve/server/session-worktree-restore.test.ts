@@ -10,11 +10,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  GitWorktreeService,
   readWorktreeSessionStrict,
   restoreWorktreeContext,
   writeWorktreeSession,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   makeRetainedSession,
   makeRetentionRepo,
@@ -24,6 +23,7 @@ import {
 import {
   GitWorktreeService as GitWorktreeServiceSubpath,
   WorktreeMarkerCommittedError,
+  GitWorktreeService,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import * as snapshotVerification from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import {
@@ -719,12 +719,17 @@ describe('session worktree snapshot restore', () => {
         dirty: true,
       }),
     );
-    const assertion = vi
-      .fn()
-      .mockImplementationOnce(() => {
+    let assertions = 0;
+    const assertion = vi.fn(() => {
+      assertions += 1;
+      if (assertions === 2) {
+        expect(fs.existsSync(state.worktreePath)).toBe(true);
+        expect(
+          fs.existsSync(path.join(state.worktreePath, '.qwen-session')),
+        ).toBe(false);
         throw new Error('runtime generation closed');
-      })
-      .mockImplementation(() => {});
+      }
+    });
 
     await expect(restore(target, state.id, true, assertion)).rejects.toThrow(
       'runtime generation closed',
@@ -743,9 +748,9 @@ describe('session worktree snapshot restore', () => {
 
     const retried = await restore(target, state.id, true, assertion);
     expect(retried.reconstructed).toBe(true);
-    // The closed attempt calls once. The successful retry checks snapshot
-    // creation and both comparisons, then again before binding.
-    expect(assertion).toHaveBeenCalledTimes(4);
+    // The closed attempt passes entry, then checks after the first snapshot
+    // verification before a marker exists. The retry checks four times.
+    expect(assertion).toHaveBeenCalledTimes(6);
     expect(git(target, state.worktreePath, 'rev-parse', 'HEAD')).toBe(
       target.head,
     );

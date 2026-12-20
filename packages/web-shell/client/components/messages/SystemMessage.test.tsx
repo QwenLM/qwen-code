@@ -5,6 +5,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { SystemMessage } from './SystemMessage';
+import { ManualRecap } from './manual-recap';
 import { DaemonStatusCardsContext } from './daemon-status-cards-context';
 import {
   createContextUsageMessageData,
@@ -37,6 +38,130 @@ function render(node: ReactNode, language: 'en' | 'zh-CN' = 'en'): HTMLElement {
   mounted.push({ root, container });
   return container;
 }
+
+describe('SystemMessage — recap', () => {
+  it('shows a localized heading and a list with the next step highlighted', () => {
+    const container = render(
+      <SystemMessage
+        variant="info"
+        source="recap"
+        content={'图表已完成；缺少数据源。\n下一步：选择工作空间。'}
+      />,
+      'zh-CN',
+    );
+    const card = container.querySelector('[role="status"]')!;
+    expect(card.textContent).toMatch(/^上轮回顾/);
+    expect(
+      Array.from(card.querySelectorAll('li'), (li) => li.textContent),
+    ).toEqual(['图表已完成；', '缺少数据源。', '下一步：选择工作空间。']);
+    expect(card.querySelector('li span')?.textContent).toBe('下一步：');
+    expect(card.querySelector('button')).toBeNull();
+  });
+});
+
+describe('manual recap', () => {
+  it('starts compact and hides missing fields without inventing actions in Chinese', () => {
+    const data = new ManualRecap(
+      { goal: '检查', requestId: 'u', answerId: undefined },
+      vi.fn(() => false),
+      vi.fn(),
+      vi.fn(),
+    );
+    const container = render(
+      <SystemMessage
+        content="摘要"
+        source="recap"
+        variant="info"
+        data={data}
+      />,
+      'zh-CN',
+    );
+    expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-manual-recap]')).toHaveLength(1);
+    expect(container.textContent).not.toContain('检查');
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="展开"]')!
+        .click(),
+    );
+    expect(
+      Array.from(container.querySelectorAll('li'), (li) => li.textContent),
+    ).toEqual(['摘要']);
+    expect(container.textContent).toContain('目标（请求摘录）');
+    expect(container.textContent).not.toContain('未知');
+    const buttons = container.querySelectorAll('button');
+    expect(buttons).toHaveLength(3);
+    act(() => buttons[2].click());
+    expect(data.locate).toHaveBeenCalledWith('u');
+    expect(container.textContent).toContain('来源已不可用');
+    expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(
+      container.querySelector('[role="status"]')?.textContent,
+    ).not.toContain('来源已不可用');
+    expect(
+      container.querySelector('[aria-live="polite"]')?.textContent,
+    ).toContain('来源已不可用');
+  });
+
+  it('locates the answer, hides placeholder drafts and omits live actions from transcripts', () => {
+    const data = new ManualRecap(
+      { goal: 'Goal', requestId: 'u', answerId: 'a', next: 'Unknown' },
+      vi.fn(() => true),
+      vi.fn(),
+      vi.fn(),
+    );
+    const message = (
+      <SystemMessage
+        content="Summary"
+        source="recap"
+        variant="info"
+        data={data}
+      />
+    );
+    const container = render(message);
+    expect(
+      container.querySelector('[aria-label="Draft next step"]'),
+    ).toBeNull();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-expanded="false"]')!
+        .click(),
+    );
+    expect(container.textContent).not.toContain('Unknown');
+    const buttons = Array.from(container.querySelectorAll('button'));
+    expect(buttons).toHaveLength(4);
+    const answer = buttons.find(
+      (button) => button.textContent === 'Show answer',
+    );
+    act(() => answer!.click());
+    expect(data.locate).toHaveBeenCalledWith('a');
+    try {
+      vi.stubEnv('MODE', 'transcript');
+      const transcript = render(message);
+      expect(transcript.textContent).toContain('Summary');
+      expect(transcript.querySelector('[data-manual-recap],button')).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('does not turn remote text or serialized metadata into actions', () => {
+    const content = 'Next: [run](https://example.com)';
+    const container = render(
+      <SystemMessage
+        content={content}
+        source="recap"
+        variant="info"
+        data={{ evidence: { next: 'run' } }}
+      />,
+    );
+    const card = container.querySelector('[role="status"]')!;
+    expect(
+      Array.from(card.querySelectorAll('li'), (li) => li.textContent),
+    ).toEqual([content]);
+    expect(container.querySelector('a,button,[data-manual-recap]')).toBeNull();
+  });
+});
 
 describe('SystemMessage — prompt_cancelled marker', () => {
   it('uses shared quota copy in the Chinese Desktop and VS Code message component', () => {
@@ -92,18 +217,82 @@ describe('SystemMessage — prompt_cancelled marker', () => {
     ['en', 60000, 'You cancelled this request after 1m'],
     ['en', 397000, 'You cancelled this request after 6m 37s'],
     ['en', 3723000, 'You cancelled this request after 1h 2m 3s'],
-  ] as const)('renders elapsed duration in %s', (language, elapsedMs, text) => {
-    const container = render(
-      <SystemMessage
-        content=""
-        variant="info"
-        source="prompt_cancelled"
-        data={{ elapsedMs }}
-      />,
-      language,
-    );
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(text);
-  });
+  ] as const)(
+    'renders user-cancelled elapsed duration in %s',
+    (language, elapsedMs, text) => {
+      const container = render(
+        <SystemMessage
+          content=""
+          variant="info"
+          source="prompt_cancelled"
+          data={{ reason: 'user', elapsedMs }}
+        />,
+        language,
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        text,
+      );
+    },
+  );
+
+  it.each([
+    ['zh-CN', 'permission_timeout', undefined, '等待审批超时，请求已停止'],
+    [
+      'zh-CN',
+      'permission_timeout',
+      156000,
+      '等待审批超时，请求在 2分36秒 后已停止',
+    ],
+    ['zh-CN', 'question_timeout', undefined, '等待回答超时，请求已停止'],
+    [
+      'zh-CN',
+      'question_timeout',
+      90000,
+      '等待回答超时，请求在 1分30秒 后已停止',
+    ],
+    ['zh-CN', undefined, undefined, '请求已停止'],
+    ['zh-CN', undefined, 156000, '请求在 2分36秒 后已停止'],
+    ['zh-CN', 'forward_failed', 5000, '请求在 5秒 后已停止'],
+    [
+      'en',
+      'permission_timeout',
+      156000,
+      'Timed out waiting for approval; request stopped after 2m 36s',
+    ],
+    [
+      'en',
+      'question_timeout',
+      undefined,
+      'Timed out waiting for your answer; request stopped',
+    ],
+    ['en', undefined, undefined, 'Request stopped'],
+    ['en', undefined, 156000, 'Request stopped after 2m 36s'],
+    // Origins the formatter does not document must never read as a user stop.
+    ['en', 'manual', 156000, 'Request stopped after 2m 36s'],
+    ['en', 'user_cancelled', undefined, 'Request stopped'],
+    ['en', 'approval_timeout', 156000, 'Request stopped after 2m 36s'],
+    ['en', 'user_question_timeout', undefined, 'Request stopped'],
+    ['en', 'answer_timeout', 90000, 'Request stopped after 1m 30s'],
+  ] as const)(
+    'distinguishes stop reason (%s, %s, %s)',
+    (language, reason, elapsedMs, text) => {
+      const container = render(
+        <SystemMessage
+          content=""
+          variant="info"
+          source="prompt_cancelled"
+          data={{
+            ...(reason !== undefined ? { reason } : {}),
+            ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+          }}
+        />,
+        language,
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        text,
+      );
+    },
+  );
 
   it.each(['1000', -1, NaN, Infinity])(
     'falls back for invalid elapsed time %s',
@@ -113,23 +302,23 @@ describe('SystemMessage — prompt_cancelled marker', () => {
           content=""
           variant="info"
           source="prompt_cancelled"
-          data={{ elapsedMs }}
+          data={{ reason: 'user', elapsedMs }}
         />,
         'zh-CN',
       );
       expect(container.querySelector('[role="status"]')?.textContent).toBe(
-        '你已取消请求',
+        '你取消了请求',
       );
     },
   );
 
-  it('renders the user-cancelled marker as a status region', () => {
+  it('renders neutral stopped marker when cancel reason is absent', () => {
     const container = render(
       <SystemMessage content="" variant="info" source="prompt_cancelled" />,
     );
     const status = container.querySelector('[role="status"]');
     expect(status).not.toBeNull();
-    expect(status?.textContent).toBe('You cancelled this request');
+    expect(status?.textContent).toBe('Request stopped');
   });
 
   it('ignores message content when rendering the cancelled marker', () => {
@@ -138,6 +327,7 @@ describe('SystemMessage — prompt_cancelled marker', () => {
         content="raw daemon text that must not leak"
         variant="info"
         source="prompt_cancelled"
+        data={{ reason: 'user' }}
       />,
     );
     expect(container.textContent).toBe('You cancelled this request');
@@ -1123,12 +1313,118 @@ describe('background continuation', () => {
           }}
         />,
       );
-      expect(container.textContent).toContain('Awaiting processing');
+      const toggle = container.querySelector(
+        'button[data-background-task-completed]',
+      ) as HTMLButtonElement | null;
+      expect(toggle).not.toBeNull();
+      expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle?.textContent).toContain('Explore');
+      expect(toggle?.textContent).toContain('Pending');
+      expect(toggle?.textContent).not.toContain('Background agent');
       expect(
         container.querySelector('[role="img"]')?.getAttribute('title'),
       ).toBe(`Background task ${status}`);
+
+      act(() => toggle!.click());
+      expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+      expect(toggle?.textContent).toContain('Awaiting processing');
+      expect(toggle?.textContent).toContain('Explore');
     },
   );
+
+  it('omits verbose shell prefix when collapsed and expands to full details on click', () => {
+    const commandLabel =
+      '后台审计带过期 .qwen-session 标记的干净 worktree 是否有已合入 PR 证据';
+    const container = render(
+      <SystemMessage
+        content={`Background shell "${commandLabel}" completed.`}
+        variant="info"
+        source="background_task_completed"
+        data={{
+          kind: 'shell',
+          status: 'completed',
+          commandLabel,
+          awaitingProcessing: true,
+        }}
+      />,
+    );
+
+    const toggle = container.querySelector(
+      'button[data-background-task-completed]',
+    ) as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain(commandLabel);
+    expect(toggle.textContent).toContain('Pending');
+    expect(toggle.textContent).not.toContain('Background shell');
+    expect(toggle.textContent).not.toContain('Awaiting processing');
+
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent).toContain(
+      `Background shell "${commandLabel}" completed.`,
+    );
+    expect(toggle.textContent).toContain('Awaiting processing');
+
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).not.toContain('Background shell');
+    expect(toggle.textContent).toContain('Pending');
+  });
+
+  it('uses compact zh-CN pending copy when collapsed and restores full monitor details when expanded', () => {
+    const container = render(
+      <SystemMessage
+        content="raw daemon text"
+        variant="info"
+        source="background_task_completed"
+        data={{
+          kind: 'monitor',
+          status: 'completed',
+          description: 'build log watch',
+          eventCount: 5,
+          droppedLines: 2,
+          awaitingProcessing: true,
+        }}
+      />,
+      'zh-CN',
+    );
+
+    const toggle = container.querySelector(
+      'button[data-background-task-completed]',
+    ) as HTMLButtonElement;
+    expect(toggle.textContent).toContain('build log watch');
+    expect(toggle.textContent).toContain('待处理');
+    expect(toggle.textContent).not.toContain('监控器已完成');
+
+    act(() => toggle.click());
+    expect(toggle.textContent).toContain(
+      '监控器已完成（5 个事件，因限流丢弃 2 行）：build log watch',
+    );
+    expect(toggle.textContent).toContain('等待处理');
+  });
+
+  it('falls back to non-button markdown rendering when completed task has no structured title', () => {
+    const container = render(
+      <SystemMessage
+        content="Sub-session [🧵 abc12345](qwen-session://abc12345-full) completed."
+        variant="info"
+        source="background_task_completed"
+        data={{
+          kind: 'agent',
+          status: 'completed',
+          awaitingProcessing: true,
+        }}
+      />,
+    );
+
+    expect(
+      container.querySelector('button[data-background-task-completed]'),
+    ).toBeNull();
+    expect(container.querySelector('a[role="button"]')?.textContent).toBe(
+      '🧵 abc12345',
+    );
+    expect(container.textContent).toContain('Awaiting processing');
+  });
 });
 
 describe('SystemMessage — context usage instruction files', () => {

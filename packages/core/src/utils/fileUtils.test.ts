@@ -1526,7 +1526,7 @@ describe('fileUtils', () => {
     });
 
     it('keeps animated GIF image bytes unchanged', async () => {
-      // A real, decodable GIF: forwarded verbatim (never re-encoded).
+      // A real, decodable GIF within the visual budget: forwarded verbatim (never re-encoded).
       const result = await readMedia(
         'animation.gif',
         TWO_FRAME_GIF,

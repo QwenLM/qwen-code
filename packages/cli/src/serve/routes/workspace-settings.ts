@@ -6,19 +6,27 @@
 
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  getOperatorTrustSettings,
+  loadSettings,
+  readSettingsSnapshot,
+  SettingScope,
+  workspaceTightenOnlyVerdict,
+} from '@qwen-code/settings/config/settings.js';
 import {
   redactMcpServersSetting,
   restoreRedactedMcpServersSetting,
 } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import {
   getSettingsSchema,
+  type SettingDefinition,
   type SettingEnumOption,
   type SettingsType,
   type SettingsValue,
-} from '../../config/settingsSchema.js';
+} from '@qwen-code/settings/config/settingsSchema.js';
 import {
   getDialogSettingKeys,
   getNestedProperty,
@@ -26,9 +34,19 @@ import {
   validateSettingValue,
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   WORKSPACE_RESTRICTED_SETTING_KEYS,
-} from '../../config/settingsUtils.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
+  WORKSPACE_TIGHTEN_ONLY_SETTINGS,
+} from '@qwen-code/settings/config/settingsUtils.js';
+import {
+  brandSettingValues,
+  validateBrandSetting,
+} from '../../services/web-shell-brand.js';
+import {
+  isSessionModelPolicy,
+  policyOptions,
+  validPolicyWrite,
+} from '../session-model-policy.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import {
   SessionNotFoundError,
@@ -38,6 +56,11 @@ import {
   isAuxModelSelectorSettingKey,
   publicAuxModelSelectorValue,
 } from '@qwen-code/serve/support/utils/aux-model-selector.js';
+import type {
+  DaemonFastModelDiagnostic,
+  DaemonSettingUpdateResult,
+} from '@qwen-code/sdk/daemon';
+import { diagnoseFastModelSetting } from '../fast-model-diagnostic.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -53,6 +76,11 @@ import {
   parseAcpModelOption,
   resolveAcpFastModelSelector,
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import {
+  readEffectiveUiLanguage,
+  syncUserLanguage,
+  syncWorkspaceRuntimeLanguage,
+} from './language-sync.js';
 
 const TUI_ONLY_SETTINGS = new Set([
   'general.vimMode',
@@ -91,13 +119,17 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
   }),
 );
 
-// `voiceModel`, `imageModel`, `advisorModel`, and `visionBridgeTimeoutMs` are
-// `showInDialog: false` (so not in the dialog allowlist), but the Web Shell
-// settings panel still renders their rows and needs to read + persist them
-// (`visionBridgeTimeoutMs` is also written by Web Shell's
-// `/model --vision --timeout`); for `voiceModel` the daemon `/voice/stream`
-// then reads it back via `loadSettings`.
+// `voiceModel`, `imageModel`, `advisorModel`, `compactionModel`, and
+// `visionBridgeTimeoutMs` are `showInDialog: false` (so not in the dialog
+// allowlist), but the Web Shell settings panel still renders their rows and
+// needs to read + persist them (`visionBridgeTimeoutMs` is also written by Web
+// Shell's `/model --vision --timeout`); for `voiceModel` the daemon
+// `/voice/stream` then reads it back via `loadSettings`.
+const BRAND_SETTINGS = ['ui.brand.name', 'ui.brand.logoPath'] as const;
 const WEB_SHELL_SETTINGS = new Set([
+  ...BRAND_SETTINGS,
+  'serve.newSessionModel',
+  'serve.subSessionModel',
   'ui.allowedApprovalModes',
   'ui.compactMode',
   // Not `showInDialog`, but the Web Shell settings panel renders and persists
@@ -107,11 +139,14 @@ const WEB_SHELL_SETTINGS = new Set([
   'voiceModel',
   'imageModel',
   'advisorModel',
+  'compactionModel',
   'visionBridgeTimeoutMs',
   'mcpServers',
   'worktree.defaultForNewSessions',
   'worktree.root',
   'worktree.maxRetained',
+  'worktree.cleanArchived',
+  'context.autoCompactThreshold',
 ]);
 
 const LIVE_WEB_SHELL_SETTINGS = [
@@ -124,8 +159,19 @@ const LIVE_MANAGED_SETTINGS = new Set<string>(LIVE_WEB_SHELL_SETTINGS);
 // The primary /workspace/settings route may write the global user scope
 // (~/.qwen/settings.json). The trust-gated workspace-qualified route stays
 // workspace-only by design.
-const VALID_WRITE_SCOPES = new Set(['workspace', 'user']);
-const QUALIFIED_WRITE_SCOPES = new Set(['workspace']);
+const VALID_WRITE_SCOPES = new Set(['workspace', 'user'] as const);
+const QUALIFIED_WRITE_SCOPES = new Set(['workspace'] as const);
+// Derive each narrowed scope union from the route's own accepted-scope set
+// rather than from the SDK declaration, so narrowing the SDK union still fails
+// at the call site and each route has a single scope source of truth.
+function isWriteScope<T extends string>(
+  allowed: ReadonlySet<T>,
+  value: unknown,
+): value is T {
+  return (
+    typeof value === 'string' && (allowed as ReadonlySet<string>).has(value)
+  );
+}
 const mcpServerMutationQueues = new Map<string, Promise<void>>();
 
 export interface McpServerSettingMutation {
@@ -140,6 +186,9 @@ interface SettingDescriptor {
   category: string;
   description?: string;
   requiresRestart: boolean;
+  scopePolicy?: 'user-only' | 'tighten-only';
+  minimum?: number;
+  maximum?: number;
   default: SettingsValue;
   unsetToggleValue?: boolean;
   options?: readonly SettingEnumOption[];
@@ -148,6 +197,8 @@ interface SettingDescriptor {
     effective: unknown;
     user?: unknown;
     workspace?: unknown;
+    /** Operator-scope (System/SystemDefaults/User) effective, excluding workspace. */
+    userEffective?: unknown;
   };
 }
 
@@ -158,6 +209,7 @@ interface SettingsResponse {
     recovered: boolean;
   }>;
   settings: SettingDescriptor[];
+  fastModelDiagnostic?: DaemonFastModelDiagnostic;
 }
 
 const SECURITY_SENSITIVE_SETTINGS = new Set(['tools.approvalMode']);
@@ -166,7 +218,14 @@ const SECURITY_SENSITIVE_SETTINGS = new Set(['tools.approvalMode']);
 const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
+  ...BRAND_SETTINGS,
 ]);
+
+const WORKSPACE_TIGHTEN_ONLY_KEYS = new Set<string>(
+  WORKSPACE_TIGHTEN_ONLY_SETTINGS.map(
+    ({ section, key }) => `${section}.${key}`,
+  ),
+);
 
 /**
  * Refuse a workspace-scope write of a setting the merge strips anyway.
@@ -201,6 +260,85 @@ function rejectWorkspaceRestrictedWrite(
   return false;
 }
 
+/**
+ * Decides a workspace-scope tighten-only write.
+ *
+ * `looser` is refused: the merge strips it, so accepting one persists a
+ * committable dead key while GET serves `workspace: false` beside
+ * `effective: true`.
+ *
+ * `same` and `system-sets` both mean the merge already strips the workspace
+ * value. If the workspace stores an override, the write is a *clear*: the key
+ * must be deleted, because persisting the incoming value would leave a dead
+ * key the merge keeps stripping and the panel keeps badging. Deleting an
+ * already-stripped override loosens nothing, so this is also the only way to
+ * remove an override that System later made dead. With no stored override the
+ * write is a no-op and is refused for the same dead-key reason.
+ */
+function decideWorkspaceTightenOnlyWrite(
+  res: Response,
+  scope: string,
+  key: string,
+  value: unknown,
+  workspaceCwd: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  workspaceTrusted: boolean,
+  routeLabel: string,
+): 'allow' | 'clear' | 'reject' {
+  if (scope !== 'workspace') return 'allow';
+  if (!WORKSPACE_TIGHTEN_ONLY_KEYS.has(key)) return 'allow';
+  let loaded: ReturnType<typeof readSettingsSnapshot>;
+  try {
+    // Snapshot read keeps a refused write non-destructive (no corruption
+    // rewrite or `.corrupted` backup), evaluates ${VAR} against the runtime's
+    // environment to match GET, and keeps load failures inside the route's
+    // JSON error contract.
+    loaded = readSettingsSnapshot(workspaceCwd, {
+      environment,
+      workspaceTrusted,
+      tolerateUnsupportedVersion: true,
+    });
+  } catch (error) {
+    writeStderrLine(
+      `qwen serve: ${routeLabel} failed to load settings for tighten-only check: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    res.status(500).json({
+      error: 'Failed to load settings',
+      code: 'internal_error',
+    });
+    return 'reject';
+  }
+  const verdict = workspaceTightenOnlyVerdict(key, value, {
+    system: loaded.system.settings,
+    systemDefaults: loaded.systemDefaults.settings,
+    user: loaded.user.settings,
+  });
+  if (!verdict || verdict.kept) return 'allow';
+  if (verdict.reason === 'same' || verdict.reason === 'system-sets') {
+    const section = key.slice(0, key.lastIndexOf('.'));
+    const leaf = key.slice(key.lastIndexOf('.') + 1);
+    const stored = (loaded.workspace.settings as Record<string, unknown>)[
+      section
+    ] as Record<string, unknown> | undefined;
+    if (stored && Object.prototype.hasOwnProperty.call(stored, leaf)) {
+      return 'clear';
+    }
+  }
+  const reason =
+    verdict.reason === 'system-sets'
+      ? 'System scope settings also set it'
+      : verdict.reason === 'looser'
+        ? `it would loosen the ${verdict.against} value`
+        : 'it would not make the setting stricter and no workspace override exists to clear';
+  res.status(400).json({
+    error: `Setting "${key}" is tighten-only at workspace scope: ${reason}. A workspace may only make this setting stricter.`,
+    code: 'workspace_tighten_only_setting',
+  });
+  return 'reject';
+}
+
 /** Keys the daemon may serve to Web Shell clients; exported for tests. */
 export function getAllowedKeys(includeLiveVoice = false): Set<string> {
   const keys = new Set(
@@ -231,20 +369,73 @@ function getReadableKeys(allowedKeys: ReadonlySet<string>): Set<string> {
   return keys;
 }
 
+/**
+ * Builds the GET settings payload from a non-destructive snapshot.
+ *
+ * Unlike `loadSettings`, `readSettingsSnapshot` never repairs a malformed file
+ * or writes a `.corrupted` backup, so malformed settings throw and the GET
+ * route answers `500` (`code: 'internal_error'`) rather than silently
+ * recovering and emitting `warnings: [{ type: 'corrupted' }]`. The optional
+ * `warnings` field stays on `SettingsResponse` for wire compatibility with
+ * clients talking to older daemons.
+ */
 function buildSettingsResponse(
   boundWorkspace: string,
   keys: ReadonlySet<string>,
+  environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted = true,
+  policyEnvAvailable = true,
 ): SettingsResponse {
-  const loaded = loadSettings(boundWorkspace, {
-    skipLoadEnvironment: true,
-    skipWorkspaceSettings: !workspaceTrusted,
+  const loaded = readSettingsSnapshot(boundWorkspace, {
+    environment,
     workspaceTrusted,
+    tolerateUnsupportedVersion: true,
   });
+  // Operator-scope merge (System/SystemDefaults/User) without the workspace
+  // layer, so a user-scope reset can honor System values even when a
+  // workspace override exists.
+  const operatorMerged = getOperatorTrustSettings(loaded) as Record<
+    string,
+    unknown
+  >;
   const settings: SettingDescriptor[] = [];
   for (const key of keys) {
     const def = getSettingDefinition(key);
     if (!def) continue;
+    if (isSessionModelPolicy(key)) {
+      if (!workspaceTrusted || !policyEnvAvailable) continue;
+      const options = policyOptions(loaded, key, environment);
+      const saved = getNestedProperty(
+        loaded.workspace.settings as Record<string, unknown>,
+        key,
+      );
+      const effective =
+        saved === undefined
+          ? 'default'
+          : (options.find((option) => option.value === saved)?.value ??
+            'unavailable');
+      if (effective === 'unavailable')
+        options.push({
+          value: effective,
+          label: 'Channel unavailable — select another',
+        });
+      settings.push({
+        key,
+        type: 'enum',
+        label: def.label,
+        description: def.description,
+        category: def.category,
+        requiresRestart: false,
+        default: def.default,
+        options,
+        writableScopes: ['workspace'],
+        values: {
+          effective,
+          ...(saved !== undefined ? { workspace: effective } : {}),
+        },
+      });
+      continue;
+    }
 
     const mergedEffective = getNestedProperty(
       loaded.merged as Record<string, unknown>,
@@ -267,11 +458,20 @@ function buildSettingsResponse(
         : typeof value === 'string' && isAuxModelSelectorSettingKey(key)
           ? publicAuxModelSelectorValue(value)
           : value;
+    // The schema leaves this default undefined so nothing is persisted; hosts
+    // still need the documented trigger (85%) to display and to reset to.
+    const defaultValue =
+      key === 'context.autoCompactThreshold' ? DEFAULT_PCT : def.default;
     const effective = LIVE_MANAGED_SETTINGS.has(key)
-      ? (userVal ?? def.default)
-      : (mergedEffective ?? def.default);
+      ? (userVal ?? defaultValue)
+      : (mergedEffective ?? defaultValue);
+    const operatorVal = getNestedProperty(operatorMerged, key);
+    const userLevelEffective = LIVE_MANAGED_SETTINGS.has(key)
+      ? (userVal ?? defaultValue)
+      : (operatorVal ?? defaultValue);
     const values: SettingDescriptor['values'] = {
       effective: publicValue(effective),
+      userEffective: publicValue(userLevelEffective),
     };
     if (userVal !== undefined) values.user = publicValue(userVal);
     if (wsVal !== undefined && !LIVE_MANAGED_SETTINGS.has(key)) {
@@ -286,6 +486,12 @@ function buildSettingsResponse(
         ? OUTPUT_LANGUAGE_OPTIONS
         : undefined;
 
+    const scopePolicy: SettingDescriptor['scopePolicy'] =
+      WORKSPACE_RESTRICTED_KEYS.has(key)
+        ? 'user-only'
+        : WORKSPACE_TIGHTEN_ONLY_KEYS.has(key)
+          ? 'tighten-only'
+          : undefined;
     const writableScopes: ReadonlyArray<'workspace' | 'user'> =
       READ_ONLY_SETTINGS.has(key) ||
       LIVE_MANAGED_SETTINGS.has(key) ||
@@ -302,28 +508,32 @@ function buildSettingsResponse(
       category: def.category,
       ...(def.description ? { description: def.description } : {}),
       requiresRestart: def.requiresRestart,
-      default: def.default,
+      ...(scopePolicy ? { scopePolicy } : {}),
+      ...(def.minimum !== undefined ? { minimum: def.minimum } : {}),
+      ...(def.maximum !== undefined ? { maximum: def.maximum } : {}),
+      default: defaultValue,
       ...(def.unsetToggleValue !== undefined
         ? { unsetToggleValue: def.unsetToggleValue }
         : {}),
       ...(options?.length ? { options } : {}),
       writableScopes,
-      values,
+      values:
+        key === 'ui.brand.name' || key === 'ui.brand.logoPath'
+          ? brandSettingValues(loaded, key)
+          : values,
     });
   }
 
-  const warnings: SettingsResponse['warnings'] = [];
-  if (loaded.corruptedPath) {
-    warnings.push({
-      type: 'corrupted',
-      recovered: loaded.wasRecovered,
-    });
-  }
+  const fastModelDiagnostic = diagnoseFastModelSetting({
+    fastModel: (loaded.merged as Record<string, unknown>)['fastModel'],
+    settings: loaded.merged,
+    environment,
+  });
 
   return {
     v: 1,
-    ...(warnings.length ? { warnings } : {}),
     settings,
+    ...(fastModelDiagnostic ? { fastModelDiagnostic } : {}),
   };
 }
 
@@ -343,7 +553,7 @@ export function prepareSettingWrite(
   if (key !== 'mcpServers') {
     let persistedValue = value;
     if (
-      key === 'fastModel' &&
+      (key === 'fastModel' || key === 'compactionModel') &&
       typeof value === 'string' &&
       (value.startsWith(ACP_ROUTE_ID_PREFIX) ||
         parseAcpModelOption(value).authType)
@@ -362,7 +572,11 @@ export function prepareSettingWrite(
         models.getAllConfiguredModels(),
       );
       if (persistedValue === null) {
-        throw new Error('Fast model ACP route is unavailable');
+        throw new Error(
+          key === 'compactionModel'
+            ? 'Compaction model ACP route is unavailable'
+            : 'Fast model ACP route is unavailable',
+        );
       }
     }
     return {
@@ -417,6 +631,74 @@ function parseMcpServerMutation(
     throw new Error('mcpServerMutation requires a valid operation and name');
   }
   return { operation, name };
+}
+
+// Shared by the primary and workspace-qualified mutation handlers: both SDK
+// clients send the same DELETE contract, so target resolution lives in one
+// place. In unset mode each field is read from a body own-property when
+// present, otherwise from the query, so a mixed body/query DELETE behaves
+// identically on both routes; set mode reads scope, key and value from the
+// body only. A present-but-null value is returned as-is and refused
+// downstream.
+function parseSettingMutationTarget(
+  req: Request,
+  body: Record<string, unknown>,
+  mode: 'set' | 'unset',
+) {
+  const scope =
+    mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'scope')
+      ? req.query['scope']
+      : body['scope'];
+  const key =
+    mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'key')
+      ? req.query['key']
+      : body['key'];
+  const value = mode === 'set' ? body['value'] : undefined;
+  return { scope, key, value };
+}
+
+export function needsMcpServerMutationLock(
+  mcpServerMutation: McpServerSettingMutation | undefined,
+  mode: 'set' | 'unset',
+  key: string,
+): boolean {
+  return (
+    mcpServerMutation !== undefined ||
+    (mode === 'unset' && key === 'mcpServers')
+  );
+}
+
+function settingUpdateResponse(params: {
+  key: string;
+  scope: DaemonSettingUpdateResult['scope'];
+  mode: 'set' | 'unset';
+  publicValue: unknown;
+  def: SettingDefinition;
+  generatedUiReload?: {
+    requiresRestart: boolean;
+    restartCheckCoversAllWorkspaces?: boolean;
+  };
+  imageSyncFailed: boolean;
+}): DaemonSettingUpdateResult {
+  const {
+    key,
+    scope,
+    mode,
+    publicValue,
+    def,
+    generatedUiReload,
+    imageSyncFailed,
+  } = params;
+  return {
+    key,
+    scope,
+    ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
+    requiresRestart:
+      (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+      imageSyncFailed,
+    restartCheckCoversAllWorkspaces:
+      generatedUiReload?.restartCheckCoversAllWorkspaces,
+  };
 }
 
 export async function withMcpServerMutationLock<T>(
@@ -539,7 +821,11 @@ async function reloadLiveGeneratedUi(
 
 export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
+  env: Readonly<NodeJS.ProcessEnv>;
   isWorkspaceTrusted?: () => boolean;
+  workspaceRegistry: WorkspaceRegistry;
+  /** Whether the primary runtime exposes an effective env for policy rows. */
+  policyEnvAvailable?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
@@ -664,7 +950,9 @@ export function registerWorkspaceSettingsRoutes(
       const response = buildSettingsResponse(
         boundWorkspace,
         readableKeys,
+        deps.env,
         deps.isWorkspaceTrusted?.() ?? true,
+        deps.policyEnvAvailable?.() ?? true,
       );
       res.status(200).json(response);
     } catch (err) {
@@ -693,15 +981,7 @@ export function registerWorkspaceSettingsRoutes(
     const assertGenerationOpen =
       deps.captureGenerationAssertion?.() ?? (() => {});
     const body = safeBody(req);
-    const scope =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'scope')
-        ? req.query['scope']
-        : body['scope'];
-    const key =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'key')
-        ? req.query['key']
-        : body['key'];
-    const value = mode === 'set' ? body['value'] : undefined;
+    const { scope, key, value } = parseSettingMutationTarget(req, body, mode);
     let mcpServerMutation: McpServerSettingMutation | undefined;
     if (mode === 'set') {
       try {
@@ -718,7 +998,7 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
-    if (typeof scope !== 'string' || !VALID_WRITE_SCOPES.has(scope)) {
+    if (!isWriteScope(VALID_WRITE_SCOPES, scope)) {
       res.status(400).json({
         error: `scope must be one of: ${[...VALID_WRITE_SCOPES].join(', ')}`,
         code: 'invalid_scope',
@@ -778,7 +1058,15 @@ export function registerWorkspaceSettingsRoutes(
     }
 
     if (mode === 'set') {
-      const validationError = validateSettingValue(def, value);
+      const validationError =
+        key === 'ui.allowedApprovalModes'
+          ? Array.isArray(value) &&
+            value.every((item) => def.items?.enum?.includes(item)) &&
+            new Set(value).size === value.length
+            ? undefined
+            : 'Expected a list of distinct Web Shell approval modes'
+          : (validateSettingValue(def, value) ??
+            validateBrandSetting(key, value, deps.env));
       if (validationError) {
         res.status(400).json({
           error: validationError,
@@ -787,6 +1075,40 @@ export function registerWorkspaceSettingsRoutes(
         return;
       }
     }
+
+    if (
+      (isSessionModelPolicy(key) && deps.policyEnvAvailable?.() === false) ||
+      !validPolicyWrite(
+        boundWorkspace,
+        deps.env,
+        key,
+        scope,
+        mode === 'set' ? value : undefined,
+      )
+    ) {
+      res.status(400).json({
+        error: 'Choose an available model in Workspace settings.',
+        code: 'invalid_value',
+      });
+      return;
+    }
+    const tightenOnlyWrite =
+      mode === 'set'
+        ? decideWorkspaceTightenOnlyWrite(
+            res,
+            scope,
+            key,
+            value,
+            boundWorkspace,
+            deps.env,
+            deps.isWorkspaceTrusted?.() ?? true,
+            routeLabel,
+          )
+        : 'allow';
+    if (tightenOnlyWrite === 'reject') return;
+    // A tighten-only 'clear' deletes the workspace override through the same
+    // path an explicit unset uses, instead of persisting an inert default.
+    const effectiveMode = tightenOnlyWrite === 'clear' ? 'unset' : mode;
 
     const clientId = parseAndValidateClientId(req, res);
     if (clientId === null) return;
@@ -805,7 +1127,7 @@ export function registerWorkspaceSettingsRoutes(
         try {
           const persist = async () => {
             let persistedValue: unknown;
-            if (mode === 'set') {
+            if (effectiveMode === 'set') {
               const prepared = prepareSettingWrite(
                 boundWorkspace,
                 settingScope,
@@ -837,7 +1159,7 @@ export function registerWorkspaceSettingsRoutes(
               );
             }
           };
-          if (mcpServerMutation || (mode === 'unset' && key === 'mcpServers')) {
+          if (needsMcpServerMutationLock(mcpServerMutation, mode, key)) {
             await withMcpServerMutationLock(
               boundWorkspace,
               settingScope,
@@ -936,6 +1258,64 @@ export function registerWorkspaceSettingsRoutes(
     }
     if (writeOutcome !== 'ok') return;
 
+    if (key === 'general.language' && effectiveMode === 'unset') {
+      const workspaceLanguage = readEffectiveUiLanguage(
+        boundWorkspace,
+        deps.isWorkspaceTrusted?.() ?? true,
+      );
+      // A user-scope reset falls back to the user/default language; workspace
+      // overrides still apply to each runtime individually below.
+      const daemonLanguage =
+        settingScope === SettingScope.User
+          ? readEffectiveUiLanguage(boundWorkspace, false)
+          : workspaceLanguage;
+      if (workspaceLanguage !== undefined && daemonLanguage !== undefined) {
+        if (settingScope === SettingScope.User) {
+          await syncUserLanguage({
+            workspaceRegistry: deps.workspaceRegistry,
+            language: daemonLanguage,
+            resolveRuntimeLanguage: (runtime) =>
+              runtime.workspaceCwd === boundWorkspace
+                ? workspaceLanguage
+                : readEffectiveUiLanguage(
+                    runtime.workspaceCwd,
+                    runtime.trusted,
+                  ),
+            syncOutputLanguage: false,
+            clientId,
+            logLabel: routeLabel,
+          });
+        } else {
+          let primaryRuntime:
+            | ReturnType<() => WorkspaceRegistry['primary']>
+            | undefined;
+          try {
+            primaryRuntime = deps.workspaceRegistry.primary;
+          } catch (error) {
+            writeStderrLine(
+              `qwen serve: ${routeLabel} skipped primary runtime language sync: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+          if (primaryRuntime) {
+            await syncWorkspaceRuntimeLanguage({
+              runtime: primaryRuntime,
+              language: workspaceLanguage,
+              clientId,
+              logLabel: routeLabel,
+            });
+          }
+        }
+        try {
+          assertGenerationOpen();
+        } catch (error) {
+          if (sendGenerationClosedError(res, error)) return;
+          throw error;
+        }
+      }
+    }
+
     let imageSyncFailed = false;
     if (key === 'imageModel') {
       try {
@@ -953,16 +1333,17 @@ export function registerWorkspaceSettingsRoutes(
         throw error;
       }
     }
-    res.status(200).json({
-      key,
-      scope,
-      ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
-      requiresRestart:
-        (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+    res.status(200).json(
+      settingUpdateResponse({
+        key,
+        scope,
+        mode: effectiveMode,
+        publicValue,
+        def,
+        generatedUiReload,
         imageSyncFailed,
-      restartCheckCoversAllWorkspaces:
-        generatedUiReload?.restartCheckCoversAllWorkspaces,
-    });
+      }),
+    );
   };
 
   app.post(
@@ -1021,9 +1402,17 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     // the Phase 3 core-route trust gate.
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     try {
+      const modelPolicyEnv = runtime.env?.effectiveEnv;
       const response = buildSettingsResponse(
         runtime.workspaceCwd,
-        readableKeys,
+        runtime.routeFileSystemFactory?.sshWorkspace ||
+          runtime.provenance === 'live-conversation' ||
+          !modelPolicyEnv
+          ? new Set(
+              [...readableKeys].filter((key) => !isSessionModelPolicy(key)),
+            )
+          : readableKeys,
+        modelPolicyEnv ?? {},
       );
       res.status(200).json(response);
     } catch (err) {
@@ -1055,15 +1444,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     );
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     const body = deps.safeBody(req);
-    const scope =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'scope')
-        ? req.query['scope']
-        : body['scope'];
-    const key =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'key')
-        ? req.query['key']
-        : body['key'];
-    const value = mode === 'set' ? body['value'] : undefined;
+    const { scope, key, value } = parseSettingMutationTarget(req, body, mode);
     let mcpServerMutation: McpServerSettingMutation | undefined;
     if (mode === 'set') {
       try {
@@ -1080,7 +1461,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       }
     }
 
-    if (typeof scope !== 'string' || !QUALIFIED_WRITE_SCOPES.has(scope)) {
+    if (!isWriteScope(QUALIFIED_WRITE_SCOPES, scope)) {
       res.status(400).json({
         error: `scope must be one of: ${[...QUALIFIED_WRITE_SCOPES].join(', ')}`,
         code: 'invalid_scope',
@@ -1135,6 +1516,41 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         return;
       }
     }
+    const modelPolicyEnv = runtime.env?.effectiveEnv;
+    if (
+      (isSessionModelPolicy(key) &&
+        (runtime.routeFileSystemFactory?.sshWorkspace ||
+          runtime.provenance === 'live-conversation' ||
+          !modelPolicyEnv)) ||
+      !validPolicyWrite(
+        runtime.workspaceCwd,
+        modelPolicyEnv ?? {},
+        key,
+        scope,
+        mode === 'set' ? value : undefined,
+      )
+    ) {
+      res.status(400).json({
+        error: 'Choose an available model in Workspace settings.',
+        code: 'invalid_value',
+      });
+      return;
+    }
+    const tightenOnlyWrite =
+      mode === 'set'
+        ? decideWorkspaceTightenOnlyWrite(
+            res,
+            scope,
+            key,
+            value,
+            runtime.workspaceCwd,
+            runtime.env?.effectiveEnv ?? {},
+            runtime.trusted !== false,
+            routeLabel,
+          )
+        : 'allow';
+    if (tightenOnlyWrite === 'reject') return;
+    const effectiveMode = tightenOnlyWrite === 'clear' ? 'unset' : mode;
     const clientId = parseAndValidateWorkspaceClientId(
       req,
       res,
@@ -1158,7 +1574,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         try {
           const persist = async () => {
             let persistedValue: unknown;
-            if (mode === 'set') {
+            if (effectiveMode === 'set') {
               const prepared = prepareSettingWrite(
                 runtime.workspaceCwd,
                 settingScope,
@@ -1181,7 +1597,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               assertGenerationOpen,
             );
           };
-          if (mcpServerMutation || (mode === 'unset' && key === 'mcpServers')) {
+          if (needsMcpServerMutationLock(mcpServerMutation, mode, key)) {
             await withMcpServerMutationLock(
               runtime.workspaceCwd,
               settingScope,
@@ -1275,6 +1691,26 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       ...(clientId ? { originatorClientId: clientId } : {}),
     });
     if (writeOutcome !== 'ok') return;
+    if (key === 'general.language' && effectiveMode === 'unset') {
+      const effectiveLanguage = readEffectiveUiLanguage(
+        runtime.workspaceCwd,
+        runtime.trusted,
+      );
+      if (effectiveLanguage !== undefined) {
+        await syncWorkspaceRuntimeLanguage({
+          runtime,
+          language: effectiveLanguage,
+          clientId,
+          logLabel: routeLabel,
+        });
+        try {
+          assertGenerationOpen();
+        } catch (error) {
+          if (sendGenerationClosedError(res, error)) return;
+          throw error;
+        }
+      }
+    }
     let imageSyncFailed = false;
     if (key === 'imageModel') {
       try {
@@ -1296,16 +1732,17 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         throw error;
       }
     }
-    res.status(200).json({
-      key,
-      scope,
-      ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
-      requiresRestart:
-        (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+    res.status(200).json(
+      settingUpdateResponse({
+        key,
+        scope,
+        mode: effectiveMode,
+        publicValue,
+        def,
+        generatedUiReload,
         imageSyncFailed,
-      restartCheckCoversAllWorkspaces:
-        generatedUiReload?.restartCheckCoversAllWorkspaces,
-    });
+      }),
+    );
   };
 
   app.post(

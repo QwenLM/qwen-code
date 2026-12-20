@@ -57,6 +57,7 @@ import {
 import {
   downloadWorkspaceFile,
   getImageMimeTypeFromPath,
+  isDelimitedTableFile,
   isExcelFile,
   isDocxFile,
   isPdfArtifact,
@@ -760,6 +761,7 @@ export function WorkspaceFileBrowser({
               <>
                 {(/\.(?:md|markdown|html?)$/i.test(menu.path) ||
                   getImageMimeTypeFromPath(menu.path) ||
+                  isDelimitedTableFile(menu.path) ||
                   isExcelFile(menu.path) ||
                   isDocxFile(menu.path) ||
                   isPdfArtifact({ workspacePath: menu.path })) && (

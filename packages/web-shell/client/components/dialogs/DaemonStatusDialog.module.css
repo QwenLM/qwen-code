@@ -5,7 +5,10 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground);
 }
 
@@ -19,18 +22,39 @@
 .toolbarActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-inline-start: auto;
 }
 
 .updatedAt {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.pausedNotice {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 14%, transparent);
 }
 
 .refreshError {
   color: var(--error-color);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .refreshButton {
@@ -39,8 +63,17 @@
   border-radius: 6px;
   background: transparent;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
+}
+
+.refreshButtonActive {
+  border-color: color-mix(in srgb, var(--warning-color) 55%, var(--border));
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 10%, transparent);
 }
 
 .refreshButton:disabled {
@@ -53,7 +86,10 @@
   align-items: center;
   padding: 2px 10px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   line-height: 1.5;
 }
@@ -164,7 +200,10 @@
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
   background: var(--background);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   min-width: 0;
 }
@@ -180,7 +219,10 @@
   flex: 0 0 auto;
   padding: 1px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   white-space: nowrap;
 }
@@ -219,7 +261,10 @@
   margin-inline-start: auto;
   flex: 0 100 auto;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -234,7 +279,10 @@
   border-radius: 6px;
   background: transparent;
   color: var(--foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1.5;
   cursor: pointer;
@@ -249,6 +297,78 @@
 @media (max-width: 640px) {
   .metricsSyncHint {
     display: none;
+  }
+}
+
+.metricsGroupBar {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.metricsGroupBar::-webkit-scrollbar {
+  display: none;
+}
+
+.metricsGroupChip {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.metricsGroupChip:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.metricsGroupChip:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 1px;
+}
+
+.metricsGroupChipActive {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--foreground);
+}
+
+.metricsGroupCount {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 50%, transparent);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse) {
+  .metricsGroupChip {
+    min-height: 44px;
+    padding-inline: 14px;
   }
 }
 
@@ -269,7 +389,10 @@
 
 .cardTitle {
   margin: 0 0 8px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -303,8 +426,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  min-width: calc(22px * var(--web-shell-font-scale, 1));
+  min-height: calc(22px * var(--web-shell-font-scale, 1));
   margin: -3px 0;
   padding: 0;
   border: none;
@@ -314,7 +437,10 @@
   /* Reset the uppercase heading context so the glyph renders cleanly. */
   text-transform: none;
   letter-spacing: normal;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -322,8 +448,8 @@
 
 @media (pointer: coarse) {
   .infoHintButton {
-    width: 28px;
-    height: 28px;
+    min-width: max(28px, calc(22px * var(--web-shell-font-scale, 1)));
+    min-height: max(28px, calc(22px * var(--web-shell-font-scale, 1)));
     margin: -6px 0;
   }
 }
@@ -346,7 +472,10 @@
   border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--popover, var(--card, var(--background)));
   color: var(--popover-foreground, var(--foreground));
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 400;
   line-height: 1.45;
   text-transform: none;
@@ -396,7 +525,10 @@
 .pathValue {
   max-width: 100%;
   font-family: var(--font-mono, monospace);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   /* Single line, ellipsis at the START so the tail (…/parent/workspace)
      stays visible; the row widens/narrows with the card. */
   white-space: nowrap;
@@ -422,6 +554,47 @@
   overflow-wrap: anywhere;
 }
 
+.issueNavAction {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 26px;
+  margin-top: 4px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  text-align: center;
+  white-space: normal;
+}
+
+.issueNavAction:hover {
+  background: var(--muted);
+}
+
+.issueNavAction:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .issueNavAction {
+    min-height: 44px;
+    padding-inline: 12px;
+  }
+}
+
 .featureChips {
   display: flex;
   flex-wrap: wrap;
@@ -437,7 +610,10 @@
   border-radius: 5px;
   background: color-mix(in srgb, var(--border) 40%, transparent);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
   font-family: var(--font-mono, monospace);
   white-space: nowrap;
@@ -447,7 +623,10 @@
   padding: 2px 8px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--border) 40%, transparent);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-family: var(--font-mono, monospace);
   overflow-wrap: anywhere;
 }
@@ -463,7 +642,10 @@
 
 .sessionName {
   font-family: var(--font-mono, monospace);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
 }
 
@@ -473,7 +655,10 @@
   gap: 10px;
   margin-top: 2px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .activePrompt {
@@ -502,14 +687,20 @@
 .workspaceDuration {
   margin-inline-start: auto;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
 .workspaceError {
   margin-top: 2px;
   color: var(--error-color);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
 }
 
@@ -526,7 +717,10 @@
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 4px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .workspaceCellLabel {
@@ -575,7 +769,10 @@
 
 .overloadTitle {
   margin: 0;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
 }
@@ -595,7 +792,10 @@
 .overloadImpact,
 .overloadTip {
   margin: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }
 
@@ -625,20 +825,29 @@
 }
 
 .overloadMetricValue {
-  font-size: 15px;
+  font-size: var(
+    --web-shell-text-md,
+    calc(15px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--foreground);
 }
 
 .overloadThreshold {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   line-height: 1.35;
 }
 
 .overloadHintRow {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
 }
 
@@ -649,13 +858,19 @@
 }
 
 .overloadSubTitle {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
 }
 
 .overloadEmpty {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   line-height: 1.45;
 }
@@ -669,7 +884,10 @@
 .slowRoutesTable {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .slowRoutesTable th,
@@ -743,7 +961,10 @@
   align-items: center;
   gap: 6px;
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -752,7 +973,10 @@
   flex-direction: column;
   gap: 1px;
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -761,6 +985,14 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.diagnosticsSection {
+  min-width: 0;
+}
+
+.diagnosticsSection:empty {
+  display: none;
 }
 
 .connectionToggleRow {
@@ -794,7 +1026,10 @@
 
 .mutedMeta {
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .warningValue {
@@ -804,7 +1039,10 @@
 
 .subWarning {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--warning-color);
   overflow-wrap: anywhere;
 }
@@ -816,7 +1054,10 @@
   border: 1px solid color-mix(in srgb, var(--warning-color) 45%, transparent);
   background: color-mix(in srgb, var(--warning-color) 12%, transparent);
   color: var(--warning-color);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
 }
 
@@ -836,7 +1077,10 @@
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   cursor: pointer;
 }
 
@@ -860,7 +1104,10 @@
 }
 
 .breakdownLabel {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -890,7 +1137,10 @@
 
 .monoInline {
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
@@ -923,7 +1173,10 @@
 
 .itemName {
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
 }
 
@@ -937,7 +1190,10 @@
   max-width: 100%;
   margin-top: 2px;
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   white-space: nowrap;
   overflow: hidden;
@@ -951,7 +1207,10 @@
   flex-wrap: wrap;
   gap: 6px 12px;
   margin-top: 3px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
@@ -987,7 +1246,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -1013,8 +1275,67 @@
 }
 
 .sessionLastSeen {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.quarantineBlock {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.workspaceSwitch {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.workspaceSwitchField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.workspaceSelect {
+  width: 100%;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.workspaceTarget {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.workspaceTargetName {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-weight: 600;
 }

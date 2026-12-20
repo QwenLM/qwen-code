@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { RequestError } from '@agentclientprotocol/sdk';
 import type { SessionModelUsage } from '@qwen-code/acp-bridge/status';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import type { Session } from './session/Session.js';
 import { logApiResponse } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import { ApiResponseEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
 
@@ -95,4 +96,68 @@ export function handleSessionModelUsage(
   }
   recordSessionModelUsage(getSession(sessionId).getConfig(), usage);
   return { sessionId };
+}
+
+export async function handleSessionLiveTranscript(
+  params: Record<string, unknown>,
+  append: (
+    sessionId: string,
+    transcript: Parameters<Session['appendLiveConversationTranscript']>[0],
+    model: string,
+  ) => ReturnType<Session['appendLiveConversationTranscript']>,
+): Promise<{ sessionId: string; persisted: number }> {
+  const sessionId = params['sessionId'];
+  const entries = params['entries'];
+  const model = params['model'];
+  if (typeof sessionId !== 'string' || sessionId.length === 0) {
+    throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
+  }
+  if (typeof model !== 'string' || model.length === 0 || model.length > 256) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Invalid or missing realtime model',
+    );
+  }
+  if (!Array.isArray(entries) || entries.length > 128) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Invalid realtime transcript entries',
+    );
+  }
+  const transcript: Array<{
+    role: 'user' | 'assistant';
+    text: string;
+  }> = [];
+  let totalLength = 0;
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Invalid realtime transcript entry',
+      );
+    }
+    const role = (entry as Record<string, unknown>)['role'];
+    const text = (entry as Record<string, unknown>)['text'];
+    if (
+      (role !== 'user' && role !== 'assistant') ||
+      typeof text !== 'string' ||
+      text.length === 0 ||
+      text.length > 32_768
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Invalid realtime transcript entry',
+      );
+    }
+    totalLength += text.length;
+    if (totalLength > 131_072) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Realtime transcript is too large',
+      );
+    }
+    transcript.push({ role, text });
+  }
+  await append(sessionId, transcript, model);
+  return { sessionId, persisted: transcript.length };
 }

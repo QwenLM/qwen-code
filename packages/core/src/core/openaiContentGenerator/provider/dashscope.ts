@@ -23,6 +23,7 @@ import type { ReasoningEffort } from '../../reasoning-effort.js';
 import { getEffectiveReasoning } from '../../reasoning-overrides.js';
 import { clampReasoningEffort } from '../../reasoning-effort.js';
 import { DefaultOpenAICompatibleProvider } from './default.js';
+import { wrapFetchForRequestDispatch } from '../../loggingContentGenerator/request-dispatch.js';
 import { buildSessionAwareFetch } from '../../outbound-session-id.js';
 import { filterIsolatedModelOverrides } from './utils.js';
 import {
@@ -269,10 +270,14 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       maxRetries,
       defaultHeaders,
       ...(runtimeOptions || {}),
-      fetch: buildSessionAwareFetch(
-        runtimeOptions?.fetch,
-        this.cliConfig,
-        withoutDashScopeSourceConfig(this.contentGeneratorConfig.customHeaders),
+      fetch: wrapFetchForRequestDispatch(
+        buildSessionAwareFetch(
+          runtimeOptions?.fetch,
+          this.cliConfig,
+          withoutDashScopeSourceConfig(
+            this.contentGeneratorConfig.customHeaders,
+          ),
+        ),
       ),
     });
   }
@@ -293,12 +298,15 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
    * @param reattachBlockCount - Number of trailing blocks in the last message that
    *   belong to the regenerated reattach region; the conversation cache breakpoint
    *   is placed before them. Defaults to 0 (last block of the last message).
+   * @param promptCacheSystemOnly - Mark only the system message even when
+   *   streaming, for a request whose conversation no later request resends.
    * @returns Configured request with DashScope-specific parameters applied
    */
   override buildRequest(
     request: OpenAI.Chat.ChatCompletionCreateParams,
     userPromptId: string,
     reattachBlockCount = 0,
+    promptCacheSystemOnly = false,
   ): OpenAI.Chat.ChatCompletionCreateParams {
     let messages = request.messages;
     const tools = request.tools;
@@ -323,7 +331,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       // Apply DashScope cache control if enabled (default is enabled).
       messages = this.addDashScopeCacheControl(
         request,
-        request.stream ? 'all' : 'system_only',
+        request.stream && !promptCacheSystemOnly ? 'all' : 'system_only',
         reattachBlockCount,
       );
     }

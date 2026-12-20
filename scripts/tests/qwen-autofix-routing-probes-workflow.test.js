@@ -3764,6 +3764,28 @@ describe('qwen-autofix workflow', () => {
     expect(skill).toContain('NO HTML tags at');
   });
 
+  it('normalizes PR caller checks before scan and feedback filtering', () => {
+    const name = 'autofix / review-address (123, branch)';
+    const statusCheckRollup = [
+      { workflowName: 'Qwen Autofix PR', name },
+      { workflowName: 'CI', name },
+    ];
+    for (const step of [reviewScanJob, prepareBranchAndFeedbackStep]) {
+      const filter = step.match(
+        /'(\.statusCheckRollup \/\/ \[\] \| map\([^']+\))' <<</,
+      )?.[1];
+      expect(filter).toBeTruthy();
+      const output = execFileSync('jq', [filter], {
+        input: JSON.stringify({ statusCheckRollup }),
+        encoding: 'utf8',
+      });
+      expect(JSON.parse(output)).toEqual([
+        { workflowName: 'Qwen Autofix', name: 'review-address (123, branch)' },
+        statusCheckRollup[1],
+      ]);
+    }
+  });
+
   it('includes issue-level comments in review feedback scanning', () => {
     const reviewScanStep =
       workflow.match(
@@ -3781,7 +3803,7 @@ describe('qwen-autofix workflow', () => {
     // review-address must also fetch ic.json and render issue-level comments.
     expect(prepareBranchAndFeedbackStep).toMatch(normalizedIcFetch);
     expect(prepareBranchAndFeedbackStep).toContain(
-      'jq \'.statusCheckRollup // []\' <<< "${PR_ROLLUP}" > "${WORKDIR}/checks.json"',
+      '<<< "${PR_ROLLUP}" > "${WORKDIR}/checks.json"',
     );
     expect(prepareBranchAndFeedbackStep).toContain(
       '|| echo \'[]\' > "${WORKDIR}/checks.json"',
