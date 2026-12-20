@@ -1,3 +1,4 @@
+import { openPrDetailsByHover } from './utils/prDetailsHover';
 import { expect, test } from '@playwright/test';
 import {
   assistantTextEvent,
@@ -105,7 +106,10 @@ for (const { width, expiry, keyboard, details } of [
     if (details) {
       await page.keyboard.type('unsent draft');
       await page.locator('[data-web-shell-sidebar-collapse]').click();
-      await page.locator('[data-web-shell-session-pr-summary]').click();
+      await openPrDetailsByHover(
+        page,
+        page.locator('[data-web-shell-session-pr-summary]'),
+      );
       await page.locator('[data-web-shell-followup-edit]').first().click();
       const dialog = page.getByRole('dialog', {
         name: 'Preview and edit suggestion',

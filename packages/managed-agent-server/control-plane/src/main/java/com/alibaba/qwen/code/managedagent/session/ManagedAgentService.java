@@ -171,6 +171,13 @@ public class ManagedAgentService implements UserMessagePolicy {
                 && harness.supportsSideQueries();
     }
 
+    private BooleanSupplier componentTimingsEnabled = () -> false;
+
+    @Autowired
+    void configureComponentTimings(ManagedAgentSettings properties) {
+        componentTimingsEnabled = properties::isSessionComponentTimingsEnabled;
+    }
+
     @Autowired
     void configureTerminal(ManagedAgentSettings properties) {
         terminalEnabled = () -> properties.getRuntimeBroker().isWebTerminal();
@@ -1952,7 +1959,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                         // Registration refuses a Workspace-less Session (mayExecute
                         // requires a bound Workspace), so the capability must not
                         // advertise it there.
-                        session.workspace() != null && maySubmit && supportsClientFiles(session)),
+                        session.workspace() != null && maySubmit && supportsClientFiles(session),
+                        componentTimingsEnabled.getAsBoolean() && visible ? Boolean.TRUE : null),
                 session.workspace() != null || session.agentDefinitionDigest() != null
                         ? approvalSelection == null ? session.approvalMode() : approvalSelection.mode() : null,
                 modelContext, modelSelection, approvalSelection == null ? null : approvalSelection.revision(),
