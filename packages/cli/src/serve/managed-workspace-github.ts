@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import {
   GITHUB_PR_LIST_LIMIT,
   MAX_PR_LIST_LIMIT,
@@ -16,10 +18,12 @@ import {
   fetchGitHubPullRequestViewsBatch,
   fetchGitHubPullRequests,
   fetchPullRequestByReference,
-  fetchRemoteWebUrl,
+  ghRepoArgHost,
+  isSafeGhRepoArg,
   isValidGitHubPrAuthor,
   isValidGitHubPrListState,
   isValidGitHubPrSearch,
+  normalizeRemoteToWebUrl,
   pullRequestViewUrl,
   type GitHubPullRequestListState,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
@@ -40,14 +44,19 @@ export type ManagedGitHubAuth =
   | { mode: 'token'; token: string; host?: string }
   | { mode: 'local_gh' };
 
+const execFileAsync = promisify(execFile);
+const GIT_CONFIG_TIMEOUT_MS = 5_000;
 const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d{0,8})$/;
 const HOST_PATTERN =
   /^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?(?::([1-9]\d{0,4}))?$/i;
+const REPO_PATH_PATTERN = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/?$/;
 const HOST_MISMATCH_MESSAGE =
   'Pull request host does not match the configured GitHub credential.';
 const REMOTE_HOST_MISMATCH_MESSAGE =
   'Repository remote host does not match the configured GitHub credential.';
+const REPO_UNRESOLVED_MESSAGE =
+  'Unable to determine a single verified GitHub repository for this Workspace.';
 
 const ISOLATED_GH_CONFIG_DIR = path.join(
   os.tmpdir(),
@@ -278,24 +287,209 @@ async function isAllowedTargetHost(
   return isAllowedPrSelectorHost(endpointHost, cwd, env, options);
 }
 
-async function isWorkspaceRemoteAllowed(
-  auth: ManagedGitHubAuth,
-  cwd: string,
-  gitRoot: string | undefined,
-  env: Readonly<Record<string, string | undefined>> | undefined,
-): Promise<boolean> {
-  if (!gitRoot) return true;
-  let remoteWebUrl: string | undefined;
+type VerifiedWorkspaceRepo =
+  | { kind: 'ok'; repo: string; host: string }
+  | { kind: 'not_a_repo' }
+  | { kind: 'host_mismatch' }
+  | { kind: 'unresolved' };
+
+interface ParsedRemoteTarget {
+  host: string;
+  repo: string;
+}
+
+function parseRemoteTargetFromUrl(
+  rawUrl: string,
+): ParsedRemoteTarget | undefined {
+  const webUrl = normalizeRemoteToWebUrl(rawUrl);
+  if (!webUrl) return undefined;
+  const endpointHost = urlEndpointHost(webUrl);
+  if (!endpointHost) return undefined;
+  let parsed: URL;
   try {
-    remoteWebUrl = await fetchRemoteWebUrl(cwd, env);
+    parsed = new URL(webUrl);
   } catch {
-    return true;
+    return undefined;
   }
-  if (!remoteWebUrl) return true;
-  const remoteHost = urlEndpointHost(remoteWebUrl);
-  return isAllowedTargetHost(remoteHost, auth, cwd, env, {
+  const match = REPO_PATH_PATTERN.exec(parsed.pathname);
+  if (!match) return undefined;
+  const owner = match[1]!;
+  const name = match[2]!;
+  if (owner === '.' || owner === '..' || name === '.' || name === '..') {
+    return undefined;
+  }
+  const repo =
+    endpointHost === 'github.com'
+      ? `${owner}/${name}`
+      : `${endpointHost}/${owner}/${name}`;
+  if (!isSafeGhRepoArg(repo)) return undefined;
+  return { host: endpointHost, repo };
+}
+
+function parseGhResolvedTarget(
+  rawValue: string,
+  remoteUrl: string | undefined,
+): ParsedRemoteTarget | undefined {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return undefined;
+  if (trimmed === 'base') {
+    return remoteUrl ? parseRemoteTargetFromUrl(remoteUrl) : undefined;
+  }
+  if (!isSafeGhRepoArg(trimmed)) return undefined;
+  const explicitHost = ghRepoArgHost(trimmed);
+  if (explicitHost) {
+    const slash = trimmed.indexOf('/');
+    const rest = trimmed.slice(slash + 1);
+    const repo =
+      explicitHost === 'github.com' ? rest : `${explicitHost}/${rest}`;
+    return isSafeGhRepoArg(repo) ? { host: explicitHost, repo } : undefined;
+  }
+  // Hostless OWNER/REPO in gh-resolved inherits the remote's host when present.
+  const fromUrl = remoteUrl ? parseRemoteTargetFromUrl(remoteUrl) : undefined;
+  const host = fromUrl?.host ?? 'github.com';
+  const repo = host === 'github.com' ? trimmed : `${host}/${trimmed}`;
+  return isSafeGhRepoArg(repo) ? { host, repo } : undefined;
+}
+
+async function readLocalGitRemotes(
+  gitRoot: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): Promise<Map<string, { url?: string; ghResolved?: string }> | undefined> {
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      [
+        'config',
+        '--local',
+        '--get-regexp',
+        '^remote\\..*\\.(url|gh-resolved)$',
+      ],
+      {
+        cwd: gitRoot,
+        env: env as NodeJS.ProcessEnv | undefined,
+        timeout: GIT_CONFIG_TIMEOUT_MS,
+      },
+    );
+    const remotes = new Map<string, { url?: string; ghResolved?: string }>();
+    for (const line of stdout.split(/\r?\n/)) {
+      if (!line) continue;
+      const space = line.indexOf(' ');
+      if (space <= 0) continue;
+      const key = line.slice(0, space);
+      const val = line.slice(space + 1).trim();
+      if (!val) continue;
+      if (key.startsWith('remote.') && key.endsWith('.url')) {
+        const name = key.slice('remote.'.length, -'.url'.length);
+        if (!name) continue;
+        const entry = remotes.get(name) ?? {};
+        if (!entry.url) entry.url = val;
+        remotes.set(name, entry);
+      } else if (key.startsWith('remote.') && key.endsWith('.gh-resolved')) {
+        const name = key.slice('remote.'.length, -'.gh-resolved'.length);
+        if (!name) continue;
+        const entry = remotes.get(name) ?? {};
+        entry.ghResolved = val;
+        remotes.set(name, entry);
+      }
+    }
+    return remotes;
+  } catch (error) {
+    // git config --get-regexp exits 1 when no remote.* key exists; other errors fail closed.
+    const code = (error as { code?: unknown }).code;
+    if (code === 1) {
+      return new Map();
+    }
+    return undefined;
+  }
+}
+
+async function resolveVerifiedWorkspaceRepo(
+  cwd: string,
+  gitRootCheck: { gitRoot?: string; escaped: boolean },
+  auth: ManagedGitHubAuth,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): Promise<VerifiedWorkspaceRepo> {
+  if (gitRootCheck.escaped || !gitRootCheck.gitRoot) {
+    return { kind: 'not_a_repo' };
+  }
+  const remotes = await readLocalGitRemotes(gitRootCheck.gitRoot, env);
+  if (!remotes) {
+    return { kind: 'unresolved' };
+  }
+
+  let selected: ParsedRemoteTarget | undefined;
+
+  // 1. Honor explicit `gh repo set-default` (`remote.<name>.gh-resolved`),
+  //    failing closed if multiple remotes declare conflicting defaults.
+  const ghResolvedEntries: Array<{
+    name: string;
+    target?: ParsedRemoteTarget;
+  }> = [];
+  for (const [name, entry] of remotes) {
+    if (entry.ghResolved !== undefined) {
+      ghResolvedEntries.push({
+        name,
+        target: parseGhResolvedTarget(entry.ghResolved, entry.url),
+      });
+    }
+  }
+  if (ghResolvedEntries.length > 0) {
+    if (ghResolvedEntries.some((entry) => !entry.target)) {
+      return { kind: 'unresolved' };
+    }
+    const distinct = new Set(
+      ghResolvedEntries.map((entry) => entry.target!.repo.toLowerCase()),
+    );
+    if (distinct.size !== 1) {
+      return { kind: 'unresolved' };
+    }
+    selected = ghResolvedEntries[0]!.target;
+  }
+
+  // 2. Without an explicit gh default, follow gh's standard remote precedence
+  //    (`upstream` -> `github` -> `origin` -> sole remote), refusing ambiguous
+  //    multi-remote checkouts with unfamiliar names.
+  if (!selected) {
+    const parsedByName = new Map<string, ParsedRemoteTarget>();
+    for (const [name, entry] of remotes) {
+      if (!entry.url) continue;
+      const target = parseRemoteTargetFromUrl(entry.url);
+      if (target) parsedByName.set(name, target);
+    }
+    if (parsedByName.size === 0) {
+      return { kind: 'unresolved' };
+    }
+    for (const preferred of ['upstream', 'github', 'origin']) {
+      const hit = parsedByName.get(preferred);
+      if (hit) {
+        selected = hit;
+        break;
+      }
+    }
+    if (!selected) {
+      const distinct = new Map<string, ParsedRemoteTarget>();
+      for (const target of parsedByName.values()) {
+        distinct.set(target.repo.toLowerCase(), target);
+      }
+      if (distinct.size === 1) {
+        selected = distinct.values().next().value;
+      } else {
+        return { kind: 'unresolved' };
+      }
+    }
+  }
+
+  if (!selected) {
+    return { kind: 'unresolved' };
+  }
+
+  const allowed = await isAllowedTargetHost(selected.host, auth, cwd, env, {
     allowWorkspaceRemote: false,
   });
+  if (!allowed) {
+    return { kind: 'host_mismatch' };
+  }
+  return { kind: 'ok', repo: selected.repo, host: selected.host };
 }
 
 function scrubError(
@@ -403,16 +597,30 @@ export async function runManagedWorkspaceGitHub(
       }
       limit = num;
     }
-    if (gitRootCheck.escaped) {
+    const verifiedRepo = await resolveVerifiedWorkspaceRepo(
+      cwd,
+      gitRootCheck,
+      auth,
+      env,
+    );
+    if (verifiedRepo.kind === 'not_a_repo') {
       await directories.verify();
       return { protocolVersion: 1, kind: 'not_a_repo' };
     }
-    if (!(await isWorkspaceRemoteAllowed(auth, cwd, gitRoot, env))) {
+    if (verifiedRepo.kind === 'host_mismatch') {
       await directories.verify();
       return {
         protocolVersion: 1,
-        kind: 'error',
+        kind: 'failed',
         message: REMOTE_HOST_MISMATCH_MESSAGE,
+      };
+    }
+    if (verifiedRepo.kind === 'unresolved') {
+      await directories.verify();
+      return {
+        protocolVersion: 1,
+        kind: 'failed',
+        message: REPO_UNRESOLVED_MESSAGE,
       };
     }
     const result = await fetchGitHubPullRequests(cwd, env, {
@@ -420,6 +628,7 @@ export async function runManagedWorkspaceGitHub(
       ...(author !== undefined ? { author } : {}),
       ...(search !== undefined ? { search } : {}),
       limit,
+      repo: verifiedRepo.repo,
     });
     await directories.verify();
     if (result.kind === 'ok') {
@@ -449,6 +658,7 @@ export async function runManagedWorkspaceGitHub(
 
   if (operation === 'resolve') {
     const reference = parseReference(request['ref']);
+    let resolvedRepo: string | undefined;
     if (/^https?:\/\//i.test(reference)) {
       const targetHost = urlEndpointHost(reference);
       if (
@@ -464,10 +674,13 @@ export async function runManagedWorkspaceGitHub(
         };
       }
     } else {
-      if (
-        gitRootCheck.escaped ||
-        !(await isWorkspaceRemoteAllowed(auth, cwd, gitRoot, env))
-      ) {
+      const verifiedRepo = await resolveVerifiedWorkspaceRepo(
+        cwd,
+        gitRootCheck,
+        auth,
+        env,
+      );
+      if (verifiedRepo.kind !== 'ok') {
         await directories.verify();
         return {
           protocolVersion: 1,
@@ -475,8 +688,12 @@ export async function runManagedWorkspaceGitHub(
           reason: 'failed',
         };
       }
+      resolvedRepo = verifiedRepo.repo;
     }
-    const result = await fetchPullRequestByReference(cwd, reference, env);
+    const result = await fetchPullRequestByReference(cwd, reference, env, {
+      ...(resolvedRepo !== undefined ? { repo: resolvedRepo } : {}),
+      skipGitRootLookup: true,
+    });
     await directories.verify();
     if (result.status === 'pr') {
       return {
@@ -501,19 +718,38 @@ export async function runManagedWorkspaceGitHub(
     if (!Number.isInteger(prNumber) || prNumber < 1 || prNumber > 999_999_999) {
       refuse('invalid_pr_number');
     }
-    if (gitRootCheck.escaped) {
+    const verifiedRepo = await resolveVerifiedWorkspaceRepo(
+      cwd,
+      gitRootCheck,
+      auth,
+      env,
+    );
+    if (verifiedRepo.kind === 'not_a_repo') {
       await directories.verify();
       return { protocolVersion: 1, kind: 'not_a_repo' };
     }
-    if (!(await isWorkspaceRemoteAllowed(auth, cwd, gitRoot, env))) {
+    if (verifiedRepo.kind === 'host_mismatch') {
       await directories.verify();
       return {
         protocolVersion: 1,
-        kind: 'error',
+        kind: 'failed',
         message: REMOTE_HOST_MISMATCH_MESSAGE,
       };
     }
-    const result = await fetchGitHubPullRequestFiles(cwd, prNumber, env);
+    if (verifiedRepo.kind === 'unresolved') {
+      await directories.verify();
+      return {
+        protocolVersion: 1,
+        kind: 'failed',
+        message: REPO_UNRESOLVED_MESSAGE,
+      };
+    }
+    const result = await fetchGitHubPullRequestFiles(
+      cwd,
+      prNumber,
+      env,
+      verifiedRepo.repo,
+    );
     await directories.verify();
     if (result.kind === 'ok') {
       return {

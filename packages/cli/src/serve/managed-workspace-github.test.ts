@@ -43,6 +43,25 @@ import {
   runManagedWorkspaceGitHub,
 } from './managed-workspace-github.js';
 
+async function writeGitRepo(
+  dir: string,
+  remotes: Record<string, { url?: string; ghResolved?: string }> = {
+    origin: { url: 'https://github.com/org/repo.git' },
+  },
+): Promise<void> {
+  const gitDir = path.join(dir, '.git');
+  await fs.mkdir(path.join(gitDir, 'objects'), { recursive: true });
+  await fs.mkdir(path.join(gitDir, 'refs'), { recursive: true });
+  await fs.writeFile(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+  let config = '[core]\n\trepositoryformatversion = 0\n\tbare = false\n';
+  for (const [name, entry] of Object.entries(remotes)) {
+    config += `[remote "${name}"]\n`;
+    if (entry.url) config += `\turl = ${entry.url}\n`;
+    if (entry.ghResolved) config += `\tgh-resolved = ${entry.ghResolved}\n`;
+  }
+  await fs.writeFile(path.join(gitDir, 'config'), config);
+}
+
 describe('managed-workspace-github', () => {
   let rootDir: string;
   let rootIdentity: { device: string; inode: string };
@@ -51,6 +70,7 @@ describe('managed-workspace-github', () => {
     vi.resetAllMocks();
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'managed-gh-test-'));
     rootDir = await fs.realpath(tmp);
+    await writeGitRepo(rootDir);
     const stat = await fs.lstat(rootDir, { bigint: true });
     rootIdentity = {
       device: String(stat.dev),
@@ -154,7 +174,11 @@ describe('managed-workspace-github', () => {
       expect(envArg['GH_CONFIG_DIR']).toContain(
         'qwen-managed-gh-isolated-config-never-exists',
       );
-      expect(optionsArg).toEqual({ state: 'open', limit: 10 });
+      expect(optionsArg).toEqual({
+        state: 'open',
+        limit: 10,
+        repo: 'org/repo',
+      });
     });
 
     it('scrubs secret token and workspace paths from error messages', async () => {
@@ -218,6 +242,7 @@ describe('managed-workspace-github', () => {
             path.dirname(rootDir),
           ),
         }),
+        { repo: 'org/repo', skipGitRootLookup: true },
       );
       const passedEnv = mocks.fetchPullRequestByReference.mock.calls[0]?.[2] as
         | Record<string, string | undefined>
@@ -483,10 +508,9 @@ describe('managed-workspace-github', () => {
     });
 
     it('blocks list, files, and bare-number resolve when workspace remote host mismatches token host', async () => {
-      await fs.mkdir(path.join(rootDir, '.git'));
-      mocks.fetchRemoteWebUrl.mockResolvedValue(
-        'https://other-ghe.example.com/org/repo',
-      );
+      await writeGitRepo(rootDir, {
+        origin: { url: 'https://other-ghe.example.com/org/repo.git' },
+      });
 
       const listRes = await runManagedWorkspaceGitHub(
         rootDir,
@@ -502,7 +526,7 @@ describe('managed-workspace-github', () => {
         },
         rootIdentity,
       );
-      expect(listRes['kind']).toBe('error');
+      expect(listRes['kind']).toBe('failed');
 
       const filesRes = await runManagedWorkspaceGitHub(
         rootDir,
@@ -519,7 +543,7 @@ describe('managed-workspace-github', () => {
         },
         rootIdentity,
       );
-      expect(filesRes['kind']).toBe('error');
+      expect(filesRes['kind']).toBe('failed');
 
       const resolveRes = await runManagedWorkspaceGitHub(
         rootDir,
@@ -547,8 +571,191 @@ describe('managed-workspace-github', () => {
       expect(mocks.fetchPullRequestByReference).not.toHaveBeenCalled();
     });
 
-    it('refuses parent git repositories that escape the workspace root', async () => {
-      await fs.mkdir(path.join(rootDir, '.git'));
+    it('handles missing origin, multi-remote fork/upstream, gh-resolved default, and ambiguous remotes fail-closed', async () => {
+      // 1. Repo with no remotes at all stops without invoking gh
+      await writeGitRepo(rootDir, {});
+      const noRemotes = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'ghp_tok' },
+        },
+        rootIdentity,
+      );
+      expect(noRemotes['kind']).toBe('failed');
+      expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
+
+      // 2. Repo without origin but with a single named remote pins --repo to that remote
+      await writeGitRepo(rootDir, {
+        corp: { url: 'https://ghe.example.com/team/app.git' },
+      });
+      mocks.fetchGitHubPullRequests.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [],
+      });
+      const soleRemote = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: {
+            mode: 'token',
+            token: 'ghp_ghe_tok',
+            host: 'ghe.example.com',
+          },
+        },
+        rootIdentity,
+      );
+      expect(soleRemote['kind']).toBe('ok');
+      expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
+        rootDir,
+        expect.anything(),
+        expect.objectContaining({ repo: 'ghe.example.com/team/app' }),
+      );
+
+      // 3. Multi-remote fork + upstream pins upstream (not origin) for list/files/resolve,
+      //    and blocks when upstream is on an unauthorized host even if origin is github.com
+      vi.clearAllMocks();
+      await writeGitRepo(rootDir, {
+        origin: { url: 'https://github.com/alice/widget.git' },
+        upstream: { url: 'https://github.com/acme/widget.git' },
+      });
+      mocks.fetchGitHubPullRequests.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [],
+      });
+      mocks.fetchGitHubPullRequestFiles.mockResolvedValue({
+        kind: 'ok',
+        files: { files: [], hiddenCount: 0, additions: 0, deletions: 0 },
+      });
+      mocks.fetchPullRequestByReference.mockResolvedValue({
+        status: 'pr',
+        number: 9,
+        url: 'https://github.com/acme/widget/pull/9',
+        state: 'open',
+      });
+      await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'ghp_tok' },
+        },
+        rootIdentity,
+      );
+      await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'files',
+          number: 9,
+          auth: { mode: 'token', token: 'ghp_tok' },
+        },
+        rootIdentity,
+      );
+      await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'resolve',
+          ref: '#9',
+          auth: { mode: 'token', token: 'ghp_tok' },
+        },
+        rootIdentity,
+      );
+      expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
+        rootDir,
+        expect.anything(),
+        expect.objectContaining({ repo: 'acme/widget' }),
+      );
+      expect(mocks.fetchGitHubPullRequestFiles).toHaveBeenCalledWith(
+        rootDir,
+        9,
+        expect.anything(),
+        'acme/widget',
+      );
+      expect(mocks.fetchPullRequestByReference).toHaveBeenCalledWith(
+        rootDir,
+        '9',
+        expect.anything(),
+        { repo: 'acme/widget', skipGitRootLookup: true },
+      );
+
+      // Upstream on mismatched host blocks even when origin is github.com
+      vi.clearAllMocks();
+      await writeGitRepo(rootDir, {
+        origin: { url: 'https://github.com/alice/widget.git' },
+        upstream: { url: 'https://other-ghe.example.com/acme/widget.git' },
+      });
+      const blockedUpstream = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'ghp_tok' },
+        },
+        rootIdentity,
+      );
+      expect(blockedUpstream['kind']).toBe('failed');
+      expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
+
+      // 4. Explicit gh-resolved default overrides origin and must also pass host verification
+      vi.clearAllMocks();
+      await writeGitRepo(rootDir, {
+        origin: { url: 'https://github.com/alice/widget.git' },
+        alt: {
+          url: 'https://github.com/org/canonical.git',
+          ghResolved: 'base',
+        },
+      });
+      mocks.fetchGitHubPullRequests.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [],
+      });
+      await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'ghp_tok' },
+        },
+        rootIdentity,
+      );
+      expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
+        rootDir,
+        expect.anything(),
+        expect.objectContaining({ repo: 'org/canonical' }),
+      );
+
+      // 5. Ambiguous non-standard multi-remotes without gh-resolved fail closed
+      vi.clearAllMocks();
+      await writeGitRepo(rootDir, {
+        alpha: { url: 'https://github.com/org/alpha.git' },
+        beta: { url: 'https://github.com/org/beta.git' },
+      });
+      const ambiguous = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'ghp_tok' },
+        },
+        rootIdentity,
+      );
+      expect(ambiguous['kind']).toBe('failed');
+      expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
+    });
+
+    it('refuses parent git repositories for repo-scoped ops and confines full-URL resolve to validated cwd', async () => {
       const subdir = path.join(rootDir, 'child-workspace');
       await fs.mkdir(subdir);
       const subStat = await fs.lstat(subdir, { bigint: true });
@@ -602,6 +809,41 @@ describe('managed-workspace-github', () => {
       expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
       expect(mocks.fetchGitHubPullRequestFiles).not.toHaveBeenCalled();
       expect(mocks.fetchPullRequestByReference).not.toHaveBeenCalled();
+
+      // Full URL resolve in an escaped child workspace passes skipGitRootLookup: true
+      // so gh never spawns with the parent repository as its working directory.
+      mocks.fetchPullRequestByReference.mockResolvedValue({
+        status: 'pr',
+        number: 12,
+        url: 'https://github.com/org/repo/pull/12',
+        state: 'open',
+      });
+      const urlRes = await runManagedWorkspaceGitHub(
+        subdir,
+        '.',
+        {
+          protocolVersion: 1,
+          operation: 'resolve',
+          ref: 'https://github.com/org/repo/pull/12',
+          auth: { mode: 'token', token: 'ghp_test_token' },
+        },
+        subIdentity,
+      );
+      expect(urlRes).toEqual({
+        protocolVersion: 1,
+        kind: 'ok',
+        pr: {
+          number: 12,
+          url: 'https://github.com/org/repo/pull/12',
+          state: 'open',
+        },
+      });
+      expect(mocks.fetchPullRequestByReference).toHaveBeenCalledWith(
+        subdir,
+        'https://github.com/org/repo/pull/12',
+        expect.anything(),
+        { skipGitRootLookup: true },
+      );
     });
 
     it('sets GIT_CEILING_DIRECTORIES to the parent of the workspace root', () => {
@@ -647,9 +889,20 @@ describe('managed-workspace-github', () => {
       expect(mocks.fetchGitHubPullRequests).not.toHaveBeenCalled();
 
       const wsOk = path.join(rootDir, 'ws-ok');
+      await writeGitRepo(wsOk, {
+        origin: { url: 'https://github.com/org/wt-repo.git' },
+      });
       const internalWorktreeGit = path.join(wsOk, '.git', 'worktrees', 'wt-1');
       const wtSubdir = path.join(wsOk, 'worktree-sub');
       await fs.mkdir(internalWorktreeGit, { recursive: true });
+      await fs.writeFile(
+        path.join(internalWorktreeGit, 'HEAD'),
+        'ref: refs/heads/wt-1\n',
+      );
+      await fs.writeFile(
+        path.join(internalWorktreeGit, 'commondir'),
+        '../..\n',
+      );
       await fs.mkdir(wtSubdir, { recursive: true });
       await fs.writeFile(
         path.join(wtSubdir, '.git'),
@@ -672,7 +925,11 @@ describe('managed-workspace-github', () => {
         { device: String(okStat.dev), inode: String(okStat.ino) },
       );
       expect(allowed['kind']).toBe('ok');
-      expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledTimes(1);
+      expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
+        wtSubdir,
+        expect.anything(),
+        expect.objectContaining({ repo: 'org/wt-repo' }),
+      );
     });
   });
 });

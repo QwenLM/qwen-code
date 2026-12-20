@@ -4791,8 +4791,12 @@ export async function fetchPullRequestByReference(
   cwd: string,
   reference: string,
   env?: Readonly<Record<string, string | undefined>>,
+  options?: { repo?: string; skipGitRootLookup?: boolean },
 ): Promise<PullRequestReferenceResolution> {
   const childEnv = ghEnv(env);
+  if (options?.repo !== undefined && !isSafeGhRepoArg(options.repo)) {
+    return { status: 'error', reason: 'failed' };
+  }
   // A missing cwd spawns the same ENOENT as a missing gh binary; classify
   // it as 'failed' so 'unavailable' keeps meaning "gh is not installed".
   // Check the caller-named cwd BEFORE resolving the git root: findGitRoot
@@ -4803,11 +4807,18 @@ export async function fetchPullRequestByReference(
     return { status: 'error', reason: 'failed' };
   }
   // A URL names its own repo, but a bare number needs the checkout's repo
-  // context; outside a repo gh still runs (and fails) in the given cwd.
-  const runDir = findGitRoot(cwd) ?? cwd;
+  // context; callers that already validated cwd confinement can pass
+  // skipGitRootLookup so gh never runs with a parent checkout outside the
+  // Workspace as its working directory.
+  const runDir = options?.skipGitRootLookup ? cwd : (findGitRoot(cwd) ?? cwd);
+  const args = ['pr', 'view', reference];
+  if (options?.repo !== undefined) {
+    args.push('--repo', options.repo);
+  }
+  args.push('--json', 'number,url,state');
   const { error, stdout } = await execTrackedGhSubprocess(
     resolveGhBinary(childEnv, runDir),
-    ['pr', 'view', reference, '--json', 'number,url,state'],
+    args,
     {
       cwd: runDir,
       timeout: GH_TIMEOUT_MS,
