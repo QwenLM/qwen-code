@@ -470,6 +470,7 @@ import {
   buildResidentAutoMemoryPrompt,
   buildStructuredAutoMemoryPrompt,
 } from '../memory/prompt.js';
+import { getRequestOnlyMemoryCatalog } from '../memory/request-context.js';
 import { CommitAttributionService } from '../services/commitAttribution.js';
 import { isSafeModeEnv } from '../utils/safe-mode.js';
 import {
@@ -6305,7 +6306,7 @@ export class Config {
       [
         this.getUserMemory(),
         this.getAutoMemoryPrompt(),
-        this.getAutoMemoryContext(),
+        getRequestOnlyMemoryCatalog(this.getAutoMemoryContext()),
       ]
         .filter(Boolean)
         .join('\n\n'),
@@ -11993,6 +11994,12 @@ export class Config {
           if (this.fileHistoryService !== service) return;
           this.getChatRecordingService()?.recordFileHistorySnapshot(snapshot);
         },
+        undefined,
+        // ACP trims its snapshot timeline before dispatching file restore.
+        // Only the local TUI has the entire range available at that point.
+        this.interactive && !this.sdkMode && !this.experimentalZedIntegration
+          ? 'edits'
+          : 'checkpoint',
       );
       this.fileHistoryService = service;
       const snapshots = this.sessionData?.fileHistorySnapshots;
@@ -13351,6 +13358,8 @@ export class Config {
     if (isDerivedConfig(this)) return;
     if (this.chatRecordingService?.hasWriteOwnership()) {
       await this.chatRecordingService.assertCanStartTurn();
+    } else if (this.sessionWriterTakeoverPolicy === 'certified') {
+      await this.chatRecordingService?.assertLegacyTurnCurrent();
     }
   }
 

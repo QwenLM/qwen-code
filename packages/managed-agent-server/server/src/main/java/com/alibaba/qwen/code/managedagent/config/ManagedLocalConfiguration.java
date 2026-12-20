@@ -51,6 +51,12 @@ public class ManagedLocalConfiguration {
                 || !directory.resolve("workspaces").toString().equals(broker.getWorkspaceCreationRoot())) {
             throw new IllegalStateException("Managed local requires signed authentication and private local Workspaces");
         }
+        if (properties.getEventTransport().isEnabled()
+                || properties.getObjectStorage().isEnabled()
+                || properties.getSessionResourceGc().isEnabled()) {
+            throw new IllegalStateException(
+                    "Managed local does not support RocketMQ event transport, OSS object storage, or session resource GC");
+        }
         for (String name : new String[] {"database", "runtime", "workspaces", "legacy"}) {
             Path child = directory.resolve(name);
             if (!Files.exists(child, LinkOption.NOFOLLOW_LINKS)) {

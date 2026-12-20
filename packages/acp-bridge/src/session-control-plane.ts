@@ -18562,6 +18562,12 @@ export function createSessionControlPlane(
     shutdown(options) {
       if (shutdownPromise) return shutdownPromise;
       const shutdownReason = options?.reason ?? 'daemon_shutdown';
+      const promptMessage = {
+        daemon_shutdown: 'daemon shut down before the prompt completed',
+        workspace_removed: 'workspace was removed before the prompt completed',
+        trust_reconfigured:
+          'workspace trust was reconfigured before the prompt completed',
+      }[shutdownReason];
       let resolveShutdown: (() => void) | undefined;
       let rejectShutdown: ((reason?: unknown) => void) | undefined;
       shutdownPromise = new Promise<void>((resolve, reject) => {
@@ -18620,11 +18626,7 @@ export function createSessionControlPlane(
           });
           // DAEMON-002/005: pending prompts owe their formal terminal
           // before the bus closes.
-          flushPromptTerminals(
-            e,
-            'daemon_shutdown',
-            'daemon shut down before the prompt completed',
-          );
+          flushPromptTerminals(e, shutdownReason, promptMessage);
           try {
             e.events.publish({
               type: 'session_died',
