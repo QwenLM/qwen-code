@@ -73,7 +73,7 @@ import { VerifiedResourceCache } from './http-managed-session-store-resource-cac
 import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
 import {
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
-  parseManagedStatisticsEnvelope,
+  validateManagedStatisticsEnvelope,
 } from './managed-model-statistics.js';
 import type {
   HostedHarnessPlacement,
@@ -1541,7 +1541,8 @@ class ManagedSessionStoreHttpClient {
   }
 
   async memory(query: ManagedMemoryQuery): Promise<unknown> {
-    await this.assertWritable();
+    // Admission checks the writer and its lease under the head lock.
+    await this.ensureWriter();
     return this.withRetry(false, 'POST', '/memory:query', async (timeoutMs) => {
       const response = await this.request(
         '/memory:query',
@@ -5153,7 +5154,7 @@ export function collectNestedResourceRefs(
   if (MANAGED_MODEL_STATISTICS_RESOURCE_KINDS.has(ref.kind)) {
     if (ref.schemaVersion !== 1)
       throw corrupt('diagnostics resource schema is unsupported.');
-    parseManagedStatisticsEnvelope(
+    validateManagedStatisticsEnvelope(
       ref.kind,
       parseManagedSessionRecordJson(bytes.toString('utf8'), 64 * 1024),
     );

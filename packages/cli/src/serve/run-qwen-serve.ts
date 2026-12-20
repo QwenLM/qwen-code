@@ -4,11 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
-  assertExecutionSandboxSupported,
   readOperatorSandboxSettings,
   InvalidExecutionSandboxConfigError,
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import {
+  createServeExecutionSandboxController,
+  guardServeSandboxChannelSpawns,
+  type ServeExecutionSandboxProbe,
+} from './execution-sandbox/guards.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import type { SettingScope } from '@qwen-code/settings/config/settings.js';
 import { randomUUID } from 'node:crypto';
@@ -1073,7 +1078,7 @@ export async function verifyWorkerTlsTrust(opts: {
   const timeoutMs = opts.timeoutMs ?? 5_000;
   return new Promise((resolve) => {
     execFile(
-      process.execPath,
+      getJsInterpreterCommand(import.meta.url).command,
       [
         '--input-type=module',
         '--eval',
@@ -1953,6 +1958,7 @@ export interface RunQwenServeDeps {
   liveDiscoveryRetryDelayMs?: number;
   /** Test/embed override; production uses process.platform. */
   runtimePlatform?: NodeJS.Platform;
+  probeExecutionSandbox?: ServeExecutionSandboxProbe;
 }
 
 function shouldPreheatBridge(deps: RunQwenServeDeps): boolean {
@@ -2156,8 +2162,10 @@ export function currentServeFeaturesForRunQwenServe(
   env: Readonly<Record<string, string | undefined>>,
   hostCapabilities: HostCapabilities,
   gitWorkspaceCloneAvailable: boolean,
+  executionSandboxEnabled = false,
 ): string[] {
   return getAdvertisedServeFeatures(undefined, {
+    executionSandboxEnabled,
     hostedHarness: opts.profile === 'hosted-harness',
     requireAuth: opts.requireAuth === true,
     mcpPoolActive: opts.mcpPoolActive !== false,
@@ -2226,6 +2234,7 @@ function createBootstrapCapabilities(input: {
   env: Readonly<Record<string, string | undefined>>;
   hostCapabilities: HostCapabilities;
   gitWorkspaceCloneAvailable: boolean;
+  executionSandboxEnabled?: boolean;
 }): CapabilitiesEnvelope {
   return {
     v: CAPABILITIES_SCHEMA_VERSION,
@@ -2244,6 +2253,7 @@ function createBootstrapCapabilities(input: {
       input.env,
       input.hostCapabilities,
       input.gitWorkspaceCloneAvailable,
+      input.executionSandboxEnabled === true,
     ),
     modelServices: [],
     workspaceCwd: input.boundWorkspace,
@@ -2413,6 +2423,7 @@ export function createBootstrapServeApp(input: {
   hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
   remoteOAuth?: RemoteOAuthRuntime;
+  executionSandboxEnabled?: boolean;
 }): Application {
   const {
     opts,
@@ -2438,6 +2449,7 @@ export function createBootstrapServeApp(input: {
     hostCapabilities,
     onHealthServed,
     remoteOAuth,
+    executionSandboxEnabled,
   } = input;
   const app = express();
   const authSource = remoteOAuth?.createCredentials(opts.token) ?? opts.token;
@@ -2532,6 +2544,7 @@ export function createBootstrapServeApp(input: {
         env: process.env,
         hostCapabilities,
         gitWorkspaceCloneAvailable,
+        executionSandboxEnabled,
       }),
     );
   });
@@ -3168,13 +3181,10 @@ async function runQwenServeImpl(
   const eventRingMaxBytes = normalizeMaxRingBytes(optsIn.eventRingMaxBytes);
   preResolveServeFastPathHomeEnvOverrides();
   const bootOperatorSandboxSettings = readOperatorSandboxSettings();
-  assertExecutionSandboxSupported(
+  const sandbox = createServeExecutionSandboxController(
+    optsIn,
     bootOperatorSandboxSettings,
-    'serve / ACP / web terminals',
-  );
-  assertExecutionSandboxSupported(
-    deps.bootSettings ?? {},
-    'serve / ACP / web terminals',
+    deps,
   );
 
   const hostedHarnessPullMode = isHostedHarnessPullMode(optsIn);
@@ -3834,9 +3844,10 @@ async function runQwenServeImpl(
       opts.maxSessions = settingsMaxSessions;
     }
   }
-  assertExecutionSandboxSupported(
-    bootSettings ?? {},
-    'serve / ACP / web terminals',
+  const pinnedExecutionSandbox = await sandbox.finalizeBoot(
+    opts,
+    bootSettings,
+    workspaceInputs,
   );
   // Resolved here, outside the settings try/catch, so an invalid action
   // template refuses startup the way an invalid policy does: a typo that
@@ -3853,11 +3864,15 @@ async function runQwenServeImpl(
     bootSettings?.serve?.autofixPr,
     writeStderrLine,
   );
-  const [{ AutofixConcurrencyGate }, { peekRegisteredAutofixOwner }] =
-    await Promise.all([
-      import('./server/autofix-concurrency-gate.js'),
-      import('./server/autofix-watch-owner-cache.js'),
-    ]);
+  const [
+    { AutofixConcurrencyGate },
+    { peekRegisteredAutofixOwner },
+    { PrRepairModelRouter },
+  ] = await Promise.all([
+    import('./server/autofix-concurrency-gate.js'),
+    import('./server/autofix-watch-owner-cache.js'),
+    import('./server/pr-repair-model-router.js'),
+  ]);
   const autofixConcurrencyGate = new AutofixConcurrencyGate({
     registeredOwner: peekRegisteredAutofixOwner,
     maxConcurrentRounds: autofixPrConfig.maxConcurrentRounds,
@@ -3886,6 +3901,9 @@ async function runQwenServeImpl(
     baseDir: daemonLogBaseDir,
   });
   loggerLifecycle.initialized(daemonLog);
+  const prRepairModelRouter = new PrRepairModelRouter(autofixPrConfig.repair, {
+    log: (message) => daemonLog.warn(message),
+  });
   let remoteOAuthRuntime: RemoteOAuthRuntime | undefined;
   // Managed local front doors stay bearer-token-only and reject
   // --oauth-config; never bootstrap remote OAuth from ambient settings/env.
@@ -4133,7 +4151,7 @@ async function runQwenServeImpl(
    * that "was not restored".
    */
   const startupChannelsForWorkspace = (workspaceCwd: string): string[] => {
-    if (opts.profile === 'hosted-harness') return [];
+    if (opts.profile === 'hosted-harness' || pinnedExecutionSandbox) return [];
     const restored = resolveStartupChannelSelection({
       // Never the primary workspace, and read from disk rather than from the
       // boot snapshot: this runs long after boot, and the file may have been
@@ -4149,6 +4167,7 @@ async function runQwenServeImpl(
   };
   if (
     opts.profile !== 'hosted-harness' &&
+    !pinnedExecutionSandbox &&
     !opts.channelSelection &&
     (bootSettings?.serve?.channels !== undefined ||
       startupChannelWorkspaces.length > 1)
@@ -4329,9 +4348,9 @@ async function runQwenServeImpl(
   const { createDaemonToolGuard } = await import(
     './daemon-git-worktree-guard.js'
   );
-  const daemonToolGuardHandler = createDaemonToolGuard(
-    externalToolGuardHandler,
-  );
+  const daemonToolGuardHandler = pinnedExecutionSandbox
+    ? undefined
+    : createDaemonToolGuard(externalToolGuardHandler);
   const childEnvOverrides: Record<string, string | undefined> = {
     QWEN_SERVE_MCP_CLIENT_BUDGET:
       opts.mcpClientBudget !== undefined
@@ -4343,10 +4362,13 @@ async function runQwenServeImpl(
     // live-conversation bridge below; every other runtime's child must not
     // inherit it from the daemon's own environment.
     [PRIVATE_CONVERSATIONS_RUNTIME_ENV]: undefined,
-    [PRIVATE_EXTERNAL_TOOL_GUARD_ENV]: EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
-    [PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV]: externalToolGuardHandler
-      ? EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
-      : undefined,
+    [PRIVATE_EXTERNAL_TOOL_GUARD_ENV]: pinnedExecutionSandbox
+      ? undefined
+      : EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
+    [PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV]:
+      !pinnedExecutionSandbox && externalToolGuardHandler
+        ? EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
+        : undefined,
   };
 
   const cliVersionPromise = getServeHost().getVersion();
@@ -5138,9 +5160,9 @@ async function runQwenServeImpl(
           `(${err instanceof Error ? err.message : String(err)}); falling back to defaults.`,
       );
     }
-    assertExecutionSandboxSupported(
-      runtimeBootSettings?.merged ?? {},
-      'serve workspace runtimes',
+    await sandbox.assertRuntime(
+      runtimeBootSettings?.merged,
+      'primary workspace runtime',
     );
     if (
       deps.trustedWorkspace === undefined &&
@@ -5481,24 +5503,26 @@ async function runQwenServeImpl(
     });
     const customIgnoreFiles =
       runtimeBootSettings?.merged.context?.fileFiltering?.customIgnoreFiles;
-    const boundWorkspaces = runtime.resolveBoundWorkspacesFromIdeEnv(
-      boundWorkspace,
-      undefined,
-      (workspace: string, index: number) => {
-        if (index === 0) return true;
-        const trustedSecondary = trustPolicy.evaluateDaemonWorkspaceTrust(
-          bootTrustSnapshot,
-          workspace,
-        ).targetTrusted;
-        if (!trustedSecondary) {
-          daemonLog.warn(
-            'excluding untrusted secondary workspace root from file-system access',
-            { workspace },
-          );
-        }
-        return trustedSecondary;
-      },
-    );
+    const boundWorkspaces = pinnedExecutionSandbox
+      ? [boundWorkspace]
+      : runtime.resolveBoundWorkspacesFromIdeEnv(
+          boundWorkspace,
+          undefined,
+          (workspace: string, index: number) => {
+            if (index === 0) return true;
+            const trustedSecondary = trustPolicy.evaluateDaemonWorkspaceTrust(
+              bootTrustSnapshot,
+              workspace,
+            ).targetTrusted;
+            if (!trustedSecondary) {
+              daemonLog.warn(
+                'excluding untrusted secondary workspace root from file-system access',
+                { workspace },
+              );
+            }
+            return trustedSecondary;
+          },
+        );
     daemonLog.info('daemon workspace roots initialized', {
       primary: boundWorkspaces[0],
       secondary: boundWorkspaces.slice(1),
@@ -5558,7 +5582,7 @@ async function runQwenServeImpl(
       }
     }
     const standbyPool = runtime.createServeAcpStandbyPool({
-      enabled: shouldPreheat,
+      enabled: shouldPreheat && !pinnedExecutionSandbox,
       configuredRuntimeOutputDir: configuredRuntimeDir,
       env: daemonRuntimeBaseEnv,
       resolveEnv: (dir) =>
@@ -5632,8 +5656,9 @@ async function runQwenServeImpl(
       daemonWorkspaceHash,
       runtimeEffectiveEnv,
     );
-    const channelFactory = runtime.createSpawnChannelFactory(
-      channelFactoryOptions,
+    const channelFactory = guardServeSandboxChannelSpawns(
+      runtime.createSpawnChannelFactory(channelFactoryOptions),
+      pinnedExecutionSandbox,
     );
     const statusProvider = runtime.createDaemonStatusProvider({
       env: runtimeEffectiveEnv,
@@ -6238,7 +6263,8 @@ async function runQwenServeImpl(
       './session-attachments-root.js'
     );
     const watch = createAutofixWatchWiring({
-      hostedHarness: optsIn.profile === 'hosted-harness',
+      hostedHarness:
+        optsIn.profile === 'hosted-harness' || Boolean(pinnedExecutionSandbox),
       runtimeBaseEnv: daemonRuntimeBaseEnv,
       getWorkspaceRegistry: () => workspaceRegistryForPersistence.current,
       getArchive: getSubSessionArchiveCoordinator,
@@ -6500,7 +6526,9 @@ async function runQwenServeImpl(
         ...createSameHostBridgeOptions({
           workspaceCwd: boundWorkspace,
           fsFactory,
-          allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
+          allowSameHostToolWritesOutsideWorkspace:
+            !pinnedExecutionSandbox && deps.fsFactory === undefined,
+          blockDelegatedWrites: Boolean(pinnedExecutionSandbox),
           isWorkspaceTrusted: () => trustedWorkspace,
           sessionRuntimeBaseDir: primarySessionRuntimeBaseDir,
           daemonLog,
@@ -6890,11 +6918,6 @@ async function runQwenServeImpl(
     };
 
     for (const workspaceInput of workspaceInputs.slice(1)) {
-      assertExecutionSandboxSupported(
-        buildRuntimeGlobalLayersSnapshot?.operatorSandboxSettings ??
-          readOperatorSandboxSettings(),
-        'serve workspace runtimes',
-      );
       const secondaryDecision = trustPolicy.evaluateDaemonWorkspaceTrust(
         bootTrustSnapshot,
         workspaceInput.cwd,
@@ -6923,9 +6946,11 @@ async function runQwenServeImpl(
             `falling back to defaults.`,
         );
       }
-      assertExecutionSandboxSupported(
-        secondarySettings?.merged ?? {},
-        'serve workspace runtimes',
+      await sandbox.assertRuntime(
+        secondarySettings?.merged,
+        'secondary workspace runtime',
+        true,
+        buildRuntimeGlobalLayersSnapshot?.operatorSandboxSettings,
       );
       if (!secondaryTrusted) {
         daemonLog.warn('secondary workspace is not trusted', {
@@ -6967,8 +6992,9 @@ async function runQwenServeImpl(
         secondaryWorkspaceHash,
         secondaryEnv.effectiveEnv,
       );
-      const secondaryChannelFactory = runtime.createSpawnChannelFactory(
-        secondaryChannelFactoryOptions,
+      const secondaryChannelFactory = guardServeSandboxChannelSpawns(
+        runtime.createSpawnChannelFactory(secondaryChannelFactoryOptions),
+        pinnedExecutionSandbox,
       );
       const secondaryClientMcpSenderRegistry = new ClientMcpSenderRegistry();
       // Wire sub-session support for the secondary workspace too — without
@@ -7156,6 +7182,8 @@ async function runQwenServeImpl(
         ...createSameHostBridgeOptions({
           workspaceCwd: workspaceInput.cwd,
           fsFactory: secondaryBridgeFsFactory,
+          allowSameHostToolWritesOutsideWorkspace: !pinnedExecutionSandbox,
+          blockDelegatedWrites: Boolean(pinnedExecutionSandbox),
           isWorkspaceTrusted: () => secondaryTrusted,
           sessionRuntimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
           daemonLog,
@@ -7679,10 +7707,7 @@ async function runQwenServeImpl(
         provenance === 'managed-scratch' || provenance === 'live-conversation'
           ? true
           : (buildOptions?.trusted ?? decision.targetTrusted);
-      assertExecutionSandboxSupported(
-        readOperatorSandboxSettings(),
-        'serve workspace runtimes',
-      );
+      sandbox.assertDynamicAllowed();
       let wsSettings: ReturnType<SettingsRuntime['loadSettings']> | undefined;
       try {
         wsSettings = settingsRuntime.settings.loadSettings(cwd, {
@@ -7700,9 +7725,9 @@ async function runQwenServeImpl(
             `falling back to defaults.`,
         );
       }
-      assertExecutionSandboxSupported(
-        wsSettings?.merged ?? {},
-        'serve workspace runtimes',
+      await sandbox.assertRuntime(
+        wsSettings?.merged,
+        'dynamic workspace runtime',
       );
       const wsEnv = createRuntimeEnvMetadata(cwd, wsSettings, trusted);
       const wsCustomIgnoreFiles =
@@ -8781,13 +8806,15 @@ async function runQwenServeImpl(
       throw new Error('Workspace runtime publication validation failed.');
     };
 
-    const { reconciler } = await watch.startReconciler({
-      workspaceRegistry,
-      fleet: autofixConcurrencyGate,
-      getSessionPrRefreshTimer: () => sessionPrRefreshTimer,
-      runtimeReady,
-      addAppDrain: (drain) => serveAppLifecycle.addAppDrain(drain),
-    });
+    const watchResult = pinnedExecutionSandbox
+      ? undefined
+      : await watch.startReconciler({
+          workspaceRegistry,
+          fleet: autofixConcurrencyGate,
+          getSessionPrRefreshTimer: () => sessionPrRefreshTimer,
+          runtimeReady,
+          addAppDrain: (drain) => serveAppLifecycle.addAppDrain(drain),
+        });
     let autofixFleetAuditHooks:
       | import('./routes/autofix-pr-fleet.js').AutofixPrFleetAuditRouteHooks
       | undefined;
@@ -8802,10 +8829,12 @@ async function runQwenServeImpl(
       | undefined;
 
     const app = runtime.createServeApp(opts, () => actualPort, {
-      readWatchEvidence: reconciler.evidence,
+      readWatchEvidence: watchResult?.reconciler.evidence,
       ...getHostCapabilities(),
+      executionSandbox: pinnedExecutionSandbox,
       autofixFleet: autofixConcurrencyGate,
       getAutofixFleetAuditHooks: () => autofixFleetAuditHooks,
+      repairModelRouter: prRepairModelRouter,
       getPrWatchDiagnostics: () => getPrWatchDiagnosticsSnapshot?.(),
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
@@ -9031,7 +9060,7 @@ async function runQwenServeImpl(
     // statically pulls the SessionService chain (glob et al.), which the serve
     // fast-path bundle closure check forbids in this pre-listen root.
     const gen = ++sessionPrRefreshGeneration;
-    if (opts.profile !== 'hosted-harness') {
+    if (opts.profile !== 'hosted-harness' && !pinnedExecutionSandbox) {
       const prRefreshBoot = import('./server/session-pr-refresh.js')
         .then(async (mod) => {
           if (gen !== sessionPrRefreshGeneration) return;
@@ -9104,6 +9133,7 @@ async function runQwenServeImpl(
               hostedGithubChannels: () => channels,
               autofixPr: autofixPrConfig,
               autofixGate: autofixConcurrencyGate,
+              repairModelRouter: prRepairModelRouter,
               ...(prWatchDeps?.autofixCentralDriver
                 ? { autofixCentralDriver: prWatchDeps.autofixCentralDriver }
                 : {}),
@@ -9363,7 +9393,7 @@ async function runQwenServeImpl(
         });
       app.locals['sessionPrRefreshBoot'] = prRefreshBoot;
     }
-    if (opts.profile !== 'hosted-harness') {
+    if (opts.profile !== 'hosted-harness' && !pinnedExecutionSandbox) {
       runtime.attachHousekeeping(
         app,
         serveAppLifecycle,
@@ -9416,7 +9446,7 @@ async function runQwenServeImpl(
         decision: DaemonWorkspaceTrustDecision,
       ): { key: string; boundWorkspaces: readonly string[] } => {
         const boundWorkspaces =
-          entry.primary && decision.targetTrusted
+          !pinnedExecutionSandbox && entry.primary && decision.targetTrusted
             ? runtime.resolveBoundWorkspacesFromIdeEnv(
                 entry.workspaceCwd,
                 undefined,
@@ -9651,6 +9681,7 @@ async function runQwenServeImpl(
     qwenCodeVersion: cliVersion,
     sessionShellCommandEnabled,
     sessionArtifactsPersistenceAvailable,
+    executionSandboxEnabled: Boolean(pinnedExecutionSandbox),
     workspaceRuntimeAvailable:
       deps.bridge === undefined ||
       typeof deps.bridge.getWorkspaceRuntimeLifecycleSnapshot === 'function',
@@ -10761,6 +10792,7 @@ async function runQwenServeImpl(
       const scheduleWorkspaceMcpDiscoveryAfterPreheat = (
         app: Application,
       ): void => {
+        if (pinnedExecutionSandbox) return;
         if (runtimeStartupError !== undefined) {
           daemonLog.info(
             'workspace runtime ensure after preheat skipped: runtime startup failed',
