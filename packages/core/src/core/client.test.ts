@@ -93,6 +93,7 @@ import {
 import type { ModelsConfig } from '../models/modelsConfig.js';
 import { UnauthorizedError } from '../utils/errors.js';
 import { retryWithBackoff } from '../utils/retry.js';
+import { BuiltinAgentRegistry } from '../subagents/builtin-agents.js';
 import {
   CompressionStatus,
   LlmEventType,
@@ -2807,8 +2808,8 @@ describe('Gemini Client (client.ts)', () => {
       );
       expect(stagesOf(profiler.time)).toEqual([
         'tool_registry_warm',
-        'initial_chat_history',
         'agent_reminder_seed',
+        'initial_chat_history',
         'session_start_hook',
         'set_tools',
       ]);
@@ -7608,6 +7609,24 @@ describe('Gemini Client (client.ts)', () => {
       expect(getCacheSafeParams()?.sessionId).toBe('test-session-id');
     });
 
+    it('keeps the whole curated history in the shared snapshot', async () => {
+      clearCacheSafeParams();
+      client.getChat().setHistory(
+        Array.from({ length: 50 }, (_, index) =>
+          content(index % 2 === 0 ? 'user' : 'model', {
+            text: `entry ${index}`,
+          }),
+        ),
+      );
+      mockTurnRunFn.mockReturnValue(textTurn('response'));
+
+      await run([{ text: 'next turn' }], 'prompt-cache-full-history');
+
+      expect(getCacheSafeParams()?.history[0]).toEqual(
+        content('user', { text: 'entry 0' }),
+      );
+    });
+
     it.each([
       SendMessageType.UserQuery,
       SendMessageType.Cron,
@@ -8020,6 +8039,8 @@ Other open files:
     });
 
     it('records fast-delivery dedup state only after delivery is committed', async () => {
+      const usage = { record: vi.fn(), beginTurn: vi.fn() };
+      Object.assign(mockMemoryManager, { usage });
       const fast = {
         treeSnapshot: fastTreeSnapshot('pending-revision'),
         focusedPrompt: '## Memory focus for this turn\n\nPending focus',
@@ -8051,9 +8072,35 @@ Other open files:
 
       const retryDelivery =
         await client.consumeManagedAutoMemoryRecall('initial');
+      expect(usage.record).not.toHaveBeenCalled();
       client.commitManagedAutoMemoryRecallDelivery(retryDelivery);
+      expect(usage.record).toHaveBeenCalledExactlyOnceWith(
+        mockConfig,
+        '/m/pending.md',
+        'surfaced',
+      );
       expect(handle.fastDelivered).toBe(true);
       expect(handle.fastDeliveredRefs).toEqual(new Set(['user:pending.md']));
+    });
+
+    it('resets usage dedup per user turn only, even with recall disabled', async () => {
+      const usage = { record: vi.fn(), beginTurn: vi.fn() };
+      Object.assign(mockMemoryManager, { usage });
+      vi.mocked(mockConfig.getManagedAutoMemoryEnabled).mockReturnValue(false);
+      mockTurnRunFn.mockImplementation(async function* () {
+        yield { type: LlmEventType.Content, value: 'ok' };
+      });
+      client['chat'] = { addHistory: vi.fn(), getHistory: () => [] } as never;
+      const sig = new AbortController().signal;
+      for (const id of ['t1', 't2'])
+        await collect(client.sendMessageStream([{ text: id }], sig, id));
+      // A tool-result continuation stays in the same logical turn.
+      await collect(
+        client.sendMessageStream([{ text: 'r' }], sig, 't2', {
+          type: SendMessageType.ToolResult,
+        }),
+      );
+      expect(usage.beginTurn).toHaveBeenCalledTimes(2);
     });
 
     it('keeps router_delivered true when a prepared delivery is discarded', async () => {
@@ -12974,6 +13021,21 @@ Other open files:
         );
       });
 
+      it('marks only a Notification or Teammate send as a delivered notification turn', async () => {
+        retryChat({
+          stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
+        });
+        mockTurnRunFn.mockImplementation(() => textTurn('response'));
+        for (const [type, expected] of [
+          [SendMessageType.Notification, true],
+          [SendMessageType.Teammate, true],
+          [SendMessageType.UserQuery, false],
+        ] as const) {
+          await run([{ text: 'my prompt' }], 'session########8', { type });
+          expect(mockTurnConstructorFn.mock.calls.at(-1)?.[13]).toBe(expected);
+        }
+      });
+
       it('passes retractToolCallsOnRetry to the Turn constructor and preserves it across stop-policy continuations', async () => {
         retryChat({
           stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
@@ -13519,12 +13581,14 @@ Other open files:
           turnEnded = true;
         })();
 
+        await vi.waitFor(() =>
+          expect(mockMessageBus.request).toHaveBeenCalledTimes(1),
+        );
         // Give the generator ample time to run to its end if it (wrongly)
         // didn't wait for the hook delivery.
-        for (let i = 0; i < 20; i++) {
+        for (let i = 0; i < 100; i++) {
           await Promise.resolve();
         }
-        expect(mockMessageBus.request).toHaveBeenCalledTimes(1);
         // Regression: in a short-lived process (headless -p), returning here
         // would drop the queued is_final payload on process exit.
         expect(turnEnded).toBe(false);
@@ -17016,8 +17080,7 @@ Other open files:
       } as unknown as ReturnType<Config['getSubagentManager']>);
     const priv = () =>
       client as unknown as {
-        announcedAgentReminderNames: Set<string>;
-        agentRemindersInitialized: boolean;
+        announcedAgents: Map<string, string>;
         drainAgentReminders(): Promise<void>;
       };
     const agent = (name: string, description: string) => ({
@@ -17039,8 +17102,11 @@ Other open files:
       vi.mocked(toolReg!.getTool).mockImplementation((name: string) =>
         name === ToolNames.AGENT ? ({} as never) : undefined,
       );
-      priv().announcedAgentReminderNames = new Set(['old-agent']);
-      priv().agentRemindersInitialized = true;
+      vi.mocked(toolReg.getFunctionDeclarations).mockReturnValue([
+        { name: ToolNames.AGENT },
+      ]);
+      promptAgentReachable = true;
+      priv().announcedAgents = new Map([['old-agent', 'Old agent']]);
       vi.mocked(buildChangedAgentsReminder).mockClear();
     });
 
@@ -17056,32 +17122,54 @@ Other open files:
       expect(addHistorySpy).not.toHaveBeenCalled();
     });
 
-    it('seeds current agents on first drain without emitting a reminder', async () => {
-      priv().announcedAgentReminderNames = new Set();
-      priv().agentRemindersInitialized = false;
-
-      const addHistorySpy = await drainListing(
-        listing(agent('seed-agent', 'Seed agent')),
-      );
-
-      expect(priv().agentRemindersInitialized).toBe(true);
-      expect(priv().announcedAgentReminderNames).toEqual(
-        new Set(['seed-agent']),
-      );
-      expect(buildChangedAgentsReminder).not.toHaveBeenCalled();
-      expect(addHistorySpy).not.toHaveBeenCalled();
+    it('seeds the visible roster from the same snapshot as the prelude', async () => {
+      const seed = agent('seed-agent', 'Seed agent');
+      stubSubagents(listing(seed));
+      await client.startChat();
+      expect(
+        vi.mocked(getInitialChatHistory).mock.calls.at(-1)?.[2]?.agents,
+      ).toEqual([seed]);
+      expect(await drainListing(listing(seed))).not.toHaveBeenCalled();
     });
 
-    it('returns early when listing agents fails', async () => {
+    it('announces a description change once', async () => {
+      const updated = agent('old-agent', 'Updated');
+      const spy = await drainListing(listing(updated));
+      expect(buildChangedAgentsReminder).toHaveBeenCalledWith([updated], []);
+      await priv().drainAgentReminders();
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+
+    it('announces a deferred roster only with both bridge declarations', async () => {
+      promptAgentReachable = undefined;
+      const registry = mockConfig.getToolRegistry();
+      vi.mocked(registry.getDeferredToolSummary).mockReturnValue([
+        { name: ToolNames.AGENT, description: 'delegate' },
+      ]);
+      const tools: Array<{ name: string }> = [{ name: ToolNames.TOOL_SEARCH }];
+      vi.mocked(registry.getFunctionDeclarations).mockReturnValue(tools);
+      const list = listing(agent('new-agent', 'New'));
+      const spy = await drainListing(list);
+      expect(list).not.toHaveBeenCalled();
+      tools.push({ name: ToolNames.TOOL_CALL });
+      mockConfig.getToolMode = () => 'code_mode_only';
+      await priv().drainAgentReminders();
+      expect(list).not.toHaveBeenCalled();
+      mockConfig.getToolMode = () => 'direct';
+      await priv().drainAgentReminders();
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+
+    it('announces the builtin roster when listing agents fails', async () => {
       const addHistorySpy = await drainListing(
         vi.fn().mockRejectedValue(new Error('agent list failed')),
       );
-
-      expect(priv().announcedAgentReminderNames).toEqual(
-        new Set(['old-agent']),
+      expect([...priv().announcedAgents.keys()].sort()).toEqual(
+        BuiltinAgentRegistry.getBuiltinAgents()
+          .map(({ name }) => name)
+          .sort(),
       );
-      expect(buildChangedAgentsReminder).not.toHaveBeenCalled();
-      expect(addHistorySpy).not.toHaveBeenCalled();
+      expect(addHistorySpy).toHaveBeenCalled();
     });
 
     it('emits no reminder when agents are unchanged', async () => {
@@ -17106,13 +17194,13 @@ Other open files:
         [],
       );
       expect(addHistorySpy).toHaveBeenCalled();
-      expect(priv().announcedAgentReminderNames).toEqual(
+      expect(new Set(priv().announcedAgents.keys())).toEqual(
         new Set(['old-agent', 'new-agent']),
       );
     });
 
     it('announces removed-only agents', async () => {
-      priv().announcedAgentReminderNames = new Set(['old-agent', 'stay-agent']);
+      priv().announcedAgents.set('stay-agent', 'Stay agent');
 
       const addHistorySpy = await drainListing(
         listing(agent('stay-agent', 'Stay agent')),
@@ -17123,7 +17211,7 @@ Other open files:
         ['old-agent'],
       );
       expect(addHistorySpy).toHaveBeenCalled();
-      expect(priv().announcedAgentReminderNames).toEqual(
+      expect(new Set(priv().announcedAgents.keys())).toEqual(
         new Set(['stay-agent']),
       );
     });
@@ -17153,7 +17241,7 @@ Other open files:
       await expect(priv().drainAgentReminders()).rejects.toThrow(
         'history failed',
       );
-      expect(priv().announcedAgentReminderNames).toEqual(
+      expect(new Set(priv().announcedAgents.keys())).toEqual(
         new Set(['old-agent']),
       );
     });

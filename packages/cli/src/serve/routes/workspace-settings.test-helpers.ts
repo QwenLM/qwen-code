@@ -10,16 +10,24 @@ import {
   registerWorkspaceQualifiedSettingsRoutes,
   registerWorkspaceSettingsRoutes,
 } from './workspace-settings.js';
-import { loadSettings } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import {
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   WORKSPACE_RESTRICTED_SETTINGS,
-} from '../../config/settingsUtils.js';
+} from '@qwen-code/settings/config/settingsUtils.js';
 
 export function makeApp(
   overrides: {
     captureGenerationAssertion?: () => (() => void) | undefined;
-    afterPersist?: () => void;
+    afterPersist?: (
+      workspace: string,
+      scope: SettingScope,
+      key: string,
+      value: unknown,
+    ) => void;
     imageSyncStatus?: 'applied' | 'deferred' | 'failed';
     isWorkspaceTrusted?: () => boolean;
     clientId?: string;
@@ -27,6 +35,7 @@ export function makeApp(
     onArrive?: (method: string, path: string) => void;
     userSettings?: Record<string, unknown>;
     workspaceSettings?: Record<string, unknown>;
+    workspaceRegistry?: unknown;
     generatedUiRuntimes?: (userScope: boolean) => ReadonlyArray<{
       bridge: {
         sessionCount: number;
@@ -77,19 +86,51 @@ export function makeApp(
       merged,
       user: { settings: user },
       workspace: { settings: workspace },
-      forScope: vi.fn().mockReturnValue({ settings: {} }),
+      forScope: vi.fn((scope: SettingScope) => ({
+        settings:
+          scope === SettingScope.User
+            ? user
+            : scope === SettingScope.Workspace
+              ? workspace
+              : {},
+      })),
     } as never);
   }
 
-  const persistSetting = vi.fn(async () => {
-    overrides.afterPersist?.();
-  });
+  const persistSetting = vi.fn(
+    async (
+      workspace: string,
+      scope: SettingScope,
+      key: string,
+      value: unknown,
+    ) => {
+      overrides.afterPersist?.(workspace, scope, key, value);
+    },
+  );
   const syncImageModel = vi
     .fn()
     .mockResolvedValue({ status: overrides.imageSyncStatus ?? 'applied' });
   const updateSessionWorkflow = vi.fn().mockResolvedValue(undefined);
   const broadcastSettingsChanged = vi.fn();
   const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
+  const setUserLanguage = vi.fn(
+    async (params: { language: string; syncOutputLanguage: boolean }) => ({
+      language: params.language,
+      sessions: 0,
+      failed: 0,
+    }),
+  );
+  const publishWorkspaceEvent = vi.fn();
+  const primaryRuntime = {
+    workspaceCwd: '/workspace',
+    trusted: overrides.isWorkspaceTrusted?.() ?? true,
+    generationGuard: undefined,
+    bridge: { setUserLanguage, publishWorkspaceEvent },
+  };
+  const workspaceRegistry = overrides.workspaceRegistry ?? {
+    primary: primaryRuntime,
+    list: () => [primaryRuntime],
+  };
 
   const strictMutateHits: string[] = [];
   const baseMutate =
@@ -127,6 +168,7 @@ export function makeApp(
     boundWorkspace: '/workspace',
     env: {},
     isWorkspaceTrusted: overrides.isWorkspaceTrusted,
+    workspaceRegistry: workspaceRegistry as never,
     mutate,
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
@@ -150,6 +192,9 @@ export function makeApp(
     updateSessionWorkflow,
     updateSiblingSessionWorkflows,
     broadcastSettingsChanged,
+    setUserLanguage,
+    publishWorkspaceEvent,
+    workspaceRegistry,
   };
 }
 
@@ -177,6 +222,13 @@ export function makeQualifiedApp(
     overrides.invokeWorkspaceCommand ?? vi.fn().mockResolvedValue(undefined);
   const publishWorkspaceEvent = vi.fn();
   const invalidateServeFeaturesCache = vi.fn();
+  const setUserLanguage = vi.fn(
+    async (params: { language: string; syncOutputLanguage: boolean }) => ({
+      language: params.language,
+      sessions: 0,
+      failed: 0,
+    }),
+  );
   const entryFor = (workspaceCwd: string, ssh: boolean, sessionCount = 1) => ({
     state: 'active',
     current: {
@@ -193,6 +245,7 @@ export function makeQualifiedApp(
           sessionCount,
           invokeWorkspaceCommand,
           publishWorkspaceEvent,
+          setUserLanguage,
         },
         workspaceService: { reloadModelProviders },
         generationGuard: undefined,
@@ -251,6 +304,7 @@ export function makeQualifiedApp(
     persistSettings,
     invokeWorkspaceCommand,
     publishWorkspaceEvent,
+    setUserLanguage,
     invalidateServeFeaturesCache,
   };
 }

@@ -36,7 +36,7 @@ import {
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { ConversationWorkspace } from '../conversations/conversation-workspace.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
-import * as settingsModule from '../../config/settings.js';
+import * as settingsModule from '@qwen-code/settings/config/settings.js';
 
 const extensionId = 'a'.repeat(64);
 const baseOpts: ServeOptions = {
@@ -325,14 +325,15 @@ async function pollOperation(
   operationId: string,
   operationBasePath = '/extensions/operations',
 ) {
-  for (let i = 0; i < 100; i++) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
     const response = await auth(
       request(app).get(
         `${operationBasePath}/${encodeURIComponent(operationId)}`,
       ),
     );
+    expect(response.status).toBe(200);
     if (
-      response.status === 200 &&
       response.body.status !== 'queued' &&
       response.body.status !== 'running'
     ) {
@@ -659,6 +660,7 @@ describe('extension management v2 REST versioned installs', () => {
         skipWorkspaceSettings: false,
         workspaceTrusted: true,
         consumeCorruptionEnvVars: false,
+        preserveInvalidWorkspaceSettings: true,
       });
       // Only the target workspace runtime is refreshed; primary is untouched.
       expect(

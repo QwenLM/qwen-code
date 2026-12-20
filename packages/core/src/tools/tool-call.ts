@@ -30,6 +30,7 @@ import {
   isSubagentLikeExecutionContext,
   isToolExcludedForCurrentContext,
 } from '../agents/runtime/subagent-plan-tool-policy.js';
+import { describeTurnedOffTools } from './turned-off-tools.js';
 
 export interface ToolCallParams {
   name: string;
@@ -156,6 +157,15 @@ export async function resolveDeferredToolCall(
     };
   }
   if (!target) {
+    const turnedOff = await registry.findTurnedOffTools?.([
+      invocation.params.name,
+    ]);
+    if (turnedOff) {
+      return {
+        error: bridgeRefusal(describeTurnedOffTools(turnedOff)),
+        errorType: ToolErrorType.TOOL_NOT_REGISTERED,
+      };
+    }
     // The remedy must not advertise a bridge half that is not registered in
     // this session (a `tool_search` deny rule or `--exclude-tools tool_search`
     // leaves tool_call as the only half).

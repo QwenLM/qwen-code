@@ -16,7 +16,7 @@ const state = vi.hoisted(() => ({
   config: undefined as unknown as Record<string, unknown>,
 }));
 
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
     merged: {},
     getSystemHooks: () => undefined,
@@ -38,10 +38,7 @@ const input = {
   signal: new AbortController().signal,
 };
 
-function setupConfig(
-  events: Array<Record<string, unknown>>,
-  options: { unifiedAgentLoop?: boolean } = {},
-) {
+function setupConfig(events: Array<Record<string, unknown>>) {
   const tools = new Set(['run_shell_command']);
   const getHistory = vi.fn<() => Content[]>(() => [
     {
@@ -83,7 +80,6 @@ function setupConfig(
     }),
     getModel: () => 'test-model',
     getMaxSessionTurns: () => -1,
-    isUnifiedAgentLoopEnabled: () => options.unifiedAgentLoop ?? false,
     getContentGeneratorConfig: () => undefined,
     getEffectiveInputModalities: () => ({ image: false }),
     setUserMemory: vi.fn(),
@@ -98,121 +94,109 @@ function setupConfig(
 describe('Hosted Harness model boundary (Thought streaming)', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it.each([false, true])(
-    'streams LlmEventType.Thought chunks ahead of answer text (unified=%s)',
-    async (unifiedAgentLoop) => {
-      setupConfig(
-        [
-          {
-            type: LlmEventType.Thought,
-            value: { subject: 'Plan', description: 'step 1' },
-            text: '**Plan** step 1',
-          },
-          {
-            type: LlmEventType.Thought,
-            value: { subject: '', description: '' },
-            text: '',
-          },
-          {
-            type: LlmEventType.Thought,
-            value: { subject: 'No raw text', description: '' },
-          },
-          {
-            type: LlmEventType.Thought,
-            value: { subject: '', description: ' step 2' },
-            text: ' step 2',
-          },
-          { type: LlmEventType.Content, value: 'final answer' },
-          { type: LlmEventType.Finished },
-        ],
-        { unifiedAgentLoop },
-      );
-      const textDeltas = {
-        delta: vi.fn(async () => undefined),
-        thought: vi.fn(async () => undefined),
-        flush: vi.fn(async () => undefined),
-        retract: vi.fn(async () => undefined),
-      };
+  it('streams LlmEventType.Thought chunks ahead of answer text', async () => {
+    setupConfig([
+      {
+        type: LlmEventType.Thought,
+        value: { subject: 'Plan', description: 'step 1' },
+        text: '**Plan** step 1',
+      },
+      {
+        type: LlmEventType.Thought,
+        value: { subject: '', description: '' },
+        text: '',
+      },
+      {
+        type: LlmEventType.Thought,
+        value: { subject: 'No raw text', description: '' },
+      },
+      {
+        type: LlmEventType.Thought,
+        value: { subject: '', description: ' step 2' },
+        text: ' step 2',
+      },
+      { type: LlmEventType.Content, value: 'final answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    const textDeltas = {
+      delta: vi.fn(async () => undefined),
+      thought: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
+      retract: vi.fn(async () => undefined),
+    };
 
-      await expect(
-        runHostedHarnessTextTurn({ ...input, textDeltas }),
-      ).resolves.toMatchObject({ text: 'final answer' });
+    await expect(
+      runHostedHarnessTextTurn({ ...input, textDeltas }),
+    ).resolves.toMatchObject({ text: 'final answer' });
 
-      expect(textDeltas.thought.mock.calls).toEqual([
-        ['**Plan** step 1'],
-        [' step 2'],
-      ]);
-      expect(textDeltas.delta.mock.calls).toEqual([['final answer']]);
-      expect(textDeltas.thought.mock.invocationCallOrder[1]).toBeLessThan(
-        textDeltas.delta.mock.invocationCallOrder[0],
-      );
-      expect(textDeltas.retract).not.toHaveBeenCalled();
-    },
-  );
+    expect(textDeltas.thought.mock.calls).toEqual([
+      ['**Plan** step 1'],
+      [' step 2'],
+    ]);
+    expect(textDeltas.delta.mock.calls).toEqual([['final answer']]);
+    expect(textDeltas.thought.mock.invocationCallOrder[1]).toBeLessThan(
+      textDeltas.delta.mock.invocationCallOrder[0],
+    );
+    expect(textDeltas.retract).not.toHaveBeenCalled();
+  });
 
-  it.each([false, true])(
-    'retracts thought chunks on non-continuation retry and model fallback (unified=%s)',
-    async (unifiedAgentLoop) => {
-      setupConfig(
-        [
-          {
-            type: LlmEventType.Thought,
-            value: { subject: '', description: 'stale thought' },
-            text: 'stale thought',
-          },
-          { type: LlmEventType.Retry, isContinuation: false },
-          {
-            type: LlmEventType.Thought,
-            value: { subject: '', description: 'fallback thought' },
-            text: 'fallback thought',
-          },
-          {
-            type: LlmEventType.ModelFallback,
-            fromModel: 'a',
-            toModel: 'b',
-          },
-          {
-            type: LlmEventType.Thought,
-            value: { subject: '', description: 'fresh thought' },
-            text: 'fresh thought',
-          },
-          { type: LlmEventType.Content, value: 'fresh answer' },
-          { type: LlmEventType.Finished },
-        ],
-        { unifiedAgentLoop },
-      );
-      const textDeltas = {
-        delta: vi.fn(async () => undefined),
-        thought: vi.fn(async () => undefined),
-        flush: vi.fn(async () => undefined),
-        retract: vi.fn(async () => undefined),
-      };
+  it('retracts thought chunks on non-continuation retry and model fallback', async () => {
+    setupConfig([
+      {
+        type: LlmEventType.Thought,
+        value: { subject: '', description: 'stale thought' },
+        text: 'stale thought',
+      },
+      { type: LlmEventType.Retry, isContinuation: false },
+      {
+        type: LlmEventType.Thought,
+        value: { subject: '', description: 'fallback thought' },
+        text: 'fallback thought',
+      },
+      {
+        type: LlmEventType.ModelFallback,
+        fromModel: 'a',
+        toModel: 'b',
+      },
+      {
+        type: LlmEventType.Thought,
+        value: { subject: '', description: 'fresh thought' },
+        text: 'fresh thought',
+      },
+      { type: LlmEventType.Content, value: 'fresh answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    const textDeltas = {
+      delta: vi.fn(async () => undefined),
+      thought: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
+      retract: vi.fn(async () => undefined),
+    };
 
-      await expect(
-        runHostedHarnessTextTurn({ ...input, textDeltas }),
-      ).resolves.toMatchObject({ text: 'fresh answer' });
+    await expect(
+      runHostedHarnessTextTurn({ ...input, textDeltas }),
+    ).resolves.toMatchObject({ text: 'fresh answer' });
 
-      expect(textDeltas.thought.mock.calls).toEqual([
-        ['stale thought'],
-        ['fallback thought'],
-        ['fresh thought'],
-      ]);
-      expect(textDeltas.retract).toHaveBeenCalledTimes(2);
-      expect(textDeltas.retract.mock.invocationCallOrder[0]).toBeGreaterThan(
-        textDeltas.thought.mock.invocationCallOrder[0],
-      );
-      expect(textDeltas.retract.mock.invocationCallOrder[0]).toBeLessThan(
-        textDeltas.thought.mock.invocationCallOrder[1],
-      );
-      expect(textDeltas.retract.mock.invocationCallOrder[1]).toBeGreaterThan(
-        textDeltas.thought.mock.invocationCallOrder[1],
-      );
-      expect(textDeltas.retract.mock.invocationCallOrder[1]).toBeLessThan(
-        textDeltas.thought.mock.invocationCallOrder[2],
-      );
-      expect(textDeltas.delta).toHaveBeenCalledExactlyOnceWith('fresh answer');
-    },
-  );
+    expect(textDeltas.thought.mock.calls).toEqual([
+      ['stale thought'],
+      ['fallback thought'],
+      ['fresh thought'],
+    ]);
+    expect(textDeltas.retract).toHaveBeenCalledTimes(2);
+    expect(textDeltas.retract.mock.invocationCallOrder[0]).toBeGreaterThan(
+      textDeltas.thought.mock.invocationCallOrder[0],
+    );
+    expect(textDeltas.retract.mock.invocationCallOrder[0]).toBeLessThan(
+      textDeltas.thought.mock.invocationCallOrder[1],
+    );
+    expect(textDeltas.retract.mock.invocationCallOrder[1]).toBeGreaterThan(
+      textDeltas.thought.mock.invocationCallOrder[1],
+    );
+    expect(textDeltas.retract.mock.invocationCallOrder[1]).toBeLessThan(
+      textDeltas.thought.mock.invocationCallOrder[2],
+    );
+    expect(textDeltas.delta).toHaveBeenCalledExactlyOnceWith('fresh answer');
+  });
 
   it('buffers thought chunks alongside text when MessageDisplay gates streaming', async () => {
     setupConfig([

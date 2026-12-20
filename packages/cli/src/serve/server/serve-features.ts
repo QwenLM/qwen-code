@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { loadSettings } from '../../config/settings.js';
-import { SUPPORTED_LANGUAGES } from '../../i18n/index.js';
-import { hasConfiguredBatchVoiceTranscriptionModel } from '../../services/voice-service.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import { SUPPORTED_LANGUAGES } from '@qwen-code/serve/support/i18n/index.js';
+import { hasConfiguredBatchVoiceTranscriptionModel } from '@qwen-code/serve/support/services/voice-service.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
 import {
   getAdvertisedServeFeatures,
@@ -84,6 +84,7 @@ interface CreateServeFeaturesDeps {
   turnSkillFileSnapshotAvailable?: () => boolean;
   turnExtensionStoreLeaseAvailable?: () => boolean;
   sessionRetireIfIdleAvailable?: () => boolean;
+  executionSandboxEnabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   getEnv?: () => Readonly<Record<string, string | undefined>>;
 }
@@ -156,9 +157,11 @@ export function createServeFeatures(
     invalidateServeFeaturesCache,
     currentServeFeatures: () => {
       const env = getEnv();
+      const sandboxed = deps.executionSandboxEnabled === true;
       const currentAcpHttpEnabled =
         acpHttpEnabled ?? resolveAcpHttpEnabled(env as NodeJS.ProcessEnv);
       return getAdvertisedServeFeatures(undefined, {
+        executionSandboxEnabled: sandboxed,
         sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
         hostedHarness: opts.profile === 'hosted-harness',
         requireAuth: opts.requireAuth === true,
@@ -240,7 +243,9 @@ export function createServeFeatures(
           opts,
           env,
         ),
-        voiceTranscriptionAvailable: getCachedVoiceTranscriptionAvailable(),
+        voiceTranscriptionAvailable: sandboxed
+          ? false
+          : getCachedVoiceTranscriptionAvailable(),
         // Advertised whenever the `/voice/stream` WS endpoint exists (ACP HTTP
         // on). A configured token no longer suppresses it — the browser carries
         // the bearer token via the WS subprotocol, which the upgrade listener
@@ -263,6 +268,7 @@ function isWorkspaceVoiceTranscriptionAvailable(
         skipLoadEnvironment: skipLoadEnvironment || !workspaceTrusted,
         skipWorkspaceSettings: !workspaceTrusted,
         workspaceTrusted,
+        preserveInvalidWorkspaceSettings: true,
       }),
       { env },
     );

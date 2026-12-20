@@ -58,28 +58,35 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ensureLocalAuth: () => {},
 }));
 
-vi.mock('./state.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./state.js')>()),
-  watchRoot: () => mocks.root,
-  resolveWatchRoot: () => mocks.root,
-  requireState: () => ({
-    host: 'github.com',
-    owner: 'o',
-    repo: 'r',
-    lastKnownHeadSha: 'a'.repeat(40),
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/state.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/autofix-pr/state.js')
+    >()),
+    watchRoot: () => mocks.root,
+    resolveWatchRoot: () => mocks.root,
+    requireState: () => ({
+      host: 'github.com',
+      owner: 'o',
+      repo: 'r',
+      lastKnownHeadSha: 'a'.repeat(40),
+    }),
+    assertOwnedBySession: () => {},
+    assertWatching: () => {},
   }),
-  assertOwnedBySession: () => {},
-  assertWatching: () => {},
-}));
+);
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLineSafe: () => {},
 }));
 
 import {
+  CI_FAILURE_DIGEST_MAX_CHARS,
   CI_LOG_CONCURRENCY,
   MAX_DIRECT_JOB_IDS,
+  extractCiFailureDigest,
   fetchCiLog,
   parseJobIdsOption,
   runCiLog,
@@ -610,5 +617,153 @@ describe('runCiLog', () => {
     expect(
       existsSync(join(mocks.root, '.qwen', 'tmp', 'autofix-pr-7-ci-456.log')),
     ).toBe(false);
+  });
+
+  it('attaches structured failureDigest on fetchCiLog outcome', async () => {
+    mocks.gh.mockReturnValue(
+      [
+        '{"id":2,"name":"Test (ubuntu-latest, 22, shard 1/2)","conclusion":"failure"}',
+        '{"id":3,"name":"Test (ubuntu-latest, 22)","conclusion":"failure"}',
+      ].join('\n'),
+    );
+    mocks.log.mockImplementation(async (args: string[]) => {
+      if (args.at(-1)!.includes('jobs/2/')) {
+        return [
+          '2026-12-18T10:00:01.123Z FAIL  packages/cli/src/foo.test.ts > suite > breaks',
+          '2026-12-18T10:00:01.124Z AssertionError: expected 1 to be 2',
+          '2026-12-18T10:00:01.125Z ##[error]Process completed with exit code 1.',
+        ].join('\n');
+      }
+      return '2026-12-18T10:00:02.000Z ##[error]Process completed with exit code 1.\n';
+    });
+    const outcome = await fetchCiLog(7, 456, 200);
+    expect(outcome.failureDigest).toEqual({
+      failedJobs: [
+        {
+          name: 'Test (ubuntu-latest, 22, shard 1/2)',
+          summary:
+            'FAIL packages/cli/src/foo.test.ts > suite > breaks | AssertionError: expected 1 to be 2',
+        },
+        {
+          name: 'Test (ubuntu-latest, 22)',
+          summary: 'Process completed with exit code 1.',
+          isAggregate: true,
+        },
+      ],
+    });
+  });
+});
+
+describe('extractCiFailureDigest', () => {
+  it('returns empty failedJobs for empty or non-tabbed input', () => {
+    expect(extractCiFailureDigest('')).toEqual({ failedJobs: [] });
+    expect(extractCiFailureDigest('no tab here\n')).toEqual({ failedJobs: [] });
+  });
+
+  it('extracts concrete failures for TypeScript, Playwright, Maven, and timeouts', () => {
+    const logText = [
+      'Typecheck\t… 40 earlier lines omitted',
+      'Typecheck\t2026-12-18T10:01:00Z packages/core/src/a.ts(42,7): error TS2322: Type string is not assignable to number.',
+      'Typecheck\t##[error]Process completed with exit code 2.',
+      'E2E\t1) [chromium] › e2e/login.spec.ts:15:3 › signs in',
+      'E2E\tTimeoutError: locator.click: Timeout 30000ms exceeded.',
+      'Java Unit\t[ERROR] Tests run: 5, Failures: 1, Errors: 0, Skipped: 0',
+      'Java Unit\t[ERROR]   OrderServiceTest.rejectsEmpty:88 expected true',
+      'Slow Job\t##[error]The job running on runner GitHub Actions 3 has exceeded the maximum execution time of 60 minutes.',
+    ].join('\n');
+
+    const digest = extractCiFailureDigest(logText);
+    expect(digest.failedJobs).toHaveLength(4);
+    expect(digest.failedJobs[0]).toEqual({
+      name: 'Typecheck',
+      summary:
+        'packages/core/src/a.ts(42,7): error TS2322: Type string is not assignable to number.',
+    });
+    expect(digest.failedJobs[1]).toEqual({
+      name: 'E2E',
+      summary:
+        '1) [chromium] › e2e/login.spec.ts:15:3 › signs in | TimeoutError: locator.click: Timeout 30000ms exceeded.',
+    });
+    expect(digest.failedJobs[2]!.isAggregate).toBeUndefined();
+    expect(digest.failedJobs[2]!.summary).toContain(
+      'Tests run: 5, Failures: 1',
+    );
+    expect(digest.failedJobs[3]).toEqual({
+      name: 'Slow Job',
+      summary:
+        'The job running on runner GitHub Actions 3 has exceeded the maximum execution time of 60 minutes.',
+    });
+  });
+
+  it('marks aggregate summary jobs as isAggregate without misclassifying concrete failures', () => {
+    const logText = [
+      'Test (ubuntu-latest, 22)\tChecking shard outputs...',
+      'Test (ubuntu-latest, 22)\tSome shards failed',
+      'Test (ubuntu-latest, 22)\t##[error]Process completed with exit code 1.',
+      'CI Gate Summary\t##[error]Process completed with exit code 1.',
+      'Test (ubuntu-latest, 22, shard 1/4)\tFAIL  src/x.test.ts > fails',
+      'Test (ubuntu-latest, 22, shard 1/4)\t##[error]Process completed with exit code 1.',
+    ].join('\n');
+
+    const digest = extractCiFailureDigest(logText, [
+      'Test (ubuntu-latest, 22)',
+      'Test (ubuntu-latest, 22, shard 1/4)',
+      'CI Gate Summary',
+    ]);
+    expect(digest.failedJobs).toEqual([
+      {
+        name: 'Test (ubuntu-latest, 22)',
+        summary: 'Some shards failed',
+        isAggregate: true,
+      },
+      {
+        name: 'CI Gate Summary',
+        summary: 'Process completed with exit code 1.',
+        isAggregate: true,
+      },
+      {
+        name: 'Test (ubuntu-latest, 22, shard 1/4)',
+        summary: 'FAIL src/x.test.ts > fails',
+      },
+    ]);
+  });
+
+  it('truncates oversized summaries safely on Unicode code points to ~220 chars', () => {
+    const longError = `AssertionError: ${'🔥'.repeat(250)}`;
+    const digest = extractCiFailureDigest(`Unit\t${longError}\n`);
+    expect(digest.failedJobs).toHaveLength(1);
+    const summary = digest.failedJobs[0]!.summary;
+    expect([...summary].length).toBeLessThanOrEqual(
+      CI_FAILURE_DIGEST_MAX_CHARS,
+    );
+    expect(summary.endsWith('…')).toBe(true);
+    expect(Buffer.from(summary, 'utf8').toString('utf8')).toBe(summary);
+  });
+
+  it('keeps unavailable log markers without marking them aggregate', () => {
+    const digest = extractCiFailureDigest(
+      'Lint\tlog unavailable: gh: Not Found (HTTP 404)\n',
+    );
+    expect(digest.failedJobs).toEqual([
+      {
+        name: 'Lint',
+        summary: 'log unavailable: gh: Not Found (HTTP 404)',
+      },
+    ]);
+  });
+
+  it('prefers concrete Error lines over generic exit-code lines', () => {
+    const digest = extractCiFailureDigest(
+      [
+        'Build\tError: Cannot find module "./missing.js"',
+        'Build\t##[error]Process completed with exit code 1.',
+      ].join('\n'),
+    );
+    expect(digest.failedJobs).toEqual([
+      {
+        name: 'Build',
+        summary: 'Error: Cannot find module "./missing.js"',
+      },
+    ]);
   });
 });

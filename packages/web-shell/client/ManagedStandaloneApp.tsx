@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type {
   ManagedAgentProvider,
   ManagedModelPreset,
@@ -7,19 +7,20 @@ import {
   createJavaManagedAgentProvider,
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
-import { ManagedAgentWebShell } from './ManagedAgentWebShell';
-import { ManagedGatewayContext } from './components/managed/ManagedStandaloneSidebar';
+import { ManagedAgentWebShell } from './components/LazyPages';
+import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
+import {
+  ManagedGatewayContext,
+  ManagedLocalOpsContext,
+} from './components/managed/ManagedStandaloneSidebar';
 import { RootErrorFallback } from './components/RootErrorFallback';
+import { StandaloneContext } from './config/standalone';
+import { FontScaleProvider } from './typography/font-scale-context';
 import type { WebShellLanguage } from './i18n';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
+import { hasManagedAppMarker } from './utils/managed-app-marker';
 
-export function hasManagedAppMarker(): boolean {
-  return (
-    document
-      .querySelector('meta[name="qwen-managed-app"]')
-      ?.getAttribute('content') === 'true'
-  );
-}
+export { hasManagedAppMarker };
 
 export function ManagedStandaloneApp({
   daemonToken,
@@ -37,9 +38,29 @@ export function ManagedStandaloneApp({
   const [state, setState] = useState<{
     provider?: ManagedAgentProvider;
     gatewayOptions?: JavaManagedAgentProviderOptions;
+    localOpsAvailable?: boolean;
     enableDeploymentUpgrade?: boolean;
     error?: Error;
   }>({});
+  const localOpsRequest = useCallback(
+    (requestPath: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (daemonToken && !headers.has('Authorization')) {
+        headers.set('Authorization', `Bearer ${daemonToken}`);
+      }
+      return fetch(`${window.location.origin}${requestPath}`, {
+        ...init,
+        headers,
+        cache: 'no-store',
+        redirect: 'error',
+      });
+    },
+    [daemonToken],
+  );
+  const renderLocalOps = useCallback(
+    () => <ManagedLocalOpsCard request={localOpsRequest} />,
+    [localOpsRequest],
+  );
   useEffect(() => {
     const controller = new AbortController();
     setState({});
@@ -66,7 +87,9 @@ export function ManagedStandaloneApp({
           !boot.agentId.trim() ||
           !('enableWorkspaceBinding' in boot) ||
           boot.enableWorkspaceBinding !== true ||
-          ('managedOnly' in boot && typeof boot.managedOnly !== 'boolean')
+          ('managedOnly' in boot && typeof boot.managedOnly !== 'boolean') ||
+          ('localOpsAvailable' in boot &&
+            typeof boot.localOpsAvailable !== 'boolean')
         ) {
           throw new Error('Managed application returned invalid boot options.');
         }
@@ -121,6 +144,8 @@ export function ManagedStandaloneApp({
             enableDeploymentUpgrade:
               'enableDeploymentUpgrade' in boot &&
               boot.enableDeploymentUpgrade === true,
+            localOpsAvailable:
+              'localOpsAvailable' in boot && boot.localOpsAvailable === true,
             ...('managedOnly' in boot && boot.managedOnly
               ? { gatewayOptions: options }
               : { provider: createJavaManagedAgentProvider(options) }),
@@ -148,13 +173,24 @@ export function ManagedStandaloneApp({
   }
   if (state.gatewayOptions) {
     return (
-      <ManagedGatewayContext.Provider value>
-        <ManagedGatewaySurface
-          options={state.gatewayOptions}
-          enableDeploymentUpgrade={state.enableDeploymentUpgrade}
-          language={language}
-        />
-      </ManagedGatewayContext.Provider>
+      <FontScaleProvider standalone>
+        {/* ManagedAgentWebShell mounts its own provider; without this marker
+            standalone resolves false and a stored `system` preference would
+            silently stay at 100%. */}
+        <StandaloneContext.Provider value>
+          <ManagedGatewayContext.Provider value>
+            <ManagedLocalOpsContext.Provider
+              value={state.localOpsAvailable ? renderLocalOps : undefined}
+            >
+              <ManagedGatewaySurface
+                options={state.gatewayOptions}
+                enableDeploymentUpgrade={state.enableDeploymentUpgrade}
+                language={language}
+              />
+            </ManagedLocalOpsContext.Provider>
+          </ManagedGatewayContext.Provider>
+        </StandaloneContext.Provider>
+      </FontScaleProvider>
     );
   }
   if (!state.provider) {
@@ -177,7 +213,11 @@ export function ManagedStandaloneApp({
       </div>
     );
   }
-  return children(state.provider, state.enableDeploymentUpgrade === true);
+  return (
+    <FontScaleProvider standalone>
+      {children(state.provider, state.enableDeploymentUpgrade === true)}
+    </FontScaleProvider>
+  );
 }
 
 function selectedGatewaySession(): string | undefined {

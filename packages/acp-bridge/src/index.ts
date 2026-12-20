@@ -31,7 +31,21 @@ export * from './bridge.js';
 export * from './bridgeFileSystem.js';
 export * from './same-host-staging.js';
 export * from './workflow-history.js';
+export * from './shared-session-reaper.js';
 export * from './generation-stream.js';
 
 export { summarizeReplay } from './replay-summary.js';
 export { SESSION_TITLE_SUGGESTION_TIMEOUT_MS } from './session-title-suggestion.js';
+export {
+  mergeSessionPrsFromSidecar,
+  type MergeSessionPrsFromSidecarOptions,
+} from './session-pr-merge.js';
+export {
+  DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS,
+  MAX_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  MAX_DETACHED_RETAINED_SESSIONS,
+  MIN_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  deriveAdaptiveMaxDetachedRetainedSessions,
+  resolveGeneratedUiRefreshCacheTtlMs,
+  resolveMaxDetachedRetainedSessions,
+} from './session-attach-tuning.js';

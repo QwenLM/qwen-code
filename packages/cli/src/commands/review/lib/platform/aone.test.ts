@@ -42,7 +42,7 @@ vi.mock(
   },
 );
 
-vi.mock('../git.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/review/lib/git.js', () => ({
   git: gitMock,
   gitRaw: gitRawMock,
 }));

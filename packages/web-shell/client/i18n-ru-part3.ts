@@ -1,4 +1,5 @@
 import { ruPlural } from './utils/plural.js';
+import { WORKSPACE_HOOKS_MESSAGES_RU } from './components/dialogs/workspace-hooks-messages.js';
 
 export const RU_PART3: Record<
   string,
@@ -141,6 +142,17 @@ export const RU_PART3: Record<
   'editor.historyCancel': 'Отмена',
   'editor.historyDeletePrompt': 'Удалить эту запись из истории?',
   'editor.historyDeleteConfirm': 'Удалить',
+  'editor.longSessionHintShort': 'Попробуйте новый чат',
+  'editor.longSessionHint':
+    'В длинном чате могут теряться детали. Попробуйте новый чат.',
+  'editor.continuationTitle':
+    'Продолжить задачу в новом чате со ссылкой на этот',
+  'editor.continuationPrompt':
+    'Прочитай предыдущий чат и продолжи с того места, где мы остановились.',
+  'editor.continuationUnavailable':
+    'Не удалось прочитать предыдущий чат. Повторите попытку или удалите ссылку.',
+  'editor.continuationAttachments':
+    'Можно перенести только текст и ссылки на файлы. Сначала проверьте остальные вложения.',
   'editor.newSessionSuggestionTitle': 'Похоже на новую тему',
   'editor.newSessionSuggestionStart': 'Отправить в новой сессии',
   'editor.btwSuggestionTitle': 'Похоже на побочный вопрос',
@@ -485,6 +497,16 @@ export const RU_PART3: Record<
     'Фоновое исправление осталось незавершённым — следующий раунд переделает его',
   'autofixPrWatches.phase.watching': 'Наблюдение',
   'autofixPrWatches.phase.idle': 'Давно не проверялось',
+  'autofixPrWatches.health.initializing': 'Первая проверка',
+  'autofixPrWatches.health.watching': 'Наблюдение',
+  'autofixPrWatches.health.fixing': 'Исправление',
+  'autofixPrWatches.health.stalled': 'Наблюдение прервано',
+  'autofixPrWatches.health.degraded': 'Ограниченный режим',
+  'autofixPrWatches.health.needs_human': 'Требуется ваше решение',
+  'autofixPrWatches.health.paused': 'Приостановлено',
+  'autofixPrWatches.health.completed': 'Завершено',
+  'autofixPrWatches.manualRecovery':
+    'Здесь возобновить наблюдение нельзя. Сначала проверьте PR и расписание в исходном сеансе.',
   'autofixPrWatches.pushes': (v) => `Пуши ${v?.count ?? 0}/${v?.max ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `Последняя проверка ${v?.when ?? ''}`,
   'autofixPrWatches.neverChecked': 'Ещё не проверялось',
@@ -517,6 +539,7 @@ export const RU_PART3: Record<
     `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для остановки наблюдения`,
   'autofixPrWatches.resumeFailed': 'Не удалось возобновить наблюдение',
   'autofixPrWatches.startFailed': 'Не удалось запустить /autofix-pr',
+  'autofixPrWatches.fleetPaused': 'Наблюдение за всеми PR приостановлено.',
   'autofixPr.action.resume': 'Возобновить',
   'autofixPr.action.resumeHint': (v) =>
     `Возобновить наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
@@ -643,6 +666,24 @@ export const RU_PART3: Record<
     'Живая страница. Ссылка из более раннего сообщения покажет текущее содержимое, а не сохранённую версию.',
   'webPreview.invalidUrl':
     'Укажите отдельный HTTP/HTTPS-адрес разработки с именем хоста или IPv4, без учётных данных. Адреса Web Shell и демона превьюить нельзя.',
+  'webPreview.inspect': 'Инспектор',
+  'webPreview.inspectHint':
+    'Нажмите на любой элемент превью, чтобы отправить его селектор и HTML в чат',
+  'webPreview.inspectLoopbackOnly':
+    'Инспектор доступен для локальных серверов разработки (localhost / 127.0.0.1)',
+  'webPreview.inspectActive':
+    'Режим инспектора активен — нажмите на элемент, чтобы отправить его в чат (Shift+клик для нескольких, Esc для отмены).',
+  'webPreview.diagnostics': 'Консоль',
+  'webPreview.diagnosticsHint':
+    'Перехватывать ошибки консоли и исключения выполнения из этого превью',
+  'webPreview.diagnosticsEmpty':
+    'Предупреждения консоли и ошибки выполнения пока не перехвачены.',
+  'webPreview.sendDiagnostics': 'Отправить в чат',
+  'webPreview.clearDiagnostics': 'Очистить диагностику',
+  'webPreview.bridgeFailed': 'Не удалось запустить мост инспектора превью.',
+  'webPreview.stopCapture': 'Остановить захват',
+  'webPreview.stopCaptureHint':
+    'Отозвать сессию моста инспектора и вернуться к прямому превью',
   'terminal.title': 'Терминал',
   'terminal.open': 'Открыть терминал',
   'terminal.notice.exited': (v) =>
@@ -754,7 +795,6 @@ export const RU_PART3: Record<
   'sidebar.more': 'Ещё',
   'sidebar.navigation': 'Основная навигация',
   'sidebar.toggleMenu': 'Переключить меню',
-  'sidebar.newChat': 'Новый чат',
   'sidebar.newTask': 'Новая сессия',
   'sidebar.overloadPaused': 'Система перегружена — новые задачи приостановлены',
   'sidebar.overloadDetail': (v) =>
@@ -982,13 +1022,10 @@ export const RU_PART3: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')} (отключено)`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.untrusted ?? 0} не загружено (папка без доверия). Включите security.folderTrust.enabled и доверьтесь папке или запустите qwen интерактивно для проверки.`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.broken ?? 0} сломано. Откройте управление Hooks, чтобы отключить или исправить.`,
   'sidebar.overview.openFacet': (v) =>
     `Управление «${v?.facet ?? ''}» для ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': 'Загрузка хуков…',
-  'workspaceHooks.empty': 'Для этой рабочей области хуки не настроены.',
-  'workspaceHooks.enabled': 'Включено',
-  'workspaceHooks.disabled': 'Отключено',
   'sidebar.forceRemoveWorkspace': 'Принудительно удалить',
   'sidebar.removeWorkspaceTitle': 'Удалить рабочую область',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -1081,4 +1118,5 @@ export const RU_PART3: Record<
   'sidebar.exportFailed': 'Не удалось экспортировать сессию',
   'sidebar.delete': 'Удалить',
   'sidebar.archive': 'Архивировать',
+  ...WORKSPACE_HOOKS_MESSAGES_RU,
 };

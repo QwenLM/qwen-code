@@ -1901,7 +1901,7 @@ describe('LoggingContentGenerator', () => {
     expect(llmSpan().endMetadata?.ttftMs).toBe(800);
   });
 
-  it('times TTFT from the first request dispatch, not from before the request is built', async () => {
+  it('times TTFT from the latest request dispatch before stream open', async () => {
     let wallClockMs = 0;
     let monotonicClockMs = 0;
     const dateNowSpy = vi
@@ -1935,17 +1935,17 @@ describe('LoggingContentGenerator', () => {
 
       expect(loggedResponse()).toMatchObject({
         duration_ms: 1600,
-        ttft_ms: 800,
+        ttft_ms: 750,
         generation_ms: 500,
         first_visible_offset_ms: 1000,
       });
       const spanRecord = llmSpan();
       expect(spanRecord.endMetadata).toMatchObject({
-        ttftMs: 800,
-        requestBuildMs: 200,
+        ttftMs: 750,
+        requestBuildMs: 250,
         durationMs: 1600,
       });
-      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.8);
+      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.75);
     } finally {
       dateNowSpy.mockRestore();
       performanceNowSpy.mockRestore();

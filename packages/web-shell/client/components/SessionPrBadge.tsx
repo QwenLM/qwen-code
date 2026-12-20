@@ -5,6 +5,7 @@
  */
 
 import {
+  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -12,7 +13,11 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionPrVerificationReason,
+  DaemonSessionPrVerificationStatus,
+} from '@qwen-code/sdk/daemon';
 import {
   EyeIcon,
   WrenchIcon,
@@ -25,9 +30,12 @@ import {
   CircleXIcon,
   Clock3Icon,
   FileDiffIcon,
+  FlaskConicalIcon,
+  FlaskConicalOffIcon,
   GitCommitHorizontalIcon,
   GitCompareArrowsIcon,
   MessageSquareDotIcon,
+  MessageSquareTextIcon,
   MessageSquareWarningIcon,
   ShieldAlertIcon,
   TriangleAlertIcon,
@@ -79,12 +87,49 @@ interface SessionPrBadgeProps {
   tabIndex?: number;
   /** Uses less spacing and no pill background in sidebar session rows. */
   compact?: boolean;
+  /** Hides the watch state text beside its icon; tooltip, action sheet, and
+   * accessible name still describe the status. */
+  watchIconOnly?: boolean;
   /**
    * Optional in-app activation handler (e.g. opening the mobile Action Sheet
    * instead of navigating directly to external GitHub). When set, renders a
    * button trigger rather than an external anchor.
    */
   onActivate?: (triggerEl: HTMLElement) => void;
+  /**
+   * Optional in-app PR decision console opener. Renders a button trigger when
+   * no {@link onActivate} sheet handler is present; returning `false` falls
+   * back to opening the PR on GitHub.
+   */
+  onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
+  /**
+   * Workspace owning the session. When supplied inside a
+   * {@link PrConsoleOpenerContext}, plain clicks open the in-app decision
+   * console for that workspace without threading an explicit callback.
+   */
+  workspaceCwd?: string;
+  gitCwd?: string;
+  gitSessionId?: string;
+}
+
+export interface PrConsoleOpenRequest {
+  number: number;
+  url: string;
+  workspaceCwd?: string;
+  gitCwd?: string;
+  gitSessionId?: string;
+}
+
+export type OpenPrConsoleHandler = (
+  request: PrConsoleOpenRequest,
+) => boolean | void;
+
+export const PrConsoleOpenerContext = createContext<
+  OpenPrConsoleHandler | undefined
+>(undefined);
+
+export function usePrConsoleOpener(): OpenPrConsoleHandler | undefined {
+  return useContext(PrConsoleOpenerContext);
 }
 
 type Translate = ReturnType<typeof useI18n>['t'];
@@ -157,12 +202,15 @@ export type PrAttentionSignalKind =
   | 'ci_pending'
   | 'unresolved_threads'
   | 'changes_requested'
+  | 'verification_failed'
+  | 'verification'
   | 'ready_to_merge'
   | 'approved'
   | 'review_required'
   | 'behind'
   | 'merge_blocked'
   | 'comment'
+  | 'latest_comment'
   | 'remote';
 
 export type PrAttentionTone =
@@ -190,6 +238,7 @@ const PRIMARY_ATTENTION_PRIORITY: PrAttentionSignalKind[] = [
   'conflict',
   'ci',
   'changes_requested',
+  'verification_failed',
   'unresolved_threads',
   'behind',
   'merge_blocked',
@@ -219,13 +268,57 @@ const SIGNAL_ICONS: Record<PrAttentionSignalKind, typeof CircleXIcon> = {
   ci_pending: CircleDotDashedIcon,
   unresolved_threads: MessageSquareWarningIcon,
   changes_requested: FileDiffIcon,
+  verification_failed: FlaskConicalOffIcon,
+  verification: FlaskConicalIcon,
   ready_to_merge: CircleCheckIcon,
   approved: UserCheckIcon,
   review_required: Clock3Icon,
   behind: GitCompareArrowsIcon,
   merge_blocked: ShieldAlertIcon,
   comment: MessageSquareDotIcon,
+  latest_comment: MessageSquareTextIcon,
   remote: GitCommitHorizontalIcon,
+};
+
+const VERIFICATION_STATUS_KEYS: Record<
+  DaemonSessionPrVerificationStatus,
+  string
+> = {
+  running: 'sidebar.sessionPrVerificationRunning',
+  passed: 'sidebar.sessionPrVerificationPassed',
+  passed_with_findings: 'sidebar.sessionPrVerificationPassedWithFindings',
+  failed: 'sidebar.sessionPrVerificationFailed',
+  inconclusive: 'sidebar.sessionPrVerificationInconclusive',
+  incomplete: 'sidebar.sessionPrVerificationIncomplete',
+};
+
+const VERIFICATION_STATUS_TONES: Record<
+  DaemonSessionPrVerificationStatus,
+  PrAttentionTone
+> = {
+  running: 'info',
+  passed: 'success',
+  passed_with_findings: 'warning',
+  failed: 'danger',
+  inconclusive: 'muted',
+  incomplete: 'muted',
+};
+
+const VERIFICATION_REASON_KEYS: Record<
+  DaemonSessionPrVerificationReason,
+  string
+> = {
+  merge_ready: 'sidebar.sessionPrVerificationReasonMergeReady',
+  findings: 'sidebar.sessionPrVerificationReasonFindings',
+  blocked: 'sidebar.sessionPrVerificationReasonBlocked',
+  flaky: 'sidebar.sessionPrVerificationReasonFlaky',
+  build_failed: 'sidebar.sessionPrVerificationReasonBuildFailed',
+  cancelled: 'sidebar.sessionPrVerificationReasonCancelled',
+  timeout: 'sidebar.sessionPrVerificationReasonTimeout',
+  infra_error: 'sidebar.sessionPrVerificationReasonInfraError',
+  skipped: 'sidebar.sessionPrVerificationReasonSkipped',
+  unavailable: 'sidebar.sessionPrVerificationReasonUnavailable',
+  inconclusive: 'sidebar.sessionPrVerificationReasonInconclusive',
 };
 
 const TONE_CLASS: Record<PrAttentionTone, string> = {
@@ -243,11 +336,74 @@ export function hasVisiblePrAttention(attention: PrAttentionState): boolean {
     attention.hasPendingCi ||
     attention.unresolvedReviewThreadsCount > 0 ||
     attention.reviewDecision === 'changes_requested' ||
+    attention.hasFailingVerification ||
     attention.isMergeReady ||
     attention.reviewDecision === 'approved' ||
     attention.hasNewComment ||
     attention.hasRemoteUpdate
   );
+}
+
+function buildVerificationDetailItem(
+  attention: PrAttentionState,
+  t: Translate,
+): PrAttentionDetailItem | undefined {
+  const verification = attention.verification;
+  if (!verification) return undefined;
+  const statusLabel = t(VERIFICATION_STATUS_KEYS[verification.status]);
+  const isStaleHead = Boolean(
+    attention.headSha &&
+      verification.headSha &&
+      !attention.verificationMatchesHead,
+  );
+  const isUnattributedHead = Boolean(
+    !attention.headSha && verification.headSha,
+  );
+  const isUnattributedRunning =
+    !attention.verificationMatchesHead &&
+    !verification.headSha &&
+    verification.status === 'running';
+  const label = isStaleHead
+    ? `${statusLabel} · ${t('sidebar.sessionPrVerificationStaleHead', {
+        sha: verification.headSha!.slice(0, 7),
+      })}`
+    : isUnattributedHead
+      ? `${statusLabel} · ${verification.headSha!.slice(0, 7)}`
+      : statusLabel;
+  const detailParts: string[] = [];
+  if (verification.reason) {
+    detailParts.push(t(VERIFICATION_REASON_KEYS[verification.reason]));
+  }
+  if (
+    verification.assertionsPassed !== undefined &&
+    verification.assertionsFailed !== undefined &&
+    verification.assertionsTotal !== undefined
+  ) {
+    detailParts.push(
+      t('sidebar.sessionPrVerificationAssertions', {
+        passed: verification.assertionsPassed,
+        failed: verification.assertionsFailed,
+        total: verification.assertionsTotal,
+      }),
+    );
+  }
+  const detail = detailParts.join(' · ');
+  const kind: PrAttentionSignalKind = attention.hasFailingVerification
+    ? 'verification_failed'
+    : 'verification';
+  const tone: PrAttentionTone = attention.hasFailingVerification
+    ? 'danger'
+    : isUnattributedRunning
+      ? 'info'
+      : attention.verificationMatchesHead
+        ? VERIFICATION_STATUS_TONES[verification.status]
+        : 'muted';
+  return {
+    kind,
+    tone,
+    label,
+    ...(detail ? { detail } : {}),
+  };
 }
 
 export function describePrAttention(
@@ -343,6 +499,16 @@ export function describePrAttention(
       label: reviewLabel,
     });
   }
+  const verificationItem = buildVerificationDetailItem(attention, t);
+  if (verificationItem && verificationItem.kind === 'verification_failed') {
+    ariaLabels.push(verificationItem.label);
+    detailLines.push(
+      verificationItem.detail
+        ? `${verificationItem.label}: ${verificationItem.detail}`
+        : verificationItem.label,
+    );
+    items.push(verificationItem);
+  }
   if (attention.isMergeReady) {
     const readyLabel = t('sidebar.sessionPrReadyToMerge');
     ariaLabels.push(readyLabel);
@@ -405,6 +571,14 @@ export function describePrAttention(
     detailLines.push(blockedLabel);
     items.push({ kind: 'merge_blocked', tone: 'muted', label: blockedLabel });
   }
+  if (verificationItem && verificationItem.kind !== 'verification_failed') {
+    detailLines.push(
+      verificationItem.detail
+        ? `${verificationItem.label}: ${verificationItem.detail}`
+        : verificationItem.label,
+    );
+    items.push(verificationItem);
+  }
   if (attention.hasNewComment) {
     const commentTime = attention.latestComment?.createdAt
       ? formatRelativeTime(attention.latestComment.createdAt, t)
@@ -421,9 +595,39 @@ export function describePrAttention(
       : commentTime
         ? t('sidebar.sessionPrNewCommentAt', { time: commentTime })
         : t('sidebar.sessionPrNewComment');
+    const excerpt = attention.latestComment?.excerpt;
     ariaLabels.push(commentLine);
-    detailLines.push(commentLine);
-    items.push({ kind: 'comment', tone: 'info', label: commentLine });
+    detailLines.push(excerpt ? `${commentLine}: ${excerpt}` : commentLine);
+    items.push({
+      kind: 'comment',
+      tone: 'info',
+      label: commentLine,
+      ...(excerpt ? { detail: excerpt } : {}),
+    });
+  } else if (attention.latestComment) {
+    const commentTime = attention.latestComment.createdAt
+      ? formatRelativeTime(attention.latestComment.createdAt, t)
+      : '';
+    const commentLine = attention.latestComment.author
+      ? commentTime
+        ? t('sidebar.sessionPrLatestCommentByAt', {
+            author: attention.latestComment.author,
+            time: commentTime,
+          })
+        : t('sidebar.sessionPrLatestCommentBy', {
+            author: attention.latestComment.author,
+          })
+      : commentTime
+        ? t('sidebar.sessionPrLatestCommentAt', { time: commentTime })
+        : t('sidebar.sessionPrLatestComment');
+    const excerpt = attention.latestComment.excerpt;
+    detailLines.push(excerpt ? `${commentLine}: ${excerpt}` : commentLine);
+    items.push({
+      kind: 'latest_comment',
+      tone: 'muted',
+      label: commentLine,
+      ...(excerpt ? { detail: excerpt } : {}),
+    });
   }
   if (attention.hasRemoteUpdate) {
     const remoteLine = attention.headSha
@@ -479,8 +683,19 @@ export function PrAttentionSignalRow({
   item: PrAttentionDetailItem;
 }) {
   const Icon = SIGNAL_ICONS[item.kind];
+  const isMutedContext =
+    item.kind === 'latest_comment' ||
+    (item.kind === 'verification' && item.tone === 'muted');
   return (
-    <div className={styles.attentionDetailRow} data-pr-signal={item.kind}>
+    <div
+      className={
+        isMutedContext
+          ? `${styles.attentionDetailRow} ${styles.attentionDetailRowMuted}`
+          : styles.attentionDetailRow
+      }
+      data-pr-signal={item.kind}
+      data-pr-tone={item.tone}
+    >
       <Icon
         className={`${styles.attentionDetailIcon} ${TONE_CLASS[item.tone]}`}
         aria-hidden="true"
@@ -541,6 +756,7 @@ export function PrAttentionSignals({
   const CiPendingIcon = SIGNAL_ICONS.ci_pending;
   const UnresolvedThreadsIcon = SIGNAL_ICONS.unresolved_threads;
   const ChangesRequestedIcon = SIGNAL_ICONS.changes_requested;
+  const VerificationFailedIcon = SIGNAL_ICONS.verification_failed;
   const ReadyToMergeIcon = SIGNAL_ICONS.ready_to_merge;
   const ApprovedIcon = SIGNAL_ICONS.approved;
   const CommentIcon = SIGNAL_ICONS.comment;
@@ -598,6 +814,14 @@ export function PrAttentionSignals({
           data-pr-signal="changes_requested"
         >
           <ChangesRequestedIcon />
+        </span>
+      ) : null}
+      {attention.hasFailingVerification ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionDanger}`}
+          data-pr-signal="verification_failed"
+        >
+          <VerificationFailedIcon />
         </span>
       ) : null}
       {attention.isMergeReady ? (
@@ -734,9 +958,7 @@ function PrTooltipOtherPrs({
       {entries.map((entry, index) => {
         const entryAttention = derivePrAttention(sessionId, entry);
         const entryDescribed = describePrAttention(entryAttention, t);
-        const entrySignal =
-          selectPrimaryPrAttentionItem(entryDescribed) ??
-          entryDescribed.items[0];
+        const entrySignal = selectPrimaryPrAttentionItem(entryDescribed);
         const entryStateLabel = sessionPrStateLabel(
           t,
           entry.state,
@@ -794,9 +1016,27 @@ export function SessionPrBadge({
   sessionId,
   tabIndex,
   compact = false,
+  watchIconOnly = false,
   onActivate,
+  onOpenPrConsole,
+  workspaceCwd,
+  gitCwd,
+  gitSessionId,
 }: SessionPrBadgeProps) {
   const { t } = useI18n();
+  const contextOpenPrConsole = usePrConsoleOpener();
+  const resolvedOpenPrConsole =
+    onOpenPrConsole ??
+    (workspaceCwd && contextOpenPrConsole
+      ? (pr: DaemonSessionPrInfo) =>
+          contextOpenPrConsole({
+            number: pr.number,
+            url: pr.url,
+            workspaceCwd,
+            gitCwd,
+            gitSessionId,
+          })
+      : undefined);
   const openExternalLink = useExternalLinkOpener();
   const autofixPr = useAutofixPrOptional();
   const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
@@ -871,9 +1111,13 @@ export function SessionPrBadge({
     window.open(primary.url, '_blank', 'noopener,noreferrer');
     acknowledgePrAttention(sessionId, primary);
   };
-  const badgeClassName = compact
-    ? `${styles.sessionPrBadge} ${styles.sessionPrBadgeCompact}`
-    : styles.sessionPrBadge;
+  const badgeClassName = [
+    styles.sessionPrBadge,
+    compact ? styles.sessionPrBadgeCompact : undefined,
+    watchIconOnly ? styles.sessionPrBadgeWatchIconOnly : undefined,
+  ]
+    .filter(Boolean)
+    .join(' ');
   const badgeBody = (
     <>
       <SessionPrStateIcon state={primary.state} isDraft={attention.isDraft} />#
@@ -900,16 +1144,20 @@ export function SessionPrBadge({
         }}
       >
         <TooltipTrigger asChild>
-          {onActivate ? (
+          {onActivate || resolvedOpenPrConsole ? (
             <button
               type="button"
               className={badgeClassName}
               data-web-shell-pr-badge=""
+              data-web-shell-pr-open-console={
+                resolvedOpenPrConsole ? '' : undefined
+              }
               aria-label={ariaParts.join(' · ')}
               aria-haspopup="dialog"
               {...(tabIndex !== undefined ? { tabIndex } : {})}
               onClick={(event) => {
                 event.stopPropagation();
+                dismissSelf();
                 // A desktop mouse in a narrow drawer still means "open in a new
                 // tab" with a modifier held; the button has no href to honor it.
                 if (
@@ -921,7 +1169,17 @@ export function SessionPrBadge({
                   openPrInNewTab();
                   return;
                 }
-                onActivate(event.currentTarget);
+                if (onActivate) {
+                  onActivate(event.currentTarget);
+                  return;
+                }
+                event.preventDefault();
+                const handled = resolvedOpenPrConsole?.(primary);
+                if (handled === false) {
+                  openPrInNewTab();
+                  return;
+                }
+                acknowledgePrAttention(sessionId, primary);
               }}
               onAuxClick={(event) => {
                 if (event.button !== 1) return;

@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
 import jakarta.annotation.PostConstruct;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -78,6 +79,7 @@ public class ManagedAgentProperties
     private final SessionResourceGc sessionResourceGc = new SessionResourceGc();
     private final ObjectStorage objectStorage = new ObjectStorage();
     private final Artifacts artifacts = new Artifacts();
+    private final Deliverables deliverables = new Deliverables();
     private final Extensions extensions = new Extensions();
     private final ManagedExtensions managedExtensions = new ManagedExtensions();
     private final Dispatch dispatch = new Dispatch();
@@ -88,7 +90,10 @@ public class ManagedAgentProperties
     private final Automation automation = new Automation();
     private final Channels channels = new Channels();
     private final EventTransport eventTransport = new EventTransport();
+    private final Schema schema = new Schema();
     private final Telemetry telemetry = new Telemetry();
+    private final Diagnostics diagnostics = new Diagnostics();
+    private boolean enabled;
     private final ActionParking actionParking = new ActionParking();
     private String agentRevision = "1";
     private boolean sideQueriesEnabled;
@@ -115,6 +120,13 @@ public class ManagedAgentProperties
 
     @Getter
     @Setter
+    public static class Diagnostics
+            implements ManagedAgentSettings.Diagnostics {
+        private boolean exposeTraceId = true;
+    }
+
+    @Getter
+    @Setter
     public static class ActionParking {
         private boolean enabled;
         @DurationUnit(ChronoUnit.SECONDS)
@@ -136,6 +148,12 @@ public class ManagedAgentProperties
         private boolean enabled;
         private String endpoint;
         private String apiKey;
+    }
+
+    @Getter
+    @Setter
+    public static class Schema {
+        private boolean initializeEnabled = true;
     }
 
     @Override
@@ -438,6 +456,13 @@ public class ManagedAgentProperties
             throw new IllegalStateException(
                     "qwen.managed-agent.events.delta-materialize-delay must be zero or positive");
         }
+        // Pull channels no longer forward this value to the SDK builder, so its
+        // refusal has to live here or a negative override would bind silently.
+        Duration harnessHeartbeat = harness.getHeartbeatInterval();
+        if (harnessHeartbeat == null || harnessHeartbeat.isNegative()) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.harness.heartbeat-interval must be zero or positive");
+        }
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
@@ -487,6 +512,12 @@ public class ManagedAgentProperties
                     "Hosted Workspace files require"
                             + " a supported Harness, Session Store and Session-isolated"
                             + " local-process Broker with Workspace mounts or an SSH-only Broker");
+        }
+        int localWarmPoolSize = runtimeBroker.getLocalWarmPoolSize();
+        if (localWarmPoolSize < 0
+                || localWarmPoolSize > ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE) {
+            throw new IllegalStateException("Runtime Broker local-warm-pool-size must be between 0 and "
+                    + ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE);
         }
         String boundSessionIsolation = runtimeBroker.getBoundSessionIsolationClass();
         if (!"session".equals(boundSessionIsolation) && !"workspace".equals(boundSessionIsolation)) {
@@ -580,7 +611,12 @@ public class ManagedAgentProperties
         }
     }
 
-    /** Static configuration eligibility, never negotiated readiness or worker proof. */
+    @Override
+    public boolean isSessionComponentTimingsEnabled() {
+        return telemetry.isSessionComponentTimingsEnabled();
+    }
+
+    /** Static Workspace profile eligibility. Provider transport is validated at assembly or preflight. */
     public boolean isExternalWorkspaceFilesConfigured() {
         if (!ExternalRuntimeKinds.isWorkspace(runtimeBroker.getProvisioner())
                 || !harness.isWorkspaceFilesEnabled() || !harness.isEnabled()
@@ -590,7 +626,7 @@ public class ManagedAgentProperties
         try {
             new RuntimeProviderRegistry()
                     .require(runtimeBroker.getProvisioner())
-                    .validate(this);
+                    .validateProfile(this);
             return harness.getApprovalMode() != null
                     && Set.of("yolo", "default", "auto-edit").contains(harness.getApprovalMode().toLowerCase(Locale.ROOT));
         } catch (IllegalStateException | IllegalArgumentException invalid) {
@@ -616,9 +652,13 @@ public class ManagedAgentProperties
     }
 
     public void validateRuntimeProvider() {
+        validateRuntimeProvider(RuntimeProviderDependencies.NONE);
+    }
+
+    public void validateRuntimeProvider(RuntimeProviderDependencies dependencies) {
         if (runtimeBroker.isEnabled()) {
             new RuntimeProviderRegistry()
-                    .validateSelected(this);
+                    .validateSelected(this, dependencies);
         }
     }
 
@@ -770,6 +810,7 @@ public class ManagedAgentProperties
         private boolean workspaceFilesEnabled;
         private boolean workspaceShellEnabled;
         private boolean externalWorkspaceShellEnabled;
+        private boolean externalWorkspacePackageChildAgentsEnabled;
         private boolean workspaceChildAgentsEnabled = true;
         private String token = "";
         private String capabilityDigest = "";
@@ -985,7 +1026,6 @@ public class ManagedAgentProperties
         public void setMcpTrustAllowedSources(List<String> value) { mcpTrustAllowedSources = List.copyOf(value); }
 
         public void setMcpTrustAllowedServers(List<String> value) { mcpTrustAllowedServers = List.copyOf(value); }
-
         public void setSubagentApprovalModeAllowedActors(List<String> value) {
             subagentApprovalModeAllowedActors = List.copyOf(value);
         }
@@ -1028,6 +1068,19 @@ public class ManagedAgentProperties
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration readTimeout = Duration.ofMinutes(2);
         /** How often a download re-verifies content access; PT0S checks on every chunk. */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration readRevalidationInterval = Duration.ofSeconds(5);
+    }
+
+    @Getter
+    @Setter
+    public static class Deliverables
+            implements ManagedAgentSettings.Deliverables {
+        private long maxContentBytes = 32L * 1024 * 1024;
+        private String ossKeyPrefix = "managed-deliverables/";
+        private int maxConcurrentReads = 4;
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration readTimeout = Duration.ofMinutes(2);
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration readRevalidationInterval = Duration.ofSeconds(5);
     }
@@ -1125,6 +1178,7 @@ public class ManagedAgentProperties
         private boolean externalUserShell;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
+        private int localWarmPoolSize;
         private boolean trustedLocalRebootRecovery = true;
         private boolean operatorRecoveryEnabled;
         private boolean verifiedWorkspaceRecoveryEnabled;
@@ -1299,6 +1353,8 @@ public class ManagedAgentProperties
     public static class Telemetry {
         private boolean enabled;
         private boolean metricsExportEnabled;
+        private boolean sessionComponentTimingsEnabled;
+        private String traceUrlTemplate = "";
         private String serviceName = "qwen-managed-agent-server";
         private String otlpEndpoint = "http://127.0.0.1:4318";
         private String otlpProtocol = "http/protobuf";
@@ -1323,6 +1379,7 @@ public class ManagedAgentProperties
         }
 
         public void validate() {
+            validateTraceUrlTemplate(traceUrlTemplate);
             if (!enabled && !metricsExportEnabled) {
                 return;
             }
@@ -1363,6 +1420,84 @@ public class ManagedAgentProperties
                     || StringUtils.isBlank(parsed.getHost())) {
                 throw new IllegalStateException(name + " must use http or https with a host");
             }
+        }
+
+        public static void validateTraceUrlTemplate(String value) {
+            if (StringUtils.isBlank(value)) {
+                return;
+            }
+            String trimmed = value.trim();
+            if (trimmed.length() > 1024) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template must be at most 1024 characters");
+            }
+            for (int i = 0; i < trimmed.length(); i++) {
+                char c = trimmed.charAt(i);
+                if (Character.isISOControl(c) || Character.isWhitespace(c)
+                        || c == '<' || c == '>' || c == '"' || c == '\'' || c == '\\') {
+                    throw new IllegalStateException(
+                            "qwen.managed-agent.telemetry.trace-url-template contains invalid characters");
+                }
+            }
+            if (!trimmed.contains("{traceId}")) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template must include the {traceId} placeholder");
+            }
+            String withoutPlaceholder = trimmed.replace("{traceId}", "");
+            if (withoutPlaceholder.indexOf('{') >= 0 || withoutPlaceholder.indexOf('}') >= 0) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template only supports the {traceId} placeholder");
+            }
+            if (!trimmed.regionMatches(true, 0, "http://", 0, 7)
+                    && !trimmed.regionMatches(true, 0, "https://", 0, 8)) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template must use http:// or https://");
+            }
+            String sample = trimmed.replace("{traceId}", "0123456789abcdef0123456789abcdef");
+            java.net.URI parsed;
+            try {
+                parsed = java.net.URI.create(sample);
+            } catch (IllegalArgumentException error) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template must be a valid HTTP(S) URI template", error);
+            }
+            String scheme = parsed.getScheme();
+            if ((!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                    || StringUtils.isBlank(parsed.getHost())
+                    || parsed.getUserInfo() != null) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template must use http or https with a host");
+            }
+        }
+
+        public static String renderTraceUrl(String template, String traceId) {
+            if (StringUtils.isBlank(template) || !isValidTraceId(traceId)) {
+                return null;
+            }
+            try {
+                validateTraceUrlTemplate(template);
+            } catch (IllegalStateException invalid) {
+                return null;
+            }
+            return template.trim().replace("{traceId}", traceId);
+        }
+
+        public static boolean isValidTraceId(String traceId) {
+            if (traceId == null || traceId.length() != 32) {
+                return false;
+            }
+            boolean allZero = true;
+            for (int i = 0; i < 32; i++) {
+                char c = traceId.charAt(i);
+                boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                if (!hex) {
+                    return false;
+                }
+                if (c != '0') {
+                    allZero = false;
+                }
+            }
+            return !allZero;
         }
     }
 }

@@ -8,14 +8,16 @@ import { useCallback } from 'react';
 import type { WorkflowModeSnapshot } from '@qwen-code/qwen-code-core/core/workflow-mode.js';
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
 import { randomUUID } from 'node:crypto';
+import type {
+  Config,
+  ChatRecord,
+  ResumedSessionData,
+} from '@qwen-code/qwen-code-core';
+import { SessionStartSource } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
-  type Config,
-  type ChatRecord,
-  type ResumedSessionData,
-  SessionStartSource,
   computeUniqueBranchTitle,
   normalizeDerivedBranchTitle,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   buildResumedHistoryItems,
   applyCollapsePolicyAndSummary,
@@ -312,8 +314,11 @@ export function useBranchCommand(
         historyManager.loadHistory(uiHistoryItems, newSessionId);
         resetBackgroundStateForSessionSwitch(config);
 
-        // 9. Apply the already-persisted title to the prompt bar.
-        setSessionName?.(effectiveTitle);
+        // 9. Apply the already-persisted title to the prompt bar. A
+        //    SessionStart hook may have replaced the branch title.
+        setSessionName?.(
+          sessionService.getSessionTitle(newSessionId) ?? effectiveTitle,
+        );
 
         // Refresh terminal UI.
         remount?.();

@@ -15714,40 +15714,57 @@ describe('createAcpSessionBridge', () => {
       }
     });
 
-    it('broadcasts prompt_cancelled with originator attribution on cancelSession', async () => {
-      // Cross-client sync: a cancel must surface as a first-class event
-      // so peer subscribers don't have to infer it from the absence of
-      // further agent chunks.
-      const factory: ChannelFactory = async () =>
-        makeChannel({ promptImpl: () => ({ stopReason: 'end_turn' }) }).channel;
-      const bridge = makeBridge({ channelFactory: factory });
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    it.each([undefined, 'interrupted', 'user'])(
+      'broadcasts prompt_cancelled with originator attribution on cancelSession (%s)',
+      async (reason) => {
+        // Cross-client sync: a cancel must surface as a first-class event
+        // so peer subscribers don't have to infer it from the absence of
+        // further agent chunks.
+        const factory: ChannelFactory = async () =>
+          makeChannel({ promptImpl: () => ({ stopReason: 'end_turn' }) })
+            .channel;
+        const bridge = makeBridge({ channelFactory: factory });
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
 
-      const abort = new AbortController();
-      const iter = bridge.subscribeEvents(session.sessionId, {
-        signal: abort.signal,
-      });
-      const firstCancel = (async () => {
-        for await (const e of iter) {
-          if (e.type === 'prompt_cancelled') return e;
-        }
-        throw new Error('no prompt_cancelled observed');
-      })();
+        const abort = new AbortController();
+        const iter = bridge.subscribeEvents(session.sessionId, {
+          signal: abort.signal,
+        });
+        const firstCancel = (async () => {
+          for await (const e of iter) {
+            if (e.type === 'prompt_cancelled') return e;
+          }
+          throw new Error('no prompt_cancelled observed');
+        })();
 
-      await bridge.cancelSession(session.sessionId, undefined, {
-        clientId: session.clientId,
-      });
+        await bridge.cancelSession(
+          session.sessionId,
+          reason
+            ? {
+                sessionId: session.sessionId,
+                _meta: { 'qwen.cancelReason': reason },
+              }
+            : undefined,
+          {
+            clientId: session.clientId,
+          },
+        );
 
-      const evt = await firstCancel;
-      expect(evt.type).toBe('prompt_cancelled');
-      expect((evt.data as { sessionId: string }).sessionId).toBe(
-        session.sessionId,
-      );
-      expect(evt.originatorClientId).toBe(session.clientId);
+        const evt = await firstCancel;
+        expect(evt.type).toBe('prompt_cancelled');
+        expect((evt.data as { sessionId: string }).sessionId).toBe(
+          session.sessionId,
+        );
+        expect(evt.data).toEqual({
+          sessionId: session.sessionId,
+          ...(reason === 'user' ? { reason } : {}),
+        });
+        expect(evt.originatorClientId).toBe(session.clientId);
 
-      abort.abort();
-      await bridge.shutdown();
-    });
+        abort.abort();
+        await bridge.shutdown();
+      },
+    );
 
     it('deduplicates repeated cancellation broadcasts while idle', async () => {
       const events: BridgeEvent[] = [];
@@ -17613,6 +17630,11 @@ describe('createAcpSessionBridge', () => {
 
   describe('turn_complete promptCancelled', () => {
     it.each([
+      [
+        'cancelled',
+        { cancelledAt: 4_500, elapsedMs: 3_500, reason: 'user' },
+        true,
+      ],
       ['cancelled', { cancelledAt: 4_500, elapsedMs: 3_500 }, true],
       ['end_turn', { cancelledAt: 4_500, elapsedMs: 3_500 }, false],
       ['cancelled', { cancelledAt: NaN, elapsedMs: 3_500 }, false],
@@ -18545,6 +18567,10 @@ describe('createAcpSessionBridge', () => {
 
       // Cancel was forwarded to the agent.
       expect(handle.agent.cancelCalls.length).toBeGreaterThanOrEqual(1);
+      expect(events.find((e) => e.type === 'prompt_cancelled')?.data).toEqual({
+        sessionId: session.sessionId,
+        reason: 'user',
+      });
 
       // A pending_prompt_completed event with state 'removed' was published.
       const completedEvents = events.filter(
@@ -26982,6 +27008,7 @@ describe('createAcpSessionBridge', () => {
         exitCode: 0,
         output: 'hello\n',
         aborted: false,
+        timedOut: false,
       });
       expect(shellSpy).toHaveBeenCalledTimes(1);
       expect(shellSpy).toHaveBeenCalledWith(
@@ -27045,6 +27072,7 @@ describe('createAcpSessionBridge', () => {
         exitCode: 0,
         output: 'done\n',
         aborted: false,
+        timedOut: false,
       });
       await bridge.shutdown();
       shellSpy.mockRestore();
@@ -27320,6 +27348,7 @@ describe('createAcpSessionBridge', () => {
         exitCode: null,
         output: '',
         aborted: true,
+        timedOut: false,
       });
       expect(shellSpy).not.toHaveBeenCalled();
 
@@ -28992,7 +29021,7 @@ describe('createAcpSessionBridge', () => {
         'daemon-channel',
       );
 
-      expect(calls.slice(-2)).toEqual([
+      expect(calls.slice(-2)).toStrictEqual([
         {
           method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
           params: {
@@ -29010,6 +29039,33 @@ describe('createAcpSessionBridge', () => {
             originatorClientId: 'daemon-channel',
           },
         },
+      ]);
+
+      await bridge.addSessionRuntimeMcpServer(
+        target.sessionId,
+        'channel_loop',
+        { type: 'sdk' },
+        'daemon-channel',
+        { firstParty: true },
+      );
+      await bridge.removeSessionRuntimeMcpServer(
+        target.sessionId,
+        'channel_loop',
+        'daemon-channel',
+        { firstParty: true },
+      );
+      const params = {
+        sessionId: target.sessionId,
+        name: 'channel_loop',
+        originatorClientId: 'daemon-channel',
+        firstParty: true,
+      };
+      expect(calls.slice(-2)).toEqual([
+        {
+          method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
+          params: { ...params, config: { type: 'sdk' } },
+        },
+        { method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove, params },
       ]);
       await bridge.shutdown();
     });
@@ -33352,12 +33408,13 @@ describe('createAcpSessionBridge', () => {
       await new Promise((r) => setImmediate(r));
 
       const pr = { number: 9517, url: 'https://github.com/o/r/pull/9517' };
+      const bound = { ...pr, source: 'create' as const };
       const effective = bridge.updateSessionMetadata(session.sessionId, {
         pr,
       });
 
-      expect(effective.prs).toEqual([pr]);
-      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([pr]);
+      expect(effective.prs).toEqual([bound]);
+      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([bound]);
       await new Promise((r) => setImmediate(r));
       const metaEvent = events.find(
         (e) =>
@@ -33365,7 +33422,8 @@ describe('createAcpSessionBridge', () => {
           (e.data as { prs?: unknown }).prs !== undefined,
       );
       expect(metaEvent).toBeDefined();
-      expect((metaEvent?.data as { prs: Array<typeof pr> }).prs).toEqual([pr]);
+      const eventPrs = (metaEvent?.data as { prs: unknown[] }).prs;
+      expect(eventPrs).toEqual([bound]);
 
       await bridge.closeSession(session.sessionId);
       await drain;
@@ -33397,14 +33455,15 @@ describe('createAcpSessionBridge', () => {
       bridge.seedSessionPrs?.(session.sessionId, [persisted]);
 
       const fresh = { number: 9517, url: 'https://github.com/o/r/pull/9517' };
+      const bound = { ...fresh, source: 'create' as const };
       const effective = bridge.updateSessionMetadata(session.sessionId, {
         pr: fresh,
       });
 
-      expect(effective.prs).toEqual([persisted, fresh]);
+      expect(effective.prs).toEqual([persisted, bound]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
         persisted,
-        fresh,
+        bound,
       ]);
       await new Promise((r) => setImmediate(r));
       const metaEvent = events.find(
@@ -33413,10 +33472,8 @@ describe('createAcpSessionBridge', () => {
           (e.data as { prs?: unknown }).prs !== undefined,
       );
       expect(metaEvent).toBeDefined();
-      expect((metaEvent?.data as { prs: Array<typeof fresh> }).prs).toEqual([
-        persisted,
-        fresh,
-      ]);
+      const eventPrs = (metaEvent?.data as { prs: unknown[] }).prs;
+      expect(eventPrs).toEqual([persisted, bound]);
 
       await bridge.closeSession(session.sessionId);
       await drain;
@@ -33437,7 +33494,9 @@ describe('createAcpSessionBridge', () => {
         { number: 1, url: 'https://github.com/o/r/pull/1' },
       ]);
 
-      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([bound]);
+      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
+        { ...bound, source: 'create' },
+      ]);
 
       await bridge.closeSession(session.sessionId);
       await bridge.shutdown();
@@ -33636,7 +33695,9 @@ describe('createAcpSessionBridge', () => {
       const effective = bridge.updateSessionMetadata(session.sessionId, {
         pr: prB,
       });
-      expect(effective.prs).toEqual([prA, prB]);
+      const boundA = { ...prA, source: 'create' as const };
+      const boundB = { ...prB, source: 'create' as const };
+      expect(effective.prs).toEqual([boundA, boundB]);
 
       const prA2 = {
         number: 9500,
@@ -33645,7 +33706,7 @@ describe('createAcpSessionBridge', () => {
       const rebound = bridge.updateSessionMetadata(session.sessionId, {
         pr: prA2,
       });
-      expect(rebound.prs).toEqual([prB, prA2]);
+      expect(rebound.prs).toEqual([boundB, { ...prA2, source: 'create' }]);
 
       await bridge.closeSession(session.sessionId);
       await bridge.shutdown();
@@ -33717,6 +33778,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: prUrl,
           state: 'open',
+          source: 'create',
           role: 'fix',
           activity: daemonActivity,
         },
@@ -33763,6 +33825,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: 'https://github.com/o/r/pull/9517',
           state: 'merged',
+          source: 'create',
         },
       ]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual(
@@ -33816,6 +33879,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: 'https://github.com/o/r/pull/9517?v=2',
           state: 'merged',
+          source: 'create',
         },
       ]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual(
@@ -33859,7 +33923,11 @@ describe('createAcpSessionBridge', () => {
       });
 
       expect(effective.prs).toEqual([
-        { number: 9517, url: 'https://github.com/repo-b/o/pull/9517' },
+        {
+          number: 9517,
+          url: 'https://github.com/repo-b/o/pull/9517',
+          source: 'create',
+        },
       ]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual(
         effective.prs,
@@ -33951,6 +34019,7 @@ describe('createAcpSessionBridge', () => {
           number: 9500,
           url: 'https://github.com/o/r/pull/9500',
           state: 'merged',
+          source: 'create',
           issues,
         },
       ]);
@@ -33997,9 +34066,14 @@ describe('createAcpSessionBridge', () => {
           number: 9500,
           url: 'https://github.com/o/r/pull/9500',
           state: 'open',
+          source: 'create',
           issues: seeded,
         },
-        { number: 9501, url: 'https://github.com/o/r/pull/9501' },
+        {
+          number: 9501,
+          url: 'https://github.com/o/r/pull/9501',
+          source: 'create',
+        },
       ]);
 
       await bridge.closeSession(session.sessionId);
@@ -34065,6 +34139,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: 'https://github.com/o/r/pull/9517',
           state: 'merged',
+          source: 'create',
         },
       ]);
       expect(bridge.getSessionCatalogVersion().revision).toBe(before + 2);
@@ -34103,7 +34178,11 @@ describe('createAcpSessionBridge', () => {
       });
 
       expect(effective.prs).toEqual([
-        { number: 5, url: 'https://github.com/repo-b/r/pull/5' },
+        {
+          number: 5,
+          url: 'https://github.com/repo-b/r/pull/5',
+          source: 'create',
+        },
       ]);
 
       await bridge.closeSession(session.sessionId);
@@ -34138,11 +34217,16 @@ describe('createAcpSessionBridge', () => {
       });
 
       expect(effective.prs).toEqual([
-        { number: 9517, url: 'https://github.com/o/r/pull/9517' },
+        {
+          number: 9517,
+          url: 'https://github.com/o/r/pull/9517',
+          source: 'create',
+        },
         {
           number: 9500,
           url: 'https://github.com/o/r/pull/9500',
           state: 'merged',
+          source: 'create',
         },
       ]);
 

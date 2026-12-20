@@ -519,6 +519,8 @@ interface ArtifactPanelProps {
   selectedReviewPath: string | null;
   panelWidth?: number;
   workspaceCwd?: string;
+  currentSessionId?: string;
+  currentModel?: string;
   loading?: boolean;
   restoring?: boolean;
   error?: string | null;
@@ -565,6 +567,7 @@ interface ArtifactPanelProps {
   onReferenceFile?: (path: string) => void;
   onOpenWebPreview?: () => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
+  onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
   sideTasks?: readonly SideTaskListItem[];
@@ -795,6 +798,8 @@ export function ArtifactPanel({
   selectedReviewPath,
   panelWidth,
   workspaceCwd,
+  currentSessionId,
+  currentModel,
   loading,
   restoring = false,
   error,
@@ -815,6 +820,7 @@ export function ArtifactPanel({
   onReferenceFile,
   onOpenWebPreview,
   onWebPreviewChange,
+  onInsertPreviewContext,
   items = DEFAULT_RIGHT_PANEL_ITEMS,
   sideTaskAvailable = false,
   sideTasks = [],
@@ -1467,6 +1473,7 @@ export function ArtifactPanel({
             <WebPreviewPanel
               state={tab}
               onChange={(state) => onWebPreviewChange?.(tab.id, state)}
+              onInsertContext={onInsertPreviewContext}
             />
           </div>
         ))}
@@ -1786,6 +1793,11 @@ export function ArtifactPanel({
             }
             onOpenMemoryFile={onOpenMemoryFile}
             navigation={trajectoryNavigation}
+            currentModel={
+              activeTab.sessionId && activeTab.sessionId === currentSessionId
+                ? currentModel
+                : undefined
+            }
           />
         ) : activeTab.kind === 'artifacts' ? (
           <ArtifactsListPanel
@@ -4465,7 +4477,7 @@ function SourceBlobPreview({
 function WorkspaceFilePreview({
   workspacePath,
   artifactVersion,
-  workspaceActions,
+  workspaceActions: actions,
   previewContent,
   previewSizeBytes,
   previewData,
@@ -4494,6 +4506,29 @@ function WorkspaceFilePreview({
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const workspaceActions = useMemo<ArtifactWorkspaceActions>(
+    () => ({
+      ...actions,
+      async stat(path) {
+        try {
+          return await actions.stat(path);
+        } catch (error) {
+          if (error instanceof Error && /\bENOENT\b/.test(error.message)) {
+            throw new Error(
+              tRef.current('rightPanel.savedContentUnavailable'),
+              {
+                cause: error,
+              },
+            );
+          }
+          throw error;
+        }
+      },
+    }),
+    [actions],
+  );
   if (isDocxFile(workspacePath, previewMimeType || previewData?.type)) {
     return (
       <DocxPreview

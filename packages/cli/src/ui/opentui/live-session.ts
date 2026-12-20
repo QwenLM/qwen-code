@@ -52,6 +52,10 @@ import {
   endInteractionSpan,
   getActiveInteractionSpan,
 } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
+import {
+  finishTurnTiming,
+  getActiveTurnTiming,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import { canonicalToolName } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { clearLoadedSkillTracking } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 import { FILE_PATH_TOOLS } from '@qwen-code/qwen-code-core/services/microcompaction/microcompact.js';
@@ -134,7 +138,6 @@ import {
   type IndividualToolCallDisplay,
 } from '../types.js';
 import { collectText } from '@qwen-code/qwen-code-core/services/visionBridge/image-part-utils.js';
-import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import type { OpenTuiInputSubmission } from './input-submission.js';
 
 const checkpointLogger = createDebugLogger('OPENTUI_CHECKPOINT');
@@ -1006,17 +1009,17 @@ async function* runLivePromptEvents(
   // loop here so tools actually run under OpenTUI (drain -> schedule ->
   // submit results -> drain again).
   let nextPrompt: PartListUnion = options?.retry?.content ?? prompt;
-  // Provenance marks user-typed text: the composer submit and the follow-on
-  // turn built from the mid-turn queue both carry it. A slash command's
-  // generated `submit_prompt` payload does not, and ink never expands that
-  // one (processQuery returns it before its own isAtCommand check).
+  // Composer submissions (fresh or recalled) expand `@path` mentions, while a
+  // slash command's generated `submit_prompt` payload does not, matching ink's
+  // `processQuery` order.
   const typedText =
     typeof prompt === 'string' ? prompt : collectText(normalizeParts(prompt));
   if (
     !options?.toolCall &&
     !options?.retry &&
     !options?.modPrompt &&
-    options?.submittedPrompt !== undefined &&
+    (options?.submittedPrompt !== undefined ||
+      options?.workflowModeEligible === true) &&
     isAtCommand(typedText)
   ) {
     const expanded = await expandAtMentions(config, typedText, abort);
@@ -1190,17 +1193,14 @@ async function* runLivePromptEvents(
       // before then closes the shared round.
       let roundRead = false;
       try {
-        // The round and its batch run in one `runAgentLoop` call on the
-        // shared agent loop.
-        logAgentLoopEntry(config, 'opentui');
         // Seeded before the turn's first round is sent, so the calls it
         // makes are not taken for replays.
         const roundDuplicates = (duplicates ??= {
           handled: new Map(client.getHistoryToolCallFingerprints()),
           responded: new Set<string>(),
         });
-        const useEventBus =
-          config.isEventBusAgentLoopEnabled?.('opentui') === true;
+        // The round and its batch run in one `runAgentLoop` call on the
+        // shared agent loop.
         sharedRound = sharedModelRound(
           client,
           { parts: nextPrompt, promptId, options: sendOptions },
@@ -1208,7 +1208,6 @@ async function* runLivePromptEvents(
           {
             config,
             duplicates: roundDuplicates,
-            useEventBus,
             streamingToolDispatch:
               !getInteractiveModSession(config)?.hasToolHooks,
             beforeBatch: () => {
@@ -1303,10 +1302,20 @@ async function* runLivePromptEvents(
     const interactionOwner = sharedRound
       ? getActiveInteractionSpan(promptId)
       : undefined;
+    const turnTimingOwner = sharedRound
+      ? getActiveTurnTiming(promptId)
+      : undefined;
     const endBatchInteraction = (
       status: 'ok' | 'cancelled' | 'error',
       failure?: { errorMessage: string; errorType: string },
     ) => {
+      const resolvedStatus =
+        abort.aborted || !isCurrentSession() ? 'cancelled' : status;
+      if (turnTimingOwner) {
+        finishTurnTiming(promptId, resolvedStatus, {
+          expectedOwner: turnTimingOwner,
+        });
+      }
       if (
         !interactionOwner ||
         getActiveInteractionSpan(promptId) !== interactionOwner

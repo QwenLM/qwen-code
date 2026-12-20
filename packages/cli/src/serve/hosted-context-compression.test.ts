@@ -29,7 +29,7 @@ import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed
 import { enableManagedSessionDiagnostics } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-diagnostics.js';
 import { startModelInvocationObservation } from '@qwen-code/qwen-code-core/telemetry/model-observation.js';
 
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
     merged: {},
     getSystemHooks: () => undefined,
@@ -243,7 +243,7 @@ describe('Hosted context compression', () => {
         schemaVersion: number;
         modelStatsRef: import('@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js').ManagedSessionDurableRef;
       };
-      expect(maintenance.schemaVersion).toBe(2);
+      expect(maintenance.schemaVersion).toBe(3);
       expect(maintenance.modelStatsRef.kind).toBe(
         'managed-session-model-stats',
       );
@@ -417,7 +417,11 @@ describe('Hosted context compression', () => {
       };
       await compression.admit(request);
       expect(project).not.toHaveBeenCalled();
-      expect(projectModel).toHaveBeenCalledExactlyOnceWith(cut);
+      expect(projectModel).toHaveBeenCalledTimes(1);
+      expect(projectModel.mock.calls[0]?.[0]).toBe(cut);
+      expect(typeof projectModel.mock.calls[0]?.[1]?.fromLastCompaction).toBe(
+        'function',
+      );
       await compression.wait();
       expect(compression.status(request.operationId)?.status).toBe('completed');
       const history = chat.setHistory.mock.calls[0]![0];
@@ -732,6 +736,35 @@ describe('Hosted context compression', () => {
     });
     expect(compression.revision).toBe(0);
     expect(compression.busy).toBe(false);
+  });
+
+  it('carries an allowlisted API error detail into failed status and durable evidence', async () => {
+    vi.spyOn(ChatCompressionService.prototype, 'compress').mockResolvedValue({
+      newHistory: null,
+      info: {
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        originalTokenCount: 10,
+        newTokenCount: 10,
+        apiErrorDetail: 'HTTP 429 (rate-limit)',
+      },
+    });
+    const request = intent();
+    await compression.admit(request);
+    await compression.wait();
+    expect(compression.status(request.operationId)).toMatchObject({
+      status: 'failed',
+      failureCode: 'context_compression_failed',
+      apiErrorDetail: 'HTTP 429 (rate-limit)',
+    });
+    expect(
+      session.authority.extensionRecord(
+        'history_maintenance',
+        request.operationId,
+      )!.record,
+    ).toMatchObject({
+      schemaVersion: 3,
+      apiErrorDetail: 'HTTP 429 (rate-limit)',
+    });
   });
 
   it('stores a large snapshot through chunks and restores it for the next model input', async () => {

@@ -16,8 +16,11 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { ExternalLinkIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { useExternalLinkOpener } from '../hooks/useExternalLinkOpener';
 import {
+  acknowledgePrAttention,
   derivePrAttention,
   ensurePrAttentionBaseline,
   getPrAttentionAckVersion,
@@ -30,7 +33,10 @@ import {
   openableSessionPrs,
   orderSessionPrsForDisplay,
   PrAttentionSignals,
+  PrConsoleOpenerContext,
   selectPrimaryPrAttentionItem,
+  usePrConsoleOpener,
+  type PrConsoleOpenRequest,
   type PrAttentionTone,
 } from './SessionPrBadge';
 import { SessionPrStateIcon, sessionPrStateLabel } from './SessionPrStateIcon';
@@ -42,7 +48,15 @@ import {
   SessionDetailsTooltip,
   type SessionDetailsContentProps,
 } from './sidebar/SessionDetailsTooltip';
+import { dismissSessionDetailsHover } from './sidebar/sidebar-hover-suppression';
 import { SessionStackSyncCard } from './sidebar/SessionStackSyncCard';
+import {
+  createSessionPrWorkspaceBindings,
+  type SessionPrActionHandlers,
+} from './sidebar/session-pr-actions';
+import { useSessionCatalogController } from '../session-catalog/session-catalog-hooks';
+import { useOptionalWorkspaceRuntime } from '../utils/workspace-context';
+import type { DaemonWorkspaceContextValue } from '../daemon/workspace/types';
 import {
   useAutofixPrOptional,
   type AutofixPrContextValue,
@@ -213,7 +227,14 @@ interface SessionPrHeaderStatusProps {
   compact: boolean;
   hidePrSummary?: boolean;
   actionClassName?: string;
+  standalone?: boolean;
+  readOnly?: boolean;
+  capabilityFeatures?: readonly string[];
+  prActions?: SessionPrActionHandlers;
+  prDetails?: SessionDetailsContentProps['details'];
   onOpen: () => void;
+  /** Opens a bound PR in the in-app decision console; false falls back to GitHub. */
+  onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
   /** Absent on hosts that cannot force a daemon-side PR re-read. */
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
@@ -223,17 +244,107 @@ interface SessionPrHeaderStatusProps {
   ) => Promise<void>;
 }
 
-export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
+function SessionPrHeaderStatusWithWorkspace({
+  workspace,
+  ...props
+}: SessionPrHeaderStatusProps & { workspace: DaemonWorkspaceContextValue }) {
+  const { refreshWorkspace } = useSessionCatalogController(workspace.client);
+  const { session, standalone = false, capabilityFeatures, onOpen } = props;
+  const features = capabilityFeatures ?? workspace.capabilities?.features;
+  const primaryWorkspaceCwd =
+    workspace.capabilities?.workspaces?.find((entry) => entry.primary)?.cwd ??
+    workspace.capabilities?.workspaceCwd ??
+    workspace.workspaceCwd;
+
+  const derived = useMemo(
+    () =>
+      createSessionPrWorkspaceBindings({
+        sessionId: session.sessionId,
+        sessionWorkspaceCwd: session.workspaceCwd,
+        workspaces: workspace.capabilities?.workspaces,
+        primaryWorkspaceCwd,
+        features,
+        standalone,
+        client: workspace.client,
+        refreshWorkspace: async (cwd) => {
+          refreshWorkspace(cwd);
+          onOpen();
+        },
+      }),
+    [
+      features,
+      onOpen,
+      primaryWorkspaceCwd,
+      refreshWorkspace,
+      session.sessionId,
+      session.workspaceCwd,
+      standalone,
+      workspace.capabilities?.workspaces,
+      workspace.client,
+    ],
+  );
+  const derivedReadOnly =
+    props.readOnly ??
+    (standalone ||
+      derived.scope.kind === 'untrusted' ||
+      derived.scope.kind === 'unknown');
+  const derivedRefreshPr =
+    props.onRefreshPr !== undefined
+      ? props.onRefreshPr
+      : derivedReadOnly
+        ? undefined
+        : derived.onRefreshPr;
+  const derivedPrActions =
+    props.prActions !== undefined
+      ? props.prActions
+      : derivedReadOnly
+        ? undefined
+        : derived.prActions;
+
+  return (
+    <SessionPrHeaderStatusView
+      {...props}
+      readOnly={derivedReadOnly}
+      onRefreshPr={derivedRefreshPr}
+      prActions={derivedPrActions}
+    />
+  );
+}
+
+export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus(
+  props: SessionPrHeaderStatusProps,
+) {
+  const workspace = useOptionalWorkspaceRuntime();
+  if (
+    workspace &&
+    (props.onRefreshPr === undefined || props.prActions === undefined)
+  ) {
+    return (
+      <SessionPrHeaderStatusWithWorkspace workspace={workspace} {...props} />
+    );
+  }
+  return <SessionPrHeaderStatusView {...props} />;
+});
+
+export { SessionPrHeaderStatusView };
+
+const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
   session,
   label,
   compact,
   hidePrSummary = false,
   actionClassName,
-  onOpen,
+  readOnly = false,
   onRefreshPr,
+  prActions,
+  onOpen,
+  onOpenPrConsole,
   onSendSyncFollowUp,
+  prDetails,
 }: SessionPrHeaderStatusProps) {
   const { t } = useI18n();
+  const openExternalLink = useExternalLinkOpener();
+  const contextOpenPrConsole = usePrConsoleOpener();
   const autofixPr = useAutofixPrOptional();
   const [openForCompact, setOpenForCompact] = useState<boolean | null>(null);
   const [summaryElement, setSummaryElement] =
@@ -315,7 +426,13 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   const statusLabels: string[] = [];
   for (const labelText of [
     stateLabel,
-    ...described.items.map((item) => item.label),
+    ...described.items
+      .filter(
+        (item) =>
+          item.kind !== 'latest_comment' &&
+          !(item.kind === 'verification' && item.tone === 'muted'),
+      )
+      .map((item) => item.label),
     ...described.ariaLabels,
   ]) {
     if (labelText && !statusLabels.includes(labelText)) {
@@ -333,6 +450,62 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
     setOpenForCompact(nextOpen ? compact : null);
     if (nextOpen) onOpen();
   };
+  const openPrExternally = () => {
+    const openedByShell = openExternalLink(undefined, primary.url, {
+      onOpened: () => acknowledgePrAttention(session.sessionId, primary),
+    });
+    if (openedByShell) return;
+    window.open(primary.url, '_blank', 'noopener,noreferrer');
+    acknowledgePrAttention(session.sessionId, primary);
+  };
+  const resolvedOpenPrConsole =
+    onOpenPrConsole ??
+    (contextOpenPrConsole
+      ? (pr: DaemonSessionPrInfo) =>
+          contextOpenPrConsole({
+            number: pr.number,
+            url: pr.url,
+            workspaceCwd: session.workspaceCwd,
+            gitCwd: session.worktree?.path,
+            gitSessionId: session.worktree ? session.sessionId : undefined,
+          })
+      : undefined);
+  const handleSummaryClick = (event: {
+    metaKey: boolean;
+    ctrlKey: boolean;
+    shiftKey: boolean;
+    altKey: boolean;
+  }) => {
+    if (!resolvedOpenPrConsole || compact) {
+      handleOpenChange(!detailsOpen);
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      openPrExternally();
+      return;
+    }
+    const handled = resolvedOpenPrConsole(primary);
+    if (handled === false) {
+      openPrExternally();
+      return;
+    }
+    dismissSessionDetailsHover();
+    acknowledgePrAttention(session.sessionId, primary);
+  };
+  const prConsoleOpenAdapter = onOpenPrConsole
+    ? (request: PrConsoleOpenRequest) => {
+        const matched = openable.find(
+          (entry) => entry.number === request.number,
+        );
+        return onOpenPrConsole(
+          matched ?? {
+            number: request.number,
+            url: request.url,
+            state: 'open',
+          },
+        );
+      }
+    : undefined;
 
   const compactDot =
     compact && primaryItem
@@ -359,7 +532,12 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       title={titleLabel}
       aria-haspopup="dialog"
       aria-expanded={detailsOpen}
-      onClick={() => handleOpenChange(!detailsOpen)}
+      onClick={handleSummaryClick}
+      onAuxClick={(event) => {
+        if (!resolvedOpenPrConsole || event.button !== 1) return;
+        event.preventDefault();
+        openPrExternally();
+      }}
     >
       <SessionPrStateIcon state={primary.state} isDraft={attention.isDraft} />
       {watch?.signal}
@@ -379,16 +557,103 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
         />
       ) : null}
     </button>
+  ) : resolvedOpenPrConsole ? (
+    <SessionDetailsTooltip
+      session={session}
+      label={label}
+      time=""
+      completedUnread={false}
+      readOnly={readOnly}
+      onRefreshPr={onRefreshPr}
+      prActions={prActions}
+      onOpenPrConsole={resolvedOpenPrConsole}
+      details={readOnly ? undefined : prDetails}
+      open={detailsOpen}
+      onOpenChange={handleOpenChange}
+      side="bottom"
+    >
+      <span className="inline-flex items-center gap-1">
+        <button
+          type="button"
+          className={[
+            styles.summary,
+            isTerminal ? styles.summaryTerminal : undefined,
+          ]
+            .filter(Boolean)
+            .join(' ')}
+          data-web-shell-session-pr-summary=""
+          data-web-shell-pr-open-console=""
+          data-pr-summary-terminal={isTerminal ? '' : undefined}
+          aria-label={ariaLabel}
+          aria-haspopup="dialog"
+          aria-expanded={detailsOpen}
+          onClick={handleSummaryClick}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            openPrExternally();
+          }}
+        >
+          <SessionPrStateIcon
+            state={primary.state}
+            isDraft={attention.isDraft}
+          />
+          <span className={styles.number}>
+            #{primary.number}
+            {openable.length > 1 ? ` +${openable.length - 1}` : ''}
+          </span>
+          {watch?.signal}
+          {primaryLabel ? (
+            <span className={styles.primaryLabel} data-pr-summary-status="">
+              {primaryLabel}
+            </span>
+          ) : null}
+          <PrAttentionSignals attention={attention} />
+        </button>
+        <a
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+          href={primary.url}
+          target="_blank"
+          rel="noreferrer"
+          aria-label={t('sidebar.sessionPrOpenExternal', {
+            number: primary.number,
+          })}
+          title={t('sidebar.sessionPrOpenExternal', {
+            number: primary.number,
+          })}
+          data-web-shell-pr-open-external={primary.number}
+          onClick={(event) => {
+            event.stopPropagation();
+            const openedByShell = openExternalLink(event, primary.url, {
+              onOpened: () =>
+                acknowledgePrAttention(session.sessionId, primary),
+            });
+            if (!openedByShell)
+              acknowledgePrAttention(session.sessionId, primary);
+          }}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
+            event.stopPropagation();
+            acknowledgePrAttention(session.sessionId, primary);
+          }}
+        >
+          <ExternalLinkIcon size={13} aria-hidden="true" />
+        </a>
+      </span>
+    </SessionDetailsTooltip>
   ) : (
     <SessionDetailsTooltip
       session={session}
       label={label}
       time=""
       completedUnread={false}
+      readOnly={readOnly}
+      onRefreshPr={onRefreshPr}
+      prActions={prActions}
+      details={readOnly ? undefined : prDetails}
       openOnClick
       open={detailsOpen}
       onOpenChange={handleOpenChange}
-      onRefreshPr={onRefreshPr}
       side="bottom"
     >
       <button
@@ -427,7 +692,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   // triggers sit in separate header slots (`secondaryContent` vs
   // `renderLeadingAction`), so crossing the breakpoint unmounts the old
   // instance instead and hands focus off via the `presentationOpenRef` cleanup.
-  return (
+  const content = (
     <>
       {hidePrSummary ? null : trigger}
       {onSendSyncFollowUp ? (
@@ -445,12 +710,22 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
           label={label}
           time=""
           completedUnread={false}
+          readOnly={readOnly}
+          onRefreshPr={onRefreshPr}
+          prActions={prActions}
+          details={readOnly ? undefined : prDetails}
           showDetails
           actions={NO_SESSION_ACTIONS}
-          onRefreshPr={onRefreshPr}
           returnFocusEl={summaryElement}
         />
       )}
     </>
+  );
+  return prConsoleOpenAdapter ? (
+    <PrConsoleOpenerContext.Provider value={prConsoleOpenAdapter}>
+      {content}
+    </PrConsoleOpenerContext.Provider>
+  ) : (
+    content
   );
 });

@@ -799,7 +799,13 @@ describe('AutofixCentralDriver', () => {
     expect(centralDeps.watch.watchDir).toBe(defaultPrWatchDir());
     expect(
       [...(centralDeps.watch.eventsForHost?.('github.com') ?? [])].sort(),
-    ).toEqual(['ci_failure', 'head_change', 'merge_conflict', 'state_change']);
+    ).toEqual([
+      'ci_failure',
+      'head_change',
+      'merge_conflict',
+      'merge_queue_removed',
+      'state_change',
+    ]);
     expect(centralDeps.autofixCentralDriver?.gate).toBe(gate3);
     gate3.dispose();
   });
@@ -2284,5 +2290,138 @@ describe('AutofixCentralDriver', () => {
     if (outcome !== 'timeout') {
       expect(outcome.deferredPendingKeys.has(entry.key)).toBe(true);
     }
+  });
+
+  it('exposes read-only audit snapshot and cancels active audit on merged transition', async () => {
+    const runtime = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      { cwd: '/ws/trusted', state: 'active', primary: true, runtime },
+    ]);
+    const auditAborted = vi.fn();
+    const driver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+        audit: {
+          enabled: true,
+          modelServiceId: 'deepseek-v4.1-flash-1217(openai)',
+          fallbackModelServiceIds: [],
+          reasoningEffort: 'max',
+          openEndedCleanRounds: 1,
+          maxAuditRounds: 3,
+          adversarial: false,
+          maxConcurrentAudits: 2,
+          auditTimeoutMs: 60_000,
+        },
+        configured: true,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt: vi.fn(async () => ({ deduplicated: false })),
+      runReadOnlyAuditSession: async (req) =>
+        new Promise((_resolve, reject) => {
+          req.signal.addEventListener('abort', () => {
+            auditAborted();
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          });
+        }),
+    });
+    const recipient = {
+      sessionId: 'sess-71',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/71',
+    };
+    await driver.handlePrWatchState({
+      state: makeWatchState(71, {
+        headSha: 'sha-71',
+        audit: {
+          phase: 'open_ended',
+          targetHeadSha: 'sha-71',
+          openEndedCleanRounds: 0,
+          totalRounds: 0,
+        },
+      }),
+      recipient,
+      pending: [],
+    });
+    expect(driver.getAuditSnapshot().activeCount).toBe(1);
+    await driver.handlePrWatchState({
+      state: makeWatchState(71, { state: 'merged', headSha: 'sha-71' }),
+      recipient,
+      pending: [],
+    });
+    await driver.waitForAuditIdle();
+    expect(auditAborted).toHaveBeenCalledTimes(1);
+    expect(driver.getAuditSnapshot().activeCount).toBe(0);
+    driver.dispose();
+  });
+
+  it('does not start post-fix audit while a pending head_change repair is deferred', async () => {
+    const runtime = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      { cwd: '/ws/trusted', state: 'active', primary: true, runtime },
+    ]);
+    const auditRuns = vi.fn();
+    const driver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+        audit: {
+          enabled: true,
+          modelServiceId: 'deepseek-v4.1-flash-1217(openai)',
+          fallbackModelServiceIds: [],
+          reasoningEffort: 'max',
+          openEndedCleanRounds: 1,
+          maxAuditRounds: 3,
+          adversarial: false,
+          maxConcurrentAudits: 2,
+          auditTimeoutMs: 60_000,
+        },
+        configured: true,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      wakeDormant: false,
+      isSessionLive: () => false,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt: vi.fn(async () => ({ deduplicated: false })),
+      runReadOnlyAuditSession: auditRuns,
+    });
+    const recipient = {
+      sessionId: 'sess-72',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/72',
+    };
+    const outcome = await driver.handlePrWatchState({
+      state: makeWatchState(72, {
+        headSha: 'sha-72',
+        audit: {
+          phase: 'idle',
+          targetHeadSha: 'sha-71',
+          openEndedCleanRounds: 0,
+          totalRounds: 0,
+        },
+      }),
+      recipient,
+      pending: [
+        {
+          type: 'head_change',
+          key: 'head:sha-72',
+          summary: 'head changed',
+          detectedAt: '2026-12-15T00:00:00.000Z',
+          headSha: 'sha-72',
+        },
+      ],
+    });
+    expect(outcome.deferredPendingKeys.has('head:sha-72')).toBe(true);
+    expect(auditRuns).not.toHaveBeenCalled();
+    expect(driver.getAuditSnapshot().activeCount).toBe(0);
+    driver.dispose();
   });
 });

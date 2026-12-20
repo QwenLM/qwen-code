@@ -7,11 +7,16 @@
 import type {
   SessionUsageModelMetrics,
   SessionUsagePanelSnapshot,
+  SessionUsageSource,
   SessionUsageStatsSnapshot,
   SessionUsageTimingSample,
   SessionUsageTokens,
+  SessionUsageToolMetrics,
 } from '../artifacts/tokenUsageTotals';
-import type { ManagedDiagnosticStats } from './managed-agent-provider';
+import type {
+  ManagedDiagnosticActivityStats,
+  ManagedDiagnosticStats,
+} from './managed-agent-provider';
 
 type ManagedModelBucket = NonNullable<
   ManagedDiagnosticStats['statistics']
@@ -19,6 +24,76 @@ type ManagedModelBucket = NonNullable<
 type ManagedRecentCall = NonNullable<
   ManagedDiagnosticStats['statistics']
 >['recent'][number];
+type ManagedActivityMetrics = NonNullable<
+  ManagedDiagnosticActivityStats['statistics']
+>['tools'];
+type ManagedActivityRollup = NonNullable<
+  ManagedDiagnosticActivityStats['rollup']
+>;
+type ManagedToolRollup = ManagedActivityRollup['tools'][number];
+type ManagedStatsRollup = NonNullable<ManagedDiagnosticStats['rollup']>;
+
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const TOOL_PREFIX_RE = /^(?:hosted|builtin|mcp):\s*/;
+const MCP_PREFIX_RE = /^mcp:\s*/;
+const NESTED_WRAPPER_NAMES = new Set([
+  'agent',
+  'task',
+  'workflow',
+  'advisor',
+  'exec',
+]);
+// Exact SHA-256 keys emitted by ManagedActivityDiagnostics.contribution for
+// ["hosted"|"builtin", null, "agent"|"workflow"]. Real server wrapper buckets
+// use these hashes while MCP tools named "agent"/"workflow" hash
+// ["mcp", serverId, name] and cannot collide with them.
+const KNOWN_WRAPPER_BUCKET_KEYS = new Map<string, 'agent' | 'workflow'>([
+  ['97cb5adb62b75f31553cba3e064ea13b130bc333d53a60f5d9eefd05cb62ae73', 'agent'],
+  ['e9114370936c73a7a11e2bbfad31a1556cc0e6f461d7cc64a5d6dba3f2540976', 'agent'],
+  [
+    'e20ce39dd93a6027e8646241f3b75e98d2a668d462be7ac8b800dfcc8243b6af',
+    'workflow',
+  ],
+  [
+    'a2078d0c203ab4beabd8375ff3b6c0873affcb9c8cf500acf3de39f3dabf2c12',
+    'workflow',
+  ],
+]);
+const UNSAFE_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isUsableAvailability(
+  availability: string | undefined,
+): availability is 'available' | 'partial' {
+  return availability === 'available' || availability === 'partial';
+}
+
+function parseSafeCounter(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0 || !Number.isInteger(value)) {
+      return undefined;
+    }
+    return value > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : value;
+  }
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) {
+    return undefined;
+  }
+  try {
+    const parsed = BigInt(value);
+    return parsed > MAX_SAFE_BIGINT ? Number.MAX_SAFE_INTEGER : Number(parsed);
+  } catch {
+    return undefined;
+  }
+}
+
+function saturatingAdd(a: number, b: number): number {
+  if (a >= Number.MAX_SAFE_INTEGER - b) return Number.MAX_SAFE_INTEGER;
+  return a + b;
+}
+
+function stripToolPrefix(rawName: string): string {
+  const stripped = rawName.replace(TOOL_PREFIX_RE, '').trim();
+  return stripped || rawName.trim();
+}
 
 /**
  * `usageKnown` counts the requests that reported each field, not tokens. Equal
@@ -171,7 +246,8 @@ export function managedDiagnosticStatsToUsageSnapshot(
   ) {
     return empty;
   }
-  const totals = stats.statistics.totals;
+  const statistics = stats.statistics;
+  const totals = statistics.totals;
   const hasKnownTokens =
     totals.usageKnown.total > 0 ||
     totals.usageKnown.prompt > 0 ||
@@ -179,38 +255,21 @@ export function managedDiagnosticStatsToUsageSnapshot(
   if (totals.requests.total <= 0 || !hasKnownTokens) {
     return empty;
   }
-  const cacheHitUnknown = hasIncompleteCacheCoverage(stats.statistics);
+  const cacheHitUnknown = hasIncompleteCacheCoverage(statistics);
+  const models = projectModelBuckets(statistics);
+  if (Object.keys(models).length === 0) {
+    models.totals = bucketMetrics(
+      totals,
+      statistics.recent,
+      () => true,
+      statistics.samplesTruncated,
+    );
+  }
   return {
     sessionId: stats.sessionId,
     promptCount: 0,
     cacheHitUnknown,
-    models: {
-      totals: {
-        api: {
-          totalRequests: totals.requests.total,
-          // requests.total is the sum of success + error + cancelled + interrupted,
-          // so anything other than success counts as a non-succeeding call.
-          totalErrors: Math.max(
-            0,
-            totals.requests.total - totals.requests.success,
-          ),
-          totalLatencyMs: totals.latencyMs,
-        },
-        tokens: {
-          prompt: totals.tokens.prompt,
-          candidates: totals.tokens.candidates,
-          total: totals.tokens.total,
-          cached: totals.usageKnown.cached > 0 ? totals.tokens.cached : 0,
-          thoughts: totals.tokens.thoughts,
-        },
-        generation: bucketGenerationMetrics(
-          totals,
-          stats.statistics.recent,
-          () => true,
-          stats.statistics.samplesTruncated,
-        ),
-      },
-    },
+    models,
   };
 }
 
@@ -218,6 +277,13 @@ export function managedDiagnosticStatsToUsageSnapshot(
 export interface ManagedUsagePanelLabels {
   aggregate?: string;
   overflow?: string;
+  otherTools?: string;
+}
+
+/** Optional companions merged into the Managed Usage & Time panel snapshot. */
+export interface ManagedUsagePanelOptions {
+  readonly activityStats?: ManagedDiagnosticActivityStats | null;
+  readonly includeChildren?: boolean;
 }
 
 function bucketTokens(bucket: ManagedModelBucket): SessionUsageTokens {
@@ -308,69 +374,513 @@ function bucketMetrics(
   };
 }
 
+function projectModelBuckets(
+  statistics: NonNullable<ManagedDiagnosticStats['statistics']>,
+  labels?: ManagedUsagePanelLabels,
+): Record<string, SessionUsageModelMetrics> {
+  const models: Record<string, SessionUsageModelMetrics> = {};
+  if (statistics.models.length === 0) return models;
+  const keys = new Set(statistics.models.map((model) => model.key));
+  for (const model of statistics.models) {
+    if (model.metrics.requests.total <= 0) continue;
+    models[model.key] = {
+      ...bucketMetrics(
+        model.metrics,
+        statistics.recent,
+        (key) => key === model.key,
+        statistics.samplesTruncated,
+      ),
+      label: model.name
+        ? model.nameTruncated
+          ? `${model.name}…`
+          : model.name
+        : model.key.slice(0, 12),
+    };
+  }
+  if (statistics.overflow.requests.total > 0) {
+    models.overflow = {
+      ...bucketMetrics(
+        statistics.overflow,
+        statistics.recent,
+        (key) => !keys.has(key),
+        statistics.samplesTruncated,
+      ),
+      ...(labels?.overflow ? { label: labels.overflow } : {}),
+    };
+  }
+  return models;
+}
+
+interface CandidateToolEntry {
+  rawKey: string;
+  displayName: string;
+  preferRawKey: boolean;
+  isOther?: boolean;
+  metrics: SessionUsageToolMetrics;
+}
+
+interface ProjectedToolTiming {
+  readonly tools: NonNullable<SessionUsagePanelSnapshot['tools']>;
+  readonly toolTimingScope: 'execution_only';
+  readonly toolTimingPartial?: true;
+}
+
+function nextUniqueKey(
+  record: Record<string, SessionUsageToolMetrics>,
+  base: string,
+): string {
+  let candidate = base;
+  if (!candidate || UNSAFE_RECORD_KEYS.has(candidate)) {
+    candidate = `tool:${candidate || 'unknown'}`;
+  }
+  if (!Object.prototype.hasOwnProperty.call(record, candidate)) {
+    return candidate;
+  }
+  let suffix = 2;
+  while (
+    Object.prototype.hasOwnProperty.call(record, `${candidate}#${suffix}`)
+  ) {
+    suffix += 1;
+  }
+  return `${candidate}#${suffix}`;
+}
+
+function buildToolMap(
+  candidates: readonly CandidateToolEntry[],
+): Record<string, SessionUsageToolMetrics> {
+  const byName: Record<string, SessionUsageToolMetrics> = {};
+  const displayCounts = new Map<string, number>();
+  for (const candidate of candidates) {
+    if (candidate.isOther || candidate.preferRawKey || !candidate.displayName) {
+      continue;
+    }
+    displayCounts.set(
+      candidate.displayName,
+      (displayCounts.get(candidate.displayName) ?? 0) + 1,
+    );
+  }
+  for (const candidate of candidates) {
+    if (candidate.isOther) {
+      const otherKey = !Object.prototype.hasOwnProperty.call(byName, 'other')
+        ? 'other'
+        : nextUniqueKey(byName, 'otherTools');
+      byName[otherKey] = {
+        ...candidate.metrics,
+        label: candidate.displayName,
+      };
+      continue;
+    }
+    const canUseDisplayKey =
+      candidate.displayName.length > 0 &&
+      !candidate.preferRawKey &&
+      displayCounts.get(candidate.displayName) === 1 &&
+      !UNSAFE_RECORD_KEYS.has(candidate.displayName) &&
+      !Object.prototype.hasOwnProperty.call(byName, candidate.displayName);
+    if (canUseDisplayKey) {
+      byName[candidate.displayName] = candidate.metrics;
+      continue;
+    }
+    const rawBase = candidate.rawKey.trim() || candidate.displayName || 'tool';
+    const guardedBase =
+      candidate.preferRawKey && NESTED_WRAPPER_NAMES.has(rawBase)
+        ? `mcp:${rawBase}`
+        : rawBase;
+    const key = nextUniqueKey(byName, guardedBase);
+    byName[key] = {
+      ...candidate.metrics,
+      ...(candidate.displayName ? { label: candidate.displayName } : {}),
+    };
+  }
+  return byName;
+}
+
+function finalizeToolProjection(
+  candidates: readonly CandidateToolEntry[],
+  totalMeasuredSamples: number,
+  partial: boolean,
+): ProjectedToolTiming | undefined {
+  if (totalMeasuredSamples <= 0 || candidates.length === 0) {
+    return undefined;
+  }
+  const byName = buildToolMap(candidates);
+  let totalCalls = 0;
+  let totalFail = 0;
+  let totalDurationMs = 0;
+  for (const entry of Object.values(byName)) {
+    totalCalls = saturatingAdd(totalCalls, entry.count);
+    totalFail = saturatingAdd(totalFail, entry.fail);
+    totalDurationMs = saturatingAdd(totalDurationMs, entry.durationMs);
+  }
+  return {
+    tools: {
+      totalCalls,
+      totalFail,
+      totalDurationMs,
+      byName,
+    },
+    toolTimingScope: 'execution_only',
+    ...(partial ? { toolTimingPartial: true } : {}),
+  };
+}
+
+function projectActivityRollup(
+  rollup: ManagedActivityRollup,
+  labels?: ManagedUsagePanelLabels,
+): ProjectedToolTiming | undefined {
+  if (
+    rollup.scope !== 'subtree' ||
+    !isUsableAvailability(rollup.availability)
+  ) {
+    return undefined;
+  }
+  const candidates: CandidateToolEntry[] = [];
+  let totalMeasuredSamples = 0;
+  let partial =
+    rollup.availability === 'partial' ||
+    rollup.truncated === true ||
+    rollup.childSessionsOmitted > 0 ||
+    (Array.isArray(rollup.coverageReasons) &&
+      rollup.coverageReasons.length > 0);
+
+  const addRollupTool = (item: ManagedToolRollup, isOther: boolean) => {
+    const count = parseSafeCounter(item.count);
+    if (count === undefined) {
+      partial = true;
+      return;
+    }
+    if (count === 0) return;
+    const success = parseSafeCounter(item.success);
+    const fail = parseSafeCounter(item.fail);
+    if (success === undefined || fail === undefined) {
+      partial = true;
+    }
+    const durationMs = parseSafeCounter(item.durationMs);
+    const measuredCount = parseSafeCounter(item.measuredCount);
+    const attributedMs = parseSafeCounter(item.attributedMs);
+    const overlapMs = parseSafeCounter(item.overlapMs);
+    const timingValid =
+      durationMs !== undefined &&
+      measuredCount !== undefined &&
+      attributedMs !== undefined &&
+      overlapMs !== undefined;
+    if (!timingValid || item.timingComplete !== true) {
+      partial = true;
+    }
+    const safeSuccess = Math.min(success ?? 0, count);
+    const safeFail = Math.min(fail ?? 0, count);
+    let metrics: SessionUsageToolMetrics;
+    if (timingValid) {
+      const safeOverlap = Math.min(overlapMs, durationMs);
+      const safeAttributed = Math.min(attributedMs, durationMs - safeOverlap);
+      totalMeasuredSamples = saturatingAdd(totalMeasuredSamples, measuredCount);
+      metrics = {
+        count,
+        success: safeSuccess,
+        fail: safeFail,
+        durationMs,
+        timing: {
+          attributedMs: safeAttributed,
+          overlapMs: safeOverlap,
+        },
+      };
+    } else {
+      metrics = {
+        count,
+        success: safeSuccess,
+        fail: safeFail,
+        durationMs: 0,
+      };
+    }
+    if (isOther) {
+      candidates.push({
+        rawKey: 'other',
+        displayName: labels?.otherTools ?? 'Other tools',
+        preferRawKey: false,
+        isOther: true,
+        metrics,
+      });
+      return;
+    }
+    const rawName = typeof item.name === 'string' ? item.name : '';
+    const rawKey = typeof item.key === 'string' ? item.key : '';
+    const displayName = stripToolPrefix(rawName || rawKey);
+    const isKnownWrapperKey =
+      rawKey === `hosted:${displayName}` ||
+      rawKey === `builtin:${displayName}` ||
+      KNOWN_WRAPPER_BUCKET_KEYS.get(rawKey.toLowerCase()) === displayName;
+    candidates.push({
+      rawKey,
+      displayName,
+      preferRawKey: NESTED_WRAPPER_NAMES.has(displayName) && !isKnownWrapperKey,
+      metrics,
+    });
+  };
+
+  if (Array.isArray(rollup.tools)) {
+    for (const item of rollup.tools) {
+      if (item && typeof item === 'object') addRollupTool(item, false);
+    }
+  }
+  if (rollup.otherTools && typeof rollup.otherTools === 'object') {
+    addRollupTool(rollup.otherTools, true);
+  }
+  return finalizeToolProjection(candidates, totalMeasuredSamples, partial);
+}
+
+function projectActivitySelf(
+  activityStats: ManagedDiagnosticActivityStats,
+  labels: ManagedUsagePanelLabels | undefined,
+  forcePartial: boolean,
+): ProjectedToolTiming | undefined {
+  if (
+    !isUsableAvailability(activityStats.availability) ||
+    !activityStats.statistics
+  ) {
+    return undefined;
+  }
+  const { statistics } = activityStats;
+  const candidates: CandidateToolEntry[] = [];
+  let totalMeasuredSamples = 0;
+  let summedRequested = 0;
+  let partial =
+    forcePartial ||
+    activityStats.availability === 'partial' ||
+    (Array.isArray(activityStats.coverageReasons) &&
+      activityStats.coverageReasons.length > 0);
+
+  const addSelfBucket = (
+    rawKey: string,
+    rawName: string,
+    metricsInput: ManagedActivityMetrics | undefined,
+    isOther: boolean,
+  ) => {
+    if (!metricsInput || typeof metricsInput !== 'object') return;
+    const count = parseSafeCounter(metricsInput.requested);
+    if (count === undefined) {
+      partial = true;
+      return;
+    }
+    if (count === 0) return;
+    summedRequested = saturatingAdd(summedRequested, count);
+    const ok = parseSafeCounter(metricsInput.execution?.success);
+    const err = parseSafeCounter(metricsInput.execution?.error);
+    const cancelled = parseSafeCounter(metricsInput.execution?.cancelled);
+    const running = parseSafeCounter(metricsInput.execution?.running);
+    const unknown = parseSafeCounter(metricsInput.execution?.unknown);
+    const denied = parseSafeCounter(metricsInput.admission?.denied);
+    const invalid = parseSafeCounter(metricsInput.admission?.invalid);
+    if (
+      ok === undefined ||
+      err === undefined ||
+      cancelled === undefined ||
+      running === undefined ||
+      unknown === undefined ||
+      denied === undefined ||
+      invalid === undefined
+    ) {
+      partial = true;
+    }
+    const safeOk = ok ?? 0;
+    const safeErr = err ?? 0;
+    const safeCancelled = cancelled ?? 0;
+    const safeRunning = running ?? 0;
+    const safeUnknown = unknown ?? 0;
+    const safeDenied = denied ?? 0;
+    const safeInvalid = invalid ?? 0;
+    const success = Math.min(count, safeOk);
+    const fail = Math.min(
+      count,
+      saturatingAdd(
+        saturatingAdd(safeErr, safeCancelled),
+        saturatingAdd(safeDenied, safeInvalid),
+      ),
+    );
+    const expectedTimed = saturatingAdd(
+      saturatingAdd(safeOk, saturatingAdd(safeErr, safeCancelled)),
+      saturatingAdd(safeUnknown, safeRunning),
+    );
+    let toolMetrics: SessionUsageToolMetrics;
+    if (metricsInput.timing && typeof metricsInput.timing === 'object') {
+      const durationMs = parseSafeCounter(
+        metricsInput.timing.executionDurationMs,
+      );
+      const samples = parseSafeCounter(
+        metricsInput.timing.executionDurationSamples,
+      );
+      const attributedMs =
+        metricsInput.timing.attributedMs !== undefined
+          ? parseSafeCounter(metricsInput.timing.attributedMs)
+          : durationMs;
+      const overlapMs =
+        metricsInput.timing.overlapMs !== undefined
+          ? parseSafeCounter(metricsInput.timing.overlapMs)
+          : 0;
+      if (
+        durationMs === undefined ||
+        samples === undefined ||
+        attributedMs === undefined ||
+        overlapMs === undefined
+      ) {
+        partial = true;
+        toolMetrics = { count, success, fail, durationMs: 0 };
+      } else {
+        const safeOverlap = Math.min(overlapMs, durationMs);
+        const safeAttributed = Math.min(attributedMs, durationMs - safeOverlap);
+        totalMeasuredSamples = saturatingAdd(totalMeasuredSamples, samples);
+        if (samples < expectedTimed) {
+          partial = true;
+        }
+        toolMetrics = {
+          count,
+          success,
+          fail,
+          durationMs,
+          timing: {
+            attributedMs: safeAttributed,
+            overlapMs: safeOverlap,
+          },
+        };
+      }
+    } else {
+      if (expectedTimed > 0) {
+        partial = true;
+      }
+      toolMetrics = { count, success, fail, durationMs: 0 };
+    }
+    if (isOther) {
+      candidates.push({
+        rawKey: 'other',
+        displayName: labels?.otherTools ?? 'Other tools',
+        preferRawKey: false,
+        isOther: true,
+        metrics: toolMetrics,
+      });
+      return;
+    }
+    const isMcp = MCP_PREFIX_RE.test(rawName) || rawKey.startsWith('mcp:');
+    const displayName = stripToolPrefix(rawName || rawKey);
+    candidates.push({
+      rawKey,
+      displayName,
+      preferRawKey: isMcp && NESTED_WRAPPER_NAMES.has(displayName),
+      metrics: toolMetrics,
+    });
+  };
+
+  if (Array.isArray(statistics.toolBuckets)) {
+    for (const bucket of statistics.toolBuckets) {
+      if (!bucket || typeof bucket !== 'object') continue;
+      addSelfBucket(
+        typeof bucket.key === 'string' ? bucket.key : '',
+        typeof bucket.name === 'string' ? bucket.name : '',
+        bucket.metrics,
+        false,
+      );
+    }
+  }
+  addSelfBucket('other', 'other', statistics.otherTools, true);
+
+  const totalToolsRequested = parseSafeCounter(statistics.tools?.requested);
+  if (
+    totalToolsRequested !== undefined &&
+    totalToolsRequested > summedRequested
+  ) {
+    partial = true;
+  }
+
+  return finalizeToolProjection(candidates, totalMeasuredSamples, partial);
+}
+
+function projectActivityTools(
+  sessionId: string,
+  activityStats: ManagedDiagnosticActivityStats | null | undefined,
+  labels: ManagedUsagePanelLabels | undefined,
+  includeChildren: boolean,
+  modelRollupHasGaps: boolean,
+): ProjectedToolTiming | undefined {
+  if (
+    !activityStats ||
+    typeof activityStats !== 'object' ||
+    activityStats.schemaVersion !== 1 ||
+    activityStats.sessionId !== sessionId
+  ) {
+    return undefined;
+  }
+  if (includeChildren && activityStats.rollup) {
+    const projectedRollup = projectActivityRollup(activityStats.rollup, labels);
+    if (projectedRollup) {
+      return projectedRollup;
+    }
+  }
+  return projectActivitySelf(activityStats, labels, modelRollupHasGaps);
+}
+
+function projectRollupSources(
+  rollup: ManagedStatsRollup,
+): SessionUsageSource[] | undefined {
+  if (!Array.isArray(rollup.sources) || rollup.sources.length === 0) {
+    return undefined;
+  }
+  const sources: SessionUsageSource[] = [];
+  for (const source of rollup.sources) {
+    if (!isUsableAvailability(source.availability)) continue;
+    sources.push({
+      id: source.id,
+      type: source.type,
+      name: source.name,
+      tokens: {
+        prompt: source.tokens.prompt,
+        candidates: source.tokens.candidates,
+        total: source.tokens.total,
+        cached: source.usageKnown.cached > 0 ? source.tokens.cached : 0,
+        thoughts: source.tokens.thoughts,
+      },
+    });
+  }
+  return sources.length > 0 ? sources : undefined;
+}
+
 /**
  * Projects a Managed session's diagnostic statistics onto the full panel
  * snapshot consumed by {@link TokenUsagePanel}: per-model rows when the
  * breakdown is present, an aggregate row otherwise, real trend samples and
- * failure kinds from the recent window. Tool time and subagent attribution
- * are not part of the statistics envelope and stay omitted so the panel
- * renders them unavailable instead of fabricating zeros. Unsupported or
- * unrecorded statistics carry the unavailable marker; a session that recorded
- * requests but never reported tokens keeps its request and failure counts
- * with zero tokens instead of claiming "no API calls".
+ * failure kinds from the recent window, plus optional execution-only tool
+ * timing and subtree rollup data when available. Absent, failed, foreign, or
+ * unmeasured activity stats fail closed to `tools: undefined` so the panel
+ * renders tool time as unavailable instead of fabricating zeros.
  */
 export function managedDiagnosticStatsToPanelSnapshot(
   stats: ManagedDiagnosticStats,
   labels?: ManagedUsagePanelLabels,
+  options?: ManagedUsagePanelOptions,
 ): SessionUsagePanelSnapshot {
   const empty: SessionUsagePanelSnapshot = {
     sessionId: stats.sessionId,
     promptCount: 0,
     models: {},
   };
-  if (
-    stats.availability === 'unsupported' ||
-    stats.availability === 'not_recorded' ||
-    !stats.statistics
-  ) {
+  const includeChildren = options?.includeChildren === true;
+  const usableModelRollup =
+    includeChildren &&
+    stats.rollup?.scope === 'subtree' &&
+    isUsableAvailability(stats.rollup.availability) &&
+    stats.rollup.statistics != null
+      ? stats.rollup
+      : undefined;
+  const statistics = usableModelRollup
+    ? usableModelRollup.statistics
+    : isUsableAvailability(stats.availability)
+      ? stats.statistics
+      : null;
+  if (!statistics) {
     return { ...empty, unavailable: true };
   }
-  const statistics = stats.statistics;
   const totals = statistics.totals;
   if (totals.requests.total <= 0) {
     return empty;
   }
-  const models: Record<string, SessionUsageModelMetrics> = {};
-  if (statistics.models.length > 0) {
-    const keys = new Set(statistics.models.map((model) => model.key));
-    for (const model of statistics.models) {
-      if (model.metrics.requests.total <= 0) continue;
-      models[model.key] = {
-        ...bucketMetrics(
-          model.metrics,
-          statistics.recent,
-          (key) => key === model.key,
-          statistics.samplesTruncated,
-        ),
-        label: model.name
-          ? model.nameTruncated
-            ? `${model.name}…`
-            : model.name
-          : model.key.slice(0, 12),
-      };
-    }
-    if (statistics.overflow.requests.total > 0) {
-      models.overflow = {
-        ...bucketMetrics(
-          statistics.overflow,
-          statistics.recent,
-          (key) => !keys.has(key),
-          statistics.samplesTruncated,
-        ),
-        ...(labels?.overflow ? { label: labels.overflow } : {}),
-      };
-    }
-  } else {
+  const models = projectModelBuckets(statistics, labels);
+  if (statistics.models.length === 0) {
     models.totals = {
       ...bucketMetrics(
         totals,
@@ -381,6 +891,27 @@ export function managedDiagnosticStatsToPanelSnapshot(
       ...(labels?.aggregate ? { label: labels.aggregate } : {}),
     };
   }
+  const sources = usableModelRollup
+    ? projectRollupSources(usableModelRollup)
+    : undefined;
+  const modelRollupHasGaps =
+    usableModelRollup !== undefined &&
+    (usableModelRollup.childSessionsIncluded > 0 ||
+      usableModelRollup.childSessionsOmitted > 0 ||
+      usableModelRollup.truncated === true ||
+      usableModelRollup.availability === 'partial' ||
+      (Array.isArray(usableModelRollup.coverageReasons) &&
+        usableModelRollup.coverageReasons.length > 0));
+  const allowActivityRollup =
+    includeChildren &&
+    (stats.rollup === undefined || usableModelRollup !== undefined);
+  const toolTiming = projectActivityTools(
+    stats.sessionId,
+    options?.activityStats,
+    labels,
+    allowActivityRollup,
+    modelRollupHasGaps,
+  );
   return {
     sessionId: stats.sessionId,
     promptCount: 0,
@@ -390,6 +921,8 @@ export function managedDiagnosticStatsToPanelSnapshot(
     cacheHitUnknown: totals.usageKnown.cached <= 0,
     trendUsesSampleCount: true,
     models,
+    ...(sources ? { sources } : {}),
+    ...(toolTiming ?? {}),
     ...(statistics.samplesTruncated
       ? {
           timingSamplesTruncated: true,

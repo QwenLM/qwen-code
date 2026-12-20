@@ -49,7 +49,7 @@ export interface SubSessionFleetSummary {
   cancelled: number;
   inProgress: number;
   attention: number;
-  shouldShowBanner: boolean;
+  shouldShowFleetChip: boolean;
 }
 
 const BUCKET_RANK: Record<SubSessionFleetBucket, number> = {
@@ -65,6 +65,9 @@ export function classifySubSessionBucket(
 ): SubSessionFleetBucket {
   if (task.status === 'running') {
     return task.waitingForInput ? 'waiting' : 'running';
+  }
+  if (task.status === 'interrupted') {
+    return 'failed';
   }
   return task.status;
 }
@@ -155,7 +158,8 @@ export function summarizeSubSessionFleet(
     cancelled,
     inProgress,
     attention,
-    shouldShowBanner: total >= 2 && (running > 0 || waiting > 0 || failed > 0),
+    shouldShowFleetChip:
+      total >= 2 && (running > 0 || waiting > 0 || failed > 0),
   };
 }
 

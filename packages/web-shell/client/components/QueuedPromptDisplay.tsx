@@ -6,8 +6,12 @@
 
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
-import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
-import { Fragment, useState } from 'react';
+import type {
+  DaemonInputAnnotation,
+  PromptContentBlock,
+} from '@qwen-code/sdk/daemon';
+import { GripVerticalIcon } from 'lucide-react';
+import { Fragment, type PointerEvent, useState } from 'react';
 import deleteIconUrl from '../assets/icons/delete.svg';
 import editIconUrl from '../assets/icons/edit.svg';
 import insertIconUrl from '../assets/icons/insert.svg';
@@ -15,6 +19,7 @@ import queueIconUrl from '../assets/icons/queue.svg';
 import sendNowIconUrl from '../assets/icons/send-now.svg';
 import type { getTranslator } from '../i18n';
 import { isCommandPrompt } from '../utils/localCommandQueue';
+import type { QueuedShellCommand } from '../hooks/use-queued-shell-commands';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
   useWebShellCustomization,
@@ -131,6 +136,7 @@ export interface QueuedPrompt {
   text: string;
   images?: PromptImage[];
   files?: PromptFile[];
+  extraBlocks?: PromptContentBlock[];
   inputAnnotations?: DaemonInputAnnotation[];
   onComplete?: () => void;
   onAdmitted?: () => void;
@@ -162,8 +168,15 @@ export interface QueuedPrompt {
   payloadCompleteness?: 'complete' | 'summary-only';
 }
 
+export type ReorderQueuedPrompt = (
+  messageId: string,
+  targetId: string,
+  position: 'before' | 'after',
+) => Promise<void>;
+
 export function QueuedPromptDisplay({
   prompts,
+  shellCommands = [],
   t,
   canMutateMidTurn = false,
   canInsertMidTurn = true,
@@ -171,11 +184,15 @@ export function QueuedPromptDisplay({
   onDelete,
   onInsert,
   onSendNow,
+  onReorder,
   onEdit,
+  onShellCommandDelete,
+  onShellCommandEdit,
   onImagePreview,
   onAttachmentPreview,
 }: {
   prompts: readonly QueuedPrompt[];
+  shellCommands?: readonly QueuedShellCommand[];
   t: ReturnType<typeof getTranslator>;
   canMutateMidTurn?: boolean;
   canInsertMidTurn?: boolean;
@@ -184,7 +201,10 @@ export function QueuedPromptDisplay({
   onDelete: (id: number) => void;
   onInsert: (id: number) => void;
   onSendNow?: (id: number) => void | Promise<void>;
+  onReorder?: ReorderQueuedPrompt;
   onEdit: (id: number) => void;
+  onShellCommandDelete?: (id: number) => void;
+  onShellCommandEdit?: (id: number) => void;
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
 }) {
@@ -195,15 +215,23 @@ export function QueuedPromptDisplay({
     renderComposerTagTooltip,
     onComposerTagClick,
   } = useWebShellCustomization();
-  const [sending, setSending] = useState<QueuedPrompt | null>(null);
-  if (prompts.length === 0) return null;
+  const [pendingAction, setPendingAction] = useState<QueuedPrompt | null>(null);
+  const [drag, setDrag] = useState<{
+    pointerId: number;
+    prompts: readonly QueuedPrompt[];
+    from: number;
+    to: number;
+  } | null>(null);
+  if (prompts.length === 0 && shellCommands.length === 0) return null;
   const queued = prompts.filter(
     (prompt) => prompt.midTurnState === 'queued' && prompt.midTurnMessageId,
   );
   const first = queued[0];
   const sendAll = queued.length > 1;
-  const sendDisabled =
-    (sending !== null && sending.sessionId === first?.sessionId) ||
+  const queueBusy =
+    pendingAction !== null && pendingAction.sessionId === first?.sessionId;
+  const actionDisabled =
+    queueBusy ||
     queued.some(
       (prompt) =>
         prompt.isEditing ||
@@ -212,23 +240,73 @@ export function QueuedPromptDisplay({
         prompt.serverState === 'submitting' ||
         prompt.serverState === 'running',
     );
+  const runAction = async (
+    prompt: QueuedPrompt,
+    action: () => void | Promise<void>,
+  ) => {
+    setPendingAction(prompt);
+    try {
+      await action();
+    } finally {
+      setPendingAction((current) => (current === prompt ? null : current));
+    }
+  };
+  const canDrag = canMutateMidTurn && onReorder && sendAll && !actionDisabled;
+  const activeDrag = canDrag && drag?.prompts === prompts ? drag : null;
+  const startDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (!canDrag || activeDrag || !event.isPrimary || event.button !== 0)
+      return;
+    const target = event.target as Element;
+    if (target.closest('button, a, img, [role="button"]')) return;
+    const row = target.closest<HTMLElement>('[data-queue-index]');
+    if (!row) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const from = Number(row.dataset.queueIndex);
+    setDrag({ pointerId: event.pointerId, prompts, from, to: -1 });
+  };
+  const trackDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (!activeDrag || activeDrag.pointerId !== event.pointerId || !onReorder)
+      return;
+    const { from } = activeDrag;
+    const gap = parseFloat(getComputedStyle(event.currentTarget).rowGap);
+    const rows =
+      event.currentTarget.querySelectorAll<HTMLElement>('[data-queue-index]');
+    const to = Array.from(rows).findIndex((row, index) => {
+      if (index === from) return false;
+      const { left, right, top, bottom } = row.getBoundingClientRect();
+      if (event.clientX < left || event.clientX > right) return false;
+      // Include the gap on the side where the insertion line is drawn.
+      return index < from
+        ? event.clientY >= top - gap && event.clientY < bottom
+        : event.clientY > top && event.clientY <= bottom + gap;
+    });
+    if (event.type === 'pointermove') {
+      if (to !== activeDrag.to) setDrag({ ...activeDrag, to });
+      return;
+    }
+    setDrag(null);
+    const source = queued[from];
+    const messageId = source?.midTurnMessageId;
+    const targetId = queued[to]?.midTurnMessageId;
+    if (!messageId || !targetId) return;
+    void runAction(source, () =>
+      onReorder(messageId, targetId, from > to ? 'before' : 'after'),
+    );
+  };
+  const cancelDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag?.pointerId === event.pointerId) setDrag(null);
+  };
   const sendButton =
     canMutateMidTurn && canSendMidTurnNow && onSendNow && first ? (
       <button
         type="button"
         className={styles.queuedPromptAction}
-        onClick={async () => {
-          setSending(first);
-          try {
-            await onSendNow(first.id);
-          } finally {
-            setSending((current) => (current === first ? null : current));
-          }
-        }}
-        disabled={sendDisabled}
+        onClick={() => runAction(first, () => onSendNow(first.id))}
+        disabled={actionDisabled}
         aria-label={t(sendAll ? 'queue.sendAll' : 'queue.sendNow')}
         title={
-          sendDisabled ? t('queue.submittingDisabled') : t('queue.sendNowTip')
+          actionDisabled ? t('queue.submittingDisabled') : t('queue.sendNowTip')
         }
       >
         <span
@@ -252,7 +330,15 @@ export function QueuedPromptDisplay({
     !parseAsyncUserReply(latestPrompt.text);
 
   return (
-    <div className={styles.queuedPrompts} data-web-shell-queued-prompts="">
+    <div
+      className={styles.queuedPrompts}
+      data-web-shell-queued-prompts=""
+      onPointerDown={startDrag}
+      onPointerMove={trackDrag}
+      onPointerUp={trackDrag}
+      onPointerCancel={cancelDrag}
+      onLostPointerCapture={cancelDrag}
+    >
       {sendAll && sendButton && (
         <div className={styles.queuedPrompt}>
           <span className={styles.queuedPromptText}>
@@ -313,8 +399,12 @@ export function QueuedPromptDisplay({
           prompt.isEditing === true ||
           isRemoving ||
           isInserting;
-        const isEditDisabled = isBusy || isSummaryOnly;
+        const queueIndex = queued.indexOf(prompt);
+        const draggable = canDrag && queueIndex >= 0;
+        const isEditDisabled =
+          isBusy || isSummaryOnly || (queueBusy && isMidTurnPending);
         const isDeleteDisabled =
+          (queueBusy && isMidTurnPending) ||
           isRunning ||
           isMidTurnLocked ||
           prompt.isEditing === true ||
@@ -330,17 +420,34 @@ export function QueuedPromptDisplay({
           ? t('queue.submittingDisabled')
           : t('queue.deleteTip');
         return (
-          <div key={prompt.id} className={styles.queuedPrompt}>
+          <div
+            key={prompt.id}
+            className={styles.queuedPrompt}
+            data-queue-index={draggable ? queueIndex : undefined}
+            data-dragging={activeDrag?.from === queueIndex || undefined}
+            data-drop={
+              draggable && activeDrag?.to === queueIndex
+                ? activeDrag.from > queueIndex
+                  ? 'before'
+                  : 'after'
+                : undefined
+            }
+            title={draggable ? t('queue.dragToReorder') : undefined}
+          >
             <span className={styles.queuedPromptIcon} aria-hidden="true">
-              <span
-                className={styles.queuedPromptMaskIcon}
-                style={cssUrlVar('--queued-icon-url', queueIconUrl)}
-              />
+              {draggable ? (
+                <GripVerticalIcon size={16} />
+              ) : (
+                <span
+                  className={styles.queuedPromptMaskIcon}
+                  style={cssUrlVar('--queued-icon-url', queueIconUrl)}
+                />
+              )}
             </span>
             {sendAll &&
               sendButton &&
               queued.length < prompts.length &&
-              queued.includes(prompt) && <span>{t('queue.thisTurn')}</span>}
+              queueIndex >= 0 && <span>{t('queue.thisTurn')}</span>}
             <span className={styles.queuedPromptText}>
               {preview.parts.map((part, index) =>
                 part.type === 'text' ? (
@@ -530,6 +637,43 @@ export function QueuedPromptDisplay({
           </div>
         );
       })}
+      {shellCommands.map((queued) => (
+        <div
+          key={`shell-${queued.id}`}
+          className={styles.queuedPrompt}
+          data-web-shell-queued-shell-command=""
+        >
+          <span className={styles.queuedShellBadge} aria-hidden="true">
+            !
+          </span>
+          <button
+            type="button"
+            className={styles.queuedShellCommandEdit}
+            onClick={() => onShellCommandEdit?.(queued.id)}
+            disabled={!onShellCommandEdit}
+            aria-label={`${t('queue.shellEdit')}: ${queued.command}`}
+            title={t('queue.shellEditTip')}
+          >
+            <span className={styles.queuedPromptText}>{queued.command}</span>
+          </button>
+          <span className={styles.queuedPromptActions}>
+            <button
+              type="button"
+              className={styles.queuedPromptAction}
+              onClick={() => onShellCommandDelete?.(queued.id)}
+              disabled={!onShellCommandDelete}
+              aria-label={`${t('queue.shellDelete')}: ${queued.command}`}
+              title={t('queue.shellDeleteTip')}
+            >
+              <span
+                className={styles.queuedPromptActionIcon}
+                style={cssUrlVar('--queued-icon-url', deleteIconUrl)}
+                aria-hidden="true"
+              />
+            </button>
+          </span>
+        </div>
+      ))}
       {showQueueShortcuts ? (
         <div className={styles.queuedHint}>{t('queue.footer')}</div>
       ) : null}

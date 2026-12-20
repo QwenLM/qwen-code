@@ -26,9 +26,12 @@ import { SpeedSpread, TokenUsageTrend } from './TokenUsageTrend';
 import { sampleSpeed, type TrendSeries } from './usageTrend';
 import {
   formatCompact,
+  formatOutputSpeedTooltip,
+  formatSpeed,
   inputTokens,
   outputSpeed,
   outputTokens,
+  resolvePrimaryOutputSpeed,
   summarizeSessionUsage,
   totalTokens,
   type SessionUsageModelMetrics,
@@ -53,10 +56,14 @@ const NESTED_RUN_TOOLS = new Set([
 interface TokenUsagePanelProps {
   sessionActions?: UsageStatsReader;
   sessionId?: string;
+  /** Active model ID in the session; aligns hero speed with ComposerUsageStats. */
+  currentModel?: string;
   /** Read cadence while visible; Managed backends poll slower than daemon. */
   pollIntervalMs?: number;
   /** False while a keep-alive host hides this tab; pauses polling until reactivated. */
   active?: boolean;
+  /** Optional footer rendered inside the panel container (e.g. Managed dogfooding diagnostics). */
+  footer?: ReactNode;
 }
 
 interface ModelEntry {
@@ -123,8 +130,10 @@ const OUTCOME_ICONS = {
 export function TokenUsagePanel({
   sessionActions,
   sessionId,
+  currentModel,
   pollIntervalMs = POLL_INTERVAL_MS,
   active = true,
+  footer,
 }: TokenUsagePanelProps) {
   const { t } = useI18n();
   const [status, setStatus] = useState<SessionUsagePanelSnapshot | null>(null);
@@ -226,10 +235,12 @@ export function TokenUsagePanel({
       ) : (
         <TokenUsageBody
           status={status}
+          currentModel={currentModel}
           lastUpdated={lastUpdated}
           onRefresh={() => refresh(true)}
         />
       )}
+      {footer}
     </div>
   );
 }
@@ -259,14 +270,18 @@ interface TimeBreakdown {
   legacyToolMs: number;
   /** The backend reports no tool time; only API time is known. */
   toolsUnavailable: boolean;
+  toolTimingScope?: SessionUsagePanelSnapshot['toolTimingScope'];
+  toolTimingPartial: boolean;
 }
 
 function TokenUsageBody({
   status,
+  currentModel,
   lastUpdated,
   onRefresh,
 }: {
   status: SessionUsagePanelSnapshot;
+  currentModel?: string;
   lastUpdated: number;
   onRefresh: () => void;
 }) {
@@ -295,13 +310,29 @@ function TokenUsageBody({
     );
   }
   const { generation } = totals;
-  const speed = outputSpeed(generation, totals.legacySpeed);
+  const speedReading = resolvePrimaryOutputSpeed(status, totals, currentModel);
+  const speed = speedReading?.speed;
+  const formatRate =
+    speedReading?.isRecent || speedReading?.modelLabel
+      ? formatSpeed
+      : (rate: number) => rate.toFixed(1);
+  const speedTitle = formatOutputSpeedTooltip(speedReading, formatRate, t);
+  const firstTokenMs =
+    speedReading?.firstTokenMs ??
+    (generation.timedRequests > 0
+      ? generation.totalTtftMs / generation.timedRequests
+      : undefined);
   const sessionCacheUnknown =
     status.cacheHitUnknown === true ||
     (totals.hasUnknownCacheBucket &&
       (totals.cachedKnownPrompt === 0 ||
         totals.cachedKnownPrompt < totals.prompt));
-  const figures: Array<{ label: string; value: string; wide?: true }> = [
+  const figures: Array<{
+    label: string;
+    value: string;
+    wide?: true;
+    title?: string;
+  }> = [
     {
       label: t('tokenUsage.total'),
       value: formatCompact(totals.total),
@@ -327,17 +358,16 @@ function TokenUsageBody({
       ? [
           {
             label: t('tokenUsage.outputSpeed'),
-            value: t('tokenUsage.tokensPerSecond', { rate: speed.toFixed(1) }),
+            value: t('tokenUsage.tokensPerSecond', { rate: formatRate(speed) }),
+            ...(speedTitle ? { title: speedTitle } : {}),
           },
         ]
       : []),
-    ...(generation.timedRequests > 0
+    ...(firstTokenMs !== undefined
       ? [
           {
             label: t('tokenUsage.firstToken'),
-            value: formatDuration(
-              generation.totalTtftMs / generation.timedRequests,
-            ),
+            value: formatDuration(firstTokenMs),
           },
         ]
       : []),
@@ -365,8 +395,15 @@ function TokenUsageBody({
           )}
         </div>
         <dl className={styles.hero} data-testid="token-usage-hero">
-          {figures.map(({ label, value, wide }) => (
-            <div key={label} data-wide={wide}>
+          {figures.map(({ label, value, wide, title }) => (
+            <div
+              key={label}
+              data-wide={wide}
+              title={title}
+              role={title ? 'group' : undefined}
+              tabIndex={title ? 0 : undefined}
+              aria-label={title ? `${label}: ${value}. ${title}` : undefined}
+            >
               <dt>{label}</dt>
               <dd>{value}</dd>
             </div>
@@ -391,6 +428,12 @@ function TokenUsageBody({
       </div>
     </div>
   );
+}
+
+const OPAQUE_HEX_TOOL_KEY_RE = /^[0-9a-f]{64}(?:#\d+)?$/i;
+
+function toolRowTitle(name: string, label?: string): string {
+  return OPAQUE_HEX_TOOL_KEY_RE.test(name) ? (label ?? name) : name;
 }
 
 function useTimeBreakdown(
@@ -422,15 +465,20 @@ function useTimeBreakdown(
     if (tool.count <= 0) continue;
     const wrapper = NESTED_RUN_TOOLS.has(name);
     const overlap = tool.timing?.overlapMs ?? 0;
-    const attributed = wrapper
+    const useAttributedTiming =
+      wrapper ||
+      (status.toolTimingScope === 'execution_only' &&
+        tool.timing !== undefined);
+    const attributed = useAttributedTiming
       ? (tool.timing?.attributedMs ?? 0)
       : tool.durationMs - overlap;
     const unallocated = Math.max(0, tool.durationMs - attributed - overlap);
     const excluded = overlap > 0 || unallocated > 0;
+    const displayTarget = tool.label ?? name;
     const row: TimeRow = {
       key: `tool:${name}`,
-      name: localizeToolDisplayName(name, t),
-      title: name,
+      name: localizeToolDisplayName(displayTarget, t),
+      title: toolRowTitle(name, tool.label),
       caption: (
         <>
           {t('tokenUsage.calls', { count: formatCount(tool.count) })}
@@ -448,7 +496,7 @@ function useTimeBreakdown(
       detail: t(
         excluded ? 'tokenUsage.fullToolDetail' : 'tokenUsage.toolDetail',
         {
-          name,
+          name: displayTarget,
           duration: formatDuration(tool.durationMs / tool.count),
           success: formatCount(tool.success),
           count: formatCount(tool.count),
@@ -477,6 +525,8 @@ function useTimeBreakdown(
     hasUnallocated,
     legacyToolMs,
     toolsUnavailable: status.tools === undefined,
+    toolTimingScope: status.toolTimingScope,
+    toolTimingPartial: status.toolTimingPartial === true,
   };
 }
 
@@ -986,8 +1036,27 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
         </button>
       )}
       {!time.toolsUnavailable && (
-        <p className={styles.approvalNote}>
-          {t('tokenUsage.approvalTimeNote')}
+        <p
+          className={styles.approvalNote}
+          data-testid={
+            time.toolTimingScope === 'execution_only'
+              ? 'token-usage-tool-timing-scope'
+              : undefined
+          }
+        >
+          {t(
+            time.toolTimingScope === 'execution_only'
+              ? 'tokenUsage.executionOnlyTimeNote'
+              : 'tokenUsage.approvalTimeNote',
+          )}
+        </p>
+      )}
+      {!time.toolsUnavailable && time.toolTimingPartial && (
+        <p
+          className={styles.approvalNote}
+          data-testid="token-usage-tool-timing-partial"
+        >
+          {t('tokenUsage.toolTimingPartialNote')}
         </p>
       )}
       {(time.hasOverlap || time.hasUnallocated) && (
@@ -1104,8 +1173,8 @@ function ToolSection({ status }: { status: SessionUsagePanelSnapshot }) {
         {tools.map(([name, tool]) => (
           <UsageRow
             key={name}
-            name={localizeToolDisplayName(name, t)}
-            title={name}
+            name={localizeToolDisplayName(tool.label ?? name, t)}
+            title={toolRowTitle(name, tool.label)}
             caption={
               <span className={styles.toolsCaption}>
                 {t('tokenUsage.toolAverage', {

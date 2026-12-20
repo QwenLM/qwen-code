@@ -10,6 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import * as snapshotService from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import * as sessionListModule from './session-list.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
@@ -17,6 +19,8 @@ import {
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
+  withWorkspaceSnapshotConsumerMutation,
+  withWorkspaceSnapshotConsumers,
 } from '../workspace-runtime-storage.js';
 import {
   SessionArchiveCoordinator,
@@ -48,6 +52,9 @@ const captureBarrier = vi.hoisted(() => ({
 const readdirObserver = vi.hoisted(() => ({
   targetDir: undefined as string | undefined,
   count: 0,
+  failWhenMissing: undefined as string | undefined,
+  afterRefEnumeration: false,
+  refsEnumerated: false,
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -60,6 +67,19 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         path.resolve(String(args[0])) === readdirObserver.targetDir
       ) {
         readdirObserver.count += 1;
+        if (
+          readdirObserver.failWhenMissing !== undefined &&
+          (!readdirObserver.afterRefEnumeration ||
+            readdirObserver.refsEnumerated) &&
+          !fs.existsSync(readdirObserver.failWhenMissing)
+        ) {
+          throw Object.assign(
+            new Error('archive is unreadable after pruning'),
+            {
+              code: 'EACCES',
+            },
+          );
+        }
       }
       return (actual.readdir as (...a: unknown[]) => unknown)(...args);
     }) as typeof actual.readdir,
@@ -138,9 +158,15 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       path.join(os.tmpdir(), 'qwen-wt-retention-scheduler-'),
     );
     coordinator = new SessionArchiveCoordinator();
+    readdirObserver.targetDir = undefined;
+    readdirObserver.count = 0;
+    readdirObserver.failWhenMissing = undefined;
   });
 
   afterEach(() => {
+    readdirObserver.targetDir = undefined;
+    readdirObserver.count = 0;
+    readdirObserver.failWhenMissing = undefined;
     vi.restoreAllMocks();
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -355,6 +381,15 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     });
 
     const registry = createWorkspaceRegistry([target.runtime]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      () => undefined,
+    );
+    coordinator = new SessionArchiveCoordinator((repoDir, operation) =>
+      withWorkspaceSnapshotConsumers(registry, repoDir, operation),
+    );
     const sweepReport = await runWithWorkspaceRuntimeStorage(
       target.runtime,
       () => sweepWorktreeRetentionOnce(target.runtime, registry, coordinator),
@@ -516,6 +551,25 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     }
   });
 
+  it('caps oversized startup delays at the maximum Node timer delay', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    const registry = createWorkspaceRegistry([target.runtime]);
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const controller = startWorktreeRetention(
+      target.runtime,
+      registry,
+      coordinator,
+      { initialDelayMs: 2_147_483_648 },
+    );
+    try {
+      const delays = timeoutSpy.mock.calls.map(([, delay]) => delay);
+      expect(delays).toEqual([2_147_483_647]);
+    } finally {
+      await controller.stop();
+    }
+  });
+
   it('logs a fresh scopes signature when retention returns from 1 to 0 to 1', async () => {
     const target = makeRetentionRepo(root, 'primary');
     const registry = createWorkspaceRegistry([target.runtime]);
@@ -571,6 +625,163 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     }
   });
 
+  it.each([
+    { membersVanished: false, removedFiles: 2, catalogChanges: 1 },
+    { membersVanished: true, removedFiles: 0, catalogChanges: 0 },
+  ])(
+    'records partial prune effects with removedFiles=$removedFiles',
+    async ({ membersVanished, removedFiles, catalogChanges }) => {
+      const target = makeRetentionRepo(root, 'primary');
+      configureRetention(target, 5);
+      const session = await makeRetainedSession(target, {
+        slug: 'partial-prune',
+        dirty: false,
+      });
+      const captured = await snapshotService.captureWorktreeSnapshot({
+        worktreePath: session.worktreePath,
+        snapshotDir: path.dirname(session.sidecarPath),
+        meta: await snapshotService.buildWorktreeSnapshotMeta(
+          session.worktreePath,
+          {
+            sessionId: session.id,
+            slug: session.sidecar.slug,
+            baseCommit: target.head,
+          },
+        ),
+      });
+      const expiredSeconds = (Date.now() - 31 * 86_400_000) / 1000;
+      fs.utimesSync(captured.snapshotPath, expiredSeconds, expiredSeconds);
+      fs.utimesSync(captured.metaPath, expiredSeconds, expiredSeconds);
+      const archivedDir = path.dirname(
+        target.service.getWorktreeSessionPathForArchiveState(
+          session.id,
+          'archived',
+        ),
+      );
+      fs.mkdirSync(archivedDir, { recursive: true });
+      const legacyTar = path.join(
+        archivedDir,
+        `${session.id}.older.worktree-snapshot.tar.gz`,
+      );
+      const legacyMeta = path.join(
+        archivedDir,
+        `${session.id}.older.worktree-snapshot.json`,
+      );
+      fs.copyFileSync(captured.snapshotPath, legacyTar);
+      fs.copyFileSync(captured.metaPath, legacyMeta);
+      if (membersVanished) {
+        fs.unlinkSync(captured.snapshotPath);
+        fs.unlinkSync(captured.metaPath);
+      }
+      const anchorRef = `refs/qwen-worktree-snapshots/${session.id}`;
+      git(target.repo, target.home, 'update-ref', anchorRef, target.head);
+
+      const markCatalogChanged = vi.fn();
+      (
+        target.runtime.bridge as unknown as {
+          markSessionCatalogChanged?: () => void;
+        }
+      ).markSessionCatalogChanged = markCatalogChanged;
+      const invalidateSpy = vi.spyOn(
+        sessionListModule,
+        'invalidateWorkspaceSessionListCache',
+      );
+      const stderr: string[] = [];
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        stderr.push(String(chunk));
+        return true;
+      });
+      readdirObserver.targetDir = archivedDir;
+      readdirObserver.failWhenMissing = captured.snapshotPath;
+      readdirObserver.afterRefEnumeration = membersVanished;
+      let restoreRefProbe: (() => void) | undefined;
+      if (membersVanished) {
+        const gitModule = await import(
+          '@qwen-code/qwen-code-core/utils/git-branches.js'
+        );
+        const originalRunGit = gitModule.runGit;
+        const probe = vi
+          .spyOn(gitModule, 'runGit')
+          .mockImplementation(async (repo, args) => {
+            const result = await originalRunGit(repo, args);
+            if (
+              args.includes('for-each-ref') &&
+              args.includes('--format=%(refname)')
+            ) {
+              readdirObserver.refsEnumerated = true;
+            }
+            return result;
+          });
+        restoreRefProbe = () => probe.mockRestore();
+      }
+      try {
+        const registry = createWorkspaceRegistry([target.runtime]);
+        await withWorkspaceSnapshotConsumerMutation(
+          registry,
+          target.runtime,
+          undefined,
+          () => undefined,
+        );
+        coordinator = new SessionArchiveCoordinator((repoDir, operation) =>
+          withWorkspaceSnapshotConsumers(registry, repoDir, operation),
+        );
+        const outcome = await sweepWorktreeRetentionOnce(
+          target.runtime,
+          registry,
+          coordinator,
+          () => true,
+          undefined,
+          { pruneSnapshots: true },
+        );
+
+        expect(outcome.removed).toEqual([]);
+        expect(outcome.prunedSnapshots).not.toBe(true);
+        expect(outcome.issues).toHaveLength(1);
+        expect(outcome.issues[0]).toContain('snapshot prune failed:');
+        expect(outcome.issues[0]).toContain(
+          'archive is unreadable after pruning',
+        );
+        expect(fs.existsSync(captured.snapshotPath)).toBe(false);
+        expect(fs.existsSync(captured.metaPath)).toBe(false);
+        expect(fs.existsSync(legacyTar)).toBe(true);
+        expect(fs.existsSync(legacyMeta)).toBe(true);
+        expect(
+          git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
+        ).toBe(target.head);
+        expect(markCatalogChanged).toHaveBeenCalledTimes(catalogChanges);
+        expect(invalidateSpy).toHaveBeenCalledTimes(catalogChanges);
+        if (catalogChanges > 0) {
+          expect(invalidateSpy).toHaveBeenCalledWith({
+            runtimeBaseDir: target.runtime.sessionRuntimeBaseDir,
+            workspaceCwd: target.runtime.workspaceCwd,
+            archiveStates: ['active', 'archived'],
+          });
+        }
+        const partial = stderr.find((line) =>
+          line.includes('worktree snapshot prune partial=true'),
+        );
+        expect(partial).toContain(
+          membersVanished ? 'removedGroups=0' : 'removedGroups=1',
+        );
+        expect(partial).toContain(`removedFiles=${removedFiles}`);
+        const freedBytes = Number(/freedBytes=(\d+)/.exec(partial ?? '')?.[1]);
+        if (membersVanished) {
+          expect(freedBytes).toBe(0);
+        } else {
+          expect(freedBytes).toBeGreaterThan(0);
+        }
+      } finally {
+        readdirObserver.targetDir = undefined;
+        readdirObserver.count = 0;
+        readdirObserver.failWhenMissing = undefined;
+        readdirObserver.afterRefEnumeration = false;
+        readdirObserver.refsEnumerated = false;
+        restoreRefProbe?.();
+        invalidateSpy.mockRestore();
+      }
+    },
+  );
+
   it('uses the O(S) sidecar index in collectEligible even when chats/archive/ does not exist yet', async () => {
     const target = makeRetentionRepo(root, 'primary');
     configureRetention(target, 10);
@@ -601,6 +812,74 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     } finally {
       readdirObserver.targetDir = undefined;
       readdirObserver.count = 0;
+    }
+  });
+  it('wires the scheduler backoff so a failing capture is not retried every tick', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    await makeRetainedSession(target, {
+      slug: 'scheduler-failing',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'scheduler-failing-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const registry = createWorkspaceRegistry([target.runtime]);
+    const snapshotService = await import(
+      '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js'
+    );
+    let captures = 0;
+    const captureSpy = vi
+      .spyOn(snapshotService, 'captureWorktreeSnapshot')
+      .mockImplementation(async () => {
+        captures += 1;
+        throw new Error('injected capture failure');
+      });
+
+    const controller = startWorktreeRetention(
+      target.runtime,
+      registry,
+      coordinator,
+      25,
+    );
+    try {
+      // The first tick captures once and records the backoff.
+      await vi.waitFor(
+        () => {
+          expect(captures).toBe(1);
+        },
+        { interval: 10, timeout: 10_000 },
+      );
+      // Ticks are serialized by `inFlight`, so a second capture can only
+      // happen after the first sweep finishes. Wait for the first sweep to
+      // finish, then for a second sweep to start and finish, before asserting:
+      // without the wired backoff map the second sweep re-captures the failing
+      // checkout, so a slow first sweep cannot mask a missing wire. Real Git I/O
+      // can exceed vi.waitFor's default one-second deadline under contention.
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(false);
+        },
+        { interval: 10, timeout: 10_000 },
+      );
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(true);
+        },
+        { interval: 10, timeout: 10_000 },
+      );
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(false);
+        },
+        { interval: 10, timeout: 10_000 },
+      );
+      expect(captures).toBe(1);
+    } finally {
+      await controller.stop();
+      captureSpy.mockRestore();
     }
   });
 
@@ -947,5 +1226,789 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     ).rejects.toThrow(
       'Git metadata exists but the repository root is unavailable',
     );
+  });
+});
+
+describe('worktree retention startup initialDelayMs backoff', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function makeFakeRuntime(workspaceCwd: string, primary = false) {
+    return {
+      workspaceId: `ws-${workspaceCwd}`,
+      workspaceCwd,
+      sessionRuntimeBaseDir: workspaceCwd,
+      primary,
+      trusted: true,
+    } as never;
+  }
+
+  function makeScope(runtime: ReturnType<typeof makeFakeRuntime>) {
+    return { runtime, repoTop: undefined, root: undefined, limit: 0 };
+  }
+
+  it('unrefs the startup backoff timer so an idle daemon can still exit', () => {
+    // Fake timers make unref a silent no-op, so stub the factory and observe
+    // the call instead of reading ref-ness off the handle.
+    const unref = vi.fn();
+    const handle = { unref } as unknown as NodeJS.Timeout;
+    const st = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockReturnValue(handle as unknown as ReturnType<typeof setTimeout>);
+    const ct = vi
+      .spyOn(globalThis, 'clearTimeout')
+      .mockImplementation(() => {});
+    const runtime = makeFakeRuntime('/tmp/backoff-unref', true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const controller = registerWorkspaceRetention(
+      registry,
+      {
+        runtime,
+        coordinator: new SessionArchiveCoordinator(),
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep: vi.fn(async () => ({
+          skipped: [],
+          issues: [],
+          prunedSnapshots: false,
+        })),
+      },
+      {
+        discoverScopes: vi.fn(async () => ({
+          scopes: [],
+          logSignature: 'empty',
+        })),
+        snapshotPruneIntervalMs: 60_000,
+      },
+      { initialDelayMs: 30_000 },
+    );
+    try {
+      expect(st).toHaveBeenCalledTimes(1);
+      expect(unref).toHaveBeenCalledTimes(1);
+    } finally {
+      void controller.stop();
+      st.mockRestore();
+      ct.mockRestore();
+    }
+  });
+
+  it('defers both initial sweep and shorter recurring interval until initialDelayMs elapses', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-a', true);
+    const runtimeB = makeFakeRuntime('/tmp/backoff-b', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtimeA), makeScope(runtimeB)],
+      logSignature: 'backoff',
+    }));
+    const runSweepA = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const runSweepB = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+
+    const regA = registerWorkspaceRetention(
+      registry,
+      {
+        runtime: runtimeA,
+        coordinator,
+        intervalMs: 50,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep: runSweepA,
+      },
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 500 },
+    );
+    const regB = registerWorkspaceRetention(
+      registry,
+      {
+        runtime: runtimeB,
+        coordinator,
+        intervalMs: 50,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep: runSweepB,
+      },
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 500 },
+    );
+
+    try {
+      expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(1);
+      // Stopping one of two backed-off registrations keeps the recurring
+      // interval unarmed until the remaining registration's backoff elapses.
+      await vi.advanceTimersByTimeAsync(200);
+      await regB.stop();
+      await vi.advanceTimersByTimeAsync(299);
+      expect(discoverScopes).not.toHaveBeenCalled();
+      expect(runSweepA).not.toHaveBeenCalled();
+      expect(runSweepB).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(discoverScopes).toHaveBeenCalledTimes(1);
+      expect(runSweepA).toHaveBeenCalledTimes(1);
+      expect(runSweepB).not.toHaveBeenCalled();
+
+      // Recurring interval starts after the startup backoff completes.
+      await vi.advanceTimersByTimeAsync(50);
+      expect(discoverScopes).toHaveBeenCalledTimes(2);
+    } finally {
+      await regA.stop();
+      await regB.stop();
+    }
+    expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(0);
+  });
+
+  it('clears startup backoff without a duplicate firing on manual trigger and isolates per-registration backoff on dynamic delay-0 adds', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-trigger-a', true);
+    const runtimeA2 = makeFakeRuntime('/tmp/backoff-trigger-a2', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeA2]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtimeA), makeScope(runtimeA2)],
+      logSignature: 'backoff',
+    }));
+    const runSweepA = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+
+    const regA = registerWorkspaceRetention(
+      registry,
+      {
+        runtime: runtimeA,
+        coordinator,
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep: runSweepA,
+      },
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 500 },
+    );
+    const runSweepA2 = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const regA2 = registerWorkspaceRetention(
+      registry,
+      {
+        runtime: runtimeA2,
+        coordinator,
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep: runSweepA2,
+      },
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 500 },
+    );
+
+    try {
+      expect(discoverScopes).not.toHaveBeenCalled();
+      expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(discoverScopes).toHaveBeenCalledTimes(1);
+      expect(runSweepA).toHaveBeenCalledTimes(1);
+      expect(runSweepA2).toHaveBeenCalledTimes(1);
+
+      // Advancing beyond canceled startup delays must not duplicate sweeps.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(discoverScopes).toHaveBeenCalledTimes(1);
+      expect(runSweepA).toHaveBeenCalledTimes(1);
+      expect(runSweepA2).toHaveBeenCalledTimes(1);
+    } finally {
+      await regA.stop();
+      await regA2.stop();
+    }
+
+    // Dynamic registration with initialDelayMs: 0 runs immediately for itself
+    // WITHOUT cutting short an existing startup workspace's backoff window.
+    const runtimeB = makeFakeRuntime('/tmp/backoff-dyn-a', true);
+    const runtimeC = makeFakeRuntime('/tmp/backoff-dyn-b', false);
+    const registry2 = createWorkspaceRegistry([runtimeB, runtimeC]);
+    const discover2 = vi.fn(async () => ({
+      scopes: [makeScope(runtimeB), makeScope(runtimeC)],
+      logSignature: 'backoff',
+    }));
+    const sweepB = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const sweepC = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+
+    const regB = registerWorkspaceRetention(
+      registry2,
+      {
+        runtime: runtimeB,
+        coordinator,
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep: sweepB,
+      },
+      { discoverScopes: discover2, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 500 },
+    );
+    const regC = registerWorkspaceRetention(
+      registry2,
+      {
+        runtime: runtimeC,
+        coordinator,
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep: sweepC,
+      },
+      { discoverScopes: discover2, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 0 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(discover2).toHaveBeenCalledTimes(1);
+      expect(sweepC).toHaveBeenCalledTimes(1);
+      expect(sweepB).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(499);
+      expect(sweepB).not.toHaveBeenCalled();
+
+      // Once B's 500ms backoff elapses, B sweeps on schedule; the already
+      // swept dynamic registration is not swept again by the startup cycle.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sweepB).toHaveBeenCalledTimes(1);
+      expect(sweepC).toHaveBeenCalledTimes(1);
+    } finally {
+      await regB.stop();
+      await regC.stop();
+    }
+  });
+
+  it('cancels the startup backoff timer cleanly when all registrations stop before expiry', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-stop', true);
+    const registry = createWorkspaceRegistry([runtimeA]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [],
+      logSignature: 'empty',
+    }));
+    const runSweep = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+
+    const reg = registerWorkspaceRetention(
+      registry,
+      {
+        runtime: runtimeA,
+        coordinator,
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep,
+      },
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 30_000 },
+    );
+
+    expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(1);
+    await reg.stop();
+    expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(discoverScopes).not.toHaveBeenCalled();
+    expect(runSweep).not.toHaveBeenCalled();
+  });
+
+  it('drops a stopped registration backoff timer while a sibling keeps its own interval', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-stop-sibling-a', true);
+    const runtimeB = makeFakeRuntime('/tmp/backoff-stop-sibling-b', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtimeA), makeScope(runtimeB)],
+      logSignature: 'backoff',
+    }));
+    const sweepA = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const sweepB = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const registration = (
+      runtime: ReturnType<typeof makeFakeRuntime>,
+      runSweep: typeof sweepA,
+    ) => ({
+      runtime,
+      coordinator,
+      intervalMs: 60_000,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled: () => true,
+      runSweep,
+    });
+
+    const regA = registerWorkspaceRetention(
+      registry,
+      registration(runtimeA, sweepA),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 30_000 },
+    );
+    const regB = registerWorkspaceRetention(
+      registry,
+      registration(runtimeB, sweepB),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 0 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sweepB).toHaveBeenCalledTimes(1);
+      expect(sweepA).not.toHaveBeenCalled();
+      // B's recurring interval plus A's pending startup backoff.
+      expect(vi.getTimerCount()).toBe(2);
+
+      await regA.stop();
+      // With a sibling still registered the size-zero teardown branch cannot
+      // run, so only the backoff resync can drop A's 30s timer.
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(sweepA).not.toHaveBeenCalled();
+      expect(sweepB).toHaveBeenCalledTimes(1);
+    } finally {
+      await regA.stop();
+      await regB.stop();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('re-arms the backoff timer for a later registration after the earliest one fires', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-rearm-a', true);
+    const runtimeB = makeFakeRuntime('/tmp/backoff-rearm-b', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtimeA), makeScope(runtimeB)],
+      logSignature: 'backoff',
+    }));
+    const sweepA = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const sweepB = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const registration = (
+      runtime: ReturnType<typeof makeFakeRuntime>,
+      runSweep: typeof sweepA,
+    ) => ({
+      runtime,
+      coordinator,
+      intervalMs: 60_000,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled: () => true,
+      runSweep,
+    });
+
+    const regA = registerWorkspaceRetention(
+      registry,
+      registration(runtimeA, sweepA),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 200 },
+    );
+    const regB = registerWorkspaceRetention(
+      registry,
+      registration(runtimeB, sweepB),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 600 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepB).not.toHaveBeenCalled();
+      // A is now eligible, so its recurring interval is armed alongside the
+      // backoff timer the callback's trailing resync arms for B's later
+      // deadline. Without that resync only the 60s interval remains and B
+      // would not sweep until then.
+      expect(vi.getTimerCount()).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(400);
+      expect(sweepB).toHaveBeenCalledTimes(1);
+      // B's deadline fires a cycle for B only; A's startup sweep is consumed
+      // and is not repeated until its recurring interval elapses.
+      expect(sweepA).toHaveBeenCalledTimes(1);
+    } finally {
+      await regA.stop();
+      await regB.stop();
+    }
+  });
+
+  it('re-arms an existing delayed timer for an earlier registration deadline', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-rearm-a', true);
+    const runtimeB = makeFakeRuntime('/tmp/backoff-rearm-b', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtimeA), makeScope(runtimeB)],
+      logSignature: 'backoff',
+    }));
+    const sweepA = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const sweepB = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const registration = (
+      runtime: ReturnType<typeof makeFakeRuntime>,
+      runSweep: typeof sweepA,
+    ) => ({
+      runtime,
+      coordinator,
+      intervalMs: 60_000,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled: () => true,
+      runSweep,
+    });
+
+    const regA = registerWorkspaceRetention(
+      registry,
+      registration(runtimeA, sweepA),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 600 },
+    );
+    const regB = registerWorkspaceRetention(
+      registry,
+      registration(runtimeB, sweepB),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 200 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sweepB).toHaveBeenCalledTimes(1);
+      expect(sweepA).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(400);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepB).toHaveBeenCalledTimes(1);
+    } finally {
+      await regA.stop();
+      await regB.stop();
+    }
+  });
+
+  it('sweeps staggered startup deadlines once even when the next deadline coalesces into an in-flight cycle', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-stagger-a', true);
+    const runtimeB = makeFakeRuntime('/tmp/backoff-stagger-b', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtimeA), makeScope(runtimeB)],
+      logSignature: 'backoff',
+    }));
+    let releaseA: (() => void) | undefined;
+    const sweepA = vi.fn(
+      () =>
+        new Promise<{
+          skipped: string[];
+          issues: string[];
+          prunedSnapshots: boolean;
+        }>((resolve) => {
+          releaseA = () =>
+            resolve({ skipped: [], issues: [], prunedSnapshots: false });
+        }),
+    );
+    const sweepB = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const registration = (
+      runtime: ReturnType<typeof makeFakeRuntime>,
+      runSweep: typeof sweepA | typeof sweepB,
+    ) => ({
+      runtime,
+      coordinator,
+      intervalMs: 60_000,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled: () => true,
+      runSweep,
+    });
+    const regA = registerWorkspaceRetention(
+      registry,
+      registration(runtimeA, sweepA),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 200 },
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    const regB = registerWorkspaceRetention(
+      registry,
+      registration(runtimeB, sweepB),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 200 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(199);
+      expect(discoverScopes).toHaveBeenCalledTimes(1);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepB).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sweepB).not.toHaveBeenCalled();
+
+      releaseA?.();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepB).toHaveBeenCalledTimes(1);
+    } finally {
+      await regA.stop();
+      await regB.stop();
+    }
+  });
+
+  it('lets a manual trigger sweep again after a completed startup backoff', async () => {
+    vi.useFakeTimers();
+    const runtime = makeFakeRuntime('/tmp/backoff-trigger-after-startup', true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtime)],
+      logSignature: 'backoff',
+    }));
+    const runSweep = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const reg = registerWorkspaceRetention(
+      registry,
+      {
+        runtime,
+        coordinator,
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep,
+      },
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 500 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(runSweep).toHaveBeenCalledTimes(1);
+
+      expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runSweep).toHaveBeenCalledTimes(2);
+    } finally {
+      await reg.stop();
+    }
+  });
+
+  it('restarts the recurring interval when a startup deadline elapses after a dynamic delay-0 registration', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-align-a', true);
+    const runtimeD = makeFakeRuntime('/tmp/backoff-align-d', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeD]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtimeA), makeScope(runtimeD)],
+      logSignature: 'backoff-align',
+    }));
+    const sweepA = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const sweepD = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const registration = (
+      runtime: ReturnType<typeof makeFakeRuntime>,
+      runSweep: typeof sweepA,
+    ) => ({
+      runtime,
+      coordinator,
+      intervalMs: 500,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled: () => true,
+      runSweep,
+    });
+    const regA = registerWorkspaceRetention(
+      registry,
+      registration(runtimeA, sweepA),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 500 },
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    const regD = registerWorkspaceRetention(
+      registry,
+      registration(runtimeD, sweepD),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 0 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sweepD).toHaveBeenCalledTimes(1);
+      expect(sweepA).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(490);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepD).toHaveBeenCalledTimes(1);
+
+      // The dynamic registration's original interval tick would land 10ms
+      // later; aligning the timer to the elapsed startup deadline keeps the
+      // startup-swept workspace from being swept again immediately.
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepD).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(490);
+      expect(sweepA).toHaveBeenCalledTimes(2);
+      expect(sweepD).toHaveBeenCalledTimes(2);
+    } finally {
+      await regA.stop();
+      await regD.stop();
+    }
+  });
+
+  it('re-arms a staggered deadline whose clock tick falls between cycle capture and timer resync', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-gap-a', true);
+    const runtimeB = makeFakeRuntime('/tmp/backoff-gap-b', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtimeA), makeScope(runtimeB)],
+      logSignature: 'backoff-gap',
+    }));
+    const sweepA = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const sweepB = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const registration = (
+      runtime: ReturnType<typeof makeFakeRuntime>,
+      runSweep: typeof sweepA,
+      isEnabled: () => boolean,
+    ) => ({
+      runtime,
+      coordinator,
+      intervalMs: 60_000,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled,
+      runSweep,
+    });
+    const regA = registerWorkspaceRetention(
+      registry,
+      registration(runtimeA, sweepA, () => {
+        vi.setSystemTime(Date.now() + 10);
+        return true;
+      }),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 500 },
+    );
+    const regB = registerWorkspaceRetention(
+      registry,
+      registration(runtimeB, sweepB, () => true),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 505 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepB).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepB).toHaveBeenCalledTimes(1);
+    } finally {
+      await regA.stop();
+      await regB.stop();
+    }
   });
 });

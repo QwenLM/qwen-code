@@ -96,6 +96,18 @@ class ManagedExtensionRecordStoreTest {
                 .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("a", "b");
         assertThat(records.listUsageTasks(TENANT, session, 3))
                 .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("a", "b", "c");
+
+        var latestTwo = records.listChildRuns(TENANT, session, 2);
+        assertThat(latestTwo.hasMore()).isTrue();
+        assertThat(latestTwo.tasks())
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("c", "b");
+        var allRuns = records.listChildRuns(TENANT, session, 3);
+        assertThat(allRuns.hasMore()).isFalse();
+        assertThat(allRuns.tasks())
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("c", "b", "a");
+        assertThat(records.listChildRuns("other-tenant", session, 3).tasks())
+                .extracting(JdbcManagedExtensionRecordStore.TaskRow::recordId).containsExactly("3");
+        assertThat(records.listChildRuns("unknown-tenant", session, 3).tasks()).isEmpty();
     }
 
     @Test

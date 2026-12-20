@@ -122,6 +122,29 @@ vi.mock('./session-goal-sidecar.js', async (importOriginal) => ({
   moveSessionGoalSidecar: vi.fn(() => Promise.resolve()),
   deleteSessionGoalSidecar: vi.fn(() => Promise.resolve()),
 }));
+// Same rationale: the archivedAt ledger locks, appends and compacts through
+// real fs/promises, which this suite's fake absolute project root cannot host
+// (unwritable in CI, host-polluting as root). Its semantics are pinned in
+// session-archive-metadata.test.ts. The fence hand-off is kept so the
+// per-cleanup-step fence counts below still account for the ledger step.
+vi.mock('./session-archive-metadata.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./session-archive-metadata.js')>()),
+  createSessionArchiveMetaHelper: () => {
+    const fenced = async (
+      _sessionId: string,
+      assertCanCommit?: () => void,
+    ): Promise<void> => {
+      assertCanCommit?.();
+    };
+    return {
+      one: async <T>(item: T): Promise<T> => item,
+      all: async (): Promise<void> => undefined,
+      set: fenced,
+      keep: fenced,
+      del: fenced,
+    };
+  },
+}));
 vi.mock('./session-prompt-time-sidecar.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('./session-prompt-time-sidecar.js')>();
@@ -2016,9 +2039,13 @@ describe('SessionService', () => {
 
       expect(assertCanMutate).toHaveBeenCalledOnce();
       // One fence check per cleanup step: main's goal + artifact-summary +
-      // branch sidecars (11) plus prompt-time (1), attribution (1), and cwd
-      // (1) → 14.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(14);
+      // branch sidecars (11) plus bookmarks (1), prompt-time (1), attribution
+      // (1), telemetry (1), cwd (1), followup (1), and the archivedAt ledger
+      // hand-off (1) → 18.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(18);
+      expect(rmSyncSpy).toHaveBeenCalledWith(inChats('.followup.json'), {
+        force: true,
+      });
       expect(removeOrganizationSpy).toHaveBeenCalledWith(sessionIdA, {
         assertCanCommit: assertCleanupOwned,
       });
@@ -2466,14 +2493,31 @@ describe('SessionService', () => {
         m.to('.goal.json'),
       );
     },
-    movesCwdSidecar: async (kind: MoveKind) => {
-      const m = seeded(kind, '.cwd.json');
+    movesSidecar: async (kind: MoveKind, ext: string) => {
+      const m = seeded(kind, ext);
       const result = await m.run();
       expect(result).toMatchObject({ moved: [sessionIdA], errors: [] });
-      expect(renameSyncSpy).toHaveBeenCalledWith(
-        m.from('.cwd.json'),
-        m.to('.cwd.json'),
-      );
+      expect(renameSyncSpy).toHaveBeenCalledWith(m.from(ext), m.to(ext));
+    },
+    reconcilesBookmarksSidecarOnConflict: async (kind: MoveKind) => {
+      const prefix = kind === 'archive' ? '/chats/archive' : '/chats';
+      const other = kind === 'archive' ? '/chats' : '/chats/archive';
+      const keptPath = `${prefix}/${sessionIdA}.bookmarks.json`;
+      const droppedPath = `${other}/${sessionIdA}.bookmarks.json`;
+      const droppedMatch = expect.stringContaining(droppedPath);
+      const keptMatch = expect.stringContaining(keptPath);
+      const any = expect.anything();
+      vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
+      const reconcile = () => mirror(kind).run({ resolveConflicts: true });
+      existsFor(keptPath);
+      expect((await reconcile()).resolvedConflicts).toEqual([sessionIdA]);
+      expect(rmSyncSpy).toHaveBeenCalledWith(droppedMatch, { force: true });
+      expect(renameSyncSpy).not.toHaveBeenCalledWith(droppedMatch, any);
+      existsFor(droppedPath);
+      existsSyncSpy.mockReturnValue(false);
+      renameSyncSpy.mockClear();
+      expect((await reconcile()).resolvedConflicts).toEqual([sessionIdA]);
+      expect(renameSyncSpy).toHaveBeenCalledWith(droppedMatch, keptMatch);
     },
     warnsOnGoalSidecarFailure: async (kind: MoveKind) => {
       const m = seeded(kind);
@@ -2592,8 +2636,9 @@ describe('SessionService', () => {
       });
       expect(assertCanMutate).toHaveBeenCalledOnce();
       // The goal sidecar move added one fence check to the conflict path (5);
-      // this PR's separate branch-sidecar reconcile try adds one more → 6.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(6);
+      // this PR's separate branch-sidecar reconcile try adds one more (6), and
+      // the archivedAt ledger hand-off adds one more → 7.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(7);
       // Conflict reconcile also drops the discarded lineage's prompt-time sidecar.
       const droppedPromptTime =
         kind === 'archive'
@@ -2608,6 +2653,12 @@ describe('SessionService', () => {
       );
       expect(rmSyncSpy).toHaveBeenCalledWith(
         kind === 'archive' ? inChats('.cwd.json') : inArchive('.cwd.json'),
+        { force: true },
+      );
+      expect(rmSyncSpy).toHaveBeenCalledWith(
+        kind === 'archive'
+          ? inChats('.followup.json')
+          : inArchive('.followup.json'),
         { force: true },
       );
     },
@@ -2760,7 +2811,16 @@ describe('SessionService', () => {
       mirrored.movesGoalSidecar('archive'));
 
     it('should move the cwd sidecar into the archive directory', () =>
-      mirrored.movesCwdSidecar('archive'));
+      mirrored.movesSidecar('archive', '.cwd.json'));
+
+    it('should move the bookmarks sidecar into the archive directory', () =>
+      mirrored.movesSidecar('archive', '.bookmarks.json'));
+
+    it('should move the follow-up sidecar into the archive directory', () =>
+      mirrored.movesSidecar('archive', '.followup.json'));
+
+    it('should keep retained bookmarks on an archive conflict', () =>
+      mirrored.reconcilesBookmarksSidecarOnConflict('archive'));
 
     it('should warn but still archive when the goal sidecar move fails', () =>
       mirrored.warnsOnGoalSidecarFailure('archive'));
@@ -2975,7 +3035,16 @@ describe('SessionService', () => {
       mirrored.movesGoalSidecar('unarchive'));
 
     it('should move the cwd sidecar back to the active directory', () =>
-      mirrored.movesCwdSidecar('unarchive'));
+      mirrored.movesSidecar('unarchive', '.cwd.json'));
+
+    it('should move the bookmarks sidecar back to the active directory', () =>
+      mirrored.movesSidecar('unarchive', '.bookmarks.json'));
+
+    it('should move the follow-up sidecar back to the active directory', () =>
+      mirrored.movesSidecar('unarchive', '.followup.json'));
+
+    it('should keep retained bookmarks on an unarchive conflict', () =>
+      mirrored.reconcilesBookmarksSidecarOnConflict('unarchive'));
 
     it('should warn but still unarchive when the goal sidecar move fails', () =>
       mirrored.warnsOnGoalSidecarFailure('unarchive'));

@@ -299,6 +299,7 @@ export function createContextUsageSnapshot(
   const thresholds = computeThresholds(
     contextWindowSize,
     config.getAutoCompactThreshold(),
+    config.autoCompactTokenLimit,
   );
   const snapshot: ContextUsageV1 = {
     version: 1,
