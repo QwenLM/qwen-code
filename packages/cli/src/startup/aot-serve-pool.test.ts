@@ -44,6 +44,12 @@ describe('AOT serve worker pool', () => {
     expect(process.env).toEqual({ HOME: '/test' });
   });
 
+  it('keeps the original environment when execve is unavailable', () => {
+    Object.assign(process, { execve: undefined });
+    configureAotServePool();
+    expect(process.env).toEqual({ HOME: '/test' });
+  });
+
   it.each(['', '8', '16'])(
     'preserves an explicit pool size of "%s"',
     (size) => {
