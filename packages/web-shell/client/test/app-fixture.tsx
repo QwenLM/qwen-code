@@ -1100,6 +1100,13 @@ const {
       queuedPromptSessionHasActivePrompt: false,
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
+      latestAuthMessageProps: null as {
+        activateSessionSubscriptionModel?: (
+          workspaceCwd: string | undefined,
+          sessionId: string,
+          modelId: string,
+        ) => Promise<void>;
+      } | null,
       latestModelPicker: undefined as WebShellModelPickerOptions | undefined,
       latestArtifactCustomization: undefined as
         | WebShellArtifactCustomization
@@ -3958,7 +3965,15 @@ vi.doMock('../components/messages/AuthMessage', async () => {
   const { DialogShell } = await import('../components/dialogs/DialogShell');
   const { useI18n } = await import('../i18n');
   return {
-    AuthMessage: (props: { dialog?: boolean }) => {
+    AuthMessage: (props: {
+      dialog?: boolean;
+      activateSessionSubscriptionModel?: (
+        workspaceCwd: string | undefined,
+        sessionId: string,
+        modelId: string,
+      ) => Promise<void>;
+    }) => {
+      testState.latestAuthMessageProps = props;
       const { t } = useI18n();
       return props.dialog
         ? React.createElement(

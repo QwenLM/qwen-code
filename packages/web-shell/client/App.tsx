@@ -25477,13 +25477,18 @@ export function App({
           sessionId,
           modelId,
           connectionRef.current.clientId,
-          { persistDefault: false },
+          { persistDefault: false, atTurnBoundary: true },
         );
       } else if (connectionRef.current.status === 'connected') {
-        await sessionActions.setModel(modelId);
+        await sessionActions.setModel(modelId, {});
       } else {
         // The daemon can switch a live session while its event stream reconnects.
-        await workspace.client.setSessionModel(sessionId, modelId);
+        await workspace.client.setSessionModel(
+          sessionId,
+          modelId,
+          connectionRef.current.clientId,
+          { persistDefault: false, atTurnBoundary: true },
+        );
       }
       if (!isTarget()) return;
       subscriptionModelRefreshes.current.set(key, modelId);

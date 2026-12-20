@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  clickSubmit,
   deferred,
   flush,
   mockConnection,
   mockSessionActions,
+  mockWorkspace,
   renderApp,
   testState,
 } from './test/app-fixture';
@@ -201,5 +203,54 @@ describe('composer selection receipts', () => {
     });
     expect(mockSessionActions.setModel).toHaveBeenCalledWith('model-b', {});
     expect(testState.latestChatEditorProps?.currentModel).toBe('model-a');
+  });
+
+  it('activates a subscription model through the session-scoped request', async () => {
+    mockConnection.status = 'connected';
+    mockConnection.sessionId = 'session-1';
+    mockConnection.workspaceCwd = '/tmp/project';
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+    await act(async () => {
+      testState.latestModelManagement?.onAddModel?.();
+    });
+    await flush();
+    const activate =
+      testState.latestAuthMessageProps?.activateSessionSubscriptionModel;
+    expect(activate).toBeTypeOf('function');
+    mockSessionActions.setModel.mockClear();
+    await act(async () => {
+      await activate!('/tmp/project', 'session-1', 'model-b');
+    });
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith('model-b', {});
+
+    const setSessionModel = vi.fn().mockResolvedValue({});
+    Object.assign(mockWorkspace.client, { setSessionModel });
+    mockConnection.status = 'connecting';
+    await act(async () => {
+      await activate!('/tmp/project', 'session-1', 'model-b');
+    });
+    expect(setSessionModel).toHaveBeenCalledWith(
+      'session-1',
+      'model-b',
+      'client-1',
+      { persistDefault: false, atTurnBoundary: true },
+    );
+    Object.assign(window, { __TAURI__: { core: { invoke: vi.fn() } } });
+    setSessionModel.mockClear();
+    await act(async () => {
+      await activate!('/tmp/project', 'session-1', 'model-b');
+    });
+    expect(setSessionModel).toHaveBeenCalledWith(
+      'session-1',
+      'model-b',
+      'client-1',
+      { persistDefault: false, atTurnBoundary: true },
+    );
+    delete (window as { __TAURI__?: unknown }).__TAURI__;
+    mockConnection.status = 'connected';
   });
 });
