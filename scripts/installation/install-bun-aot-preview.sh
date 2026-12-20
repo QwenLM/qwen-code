@@ -218,10 +218,29 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# A kill between the two activation renames leaves no live qwen-code, the
+# displaced build under a staging directory and the lock still held. That is
+# indistinguishable from an operation still running, so report it rather than
+# clear the lock or move anything.
+report_interrupted_activation() {
+    if [ -e "${dir}/qwen-code" ]; then
+        return 0
+    fi
+    for kept in "${dir}"/.qwen-aot-stage.*/previous "${dir}"/.qwen-aot-stage.*/replaced; do
+        [ -d "${kept}" ] || continue
+        printf 'note: %s/qwen-code is missing and a displaced build is at %s\n' "${dir}" "${kept}" >&2
+        printf 'note: if no operation is running, this activation was interrupted; restore it with:\n' >&2
+        printf '  mv %s %s/qwen-code && rmdir %s\n' "${kept}" "${dir}" "${lock}" >&2
+    done
+}
+
 acquire_lock() {
     mkdir -p "${dir}"
     lock="${dir}/.qwen-aot-preview.lock"
-    mkdir "${lock}" 2>/dev/null || fail "another AOT preview operation is in progress: ${lock}"
+    if ! mkdir "${lock}" 2>/dev/null; then
+        report_interrupted_activation
+        fail "another AOT preview operation is in progress: ${lock}"
+    fi
     locked="${lock}"
     [ ! -L "${dir}/qwen-code" ] || fail "preview destination must not be a symlink"
     if [ -e "${dir}/qwen-code" ] && [ ! -d "${dir}/qwen-code" ]; then

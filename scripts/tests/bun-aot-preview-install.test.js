@@ -592,6 +592,55 @@ cp "${releaseDir}/$name" "$out"
       expect(foreignRollback.stderr).toContain('target mismatch');
       expect(tree(path.join(installDir, 'qwen-code'))).toEqual(liveBefore);
     });
+
+    it('names the displaced build left by an interrupted activation', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-dir');
+      const target = supportsHostTarget ? hostTarget : 'linux-x64';
+      const archive = buildArchive(root, 'aot', {
+        version: '0.30.8-preview.0',
+        target,
+      });
+      const lock = path.join(installDir, '.qwen-aot-preview.lock');
+      const stage = path.join(installDir, '.qwen-aot-stage.aborted');
+      const displaced = path.join(stage, 'previous');
+
+      // What a kill between the two activation renames leaves behind: no live
+      // tree, the build it displaced under a staging directory, lock still held.
+      mkdirSync(lock, { recursive: true });
+      mkdirSync(stage, { recursive: true });
+      execFileSync('tar', ['-xzf', archive, '-C', stage]);
+      renameSync(path.join(stage, 'qwen-code'), displaced);
+      const before = tree(installDir);
+      const restore = `mv ${displaced} ${path.join(installDir, 'qwen-code')} && rmdir ${lock}`;
+
+      for (const args of [
+        ['--archive', archive, '--target', target, '--dir', installDir],
+        ['--rollback', '--dir', installDir],
+      ]) {
+        const res = runInstaller(args, { HOME: home });
+        expect(res.status, res.stderr).not.toBe(0);
+        expect(res.stderr).toContain(
+          'another AOT preview operation is in progress',
+        );
+        expect(res.stderr).toContain('this activation was interrupted');
+        expect(res.stderr).toContain(restore);
+        expect(tree(installDir)).toEqual(before);
+      }
+
+      // The same lock held over a live tree is a plain concurrent operation:
+      // claiming the tree is missing there would be a false diagnosis.
+      mkdirSync(path.join(installDir, 'qwen-code'), { recursive: true });
+      const live = runInstaller(['--rollback', '--dir', installDir], {
+        HOME: home,
+      });
+      expect(live.status).not.toBe(0);
+      expect(live.stderr).toContain(
+        'another AOT preview operation is in progress',
+      );
+      expect(live.stderr).not.toContain('this activation was interrupted');
+    });
   },
 );
 
