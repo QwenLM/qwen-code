@@ -76,11 +76,16 @@ describe('session-dir-index-cache', () => {
     const gate = new Promise<void>((resolve) => {
       releaseReaddir = resolve;
     });
+    let signalFirstReadStart!: () => void;
+    const firstReadStarted = new Promise<void>((resolve) => {
+      signalFirstReadStart = resolve;
+    });
     const realReaddir = fs.promises.readdir.bind(fs.promises);
     const readdirSpy = vi
       .spyOn(fs.promises, 'readdir')
       .mockImplementation((async (target: fs.PathLike, options?: unknown) => {
         if (String(target) === activeDir) {
+          signalFirstReadStart();
           await gate;
         }
         return realReaddir(target, options as never);
@@ -89,7 +94,7 @@ describe('session-dir-index-cache', () => {
     const calls = Array.from({ length: 8 }, () =>
       readChatsDirIndex(activeDir, settledNow),
     );
-    await new Promise((r) => setTimeout(r, 10));
+    await firstReadStarted;
     expect(readdirSpy).toHaveBeenCalledTimes(1);
 
     releaseReaddir();
@@ -114,6 +119,10 @@ describe('session-dir-index-cache', () => {
     const firstGate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
     });
+    let signalFirstReadStart!: () => void;
+    const firstReadStarted = new Promise<void>((resolve) => {
+      signalFirstReadStart = resolve;
+    });
     const realReaddir = fs.promises.readdir.bind(fs.promises);
     let callCount = 0;
     const readdirSpy = vi
@@ -122,6 +131,7 @@ describe('session-dir-index-cache', () => {
         if (String(target) === activeDir) {
           callCount += 1;
           if (callCount === 1) {
+            signalFirstReadStart();
             await firstGate;
           }
         }
@@ -129,7 +139,7 @@ describe('session-dir-index-cache', () => {
       }) as typeof fs.promises.readdir);
 
     const p1 = readChatsDirIndex(activeDir, withinCoarseTickNow);
-    await new Promise((r) => setTimeout(r, 10));
+    await firstReadStarted;
     const p2 = readChatsDirIndex(activeDir, withinCoarseTickNow);
     const r2 = await p2;
     expect(r2.kind).toBe('indexed');
@@ -411,6 +421,10 @@ describe('session-dir-index-cache', () => {
     const firstGate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
     });
+    let signalFirstReadStart!: () => void;
+    const firstReadStarted = new Promise<void>((resolve) => {
+      signalFirstReadStart = resolve;
+    });
     const realReaddir = fs.promises.readdir.bind(fs.promises);
     let calls = 0;
     const readdirSpy = vi
@@ -419,6 +433,7 @@ describe('session-dir-index-cache', () => {
         if (String(target) === activeDir) {
           calls += 1;
           if (calls === 1) {
+            signalFirstReadStart();
             await firstGate;
           }
         }
@@ -426,7 +441,7 @@ describe('session-dir-index-cache', () => {
       }) as typeof fs.promises.readdir);
 
     const inFlight = readChatsDirIndex(activeDir, settledNow);
-    await new Promise((r) => setTimeout(r, 10));
+    await firstReadStarted;
     expect(readdirSpy).toHaveBeenCalledTimes(1);
 
     // Reset cache while the first readdir is still pending.
@@ -480,6 +495,10 @@ describe('session-dir-index-cache', () => {
     const slowGate = new Promise<void>((resolve) => {
       releaseSlow = resolve;
     });
+    let signalFirstReadStart!: () => void;
+    const firstReadStarted = new Promise<void>((resolve) => {
+      signalFirstReadStart = resolve;
+    });
     const realReaddir = fs.promises.readdir.bind(fs.promises);
     let readIndex = 0;
     const readdirSpy = vi
@@ -488,6 +507,7 @@ describe('session-dir-index-cache', () => {
         if (String(target) === activeDir) {
           readIndex += 1;
           if (readIndex === 1) {
+            signalFirstReadStart();
             await slowGate;
             return [`${SESSION_A}.jsonl`];
           }
@@ -495,9 +515,9 @@ describe('session-dir-index-cache', () => {
         return realReaddir(target, options as never);
       }) as typeof fs.promises.readdir);
 
-    // Start slow read against sig1.
+    // Start slow read against sig1 and wait until its readdir is in flight.
     const slowRead = readChatsDirIndex(activeDir, nowMs);
-    await new Promise((r) => setTimeout(r, 10));
+    await firstReadStarted;
 
     // Mutate directory to sig2 (strictly newer latestChangeMs) and run a fast settled read.
     fs.writeFileSync(path.join(activeDir, `${SESSION_B}.jsonl`), '{}\n');
@@ -579,6 +599,10 @@ describe('session-dir-index-cache', () => {
     const earlyGate = new Promise<void>((resolve) => {
       releaseEarly = resolve;
     });
+    let signalFirstReadStart!: () => void;
+    const firstReadStarted = new Promise<void>((resolve) => {
+      signalFirstReadStart = resolve;
+    });
     const realReaddir = fs.promises.readdir.bind(fs.promises);
     let calls = 0;
     const readdirSpy = vi
@@ -587,6 +611,7 @@ describe('session-dir-index-cache', () => {
         if (String(target) === activeDir) {
           calls += 1;
           if (calls === 1) {
+            signalFirstReadStart();
             await earlyGate;
           }
         }
@@ -595,7 +620,7 @@ describe('session-dir-index-cache', () => {
 
     // Start an earlier read inside the 1s coarse tick (uncoalesced, untrusted filledAtMs).
     const earlyRead = readChatsDirIndex(activeDir, () => latestChangeMs + 200);
-    await new Promise((r) => setTimeout(r, 10));
+    await firstReadStarted;
 
     // Complete a later settled read on the exact same directory timestamp (trusted filledAtMs).
     const settledRead = await readChatsDirIndex(
