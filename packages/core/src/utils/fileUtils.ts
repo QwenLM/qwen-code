@@ -1666,7 +1666,8 @@ export async function processSingleFileContent(
           });
         }
         const { content, _meta } = readResult;
-        const selectedLines = content.split('\n').map((line) => line.trimEnd());
+        const rawLines = content.split('\n');
+        const selectedLines = rawLines.map((line) => line.trimEnd());
         const startLine = offset || 0;
         const selectedLineCount =
           content.length === 0 ? 0 : selectedLines.length;
@@ -1793,9 +1794,14 @@ export async function processSingleFileContent(
           isTruncated,
           originalLineCount,
           originalLineCountExact,
+          ...codeModeFields(() => ({
+            rawText: contentLengthTruncated
+              ? rawLines.slice(0, linesIncluded - 1).join('\n')
+              : content,
+            ...(contentLengthTruncated && { lastLineIncomplete: true }),
+          })),
           linesShown: [startLine + 1, actualEndLine],
-          ...(!_meta?.truncatedByBytes &&
-            nextLineOffset > startLine &&
+          ...(nextLineOffset > startLine &&
             (contentLengthTruncated ||
               !originalLineCountExact ||
               nextLineOffset < originalLineCount) && { nextLineOffset }),

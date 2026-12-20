@@ -509,6 +509,9 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         codeModeFields(() => {
           const [startLine, endLine] = result.linesShown ?? [1, totalLines];
           return {
+            ...(result.codeModeData &&
+              'fields' in result.codeModeData &&
+              result.codeModeData.fields),
             ...((result.linesShown !== undefined || !result.isTruncated) &&
               startLine <= endLine &&
               startLine <= totalLines && {
@@ -774,7 +777,7 @@ export class ReadFileTool extends BaseDeclarativeTool<
 > {
   static readonly Name: string = ToolNames.READ_FILE;
   override readonly codeModeResultSignature =
-    'startLine?: number; endLine?: number; totalLines?: number; totalLinesExact?: boolean; nextOffset?: number; firstPage?: number; lastPage?: number; totalPages?: number; nextPage?: number; morePages?: "known" | "possible"; cells?: Array<{id: string; type: string}>; resourceId?: string; truncated?: boolean';
+    'rawText?: string; lastLineIncomplete?: boolean; startLine?: number; endLine?: number; totalLines?: number; totalLinesExact?: boolean; nextOffset?: number; firstPage?: number; lastPage?: number; totalPages?: number; nextPage?: number; morePages?: "known" | "possible"; cells?: Array<{id: string; type: string}>; resourceId?: string; truncated?: boolean';
 
   // Self-managed: ReadFile controls its own size via line-based paging
   // (offset/limit, default truncateToolOutputLines setting), so it is exempt from the scheduler's

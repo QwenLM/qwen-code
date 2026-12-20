@@ -288,7 +288,7 @@ export function buildExecDescription(
   const reuseExample =
     persistent &&
     visibleBindings.some((binding) => binding.name === ToolNames.READ_FILE)
-      ? "For example, in one cell use var rows = JSON.parse((await tools.read_file({ file_path: '/path/to/events.json' })).output); text(rows.length); In a later cell use text(rows.filter(row => row.level === 'error').length);\n\n"
+      ? "For example, in one cell use var file = await tools.read_file({ file_path: '/path/to/events.json' }); if (file.truncated || file.rawText === undefined) throw new Error('Read complete lines via nextOffset and join rawText pages with a newline before parsing'); var rows = JSON.parse(file.rawText); text(rows.length); In a later cell use text(rows.filter(row => row.level === 'error').length);\n\n"
       : '';
 
   return `Execute JavaScript in a ${persistent ? 'session-persistent' : 'fresh'} isolated runtime and wait for it to finish.

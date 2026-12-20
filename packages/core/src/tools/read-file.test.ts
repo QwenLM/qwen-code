@@ -210,6 +210,7 @@ describe('ReadFileTool', () => {
     const data = first.codeModeData;
     if (!data || !('fields' in data)) throw new Error('missing page');
     expect(data.fields).toEqual({
+      rawText: 'first\nsecond',
       startLine: 1,
       endLine: 2,
       totalLines: 3,
@@ -221,6 +222,7 @@ describe('ReadFileTool', () => {
     expect(second.llmContent).toContain('third');
     expect(second.codeModeData).toEqual({
       fields: {
+        rawText: 'third',
         startLine: 3,
         endLine: 3,
         totalLines: 3,
@@ -1416,13 +1418,21 @@ describe('ReadFileTool', () => {
         read(filePath),
       );
       expect(result.codeModeData).toMatchObject({
-        fields: { startLine: 1, endLine: 2, nextOffset: 1 },
+        fields: {
+          rawText: 'Short line',
+          lastLineIncomplete: true,
+          startLine: 1,
+          endLine: 2,
+          nextOffset: 1,
+        },
       });
       const next = await runWithToolCallSource({ kind: 'code_mode' }, () =>
         read({ file_path: filePath, offset: 1 }),
       );
       expect(next.codeModeData).toEqual({
         fields: {
+          rawText: '',
+          lastLineIncomplete: true,
           startLine: 2,
           endLine: 2,
           totalLines: 3,

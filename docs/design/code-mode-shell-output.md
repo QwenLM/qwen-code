@@ -31,6 +31,12 @@ if (files.paths.length) {
 
 Public MCP tool results expose the server's `structuredContent` alongside the existing `output` and images. Its type comes from the server's output schema when available. The same per-tool signature is available in eager declarations and deferred tool search. A replaced or shortened receipt cannot expose hidden data. Search arrays can be shortened to whole entries to fit the remaining host budget. An oversized MCP value is omitted as a whole and marked truncated.
 
+## Reading text pages
+
+In Code Mode and the persistent REPL, `read_file` keeps display headers and truncation markers in `output`. The optional `rawText` field contains complete lines with their original whitespace. Start at offset zero, follow `nextOffset` until it is absent, and join the pages with `\n`, including empty strings. A page that starts after the first line still has `truncated: true` even at the end of the file.
+
+If `lastLineIncomplete` is true, `rawText` excludes the clipped line so the next page can read it in full. If that flag is set without a continuation, a line cannot fit on a page. Stop without parsing if this happens or if any page lacks `rawText`.
+
 ## Tool coverage
 
 The registry first applies session availability, model visibility and the agent allowlist. The same producer supplies the eager declaration and the signature shown by `tool_search`. Existing `output` and optional image `content` remain available. New operation-specific fields are optional. If the complete public text is replaced or adding the fields would exceed the nested result budget, the caller receives the settled output and `truncated: true`.

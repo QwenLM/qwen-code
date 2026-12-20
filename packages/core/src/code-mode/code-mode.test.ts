@@ -487,7 +487,10 @@ describe('CodeModeOnly exposure', () => {
       'var result = await load()',
     );
     expect(registry.getFunctionDeclarations()[0]?.description).toContain(
-      'var rows = JSON.parse',
+      'if (file.truncated || file.rawText === undefined)',
+    );
+    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
+      'var rows = JSON.parse(file.rawText)',
     );
     expect(
       registry.getFunctionDeclarationsFiltered(['exec'])[0]?.description,
