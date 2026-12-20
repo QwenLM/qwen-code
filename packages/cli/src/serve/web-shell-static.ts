@@ -626,6 +626,10 @@ function createSendIndex(
             req.headers['accept-encoding'],
           );
           const hasRange = req.headers.range !== undefined;
+          // Managed HTML only exposes a weak ETag and no strong Last-Modified,
+          // so per RFC 9110 §13.1.5 any If-Range condition fails strong
+          // comparison and must ignore Range in favor of a full 200 response.
+          const applyRange = hasRange && req.headers['if-range'] === undefined;
           let encoding: StaticContentEncoding | undefined;
           let payload = entry.identity;
           if (!hasRange) {
@@ -647,11 +651,11 @@ function createSendIndex(
             ? `W/"${entry.etagBase}-${encoding}"`
             : `W/"${entry.etagBase}"`;
           res.setHeader('ETag', etag);
-          if (!hasRange && req.fresh) {
+          if (req.fresh) {
             res.status(304).end();
             return;
           }
-          if (hasRange) {
+          if (applyRange) {
             const totalSize = entry.identity.byteLength;
             const parsed = req.range(totalSize);
             if (parsed === -1) {

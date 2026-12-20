@@ -68,7 +68,7 @@
     - 为不同编码表示生成独立弱 ETag（`W/"<size-hex>-<mtime-hex>-br"`、`W/"<size-hex>-<mtime-hex>-gzip"`，identity 无后缀），避免 identity validator 误命中 `br`/`gzip` 的 `If-None-Match`。
     - 通过 `res.sendFile(..., { acceptRanges: false, etag: false })` 统一流式发送并原生支持 `304` 与 `HEAD`；遇到 `Range` 请求头时跳过预压缩、以 identity 响应保持 `206 Partial Content` 字节偏移语义正确。
     - 若伴随文件发送出错且响应头尚未发送，先清除 `Content-Encoding`、`ETag` 与 `Cache-Control`，并在 `ENOENT` 竞态下自动回退发送原始文件（若客户端拒绝 `identity` 则返回 `406`）。
-  - `managedApp === true` 动态 HTML 分支：按源 `index.html` 全文内容作为缓存键，在内存中缓存注入 `<meta name="qwen-managed-app" content="true">` 后的原始 Buffer 及其 Brotli/Gzip Buffer，配独立编码弱 ETag（`W/"<sha256-16>-br|gzip"`）、`Vary: Accept-Encoding`、`304`、`HEAD`、无可用表示且拒绝 `identity` 时的 `406`，以及与静态模式一致的 `Range` 跳过压缩与字节区间响应（`206` / `416`），绝不误发静态 `index.html.br`。
+  - `managedApp === true` 动态 HTML 分支：按源 `index.html` 全文内容作为缓存键，在内存中缓存注入 `<meta name="qwen-managed-app" content="true">` 后的原始 Buffer 及其 Brotli/Gzip Buffer，配独立编码弱 ETag（`W/"<sha256-16>-br|gzip"`）、`Vary: Accept-Encoding`、`304`、`HEAD`、无可用表示且拒绝 `identity` 时的 `406`，以及 `Range` 跳过压缩（先判 `req.fresh` → `304`，因仅提供弱 ETag 按 RFC 9110 §13.1.5 遇 `If-Range` 忽略 Range 返回 `200` 全文，有效单段 Range 返回 `206`，越界 Range 返回 `416`——静态 `index.html` 则沿用 `sendFile` 基线错误回调映射为 `500`），绝不误发静态 `index.html.br`。
 
 ### 3. 慢网友好 Boot Watchdog
 

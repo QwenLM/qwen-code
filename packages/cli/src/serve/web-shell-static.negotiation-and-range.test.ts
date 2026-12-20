@@ -209,4 +209,74 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
       `bytes */${Buffer.byteLength(expectedManaged)}`,
     );
   });
+
+  it('honors If-None-Match (304) and If-Range (200 full body) on Range requests in both static and managed modes', async () => {
+    const expectedManaged = htmlText.replace(
+      /<\/head>/iu,
+      '<meta name="qwen-managed-app" content="true"></head>',
+    );
+
+    for (const [label, targetApp, expectedBody] of [
+      ['static', app, htmlText],
+      ['managed', managedApp, expectedManaged],
+    ] as const) {
+      const full = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'identity',
+      });
+      expect({ label, status: full.status }).toEqual({ label, status: 200 });
+      const etag = String(full.headers['etag']);
+      expect(etag).toMatch(/^W\/"/);
+
+      // If-Range mismatch -> ignore Range and return 200 full body.
+      const ifRangeOld = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'identity',
+        Range: 'bytes=1-5',
+        'If-Range': '"old-version"',
+      });
+      expect({
+        label,
+        status: ifRangeOld.status,
+        body: ifRangeOld.body.toString('utf8'),
+      }).toEqual({
+        label,
+        status: 200,
+        body: expectedBody,
+      });
+
+      // RFC 9110 §13.1.5: managed HTML only has a weak ETag (no strong
+      // validator), so even a matching weak If-Range falls back to 200 full body.
+      if (label === 'managed') {
+        const ifRangeWeak = await rawHttpRequest(targetApp, 'GET', '/', {
+          'Accept-Encoding': 'identity',
+          Range: 'bytes=1-5',
+          'If-Range': etag,
+        });
+        expect({
+          label,
+          status: ifRangeWeak.status,
+          body: ifRangeWeak.body.toString('utf8'),
+        }).toEqual({
+          label,
+          status: 200,
+          body: expectedBody,
+        });
+      }
+
+      // RFC 9110 §13.2.2: If-None-Match takes precedence over Range -> 304.
+      const ifNoneMatch = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'identity',
+        Range: 'bytes=1-5',
+        'If-None-Match': etag,
+      });
+      expect({
+        label,
+        status: ifNoneMatch.status,
+        bytes: ifNoneMatch.body.byteLength,
+      }).toEqual({
+        label,
+        status: 304,
+        bytes: 0,
+      });
+    }
+  });
 });
