@@ -363,6 +363,18 @@ describe('AutofixPrSettingsCard', () => {
     ).toBe('pending-repair(p)');
     expect(container.textContent).toContain('Skipped empty entries');
 
+    // A fresh settings array with unchanged values must not reset the editors.
+    update({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('pending-repair(p)');
+    expect(container.textContent).toContain('Skipped empty entries');
+
     // A clean card (no local edits) mirrors the new server snapshot.
     update({
       settings: makeSettings(
