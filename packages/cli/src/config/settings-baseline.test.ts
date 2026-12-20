@@ -484,6 +484,7 @@ const RECORDED_DEFAULTS: Record<string, unknown> = {
   'security.folderTrust': {},
   'security.folderTrust.enabled': false,
   serve: {},
+  'serve.allowedOrigins': [],
   'serve.channels': [],
   'serve.maxConcurrentSubSessionsPerCaller': 16,
   'serve.maxConcurrentSubSessionsTotal': 24,
