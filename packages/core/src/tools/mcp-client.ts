@@ -3013,6 +3013,7 @@ export async function connectToMcpServer(
                   mcpClient,
                   workspaceContext,
                 );
+                let connectedTransport = oauthTransport;
                 try {
                   await connectWithLegacyFallback(
                     mcpClient,
@@ -3024,6 +3025,7 @@ export async function connectToMcpServer(
                     async (probeError) => {
                       const fresh = await createOAuthTransport();
                       if (!fresh) throw probeError;
+                      connectedTransport = fresh;
                       return fresh;
                     },
                   );
@@ -3033,6 +3035,7 @@ export async function connectToMcpServer(
                 } catch (retryError) {
                   unlistenDirectories?.();
                   unlistenDirectories = undefined;
+                  await connectedTransport.close().catch(() => {});
                   debugLogger.error(
                     `Failed to connect with OAuth token: ${redactMcpServerError(
                       mcpServerName,
@@ -3172,6 +3175,7 @@ export async function connectToMcpServer(
                     mcpClient,
                     workspaceContext,
                   );
+                  let connectedTransport = oauthTransport;
                   try {
                     await connectWithLegacyFallback(
                       mcpClient,
@@ -3183,6 +3187,7 @@ export async function connectToMcpServer(
                       async (probeError) => {
                         const fresh = await createOAuthTransport();
                         if (!fresh) throw probeError;
+                        connectedTransport = fresh;
                         return fresh;
                       },
                     );
@@ -3192,6 +3197,7 @@ export async function connectToMcpServer(
                   } catch (retryError) {
                     unlistenDirectories?.();
                     unlistenDirectories = undefined;
+                    await connectedTransport.close().catch(() => {});
                     debugLogger.error(
                       `Failed to connect with OAuth token: ${redactMcpServerError(
                         mcpServerName,
