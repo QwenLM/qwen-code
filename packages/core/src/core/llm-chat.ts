@@ -88,9 +88,10 @@ import {
 } from './xml-tool-call-fallback.js';
 import * as rr from './llm-chat-repetitive-recovery.js';
 import { StalledToolGuard } from './stalled-tool-guard.js';
+import { statusFilePathFor } from '../services/backgroundShellRegistry.js';
 import {
   ESTIMATE_CLAMP_OVERHEAD_PAD,
-  fitRestoredStartupContext,
+  fitCatalogAfterCompaction,
   getHardRescueFailureMessage,
   reactiveRetryBudget,
   shouldStopAfterHardRescue,
@@ -140,8 +141,12 @@ import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   appendAutoMemoryContext,
   appendAutoMemorySnapshot,
+  authorizedMemoryCatalog,
   findLatestAutoMemorySnapshot,
-  getAutoMemorySnapshot,
+  getProjectedMemoryCatalogSnapshot,
+  isMemoryCatalogUpdate,
+  projectMemoryCatalogHistory,
+  restoreMemoryCatalogs,
   withoutAutoMemorySnapshots,
 } from '../memory/request-context.js';
 import {
@@ -709,6 +714,8 @@ export function llmPreparedProviderPin(
 }
 
 export interface LlmChatSendOptions {
+  /** The caller supplied only tool results before runtime context was added. */
+  toolResultsOnly?: boolean;
   onPreparedRequest?: LlmPreparedRequestCallback;
   onModelRequestDispatched?: () => void;
   preparedRequest?: LlmPreparedRequest;
@@ -2505,7 +2512,16 @@ export class LlmChat {
   private hardRescueFailureCount = 0;
   /** Recovery latch. `setHistory` does not clear it; see the #20673 design. */
   private repetitiveToolCallsRecoveryBlocked = false;
-  private readonly toolProgress = new StalledToolGuard();
+  private readonly toolProgress = new StalledToolGuard(
+    ({ id, command, path }) => {
+      const job = this.config.getBackgroundShellRegistry().get(id);
+      return (
+        job?.status === 'completed' &&
+        job.command.trim() === command &&
+        statusFilePathFor(job.outputFile) === path
+      );
+    },
+  );
 
   /**
    * Partial-push markers — index of the in-memory `model[partial fc]`
@@ -2651,6 +2667,7 @@ export class LlmChat {
         withoutCompactionTranscriptHint(history),
       );
     }
+    this.history = restoreMemoryCatalogs(this.history);
     validateHistory(this.history);
     markCompressedHistory(this.history);
     this.redactApprovedPlansFromLoadedHistory();
@@ -2907,11 +2924,7 @@ export class LlmChat {
   ): Content[] {
     // Keep the stored history intact so rewinding uses the current setting.
     history = projectBundledGeneratedUiSkill(history, this.config);
-    const curatedHistory = extractCuratedHistory(
-      this.config.getAutoMemoryContext?.()
-        ? history
-        : withoutAutoMemorySnapshots(history),
-    );
+    const curatedHistory = extractCuratedHistory(history);
     const { maxRecentImages, imagePayloadThreshold } = resolveCompactionTuning(
       this.config.getChatCompression(),
     );
@@ -2957,8 +2970,13 @@ export class LlmChat {
     livePrompt?: string,
   ): Content[] {
     const liveSnapshot = getLiveContextSnapshot(this.history, livePrompt);
-    const catalog = this.config.getAutoMemoryContext?.() ?? '';
-    const snapshot = getAutoMemorySnapshot(this.history, catalog);
+    const catalog = authorizedMemoryCatalog(this.config);
+    const snapshot = getProjectedMemoryCatalogSnapshot(
+      this.config,
+      this.history,
+      catalog,
+      startupContextLengthToSkip,
+    );
     const permissionSnapshot = this.permissionContextEnabled
       ? getPermissionContextSnapshot(
           this.history,
@@ -2980,9 +2998,12 @@ export class LlmChat {
     if (snapshot && retainMemorySnapshot) {
       appendAutoMemorySnapshot(history, snapshot);
     }
-    const requestHistory = startupContextLengthToSkip
-      ? history.slice(startupContextLengthToSkip)
-      : history;
+    const requestHistory = projectMemoryCatalogHistory(
+      this.config,
+      history,
+      catalog,
+      startupContextLengthToSkip,
+    );
     const request = slimCompactionInput(
       this.getRequestHistory(currentUserContent, requestHistory),
       supportedModalities,
@@ -3191,7 +3212,14 @@ export class LlmChat {
       restoreRecentFiles: this.compressionObserverOptions?.restoreRecentFiles,
       getExistingTranscriptPath:
         this.chatRecordingService && !this.isForkedChat
-          ? async () => this.chatRecordingService?.getExistingTranscriptPath?.()
+          ? async () =>
+              // Include lazy tools that have not been invoked yet.
+              this.config
+                .getToolRegistry()
+                ?.getAllToolNames()
+                .includes(ToolNames.GREP)
+                ? this.chatRecordingService?.getExistingTranscriptPath?.()
+                : undefined
           : undefined,
     });
     // The service owns the compression outcome; LlmChat owns the input
@@ -3728,8 +3756,11 @@ export class LlmChat {
     ) => {
       // The consumer can reinstall copies of the history at COMPRESSED.
       currentUserContent = this.history.at(-1);
+      // Reactive compression can retain a prompt but drop its catalog base.
+      // Include the replacement before fitting the retry's output budget.
       const { startupContextLengthToSkip, maxOutputTokens } =
-        fitRestoredStartupContext(
+        fitCatalogAfterCompaction(
+          this.config,
           this.history,
           startupContextWasMissing,
           params.config?.maxOutputTokens ?? outputCeiling,
@@ -3782,6 +3813,16 @@ export class LlmChat {
         // gap where `lastPromptTokenCount === 0` and the gate would otherwise
         // see only the stale prior-turn count (0).
         let userContent = createUserContent(params.message);
+        // A replayed update may lose its predecessor during compression.
+        // Regenerate it against the surviving chain at each budget boundary.
+        if (userContent.parts?.some(isMemoryCatalogUpdate)) {
+          userContent = {
+            ...userContent,
+            parts: userContent.parts.filter(
+              (part) => !isMemoryCatalogUpdate(part),
+            ),
+          };
+        }
         // Restored responses have no original-size provenance. Never infer it from a preview.
         userContent = {
           ...userContent,
@@ -3820,9 +3861,13 @@ export class LlmChat {
           pending: Content,
           conservative = false,
         ): number => {
-          const catalog = this.config.getAutoMemoryContext?.() ?? '';
+          const catalog = authorizedMemoryCatalog(this.config);
           const pendingHistory = [...this.history, pending];
-          const snapshot = getAutoMemorySnapshot(pendingHistory, catalog);
+          const snapshot = getProjectedMemoryCatalogSnapshot(
+            this.config,
+            pendingHistory,
+            catalog,
+          );
           const liveSnapshot = getLiveContextSnapshot(
             pendingHistory,
             livePrompt,
@@ -4145,9 +4190,26 @@ export class LlmChat {
         // failures fall through to reactive overflow after a few strikes.
         // Thresholds gate on the full window: the output clamp guarantees the
         // response fits, so nothing needs to be pre-reserved for it.
+        // Restoring startup context replaces the history after compaction.
+        // Resolve the live transcript only for an unavailable approval.
+        const transcriptPath =
+          !exactRoute &&
+          !this.isForkedChat &&
+          userContent.parts?.some(
+            (part) => getToolOutputProvenance(part)?.approvalRequired,
+          ) &&
+          getStartupContextLength(this.history, { includeCompressed: true }) >
+            getStartupContextLength(this.history)
+            ? await this.chatRecordingService?.getExistingTranscriptPath?.()
+            : undefined;
         const stall = exactRoute
           ? undefined
-          : this.toolProgress.observe(this.history.at(-1), userContent);
+          : this.toolProgress.observe(
+              this.history.at(-1),
+              userContent,
+              transcriptPath,
+              options?.toolResultsOnly,
+            );
         const recover = stall?.action === 'compact';
         if (stall?.action === 'stop')
           stalledError = `Stopped repeated tool calls after automatic compaction. ${stall.reason}`;
@@ -6736,20 +6798,20 @@ export class LlmChat {
   /**
    * Base history for a `curated` projection.
    *
-   * Marked catalog snapshots are request-only data. While legacy memory is
-   * enabled they stay visible, because the next request sends them; while it is
-   * suppressed they are dropped, so a curated read matches what the next
-   * request will actually send. Raw reads (`curated = false`) keep their
-   * serialization, writeback and index contract and must not use this base.
+   * Only authorized catalog chains that fit the request budget stay visible.
+   * Raw reads (`curated = false`) keep their serialization, writeback and
+   * index contract and must not use this base.
    *
    * Every curated projection goes through here so a reader cannot silently
    * keep a suppressed catalog; that omission is the defect this helper exists
    * to prevent.
    */
   private curatedBaseHistory(): Content[] {
-    return this.config.getAutoMemoryContext?.()
-      ? this.history
-      : withoutAutoMemorySnapshots(this.history);
+    return projectMemoryCatalogHistory(
+      this.config,
+      this.history,
+      authorizedMemoryCatalog(this.config),
+    );
   }
 
   /**
@@ -7311,6 +7373,7 @@ export class LlmChat {
     this.toolBudgetUsageAnchor = undefined;
     this.toolBudgetFixedInputVersion++;
     this.historyReplacementRevision++;
+    history = restoreMemoryCatalogs(history);
     markCompressedHistory(history);
     this.history = history;
     this.permissionContextEnabled ||= !!findLatestPermissionContext(history);
@@ -7336,6 +7399,16 @@ export class LlmChat {
         .getToolRegistry()
         ?.syncReviewedDeclarations?.(this.history, this);
     }
+  }
+
+  updateStartupPrelude(updater: (history: Content[]) => Content[]): void {
+    const nextHistory = updater(this.history);
+    if (nextHistory === this.history) {
+      return;
+    }
+    this.history = nextHistory;
+    this.toolBudgetUsageAnchor = undefined;
+    this.toolBudgetFixedInputVersion++;
   }
 
   truncateHistory(keepCount: number): void {

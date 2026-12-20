@@ -33,6 +33,7 @@ import {
 const workerMocks = vi.hoisted(() => ({
   acquireSpy: vi.fn(),
   shutdownSpy: vi.fn(),
+  shutdownError: undefined as Error | undefined,
 }));
 
 vi.mock(
@@ -54,6 +55,9 @@ vi.mock(
         ...args: Parameters<typeof actual.shutdownSessionScannerWorkers>
       ) => {
         workerMocks.shutdownSpy(...args);
+        if (workerMocks.shutdownError) {
+          return Promise.reject(workerMocks.shutdownError);
+        }
         return actual.shutdownSessionScannerWorkers(...args);
       },
     };
@@ -110,6 +114,7 @@ describe('managed-runtime-attestation-worker scanner-worker lifecycle', () => {
     }
     workerMocks.acquireSpy.mockClear();
     workerMocks.shutdownSpy.mockClear();
+    workerMocks.shutdownError = undefined;
     await resetSessionScannerWorkersForTesting();
   });
 
@@ -260,6 +265,78 @@ describe('managed-runtime-attestation-worker scanner-worker lifecycle', () => {
     await expect(worker.close()).rejects.toBe(closeError);
     expect(stubClose).toHaveBeenCalledTimes(1);
     expect(workerMocks.shutdownSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('aggregates delegated close and scanner shutdown failures', async () => {
+    const fixtures = JSON.parse(
+      fs.readFileSync(
+        new URL(
+          './contracts/managed-csi-files-v2.fixtures.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as { boot: unknown };
+    const csiBoot = parseManagedCsiFileBoot(fixtures.boot);
+    const closeError = new Error('csi close failed');
+    const shutdownError = new Error('scanner shutdown failed');
+    const stubClose = vi.fn().mockRejectedValue(closeError);
+    vi.spyOn(csiFileWorker, 'startManagedCsiFileWorker').mockResolvedValue({
+      ready: { type: 'ready' } as never,
+      close: stubClose,
+    });
+    workerMocks.shutdownError = shutdownError;
+
+    const worker = await startManagedRuntimeAttestationWorker(
+      csiBoot,
+      undefined,
+      undefined,
+      43190,
+    );
+    const error = await worker.close().then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors).toEqual([
+      closeError,
+      shutdownError,
+    ]);
+    expect(stubClose).toHaveBeenCalledTimes(1);
+    expect(workerMocks.shutdownSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not acquire worker mode when a CSI boot is refused by the container guard', async () => {
+    const fixtures = JSON.parse(
+      fs.readFileSync(
+        new URL(
+          './contracts/managed-csi-files-v2.fixtures.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as { boot: unknown };
+    const csiBoot = parseManagedCsiFileBoot(fixtures.boot);
+    const startSpy = vi.spyOn(csiFileWorker, 'startManagedCsiFileWorker');
+
+    // No container port: the v4/v5/v6 guard must reject before any acquire.
+    await expect(startManagedRuntimeAttestationWorker(csiBoot)).rejects.toThrow(
+      'Managed Runtime worker boot payload is invalid.',
+    );
+    // A capture publisher is likewise refused for CSI boots.
+    await expect(
+      startManagedRuntimeAttestationWorker(
+        csiBoot,
+        {} as never,
+        undefined,
+        43190,
+      ),
+    ).rejects.toThrow('Managed Runtime worker boot payload is invalid.');
+
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(workerMocks.acquireSpy).not.toHaveBeenCalled();
+    expect(isSessionScannerWorkerEnabled()).toBe(false);
   });
 
   it('releases worker mode when CSI file worker startup rejects', async () => {

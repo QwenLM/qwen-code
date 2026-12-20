@@ -582,6 +582,7 @@ export {
   type DaemonGitHubPrDecision,
   type DaemonGitHubPrDecisionResponse,
   type DaemonGitHubPrRecentComment,
+  type DaemonGitHubPrVerification,
   type DaemonGitHubRepoPermission,
   type DaemonPrAutomationFindingSeverity,
   type DaemonPrAutomationReport,

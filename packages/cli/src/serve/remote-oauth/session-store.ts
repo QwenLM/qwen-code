@@ -20,12 +20,13 @@ import {
 } from 'node:fs';
 import { dirname } from 'node:path';
 import { parseCookieHeader, sessionCookieName } from './csrf.js';
-import type {
-  AuthenticatedBrowserSession,
-  OAuthBrowserSessionRecord,
-  OAuthBrowserSessionView,
-  OAuthSessionRevokeListener,
-  VerifiedOAuthIdentity,
+import {
+  isRemoteOAuthProviderType,
+  type AuthenticatedBrowserSession,
+  type OAuthBrowserSessionRecord,
+  type OAuthBrowserSessionView,
+  type OAuthSessionRevokeListener,
+  type VerifiedOAuthIdentity,
 } from './types.js';
 
 const PENDING_TX_TTL_MS = 10 * 60_000;
@@ -566,7 +567,7 @@ export class RemoteOAuthSessionStore {
           !/^[0-9a-f]{64}$/.test(entry.sessionHash) ||
           entry.id !== entry.sessionHash.slice(0, 16) ||
           typeof entry.providerId !== 'string' ||
-          (entry.providerType !== 'github' && entry.providerType !== 'oidc') ||
+          !isRemoteOAuthProviderType(entry.providerType) ||
           typeof entry.subject !== 'string' ||
           typeof entry.displayName !== 'string' ||
           typeof entry.createdAt !== 'number' ||

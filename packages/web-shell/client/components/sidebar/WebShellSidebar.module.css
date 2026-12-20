@@ -2529,6 +2529,16 @@ button.livePendingSession:hover {
   margin-block: -4px;
 }
 
+/* The background tag occupies its own trailing grid column so the meta slot
+   keeps row 1 instead of being auto-placed into an implicit third row. */
+.sessionRow.detailedRow:has(.sessionBackgroundTag) {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+}
+
+.detailedRow:has(.sessionBackgroundTag) .sessionMetaSlot {
+  grid-column: 4;
+}
+
 .detailedRow .sessionStatusSlot {
   top: calc(6px + var(--web-shell-text-sm, 13px) * 1.38462 / 2);
 }
@@ -2689,6 +2699,20 @@ button.livePendingSession:hover {
 
 .sidebar[data-action-sheet] .detailedRow .sessionSecondaryMeta {
   grid-column: 1 / 3;
+}
+
+.sidebar[data-action-sheet]
+  .detailedRow:has(.sessionBackgroundTag):not(.currentSession)::before,
+.sidebar[data-action-sheet]
+  .detailedRow:has(.sessionBackgroundTag)
+  .sessionSecondaryMeta {
+  grid-column: 1 / 4;
+}
+
+.sidebar[data-action-sheet]
+  .detailedRow:not(:has(.sessionTreeToggle))
+  .sessionBackgroundTag {
+  align-self: end;
 }
 
 .sidebar[data-action-sheet] .detailedRow:has(.sessionTreeToggle) {
@@ -4006,6 +4030,27 @@ button.livePendingSession:hover {
 
 .sessionQuestionDot {
   color: var(--session-question-color);
+}
+
+.sessionBackgroundTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  height: calc(16px * var(--web-shell-font-scale, 1));
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: var(--web-shell-text-3xs, 10px);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 15%, transparent);
+}
+
+.sessionBackgroundTagConcurrent {
+  color: var(--muted-foreground);
+  background: var(--sidebar-accent);
 }
 
 /* Hover-gated: touch devices get no hover reveal, and a sticky tap-hover on

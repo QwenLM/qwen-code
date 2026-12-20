@@ -350,6 +350,10 @@ export type {
   DaemonAutofixPrWatchBatchEntry,
   /** The `GET /autofix-pr/watches` payload. */
   DaemonAutofixPrWatchList,
+  /** One PR's engine-level watch diagnostics. */
+  DaemonPrWatchDiagnosticEntry,
+  /** The `GET /autofix-pr/watch-diagnostics` payload. */
+  DaemonPrWatchDiagnosticsSnapshot,
   /** A durable scheduled task (cron) as returned by the daemon. */
   DaemonScheduledTask,
   /** Summary of a gated task's recent gate runs. */

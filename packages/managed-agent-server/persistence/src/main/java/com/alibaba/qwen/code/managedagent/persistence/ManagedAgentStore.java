@@ -833,7 +833,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    @Transactional
     public void mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings) {
         turnPhaseTimings().mergeTurnPhaseTimings(tenantId, sessionId, turnId, timings);
     }

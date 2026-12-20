@@ -644,6 +644,16 @@ export interface BridgeRestoreSessionRequest {
   /** Hold cold-restored automatic work until the route reconciles cwd. */
   deferAutomaticWorkUntilCwdRestore?: boolean;
   /**
+   * Optional initial working directory when a restored session starts directly
+   * in a validated directory other than `workspaceCwd` (e.g. a persisted
+   * worktree). Older ACP children ignore it and fall back to post-restore
+   * `changeSessionCwd`.
+   */
+  initialCwd?: {
+    path: string;
+    allowedRoots?: string[];
+  };
+  /**
    * Daemon-internal: session-level MCP servers for ACP `session/load` /
    * `session/resume` (see `BridgeSpawnRequest.mcpServers`). Absent means
    * none.
@@ -654,7 +664,7 @@ export interface BridgeRestoreSessionRequest {
 /** Internal daemon-only restore surface for a managed standalone session. */
 export type BridgeStandaloneRestoreSessionRequest = Omit<
   BridgeRestoreSessionRequest,
-  'sourceType' | 'sourceId' | 'mcpServers'
+  'sourceType' | 'sourceId' | 'mcpServers' | 'initialCwd'
 >;
 
 export const LOAD_REPLAY_MODE_META_KEY = 'qwen.session.loadReplayMode';
@@ -2888,6 +2898,16 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     options?: { forceNotify?: boolean },
   ): void;
 
+  /**
+   * Reconcile the in-memory PR bindings of a live session with a freshly read
+   * sidecar list on read paths (`GET /session/:id/status`), adopting fresher
+   * activity snapshots, terminal states, and explicit empty tombstones without
+   * regressing newer in-memory snapshots or clobbering unpersisted metadata
+   * writes. No-op when the session is not live. Optional so lightweight fakes
+   * may omit it.
+   */
+  reconcileSessionPrs?(sessionId: string, prs: SessionPrInfo[]): void;
+
   getSessionSources(
     sessionId: string,
     context?: BridgeClientRequestContext,
@@ -3422,6 +3442,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     syncOutputLanguage: boolean;
     /** Reload workspace settings too after a workspace-owned UI language write. */
     scope?: 'workspace';
+    /**
+     * The call clears a removed workspace override rather than recording a
+     * remembered `scope: 'workspace'` language for later Managed channels.
+     */
+    workspaceOverrideRemoved?: boolean;
   }): Promise<{
     language: string;
     sessions: number;

@@ -1,3 +1,4 @@
+import { openPrDetailsByHover } from './utils/prDetailsHover';
 import { expect, test, type Locator } from '@playwright/test';
 import type {
   DaemonSessionPrInfo,
@@ -417,8 +418,10 @@ test('keeps single-row compact PR action and readable title at 320px and hands o
   await expect(summary).toBeVisible();
   await expect(summary).toContainText('#201');
   await expect(summary).toContainText('Checks pending');
-  await summary.click();
-  await expect(details).toBeVisible();
+  // Focus the pill first (keyboard user), then hover-open: Escape must leave
+  // focus on the pill rather than stranding it.
+  await summary.focus();
+  await openPrDetailsByHover(page, summary);
   await expect(details).toContainText('Checks pending');
   await expect(sheet).toHaveCount(0);
   await page.keyboard.press('Escape');

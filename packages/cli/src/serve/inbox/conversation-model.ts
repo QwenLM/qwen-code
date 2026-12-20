@@ -139,6 +139,9 @@ function buildEndpoint(
   }
 }
 
+const NON_CHAT_MODEL_ID_PATTERN =
+  /(?:^|[-_/.:])(?:dall-e|gpt-image|imagen|flux|sdxl|stable-diffusion|midjourney|cogview|cogvideo|seedream|seedance|kolors|sora|veo|kling|hailuo|pika|runway|image|video|audio|voice|realtime|tts|asr|ocr|speech|transcribe|embedding|embeddings|rerank|reranker|moderation|whisper|sambert|gummy|t2v|i2v|t2i|i2i)(?:$|[-_/.:])|(?:^|[-_/.:])(?:sensevoice|cosyvoice|paraformer)|realtime$/i;
+
 export function inboxRoutes({
   modelProviders,
   providerProtocol,
@@ -154,6 +157,7 @@ export function inboxRoutes({
     if (
       !protocol ||
       model.visionOnly ||
+      NON_CHAT_MODEL_ID_PATTERN.test(id) ||
       !baseUrl ||
       !envKey ||
       !Object.hasOwn(env, envKey) ||

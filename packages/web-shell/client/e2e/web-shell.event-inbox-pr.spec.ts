@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { openPrDetailsByHover } from './utils/prDetailsHover';
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -85,7 +86,12 @@ for (const width of [1360, 390]) {
     await expect(trigger).toHaveAccessibleName(/42/);
     const fix = side.getByTestId('event-inbox-pr-fix');
     await expect(fix).toBeVisible();
-    await trigger.click();
+    // Narrow layouts route a tap to the action sheet; desktop hovers open details.
+    if (width <= 520) {
+      await trigger.click();
+    } else {
+      await openPrDetailsByHover(page, trigger);
+    }
     const refresh = page.locator(
       `[data-web-shell-session-pr-refresh="${pr.url}"]`,
     );

@@ -162,6 +162,9 @@ describe('dream-compaction', () => {
     expect(plan.metrics.activeTopics).toBe(count);
     expect(plan.metrics.omittedTopics).toBeGreaterThanOrEqual(5);
     expect(plan.candidates.length).toBeGreaterThan(0);
+    expect(plan.capacity?.paths).toEqual(
+      plan.candidates.map((c) => c.relativePath),
+    );
     expect(
       plan.candidates.every((c) => c.reasons.includes('omitted_from_index')),
     ).toBe(true);

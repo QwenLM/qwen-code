@@ -723,9 +723,8 @@ export interface BridgeOptions {
    * `0` (the default for direct bridge embedders) preserves the original
    * behavior: close fires immediately when the session is idle. Library
    * consumers embedding the bridge directly are unaffected unless they opt in
-   * by setting this value. `qwen serve` defaults this to `90000` (90 s) for
-   * both prompt-settle and last-client-detach retention (at most four
-   * detached-retained entries per workspace runtime); pass
+   * by setting this value. `qwen serve` defaults this to `300000` (5 min) for
+   * both prompt-settle and last-client-detach retention; pass
    * `--session-prompt-settled-close-grace-ms 0` to restore immediate close.
    *
    * The grace hold lives in `entryIsAutoCloseCandidate`, which gates
@@ -735,6 +734,25 @@ export interface BridgeOptions {
    * the hold for detached-retained entries.
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum number of detached idle sessions retained hot within the
+   * `sessionPromptSettledCloseGraceMs` window per workspace bridge.
+   *
+   * `0` disables detached retention (immediate close on last detach);
+   * `Infinity` allows retention up to `maxSessions - 1`. When omitted,
+   * bridges configured with an explicit `maxSessions` (and `qwen serve`)
+   * adaptively derive `clamp(Math.floor(maxSessions / 4), 4, 16)`, while
+   * direct bridge embedders that omit both keep the legacy cap of `4`.
+   */
+  maxDetachedRetainedSessions?: number;
+  /**
+   * Short TTL (in ms) for reusing a recently refreshed `generatedUi` receipt
+   * during warm session attaches when no context/MCP/config/workspace
+   * invalidation has occurred. `0` (default for direct bridge embedders)
+   * always re-queries the owner on attach; `qwen serve` enables a short
+   * window (`15000` ms) invalidated immediately on config/MCP/workspace reload.
+   */
+  generatedUiRefreshCacheTtlMs?: number;
   /**
    * Maximum number of concurrent live sessions (including in-flight spawns and
    * cold restores) hosted by a single ACP child process for this workspace.

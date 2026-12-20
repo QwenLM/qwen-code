@@ -22,11 +22,9 @@ import {
   boundGoalHost,
   setTestSession,
 } from './__tests__/session-test-fixture.js';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { Session } from './Session.js';
-
-import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 
 import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 
@@ -1328,21 +1326,7 @@ describe('Session', () => {
         expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
       });
 
-      describe.each([false, true])('shared round (kernel=%s)', (kernel) => {
-        beforeEach(() => {
-          mockConfig.isEventBusAgentLoopEnabled = vi
-            .fn()
-            .mockReturnValue(kernel);
-          vi.mocked(runAgentLoop).mockClear();
-        });
-
-        afterEach(() => {
-          // Each round ran on the kernel when it is on.
-          for (const [options] of vi.mocked(runAgentLoop).mock.calls) {
-            expect(options).toMatchObject({ useEventBus: kernel });
-          }
-        });
-
+      describe('shared round', () => {
         const activeGoalSnapshot = (activity: 'idle' | 'running') => ({
           v: 2,
           activity,
@@ -1371,7 +1355,6 @@ describe('Session', () => {
             [Part[], AbortSignal, string, Record<string, unknown>]
           > = [];
           let pushCount = 0;
-          mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
           Object.assign(mockChat, {
             getUserContentPushCount: vi.fn(() => pushCount),
           });

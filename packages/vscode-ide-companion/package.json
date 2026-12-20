@@ -3,7 +3,7 @@
   "private": true,
   "displayName": "%qwenCode.displayName%",
   "description": "%qwenCode.description%",
-  "version": "0.30.6",
+  "version": "0.30.8",
   "publisher": "qwenlm",
   "icon": "assets/icon.png",
   "repository": {
