@@ -360,6 +360,267 @@ describe('strict-pr-verifier', () => {
     expect(survived.evidence).toContain('mutation survived');
   });
 
+  it.each([
+    {
+      name: 'uses changed consumer tests for A/B without duplicating the producer mutation',
+      consumerTestBody: 'expect(allowed(true)).toBe(true);',
+      status: 'passed',
+    },
+    {
+      name: 'does not count a base run with passing assertions and an unhandled error as A/B divergence',
+      consumerTestBody: `expect(allowed(false)).toBe(false);
+        if (!allowed(true)) void Promise.reject(new Error('fixture worker error'));`,
+      status: 'blocked',
+    },
+    {
+      name: 'does not count a Vitest hook timeout as A/B divergence',
+      consumerTestBody: 'expect(allowed(false)).toBe(false);',
+      consumerHook: `afterEach(() => {
+        if (!allowed(true)) return new Promise(() => {});
+      }, 50);`,
+      status: 'blocked',
+    },
+  ])('$name', async ({ consumerTestBody, consumerHook = '', status }) => {
+    const dir = makeTempRepo();
+    const config = "export default { test: { environment: 'node' } };\n";
+    const producer = 'packages/producer/src/guard.ts';
+    const consumerTest = 'packages/consumer/src/guard.test.ts';
+    const consumerImports =
+      "import { afterEach, expect, it } from 'vitest';\nimport { allowed } from '../../producer/src/guard.js';\n";
+    commitFiles(
+      dir,
+      {
+        '.gitignore': 'node_modules\n',
+        'packages/producer/package.json': '{"type":"module"}',
+        'packages/producer/vitest.config.ts': config,
+        'packages/consumer/package.json': '{"type":"module"}',
+        'packages/consumer/vitest.config.ts': config,
+        [producer]:
+          'export function allowed(flag: boolean) {\n  return false;\n}\n',
+        'packages/producer/src/guard.test.ts':
+          "import { expect, it } from 'vitest';\nimport { allowed } from './guard.js';\nit('rejects false', () => expect(allowed(false)).toBe(false));\n",
+        [consumerTest]:
+          consumerImports +
+          "it('rejects false', () => expect(allowed(false)).toBe(false));\n",
+      },
+      'base',
+    );
+    git(dir, ['checkout', '-b', 'cross-package']);
+    const head = commitFiles(
+      dir,
+      {
+        [producer]:
+          'export function allowed(flag: boolean) {\n  return flag === true;\n}\n',
+        [consumerTest]:
+          consumerImports +
+          `${consumerHook}\nit('checks guard', () => { ${consumerTestBody} });\n`,
+      },
+      'change producer behavior and assert it in the consumer',
+    );
+
+    const result = await verifyCheckout({
+      prKey: 'github.com/o/r#30',
+      headSha: head,
+      checkout: dir,
+      baseRefName: 'main',
+    });
+
+    expect(result.status, result.evidence).toBe(status);
+    if (status === 'passed') {
+      expect(result.ab).toContain('base FAIL vs head PASS');
+      expect(result.ab).toContain(
+        '1 prod files substituted in packages/consumer',
+      );
+      expect(result.mutation).toContain('killed 1/1');
+    } else {
+      expect(result.evidence).toContain(
+        'A/B base overlay did not complete in packages/consumer',
+      );
+    }
+    expect(git(dir, ['status', '--porcelain'])).toBe('');
+  });
+
+  it.each([
+    ['with', '{"type":"module","scripts":{"build":"node build.js"}}', 'passed'],
+    ['without', '{"type":"module"}', 'inconclusive'],
+  ])(
+    'keeps the original no-owner path %s a build',
+    async (_label, pkgJson, status) => {
+      const dir = makeTempRepo();
+      commitFiles(
+        dir,
+        {
+          '.gitignore': 'node_modules\n',
+          'packages/producer/package.json': pkgJson,
+          'packages/producer/build.js':
+            "import { flag } from './src/guard.js';\nif (typeof flag !== 'boolean') throw new Error('not a boolean');\n",
+          'packages/producer/src/guard.js': 'export const flag = false;\n',
+          'packages/consumer/package.json': '{"type":"module"}',
+          'packages/consumer/vitest.config.ts': 'export default {};\n',
+        },
+        'base',
+      );
+      git(dir, ['checkout', '-b', 'no-owner-suite']);
+      const head = commitFiles(
+        dir,
+        {
+          'packages/producer/src/guard.js': 'export const flag = true;\n',
+          'packages/consumer/src/unrelated.test.ts':
+            "import { expect, it } from 'vitest';\nit('tests only the consumer', () => expect('ready').toHaveLength(5));\n",
+        },
+        'change producer and an unrelated consumer test',
+      );
+
+      const result = await verifyCheckout({
+        prKey: 'github.com/o/r#31',
+        headSha: head,
+        checkout: dir,
+        baseRefName: 'main',
+      });
+      expect(result.status, result.evidence).toBe(status);
+      if (status === 'passed')
+        expect(result.ab).toContain('verified via build');
+    },
+  );
+
+  it.each([
+    ['witnesses the change', 'expect(flag).toBe(true);', 'passed'],
+    [
+      'passes unchanged on base',
+      'expect(typeof flag).toBe("boolean");',
+      'inconclusive',
+    ],
+  ])(
+    'still compares a related consumer when no owner suite ran and a build succeeded: %s',
+    async (_label, assertion, status) => {
+      const dir = makeTempRepo();
+      commitFiles(
+        dir,
+        {
+          '.gitignore': 'node_modules\n',
+          'packages/producer/package.json':
+            '{"type":"module","scripts":{"build":"node build.js"}}',
+          'packages/producer/build.js':
+            "import { flag } from './src/guard.js';\nif (typeof flag !== 'boolean') throw new Error('not a boolean');\n",
+          'packages/producer/src/guard.js': 'export const flag = false;\n',
+          'packages/consumer/package.json': '{"type":"module"}',
+          'packages/consumer/vitest.config.ts': 'export default {};\n',
+        },
+        'base',
+      );
+      git(dir, ['checkout', '-b', 'related-consumer']);
+      const head = commitFiles(
+        dir,
+        {
+          'packages/producer/src/guard.js': 'export const flag = true;\n',
+          'packages/consumer/src/guard.test.ts':
+            "import { expect, it } from 'vitest';\nimport { flag } from '../../producer/src/guard.js';\n" +
+            `it('checks flag', () => { ${assertion} });\n`,
+        },
+        'change the producer and assert it from the consumer',
+      );
+
+      const result = await verifyCheckout({
+        prKey: 'github.com/o/r#32',
+        headSha: head,
+        checkout: dir,
+        baseRefName: 'main',
+      });
+      expect(result.status, result.evidence).toBe(status);
+      if (status === 'passed') {
+        expect(result.ab).toContain('base FAIL vs head PASS');
+        expect(result.ab).toContain(
+          '1 prod files substituted in packages/consumer',
+        );
+        expect(result.mutation).toContain('witnessed by a consumer suite');
+      } else {
+        expect(result.evidence).toContain('A/B did not diverge');
+      }
+      expect(git(dir, ['status', '--porcelain'])).toBe('');
+    },
+  );
+
+  it.each([
+    ['keeps co-changed package APIs on the same base revision', false],
+    [
+      'rotates mutation candidates across packages within the shared budget',
+      true,
+    ],
+    ['does not count a timed-out mutation as killed', true, 'timeout'],
+    ['blocks when an existing base blob cannot be read', false, 'missing-blob'],
+  ])('%s', async (_name, changeBehavior, fault) => {
+    const dir = makeTempRepo();
+    const producer = 'packages/a/src/guard.ts';
+    const dependency = 'packages/b/src/flag.ts';
+    const guard = (name, extra = '') =>
+      `import { ${name} } from '../../b/src/flag.js';\nexport const ready = () => ${name}();\n${extra}`;
+    const flag = (name, value) =>
+      `export function ${name}() {\n  return ${value};\n}\n`;
+    commitFiles(
+      dir,
+      {
+        '.gitignore': 'node_modules\n',
+        'packages/a/package.json': '{"type":"module"}',
+        'packages/b/package.json': '{"type":"module"}',
+        'packages/a/vitest.config.ts': 'export default {};\n',
+        'packages/b/vitest.config.ts': 'export default {};\n',
+        [producer]: guard('oldFlag'),
+        [dependency]: flag('oldFlag', true),
+        'packages/a/src/guard.test.ts':
+          "import { expect, it } from 'vitest';\nimport { ready } from './guard.js';\nit('reads flag', () => expect(typeof ready()).toBe('boolean'));\n",
+      },
+      'base',
+    );
+    git(dir, ['checkout', '-b', 'co-changed-packages']);
+    const head = commitFiles(
+      dir,
+      {
+        [producer]: guard(
+          'newFlag',
+          'export function unused() {\n  if (Date.now() >= 2) return true;\n  return false;\n}\n',
+        ),
+        [dependency]: flag('newFlag', !changeBehavior),
+        ...(changeBehavior
+          ? {
+              'packages/b/src/flag.test.ts':
+                fault === 'timeout'
+                  ? "import { afterEach, expect, it } from 'vitest';\nimport { newFlag } from './flag.js';\nit('returns a boolean', () => expect(typeof newFlag()).toBe('boolean'));\nafterEach(() => { if (newFlag()) return new Promise(() => {}); }, 50.5);\n"
+                  : "import { expect, it } from 'vitest';\nimport { newFlag } from './flag.js';\nit('rejects the flag', () => expect(newFlag()).toBe(false));\n",
+            }
+          : {}),
+      },
+      'rename both sides and optionally change the flag',
+    );
+
+    if (fault === 'missing-blob') {
+      const blob = git(dir, ['rev-parse', `main:${dependency}`]);
+      rmSync(join(dir, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+    }
+    const result = await verifyCheckout({
+      prKey: 'github.com/o/r#32',
+      headSha: head,
+      checkout: dir,
+      baseRefName: 'main',
+    });
+    if (fault === 'missing-blob') {
+      expect(result.status, result.evidence).toBe('blocked');
+      expect(result.evidence).toContain(
+        `Unable to read base source ${dependency}`,
+      );
+    } else if (fault === 'timeout') {
+      expect(result.status, result.evidence).toBe('blocked');
+      expect(result.evidence).toContain(
+        'Mutation overlay did not complete in packages/b',
+      );
+    } else if (changeBehavior) {
+      expect(result.status, result.evidence).toBe('passed');
+      expect(result.mutation).toContain('killed 1/2 (flag.ts:2');
+    } else {
+      expect(result.status, result.evidence).toBe('inconclusive');
+      expect(result.evidence).toContain('A/B did not diverge');
+    }
+  });
+
   it('blocks when no base ref is available instead of guessing HEAD~1', async () => {
     const dir = makeTempRepo({ linkNodeModules: false });
     commitFiles(
