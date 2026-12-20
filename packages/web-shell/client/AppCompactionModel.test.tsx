@@ -6,20 +6,42 @@
  */
 
 import {
+  activeGoalSnapshot,
+  armVoiceWorkspacePicker,
   clickSubmit,
   flush,
   mockConnection,
   mockSessionActions,
+  mockStore,
   mockWorkspace,
   renderApp,
   secondarySettingsReload,
   settingsReload,
   settingsSetValue,
+  settingsUnsetValue,
   testState,
 } from './test/app-fixture';
 import { describe, expect, it, vi } from 'vitest';
 import { act, type ReactElement } from 'react';
 import type { DaemonSettingDescriptor } from '@qwen-code/sdk/daemon';
+import { getTranslator } from './i18n';
+
+const t = getTranslator('en');
+
+function makeFastSetting(
+  values: DaemonSettingDescriptor['values'],
+): DaemonSettingDescriptor {
+  return {
+    key: 'fastModel',
+    type: 'string',
+    label: 'Fast Model',
+    category: 'Model',
+    requiresRestart: false,
+    default: '',
+    writableScopes: ['workspace', 'user'],
+    values,
+  };
+}
 
 function makeCompactionSetting(
   values: DaemonSettingDescriptor['values'],
@@ -131,7 +153,7 @@ describe('App compactionModel settings and /model --compaction', () => {
     expect(container.querySelector('[data-testid="model-select"]')).toBeNull();
   });
 
-  it('clears compactionModel via /model --compaction clear --global when Use main model is selected in user scope', async () => {
+  it('clears compactionModel in-place via REST unset without closing Settings when Use main model is selected in user scope', async () => {
     mockWorkspace.workspaceCwd = '/work/primary';
     mockConnection.workspaceCwd = '/work/primary';
     mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/primary' };
@@ -167,7 +189,7 @@ describe('App compactionModel settings and /model --compaction', () => {
     ) as { id: string }[];
     expect(wsOffered.map((m) => m.id)).toEqual(['qwen-plus(openai)']);
 
-    // Reopen in user scope: "Use main model" is offered first and sends clear --global.
+    // Reopen in user scope: "Use main model" is offered first and unsets via REST.
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>(
@@ -187,6 +209,7 @@ describe('App compactionModel settings and /model --compaction', () => {
     ) as { id: string }[];
     expect(userOffered[0]?.id).toBe('');
 
+    settingsReload.mockClear();
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="model-select-force"]')
@@ -195,12 +218,93 @@ describe('App compactionModel settings and /model --compaction', () => {
     });
     await flush();
 
-    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
-      '/model --compaction clear --global',
-      expect.objectContaining({
-        suppressInputHistory: true,
-      }),
+    expect(settingsUnsetValue).toHaveBeenCalledWith('user', 'compactionModel');
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="inline-panel"]'),
+    ).not.toBeNull();
+    expect(settingsReload).toHaveBeenCalledOnce();
+  });
+
+  it('saves fastModel and compactionModel from Settings in-place even while streaming or when a Goal is active', async () => {
+    mockWorkspace.workspaceCwd = '/work/primary';
+    mockConnection.workspaceCwd = '/work/primary';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/primary' };
+    mockConnection.models = [
+      { id: 'qwen-plus(openai)', baseModelId: 'qwen-plus', authType: 'openai' },
+    ];
+    testState.streamingState = 'responding';
+    mockConnection.goalState = activeGoalSnapshot('Keep running');
+    settingsSetValue.mockResolvedValueOnce({
+      key: 'fastModel',
+      scope: 'workspace',
+      value: 'fast-model-x',
+      requiresRestart: true,
+    });
+
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-fast-model"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="model-select"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'fast-model-x',
     );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="inline-panel"]'),
+    ).not.toBeNull();
+    expect(mockStore.dispatch).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'status',
+        }),
+      ]),
+    );
+
+    settingsSetValue.mockClear();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-compactionModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="model-select"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'workspace',
+      'compactionModel',
+      'qwen-plus(openai)',
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="inline-panel"]'),
+    ).not.toBeNull();
   });
 
   it('writes and unsets compactionModel on a selected secondary workspace without sending chat prompts', async () => {
@@ -403,5 +507,177 @@ describe('App compactionModel settings and /model --compaction', () => {
       'provider-compact(openai)',
     );
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('clears fastModel via REST unset when the command-launched /model --fast picker selects Use main model', async () => {
+    mockWorkspace.workspaceCwd = '/work/primary';
+    mockConnection.workspaceCwd = '/work/primary';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/primary' };
+    mockConnection.models = [
+      { id: 'qwen-plus(openai)', baseModelId: 'qwen-plus', authType: 'openai' },
+    ];
+    testState.modelDialogDefaultRow = true;
+
+    const { container } = renderApp();
+    await flush();
+
+    testState.prompt = '/model --fast';
+    await clickSubmit(container);
+    await flush();
+
+    const picker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(picker?.getAttribute('data-mode')).toBe('fast');
+    expect(picker?.getAttribute('data-default-option-label')).toBe(
+      t('model.useMain'),
+    );
+    const offered = JSON.parse(picker?.getAttribute('data-models') ?? '[]') as {
+      id: string;
+    }[];
+    expect(offered.map((m) => m.id)).toEqual(['', 'qwen-plus(openai)']);
+
+    settingsUnsetValue.mockClear();
+    settingsSetValue.mockClear();
+    settingsReload.mockClear();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="model-select-force"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(settingsUnsetValue).toHaveBeenCalledWith('workspace', 'fastModel');
+    expect(settingsSetValue).not.toHaveBeenCalled();
+    expect(settingsReload).toHaveBeenCalled();
+    // A clear is a settings write, not a turn: no malformed `/model --fast `
+    // prompt reaches the agent and Settings is never opened or edited.
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(mockSessionActions.setModel).not.toHaveBeenCalled();
+    expect(testState.latestSettingsState).toBeNull();
+    expect(
+      container.querySelector('[data-testid="settings-message"]'),
+    ).toBeNull();
+    expect(container.querySelector('[data-testid="model-select"]')).toBeNull();
+  });
+
+  it('withholds the fast default row in workspace scope while a user-scope fastModel is set', async () => {
+    mockWorkspace.workspaceCwd = '/work/primary';
+    mockConnection.workspaceCwd = '/work/primary';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/primary' };
+    mockConnection.models = [
+      { id: 'qwen-plus(openai)', baseModelId: 'qwen-plus', authType: 'openai' },
+    ];
+    testState.settings = [
+      makeFastSetting({
+        effective: 'openai:qwen-plus',
+        user: 'openai:qwen-plus',
+      }),
+    ];
+    testState.modelDialogDefaultRow = true;
+
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-fast-model"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    const wsPicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(wsPicker?.getAttribute('data-mode')).toBe('fast');
+    expect(wsPicker?.getAttribute('data-default-option-label')).toBe('');
+    const wsOffered = JSON.parse(
+      wsPicker?.getAttribute('data-models') ?? '[]',
+    ) as { id: string }[];
+    expect(wsOffered.map((m) => m.id)).toEqual(['qwen-plus(openai)']);
+
+    // User scope keeps the clear row, so the gate is scope-aware rather than a
+    // blanket removal of the default option.
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-fast-model-user"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    const userPicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(userPicker?.getAttribute('data-default-option-label')).toBe(
+      t('model.useMain'),
+    );
+    const userOffered = JSON.parse(
+      userPicker?.getAttribute('data-models') ?? '[]',
+    ) as { id: string }[];
+    expect(userOffered.map((m) => m.id)).toEqual(['', 'qwen-plus(openai)']);
+  });
+
+  it('labels the voice default row Disabled and the vision default row Auto-select', async () => {
+    const { voiceStatus, voiceResult } = armVoiceWorkspacePicker();
+    testState.modelDialogDefaultRow = true;
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-voice-model"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      voiceResult.resolve(voiceStatus);
+      await Promise.resolve();
+    });
+    await flush();
+
+    const voicePicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(voicePicker?.getAttribute('data-mode')).toBe('voice');
+    expect(voicePicker?.getAttribute('data-default-option-label')).toBe(
+      t('model.disabled'),
+    );
+    const voiceOffered = JSON.parse(
+      voicePicker?.getAttribute('data-models') ?? '[]',
+    ) as { id: string }[];
+    expect(voiceOffered.map((m) => m.id)).toEqual(['', 'qwen3-asr-flash']);
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-visionModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    const visionPicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    expect(visionPicker?.getAttribute('data-mode')).toBe('vision');
+    expect(visionPicker?.getAttribute('data-default-option-label')).toBe(
+      t('model.autoVision'),
+    );
+    const visionOffered = JSON.parse(
+      visionPicker?.getAttribute('data-models') ?? '[]',
+    ) as { id: string }[];
+    expect(visionOffered.map((m) => m.id)).toEqual(['', 'qwen']);
   });
 });

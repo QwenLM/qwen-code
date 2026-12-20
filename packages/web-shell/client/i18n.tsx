@@ -46,6 +46,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_EN } from './components/dialogs/workspace-prs-s4-messages.js';
+import { PR_PANEL_MESSAGES_EN } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_EN } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
@@ -3134,6 +3135,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.untitledSession': 'Untitled session',
   'user.sentFrom': (v) => `From ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `To ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `Parent session · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `Parent session · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': 'Sent by person',
   'sidebar.projectFallback': 'Workspace',
   'sidebar.sessionsOverview': 'Session Overview',
   'sidebar.splitView': 'Split View',
@@ -6144,6 +6149,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
   ...WORKSPACE_PRS_S4_MESSAGES_EN,
+  ...PR_PANEL_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,
   ...WATCH_FIX_CHECK_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
