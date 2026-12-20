@@ -69,19 +69,60 @@ export function ManagedLocalOpsCard({
   refreshKey = 0,
   controller: externalController,
 }: ManagedLocalOpsCardProps) {
-  const { t } = useI18n();
+  if (injectedRequest) {
+    return (
+      <ManagedLocalOpsCardBody
+        requester={injectedRequest}
+        refreshKey={refreshKey}
+        externalController={externalController}
+      />
+    );
+  }
+  return (
+    <ManagedLocalOpsDaemonCard
+      refreshKey={refreshKey}
+      externalController={externalController}
+    />
+  );
+}
+
+function ManagedLocalOpsDaemonCard({
+  refreshKey,
+  externalController,
+}: {
+  refreshKey: number;
+  externalController?: ManagedLocalOpsControllerState;
+}) {
   const workspace = useWorkspace();
   const daemonClient = (workspace as { client?: DaemonClient }).client;
   const requester = useMemo(
     () =>
-      injectedRequest ??
       createDaemonRestRequest(
         workspace.baseUrl,
         workspace.token || getDaemonToken(),
         daemonClient,
       ),
-    [injectedRequest, workspace.baseUrl, workspace.token, daemonClient],
+    [workspace.baseUrl, workspace.token, daemonClient],
   );
+  return (
+    <ManagedLocalOpsCardBody
+      requester={requester}
+      refreshKey={refreshKey}
+      externalController={externalController}
+    />
+  );
+}
+
+function ManagedLocalOpsCardBody({
+  requester,
+  refreshKey,
+  externalController,
+}: {
+  requester: (path: string, init?: RequestInit) => Promise<Response>;
+  refreshKey: number;
+  externalController?: ManagedLocalOpsControllerState;
+}) {
+  const { t } = useI18n();
 
   const internalController = useManagedLocalOps({
     enabled: !externalController,

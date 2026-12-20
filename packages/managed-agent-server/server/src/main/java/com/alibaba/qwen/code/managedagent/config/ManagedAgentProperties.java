@@ -92,6 +92,7 @@ public class ManagedAgentProperties
     private final EventTransport eventTransport = new EventTransport();
     private final Schema schema = new Schema();
     private final Telemetry telemetry = new Telemetry();
+    private final Diagnostics diagnostics = new Diagnostics();
     private boolean enabled;
     private final ActionParking actionParking = new ActionParking();
     private String agentRevision = "1";
@@ -116,6 +117,13 @@ public class ManagedAgentProperties
     // Null on a plain `new`; the sweep then falls back to magnitude bands.
     @Getter(AccessLevel.NONE)
     private Environment environment;
+
+    @Getter
+    @Setter
+    public static class Diagnostics
+            implements ManagedAgentSettings.Diagnostics {
+        private boolean exposeTraceId = true;
+    }
 
     @Getter
     @Setter
@@ -504,6 +512,12 @@ public class ManagedAgentProperties
                     "Hosted Workspace files require"
                             + " a supported Harness, Session Store and Session-isolated"
                             + " local-process Broker with Workspace mounts or an SSH-only Broker");
+        }
+        int localWarmPoolSize = runtimeBroker.getLocalWarmPoolSize();
+        if (localWarmPoolSize < 0
+                || localWarmPoolSize > ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE) {
+            throw new IllegalStateException("Runtime Broker local-warm-pool-size must be between 0 and "
+                    + ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE);
         }
         String boundSessionIsolation = runtimeBroker.getBoundSessionIsolationClass();
         if (!"session".equals(boundSessionIsolation) && !"workspace".equals(boundSessionIsolation)) {
@@ -1164,6 +1178,7 @@ public class ManagedAgentProperties
         private boolean externalUserShell;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
+        private int localWarmPoolSize;
         private boolean trustedLocalRebootRecovery = true;
         private boolean operatorRecoveryEnabled;
         private boolean verifiedWorkspaceRecoveryEnabled;

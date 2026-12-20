@@ -88,6 +88,7 @@ import {
 } from './xml-tool-call-fallback.js';
 import * as rr from './llm-chat-repetitive-recovery.js';
 import { StalledToolGuard } from './stalled-tool-guard.js';
+import { statusFilePathFor } from '../services/backgroundShellRegistry.js';
 import {
   ESTIMATE_CLAMP_OVERHEAD_PAD,
   fitCatalogAfterCompaction,
@@ -2509,7 +2510,16 @@ export class LlmChat {
   private hardRescueFailureCount = 0;
   /** Recovery latch. `setHistory` does not clear it; see the #20673 design. */
   private repetitiveToolCallsRecoveryBlocked = false;
-  private readonly toolProgress = new StalledToolGuard();
+  private readonly toolProgress = new StalledToolGuard(
+    ({ id, command, path }) => {
+      const job = this.config.getBackgroundShellRegistry().get(id);
+      return (
+        job?.status === 'completed' &&
+        job.command.trim() === command &&
+        statusFilePathFor(job.outputFile) === path
+      );
+    },
+  );
 
   /**
    * Partial-push markers — index of the in-memory `model[partial fc]`
@@ -3200,7 +3210,14 @@ export class LlmChat {
       restoreRecentFiles: this.compressionObserverOptions?.restoreRecentFiles,
       getExistingTranscriptPath:
         this.chatRecordingService && !this.isForkedChat
-          ? async () => this.chatRecordingService?.getExistingTranscriptPath?.()
+          ? async () =>
+              // Include lazy tools that have not been invoked yet.
+              this.config
+                .getToolRegistry()
+                ?.getAllToolNames()
+                .includes(ToolNames.GREP)
+                ? this.chatRecordingService?.getExistingTranscriptPath?.()
+                : undefined
           : undefined,
     });
     // The service owns the compression outcome; LlmChat owns the input
@@ -4171,9 +4188,24 @@ export class LlmChat {
         // failures fall through to reactive overflow after a few strikes.
         // Thresholds gate on the full window: the output clamp guarantees the
         // response fits, so nothing needs to be pre-reserved for it.
+        // Restoring startup context replaces the history after compaction.
+        // Resolve the live transcript only for an unavailable approval.
+        const transcriptPath =
+          !exactRoute &&
+          !this.isForkedChat &&
+          userContent.parts?.length === 1 &&
+          getToolOutputProvenance(userContent.parts[0])?.approvalRequired &&
+          getStartupContextLength(this.history, { includeCompressed: true }) >
+            getStartupContextLength(this.history)
+            ? await this.chatRecordingService?.getExistingTranscriptPath?.()
+            : undefined;
         const stall = exactRoute
           ? undefined
-          : this.toolProgress.observe(this.history.at(-1), userContent);
+          : this.toolProgress.observe(
+              this.history.at(-1),
+              userContent,
+              transcriptPath,
+            );
         const recover = stall?.action === 'compact';
         if (stall?.action === 'stop')
           stalledError = `Stopped repeated tool calls after automatic compaction. ${stall.reason}`;

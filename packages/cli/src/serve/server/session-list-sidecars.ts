@@ -15,6 +15,7 @@ import {
   readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import type { BridgeSessionSummary } from '../acp-session-bridge.js';
+import { CONTINUATION_TEARDOWN_CODES } from '../prompt-interruption.js';
 
 /**
  * Enrich persisted session summaries with the restorable artifact count from
@@ -98,20 +99,6 @@ export async function enrichGoalSidecars(
     }
   }
 }
-
-/**
- * Teardown flush codes: `flushPromptTerminals` publishes an `error` terminal
- * with one of these codes for every still-pending prompt when the daemon
- * shuts down, the agent channel exits, or the session is closed/killed. The
- * turn was cut off by teardown, not by a model failure, so the session can
- * offer "Continue execution" on its next load.
- */
-const CONTINUATION_TEARDOWN_CODES = new Set([
-  'daemon_shutdown',
-  'channel_closed',
-  'session_closed',
-  'session_killed',
-]);
 
 /**
  * Only the ledger's last record decides, so a small tail window suffices;

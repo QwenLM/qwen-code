@@ -19,7 +19,7 @@ import {
   readSessionPrs,
   upsertSessionPr,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
-import { autofixPrPaths } from '../../commands/autofix-pr/state.js';
+import { autofixPrPaths } from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type {
   WorkspaceRegistry,
