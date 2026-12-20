@@ -59,7 +59,6 @@ public final class SshConnectionManager implements SshConnections {
     private final FileChannel ownershipChannel;
     private final FileLock ownershipLock;
     private final Map<String, Connection> connections = new ConcurrentHashMap<>();
-    private final Map<CapabilityKey, Connection> verifiedCapabilities = new ConcurrentHashMap<>();
     private final Map<List<Object>, Route> routes = new ConcurrentHashMap<>();
     private final Set<List<Object>> direct = ConcurrentHashMap.newKeySet();
     private final Map<String, ReentrantLock> nodeLocks = new ConcurrentHashMap<>();
@@ -132,64 +131,37 @@ public final class SshConnectionManager implements SshConnections {
             throw new IllegalArgumentException("SSH bootstrap request exceeds its size limit");
         }
         Result exchange;
-        Connection connection;
-        CapabilityKey capabilityKey = null;
         bootstraps.readLock().lock();
         try {
             requireOpen();
-            connection = connection(node);
+            Connection connection = connection(node);
             List<String> command = base(node, connection.socket());
             command.addAll(List.of("-o", "ControlMaster=no"));
             command.add(node.sshHost());
             command.add(quote(node.nodeExecutable()) + " " + quote(node.qwenEntry())
                     + " managed-runtime-bootstrap");
             if (fields.containsKey("files")) {
-                if (upload) {
-                    // Mutating uploads must verify workspaceFileUpload before dispatch so
-                    // an in-place CLI rollback fails closed as workspace_files_unsupported.
-                    List<String> help = new ArrayList<>(command);
-                    help.set(help.size() - 1, help.getLast() + " --help");
-                    WorkspaceFileProcess.requireCapability(
-                            runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT), true);
-                } else {
-                    capabilityKey = new CapabilityKey(node.nodeId(), node.sshHost(),
-                            node.nodeExecutable(), node.qwenEntry());
-                    if (verifiedCapabilities.get(capabilityKey) != connection) {
-                        List<String> help = new ArrayList<>(command);
-                        help.set(help.size() - 1, help.getLast() + " --help");
-                        WorkspaceFileProcess.requireCapability(
-                                runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT), false);
-                        if (connections.get(node.nodeId()) == connection) {
-                            verifiedCapabilities.put(capabilityKey, connection);
-                        }
-                    }
-                }
+                List<String> help = new ArrayList<>(command);
+                help.set(help.size() - 1, help.getLast() + " --help");
+                WorkspaceFileProcess.requireCapability(runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT), upload);
             }
             if (upload) {
                 command.set(command.size() - 1, command.getLast() + " --workspace-file-upload");
             }
-            try {
-                exchange = runner.run(List.copyOf(command), input, COMMAND_TIMEOUT);
-            } catch (RuntimeException failure) {
-                invalidateCapability(capabilityKey, connection);
-                throw failure;
-            }
+            exchange = runner.run(List.copyOf(command), input, COMMAND_TIMEOUT);
         } finally {
             bootstraps.readLock().unlock();
         }
         if (exchange.exitCode() != 0 || exchange.stdout().length > RECORD_LIMIT) {
-            invalidateCapability(capabilityKey, connection);
             throw unavailable(null);
         }
         Map<String, Object> envelope;
         try {
             envelope = JsonCodec.parseObject(exchange.stdout(), "SSH bootstrap response");
         } catch (RuntimeException failure) {
-            invalidateCapability(capabilityKey, connection);
             throw protocol();
         }
         if (!Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))) {
-            invalidateCapability(capabilityKey, connection);
             throw protocol();
         }
         if (Boolean.TRUE.equals(envelope.get("ok")) && envelope.size() == 3
@@ -203,14 +175,7 @@ public final class SshConnectionManager implements SshConnections {
             throw new RuntimeBrokerException(retryable ? 503 : 409, code,
                     "Remote Runtime operation could not be completed.", retryable);
         }
-        invalidateCapability(capabilityKey, connection);
         throw protocol();
-    }
-
-    private void invalidateCapability(CapabilityKey capabilityKey, Connection connection) {
-        if (capabilityKey != null) {
-            verifiedCapabilities.remove(capabilityKey, connection);
-        }
     }
 
     public void register(RuntimeLease lease, SshRuntimeNode node) {
@@ -533,8 +498,6 @@ public final class SshConnectionManager implements SshConnections {
         try {
             if (!closed) {
                 connections.put(created.node().nodeId(), created);
-                verifiedCapabilities.keySet().removeIf(
-                        key -> key.nodeId().equals(created.node().nodeId()));
                 return created;
             }
         } finally {
@@ -732,7 +695,6 @@ public final class SshConnectionManager implements SshConnections {
             routes.clear();
             direct.clear();
             connections.clear();
-            verifiedCapabilities.clear();
         } finally {
             stateLock.unlock();
         }
@@ -794,9 +756,5 @@ public final class SshConnectionManager implements SshConnections {
     }
 
     private record Route(SshRuntimeNode node, URI endpoint) {
-    }
-
-    private record CapabilityKey(String nodeId, String sshHost, String nodeExecutable,
-            String qwenEntry) {
     }
 }

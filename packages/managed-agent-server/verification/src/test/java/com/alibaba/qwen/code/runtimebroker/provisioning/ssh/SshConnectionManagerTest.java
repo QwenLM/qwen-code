@@ -570,9 +570,10 @@ class SshConnectionManagerTest {
     }
 
     @Test
-    void cachesReadCapabilityProbePerConnectionAndAlwaysProbesBeforeUpload() {
+    void inPlaceRemoteCliRollbackOnLiveConnectionStillRejectsReadAsUnsupported() {
         AtomicInteger helpCalls = new AtomicInteger();
-        AtomicInteger bootstrapCalls = new AtomicInteger();
+        AtomicInteger fileDispatches = new AtomicInteger();
+        AtomicBoolean filesSupported = new AtomicBoolean(true);
         try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
             if (command.contains("-N") || command.contains("check") || command.contains("exit")) {
                 return success();
@@ -580,34 +581,35 @@ class SshConnectionManagerTest {
             String remote = command.getLast();
             if (remote.endsWith(" --help")) {
                 helpCalls.incrementAndGet();
-                return new HostCommandRunner.Result(0,
-                        "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1,\"workspaceFileUpload\":1}}"
-                                .getBytes(StandardCharsets.UTF_8));
+                String output = filesSupported.get()
+                        ? "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1}}"
+                        : "Usage: qwen [options]";
+                return new HostCommandRunner.Result(0, output.getBytes(StandardCharsets.UTF_8));
             }
-            bootstrapCalls.incrementAndGet();
+            fileDispatches.incrementAndGet();
+            if (!filesSupported.get()) {
+                return new HostCommandRunner.Result(0, "Usage: qwen [options]".getBytes(StandardCharsets.UTF_8));
+            }
             return new HostCommandRunner.Result(0,
                     JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true, "result", Map.of("ok", true))));
         })) {
-            Map<String, Object> readRequest = Map.of("operation", "probe", "files", Map.of("operation", "list"));
-            Map<String, Object> uploadRequest = Map.of("operation", "probe", "files", Map.of("operation", "upload"));
-            manager.bootstrap(NODE, readRequest);
-            manager.bootstrap(NODE, readRequest);
-            manager.bootstrap(NODE, readRequest);
-            assertEquals(1, helpCalls.get(), "Read capability probe should be cached across calls on the same connection");
-            assertEquals(3, bootstrapCalls.get());
+            Map<String, Object> queryRequest = Map.of("operation", "probe", "files", Map.of("operation", "query"));
+            Map<String, Object> readRequest = Map.of("operation", "probe", "files", Map.of("operation", "read"));
 
-            SshRuntimeNode otherNode = new SshRuntimeNode("linux-2", "Linux 2", "worker-linux-2",
-                    "/opt/node22", "/opt/qwen2/cli.js", "/var/tmp/qwen", List.of("/workspace"), 34562);
-            manager.bootstrap(otherNode, readRequest);
-            manager.bootstrap(otherNode, readRequest);
-            assertEquals(2, helpCalls.get(), "Distinct node/executable/entry must probe independently and cache");
-            assertEquals(5, bootstrapCalls.get());
+            manager.bootstrap(NODE, queryRequest);
+            assertEquals(1, helpCalls.get());
+            assertEquals(1, fileDispatches.get());
 
-            // Uploads must always probe --help before dispatch to guard against in-place CLI rollbacks.
-            manager.upload(NODE, uploadRequest);
-            manager.upload(NODE, uploadRequest);
-            assertEquals(4, helpCalls.get(), "Every upload must verify workspaceFileUpload capability before dispatch");
-            assertEquals(7, bootstrapCalls.get());
+            // Roll back the remote CLI in-place at the same path on the same live SSH control socket.
+            filesSupported.set(false);
+            RuntimeBrokerException rollbackDenied = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, readRequest));
+            assertEquals(409, rollbackDenied.getStatusCode());
+            assertEquals("workspace_files_unsupported", rollbackDenied.getCode(),
+                    "First read after in-place rollback must fail closed with 409 before sending the file request");
+            assertEquals(2, helpCalls.get());
+            assertEquals(1, fileDispatches.get(),
+                    "Rolled-back CLI must be rejected before invoking the file read command");
         }
     }
 
@@ -653,73 +655,6 @@ class SshConnectionManagerTest {
             assertEquals(3, helpCalls.get());
             assertEquals(2, uploadDispatches.get(),
                     "Rolled-back CLI must be rejected before invoking --workspace-file-upload");
-        }
-    }
-
-    @Test
-    void doesNotCacheFailedReadCapabilityProbeAndInvalidatesCacheOnReconnectAndFailure() {
-        AtomicInteger helpCalls = new AtomicInteger();
-        AtomicBoolean filesSupported = new AtomicBoolean(false);
-        AtomicBoolean checkAlive = new AtomicBoolean(true);
-        AtomicBoolean failNextBootstrap = new AtomicBoolean(false);
-        AtomicBoolean corruptNextBootstrap = new AtomicBoolean(false);
-        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
-            if (command.contains("-N") || command.contains("exit")) {
-                return success();
-            }
-            if (command.contains("check")) {
-                return new HostCommandRunner.Result(checkAlive.get() ? 0 : 1, new byte[0]);
-            }
-            if (command.getLast().endsWith(" --help")) {
-                helpCalls.incrementAndGet();
-                String caps = filesSupported.get()
-                        ? "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1}}"
-                        : "{\"protocolVersion\":1,\"capabilities\":{}}";
-                return new HostCommandRunner.Result(0, caps.getBytes(StandardCharsets.UTF_8));
-            }
-            if (failNextBootstrap.getAndSet(false)) {
-                return new HostCommandRunner.Result(255, new byte[0]);
-            }
-            if (corruptNextBootstrap.getAndSet(false)) {
-                return new HostCommandRunner.Result(0, "not-json".getBytes(StandardCharsets.UTF_8));
-            }
-            return new HostCommandRunner.Result(0,
-                    JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true, "result", Map.of("ok", true))));
-        })) {
-            Map<String, Object> readRequest = Map.of("operation", "probe", "files", Map.of("operation", "list"));
-
-            RuntimeBrokerException firstDenied = assertThrows(RuntimeBrokerException.class,
-                    () -> manager.bootstrap(NODE, readRequest));
-            assertEquals("workspace_files_unsupported", firstDenied.getCode());
-            RuntimeBrokerException secondDenied = assertThrows(RuntimeBrokerException.class,
-                    () -> manager.bootstrap(NODE, readRequest));
-            assertEquals("workspace_files_unsupported", secondDenied.getCode());
-            assertEquals(2, helpCalls.get(), "Failed capability probes must never be cached");
-
-            filesSupported.set(true);
-            manager.bootstrap(NODE, readRequest);
-            manager.bootstrap(NODE, readRequest);
-            assertEquals(3, helpCalls.get(), "Positive read probe should be cached after recovery");
-
-            // Drop the control socket so the manager reconnects; cache must invalidate.
-            checkAlive.set(false);
-            manager.bootstrap(NODE, readRequest);
-            checkAlive.set(true);
-            assertEquals(4, helpCalls.get(), "Control connection reconnect must invalidate capability cache");
-
-            // A failed main bootstrap execution must invalidate the cache for the next call.
-            failNextBootstrap.set(true);
-            assertThrows(RuntimeBrokerException.class, () -> manager.bootstrap(NODE, readRequest));
-            assertEquals(4, helpCalls.get());
-            manager.bootstrap(NODE, readRequest);
-            assertEquals(5, helpCalls.get(), "Failed bootstrap execution must clear cached capability");
-
-            // A protocol error on stdout must also invalidate the cache.
-            corruptNextBootstrap.set(true);
-            assertThrows(RuntimeBrokerException.class, () -> manager.bootstrap(NODE, readRequest));
-            assertEquals(5, helpCalls.get());
-            manager.bootstrap(NODE, readRequest);
-            assertEquals(6, helpCalls.get(), "Protocol error must clear cached capability");
         }
     }
 
