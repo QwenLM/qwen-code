@@ -50,6 +50,7 @@ import {
   createRetryRouteState,
   emitHttpRetryProgress,
   establishStreamWithRetryEvents,
+  getOuterRateLimitInnerMaxAttempts,
   planStreamRateLimitRetry,
   shouldRetryStreamEstablishmentError,
   type RefreshedRetryRoute,
@@ -4631,6 +4632,7 @@ export class LlmChat {
 
         let lastError: unknown = new Error('Request failed after all retries.');
         let rateLimitRetryCount = 0;
+        let lastRateLimitError: unknown;
         let transientInvalidStreamRetryCount = 0;
         let protocolTagLeakRetryCount = 0;
         const totalInvalidStreamRetryCount = () =>
@@ -4700,6 +4702,7 @@ export class LlmChat {
             boundRoute = retryRoute.boundRoute;
             requestRouteKey = retryRoute.requestRouteKey;
             rateLimitRetryCount = 0;
+            lastRateLimitError = undefined;
           });
 
         // Max output tokens escalation: when no user/env override is set and
@@ -4854,10 +4857,14 @@ export class LlmChat {
                   promptTokensForClamp,
                   false,
                   onModelRequestDispatched,
-                  answerOnly || rateLimitRetryCount > 0,
+                  answerOnly,
                   onRetryProgress,
                   refreshRetryRoute,
                   stalledError,
+                  getOuterRateLimitInnerMaxAttempts(
+                    rateLimitRetryCount,
+                    lastRateLimitError,
+                  ),
                 ),
               (retryInfo): StreamEvent => ({
                 type: StreamEventType.RETRY,
@@ -5025,11 +5032,13 @@ export class LlmChat {
                 retryRoute,
                 defaults: RATE_LIMIT_RETRY_OPTIONS,
                 statusCode: classification.statusCode ?? details.statusCode,
+                streamEstablished,
               });
 
               if (retryPlan.shouldRetry) {
                 self.popPendingPartialAssistantTurn();
                 rateLimitRetryCount++;
+                lastRateLimitError = error;
                 const { delayMs, message, maxRetries, statusCode } = retryPlan;
                 debugLogger.warn('Rate limit retry scheduled', {
                   retryPath: 'stream',
@@ -6547,6 +6556,7 @@ export class LlmChat {
     onHttpRetryProgress?: (retryInfo: RetryInfo) => void,
     refreshRetryRoute?: () => RefreshedRetryRoute | undefined,
     stalledError?: StalledToolError,
+    maxInnerAttempts?: number,
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
     requestContents = projectSessionReferenceHistory(
       requestContents,
@@ -6690,7 +6700,15 @@ export class LlmChat {
     // Fallback models never enter persistent retry mode — persistent mode
     // is the caller's explicit opt-in for the primary model only.
     const persistentMode =
-      (overrides?.allowPersistentRetry ?? !overrides) && isUnattendedMode();
+      !singleAttempt &&
+      maxInnerAttempts === undefined &&
+      (overrides?.allowPersistentRetry ?? !overrides) &&
+      isUnattendedMode();
+    const innerAttemptOption = singleAttempt
+      ? { singleAttempt }
+      : maxInnerAttempts !== undefined
+        ? { maxAttempts: maxInnerAttempts }
+        : {};
     return wrapActiveSamplingStream(prompt_id, this.isForkedChat, async () => {
       const pendingStream = retryWithBackoff(apiCall, {
         shouldRetryOnError: (error: unknown) =>
@@ -6707,7 +6725,7 @@ export class LlmChat {
         persistentMode,
         signal: params.config?.abortSignal,
         boundedRetries: true,
-        ...(singleAttempt ? { singleAttempt } : {}),
+        ...innerAttemptOption,
         ...(persistentMode
           ? {
               heartbeatFn: (info: HeartbeatInfo) => {
@@ -6718,7 +6736,11 @@ export class LlmChat {
             }
           : {}),
         onRetry: (info) => {
-          emitHttpRetryProgress(info, singleAttempt, onHttpRetryProgress);
+          emitHttpRetryProgress(
+            info,
+            singleAttempt ? 1 : maxInnerAttempts,
+            onHttpRetryProgress,
+          );
           logApiRetry(
             this.config,
             new ApiRetryEvent({

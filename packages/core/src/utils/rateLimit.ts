@@ -150,6 +150,38 @@ export interface RateLimitRetryDelayOptions {
   initialDelayMs: number;
   maxDelayMs: number;
   error?: unknown;
+  retryAfterMaxDelayMs?: number;
+  jitterRatio?: number;
+  random?: () => number;
+}
+
+/**
+ * Detects transient rate-limit / capacity-contention errors (HTTP 429, HTTP 529,
+ * provider throttling codes 1302/1305, or statusless provider throttle frames),
+ * excluding HTTP 503 (both `auth_unavailable` and ordinary `503 UNAVAILABLE`)
+ * and non-contention `extraRetryErrorCodes` (e.g. 500/502/504).
+ */
+export function isRateLimitContentionError(error: unknown): boolean {
+  if (isAuthUnavailable503Error(error)) return false;
+  const code = getErrorCode(error);
+  if (code !== null) {
+    return code === 429 || code === 529 || code === 1302 || code === 1305;
+  }
+  return isStatuslessThrottle(error);
+}
+
+/**
+ * Returns true when an error carries an HTTP capacity-contention status code
+ * (429 Too Many Requests or 529 Overloaded), across `.status`, embedded JSON
+ * `error.code`, or an already-resolved `statusCode`.
+ */
+export function isHttpCapacityContentionError(
+  error: unknown,
+  statusCode?: number,
+): boolean {
+  if (isAuthUnavailable503Error(error)) return false;
+  const code = statusCode ?? getErrorCode(error);
+  return code === 429 || code === 529;
 }
 
 /**
@@ -270,8 +302,12 @@ export function getRateLimitRetryDelayMs(
     initialDelayMs: options.initialDelayMs,
     maxDelayMs: options.maxDelayMs,
     retryAfterMode: 'minimum',
-    retryAfterMaxDelayMs: options.maxDelayMs,
+    retryAfterMaxDelayMs: options.retryAfterMaxDelayMs ?? options.maxDelayMs,
     error: options.error,
+    ...(options.jitterRatio !== undefined
+      ? { jitterRatio: options.jitterRatio }
+      : {}),
+    ...(options.random !== undefined ? { random: options.random } : {}),
   });
 }
 

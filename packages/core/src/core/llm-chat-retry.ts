@@ -22,6 +22,9 @@ import {
   formatRetryErrorSummary,
   getRateLimitRetryDelayMs,
   getStreamRateLimitRetryPolicy,
+  isAuthUnavailable503Error,
+  isHttpCapacityContentionError,
+  isRateLimitContentionError,
   type RetryInfo,
 } from '../utils/rateLimit.js';
 import {
@@ -189,9 +192,37 @@ export async function* establishStreamWithRetryEvents<TEvent>(
   }
 }
 
+/**
+ * Bounded inner HTTP attempt budget used on outer rate-limit rounds (`rateLimitRetryCount > 0`)
+ * after transient rate-limit contention (HTTP 429 / 529 / statusless throttling).
+ * Gives each outer retry a ~10.5s short burst (`1.5s + 3s + 6s`) to catch an open slot
+ * without re-introducing `7 × 11 = 77` amplification or forcing single-shot probes into
+ * 120s/240s/300s outer escalation under sustained 429 load.
+ */
+export const OUTER_RATE_LIMIT_CONTENTION_MAX_ATTEMPTS = 4;
+
+/**
+ * Default outer backoff overrides for stream-establishment HTTP 429 errors (which already
+ * spent ~76.5s across 7 inner attempts in round 0) when the route did not explicitly
+ * configure `retryInitialDelayMs` or `retryMaxDelayMs`.
+ */
+export const HTTP_429_ESTABLISHMENT_INITIAL_DELAY_MS = 15_000;
+export const HTTP_429_ESTABLISHMENT_MAX_DELAY_MS = 60_000;
+export const HTTP_429_ESTABLISHMENT_JITTER_RATIO = 0.25;
+
+export function getOuterRateLimitInnerMaxAttempts(
+  rateLimitRetryCount: number,
+  lastRateLimitError: unknown,
+): number | undefined {
+  if (rateLimitRetryCount <= 0) return undefined;
+  return isRateLimitContentionError(lastRateLimitError)
+    ? OUTER_RATE_LIMIT_CONTENTION_MAX_ATTEMPTS
+    : 1;
+}
+
 export function emitHttpRetryProgress(
   info: RetryAttemptInfo,
-  singleAttempt: boolean,
+  maxAttempts: number | undefined,
   onHttpRetryProgress?: (retryInfo: RetryInfo) => void,
 ): void {
   if (!onHttpRetryProgress) return;
@@ -199,7 +230,7 @@ export function emitHttpRetryProgress(
   onHttpRetryProgress({
     message: formatRetryErrorSummary(info.error, info.errorStatus),
     attempt: info.attempt,
-    maxRetries: singleAttempt ? 1 : DEFAULT_RETRY_OPTIONS.maxAttempts,
+    maxRetries: maxAttempts ?? DEFAULT_RETRY_OPTIONS.maxAttempts,
     delayMs: info.delayMs,
     skipDelay: info.skipDelay ?? (() => {}),
     ...(info.errorStatus !== undefined ? { statusCode: info.errorStatus } : {}),
@@ -218,6 +249,9 @@ export function shouldRetryStreamEstablishmentError(
     isInvalidArgumentError: (msg: string) => boolean;
   },
 ): boolean {
+  if (isAuthUnavailable503Error(error)) {
+    return false;
+  }
   if (error instanceof ResponsesHttpError) {
     return error.shouldRetry(context.extraRetryErrorCodes);
   }
@@ -244,6 +278,8 @@ export function planStreamRateLimitRetry(options: {
     maxDelayMs: number;
   };
   statusCode: number | undefined;
+  streamEstablished?: boolean;
+  random?: () => number;
 }): {
   shouldRetry: boolean;
   maxRetries: number;
@@ -251,7 +287,15 @@ export function planStreamRateLimitRetry(options: {
   message: string;
   statusCode: number | undefined;
 } {
-  const { error, attemptCount, retryRoute, defaults, statusCode } = options;
+  const {
+    error,
+    attemptCount,
+    retryRoute,
+    defaults,
+    statusCode,
+    streamEstablished = true,
+    random,
+  } = options;
   const retryPolicy = getStreamRateLimitRetryPolicy(error, {
     maxRetries: retryRoute.maxRateLimitRetries,
     initialDelayMs: retryRoute.retryInitialDelayMs,
@@ -266,10 +310,32 @@ export function planStreamRateLimitRetry(options: {
       statusCode,
     };
   }
+  const hasExplicitDelayConfig =
+    retryRoute.cgConfig?.retryInitialDelayMs !== undefined ||
+    retryRoute.cgConfig?.retryMaxDelayMs !== undefined;
+  const useHttp429EstablishmentDefaults =
+    !streamEstablished &&
+    !hasExplicitDelayConfig &&
+    isHttpCapacityContentionError(error, statusCode);
+  const maxDelayMs = useHttp429EstablishmentDefaults
+    ? Math.min(retryPolicy.maxDelayMs, HTTP_429_ESTABLISHMENT_MAX_DELAY_MS)
+    : retryPolicy.maxDelayMs;
+  const initialDelayMs = useHttp429EstablishmentDefaults
+    ? Math.min(
+        retryPolicy.initialDelayMs,
+        HTTP_429_ESTABLISHMENT_INITIAL_DELAY_MS,
+        maxDelayMs,
+      )
+    : retryPolicy.initialDelayMs;
   const delayMs = getRateLimitRetryDelayMs(attemptCount + 1, {
     ...defaults,
-    initialDelayMs: retryPolicy.initialDelayMs,
-    maxDelayMs: retryPolicy.maxDelayMs,
+    initialDelayMs,
+    maxDelayMs,
+    retryAfterMaxDelayMs: retryPolicy.maxDelayMs,
+    ...(useHttp429EstablishmentDefaults
+      ? { jitterRatio: HTTP_429_ESTABLISHMENT_JITTER_RATIO }
+      : {}),
+    ...(random !== undefined ? { random } : {}),
     error,
   });
   return {
