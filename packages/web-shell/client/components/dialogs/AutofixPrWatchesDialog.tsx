@@ -23,6 +23,7 @@ import { useAutofixPrSelection } from '../autofixPr/use-autofix-pr-selection';
 import { usePrWatchDiagnostics } from '../autofixPr/use-pr-watch-diagnostics';
 import {
   normalizeWatchDiagnosticKey,
+  refreshWatchesWithDiagnostics,
   summarizeWatchDiagnostics,
 } from '../autofixPr/watch-diagnostics-model';
 import {
@@ -1650,10 +1651,7 @@ export function AutofixPrWatchesDialog({
           refreshing={watches.refreshing ?? false}
           lastSyncedAt={watches.lastSyncedAt ?? null}
           onRefresh={() =>
-            Promise.all([
-              Promise.resolve((watches.refresh ?? watches.reload)()),
-              Promise.resolve(diagnostics.reload()),
-            ])
+            refreshWatchesWithDiagnostics(watches, diagnostics.reload)
           }
         />
         {onStartWatch && canOpenStartForm && !isEmpty && (

@@ -46,6 +46,7 @@ import {
   writeStdoutLine,
 } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { installStderrTraceDecorator } from './stderr-trace-decorator.js';
+import type { PrimaryOriginBootState } from './primary-origin-approval.js';
 import {
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
@@ -125,6 +126,11 @@ import {
 } from './fast-path-settings.js';
 import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
 import * as mcpProvenance from './run-qwen-serve-mcp-provenance.js';
+import {
+  createRuntimeEnvironmentExclusions,
+  scrubExcludedChildEnvKeys,
+} from './runtime-env-exclusions.js';
+import { MANAGED_LOCAL_ENV_EXCLUSIONS_ENV } from '@qwen-code/settings/config/managed-env-exclusions.js';
 import {
   resolveMaxRegisteredWorkspaces,
   resolveWorkspaceInputs,
@@ -1851,6 +1857,14 @@ export interface RunQwenServeDeps {
   /** The application launcher owns signals when it supervises other services. */
   installSignalHandlers?: boolean;
   managedLocalWeb?: ManagedLocalWebOptions;
+  /**
+   * Environment keys that must never reach daemon children. The managed-local
+   * launcher uses this to exclude database credentials reintroduced by loaded
+   * or reloaded env files.
+   */
+  excludeChildEnvKey?: (name: string) => boolean;
+  /** Serialized managed-local database env exclusions propagated to ACP children. */
+  managedLocalEnvExclusions?: string;
   /** Only CLI entrypoints opt into replacing their own daemon process. */
   updateRestartArgv?: readonly string[];
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
@@ -2107,6 +2121,16 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
     flushPersistedTranscriptIndexWrites:
       transcriptReaderModule.flushPersistedTranscriptIndexWrites,
   };
+}
+
+/**
+ * Warms lazy serve runtime chunks while an external dependency (such as the
+ * Managed local Java control plane) boots in parallel.
+ */
+export function prewarmServeRuntimeModules(): void {
+  void loadServeRuntimeModules().catch(() => undefined);
+  void loadSettingsRuntimeModules().catch(() => undefined);
+  void loadCoreRuntime().catch(() => undefined);
 }
 
 function advertisedMaxSessions(value: number | undefined): number | null {
@@ -2425,6 +2449,7 @@ export function createBootstrapServeApp(input: {
   hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
   remoteOAuth?: RemoteOAuthRuntime;
+  primaryOriginBoot?: PrimaryOriginBootState;
   executionSandboxEnabled?: boolean;
 }): Application {
   const {
@@ -2451,6 +2476,7 @@ export function createBootstrapServeApp(input: {
     hostCapabilities,
     onHealthServed,
     remoteOAuth,
+    primaryOriginBoot,
     executionSandboxEnabled,
   } = input;
   const app = express();
@@ -2462,11 +2488,20 @@ export function createBootstrapServeApp(input: {
   // same reject body in every boot phase.
   app.use(hostAllowlist(opts.hostname, getPort));
   installRemoteSelfOriginMiddleware(app, opts.hostname, authSource);
-  if (opts.allowOrigins && opts.allowOrigins.length > 0) {
-    app.use(allowOriginCors(parseAllowOriginPatterns(opts.allowOrigins)));
-  } else {
-    app.use(denyBrowserOriginCors);
-  }
+  const bootstrapOrigins = [
+    ...(opts.allowOrigins ?? []),
+    ...(primaryOriginBoot?.bootstrapOrigins ?? []),
+  ];
+  app.use(
+    bootstrapOrigins.length > 0 || primaryOriginBoot?.onBootstrapRejected
+      ? allowOriginCors(
+          parseAllowOriginPatterns(bootstrapOrigins),
+          primaryOriginBoot?.onBootstrapRejected
+            ? { onPrimaryRejectedOrigin: primaryOriginBoot.onBootstrapRejected }
+            : undefined,
+        )
+      : denyBrowserOriginCors,
+  );
   if (opts.profile === 'hosted-harness') {
     app.use((req, res, next) => {
       if (req.path === '/health' || req.path === '/capabilities') next();
@@ -3278,8 +3313,21 @@ async function runQwenServeImpl(
   if (process.env['DEV'] !== 'true') {
     scrubInheritedLoaderEnv(baseEnv);
   }
+  const excludeChildEnvKey = deps.excludeChildEnvKey;
+  scrubExcludedChildEnvKeys(baseEnv, excludeChildEnvKey);
+  if (deps.managedLocalEnvExclusions) {
+    baseEnv[MANAGED_LOCAL_ENV_EXCLUSIONS_ENV] = deps.managedLocalEnvExclusions;
+  } else {
+    delete baseEnv[MANAGED_LOCAL_ENV_EXCLUSIONS_ENV];
+  }
   const daemonRuntimeBaseEnv: Readonly<NodeJS.ProcessEnv> =
     Object.freeze(baseEnv);
+  const { buildExcludedRuntimeEnvironment, reloadExcludedEnvironment } =
+    createRuntimeEnvironmentExclusions(
+      daemonRuntimeBaseEnv,
+      process.env,
+      excludeChildEnvKey,
+    );
   // The daemon process itself is done with loader vars either way:
   // session-shell subprocesses run here with process.env while their cwd is
   // another workspace. The scrub is reference-counted (see
@@ -4010,6 +4058,20 @@ async function runQwenServeImpl(
               : ''),
     );
   }
+  const externallyConfigured = !isLoopbackBind(opts.hostname);
+  const primaryOriginBoot =
+    externallyConfigured || bootSettings?.serve?.allowedOrigins !== undefined
+      ? (
+          await import('./primary-origin-approval.js')
+        ).createPrimaryOriginBootState({
+          rawValue: bootSettings?.serve?.allowedOrigins,
+          scopes: bootSettings?.serveAllowedOriginScopes,
+          externallyConfigured,
+          authConfigured: Boolean(token || remoteOAuthRuntime),
+          environment: daemonRuntimeBaseEnv,
+          onMessage: writeStderrLine,
+        })
+      : undefined;
   let channelSelectionFromSettings = false;
   // An explicit `--channel` selection bounds what this daemon hosts, at boot
   // and afterwards, so it has to be remembered before the settings restore
@@ -5184,10 +5246,10 @@ async function runQwenServeImpl(
       );
     }
     const runtimeEnvSnapshot = runtimeBootSettings
-      ? settingsRuntime.environment.buildRuntimeEnvironment(
+      ? buildExcludedRuntimeEnvironment(
+          settingsRuntime.environment,
           runtimeBootSettings.merged,
           boundWorkspace,
-          daemonRuntimeBaseEnv,
           trustedWorkspace,
         )
       : {
@@ -6570,13 +6632,12 @@ async function runQwenServeImpl(
           EnvironmentRuntime['buildRuntimeEnvironment']
         >;
         try {
-          refreshedRuntimeEnv =
-            settingsRuntime.environment.buildRuntimeEnvironment(
-              fresh.merged,
-              workspace,
-              daemonRuntimeBaseEnv,
-              trustedWorkspace,
-            );
+          refreshedRuntimeEnv = buildExcludedRuntimeEnvironment(
+            settingsRuntime.environment,
+            fresh.merged,
+            workspace,
+            trustedWorkspace,
+          );
         } catch (err) {
           const fallbackReason =
             err instanceof Error ? err.message : String(err);
@@ -6602,7 +6663,8 @@ async function runQwenServeImpl(
             runtimeEnvironmentApplied: false,
           };
         }
-        const result = settingsRuntime.settings.reloadEnvironment(
+        const result = reloadExcludedEnvironment(
+          settingsRuntime.settings,
           fresh.merged,
           workspace,
           trustedWorkspace,
@@ -6741,10 +6803,10 @@ async function runQwenServeImpl(
       replace: (nextEnv: Readonly<NodeJS.ProcessEnv>) => void;
     } => {
       const snapshot = settings
-        ? settingsRuntime.environment.buildRuntimeEnvironment(
+        ? buildExcludedRuntimeEnvironment(
+            settingsRuntime.environment,
             settings.merged,
             workspace,
-            daemonRuntimeBaseEnv,
             trusted,
           )
         : {
@@ -6820,13 +6882,12 @@ async function runQwenServeImpl(
           EnvironmentRuntime['buildRuntimeEnvironment']
         >;
         try {
-          refreshedRuntimeEnv =
-            settingsRuntime.environment.buildRuntimeEnvironment(
-              fresh.merged,
-              workspace,
-              daemonRuntimeBaseEnv,
-              trusted,
-            );
+          refreshedRuntimeEnv = buildExcludedRuntimeEnvironment(
+            settingsRuntime.environment,
+            fresh.merged,
+            workspace,
+            trusted,
+          );
         } catch (err) {
           env.metadata.fallbackReason =
             err instanceof Error ? err.message : String(err);
@@ -7255,13 +7316,12 @@ async function runQwenServeImpl(
               EnvironmentRuntime['buildRuntimeEnvironment']
             >;
             try {
-              refreshedRuntimeEnv =
-                settingsRuntime.environment.buildRuntimeEnvironment(
-                  fresh.merged,
-                  workspace,
-                  daemonRuntimeBaseEnv,
-                  secondaryTrusted,
-                );
+              refreshedRuntimeEnv = buildExcludedRuntimeEnvironment(
+                settingsRuntime.environment,
+                fresh.merged,
+                workspace,
+                secondaryTrusted,
+              );
             } catch (err) {
               secondaryEnv.metadata.fallbackReason =
                 err instanceof Error ? err.message : String(err);
@@ -7287,7 +7347,8 @@ async function runQwenServeImpl(
                 runtimeEnvironmentApplied: false,
               };
             }
-            const result = settingsRuntime.settings.reloadEnvironment(
+            const result = reloadExcludedEnvironment(
+              settingsRuntime.settings,
               fresh.merged,
               workspace,
               secondaryTrusted,
@@ -8057,13 +8118,12 @@ async function runQwenServeImpl(
                 EnvironmentRuntime['buildRuntimeEnvironment']
               >;
               try {
-                refreshedRuntimeEnv =
-                  settingsRuntime.environment.buildRuntimeEnvironment(
-                    fresh.merged,
-                    workspace,
-                    daemonRuntimeBaseEnv,
-                    trusted,
-                  );
+                refreshedRuntimeEnv = buildExcludedRuntimeEnvironment(
+                  settingsRuntime.environment,
+                  fresh.merged,
+                  workspace,
+                  trusted,
+                );
               } catch (err) {
                 wsEnv.metadata.fallbackReason =
                   err instanceof Error ? err.message : String(err);
@@ -8089,7 +8149,8 @@ async function runQwenServeImpl(
                   runtimeEnvironmentApplied: false,
                 };
               }
-              const result = settingsRuntime.settings.reloadEnvironment(
+              const result = reloadExcludedEnvironment(
+                settingsRuntime.settings,
                 fresh.merged,
                 workspace,
                 trusted,
@@ -8875,6 +8936,7 @@ async function runQwenServeImpl(
       bridge,
       webShellDir,
       remoteOAuth: remoteOAuthRuntime,
+      ...primaryOriginBoot?.serveAppDeps(),
       boundWorkspace,
       qwenCodeVersion: resolvedCliVersion,
       startup,
@@ -9670,6 +9732,7 @@ async function runQwenServeImpl(
   let bootstrapWorkspaceGenerationOptions: Promise<boolean> | undefined;
   bootstrapApp = createBootstrapServeApp({
     opts,
+    primaryOriginBoot,
     getPort: () => actualPort,
     boundWorkspace,
     startup,
@@ -9843,14 +9906,14 @@ async function runQwenServeImpl(
       }
       const effectiveEnv = runtime
         ? workspaceRuntimeEffectiveEnv(runtime, daemonRuntimeBaseEnv)
-        : validationSettingsRuntime.environment.buildRuntimeEnvironment(
+        : buildExcludedRuntimeEnvironment(
+            validationSettingsRuntime.environment,
             validationSettingsRuntime.settings.loadSettings(workspace.cwd, {
               skipLoadEnvironment: true,
               skipWorkspaceSettings: false,
               workspaceTrusted: true,
             }).merged,
             workspace.cwd,
-            daemonRuntimeBaseEnv,
             trusted,
           ).effectiveEnv;
       channelWebhookEnvByWorkspace.set(workspace.cwd, effectiveEnv);
@@ -9882,10 +9945,10 @@ async function runQwenServeImpl(
         workspace.cwd,
         runtime
           ? workspaceRuntimeEffectiveEnv(runtime, daemonRuntimeBaseEnv)
-          : validationSettingsRuntime.environment.buildRuntimeEnvironment(
+          : buildExcludedRuntimeEnvironment(
+              validationSettingsRuntime.environment,
               settings.merged,
               workspace.cwd,
-              daemonRuntimeBaseEnv,
               trusted,
             ).effectiveEnv,
       );
