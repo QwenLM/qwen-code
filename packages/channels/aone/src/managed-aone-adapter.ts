@@ -217,6 +217,7 @@ function resolveAonePolicy(
     raw['allowedUsers'] !== undefined
       ? raw['allowedUsers']
       : config['allowedUsers'];
+  const groups = parseAoneGroups(raw['groups'] ?? config['groups']);
   let policy: ManagedChannelPolicy;
   if (hasExplicitPrivate) {
     const policySource = {
@@ -238,15 +239,33 @@ function resolveAonePolicy(
         'Aone channel requires "groupPolicy" ("open" or "allowlist") on the managed path.',
       );
     }
+    // Mirror the Legacy group gate exactly: groupPolicy open admits every
+    // watched repo, allowlist admits only repos listed in groups; sender rules
+    // resolve repo -> "*" -> open/empty. The registered senderPolicy is the
+    // narrowest envelope that covers those rules; per-repo narrowing stays in
+    // groupAllowsSender.
+    const repos = normalizeRepos(config['repos'], 'aone');
+    const sendersFor = (repo: string): AoneGroupSenderPolicy =>
+      groups.get(repo)?.senders ?? groups.get('*')?.senders ?? 'open';
+    const allowedFor = (repo: string): string[] =>
+      groups.get(repo)?.allowedUsers ?? groups.get('*')?.allowedUsers ?? [];
+    const reachable = repos.filter(
+      (repo) => groupPolicy === 'open' || groups.has(repo),
+    );
+    const anyOpen = reachable.some((repo) => sendersFor(repo) === 'open');
+    const union = new Set<string>();
+    if (!anyOpen) {
+      for (const repo of reachable) {
+        for (const user of allowedFor(repo)) union.add(user);
+      }
+    }
     policy = {
       adapter: 'aone',
-      senderPolicy: groupPolicy === 'open' ? 'open' : 'allowlist',
-      allowedSenders:
-        groupPolicy === 'open' ? [] : normalizeAoneUsers(allowedRaw),
+      senderPolicy: anyOpen ? 'open' : 'allowlist',
+      allowedSenders: anyOpen ? [] : [...union],
       dispatchMode,
     };
   }
-  const groups = parseAoneGroups(raw['groups'] ?? config['groups']);
   return { policy, groupPolicy, groups };
 }
 

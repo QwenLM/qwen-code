@@ -49,26 +49,28 @@ Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编�
 - `packages/channels/dingtalk/src/dingtalk-protocol.ts`——由 `DingtalkChannel`（Daemon，并继续 re-export 常量以保持向后兼容）、`managed-dingtalk-deps.ts` 与 `ManagedDingtalkAdapter` 共用（包含 `TOKEN_API`、`ROBOT_MESSAGE_HOSTS`、`PERMANENT_TOKEN_ERROR_CODES`、`extractDingtalkString`、`extractDingtalkTextContent`）。`managed-dingtalk-deps.ts` 不再导入 `DingtalkAdapter.ts`。
 - `packages/channels/github/src/github-protocol.ts`——由 `GithubChannel`（Daemon）、`managed-github-deps.ts` 与 `ManagedGithubAdapter` 共用（包含 `MAX_TIMER_DELAY_MS`、`SECONDARY_RATE_LIMIT_MESSAGE`、`REPOSITORY_FULL_NAME_RE`、`GithubRequestError`、`parseRateLimitCount`、`rateLimitRemaining`、`isRateLimitAnswer`、`rateLimitWaitHintMs`、`isWatchPassAbortError`）。
 - `packages/channels/feishu/src/feishu-protocol.ts`——由 `FeishuChannel`（Daemon）、`managed-feishu-deps.ts` 与 `ManagedFeishuAdapter` 共用（包含 `FEISHU_API_BASE_URL`、`FEISHU_ID_RE`、`FEISHU_API_TIMEOUT_MS`、`FeishuMessageEvent`、`extractFeishuSenderId`、`extractFeishuTextContent`、`isDefinitiveFeishuHttpStatus`、`FEISHU_INVALID_TOKEN_CODES`、`FEISHU_RATE_LIMIT_CODES`、`FEISHU_PERMANENT_AUTH_CODES`），并与既有的 `markdown.ts` 分块/卡片原语复用。
+- `packages/channels/aone/src/aone-protocol.ts`——由 `AoneChannel`（Daemon）、`managed-aone-deps.ts` 与 `ManagedAoneAdapter` 共用（包含 `AONE_PAGE_SIZE`、`AONE_MAX_PAGES`、`AONE_DISPATCH_BUDGET`、`AONE_EVENTS_WINDOW_DAYS`、`DEFAULT_AONE_PROMPT_TEMPLATE`、`REPO_PATH_RE`、`normalizeRepos`、`validateAoneConfig`、`localAoneDate`、`renderAonePromptMetadata`、`formatAoneInboundText`），并复用零依赖的 `a1-client.ts` 与 `trigger.ts`。
+- `packages/channels/msteams/src/msteams-protocol.ts`——由 `TeamsChannel`（Daemon）、`managed-msteams-deps.ts` 与 `ManagedTeamsAdapter` 共用（包含 `TEAMS_MAX_REPLY_BYTES`、`TEAMS_CHUNK_BYTES`、`TEAMS_MAX_WEBHOOK_BYTES`、`TeamsDeliveryError`、`splitTeamsText`、`teamsInboundToManagedEvent`、`validateTeamsTargetSnapshot`），复用 `activity.ts` 与 `ingress.ts` 且不导入 `ChannelBase`。
 
 ### Layer 2b：`@qwen-code/channel-base` 通用 Managed 基础设施
 
 - **`ManagedLedgerStore<TState>`**（`packages/channels/base/src/managed-ledger-store.ts`）：
   - 统一生成 entry 级锁目录（`managedChannelEntryDir`）与注册身份隔离账本路径（`managedChannelLedgerFile`），并提供 `acquireManagedChannelLock`，使新增平台共用同一份 `proper-lockfile` 依赖而无需逐包复制加锁代码。
   - 统一实现原子 `wx` + `fsync` + `rename` 持久化、区分 I/O / JSON / Schema 且保留 `cause` 的 fail-closed `load()`、`readStrandedLegacy()`、`archiveStrandedLegacy()`、`scanSiblingLedgers()`、`countUnsettledManagedOutbound()` 与 `isManagedLegacyLedgerShape()`。
-  - 已由全部 5 个已启用 Managed 状态存储（`wecom`、`dingtalk`、`email`、`github`、`feishu`）共同采用。
+  - 已由全部 7 个已启用 Managed 状态存储（`wecom`、`dingtalk`、`email`、`github`、`feishu`、`aone`、`msteams`）共同采用。
 - **`ManagedChannelDriver`**（`packages/channels/base/src/managed-channel-driver.ts`）：
   - 集中管理共享常量（`MANAGED_CLAIM_BATCH`、`MANAGED_PENDING_LIMIT`、`MANAGED_RECENT_LIMIT`、轮询间隔上下界、`MANAGED_INSTANCE_SCOPED_REFUSALS`）、校验/分类原语（`isValidManagedCredential`、`resolveManagedPollInterval`、`resolveManagedPrivatePolicy`、`isManagedSenderAllowed`、`isManagedRegistrationRefusal`、`isManagedDeterministicInboundRefusal`、`isManagedDeterministicReceiptRefusal`）以及完整控制面状态机（`ensureRegistered`、`resubmitPending`、`submitPending`、`pullOutbox`、`reportOrphanedOutbound`、`runPollLoop`）。
   - 通过窄出站钩子（`canClaim`、`canSendSegment`、`onClaimRegistrationRefusal`、`resolveTarget`、`onDeliveryRejected`、带回滚闭包的 `prepareSegment`、`sendSegment`、`onSegmentOutcome`、`onSegmentReported`）、入站扩展钩子（`itemNoun`、`isPendingAllowed`、`policyDropReason`、带回滚闭包的 `recordSettledEvent`、`onRegisterError`）以及 `reportOrphanedOutbound` 上的 `onOrphanSettled` 回调，承接钉钉卡片进度与 webhook 逐出、GitHub 仓库白名单与 `dispatchedComments` 游标、Email SMTP 就绪检查与路由 `Message-ID` 回滚等平台差异，无需再复制状态机。
   - 行为开关默认值已收敛到 DingTalk 与 GitHub 共用的磁盘韧性策略（`formatPersistErrorWithCause`、`rollbackOnSettlePersistFailure`、`containRefusalPersistFailure` 默认 `true`；`logFreshStallReset`、`latchRegistrationErrors`、`containTransientOrphanRefusal` 默认 `false`），使 DingTalk 与 GitHub 无需再传行为开关，仅 WeCom 保留显式覆写。
   - 包 barrel 只 re-export 各平台包真实消费的符号；内部批量上限、回执分类器与结构化记录类型保持模块内可见。
-  - 已覆盖全部 5 个已启用 Managed 适配器：`ManagedWecomAdapter`、`ManagedDingtalkAdapter`、`ManagedGithubAdapter`、`ManagedFeishuAdapter`（沿用收敛后的磁盘韧性默认策略并叠加 WeCom 的 `containTransientOrphanRefusal: true` 与 `latchRegistrationErrors: true`，无需新建分平台 CLI 命令文件）以及 `ManagedEmailAdapter`（注册、停摆重臂、出站拉取/发送、孤儿回执重放与共享拒绝/策略分类器；Email 保留基于 IMAP 重建事件的 `submit`/`resubmitPending` 与 `uidValidity` epoch 循环）。
+  - 已覆盖全部 7 个已启用 Managed 适配器：`ManagedWecomAdapter`、`ManagedDingtalkAdapter`、`ManagedGithubAdapter`、`ManagedFeishuAdapter`（沿用收敛后的磁盘韧性默认策略并叠加 WeCom 的 `containTransientOrphanRefusal: true` 与 `latchRegistrationErrors: true`，无需新建分平台 CLI 命令文件）、`ManagedEmailAdapter`（注册、停摆重臂、出站拉取/发送、孤儿回执重放与共享拒绝/策略分类器；Email 保留基于 IMAP 重建事件的 `submit`/`resubmitPending` 与 `uidValidity` epoch 循环）、`ManagedAoneAdapter`（a1 评论轮询、逐 repo 基线/游标持久化、提示词模板元数据、write-once 评论创建与 Legacy `groupPolicy`/`groups` 发送人规则）以及 `ManagedTeamsAdapter`（SDK 认证 webhook 入站仅在落盘后 ACK、`ConversationReference` 回复快照、私聊/群策略分离与经 Microsoft SDK 的分块回复）。
 
 ### Layer 3：统一 CLI 分发入口
 
 - `packages/cli/src/commands/channel/managed-channel-command.ts` 将 `adapterType` 放宽为 `string` 并新增 `createManagedChannelDispatcherCommand`。
 - `packages/cli/src/commands/channel/managed.ts` 暴露 `qwen channel managed <name>`，根据已配置通道的 `channel.config.type` 动态路由至对应适配器规格。
 - 既有分平台命令（`managed-email`、`managed-dingtalk`、`managed-github`、`managed-wecom`）保持完全兼容，并与统一入口共享同一份 spec 对象。
-- 扩展插件通道路由通过 `ChannelPlugin` 上可选的 `createManagedAdapter(context)` 方法暴露（`ManagedChannelAdapterContext` / `ManagedChannelRuntime` 定义在 `@qwen-code/channel-base`）。统一分发器先按解析出的工作区加载已启用的扩展通道插件（`loadChannelsFromExtensions(cwd)`），对内置 spec 未覆盖的通道类型回退调用已加载插件的 `createManagedAdapter`，传入通道名、解析后的工作区 `cwd`、解析后的 `config`、`rawConfig`、平台无关的 `ManagedChannelControlPlane` 与解析后的出口 `proxy`。`aone` 与 `msteams` 已加入 Managed 适配器门控；扩展适配器继续复用 `@qwen-code/channel-base` 的 `ManagedLedgerStore`、`ManagedChannelDriver` 与 `acquireManagedChannelLock`，无需新增 CLI 包依赖或内置命令文件。
+- 扩展插件通道路由通过 `ChannelPlugin` 上可选的 `createManagedAdapter(context)` 方法暴露（`ManagedChannelAdapterContext` / `ManagedChannelRuntime` 定义在 `@qwen-code/channel-base`）。统一分发器先按解析出的工作区加载已启用的扩展通道插件（`loadChannelsFromExtensions(cwd)`），对内置 spec 未覆盖的通道类型回退调用已加载插件的 `createManagedAdapter`，传入通道名、解析后的工作区 `cwd`、解析后的 `config`、`rawConfig`、平台无关的 `ManagedChannelControlPlane` 与解析后的出口 `proxy`。`aone` 与 `msteams` 已加入 Managed 适配器门控，并在各自扩展包内通过 `createManagedAdapter` 提供 Managed 适配器；扩展适配器继续复用 `@qwen-code/channel-base` 的 `ManagedLedgerStore`、`ManagedChannelDriver` 与 `acquireManagedChannelLock`，无需新增 CLI 包依赖或内置命令文件。
 
 ## 约束与不变量
 
@@ -84,5 +86,5 @@ Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编�
 
 ## 后续工作
 
-1. 在把剩余平台（`telegram`、`weixin`、`qqbot`、`msteams`、`gitlab`）接入 `ManagedChannelDriver` 与 `qwen channel managed <name>` 之前，先抽出零 `ChannelBase` 依赖的共享 `<platform>-protocol.ts`。
+1. 在把剩余平台（`telegram`、`weixin`、`qqbot`、`gitlab`）接入 `ManagedChannelDriver` 与 `qwen channel managed <name>` 之前，先抽出零 `ChannelBase` 依赖的共享 `<platform>-protocol.ts`；`generic-webhook` 为纯出站通道，应留在双向 Managed 运行时之外。
 2. 针对单机本地模式 `qwen serve --managed`，评估接入 best-effort `ManagedChannelBridge` 或与 `channel-worker` 监督器融合的方案。

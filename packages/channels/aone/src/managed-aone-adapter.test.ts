@@ -478,8 +478,8 @@ describe('ManagedAoneAdapter', () => {
       await harness.adapter.connect();
       expect(harness.plane.registrations[0]).toMatchObject({
         policy: {
-          senderPolicy: 'allowlist',
-          allowedSenders: ['alice', 'bob', 'mallory'],
+          senderPolicy: 'open',
+          allowedSenders: [],
         },
       });
       // Baseline both repos.
@@ -625,7 +625,63 @@ describe('ManagedAoneAdapter', () => {
       await starSender.adapter.disconnect();
     });
 
-    it('denies everyone when groupPolicy allowlist has an empty top-level allowedUsers list', async () => {
+    it('mirrors groupPolicy allowlist groups regardless of top-level allowedUsers', async () => {
+      const harness = createHarness({
+        raw: rawConfig({
+          groupPolicy: 'allowlist',
+          allowedUsers: ['mallory'],
+          groups: {
+            'test/repo': {
+              senders: 'allowlist',
+              allowedUsers: ['alice'],
+            },
+          },
+        }),
+      });
+      await harness.adapter.connect();
+      expect(harness.plane.registrations[0]).toMatchObject({
+        policy: {
+          senderPolicy: 'allowlist',
+          allowedSenders: ['alice'],
+        },
+      });
+      harness.plane.outbox.push(
+        {
+          deliveryId: 'd-alice',
+          replyContext: {
+            repo: 'test/repo',
+            mrId: 7,
+            senderId: 'alice',
+            commentId: '1',
+          },
+          segments: [{ ordinal: 0, segmentId: 's0', text: 'ok' }],
+        },
+        {
+          deliveryId: 'd-mallory',
+          replyContext: {
+            repo: 'test/repo',
+            mrId: 7,
+            senderId: 'mallory',
+            commentId: '1',
+          },
+          segments: [{ ordinal: 0, segmentId: 's0', text: 'no' }],
+        },
+      );
+      await harness.adapter.tick();
+      expect(harness.createCalls.map((c) => c.body)).toEqual(['ok']);
+      expect(harness.plane.receipts).toEqual(
+        expect.arrayContaining([
+          {
+            deliveryId: 'd-alice',
+            receipt: expect.objectContaining({ outcome: 'accepted' }),
+          },
+          { deliveryId: 'd-mallory', receipt: { outcome: 'rejected' } },
+        ]),
+      );
+      await harness.adapter.disconnect();
+    });
+
+    it('admits open-per-repo group senders with an empty top-level allowedUsers list', async () => {
       const harness = createHarness({
         raw: rawConfig({
           groupPolicy: 'allowlist',
@@ -635,19 +691,22 @@ describe('ManagedAoneAdapter', () => {
       });
       await harness.adapter.connect();
       harness.plane.outbox.push({
-        deliveryId: 'd-empty',
+        deliveryId: 'd-open',
         replyContext: {
           repo: 'test/repo',
           mrId: 7,
           senderId: 'alice',
           commentId: '1',
         },
-        segments: [{ ordinal: 0, segmentId: 's0', text: 'no' }],
+        segments: [{ ordinal: 0, segmentId: 's0', text: 'ok' }],
       });
       await harness.adapter.tick();
-      expect(harness.createCalls).toHaveLength(0);
+      expect(harness.createCalls.map((c) => c.body)).toEqual(['ok']);
       expect(harness.plane.receipts).toEqual([
-        { deliveryId: 'd-empty', receipt: { outcome: 'rejected' } },
+        {
+          deliveryId: 'd-open',
+          receipt: expect.objectContaining({ outcome: 'accepted' }),
+        },
       ]);
       await harness.adapter.disconnect();
     });

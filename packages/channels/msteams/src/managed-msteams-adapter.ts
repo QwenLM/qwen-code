@@ -32,6 +32,7 @@ import type {
   ManagedTeamsState,
 } from './managed-state.js';
 import {
+  isValidTeamsReplyContext,
   splitTeamsText,
   TEAMS_MAX_WEBHOOK_BYTES,
   TeamsDeliveryError,
@@ -292,6 +293,18 @@ export class ManagedTeamsAdapter {
       isRunning: () => this.running,
       persist: () => this.persist(),
       recentLimit: RECENT_LIMIT,
+      isPendingAllowed: (event) => {
+        const replyContext = event.replyContext;
+        if (!isValidTeamsReplyContext(replyContext)) return false;
+        return (
+          this.policyRejectionReason(
+            replyContext.senderId,
+            replyContext.isGroup,
+            event.chatId,
+          ) === undefined
+        );
+      },
+      policyDropReason: 'the current sender or group policy',
       latchRegistrationErrors: true,
       containTransientOrphanRefusal: true,
     });
@@ -312,6 +325,8 @@ export class ManagedTeamsAdapter {
   async connect(): Promise<void> {
     if (this.running || this.releaseLock)
       throw new Error('Managed Microsoft Teams adapter is already connected.');
+    this.ownershipLost = false;
+    this.closingServer = undefined;
     try {
       this.releaseLock = await this.deps.lock(this.store.directory, () => {
         // A reaped stale lock means a second owner won the state directory.
@@ -328,8 +343,6 @@ export class ManagedTeamsAdapter {
         'Microsoft Teams state is owned by another process; managed adapter not started.',
       );
     }
-    this.ownershipLost = false;
-    this.closingServer = undefined;
     try {
       this.state = this.store.load() ?? {
         version: 1,
@@ -513,6 +526,9 @@ export class ManagedTeamsAdapter {
           return 'the sender is not in the group allowedUsers';
         }
       }
+      // Legacy applies privatePolicy/allowedUsers only to personal messages;
+      // group traffic is governed solely by groupPolicy and groups.
+      return undefined;
     }
     if (!isManagedSenderAllowed(this.policy, senderId)) {
       return 'the sender is not allowed by the channel sender policy';

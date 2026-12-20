@@ -727,16 +727,17 @@ describe('ManagedTeamsAdapter inbound policy', () => {
     ).toBe(true);
   });
 
-  it('admits allowlisted group mentions under sender and group rules', async () => {
+  it('admits allowlisted group mentions under sender and group rules without the private policy gate', async () => {
     const groupEvent = makeEvent({
       id: 'group-3',
       conversationType: 'groupChat',
       conversationId: 'group-3',
     });
-    const { adapter, port } = await startHarness({
+    const { adapter, port, plane } = await startHarness({
       events: [groupEvent],
       config: {
         groupPolicy: 'allowlist',
+        allowedUsers: [],
         groups: {
           'msteams:tenant-a:group-3': {
             senders: 'allowlist',
@@ -748,6 +749,8 @@ describe('ManagedTeamsAdapter inbound policy', () => {
     });
     expect((await post(port, { id: 'group-3' })).status).toBe(200);
     expect(readState(adapter).pending).toHaveLength(1);
+    await adapter.tick();
+    expect(plane.admitted).toHaveLength(1);
   });
 
   it('rejects a group sender outside the per-group allowlist', async () => {
@@ -797,13 +800,13 @@ describe('ManagedTeamsAdapter inbound policy', () => {
     ).toBe(true);
   });
 
-  it('keeps the channel sender policy in force for open groups', async () => {
+  it('applies groupPolicy instead of the private allowedUsers list to group messages', async () => {
     const groupEvent = makeEvent({
       id: 'group-5',
       conversationType: 'groupChat',
       conversationId: 'group-5',
     });
-    const { adapter, port, logs } = await startHarness({
+    const { adapter, port, plane, logs } = await startHarness({
       events: [groupEvent],
       config: {
         groupPolicy: 'open',
@@ -812,9 +815,11 @@ describe('ManagedTeamsAdapter inbound policy', () => {
       rawConfig: { groupPolicy: 'open' },
     });
     expect((await post(port, { id: 'group-5' })).status).toBe(200);
-    expect(readState(adapter).pending).toEqual([]);
+    expect(readState(adapter).pending).toHaveLength(1);
+    await adapter.tick();
+    expect(plane.admitted).toHaveLength(1);
     expect(logs.some((line) => line.includes('channel sender policy'))).toBe(
-      true,
+      false,
     );
   });
 
