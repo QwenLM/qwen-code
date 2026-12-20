@@ -275,11 +275,18 @@ test('opens PR right panel on mobile with 0px overflow and closes drawer on Add 
 
   await panel.getByTestId('pr-discussion-add-to-chat-ic-501').click();
   await expect(panel).toBeHidden();
-  await expect(
-    page.locator(
-      '[data-web-shell-composer-editor] .cm-content, [data-web-shell-composer-editor] textarea',
-    ),
-  ).toContainText('PR #21419 — @qwen-code-review-bot');
+  // Touch hosts render a textarea carrying the attribute itself, while desktop
+  // hosts render CodeMirror inside the marked container. Read whichever is
+  // present so this case also holds under a touch device profile.
+  await expect
+    .poll(() =>
+      page
+        .locator('[data-web-shell-composer-editor]:visible')
+        .evaluate((el) =>
+          el instanceof HTMLTextAreaElement ? el.value : (el.textContent ?? ''),
+        ),
+    )
+    .toContain('PR #21419 — @qwen-code-review-bot');
 });
 
 test('opens PR right panel from session header PR entry through the PR dialog', async ({

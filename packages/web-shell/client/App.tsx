@@ -24712,6 +24712,7 @@ export function App({
     setArtifactPanelFullscreen,
     closeArtifactPanel,
     onReturnToEditor: handleReturnToEditor,
+    getComposerText: () => editorRef.current?.getText() ?? '',
   });
   const handleCancelComposerTask = useCancelComposerTask(
     sessionActions,

@@ -113,6 +113,61 @@ function makeOpts(
   return { opts, getTabs: () => tabs };
 }
 
+describe('PR right-panel quote insertion', () => {
+  it('starts the quote on a fresh line only when the draft ends mid-line', () => {
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+    try {
+      const quote = 'PR #42 quote\n\n';
+      const midLine = makeOpts({
+        getComposerText: () => 'Please help me post comments.',
+      });
+      const { result: r1 } = renderHook(() =>
+        usePrPanelIntegration<TestTab>(midLine.opts),
+      );
+      act(() => r1.current.insertChatText?.(quote));
+      expect(midLine.opts.onReturnToEditor).toHaveBeenNthCalledWith(
+        1,
+        `\n${quote}`,
+      );
+
+      const empty = makeOpts({ getComposerText: () => '' });
+      const { result: r2 } = renderHook(() =>
+        usePrPanelIntegration<TestTab>(empty.opts),
+      );
+      act(() => r2.current.insertChatText?.(quote));
+      expect(empty.opts.onReturnToEditor).toHaveBeenNthCalledWith(1, quote);
+
+      const alreadyBroken = makeOpts({ getComposerText: () => 'draft\n' });
+      const { result: r3 } = renderHook(() =>
+        usePrPanelIntegration<TestTab>(alreadyBroken.opts),
+      );
+      act(() => r3.current.insertChatText?.(quote));
+      expect(alreadyBroken.opts.onReturnToEditor).toHaveBeenNthCalledWith(
+        1,
+        quote,
+      );
+
+      // Hosts that do not supply the accessor keep the previous behavior.
+      const noAccessor = makeOpts();
+      const { result: r4 } = renderHook(() =>
+        usePrPanelIntegration<TestTab>(noAccessor.opts),
+      );
+      act(() => r4.current.insertChatText?.(quote));
+      expect(noAccessor.opts.onReturnToEditor).toHaveBeenNthCalledWith(
+        1,
+        quote,
+      );
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
+});
+
 describe('PR right-panel integration, host wiring, and entry points', () => {
   beforeEach(() => {
     mockWorkspaceJsonRequest.mockReset();
