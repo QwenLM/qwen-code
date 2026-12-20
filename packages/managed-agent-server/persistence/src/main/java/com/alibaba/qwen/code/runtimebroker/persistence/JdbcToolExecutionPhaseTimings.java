@@ -5,6 +5,8 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
+import org.springframework.jdbc.datasource.DataSourceUtils;
 
 import javax.sql.DataSource;
 
@@ -198,6 +200,38 @@ final class JdbcToolExecutionPhaseTimings {
         });
     }
 
+    List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsBySession(
+            String tenantId, String harnessSessionId) {
+        if (tenantId == null || tenantId.isBlank()
+                || harnessSessionId == null || harnessSessionId.isBlank()) {
+            return List.of();
+        }
+        return readInTransactionOrStandalone(connection -> {
+            String sql = "SELECT e.execution_call_id, e.harness_session_id, e.turn_id,"
+                    + " e.tool_call_id, e.phase_timings_json, e.traceparent, b.tenant_id"
+                    + " FROM ma_tool_execution e"
+                    + " INNER JOIN ma_runtime_binding b"
+                    + " ON b.binding_id = e.binding_id"
+                    + " AND b.runtime_generation = e.runtime_generation"
+                    + " WHERE b.tenant_id = ? AND e.harness_session_id = ?"
+                    + " ORDER BY e.execution_call_id ASC";
+            List<ToolExecutionPhaseDiagnostics> rows = new ArrayList<>();
+            try (PreparedStatement statement = JdbcRepositorySupport.statement(connection, sql)) {
+                JdbcRepositorySupport.setIdentity(statement, 1, tenantId);
+                JdbcRepositorySupport.setIdentity(statement, 2, harnessSessionId);
+                try (ResultSet result = statement.executeQuery()) {
+                    while (result.next()) {
+                        if (tenantId.equals(result.getString("tenant_id"))
+                                && harnessSessionId.equals(result.getString("harness_session_id"))) {
+                            rows.add(mapDiagnostics(result));
+                        }
+                    }
+                }
+            }
+            return List.copyOf(rows);
+        });
+    }
+
     List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
             String harnessSessionId, Collection<String> toolCallIds) {
         if (harnessSessionId == null || harnessSessionId.isBlank()
@@ -231,6 +265,59 @@ final class JdbcToolExecutionPhaseTimings {
                     try (ResultSet result = statement.executeQuery()) {
                         while (result.next()) {
                             if (harnessSessionId.equals(result.getString("harness_session_id"))
+                                    && seen.contains(result.getString("tool_call_id"))) {
+                                rows.add(mapDiagnostics(result));
+                            }
+                        }
+                    }
+                }
+            }
+            rows.sort(Comparator.comparing(ToolExecutionPhaseDiagnostics::executionCallId));
+            return List.copyOf(rows);
+        });
+    }
+
+    List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
+            String tenantId, String harnessSessionId, Collection<String> toolCallIds) {
+        if (tenantId == null || tenantId.isBlank()
+                || harnessSessionId == null || harnessSessionId.isBlank()
+                || toolCallIds == null || toolCallIds.isEmpty()) {
+            return List.of();
+        }
+        List<String> unique = new ArrayList<>();
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (String toolCallId : toolCallIds) {
+            if (toolCallId != null && !toolCallId.isBlank() && seen.add(toolCallId)) {
+                unique.add(toolCallId);
+            }
+        }
+        if (unique.isEmpty()) {
+            return List.of();
+        }
+        return readInTransactionOrStandalone(connection -> {
+            List<ToolExecutionPhaseDiagnostics> rows = new ArrayList<>();
+            for (int start = 0; start < unique.size(); start += BATCH_SIZE) {
+                List<String> chunk = unique.subList(start, Math.min(start + BATCH_SIZE, unique.size()));
+                String placeholders = String.join(", ", Collections.nCopies(chunk.size(), "?"));
+                String sql = "SELECT e.execution_call_id, e.harness_session_id, e.turn_id,"
+                        + " e.tool_call_id, e.phase_timings_json, e.traceparent, b.tenant_id"
+                        + " FROM ma_tool_execution e"
+                        + " INNER JOIN ma_runtime_binding b"
+                        + " ON b.binding_id = e.binding_id"
+                        + " AND b.runtime_generation = e.runtime_generation"
+                        + " WHERE b.tenant_id = ? AND e.harness_session_id = ?"
+                        + " AND e.tool_call_id IN (" + placeholders + ")"
+                        + " ORDER BY e.execution_call_id ASC";
+                try (PreparedStatement statement = JdbcRepositorySupport.statement(connection, sql)) {
+                    JdbcRepositorySupport.setIdentity(statement, 1, tenantId);
+                    JdbcRepositorySupport.setIdentity(statement, 2, harnessSessionId);
+                    for (int i = 0; i < chunk.size(); i++) {
+                        JdbcRepositorySupport.setIdentity(statement, i + 3, chunk.get(i));
+                    }
+                    try (ResultSet result = statement.executeQuery()) {
+                        while (result.next()) {
+                            if (tenantId.equals(result.getString("tenant_id"))
+                                    && harnessSessionId.equals(result.getString("harness_session_id"))
                                     && seen.contains(result.getString("tool_call_id"))) {
                                 rows.add(mapDiagnostics(result));
                             }
@@ -297,6 +384,25 @@ final class JdbcToolExecutionPhaseTimings {
             return null;
         }
         return null;
+    }
+
+    private <T> T readInTransactionOrStandalone(JdbcRepositorySupport.SqlWork<T> work) {
+        Connection connection;
+        try {
+            connection = DataSourceUtils.getConnection(dataSource);
+        } catch (CannotGetJdbcConnectionException exception) {
+            if (exception.getCause() instanceof SQLException sqlException) {
+                throw JdbcRepositorySupport.failure(sqlException);
+            }
+            throw exception;
+        }
+        try {
+            return work.run(connection);
+        } catch (SQLException exception) {
+            throw JdbcRepositorySupport.failure(exception);
+        } finally {
+            DataSourceUtils.releaseConnection(connection, dataSource);
+        }
     }
 
     private static ToolExecutionPhaseDiagnostics mapDiagnostics(ResultSet result)

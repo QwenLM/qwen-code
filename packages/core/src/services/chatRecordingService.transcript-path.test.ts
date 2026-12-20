@@ -50,6 +50,7 @@ describe('ChatRecordingService.getActiveTranscriptPath', () => {
     projectDir = path.join(root, '.qwen', 'projects', 'test-project');
     sessionId = 'test-session-id';
     storage = {
+      getRuntimeBaseDir: () => path.join(root, '.qwen'),
       getProjectDir: () => projectDir,
       getProjectTempDir: () => path.join(root, '.qwen', 'tmp'),
     };
