@@ -299,6 +299,10 @@ const CLOSED_FINISH_REASONS: ReadonlySet<string> = new Set([
   FinishReason.BLOCKLIST,
   FinishReason.PROHIBITED_CONTENT,
   FinishReason.SPII,
+  FinishReason.IMAGE_SAFETY,
+  FinishReason.IMAGE_RECITATION,
+  FinishReason.IMAGE_PROHIBITED_CONTENT,
+  FinishReason.IMAGE_OTHER,
 ]);
 
 function hasCandidateOutput(response: GenerateContentResponse): boolean {

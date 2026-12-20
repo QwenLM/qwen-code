@@ -247,6 +247,9 @@ function createFinishReasonTracker() {
       }
     },
     reasonFor,
+    get authoredText() {
+      return authoredText;
+    },
     /**
      * A drained round that authored no text leaves the adapter holding the
      * previous round's answer, so it may not classify that answer. Explicit
@@ -3287,9 +3290,13 @@ export async function runNonInteractive(
                 tracksPreview: false,
               },
             );
-            lastDrainReplyTruncated =
+            const notificationTruncated =
               firstOptions.type === SendMessageType.Notification &&
               result.turn?.finishReason === 'MAX_TOKENS';
+            // Silent batches leave the adapter's previous answer in place.
+            if (itemFinish.authoredText || notificationTruncated) {
+              lastDrainReplyTruncated = notificationTruncated;
+            }
             if (
               !hadStructuredSubmission &&
               structuredSubmission !== undefined &&
@@ -3298,7 +3305,7 @@ export async function runNonInteractive(
               structuredSubmissionTruncated = true;
             }
             if (
-              !lastDrainReplyTruncated &&
+              !notificationTruncated &&
               truncationError === undefined &&
               foregroundStopMessage === undefined
             ) {

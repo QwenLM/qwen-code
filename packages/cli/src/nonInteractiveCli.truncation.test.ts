@@ -383,9 +383,15 @@ describe('headless output truncation', () => {
     },
   );
 
-  it.each([OutputFormat.TEXT, OutputFormat.STREAM_JSON])(
-    'preserves the foreground result after a truncated monitor reply in %s',
-    async (format) => {
+  it.each([
+    [OutputFormat.TEXT, undefined],
+    [OutputFormat.STREAM_JSON, undefined],
+    [OutputFormat.TEXT, ''],
+    [OutputFormat.STREAM_JSON, ''],
+    [OutputFormat.STREAM_JSON, 'Complete reply.'],
+  ] as const)(
+    'handles a truncated monitor reply in %s with follow-up %j',
+    async (format, followUp) => {
       (mockConfig.getOutputFormat as Mock).mockReturnValue(format);
       (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
       setupMetricsMock();
@@ -439,6 +445,14 @@ describe('headless output truncation', () => {
           status: 'running',
           eventCount: 1,
         });
+        if (followUp !== undefined) {
+          cb('Next event', notificationXml, {
+            monitorId: 'mon_2',
+            status: 'running',
+            eventCount: 1,
+            todoWorkChainId: 'separate-batch',
+          });
+        }
       });
       mockMonitorRegistry.abortAll.mockImplementation(() => {
         monitorNotificationCallback?.(
@@ -486,6 +500,20 @@ describe('headless output truncation', () => {
             notificationTurn,
           ),
         );
+      if (followUp !== undefined) {
+        const turn = new Turn({} as LlmChat, 'prompt-monitor/automatic/3');
+        turn.finishReason = FinishReason.STOP;
+        const events: ServerLlmStreamEvent[] = [];
+        if (followUp)
+          events.push({ type: LlmEventType.Content, value: followUp });
+        events.push({
+          type: LlmEventType.Finished,
+          value: { reason: FinishReason.STOP, usageMetadata: undefined },
+        });
+        mockLlmClient.sendMessageStream.mockReturnValueOnce(
+          createStreamFromEvents(events, turn),
+        );
+      }
 
       await expect(
         runNonInteractive(
@@ -496,7 +524,9 @@ describe('headless output truncation', () => {
         ),
       ).resolves.toBe(0);
 
-      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(
+        followUp === undefined ? 2 : 3,
+      );
       expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
         2,
         [{ text: notificationXml }],
@@ -541,7 +571,8 @@ describe('headless output truncation', () => {
       expect(envelopes.at(-1)).toMatchObject({
         type: 'result',
         is_error: false,
-        result: 'Monitor launched.',
+        terminal_reason: 'completed',
+        result: followUp || 'Monitor launched.',
       });
     },
   );

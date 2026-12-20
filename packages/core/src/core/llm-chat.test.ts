@@ -16523,7 +16523,14 @@ describe('LlmChat', async () => {
       ).toBe(false);
       expect(hasChunkText(events, 'done')).toBe(true);
     });
-    it.each([FinishReason.STOP, FinishReason.SAFETY])(
+    it.each([
+      FinishReason.STOP,
+      FinishReason.SAFETY,
+      FinishReason.IMAGE_SAFETY,
+      FinishReason.IMAGE_RECITATION,
+      FinishReason.IMAGE_PROHIBITED_CONTENT,
+      FinishReason.IMAGE_OTHER,
+    ])(
       'keeps %s when transport fails after recovery closes',
       async (reason) => {
         serveStreams(
