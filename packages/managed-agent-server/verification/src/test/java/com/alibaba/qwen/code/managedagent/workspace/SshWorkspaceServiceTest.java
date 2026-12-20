@@ -146,6 +146,11 @@ class SshWorkspaceServiceTest {
                 operation = service.get("tenant", "actor", operation.operationId());
             }
             assertThat(operation.status()).isEqualTo("completed");
+            String registrationJson = jdbc.queryForObject(
+                    "SELECT registration_json FROM ma_storage WHERE tenant_id = 'tenant'",
+                    String.class);
+            assertThat(registrationJson).contains("\"platform\":\"darwin\"")
+                    .contains("\"qwenVersion\":\"0.25.1\"");
             String operationId = operation.operationId();
             properties.getRuntimeBroker().getSsh().setEnabled(false);
             assertThat(service.get("tenant", "actor", operation.operationId()).workspaceId()).isEqualTo(operation.workspaceId());

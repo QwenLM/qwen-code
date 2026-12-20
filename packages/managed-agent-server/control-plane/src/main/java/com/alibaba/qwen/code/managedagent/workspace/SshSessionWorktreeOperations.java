@@ -31,10 +31,17 @@ final class SshSessionWorktreeOperations {
     }
 
     Source source(ContextBinding binding, String baseRef) {
+        return source(binding, baseRef, false);
+    }
+
+    Source source(ContextBinding binding, String baseRef, boolean preferRemoteRef) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("cwdRelative", binding.getCwdRelative());
         if (baseRef != null && !baseRef.isBlank()) {
             payload.put("baseRef", baseRef);
+        }
+        if (preferRemoteRef) {
+            payload.put("preferRemoteRef", true);
         }
         Map<String, Object> result = ssh.bootstrapWorktree(binding, "worktree-source", payload);
         String repositoryRelative = requireString(result, "repositoryRelative");

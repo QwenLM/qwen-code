@@ -91,30 +91,40 @@ public class JdbcComputeNodeStore implements ComputeNodeStore {
 
     @Override
     public Record create(Record record) {
-        return transaction.execute(status -> {
-            int port = record.publicationPort() > 0 ? record.publicationPort() : allocatePort();
-            ProtectedSecret encrypted = protect(record.tenantId(), record.nodeId(), record.config());
+        for (int attempt = 0; attempt < 8; attempt++) {
             try {
-                jdbc.update("INSERT INTO ma_runtime_node (tenant_id, node_id, display_name, transport_kind, status,"
-                                + " max_sessions, max_concurrent_turns, publication_port,"
-                                + " connection_config_ciphertext, connection_config_key_id, access_policy_json,"
-                                + " labels_json, last_probe_at, last_probe_json, record_version,"
-                                + " gmt_create, gmt_modified)"
-                                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, "
-                                + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
-                        record.tenantId(), record.nodeId(), record.displayName(), record.transportKind(),
-                        record.status(), record.maxSessions(), record.maxConcurrentTurns(), port,
-                        encrypted.getCiphertext(), encrypted.getKeyId().getBytes(StandardCharsets.UTF_8),
-                        encode(record.allowedActors()),
-                        record.labels().isEmpty() ? null : encode(record.labels()),
-                        record.lastProbeAt(),
-                        record.lastProbe().isEmpty() ? null : encode(record.lastProbe()));
+                return transaction.execute(status -> {
+                    int port = record.publicationPort() > 0 ? record.publicationPort() : allocatePort();
+                    ProtectedSecret encrypted = protect(record.tenantId(), record.nodeId(), record.config());
+                    jdbc.update("INSERT INTO ma_runtime_node (tenant_id, node_id, display_name, transport_kind, status,"
+                                    + " max_sessions, max_concurrent_turns, publication_port,"
+                                    + " connection_config_ciphertext, connection_config_key_id, access_policy_json,"
+                                    + " labels_json, last_probe_at, last_probe_json, record_version,"
+                                    + " gmt_create, gmt_modified)"
+                                    + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, "
+                                    + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
+                            record.tenantId(), record.nodeId(), record.displayName(), record.transportKind(),
+                            record.status(), record.maxSessions(), record.maxConcurrentTurns(), port,
+                            encrypted.getCiphertext(), encrypted.getKeyId().getBytes(StandardCharsets.UTF_8),
+                            encode(record.allowedActors()),
+                            record.labels().isEmpty() ? null : encode(record.labels()),
+                            record.lastProbeAt(),
+                            record.lastProbe().isEmpty() ? null : encode(record.lastProbe()));
+                    return find(record.tenantId(), record.nodeId()).orElseThrow();
+                });
             } catch (DuplicateKeyException duplicate) {
-                throw new ManagedAgentException(409, "runtime_node_conflict",
-                        "A compute node with this identifier already exists.");
+                if (findByNodeId(record.nodeId()).isPresent()) {
+                    throw new ManagedAgentException(409, "runtime_node_conflict",
+                            "A compute node with this identifier already exists.");
+                }
+                if (record.publicationPort() > 0) {
+                    throw new ManagedAgentException(409, "runtime_node_conflict",
+                            "The requested publication port is already in use.");
+                }
             }
-            return find(record.tenantId(), record.nodeId()).orElseThrow();
-        });
+        }
+        throw new ManagedAgentException(409, "runtime_node_ports_exhausted",
+                "No available loopback publication port remains for dynamic SSH nodes.");
     }
 
     @Override
@@ -156,11 +166,13 @@ public class JdbcComputeNodeStore implements ComputeNodeStore {
             long probedAt,
             Map<String, Object> probe) {
         return transaction.execute(tx -> {
-            findLocked(tenantId, nodeId).orElseThrow(() -> notFound(nodeId));
+            Record current = findLocked(tenantId, nodeId).orElseThrow(() -> notFound(nodeId));
+            String nextStatus = STATUS_DRAINING.equals(current.status()) || STATUS_DISABLED.equals(current.status())
+                    ? current.status() : status;
             jdbc.update("UPDATE ma_runtime_node SET status = ?, last_probe_at = ?, last_probe_json = ?,"
                             + " record_version = record_version + 1, gmt_modified = " + ManagedSchemaTime.SQL_NOW
                             + " WHERE tenant_id = ? AND node_id = ?",
-                    status, probedAt, probe == null || probe.isEmpty() ? null : encode(probe),
+                    nextStatus, probedAt, probe == null || probe.isEmpty() ? null : encode(probe),
                     tenantId, nodeId);
             return find(tenantId, nodeId).orElseThrow();
         });

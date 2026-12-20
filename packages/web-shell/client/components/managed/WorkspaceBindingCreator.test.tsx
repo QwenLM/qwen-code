@@ -4191,6 +4191,36 @@ describe('WorkspaceBindingCreator', () => {
     expect(container.textContent).toContain('invalid directory');
   });
 
+  it('accepts a pool-selected member Workspace linked by the create response', async () => {
+    createEmpty.mockResolvedValue({
+      sessionId: 'session-pool',
+      requestedWorkspaceId: 'ws-a',
+      resolvedWorkspaceId: 'ws-member',
+    });
+    getSession.mockResolvedValue({
+      sessionId: 'session-pool',
+      workspace: { workspaceId: 'ws-member', cwdRelative: 'docs' },
+    });
+    await render();
+    await click('Create session');
+    expect(onCreated).toHaveBeenCalledWith('session-pool', 'ws-member');
+  });
+
+  it('rejects a create response that links a different requested Workspace', async () => {
+    createEmpty.mockResolvedValue({
+      sessionId: 'session-pool-bad',
+      requestedWorkspaceId: 'ws-other',
+    });
+    getSession.mockResolvedValue({
+      sessionId: 'session-pool-bad',
+      workspace: { workspaceId: 'ws-member', cwdRelative: '.' },
+    });
+    await render();
+    await click('Create session');
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('another Workspace');
+  });
+
   it('keeps the returned Session ID when binding read-back is invalid', async () => {
     createEmpty.mockResolvedValue({ sessionId: 'session-a' });
     getSession

@@ -258,6 +258,70 @@ async function verifyTarget(
   return { exists: true, gitdir, branch, target: identity };
 }
 
+function cleanBaseRef(baseRef: string): string {
+  return baseRef
+    .replace(/^refs\/remotes\/origin\//, '')
+    .replace(/^origin\//, '')
+    .replace(/^refs\/heads\//, '');
+}
+
+async function resolveSourceCommit(
+  repoTop: string,
+  baseRef: string | undefined,
+  preferRemoteRef: boolean,
+): Promise<string> {
+  if (preferRemoteRef) {
+    if (baseRef) {
+      const candidate = `refs/remotes/origin/${cleanBaseRef(baseRef)}^{commit}`;
+      try {
+        return await runGit(repoTop, ['rev-parse', '--verify', candidate]);
+      } catch {
+        // Fall through to the literal baseRef resolution.
+      }
+    } else {
+      const originHead = await runGit(repoTop, [
+        'symbolic-ref',
+        '--quiet',
+        '--short',
+        'refs/remotes/origin/HEAD',
+      ]).catch(() => '');
+      if (originHead) {
+        try {
+          return await runGit(repoTop, [
+            'rev-parse',
+            '--verify',
+            `${originHead}^{commit}`,
+          ]);
+        } catch {
+          // Fall through to the local branch's remote-tracking ref.
+        }
+      }
+      const current = await runGit(repoTop, [
+        'symbolic-ref',
+        '--quiet',
+        '--short',
+        'HEAD',
+      ]).catch(() => '');
+      if (current) {
+        try {
+          return await runGit(repoTop, [
+            'rev-parse',
+            '--verify',
+            `refs/remotes/origin/${current}^{commit}`,
+          ]);
+        } catch {
+          // Fall through to HEAD.
+        }
+      }
+    }
+  }
+  return runGit(repoTop, [
+    'rev-parse',
+    '--verify',
+    baseRef ? `${baseRef}^{commit}` : 'HEAD^{commit}',
+  ]);
+}
+
 async function computeCleanupBlocker(
   root: string,
   plan: PlanInput,
@@ -286,7 +350,8 @@ async function computeCleanupBlocker(
   const porcelain = await runGit(targetDir, [
     'status',
     '--porcelain=v1',
-    '--untracked-files=normal',
+    '--untracked-files=all',
+    '--ignored=matching',
   ]);
   if (porcelain.length > 0) {
     return 'worktree_dirty';
@@ -343,10 +408,7 @@ export async function executeSshWorktreeOperation(
         );
       }
     }
-    const cleanRef = baseRef
-      ?.replace(/^refs\/remotes\/origin\//, '')
-      .replace(/^origin\//, '')
-      .replace(/^refs\/heads\//, '');
+    const cleanRef = baseRef ? cleanBaseRef(baseRef) : undefined;
     const fetchArgs = cleanRef
       ? [
           'fetch',
@@ -355,10 +417,14 @@ export async function executeSshWorktreeOperation(
         ]
       : ['fetch', '--prune', 'origin'];
     await runGit(repoTop, fetchArgs);
-    const headCommit = await runGit(repoTop, [
-      'rev-parse',
-      cleanRef ? `refs/remotes/origin/${cleanRef}` : 'HEAD',
-    ]).catch(() => runGit(repoTop, ['rev-parse', 'HEAD']));
+    const headCommit = cleanRef
+      ? await runGit(repoTop, [
+          'rev-parse',
+          `refs/remotes/origin/${cleanRef}`,
+        ]).catch(() => runGit(repoTop, ['rev-parse', 'HEAD']))
+      : await resolveSourceCommit(repoTop, undefined, true).catch(() =>
+          runGit(repoTop, ['rev-parse', 'HEAD']),
+        );
     return { fetched: true, headCommit };
   }
 
@@ -397,10 +463,10 @@ export async function executeSshWorktreeOperation(
     const commonRaw = await runGit(repoTop, ['rev-parse', '--git-common-dir']);
     const commonDir = await fs.realpath(path.resolve(repoTop, commonRaw));
     const commonIdentity = await statDeviceInode(commonDir);
-    const refSpec = baseRef ? `${baseRef}^{commit}` : 'HEAD^{commit}';
+    const preferRemoteRef = request['preferRemoteRef'] === true;
     let commit: string;
     try {
-      commit = await runGit(repoTop, ['rev-parse', '--verify', refSpec]);
+      commit = await resolveSourceCommit(repoTop, baseRef, preferRemoteRef);
     } catch {
       throw new SshWorktreeError(
         baseRef ? 'worktree_base_ref_not_found' : 'worktree_unborn_head',

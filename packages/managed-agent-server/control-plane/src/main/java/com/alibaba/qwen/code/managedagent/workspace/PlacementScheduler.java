@@ -61,6 +61,13 @@ public class PlacementScheduler {
             String repoUrl,
             Integer priorityWeight) { }
 
+    public record WorktreePlacement(
+            WorkspaceSelection selection,
+            String poolWorkspaceId,
+            String nodeId,
+            int maxSessions,
+            int maxTurns) { }
+
     private final WorkspacePoolStore poolStore;
     private final ComputeNodeStore nodeStore;
     private final ManagedWorkspaceRegistry workspaces;
@@ -111,8 +118,8 @@ public class PlacementScheduler {
     }
 
     public Member bindMember(String tenantId, String actorId, BindCommand command) {
-        requireReadableWorkspace(tenantId, actorId, command.poolWorkspaceId());
-        requireReadableWorkspace(tenantId, actorId, command.memberWorkspaceId());
+        requireWritableWorkspace(tenantId, actorId, command.poolWorkspaceId());
+        requireWritableWorkspace(tenantId, actorId, command.memberWorkspaceId());
         String nodeId = requireCleanId(command.nodeId(), "nodeId");
         if (!WorkspacePoolStore.LOCAL_NODE_ID.equals(nodeId)) {
             Optional<ComputeNodeStore.Record> dynamicNode = nodeStore == null
@@ -127,18 +134,12 @@ public class PlacementScheduler {
                     throw new ManagedAgentException(409, "runtime_node_disabled",
                             "Runtime node is disabled.");
                 }
+            } else if (ssh != null && ssh.hasNode(nodeId)) {
+                throw new ManagedAgentException(409, "runtime_node_unsupported",
+                        "Static YAML compute nodes cannot be bound to a workspace pool.");
             } else {
-                SshWorkspaceService service = ssh;
-                if (service == null || !service.hasNode(nodeId)) {
-                    throw new ManagedAgentException(404, "runtime_node_not_found",
-                            "Compute node was not found: " + nodeId);
-                }
-                boolean permitted = service.list(tenantId, actorId).data().stream()
-                        .anyMatch(item -> nodeId.equals(item.nodeId()));
-                if (!permitted) {
-                    throw new ManagedAgentException(403, "runtime_node_forbidden",
-                            "Runtime node is unavailable.");
-                }
+                throw new ManagedAgentException(404, "runtime_node_not_found",
+                        "Compute node was not found: " + nodeId);
             }
         }
         String workspaceNodeId = workspaces.workspaceNodeId(tenantId, command.memberWorkspaceId());
@@ -171,7 +172,7 @@ public class PlacementScheduler {
     }
 
     public void unbindMember(String tenantId, String actorId, String poolWorkspaceId, String nodeId) {
-        requireReadableWorkspace(tenantId, actorId, poolWorkspaceId);
+        requireWritableWorkspace(tenantId, actorId, poolWorkspaceId);
         poolStore.unbind(tenantId, poolWorkspaceId, requireCleanId(nodeId, "nodeId"));
     }
 
@@ -223,19 +224,55 @@ public class PlacementScheduler {
             String actorId,
             WorkspaceSelection selection,
             String baseRef) {
+        return placeForWorktree(tenantId, actorId, selection, baseRef).selection();
+    }
+
+    public WorktreePlacement placeForWorktree(
+            String tenantId,
+            String actorId,
+            WorkspaceSelection selection,
+            String baseRef) {
         if (selection == null) {
-            return null;
+            return new WorktreePlacement(null, null, null, 0, 0);
         }
+        refreshUnreadyMirrors(tenantId, actorId, selection.workspaceId(), baseRef);
         Optional<PlacementDecision> decision = select(tenantId, actorId, selection.workspaceId());
         if (decision.isEmpty()) {
-            return selection;
+            return new WorktreePlacement(selection, null, null, 0, 0);
         }
         PlacementDecision chosen = decision.get();
         Member member = poolStore.find(tenantId, selection.workspaceId(), chosen.selectedNodeId()).orElse(null);
         if (member != null) {
             refreshMirrorIfStale(tenantId, actorId, member, baseRef);
         }
-        return new WorkspaceSelection(chosen.selectedWorkspaceId(), selection.cwdRelative());
+        CandidateEvaluation selected = chosen.candidates().stream()
+                .filter(eval -> chosen.selectedNodeId().equals(eval.nodeId())
+                        && chosen.selectedWorkspaceId().equals(eval.memberWorkspaceId()))
+                .findFirst().orElse(null);
+        return new WorktreePlacement(
+                new WorkspaceSelection(chosen.selectedWorkspaceId(), selection.cwdRelative()),
+                selection.workspaceId(),
+                chosen.selectedNodeId(),
+                selected == null ? 0 : selected.maxSessions(),
+                selected == null ? 0 : selected.maxConcurrentTurns());
+    }
+
+    private void refreshUnreadyMirrors(String tenantId, String actorId, String poolWorkspaceId, String baseRef) {
+        List<Member> members = poolStore.list(tenantId, poolWorkspaceId);
+        for (Member member : members) {
+            if (WorkspacePoolStore.MIRROR_READY.equals(member.mirrorState())) {
+                continue;
+            }
+            if (member.repoUrl() == null || member.repoUrl().isBlank()
+                    || WorkspacePoolStore.LOCAL_NODE_ID.equals(member.nodeId())) {
+                continue;
+            }
+            try {
+                refreshMirrorIfStale(tenantId, actorId, member, baseRef);
+            } catch (ManagedAgentException ignored) {
+                // A failed refresh leaves that member ineligible; other members may still serve.
+            }
+        }
     }
 
     void refreshMirrorIfStale(String tenantId, String actorId, Member member, String baseRef) {
@@ -273,7 +310,7 @@ public class PlacementScheduler {
         } catch (RuntimeException failure) {
             String code = failure instanceof ManagedAgentException mae ? mae.getCode() : "mirror_fetch_failed";
             poolStore.recordFetch(tenantId, member.poolWorkspaceId(), member.nodeId(),
-                    WorkspacePoolStore.MIRROR_SYNC_FAILED, null, code);
+                    WorkspacePoolStore.MIRROR_SYNC_FAILED, clock.millis(), code);
             throw new ManagedAgentException(503, code,
                     "Failed to refresh Git mirror on compute node " + member.nodeId() + ".");
         }
@@ -287,6 +324,10 @@ public class PlacementScheduler {
             Map<String, ComputeNodeStore.Record> dynamicNodes,
             int maxWeight) {
         NodeLoad load = loadByNode.getOrDefault(member.nodeId(), new NodeLoad(member.nodeId(), 0, 0));
+        String memberNode = workspaces.workspaceNodeId(tenantId, member.memberWorkspaceId());
+        if (!member.nodeId().equals(memberNode)) {
+            return ineligible(member, load, 0, 0, "workspace_node_mismatch");
+        }
         if (!WorkspacePoolStore.MIRROR_READY.equals(member.mirrorState())) {
             return ineligible(member, load, 0, 0, "mirror_" + member.mirrorState().toLowerCase());
         }
@@ -362,6 +403,14 @@ public class PlacementScheduler {
         }
         if (workspaces.findReadable(tenantId, actorId, workspaceId) == null) {
             throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
+        }
+    }
+
+    private void requireWritableWorkspace(String tenantId, String actorId, String workspaceId) {
+        requireReadableWorkspace(tenantId, actorId, workspaceId);
+        if (!workspaces.accessOf(tenantId, actorId, workspaceId).canCreate()) {
+            throw new ManagedAgentException(403, "workspace_forbidden",
+                    "Workspace cannot be modified.");
         }
     }
 

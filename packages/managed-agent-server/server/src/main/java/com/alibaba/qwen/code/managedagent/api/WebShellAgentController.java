@@ -389,6 +389,7 @@ public class WebShellAgentController {
         return new WebShellAdmission(admission.sessionId(),
                 admission.turnId(), admission.status(),
                 admission.replayed(), admission.operationId(),
-                admission.admissionStage(), admission.deliveryState());
+                admission.admissionStage(), admission.deliveryState(),
+                admission.requestedWorkspaceId(), admission.resolvedWorkspaceId());
     }
 }

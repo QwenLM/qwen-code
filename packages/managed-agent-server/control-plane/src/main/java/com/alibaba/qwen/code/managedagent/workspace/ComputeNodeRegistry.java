@@ -180,19 +180,29 @@ public final class ComputeNodeRegistry {
                 ? null : command.qwenVersion().trim();
         Map<String, String> labels = validateLabels(command.labels());
 
-        SshRuntimeNode probeTarget = new SshRuntimeNode(
-                nodeId, displayName, sshHost, nodeExecutable, qwenEntry, stateDirectory,
-                allowedRoots, publicationPort > 0 ? publicationPort : 41300);
-        Map<String, Object> telemetry = runNodeProbe(probeTarget, pinnedVersion, connections);
-        long probedAt = clock.millis();
-
         ComputeNodeStore.TransportConfig config = new ComputeNodeStore.TransportConfig(
                 sshHost, nodeExecutable, qwenEntry, stateDirectory, allowedRoots, pinnedVersion);
         ComputeNodeStore.Record created = store.create(new ComputeNodeStore.Record(
-                tenantId, nodeId, displayName, ComputeNodeStore.TRANSPORT_SSH, ComputeNodeStore.STATUS_ONLINE,
+                tenantId, nodeId, displayName, ComputeNodeStore.TRANSPORT_SSH, ComputeNodeStore.STATUS_OFFLINE,
                 maxSessions, maxTurns, publicationPort, config, List.of(actorId), labels,
-                probedAt, telemetry, 1));
-        return toSummary(created);
+                null, Map.of(), 1));
+        try {
+            Map<String, Object> telemetry = runNodeProbe(
+                    new DynamicSshNode(created).runtimeNode(), pinnedVersion, connections);
+            long probedAt = clock.millis();
+            created = store.recordProbe(tenantId, nodeId, ComputeNodeStore.STATUS_ONLINE, probedAt, telemetry);
+            return toSummary(created);
+        } catch (RuntimeException failure) {
+            try {
+                store.delete(tenantId, nodeId);
+            } catch (RuntimeException ignored) {
+                // The reservation row is best-effort cleaned; probe failure wins.
+            }
+            if (connections != null) {
+                connections.evictNode(nodeId);
+            }
+            throw failure;
+        }
     }
 
     public SshWorkspaceService.NodeSummary update(

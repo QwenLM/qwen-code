@@ -1864,6 +1864,7 @@ CREATE TABLE ma_runtime_node (
     gmt_create BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Last update time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_runtime_node_business_key UNIQUE (node_id),
+    CONSTRAINT uk_ma_runtime_node_publication_port UNIQUE (publication_port),
     CONSTRAINT ck_ma_runtime_node_transport CHECK ((CASE transport_kind WHEN 'SSH' THEN 3 ELSE -1 END = CHAR_LENGTH(transport_kind))),
     CONSTRAINT ck_ma_runtime_node_status CHECK ((CASE status WHEN 'ONLINE' THEN 6 WHEN 'DRAINING' THEN 8 WHEN 'OFFLINE' THEN 7 WHEN 'DISABLED' THEN 8 ELSE -1 END = CHAR_LENGTH(status))),
     CONSTRAINT ck_ma_runtime_node_limits CHECK (max_sessions >= 1 AND max_concurrent_turns >= 1 AND publication_port >= 1 AND publication_port <= 65535),

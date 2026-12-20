@@ -214,6 +214,29 @@ class SshSessionWorktreeTest {
     }
 
     @Test
+    void registersDynamicWorkspacePlatformAndVersionSoWorktreeOptionsWork() throws Exception {
+        var operation = sshService.create(TENANT, ACTOR, "build-01", "/data/work/repo2", "Remote Repo 2", "reg-key-1");
+        long until = System.nanoTime() + java.time.Duration.ofSeconds(5).toNanos();
+        while (!"completed".equals(operation.status()) && System.nanoTime() < until) {
+            Thread.sleep(10);
+            operation = sshService.get(TENANT, ACTOR, operation.operationId());
+        }
+        assertThat(operation.status()).withFailMessage("failureCode=" + operation.failureCode()).isEqualTo("completed");
+        String storageId = jdbc.queryForObject(
+                "SELECT storage_id FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ?",
+                String.class, TENANT, operation.workspaceId());
+        String registrationJson = jdbc.queryForObject(
+                "SELECT registration_json FROM ma_storage WHERE tenant_id = ? AND storage_id = ?",
+                String.class, TENANT, storageId);
+        assertThat(registrationJson).contains("\"platform\":\"linux\"")
+                .contains("\"qwenVersion\":\"0.30.6\"");
+        var options = worktreeService.options(TENANT, ACTOR,
+                new WorkspaceSelection(operation.workspaceId(), "."), null);
+        assertThat(options.supported()).isTrue();
+        assertThat(options.reason()).isNull();
+    }
+
+    @Test
     void bootstrapWorktreeProtocolFieldsCannotBeOverriddenByPayload() {
         var binding = new ContextBinding(TENANT, WORKSPACE_ID, 1, STORAGE_ID, ".", "cfg", 1);
         sshService.bootstrapWorktree(binding, "worktree-verify", Map.of(
@@ -232,6 +255,7 @@ class SshSessionWorktreeTest {
 
     private static final class FakeSshConnections implements SshConnections {
         final List<String> operations = new ArrayList<>();
+        final Map<String, Object> registeredMarkers = new LinkedHashMap<>();
         Map<String, Object> lastRequest;
         String cleanupBlocker;
 
@@ -246,6 +270,37 @@ class SshSessionWorktreeTest {
                         "nodeVersion", "v22.14.0",
                         "qwenVersion", "0.30.6",
                         "cpuCount", 16);
+                case "probe" -> {
+                    String probeRoot = String.valueOf(request.get("root"));
+                    Map<String, Object> probeResult = new LinkedHashMap<>();
+                    probeResult.put("platform", "linux");
+                    probeResult.put("nodeVersion", "v22.14.0");
+                    probeResult.put("qwenVersion", "0.30.6");
+                    probeResult.put("identity", Map.of(
+                            "root", probeRoot,
+                            "hostId", "host-build-01",
+                            "device", "100",
+                            "inode", probeRoot.endsWith("repo2") ? "201" : "200",
+                            "birthTime", "0"));
+                    Object registered = registeredMarkers.get(probeRoot);
+                    if (registered != null) {
+                        probeResult.put("marker", registered);
+                    }
+                    yield probeResult;
+                }
+                case "register-storage" -> {
+                    if (request.get("marker") instanceof Map<?, ?> marker) {
+                        @SuppressWarnings("unchecked")
+                        var typed = (Map<String, Object>) marker;
+                        Object root = ((Map<?, ?>) request.get("identity")).get("root");
+                        if (root != null) {
+                            registeredMarkers.put(String.valueOf(root), typed);
+                        }
+                    }
+                    yield Map.of(
+                            "identity", request.get("identity"),
+                            "marker", request.get("marker"));
+                }
                 case "worktree-current-branch" -> Map.of("branch", "main");
                 case "worktree-source" -> Map.of(
                         "repositoryRelative", ".",

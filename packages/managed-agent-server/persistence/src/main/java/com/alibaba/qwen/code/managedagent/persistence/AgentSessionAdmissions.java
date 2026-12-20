@@ -22,6 +22,7 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -59,6 +60,7 @@ final class AgentSessionAdmissions {
     private final List<? extends ManagedAgentSettings.RuntimeBroker.WorkspaceMount> workspaceMounts;
     private final WorkspaceCreationRoots createdRoots;
     private final ChildSessionAdmissions childSessionAdmissions;
+    private final PlacementAdmissionGuard placementGuard;
 
     AgentSessionAdmissions(AgentEventJournal eventJournal,
             AgentSessionCommands sessionCommands,
@@ -80,7 +82,8 @@ final class AgentSessionAdmissions {
             boolean workspaceChildAgentsEnabled,
             boolean managedExtensionExecutionEnabled,
             List<? extends ManagedAgentSettings.RuntimeBroker.WorkspaceMount> workspaceMounts,
-            WorkspaceCreationRoots createdRoots, ManagedSessionModelConfigs modelConfigs, boolean privateRootEnabled) {
+            WorkspaceCreationRoots createdRoots, ManagedSessionModelConfigs modelConfigs, boolean privateRootEnabled,
+            ObjectMapper json) {
         this.eventJournal = eventJournal;
         this.sessionCommands = sessionCommands;
         this.sessionPolicies = sessionPolicies;
@@ -104,6 +107,7 @@ final class AgentSessionAdmissions {
         this.managedExtensionExecutionEnabled = managedExtensionExecutionEnabled;
         this.workspaceMounts = workspaceMounts;
         this.createdRoots = createdRoots;
+        this.placementGuard = new PlacementAdmissionGuard(jdbc, json);
         this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock,
                 storeRows, eventJournal, sessionCommands, configRecords,
                 modelConfigs, creationSkills, definitions, extensionPackages, workspaceFilesEnabled, workspaces);
@@ -169,21 +173,8 @@ final class AgentSessionAdmissions {
     // storage needs the full extension-execution configuration.
     String creationToolProfile(String tenantId, String actorId,
             String agentId, String requestedRevision, String workspaceId) {
-        AgentSessionPolicies.AgentPin pin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision, true);
-        if (!WorkspaceToolProfiles.isPublicShell(pin.toolProfile())
-                && !WorkspaceToolProfiles.MCP.equals(pin.toolProfile())) {
-            return pin.toolProfile();
-        }
-        ResolvedBinding workspace = workspaces.resolveForCreation(
-                tenantId, actorId, new WorkspaceSelection(workspaceId, "."));
-        boolean external = workspaces.isExternal(workspace.binding());
-        if (external) {
-            return ExternalWorkspaceSessionPolicies.externalProfileAllowedOrRefuse(
-                    workspaces, workspace.binding(), WorkspaceToolProfiles.SHELL)
-                    ? pin.toolProfile() : null;
-        }
-        return selectsPrivateRoot(external, sessionPolicies.isSshWorkspace(workspace.binding()))
-                ? WorkspaceToolProfiles.CONFINED_SHELL : pin.toolProfile();
+        return CreationToolProfile.resolve(sessionPolicies, workspaces, privateRootEnabled,
+                tenantId, actorId, agentId, requestedRevision, workspaceId);
     }
 
     private boolean selectsPrivateRoot(boolean external, boolean sshWorkspace) {
@@ -306,6 +297,10 @@ final class AgentSessionAdmissions {
         var effectiveSkills = injectedCatalog != null ? injectedCatalog : AgentDefinitionExtensions.sessionSkills(merged, packageSkills);
         if (worktree != null && sessionWorktrees == null) {
             throw new ManagedAgentException(409, "worktree_unavailable", "Session worktrees are unavailable.");
+        }
+        if (worktree != null && worktree.placementNodeId() != null) {
+            placementGuard.reserve(tenantId, worktree, workspace.binding().getWorkspaceId(),
+                    workspaces.workspaceNodeId(tenantId, workspace.binding().getWorkspaceId()));
         }
         ResolvedBinding target = worktree == null ? workspace : worktree.target(workspace);
         Admission admission = insertSession(tenantId, "CREATE_SESSION", idempotencyKey,

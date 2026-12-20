@@ -379,8 +379,10 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
             marker.put("tenantId", tenant);
             marker.put("storageId", intent.storageId());
             marker.put("registrationId", intent.registrationId());
-            Map<String, Object> registration = Map.of("nodeId", intent.nodeId(), "identity", identity, "marker", marker,
-                    "qwenVersion", node.qwenVersion());
+            String reportedVersion = result.get("qwenVersion") instanceof String version ? version : "";
+            String platform = result.get("platform") instanceof String value ? value : "";
+            Map<String, Object> registration = Map.of("nodeId", intent.nodeId(), "platform", platform,
+                    "identity", identity, "marker", marker, "qwenVersion", reportedVersion);
             if ((!intent.registration().isEmpty() && !intent.registration().equals(registration))
                     || (result.get("marker") != null && !marker.equals(result.get("marker")))) {
                 throw unavailable();

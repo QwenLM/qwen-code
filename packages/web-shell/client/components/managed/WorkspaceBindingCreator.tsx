@@ -109,6 +109,7 @@ interface PendingCreation {
   clientId: string;
   idempotencyKey: string;
   sessionId?: string;
+  resolvedWorkspaceId?: string;
   approvalMode?: ManagedApprovalMode;
   planMode?: boolean;
   skills?: ManagedSessionSkill[];
@@ -203,7 +204,11 @@ function readPending(
             (typeof worktree.baseRef !== 'string' ||
               !worktree.baseRef.trim())))) ||
       !isManagedInput(input) ||
-      (item['sessionId'] !== undefined && typeof item['sessionId'] !== 'string')
+      (item['sessionId'] !== undefined &&
+        typeof item['sessionId'] !== 'string') ||
+      (item['resolvedWorkspaceId'] !== undefined &&
+        (typeof item['resolvedWorkspaceId'] !== 'string' ||
+          !item['resolvedWorkspaceId'].trim()))
     )
       return undefined;
     return value as PendingCreation;
@@ -999,7 +1004,22 @@ export function WorkspaceBindingCreator({
             )
           : await binding.createEmpty(request, command);
         if (abort.signal.aborted) return;
-        attempt = { ...attempt, sessionId: admitted.sessionId };
+        if (
+          admitted.requestedWorkspaceId !== undefined &&
+          admitted.requestedWorkspaceId !== null &&
+          admitted.requestedWorkspaceId !== attempt.workspaceId
+        )
+          throw new Error('Create response is linked to another Workspace');
+        const resolvedWorkspaceId =
+          typeof admitted.resolvedWorkspaceId === 'string' &&
+          admitted.resolvedWorkspaceId.trim().length > 0
+            ? admitted.resolvedWorkspaceId
+            : undefined;
+        attempt = {
+          ...attempt,
+          sessionId: admitted.sessionId,
+          ...(resolvedWorkspaceId === undefined ? {} : { resolvedWorkspaceId }),
+        };
         await updatePending(attempt);
         if (abort.signal.aborted) return;
       }
@@ -1011,6 +1031,8 @@ export function WorkspaceBindingCreator({
         signal: abort.signal,
       });
       if (abort.signal.aborted) return;
+      const expectedWorkspaceId =
+        attempt.resolvedWorkspaceId ?? attempt.workspaceId;
       if (
         session.sessionId !== createdSessionId ||
         (attempt.modelId !== undefined &&
@@ -1020,13 +1042,13 @@ export function WorkspaceBindingCreator({
         ((modelPresets.length > 0 || session.agentId !== undefined) &&
           session.agentId !== attempt.agentId) ||
         !session.workspace ||
-        session.workspace.workspaceId !== attempt.workspaceId ||
+        session.workspace.workspaceId !== expectedWorkspaceId ||
         typeof session.workspace.cwdRelative !== 'string' ||
         !session.workspace.cwdRelative ||
         (attempt.worktree &&
           (!session.worktree ||
             session.worktree.sessionId !== createdSessionId ||
-            session.worktree.workspaceId !== attempt.workspaceId ||
+            session.worktree.workspaceId !== expectedWorkspaceId ||
             session.worktree.cwdRelative !== session.workspace.cwdRelative))
       ) {
         throw new Error(

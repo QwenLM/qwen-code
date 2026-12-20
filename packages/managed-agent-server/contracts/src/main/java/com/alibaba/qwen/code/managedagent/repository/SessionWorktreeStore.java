@@ -19,7 +19,19 @@ public interface SessionWorktreeStore {
             String sourceCwdRelative, String contextConfigRef, long contextRevision, String root, String rootIdentity,
             String repositoryRelative, String sourceOffset, String commonDirectory, String commonIdentity,
             String baseRef, String baseCommit, String worktreeId, String worktreeRoot, String cwdRelative, String branch,
-            String storageIdentity, String sshNodeId) {
+            String storageIdentity, String sshNodeId, String poolWorkspaceId, String placementNodeId,
+            int placementMaxSessions, int placementMaxTurns) {
+        public Plan(String tenantId, String workspaceId, long workspaceGeneration, String storageId,
+                String sourceCwdRelative, String contextConfigRef, long contextRevision, String root, String rootIdentity,
+                String repositoryRelative, String sourceOffset, String commonDirectory, String commonIdentity,
+                String baseRef, String baseCommit, String worktreeId, String worktreeRoot, String cwdRelative, String branch,
+                String storageIdentity, String sshNodeId) {
+            this(tenantId, workspaceId, workspaceGeneration, storageId, sourceCwdRelative, contextConfigRef, contextRevision,
+                    root, rootIdentity, repositoryRelative, sourceOffset, commonDirectory, commonIdentity, baseRef,
+                    baseCommit, worktreeId, worktreeRoot, cwdRelative, branch, storageIdentity, sshNodeId,
+                    null, null, 0, 0);
+        }
+
         public Plan(String tenantId, String workspaceId, long workspaceGeneration, String storageId,
                 String sourceCwdRelative, String contextConfigRef, long contextRevision, String root, String rootIdentity,
                 String repositoryRelative, String sourceOffset, String commonDirectory, String commonIdentity,

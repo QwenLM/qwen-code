@@ -153,9 +153,19 @@ public class SessionWorktreeService {
         if (!enabled()) {
             throw SessionWorktreeOperations.error("worktree_unsupported", "Session worktrees require a supported local Runtime.");
         }
-        WorkspaceSelection effective = placement != null && selection != null
-                ? placement.resolveForWorktree(tenant, actor, selection, request.baseRef())
-                : selection;
+        WorkspaceSelection effective = selection;
+        String poolWorkspaceId = null;
+        String placementNodeId = null;
+        int placementMaxSessions = 0;
+        int placementMaxTurns = 0;
+        if (placement != null && selection != null) {
+            var placed = placement.placeForWorktree(tenant, actor, selection, request.baseRef());
+            effective = placed.selection();
+            poolWorkspaceId = placed.poolWorkspaceId();
+            placementNodeId = placed.nodeId();
+            placementMaxSessions = placed.maxSessions();
+            placementMaxTurns = placed.maxTurns();
+        }
         var source = store.source(tenant, actor, effective);
         try {
             var binding = source.resolved().binding();
@@ -166,7 +176,7 @@ public class SessionWorktreeService {
                     throw SessionWorktreeOperations.error("worktree_unsupported",
                             "Session worktrees require a supported SSH Runtime.");
                 }
-                located = sshWorktrees().source(binding, request.baseRef());
+                located = sshWorktrees().source(binding, request.baseRef(), poolWorkspaceId != null);
                 rootIdentity = source.rootIdentity();
             } else {
                 if (!localEnabled()) {
@@ -183,7 +193,8 @@ public class SessionWorktreeService {
                     binding.getCwdRelative(), binding.getContextConfigRef(), binding.getContextRevision(), source.root().toString(),
                     rootIdentity, located.repositoryRelative(), located.offset(), located.commonDirectory(),
                     located.commonIdentity(), request.baseRef(), located.commit(), id, target, cwd, "worktree-managed-" + id,
-                    source.storageIdentity(), source.sshNodeId());
+                    source.storageIdentity(), source.sshNodeId(), poolWorkspaceId, placementNodeId,
+                    placementMaxSessions, placementMaxTurns);
         } catch (ChildWorkspaceException exception) {
             throw SessionWorktreeOperations.error("worktree_layout_unsupported", exception.getMessage());
         }

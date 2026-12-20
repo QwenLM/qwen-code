@@ -198,6 +198,49 @@ class ComputeNodeRegistryTest {
     }
 
     @Test
+    void reservesProbePortBeforePersistingAndCleansUpFailedRegistration() {
+        var first = service.registerNode(TENANT, ACTOR, registerCommand("port-01", "Port 01"));
+        var second = service.registerNode(TENANT, ACTOR, registerCommand("port-02", "Port 02"));
+        int firstPort = nodeStore.find(TENANT, "port-01").orElseThrow().publicationPort();
+        int secondPort = nodeStore.find(TENANT, "port-02").orElseThrow().publicationPort();
+        assertThat(secondPort).isGreaterThan(firstPort);
+        assertThat(connections.probePorts).containsExactly(firstPort, secondPort);
+
+        connections.nodeVersion = "v20.11.0";
+        assertThatThrownBy(() -> service.registerNode(TENANT, ACTOR, registerCommand("port-fail", "Port Fail")))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(error -> ((ManagedAgentException) error).getCode())
+                .isEqualTo("ssh_runtime_node_version_unsupported");
+        assertThat(nodeStore.find(TENANT, "port-fail")).isEmpty();
+        assertThat(connections.evicted).contains("port-fail");
+        connections.nodeVersion = "v22.14.0";
+        service.registerNode(TENANT, ACTOR, registerCommand("port-03", "Port 03"));
+        int thirdPort = nodeStore.find(TENANT, "port-03").orElseThrow().publicationPort();
+        assertThat(thirdPort).isGreaterThan(secondPort);
+        assertThat(nodeStore.find(TENANT, "port-03").orElseThrow().publicationPort())
+                .isEqualTo(connections.probePorts.getLast());
+        assertThat(firstPort).isNotEqualTo(secondPort);
+    }
+
+    @Test
+    void recordProbePreservesOperatorDrainOrDisableSetDuringProbe() {
+        service.registerNode(TENANT, ACTOR, registerCommand("race-drain", "Race Drain"));
+        service.registerNode(TENANT, ACTOR, registerCommand("race-disable", "Race Disable"));
+        connections.onProbe.set(() -> service.updateNode(TENANT, ACTOR,
+                new ComputeNodeRegistry.UpdateCommand(
+                        "race-drain", null, ComputeNodeStore.STATUS_DRAINING, null, null, null, null)));
+        var drained = service.probeNode(TENANT, ACTOR, "race-drain");
+        assertThat(drained.status()).isEqualTo(ComputeNodeStore.STATUS_DRAINING);
+        connections.onProbe.set(() -> service.updateNode(TENANT, ACTOR,
+                new ComputeNodeRegistry.UpdateCommand(
+                        "race-disable", null, ComputeNodeStore.STATUS_DISABLED, null, null, null, null)));
+        connections.probeFailure.set(new RuntimeBrokerException(503, "ssh_unreachable", "unreachable", true));
+        var disabled = service.probeNode(TENANT, ACTOR, "race-disable");
+        assertThat(disabled.status()).isEqualTo(ComputeNodeStore.STATUS_DISABLED);
+        assertThat(disabled.telemetry()).containsEntry("errorCode", "ssh_unreachable");
+    }
+
+    @Test
     void rejectsNodeIdAlreadyRegisteredInAnotherTenant() {
         service.registerNode(TENANT, ACTOR, registerCommand("shared-01", "Build A"));
         assertThatThrownBy(() -> service.registerNode("tenant-other", "actor-other",
@@ -218,9 +261,18 @@ class ComputeNodeRegistryTest {
         final List<String> evicted = new ArrayList<>();
         final AtomicReference<RuntimeException> probeFailure = new AtomicReference<>();
         String nodeVersion = "v22.14.0";
+        final List<Integer> probePorts = new ArrayList<>();
+        final AtomicReference<Runnable> onProbe = new AtomicReference<>();
 
         @Override
         public Map<String, Object> bootstrap(SshRuntimeNode node, Map<String, Object> request) {
+            if ("node-probe".equals(request.get("operation"))) {
+                probePorts.add(node.publicationPort());
+                Runnable callback = onProbe.getAndSet(null);
+                if (callback != null) {
+                    callback.run();
+                }
+            }
             if (probeFailure.get() != null) {
                 throw probeFailure.get();
             }

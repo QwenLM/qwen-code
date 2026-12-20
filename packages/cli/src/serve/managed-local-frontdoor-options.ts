@@ -732,6 +732,12 @@ export function buildManagedLocalServeOptionsFromArgv(
       hostname: argv.hostname,
       managedOnly: true,
       approvalMode,
+      ...(argv['managed-remote-nodes'] !== undefined
+        ? { remoteNodes: Boolean(argv['managed-remote-nodes']) }
+        : {}),
+      ...(argv['managed-harness-workers'] !== undefined
+        ? { harnessWorkers }
+        : {}),
       ...(argv['managed-data-dir'] !== undefined
         ? { dataDirectory: argv['managed-data-dir'] }
         : {}),

@@ -2150,6 +2150,10 @@ export interface components {
              * @enum {string}
              */
             deliveryState?: "pending" | "leased" | "confirmed" | "blocked";
+            /** @description Workspace originally requested when pool placement selected another member Workspace. */
+            requestedWorkspaceId?: string;
+            /** @description Member Workspace actually resolved for the created Session. */
+            resolvedWorkspaceId?: string;
         };
         WebShellTurn: {
             turnId: string;

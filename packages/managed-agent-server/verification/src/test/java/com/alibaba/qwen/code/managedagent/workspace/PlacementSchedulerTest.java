@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.workspace;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SshRuntimeSettings;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcComputeNodeStore;
@@ -74,6 +75,11 @@ class PlacementSchedulerTest {
         this.properties.getRuntimeBroker().setProvisioner("local-process");
         this.properties.getRuntimeBroker().getSsh().setEnabled(true);
         this.properties.getRuntimeBroker().getSsh().setDynamicNodesEnabled(true);
+        this.properties.getRuntimeBroker().getSsh().setNodes(List.of(new SshRuntimeSettings.Node(
+                "static-01", "Static 01", "static-host",
+                "/usr/bin/node", "/usr/bin/qwen", "/var/lib/qwen-static",
+                List.of("/data/static"), 41700, "0.30.6",
+                List.of(new SshRuntimeSettings.Access(TENANT, ACTOR)))));
 
         this.nodeStore = new JdbcComputeNodeStore(jdbc, txManager, json, secrets);
         this.poolStore = new JdbcWorkspacePoolStore(jdbc, txManager, json);
@@ -205,6 +211,11 @@ class PlacementSchedulerTest {
                 .isInstanceOf(ManagedAgentException.class)
                 .extracting(ex -> ((ManagedAgentException) ex).getCode())
                 .isEqualTo("runtime_node_not_found");
+        assertThatThrownBy(() -> scheduler.bindMember(TENANT, ACTOR,
+                new PlacementScheduler.BindCommand(POOL_WS, "static-01", "ws-local", null, 100)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(ex -> ((ManagedAgentException) ex).getCode())
+                .isEqualTo("runtime_node_unsupported");
         assertThatThrownBy(() -> scheduler.bindMember(TENANT, "actor-other",
                 new PlacementScheduler.BindCommand(POOL_WS, "build-01", "ws-build-01", null, 100)))
                 .isInstanceOf(ManagedAgentException.class)
@@ -222,6 +233,59 @@ class PlacementSchedulerTest {
         scheduler.unbindMember(TENANT, ACTOR, POOL_WS, "build-01");
         sshService.removeNode(TENANT, ACTOR, "build-01");
         assertThat(nodeStore.find(TENANT, "build-01")).isEmpty();
+    }
+
+    @Test
+    void rejectsReaderRoleForPoolMutations() {
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES (?, ?, 'actor-reader', 'READER')",
+                TENANT, POOL_WS);
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES (?, 'ws-local', 'actor-reader', 'READER')",
+                TENANT);
+        assertThatThrownBy(() -> scheduler.unbindMember(TENANT, "actor-reader", POOL_WS, "build-01"))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(ex -> ((ManagedAgentException) ex).getCode())
+                .isEqualTo("workspace_forbidden");
+        assertThatThrownBy(() -> scheduler.bindMember(TENANT, "actor-reader",
+                new PlacementScheduler.BindCommand(POOL_WS, "build-02", "ws-local", null, 100)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(ex -> ((ManagedAgentException) ex).getCode())
+                .isEqualTo("workspace_forbidden");
+    }
+
+    @Test
+    void retriesFailedMirrorSyncWithoutUnbinding() {
+        scheduler.configureLimits(
+                PlacementScheduler.DEFAULT_MIN_FREE_MEM_BYTES,
+                PlacementScheduler.DEFAULT_MIN_FREE_DISK_BYTES,
+                PlacementScheduler.DEFAULT_PROBE_FRESHNESS_MS,
+                0L,
+                2,
+                2);
+        connections.fetchFailure = new RuntimeBrokerException(503, "ssh_unreachable", "down", true);
+        assertThatThrownBy(() -> scheduler.resolveForWorktree(
+                TENANT, ACTOR, new WorkspaceSelection(POOL_WS, "."), "main"))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(ex -> ((ManagedAgentException) ex).getCode())
+                .isEqualTo("mirror_fetch_failed");
+        assertThat(poolStore.find(TENANT, POOL_WS, "build-01").orElseThrow().mirrorState())
+                .isEqualTo(WorkspacePoolStore.MIRROR_SYNC_FAILED);
+        connections.fetchFailure = null;
+        int callsBefore = connections.fetchCalls;
+        var resolved = scheduler.resolveForWorktree(
+                TENANT, ACTOR, new WorkspaceSelection(POOL_WS, "."), "main");
+        assertThat(resolved.workspaceId()).isEqualTo("ws-build-01");
+        var placed = scheduler.placeForWorktree(
+                TENANT, ACTOR, new WorkspaceSelection(POOL_WS, "."), "main");
+        assertThat(placed.poolWorkspaceId()).isEqualTo(POOL_WS);
+        assertThat(placed.nodeId()).isEqualTo("build-01");
+        assertThat(placed.selection().workspaceId()).isEqualTo("ws-build-01");
+        assertThat(placed.maxSessions()).isEqualTo(2);
+        assertThat(placed.maxTurns()).isEqualTo(2);
+        assertThat(connections.fetchCalls).isGreaterThan(callsBefore);
+        assertThat(poolStore.find(TENANT, POOL_WS, "build-01").orElseThrow().mirrorState())
+                .isEqualTo(WorkspacePoolStore.MIRROR_READY);
     }
 
     @Test
@@ -311,6 +375,7 @@ class PlacementSchedulerTest {
         final Map<String, RuntimeException> failingNodes = new ConcurrentHashMap<>();
         final List<String> ops = new ArrayList<>();
         int fetchCalls;
+        RuntimeException fetchFailure;
 
         @Override
         public Map<String, Object> bootstrap(SshRuntimeNode node, Map<String, Object> request) {
@@ -319,6 +384,9 @@ class PlacementSchedulerTest {
                 throw failure;
             }
             String op = String.valueOf(request.get("operation"));
+            if ("mirror-fetch".equals(op) && fetchFailure != null) {
+                throw fetchFailure;
+            }
             ops.add(node.nodeId() + ":" + op);
             if ("node-probe".equals(op)) {
                 Map<String, Object> result = new LinkedHashMap<>();

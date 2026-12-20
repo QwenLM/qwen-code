@@ -12926,6 +12926,16 @@
             "type": "string",
             "enum": ["pending", "leased", "confirmed", "blocked"],
             "description": "Current delivery state of the operation."
+          },
+          "requested_workspace_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Workspace originally requested when pool placement selected another member Workspace."
+          },
+          "resolved_workspace_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Member Workspace actually resolved for the created Session."
           }
         },
         "dependentRequired": {
@@ -14081,6 +14091,16 @@
             "type": "string",
             "enum": ["pending", "leased", "confirmed", "blocked"],
             "description": "Current delivery state of the operation."
+          },
+          "requestedWorkspaceId": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Workspace originally requested when pool placement selected another member Workspace."
+          },
+          "resolvedWorkspaceId": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Member Workspace actually resolved for the created Session."
           }
         },
         "dependentRequired": {

@@ -195,7 +195,15 @@ export function createJavaManagedAgentProvider(
       throw new Error(
         'Managed Agent create response is missing admission identity',
       );
-    return { sessionId: result.sessionId };
+    return {
+      sessionId: result.sessionId,
+      ...(result.requestedWorkspaceId !== undefined
+        ? { requestedWorkspaceId: result.requestedWorkspaceId }
+        : {}),
+      ...(result.resolvedWorkspaceId !== undefined
+        ? { resolvedWorkspaceId: result.resolvedWorkspaceId }
+        : {}),
+    };
   }
   return {
     sideQueries: {

@@ -203,8 +203,40 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
     });
     expect(dirtyBlocker['blocker']).toBe('worktree_dirty');
 
-    // Clean wt_a and verify blocker clears + cleanup removes directory and branch
+    // Ignored files must also block cleanup (matching LOCAL worktree behavior)
     await fs.rm(path.join(targetA.canonicalPath, 'file-wt_a.txt'));
+    await fs.mkdir(path.join(repoDir, '.git', 'info'), { recursive: true });
+    await fs.appendFile(
+      path.join(repoDir, '.git', 'info', 'exclude'),
+      'ignored.log\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(targetA.canonicalPath, 'ignored.log'),
+      'keep me\n',
+      'utf8',
+    );
+    const ignoredBlocker = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-cleanup-blocker',
+      plan: plans[0],
+      savedIdentity: savedA,
+    });
+    expect(ignoredBlocker['blocker']).toBe('worktree_dirty');
+    const refusedCleanup = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-cleanup',
+      plan: plans[0],
+      savedIdentity: savedA,
+    });
+    expect(refusedCleanup['removed']).toBe(false);
+    expect(refusedCleanup['blocker']).toBe('worktree_dirty');
+    await expect(
+      fs.stat(path.join(targetA.canonicalPath, 'ignored.log')),
+    ).resolves.toBeTruthy();
+    await fs.rm(path.join(targetA.canonicalPath, 'ignored.log'));
+
+    // Clean wt_a and verify blocker clears + cleanup removes directory and branch
     const cleanBlocker = await executeSshBootstrap({
       ...baseReq,
       operation: 'worktree-cleanup-blocker',
@@ -310,9 +342,8 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
     expect(fetched['headCommit']).toBe(v2Commit);
 
     // 4. worktree-source with origin/main resolves v2Commit and prepares isolated worktree at v2
-    const source = await executeSshBootstrap({
+    const mirrorRequest = {
       protocolVersion: 1,
-      operation: 'worktree-source',
       nodeId: 'build-01',
       stateDirectory: stateDir,
       root: mirrorDir,
@@ -320,8 +351,25 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
       identity,
       marker,
       cwdRelative: '.',
+    };
+    const source = await executeSshBootstrap({
+      ...mirrorRequest,
+      operation: 'worktree-source',
       baseRef: 'origin/main',
     });
     expect(source['commit']).toBe(v2Commit);
+    const sourceSameNameBranch = await executeSshBootstrap({
+      ...mirrorRequest,
+      operation: 'worktree-source',
+      baseRef: 'main',
+      preferRemoteRef: true,
+    });
+    expect(sourceSameNameBranch['commit']).toBe(v2Commit);
+    const sourceDefaultBranch = await executeSshBootstrap({
+      ...mirrorRequest,
+      operation: 'worktree-source',
+      preferRemoteRef: true,
+    });
+    expect(sourceDefaultBranch['commit']).toBe(v2Commit);
   });
 });

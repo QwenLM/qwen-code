@@ -616,6 +616,15 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       tokenQr: false,
     });
 
+    const builtWithNodes = buildManagedLocalServeOptionsFromArgv(
+      managedOnlyBaseArgv({
+        'managed-remote-nodes': true,
+        'managed-harness-workers': 3,
+      }),
+    );
+    expect(builtWithNodes.remoteNodes).toBe(true);
+    expect(builtWithNodes.harnessWorkers).toBe(3);
+
     for (const badArgv of [
       managedOnlyBaseArgv({ workspace: ['/repo/a'] }),
       managedOnlyBaseArgv({ 'max-sessions': 16 }),

@@ -933,7 +933,11 @@ export interface ManagedAgentProvider {
         worktree?: { baseRef?: string };
       },
       options: ManagedAgentCommandOptions,
-    ): Promise<{ sessionId: string }>;
+    ): Promise<{
+      sessionId: string;
+      requestedWorkspaceId?: string | null;
+      resolvedWorkspaceId?: string | null;
+    }>;
     createSession?(
       request: {
         agentId: string;
@@ -950,7 +954,11 @@ export interface ManagedAgentProvider {
         worktree?: { baseRef?: string };
       },
       options: ManagedAgentCommandOptions,
-    ): Promise<{ sessionId: string }>;
+    ): Promise<{
+      sessionId: string;
+      requestedWorkspaceId?: string | null;
+      resolvedWorkspaceId?: string | null;
+    }>;
   };
   readonly sessionWorktrees?: {
     options(

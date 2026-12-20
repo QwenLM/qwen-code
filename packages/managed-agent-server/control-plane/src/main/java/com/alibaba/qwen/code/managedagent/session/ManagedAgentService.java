@@ -764,7 +764,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 tenantId, actorId, idempotencyKey, requestDigest);
         if (recorded.isPresent()) {
             dispatch(tenantId, recorded.get(), true);
-            return response(recorded.get());
+            return creationResponse(tenantId, recorded.get(), selection);
         }
         requireToolProfileAvailability(requestedToolProfile);
         requireMemoryConfiguration(memoryStoreId);
@@ -836,13 +836,20 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         SessionWorktreeStore.Plan worktreePlan = worktree == null ? null
                 : sessionWorktrees.preflight(tenantId, actorId, selection, worktree);
+        WorkspaceSelection effectiveSelection = worktreePlan != null && selection != null
+                && !worktreePlan.workspaceId().equals(selection.workspaceId())
+                ? new WorkspaceSelection(worktreePlan.workspaceId(), selection.cwdRelative())
+                : selection;
         ExtensionPackages.Selection extensionSelection = null;
         if (extensionPins != null) {
             if (extensionPackages == null) {
                 throw new ManagedAgentException(409, "unsupported_feature", "Extension packages are unavailable.");
             }
-            var selectedWorkspace = selection == null ? workspaces.readableDefault(tenantId, actorId)
-                    : workspaces.findReadable(tenantId, actorId, selection.workspaceId());
+            if (selection != null && workspaces.findReadable(tenantId, actorId, selection.workspaceId()) == null) {
+                throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
+            }
+            var selectedWorkspace = effectiveSelection == null ? workspaces.readableDefault(tenantId, actorId)
+                    : workspaces.findReadable(tenantId, actorId, effectiveSelection.workspaceId());
             if (selectedWorkspace == null) {
                 throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
             }
@@ -868,10 +875,6 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         boolean approvalSelectionSupported = harness.supportsApprovalSelection()
                 && ("qwen-code".equals(agentId) || harness.supportsAgentDefinitionApprovalSelection());
-        WorkspaceSelection effectiveSelection = worktreePlan != null && selection != null
-                && !worktreePlan.workspaceId().equals(selection.workspaceId())
-                ? new WorkspaceSelection(worktreePlan.workspaceId(), selection.cwdRelative())
-                : selection;
         try {
             SessionCreationCommand creationCommand = SessionCreationCommand.builder()
                     .tenantId(tenantId)
@@ -911,7 +914,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                                     "The Session ID is already in use."));
         }
         dispatch(tenantId, admission, true);
-        return response(admission);
+        return creationResponse(tenantId, admission, selection);
     }
 
     /**
@@ -2641,6 +2644,20 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         throw new ManagedAgentException(400, "invalid_cursor",
                 "Turn cursor is invalid.");
+    }
+
+    private CommandAdmission creationResponse(String tenantId, Admission admission, WorkspaceSelection selection) {
+        if (selection == null || admission.sessionId() == null) {
+            return response(admission);
+        }
+        var session = store.requireSession(tenantId, admission.sessionId());
+        String resolved = session.workspace() == null ? null : session.workspace().getWorkspaceId();
+        String requested = selection.workspaceId();
+        if (resolved == null || requested.equals(resolved)) {
+            return response(admission);
+        }
+        return new CommandAdmission(admission.sessionId(), admission.turnId(), "accepted", admission.replayed(),
+                null, null, null, requested, resolved);
     }
 
     private static CommandAdmission response(Admission admission) {

@@ -188,7 +188,7 @@ public final class SshConnectionManager implements SshConnections {
                 requireOpen();
                 List<Object> key = leaseKey(lease);
                 Route previous = routes.get(key);
-                if (direct.contains(key) || previous != null && !previous.node().equals(node)) {
+                if (direct.contains(key) || previous != null && !sameConnection(previous.node(), node)) {
                     throw conflict();
                 }
                 routes.putIfAbsent(key, new Route(node, lease.getEndpoint()));
@@ -372,7 +372,7 @@ public final class SshConnectionManager implements SshConnections {
         requireOpen();
         Connection previous = connections.get(node.nodeId());
         if (previous != null) {
-            if (!previous.node().equals(node)) {
+            if (!sameConnection(previous.node(), node)) {
                 throw conflict();
             }
             verifyConfiguration(node, previous.socket());
@@ -393,7 +393,7 @@ public final class SshConnectionManager implements SshConnections {
     private Connection connect(SshRuntimeNode node, Connection failed) {
         requireOpen();
         Connection old = connections.get(node.nodeId());
-        if (old != null && !old.node().equals(node)) {
+        if (old != null && !sameConnection(old.node(), node)) {
             throw conflict();
         }
         Path socket = socketDirectory.resolve("n" + identity(node.nodeId()));
@@ -791,5 +791,14 @@ public final class SshConnectionManager implements SshConnections {
     }
 
     private record Route(SshRuntimeNode node, URI endpoint) {
+    }
+    static boolean sameConnection(SshRuntimeNode left, SshRuntimeNode right) {
+        return left.nodeId().equals(right.nodeId())
+                && left.sshHost().equals(right.sshHost())
+                && left.nodeExecutable().equals(right.nodeExecutable())
+                && left.qwenEntry().equals(right.qwenEntry())
+                && left.stateDirectory().equals(right.stateDirectory())
+                && left.allowedRoots().equals(right.allowedRoots())
+                && left.publicationPort() == right.publicationPort();
     }
 }

@@ -102,10 +102,18 @@ public final class ApiModels {
             boolean replayed,
             @JsonProperty("operation_id") String operationId,
             @JsonProperty("admission_stage") String admissionStage,
-            @JsonProperty("delivery_state") String deliveryState) {
+            @JsonProperty("delivery_state") String deliveryState,
+            @JsonProperty("requested_workspace_id") String requestedWorkspaceId,
+            @JsonProperty("resolved_workspace_id") String resolvedWorkspaceId) {
         public CommandAdmission(String sessionId, String turnId,
                 String status, boolean replayed) {
-            this(sessionId, turnId, status, replayed, null, null, null);
+            this(sessionId, turnId, status, replayed, null, null, null, null, null);
+        }
+
+        public CommandAdmission(String sessionId, String turnId,
+                String status, boolean replayed, String operationId,
+                String admissionStage, String deliveryState) {
+            this(sessionId, turnId, status, replayed, operationId, admissionStage, deliveryState, null, null);
         }
     }
 
@@ -540,7 +548,14 @@ public final class ApiModels {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellAdmission(String sessionId, String turnId,
             String status, boolean replayed, String operationId,
-            String admissionStage, String deliveryState) {
+            String admissionStage, String deliveryState,
+            String requestedWorkspaceId, String resolvedWorkspaceId) {
+        public WebShellAdmission(String sessionId, String turnId,
+                String status, boolean replayed, String operationId,
+                String admissionStage, String deliveryState) {
+            this(sessionId, turnId, status, replayed, operationId, admissionStage,
+                    deliveryState, null, null);
+        }
     }
 
     public record WebShellLifecycleRequest(@NotBlank String sessionId,
