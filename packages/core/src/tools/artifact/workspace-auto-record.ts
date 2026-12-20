@@ -107,7 +107,8 @@ export function buildWorkspaceArtifactCandidateForDir(
     filePath,
     options.worktreeRoot,
     options.skipRealpath === true,
-    options.recordAsArtifact === false ? undefined : options.onOutsideWorkspace,
+    options.recordAsArtifact,
+    options.onOutsideWorkspace,
   );
   if (!recorded) {
     return null;
@@ -186,6 +187,7 @@ function resolveRecordedWorkspaceFileForDir(
   filePath: string,
   worktreeRoot: string | undefined,
   skipRealpath: boolean,
+  recordAsArtifact: boolean | undefined,
   onOutsideWorkspace?: () => void,
 ): { filePath: string; workspacePath: string } | null {
   let resolvedFile = filePath;
@@ -205,6 +207,7 @@ function resolveRecordedWorkspaceFileForDir(
   );
   if (!workspacePath) {
     if (
+      recordAsArtifact ??
       ARTIFACT_KIND_BY_EXTENSION.has(path.extname(resolvedFile).toLowerCase())
     ) {
       onOutsideWorkspace?.();

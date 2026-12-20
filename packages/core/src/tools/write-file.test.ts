@@ -786,6 +786,16 @@ describe('WriteFileTool', () => {
       expect(result.llmContent).toContain('outside the current workspace');
     });
 
+    it('explains why an explicitly requested external text artifact was skipped', async () => {
+      const result = await writeArtifact(
+        path.join(tempDir, 'outside.txt'),
+        'Report',
+        { record_as_artifact: true },
+      );
+      expectNotRecorded(result, true);
+      expect(result.llmContent).toContain('outside the current workspace');
+    });
+
     it('keeps intentional external writes quiet', async () => {
       const disabled = await run(
         path.join(tempDir, 'disabled.html'),
