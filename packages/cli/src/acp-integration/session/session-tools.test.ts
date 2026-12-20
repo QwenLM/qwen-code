@@ -1240,6 +1240,11 @@ describe('Session', () => {
               mockConfig.getCwd(),
             ),
           });
+          // Lets the transcript skip this call's own history entry.
+          expect(classify.mock.calls.map(([input]) => input.callId)).toEqual([
+            'exec-parent:code:1',
+            'exec-parent:code:2',
+          ]);
           expect(execute).toHaveBeenCalledTimes(laterBlocks ? 0 : 1);
           expect(mockClient.requestPermission).not.toHaveBeenCalled();
         },
