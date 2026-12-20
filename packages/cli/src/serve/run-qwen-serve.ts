@@ -46,6 +46,7 @@ import {
   writeStdoutLine,
 } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { installStderrTraceDecorator } from './stderr-trace-decorator.js';
+import type { PrimaryOriginBootState } from './primary-origin-approval.js';
 import {
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
@@ -2109,6 +2110,16 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
   };
 }
 
+/**
+ * Warms lazy serve runtime chunks while an external dependency (such as the
+ * Managed local Java control plane) boots in parallel.
+ */
+export function prewarmServeRuntimeModules(): void {
+  void loadServeRuntimeModules().catch(() => undefined);
+  void loadSettingsRuntimeModules().catch(() => undefined);
+  void loadCoreRuntime().catch(() => undefined);
+}
+
 function advertisedMaxSessions(value: number | undefined): number | null {
   if (value === undefined) return DEFAULT_MAX_SESSIONS;
   if (value === 0 || value === Number.POSITIVE_INFINITY) return null;
@@ -2425,6 +2436,7 @@ export function createBootstrapServeApp(input: {
   hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
   remoteOAuth?: RemoteOAuthRuntime;
+  primaryOriginBoot?: PrimaryOriginBootState;
   executionSandboxEnabled?: boolean;
 }): Application {
   const {
@@ -2451,6 +2463,7 @@ export function createBootstrapServeApp(input: {
     hostCapabilities,
     onHealthServed,
     remoteOAuth,
+    primaryOriginBoot,
     executionSandboxEnabled,
   } = input;
   const app = express();
@@ -2462,11 +2475,20 @@ export function createBootstrapServeApp(input: {
   // same reject body in every boot phase.
   app.use(hostAllowlist(opts.hostname, getPort));
   installRemoteSelfOriginMiddleware(app, opts.hostname, authSource);
-  if (opts.allowOrigins && opts.allowOrigins.length > 0) {
-    app.use(allowOriginCors(parseAllowOriginPatterns(opts.allowOrigins)));
-  } else {
-    app.use(denyBrowserOriginCors);
-  }
+  const bootstrapOrigins = [
+    ...(opts.allowOrigins ?? []),
+    ...(primaryOriginBoot?.bootstrapOrigins ?? []),
+  ];
+  app.use(
+    bootstrapOrigins.length > 0 || primaryOriginBoot?.onBootstrapRejected
+      ? allowOriginCors(
+          parseAllowOriginPatterns(bootstrapOrigins),
+          primaryOriginBoot?.onBootstrapRejected
+            ? { onPrimaryRejectedOrigin: primaryOriginBoot.onBootstrapRejected }
+            : undefined,
+        )
+      : denyBrowserOriginCors,
+  );
   if (opts.profile === 'hosted-harness') {
     app.use((req, res, next) => {
       if (req.path === '/health' || req.path === '/capabilities') next();
@@ -4010,6 +4032,20 @@ async function runQwenServeImpl(
               : ''),
     );
   }
+  const externallyConfigured = !isLoopbackBind(opts.hostname);
+  const primaryOriginBoot =
+    externallyConfigured || bootSettings?.serve?.allowedOrigins !== undefined
+      ? (
+          await import('./primary-origin-approval.js')
+        ).createPrimaryOriginBootState({
+          rawValue: bootSettings?.serve?.allowedOrigins,
+          scopes: bootSettings?.serveAllowedOriginScopes,
+          externallyConfigured,
+          authConfigured: Boolean(token || remoteOAuthRuntime),
+          environment: daemonRuntimeBaseEnv,
+          onMessage: writeStderrLine,
+        })
+      : undefined;
   let channelSelectionFromSettings = false;
   // An explicit `--channel` selection bounds what this daemon hosts, at boot
   // and afterwards, so it has to be remembered before the settings restore
@@ -8875,6 +8911,7 @@ async function runQwenServeImpl(
       bridge,
       webShellDir,
       remoteOAuth: remoteOAuthRuntime,
+      ...primaryOriginBoot?.serveAppDeps(),
       boundWorkspace,
       qwenCodeVersion: resolvedCliVersion,
       startup,
@@ -8977,19 +9014,6 @@ async function runQwenServeImpl(
         sessionArtifactsPersistenceAvailableFromSettings(
           runtimeBootSettings?.merged,
         ),
-      updateModelContextWindow: (workspace, key, size, assertGenerationOpen) =>
-        withSettingsLock(workspace, async () => {
-          assertGenerationOpen();
-          const { updateModelContextWindow } = await import(
-            './model-configuration.js'
-          );
-          return updateModelContextWindow(
-            loadSettingsForPersistence(workspace),
-            key,
-            size,
-            assertGenerationOpen,
-          );
-        }),
       installAuthProvider: (req, assertGenerationOpen) =>
         withSettingsLock(
           boundWorkspace,
@@ -9683,6 +9707,7 @@ async function runQwenServeImpl(
   let bootstrapWorkspaceGenerationOptions: Promise<boolean> | undefined;
   bootstrapApp = createBootstrapServeApp({
     opts,
+    primaryOriginBoot,
     getPort: () => actualPort,
     boundWorkspace,
     startup,
