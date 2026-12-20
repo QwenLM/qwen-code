@@ -3939,6 +3939,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(client.consumeManagedAutoMemoryRecall).toHaveBeenCalledWith(
         'tool_result',
       );
+      expect(mockTurnRunFn.mock.lastCall?.[4]?.toolResultsOnly).toBe(true);
       expect(lastRequest()).toEqual(
         expect.arrayContaining([
           '<system-reminder>unfinished todo: run tests</system-reminder>',
@@ -3958,6 +3959,7 @@ describe('Gemini Client (client.ts)', () => {
         ],
         'prompt-tool-result',
       );
+      expect(mockTurnRunFn.mock.lastCall?.[4]?.toolResultsOnly).toBeFalsy();
 
       const request = lastRequest();
       const functionResponseIndex = request.findIndex(
