@@ -38,6 +38,7 @@ type FakeReply =
   | {
       status: number;
       body: unknown;
+      headers?: Record<string, string>;
       rawBody?: undefined;
       contentType?: string;
       delayMs?: number;
@@ -45,6 +46,7 @@ type FakeReply =
   | {
       status: number;
       rawBody: string;
+      headers?: Record<string, string>;
       body?: undefined;
       contentType?: string;
       delayMs?: number;
@@ -183,6 +185,7 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
         const write = () => {
           res.writeHead(reply.status, {
             'content-type': reply.contentType ?? 'application/json',
+            ...reply.headers,
           });
           res.end(
             reply.rawBody !== undefined
@@ -218,7 +221,7 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
         return { status: 200, body: { id: 1, username: 'qwen-bot' } };
       }
       if (
-        req.url === '/api/v4/todos?state=pending&per_page=100' &&
+        req.url === '/api/v4/todos?state=pending&per_page=100&page=1' &&
         req.method === 'GET'
       ) {
         return {
@@ -332,6 +335,100 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
         client.createNote('owner/repo', 'issue', 1, `def-${expectedStatus}`),
       ).rejects.toMatchObject({ definitive: true, status: expectedStatus });
     }
+  });
+
+  it('paginates pending todos across X-Next-Page pages without losing older ids', async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({ id: 101 - i }));
+    const page2 = [{ id: 1 }];
+    const { settings, requests } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        return { status: 200, body: page1, headers: { 'x-next-page': '2' } };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        return { status: 200, body: page2, headers: { 'x-next-page': '' } };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    const todos = await client.listPendingTodos();
+    expect(todos.map((t) => t.id)).toEqual(
+      [...page1, ...page2].map((t) => t.id),
+    );
+    expect(todos).toHaveLength(101);
+    expect(requests.map((r) => r.url)).toEqual([
+      '/api/v4/todos?state=pending&per_page=100&page=1',
+      '/api/v4/todos?state=pending&per_page=100&page=2',
+    ]);
+  });
+
+  it('follows Link rel="next" pagination and fails closed when a middle page is unavailable', async () => {
+    let page2Fails = true;
+    const page1 = [{ id: 20 }, { id: 19 }];
+    const page2 = [{ id: 1 }];
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        return {
+          status: 200,
+          body: page1,
+          headers: {
+            link: '<http://127.0.0.1/api/v4/todos?state=pending&per_page=100&page=2>; rel="next"',
+          },
+        };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        if (page2Fails) {
+          return { status: 503, body: { message: 'Service Unavailable' } };
+        }
+        return { status: 200, body: page2 };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    await expect(client.listPendingTodos()).rejects.toMatchObject({
+      definitive: false,
+      status: 503,
+    });
+    page2Fails = false;
+    const todos = await client.listPendingTodos();
+    expect(todos.map((t) => t.id)).toEqual([20, 19, 1]);
+  });
+
+  it('rejects malformed next-page headers instead of looping or truncating', async () => {
+    const { settings } = await startFakeGitlab(() => ({
+      status: 200,
+      body: [{ id: 1 }],
+      headers: { 'x-next-page': '1' },
+    }));
+    const client = await createManagedGitlabClient(settings);
+    await expect(client.listPendingTodos()).rejects.toThrow(
+      /invalid X-Next-Page header/,
+    );
+  });
+
+  it('accepts only positive integer note ids that fit the receipt ledger bound', async () => {
+    const replies: FakeReply[] = [
+      { status: 201, body: { id: '1'.repeat(513) } },
+      { status: 201, body: { id: 'abc' } },
+      { status: 201, body: { id: '0' } },
+      { status: 201, body: { id: -3 } },
+      { status: 201, body: { id: 12.5 } },
+      { status: 201, body: { id: '42' } },
+      { status: 201, body: { id: 43 } },
+    ];
+    let index = 0;
+    const { settings } = await startFakeGitlab(() => replies[index++]!);
+    const client = await createManagedGitlabClient(settings);
+    for (let i = 0; i < 5; i++) {
+      await expect(
+        client.createNote('owner/repo', 'issue', 1, `bad-${i}`),
+      ).rejects.toMatchObject({ definitive: false });
+    }
+    expect(await client.createNote('owner/repo', 'issue', 1, 'ok')).toEqual({
+      id: '42',
+    });
+    expect(await client.createNote('owner/repo', 'issue', 1, 'ok2')).toEqual({
+      id: '43',
+    });
   });
 
   it('classifies HTTP timeouts as unknown and redacts PAT token from error messages', async () => {

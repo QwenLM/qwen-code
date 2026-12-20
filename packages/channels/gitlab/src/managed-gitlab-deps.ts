@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { acquireManagedChannelLock } from '@qwen-code/channel-base';
+import {
+  acquireManagedChannelLock,
+  validManagedReceipt,
+} from '@qwen-code/channel-base';
 import {
   GITLAB_API_TIMEOUT_MS,
   GITLAB_DEFINITIVE_NOTE_HTTP_STATUSES,
@@ -70,6 +73,65 @@ function makeFailure(
 
 function resourceSegment(targetType: GitlabTargetType): string {
   return targetType === 'mr' ? 'merge_requests' : 'issues';
+}
+
+const TODOS_PER_PAGE = 100;
+const MAX_TODO_PAGES = 100;
+
+function nextTodoPage(
+  resp: Response,
+  page: number,
+  itemCount: number,
+): number | null {
+  const nextHeader = resp.headers.get('x-next-page');
+  if (nextHeader !== null) {
+    const trimmed = nextHeader.trim();
+    if (!trimmed) return null;
+    const next = Number(trimmed);
+    if (!Number.isSafeInteger(next) || next <= page) {
+      throw new Error(
+        `GitLab todo poll returned an invalid X-Next-Page header on page ${page}.`,
+      );
+    }
+    return next;
+  }
+  const linkHeader = resp.headers.get('link');
+  if (linkHeader !== null) {
+    const match = /<([^>]+)>;\s*rel="next"/.exec(linkHeader);
+    if (!match) return null;
+    let rawNext: string | null = null;
+    try {
+      rawNext = new URL(match[1]!, 'https://gitlab.invalid').searchParams.get(
+        'page',
+      );
+    } catch {
+      rawNext = null;
+    }
+    const next = rawNext === null ? NaN : Number(rawNext);
+    if (!Number.isSafeInteger(next) || next <= page) {
+      throw new Error(
+        `GitLab todo poll returned an invalid Link next header on page ${page}.`,
+      );
+    }
+    return next;
+  }
+  return itemCount === TODOS_PER_PAGE ? page + 1 : null;
+}
+
+function validGitlabNoteId(raw: unknown): string | null {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw >= 1 ? String(raw) : null;
+  }
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) return null;
+  const receiptValid = validManagedReceipt({
+    outcome: 'accepted',
+    ordinal: 0,
+    providerMessageId: trimmed,
+    acceptedAt: 0,
+  });
+  return receiptValid ? trimmed : null;
 }
 
 /**
@@ -150,37 +212,74 @@ export async function createManagedGitlabClient(
     },
 
     async listPendingTodos(): Promise<GitlabTodo[]> {
-      let resp: Response;
-      let rawText: string;
-      try {
-        resp = await request('GET', '/todos?state=pending&per_page=100');
-        rawText = await resp.text();
-      } catch (error) {
-        throw new Error(
-          redactSecret(
-            `GitLab todo poll failed: ${String(error)}`,
+      const todos: GitlabTodo[] = [];
+      const seenIds = new Set<number>();
+      let page = 1;
+      while (true) {
+        if (page > MAX_TODO_PAGES) {
+          throw new Error(
+            `GitLab todo poll exceeded ${MAX_TODO_PAGES} pages; refusing a truncated poll.`,
+          );
+        }
+        let resp: Response;
+        let rawText: string;
+        try {
+          resp = await request(
+            'GET',
+            `/todos?state=pending&per_page=${TODOS_PER_PAGE}&page=${page}`,
+          );
+          rawText = await resp.text();
+        } catch (error) {
+          throw new Error(
+            redactSecret(
+              `GitLab todo poll failed on page ${page}: ${String(error)}`,
+              settings.token,
+            ),
+          );
+        }
+        if (!resp.ok) {
+          throw makeFailure(
+            `GitLab todo poll answered HTTP ${resp.status} on page ${page}.`,
+            false,
             settings.token,
-          ),
-        );
+            resp.status,
+          );
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          throw new Error(
+            `GitLab todo poll returned invalid JSON on page ${page}.`,
+          );
+        }
+        if (!Array.isArray(parsed)) {
+          throw new Error(
+            `GitLab todo poll did not return an array on page ${page}.`,
+          );
+        }
+        let nextPage: number | null;
+        try {
+          nextPage = nextTodoPage(resp, page, parsed.length);
+        } catch (error) {
+          throw new Error(redactSecret(String(error), settings.token));
+        }
+        for (const item of parsed) {
+          const todo = item as GitlabTodo;
+          if (
+            typeof todo?.id === 'number' &&
+            Number.isSafeInteger(todo.id) &&
+            todo.id >= 1
+          ) {
+            if (seenIds.has(todo.id)) continue;
+            seenIds.add(todo.id);
+          }
+          todos.push(todo);
+        }
+        if (nextPage === null) break;
+        page = nextPage;
       }
-      if (!resp.ok) {
-        throw makeFailure(
-          `GitLab todo poll answered HTTP ${resp.status}.`,
-          false,
-          settings.token,
-          resp.status,
-        );
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        throw new Error('GitLab todo poll returned invalid JSON.');
-      }
-      if (!Array.isArray(parsed)) {
-        throw new Error('GitLab todo poll did not return an array.');
-      }
-      return parsed as GitlabTodo[];
+      return todos;
     },
 
     async getTargetDescription(
@@ -272,12 +371,9 @@ export async function createManagedGitlabClient(
       }
       const parsed = safeParseJsonObject(rawText);
       if (resp.ok) {
-        const id = parsed?.['id'];
-        if (
-          (typeof id === 'number' && Number.isSafeInteger(id) && id >= 1) ||
-          (typeof id === 'string' && id.trim().length > 0)
-        ) {
-          return { id: String(id).trim() };
+        const validId = validGitlabNoteId(parsed?.['id']);
+        if (validId !== null) {
+          return { id: validId };
         }
         throw makeFailure(
           'GitLab createNote returned a 2xx response without a valid note id.',

@@ -165,21 +165,19 @@ function parseAllowedProjects(raw: unknown): string[] | undefined {
 }
 
 function parseGroupsProjectFilter(raw: unknown): {
-  readonly projects?: string[];
-  readonly wildcard: boolean;
+  readonly projects: string[];
   readonly hasEntries: boolean;
 } {
   if (raw === undefined || raw === null) {
-    return { wildcard: false, hasEntries: false };
+    return { projects: [], hasEntries: false };
   }
   if (!isPlainObject(raw)) {
     throw new Error('GitLab channel field "groups" must be an object.');
   }
   const entries = Object.entries(raw);
   if (entries.length === 0) {
-    return { wildcard: false, hasEntries: false };
+    return { projects: [], hasEntries: false };
   }
-  let wildcard = false;
   const seen = new Set<string>();
   const projects: string[] = [];
   for (const [key, value] of entries) {
@@ -193,10 +191,9 @@ function parseGroupsProjectFilter(raw: unknown): {
       }
     }
     const trimmed = key.trim();
-    if (trimmed === '*') {
-      wildcard = true;
-      continue;
-    }
+    // "*" is GroupGate's default group config (e.g. requireMention), not an
+    // explicitly allowlisted project.
+    if (trimmed === '*') continue;
     if (!isValidGitlabProjectPath(trimmed)) {
       throw new Error(
         `GitLab channel field "groups" contains an invalid project path "${key}".`,
@@ -208,11 +205,7 @@ function parseGroupsProjectFilter(raw: unknown): {
       projects.push(lower);
     }
   }
-  return {
-    projects: wildcard ? undefined : projects,
-    wildcard,
-    hasEntries: true,
-  };
+  return { projects, hasEntries: true };
 }
 
 export function gitlabSettings(
@@ -261,23 +254,30 @@ export function gitlabSettings(
       'GitLab channel cannot configure both "allowedProjects" and "groups" on the managed path; choose one.',
     );
   }
+  const explicitGroupProjects =
+    groups.projects.length > 0 ? groups.projects : undefined;
+  const allowlistProjects = allowedProjects ?? explicitGroupProjects;
   if (rawGroupPolicy === 'disabled' && allowedProjects !== undefined) {
     throw new Error(
       'GitLab channel cannot combine groupPolicy "disabled" with "allowedProjects".',
     );
   }
+  if (rawGroupPolicy === 'allowlist' && allowlistProjects === undefined) {
+    throw new Error(
+      'GitLab channel groupPolicy "allowlist" requires "allowedProjects" or non-empty "groups" with explicit project entries; "*" is only a default group config.',
+    );
+  }
   if (
-    rawGroupPolicy === 'allowlist' &&
-    allowedProjects === undefined &&
-    !groups.hasEntries
+    rawGroupPolicy === undefined &&
+    groups.hasEntries &&
+    allowlistProjects === undefined
   ) {
     throw new Error(
-      'GitLab channel groupPolicy "allowlist" requires "allowedProjects" or non-empty "groups".',
+      'GitLab channel "groups" must include at least one explicit project entry; "*" is only a default group config.',
     );
   }
 
-  const projectFilter =
-    rawGroupPolicy === 'disabled' ? [] : (allowedProjects ?? groups.projects);
+  const projectFilter = rawGroupPolicy === 'disabled' ? [] : allowlistProjects;
 
   const actionPromptTemplates = parseActionPromptTemplates(
     config['action_prompt_template'],
@@ -459,8 +459,9 @@ export class ManagedGitlabAdapter {
         );
       }
       this.botUsername = username;
-      const host = new URL(this.settings.baseUrl).host;
-      this.accountId = `${host}/${username}`;
+      const parsedBaseUrl = new URL(this.settings.baseUrl);
+      const instancePath = parsedBaseUrl.pathname.replace(/\/+$/, '');
+      this.accountId = `${parsedBaseUrl.host}${instancePath}/${username}`;
       if (!this.running || this.ownershipLost) {
         throw new Error('Managed GitLab adapter stopped during connection.');
       }

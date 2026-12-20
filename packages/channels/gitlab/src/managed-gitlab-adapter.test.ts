@@ -78,12 +78,29 @@ class FakeControlPlane implements ManagedChannelControlPlane {
   disconnected = 0;
   refuseSubmit?: { status: number; code?: string };
   refuseReceipt?: { status: number; code?: string };
+  private identity?: { platform: string; accountId: string };
 
   async register(req: {
     platform: string;
     accountId: string;
     accountGeneration: number;
   }): Promise<void> {
+    if (this.identity) {
+      if (
+        this.identity.platform !== req.platform ||
+        this.identity.accountId !== req.accountId
+      ) {
+        throw Object.assign(new Error('channel_identity_conflict'), {
+          status: 409,
+          code: 'channel_identity_conflict',
+        });
+      }
+    } else {
+      this.identity = {
+        platform: req.platform,
+        accountId: req.accountId,
+      };
+    }
     this.registrations.push({
       platform: req.platform,
       accountId: req.accountId,
@@ -153,8 +170,9 @@ describe('ManagedGitlabAdapter', () => {
   function setup(
     configOverrides: Record<string, unknown> = {},
     rawConfigOverrides?: Record<string, unknown>,
+    options: { plane?: FakeControlPlane } = {},
   ) {
-    const plane = new FakeControlPlane();
+    const plane = options.plane ?? new FakeControlPlane();
     const todosQueue: GitlabTodo[][] = [];
     const createdNotes: Array<{
       projectPath: string;
@@ -299,6 +317,41 @@ describe('ManagedGitlabAdapter', () => {
     expect(parsed.projectFilter).toEqual(['org/sub/repo']);
     expect(parsed.actionPromptTemplates['mentioned']).toBeTruthy();
 
+    // "*" in groups is only GroupGate's default config; explicit projects stay
+    // in the allowlist, and a wildcard-only allowlist rejects the config.
+    const allowlistGroups = gitlabSettings({
+      token: 'glpat-1',
+      groupPolicy: 'allowlist',
+      groups: { '*': { requireMention: true }, 'Org/One': {} },
+    });
+    expect(allowlistGroups.projectFilter).toEqual(['org/one']);
+    expect(() =>
+      gitlabSettings({
+        token: 'glpat-1',
+        groupPolicy: 'allowlist',
+        groups: { '*': { requireMention: true } },
+      }),
+    ).toThrow(/explicit project entries/);
+    expect(
+      gitlabSettings({
+        token: 'glpat-1',
+        groups: { '*': {}, 'Org/Two': {} },
+      }).projectFilter,
+    ).toEqual(['org/two']);
+    expect(() =>
+      gitlabSettings({
+        token: 'glpat-1',
+        groups: { '*': {} },
+      }),
+    ).toThrow(/explicit project entry/);
+    expect(
+      gitlabSettings({
+        token: 'glpat-1',
+        groupPolicy: 'open',
+        groups: { '*': {} },
+      }).projectFilter,
+    ).toBeUndefined();
+
     // Legacy parseChannelConfig injects groupPolicy:'disabled' and groups:{};
     // passing rawConfig without groupPolicy keeps the adapter open to projects.
     const fromParsed = setup(
@@ -408,6 +461,113 @@ describe('ManagedGitlabAdapter', () => {
 
     await adapter.disconnect();
     expect(plane.disconnected).toBe(1);
+  });
+
+  it('keeps explicit allowlisted projects when groups also contains "*" for inbound and outbound paths', async () => {
+    const { adapter, plane, todosQueue, createdNotes, markedDone, logs } =
+      setup({
+        groupPolicy: 'allowlist',
+        groups: { '*': { requireMention: true }, 'Org/One': {} },
+        allowedUsers: ['alice'],
+      });
+    await adapter.connect();
+    todosQueue.push([]);
+    await adapter.tick(); // initialize cursor
+
+    todosQueue.push([
+      makeTodo(10, { projectPath: 'Org/One', body: '@qwen-bot allowed' }),
+      makeTodo(11, { projectPath: 'Org/Two', body: '@qwen-bot denied' }),
+    ]);
+    await adapter.tick();
+    expect(plane.admitted.map((e) => e.platformEventId)).toEqual([
+      'gitlab:todo:10',
+    ]);
+    expect(markedDone).toEqual([10]);
+    expect(logs.some((l) => l.includes('org/two is not allowed'))).toBe(true);
+
+    plane.outbox.push(
+      {
+        deliveryId: 'd-allowed',
+        replyContext: {
+          projectPath: 'Org/One',
+          targetType: 'issue',
+          iid: 1,
+          senderId: 'alice',
+        },
+        segments: [{ ordinal: 0, segmentId: 's0', text: 'allowed reply' }],
+      },
+      {
+        deliveryId: 'd-denied',
+        replyContext: {
+          projectPath: 'Org/Two',
+          targetType: 'issue',
+          iid: 1,
+          senderId: 'alice',
+        },
+        segments: [{ ordinal: 0, segmentId: 's0', text: 'denied reply' }],
+      },
+    );
+    await adapter.tick();
+    expect(createdNotes).toEqual([
+      {
+        projectPath: 'Org/One',
+        targetType: 'issue',
+        iid: 1,
+        body: 'allowed reply',
+      },
+    ]);
+    expect(plane.receipts).toEqual([
+      {
+        deliveryId: 'd-allowed',
+        receipt: expect.objectContaining({ outcome: 'accepted' }),
+      },
+      { deliveryId: 'd-denied', receipt: { outcome: 'rejected' } },
+    ]);
+    await adapter.disconnect();
+  });
+
+  it('scopes account identity to the GitLab instance path so another installation cannot claim pending replies', async () => {
+    const plane = new FakeControlPlane();
+    const first = setup(
+      { baseUrl: 'https://gitlab.example.com/a' },
+      undefined,
+      {
+        plane,
+      },
+    );
+    await first.adapter.connect();
+    expect(first.adapter.registeredAccountId).toBe(
+      'gitlab.example.com/a/qwen-bot',
+    );
+    await first.adapter.disconnect();
+
+    plane.outbox.push({
+      deliveryId: 'd-for-instance-a',
+      replyContext: {
+        projectPath: 'Owner/Repo',
+        targetType: 'issue',
+        iid: 1,
+        senderId: 'alice',
+      },
+      segments: [{ ordinal: 0, segmentId: 's0', text: 'for instance A' }],
+    });
+
+    const second = setup(
+      { baseUrl: 'https://gitlab.example.com/b' },
+      undefined,
+      { plane },
+    );
+    await expect(second.adapter.connect()).rejects.toThrow(
+      /channel_identity_conflict/,
+    );
+    expect(second.adapter.registeredAccountId).toBe(
+      'gitlab.example.com/b/qwen-bot',
+    );
+    expect(second.createdNotes).toEqual([]);
+    expect(plane.outbox).toHaveLength(1);
+    expect(plane.registrations.map((r) => r.accountId)).toEqual([
+      'gitlab.example.com/a/qwen-bot',
+    ]);
   });
 
   it('fetches issue description for non-note mentions, holds cursor on transient 503, and skips definitive 404', async () => {
