@@ -7011,7 +7011,6 @@ export function registerSessionRoutes(
           body,
           runtime,
         );
-        let admittedPromptId: string | undefined;
         const recordPromptLinkSent = preparePromptLinkSentRecorder(
           deps.promptLinkStore,
           req,
@@ -7314,14 +7313,12 @@ export function registerSessionRoutes(
                   clientId,
                   delivery,
                   signal: abort.signal,
-                  onPromptId: (promptId) => {
-                    admittedPromptId = promptId;
-                    addDaemonRequestAttribute('qwen-code.prompt_id', promptId);
-                  },
-                  onPromptAdmitted: () => {
+                  onPromptId: (promptId) =>
+                    addDaemonRequestAttribute('qwen-code.prompt_id', promptId),
+                  onPromptAdmitted: (promptId) => {
                     onPromptAdmitted?.();
                     recordInputHistory();
-                    recordPromptLinkSent(admittedPromptId);
+                    recordPromptLinkSent(promptId);
                   },
                 },
               ),
@@ -10486,7 +10483,11 @@ export function registerSessionRoutes(
             ...(mediaBlocks ? { content: mediaBlocks } : {}),
           },
         );
-        if (result.accepted) recordPromptLinkSent(result.messageId);
+        if (result.accepted && !alreadyRecordedMidTurn)
+          recordPromptLinkSent(
+            result.messageId,
+            result.messageId ? `${sessionId}:${result.messageId}` : undefined,
+          );
         if (trimmed.length > 0 && result.accepted && !alreadyRecordedMidTurn) {
           await runWithWorkspaceRuntimeStorage(runtime, () =>
             appendWorkspaceInputHistory(

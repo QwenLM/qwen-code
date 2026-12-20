@@ -448,7 +448,8 @@ export function PromptLinkDialog({
                 if (!handle || handle.isShellMode() || handle.hasAttachments())
                   return;
                 if (getCurrentSourceVersion() !== target.version) return;
-                if (handle.getText().trim()) {
+                const previousDraft = handle.getText();
+                if (previousDraft.trim()) {
                   handle.saveCurrentDraftToHistory();
                 }
                 handle.setText(resolvedText);
@@ -465,6 +466,7 @@ export function PromptLinkDialog({
                   onAppliedTrackedLink?.({
                     linkId: link.linkId,
                     appliedText: resolvedText,
+                    previousDraft,
                     sourceVersion: target.version,
                     sessionId,
                     cwd: target.cwd,

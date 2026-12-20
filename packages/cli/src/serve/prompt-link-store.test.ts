@@ -631,6 +631,34 @@ describe('PromptLinkStore', () => {
     },
   );
 
+  it('scopes explicit dedup keys per session while keeping same-session retries idempotent', async () => {
+    const { store } = await makeStore();
+    const link = await store.create(
+      { text: 'Session-scoped dedup link', maxUses: 2 },
+      ALICE,
+    );
+    const record = (sessionId: string) =>
+      store.recordSent({
+        id: link.id,
+        actor: ALICE,
+        sessionId,
+        workspaceCwd: '/repo/a',
+        promptId: 'msg-1',
+        dedupKey: `${sessionId}:msg-1`,
+        edited: false,
+      });
+
+    expect(await record('session-a')).toBe(true);
+    expect(await record('session-a')).toBe(true);
+    let stored = (await store.list(ALICE)).find((item) => item.id === link.id);
+    expect(stored?.sentCount).toBe(1);
+
+    expect(await record('session-b')).toBe(true);
+    stored = (await store.list(ALICE)).find((item) => item.id === link.id);
+    expect(stored?.sentCount).toBe(2);
+    expect(stored?.status).toBe('exhausted');
+  });
+
   it.each([
     ['truncated JSON', (raw: string) => `${raw}X`],
     [

@@ -9,6 +9,7 @@ import { useCallback, useMemo, useRef } from 'react';
 export interface PromptLinkDraftAttribution {
   readonly linkId: string;
   readonly appliedText: string;
+  readonly previousDraft?: string;
   readonly sourceVersion: number;
   readonly sessionId?: string;
   readonly cwd: string;
@@ -29,11 +30,23 @@ export interface PromptLinkSubmitTarget {
 export interface PromptLinkAttributionController {
   arm(attribution: PromptLinkDraftAttribution): void;
   clear(): void;
-  clearIf(linkId: string | undefined): void;
+  reconcileDraftText(text: string): void;
   resolve(
     submittedText: string,
     current: PromptLinkSubmitTarget,
   ): PromptLinkSubmissionMeta | undefined;
+}
+
+function releasesDraftAttribution(
+  attribution: PromptLinkDraftAttribution,
+  trimmed: string,
+): boolean {
+  if (trimmed === '') return true;
+  return (
+    attribution.previousDraft !== undefined &&
+    trimmed === attribution.previousDraft.trim() &&
+    trimmed !== attribution.appliedText.trim()
+  );
 }
 
 export function resolvePromptLinkAttribution(
@@ -53,6 +66,7 @@ export function resolvePromptLinkAttribution(
   ) {
     return undefined;
   }
+  if (releasesDraftAttribution(attribution, trimmed)) return undefined;
   return {
     promptLinkId: attribution.linkId,
     promptLinkEdited: trimmed !== attribution.appliedText.trim(),
@@ -70,8 +84,9 @@ export function usePromptLinkAttribution(): PromptLinkAttributionController {
     ref.current = null;
   }, []);
 
-  const clearIf = useCallback((linkId: string | undefined) => {
-    if (linkId && ref.current?.linkId === linkId) {
+  const reconcileDraftText = useCallback((text: string) => {
+    const attribution = ref.current;
+    if (attribution && releasesDraftAttribution(attribution, text.trim())) {
       ref.current = null;
     }
   }, []);
@@ -83,14 +98,14 @@ export function usePromptLinkAttribution(): PromptLinkAttributionController {
         submittedText,
         current,
       );
-      if (!resolved) ref.current = null;
+      ref.current = null;
       return resolved;
     },
     [],
   );
 
   return useMemo(
-    () => ({ arm, clear, clearIf, resolve }),
-    [arm, clear, clearIf, resolve],
+    () => ({ arm, clear, reconcileDraftText, resolve }),
+    [arm, clear, reconcileDraftText, resolve],
   );
 }

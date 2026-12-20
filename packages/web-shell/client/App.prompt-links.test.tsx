@@ -28,6 +28,7 @@ describe('App tracked prompt-link attribution', () => {
   let root: Root | null = null;
 
   beforeEach(() => {
+    testState.prompt = '';
     mockConnection.status = 'connected';
     mockConnection.sessionId = 'session-1';
     mockConnection.workspaceCwd = '/repo/app';
@@ -331,5 +332,99 @@ describe('App tracked prompt-link attribution', () => {
     });
     expect(rawEnqueuePrompt).toHaveBeenCalledTimes(2);
     expect(rawEnqueuePrompt.mock.calls[1]?.[8]).toBeUndefined();
+  });
+
+  it('consumes attribution at submission so a later message during delayed admission is not attributed', async () => {
+    const pending = deferred<void>();
+    mockSessionActions.sendPrompt.mockImplementationOnce(
+      (_text: string, options?: { onAdmissionStarted?: () => void }) => {
+        options?.onAdmissionStarted?.();
+        return pending.promise;
+      },
+    );
+    mountAppWithTrackedLink();
+    await confirmTrackedPromptDialog();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(linkedPrompt);
+      await Promise.resolve();
+    });
+    await flush();
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(mockSessionActions.sendPrompt.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        promptLinkId: linkId,
+        promptLinkEdited: false,
+      }),
+    );
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('unrelated while pending');
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(2);
+    expect(
+      mockSessionActions.sendPrompt.mock.calls[1][1]?.promptLinkId,
+    ).toBeUndefined();
+    await act(async () => {
+      pending.resolve();
+      await Promise.resolve();
+    });
+  });
+
+  it('releases attribution when undo restores the draft that preceded the linked fill', async () => {
+    mountAppWithTrackedLink();
+    testState.prompt = 'Original draft before apply';
+    await confirmTrackedPromptDialog();
+
+    await act(async () => {
+      testState.prompt = 'Original draft before apply';
+      testState.latestChatEditorProps?.onInputTextChange?.(
+        'Original draft before apply',
+      );
+      testState.latestChatEditorProps?.onSubmit('Original draft before apply');
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(
+      mockSessionActions.sendPrompt.mock.calls[0][1]?.promptLinkId,
+    ).toBeUndefined();
+  });
+
+  it('releases attribution when the draft is cleared before typing a new prompt', async () => {
+    mountAppWithTrackedLink();
+    await confirmTrackedPromptDialog();
+
+    await act(async () => {
+      testState.prompt = '';
+      testState.latestChatEditorProps?.onInputTextChange?.('');
+      testState.latestChatEditorProps?.onSubmit('fresh prompt after clear');
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(
+      mockSessionActions.sendPrompt.mock.calls[0][1]?.promptLinkId,
+    ).toBeUndefined();
+  });
+
+  it('keeps attribution when undo only reverses an edit inside the linked draft', async () => {
+    mountAppWithTrackedLink();
+    testState.prompt = 'Original draft before apply';
+    await confirmTrackedPromptDialog();
+
+    await act(async () => {
+      const editedLinked = `${linkedPrompt} edited`;
+      testState.prompt = editedLinked;
+      testState.latestChatEditorProps?.onInputTextChange?.(editedLinked);
+      testState.latestChatEditorProps?.onSubmit(editedLinked);
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(mockSessionActions.sendPrompt.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        promptLinkId: linkId,
+        promptLinkEdited: true,
+      }),
+    );
   });
 });

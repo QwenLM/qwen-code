@@ -794,20 +794,27 @@ export class PromptLinkStore {
     workspaceId?: string;
     workspaceCwd?: string;
     promptId?: string;
+    dedupKey?: string;
     edited?: boolean;
   }): Promise<boolean> {
     if (!isValidPromptLinkId(input.id)) return false;
     return this.updateLocked((entries) => {
       const entry = entries.get(input.id);
       if (!entry) return { result: false, dirty: false };
-      if (
-        input.promptId &&
-        (entry.sentPromptIds?.includes(input.promptId) ||
-          entry.events.some(
-            (event) =>
-              event.kind === 'sent' && event.promptId === input.promptId,
-          ))
-      ) {
+      const dedupKey = input.dedupKey ?? input.promptId;
+      const isDuplicate =
+        dedupKey !== undefined &&
+        (entry.sentPromptIds?.includes(dedupKey) ||
+          entry.events.some((event) => {
+            if (event.kind !== 'sent' || event.promptId === undefined) {
+              return false;
+            }
+            return input.dedupKey
+              ? event.sessionId === input.sessionId &&
+                  event.promptId === input.promptId
+              : event.promptId === input.promptId;
+          }));
+      if (isDuplicate) {
         return { result: true, dirty: false };
       }
       const now = this.now();
@@ -821,9 +828,9 @@ export class PromptLinkStore {
         return { result: false, dirty: false };
       }
       entry.sentCount += 1;
-      if (input.promptId) {
+      if (dedupKey) {
         entry.sentPromptIds ??= [];
-        entry.sentPromptIds.push(input.promptId);
+        entry.sentPromptIds.push(dedupKey);
         if (entry.sentPromptIds.length > MAX_SENT_PROMPT_IDS_PER_LINK) {
           entry.sentPromptIds.splice(
             0,

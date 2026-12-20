@@ -310,7 +310,7 @@ export interface SessionPromptAdmissionInput {
   sessionSkillEffectsChecked?: true;
   skillPromptHash?: string;
   extensionGeneration?: number;
-  onPromptAdmitted?: () => void;
+  onPromptAdmitted?: (promptId: string) => void;
   onTurnFailed?: (outcome?: 'cancelled' | 'failed') => void;
 }
 
@@ -467,7 +467,7 @@ export function admitSessionPrompt(
           : {}),
         onPromptAdmitted: () => {
           promptAdmitted = true;
-          input.onPromptAdmitted?.();
+          input.onPromptAdmitted?.(promptId);
         },
       },
     );

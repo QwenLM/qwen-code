@@ -75,4 +75,39 @@ describe('resolvePromptLinkAttribution', () => {
       ),
     ).toBeUndefined();
   });
+
+  it('drops attribution when undo restores the pre-apply draft but keeps local edits', () => {
+    const withPrevious = {
+      ...base,
+      previousDraft: 'Original draft before apply',
+    };
+    expect(
+      resolvePromptLinkAttribution(
+        withPrevious,
+        'Original draft before apply',
+        {
+          sourceVersion: 3,
+          cwd: '/repo/a',
+        },
+      ),
+    ).toBeUndefined();
+    expect(
+      resolvePromptLinkAttribution(withPrevious, 'Review PR #20955', {
+        sourceVersion: 3,
+        cwd: '/repo/a',
+      }),
+    ).toEqual({
+      promptLinkId: 'trackedLinkId123456',
+      promptLinkEdited: false,
+    });
+    expect(
+      resolvePromptLinkAttribution(withPrevious, 'Review PR #20955 edited', {
+        sourceVersion: 3,
+        cwd: '/repo/a',
+      }),
+    ).toEqual({
+      promptLinkId: 'trackedLinkId123456',
+      promptLinkEdited: true,
+    });
+  });
 });

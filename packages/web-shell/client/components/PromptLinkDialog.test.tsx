@@ -334,10 +334,58 @@ it('fetches tracked link, sanitizes hidden chars, records opened/applied, and ar
   expect(onAppliedTrackedLink).toHaveBeenCalledWith({
     linkId: 'trackedLinkId123456',
     appliedText: 'Review PR now',
+    previousDraft: '',
     sourceVersion: 1,
     sessionId: undefined,
     cwd: '/one',
   });
+});
+
+it('captures the existing draft before applying a tracked link', async () => {
+  getText.mockReturnValue('Existing draft to replace');
+  const onAppliedTrackedLink = vi.fn();
+  const transport: PromptLinkTransport = {
+    list: vi.fn(),
+    create: vi.fn(),
+    get: vi.fn(async () => ({
+      link: {
+        id: 'trackedLinkWithDraft123',
+        text: 'Link replaces draft',
+        workspaceId: 'ws-1',
+        createdAt: 1000,
+        sentCount: 0,
+        createdBy: { kind: 'local' },
+      },
+    })),
+    recordEvent: vi.fn(async () => ({ recorded: true as const })),
+    revoke: vi.fn(),
+    remove: vi.fn(),
+  };
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: '',
+      removed: 0,
+      linkId: 'trackedLinkWithDraft123',
+    },
+    {
+      sessionId: undefined,
+      transport,
+      onAppliedTrackedLink,
+    },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  click('用作草稿');
+  expect(saveCurrentDraftToHistory).toHaveBeenCalledTimes(1);
+  expect(onAppliedTrackedLink).toHaveBeenCalledWith(
+    expect.objectContaining({
+      appliedText: 'Link replaces draft',
+      previousDraft: 'Existing draft to replace',
+    }),
+  );
 });
 
 it('shows revoked error without apply button and records dismissed on cancel', async () => {

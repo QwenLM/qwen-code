@@ -78,14 +78,14 @@ export function preparePromptLinkSentRecorder(
   sessionId: string,
   runtime: { workspaceId?: string; workspaceCwd: string },
   onWarn?: (message: string, detail?: Record<string, unknown>) => void,
-): ((promptId?: string) => void) | null {
+): ((promptId?: string, dedupKey?: string) => void) | null {
   const fields = parsePromptLinkSubmissionFields(body);
   if (!fields.ok) {
     res.status(400).json({ error: fields.error, code: fields.code });
     return null;
   }
   let recorded = false;
-  return (promptId?: string) => {
+  return (promptId?: string, dedupKey?: string) => {
     if (recorded || !store || !fields.promptLinkId) return;
     recorded = true;
     const actor = resolvePromptLinkActor(req);
@@ -97,6 +97,7 @@ export function preparePromptLinkSentRecorder(
         workspaceId: runtime.workspaceId,
         workspaceCwd: runtime.workspaceCwd,
         promptId,
+        dedupKey,
         edited: fields.promptLinkEdited,
       })
       .catch((err: unknown) => {

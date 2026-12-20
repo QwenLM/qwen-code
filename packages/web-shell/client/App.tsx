@@ -14758,7 +14758,6 @@ export function App({
                   opts?.onAdmissionStarted?.(detachedSessionId);
                 },
                 onAdmitted: (admission) => {
-                  promptLinkAttribution.clearIf(opts?.promptLink?.promptLinkId);
                   if (detachedWorkspaceCwd) {
                     sessionCatalogController.promptAdmitted(
                       detachedWorkspaceCwd,
@@ -14980,7 +14979,6 @@ export function App({
           },
           onAdmitted: (admission) => {
             admitted = true;
-            promptLinkAttribution.clearIf(opts?.promptLink?.promptLinkId);
             if (preserveComposer && admissionOwnerIsCurrent()) {
               disarmSubmittedPromptRetry();
               setShowRetryHint(false);
@@ -15088,7 +15086,6 @@ export function App({
       ensureSessionForPrompt,
       finishPromptPreparation,
       getComposerWorkspaceCwd,
-      promptLinkAttribution,
       reportError,
       refuseModelSetup,
       sessionCatalogController,
@@ -15895,10 +15892,9 @@ export function App({
           undefined,
           submittedPrompt,
           extraBlocks,
-          link,
+          ...(link ? [link] : []),
         );
         if (result !== false) {
-          promptLinkAttribution.clearIf(link?.promptLinkId);
           clearFollowup();
           dismissAutoRecap();
           markPastedImagesSubmitted(images);
@@ -19381,6 +19377,7 @@ export function App({
 
   const handleComposerTextChange = useCallback(
     (text: string) => {
+      promptLinkAttribution.reconcileDraftText(text);
       if (text !== composerTextRef.current) dismissAutoRecap();
       composerTextRef.current = text;
       if (effectiveComposerCollapsedRef.current) {
@@ -19391,6 +19388,7 @@ export function App({
     },
     [
       dismissAutoRecap,
+      promptLinkAttribution,
       trackSendCompletionTarget,
       updateNewSessionSuggestionInput,
     ],
@@ -22877,7 +22875,6 @@ export function App({
                 promptLink: link,
                 reason: admissionUncertain ? 'uncertain' : 'failed',
               });
-              promptLinkAttribution.clearIf(link?.promptLinkId);
             }
             if (admissionUncertain) {
               pushToast(
