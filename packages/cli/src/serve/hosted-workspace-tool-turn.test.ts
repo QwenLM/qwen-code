@@ -29,6 +29,7 @@ import {
   createHttpManagedSessionStores,
   ManagedSessionStoreHttpError,
   type HttpToolPublicationOwner,
+  type ManagedDeliverableStoreClient,
   type ManagedMemoryQuery,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { LocalJsonlManagedSessionJournalHandle } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
@@ -1232,6 +1233,15 @@ async function shellReceiptScenario(
     | 'lost-reserve',
   foregroundOnly = false,
   approval?: { mode: HostedApprovalMode },
+  options?: {
+    deliverables?: ManagedDeliverableStoreClient;
+    createdPrs?: ReadonlyArray<{
+      number: number;
+      url: string;
+      state: 'open' | 'merged' | 'closed';
+      headRefName?: string;
+    }>;
+  },
 ) {
   const shellCall = {
     ...calls[0],
@@ -1276,6 +1286,7 @@ async function shellReceiptScenario(
       previewTruncated: mode === 'truncated' || mode === 'large',
       deliveryStatus: 'pending' as const,
     },
+    ...(options?.createdPrs ? { createdPrs: options.createdPrs } : {}),
   };
   const order: string[] = [];
   let originalBinding: unknown;
@@ -1405,7 +1416,7 @@ async function shellReceiptScenario(
     approval
       ? { settings: { mode: approval.mode, timeoutMs: 1000 }, waiters }
       : undefined,
-    { foregroundOnly },
+    { foregroundOnly, deliverables: options?.deliverables },
   );
   const execution = shellTurn.execute(
     [shellCall],
@@ -1528,6 +1539,23 @@ it.each([
   'uses only the original Shell publication after Broker %s',
   (mode) => shellReceiptScenario(mode),
 );
+
+it('records createdPrs from the finished publication envelope', async () => {
+  const recordSessionPrs = vi.fn().mockResolvedValue(undefined);
+  const deliverables = {
+    recordDeliverables: vi.fn(),
+    uploadDeliverableContent: vi.fn(),
+    recordSessionPrs,
+  } as unknown as ManagedDeliverableStoreClient;
+  const createdPrs = [
+    { number: 7, url: 'https://github.com/o/r/pull/7', state: 'open' as const },
+  ];
+  await shellReceiptScenario('normal', false, undefined, {
+    deliverables,
+    createdPrs,
+  });
+  expect(recordSessionPrs).toHaveBeenCalledWith({ prs: createdPrs });
+});
 
 it('publishes foreground SSH Shell output through its original capture and ACK', async () => {
   await shellReceiptScenario('normal', true);

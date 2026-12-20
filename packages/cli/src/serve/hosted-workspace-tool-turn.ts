@@ -9931,6 +9931,11 @@ export class HostedWorkspaceToolTurn {
     const envelope = parseToolResultEnvelope(source['result']);
     if (!isDeepStrictEqual(envelope, parseToolResultEnvelope(brokerResult)))
       throw new Error('Broker result differs from the finished publication.');
+    if (envelope.createdPrs && envelope.createdPrs.length > 0) {
+      await this.deliverablesClient
+        ?.recordSessionPrs?.({ prs: envelope.createdPrs })
+        .catch(() => undefined);
+    }
     const manifestRef = envelope.capture?.manifest ?? null;
     const decision =
       envelope.capture?.captureStatus === 'complete' ? 'committed' : 'blocked';
