@@ -164,8 +164,20 @@ abstract class DelegatingToolExecutionRepository
     }
 
     @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsBySession(
+            String tenantId, String harnessSessionId) {
+        return delegate.listPhaseDiagnosticsBySession(tenantId, harnessSessionId);
+    }
+
+    @Override
     public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
             String harnessSessionId, Collection<String> toolCallIds) {
         return delegate.listPhaseDiagnosticsByToolCalls(harnessSessionId, toolCallIds);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
+            String tenantId, String harnessSessionId, Collection<String> toolCallIds) {
+        return delegate.listPhaseDiagnosticsByToolCalls(tenantId, harnessSessionId, toolCallIds);
     }
 }
