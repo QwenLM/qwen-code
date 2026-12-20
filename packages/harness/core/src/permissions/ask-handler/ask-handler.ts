@@ -36,7 +36,7 @@ import {
   isManagedAsk,
 } from '../../tools/tool-checkers/rule-precedence.js';
 import type { ToolCheckResult } from '../manager/decision/index.js';
-import type { AskFactsStore } from './ask-facts.js';
+import type { AskMetricsStore } from './permission-ask-metrics.js';
 
 type HostCheckResult = ToolCheckResult<
   ToolPermissionReason,
@@ -122,7 +122,7 @@ export interface AskHandlerOptions {
    * because one install site builds its handler in a class field initializer,
    * before the config it would read the store from exists.
    */
-  getAskFacts?: () => AskFactsStore | undefined;
+  getAskMetrics?: () => AskMetricsStore | undefined;
 }
 
 /**
@@ -246,10 +246,13 @@ export function createAskHandler(
         const fresh = result as HostCheckResult;
         if (fresh.kind === 'allow') {
           // A recheck settling the prompt is its own winner party: without
-          // this the execution gate cannot tell a recheck's allow from an
-          // ask nobody answered.
-          options?.getAskFacts?.()?.record(call.toolUseId, {
+          // this the decision telemetry sees no recorded ask facts and falls
+          // back to the none/none bucket meant for "no handler at all".
+          options?.getAskMetrics?.()?.record(call.toolUseId, {
             winnerParty: 'recheck',
+            decisionOption: 'allow',
+            outcome: 'approved',
+            hasFeedback: false,
           });
           settle({ kind: 'approved' });
           return;
@@ -271,8 +274,11 @@ export function createAskHandler(
           // call did not run — carry it so it lands as the denialMessage
           // instead of being lost to the original ask wording downstream.
           const recheckReason = fresh.extra?.denialReason?.message;
-          options?.getAskFacts?.()?.record(call.toolUseId, {
+          options?.getAskMetrics?.()?.record(call.toolUseId, {
             winnerParty: 'recheck',
+            decisionOption: 'deny',
+            outcome: 'rejected',
+            hasFeedback: false,
           });
           settle({
             kind: 'rejected',
@@ -420,7 +426,7 @@ export interface PermissionRequestHookBridge {
    * The session's ask-facts store, where a hook win is recorded. Required, like
    * `permission`: every bridge is built from a config that has one.
    */
-  askFacts: AskFactsStore;
+  askMetrics: AskMetricsStore;
   /** Where persistent rule writes go. Absent in tests and hosts with no disk. */
   settingsWriter?: SettingsWriter;
   /** Mode changes go through the host, which owns their side effects. */
@@ -522,6 +528,58 @@ export async function consultPermissionRequestHook(
 }
 
 /**
+ * The channel identity a hook settlement reports. The hook wrappers are
+ * channel-agnostic; each install site supplies the channel that would otherwise
+ * have served the prompt, so a hook win stays attributable to its surface.
+ */
+export interface HookAskMetricsBase {
+  handlerKind?: string;
+  promptChannel?: string;
+}
+
+/**
+ * Fold a hook-won settlement into the ask-metrics side channel the gate
+ * consumes. Shared by every site that consults a PermissionRequest hook — the
+ * presenter/handler decorators (serial: the hook speaks before any prompt
+ * exists) and channels that race the hook against a freshly shown prompt — so
+ * the verdict-to-columns mapping lives in one place.
+ *
+ * `handlerKind` defaults to `coordinator`: a hook that pre-empts the prompt is
+ * its own surface, distinct from a user-facing handler the hook beat to the
+ * answer. Recorded before the caller settles the check, so the value is present
+ * when the gate reads it.
+ */
+export function recordHookAskMetrics(params: {
+  toolUseId: string;
+  settlement: AskSettlement;
+  hookPhase: 'serial' | 'race';
+  /** When the consult started; the wait span ends now. */
+  startedAt: number;
+  /** The session's store; callers pass `bridge.askMetrics`. */
+  askMetrics: AskMetricsStore;
+  base?: HookAskMetricsBase;
+}): void {
+  const { settlement } = params;
+  params.askMetrics.record(params.toolUseId, {
+    handlerKind: params.base?.handlerKind ?? 'coordinator',
+    ...(params.base?.promptChannel
+      ? { promptChannel: params.base.promptChannel }
+      : {}),
+    winnerParty: 'hook',
+    hookPhase: params.hookPhase,
+    decisionOption:
+      settlement.kind === 'approved'
+        ? 'allow'
+        : settlement.kind === 'rejected'
+          ? 'deny'
+          : 'abort',
+    outcome: settlement.kind,
+    hasFeedback: settlement.kind === 'approved' && !!settlement.input,
+    waitLatencyMs: Date.now() - params.startedAt,
+  });
+}
+
+/**
  * Race a channel's presenter against a PermissionRequest hook.
  *
  * The prompt is shown immediately and the hook runs in parallel; whichever
@@ -532,6 +590,7 @@ export async function consultPermissionRequestHook(
 export function withPermissionRequestHook(
   presenter: AskPresenter,
   bridge: PermissionRequestHookBridge,
+  askMetricsBase?: HookAskMetricsBase,
 ): AskPresenter {
   return {
     ...presenter,
@@ -554,6 +613,7 @@ export function withPermissionRequestHook(
       }
 
       void (async () => {
+        const startedAt = Date.now();
         let settlement: AskSettlement | undefined;
         try {
           settlement = await consultPermissionRequestHook(bridge, {
@@ -572,7 +632,14 @@ export function withPermissionRequestHook(
         // The hook beat the channel: record the win before settling so the
         // gate sees it, then settle (no-op if the channel won first) and
         // take the prompt down.
-        bridge.askFacts.record(prompt.toolUseId, { winnerParty: 'hook' });
+        recordHookAskMetrics({
+          toolUseId: prompt.toolUseId,
+          settlement,
+          hookPhase: 'race',
+          startedAt,
+          askMetrics: bridge.askMetrics,
+          base: askMetricsBase,
+        });
         settle(settlement);
         innerTeardown?.();
       })();
@@ -597,16 +664,19 @@ export function withPermissionRequestHook(
 export function withPermissionRequestHookHandler(
   handler: HostAskHandler | undefined,
   bridge: PermissionRequestHookBridge,
+  askMetricsBase?: HookAskMetricsBase,
+  fallbackReject?: AskSettlement,
 ): HostAskHandler {
   return async (ctx) => {
     const first = ctx.toolCheckResult;
     if (first.kind !== 'ask') {
-      return handler ? handler(ctx) : { kind: 'rejected' };
+      return handler ? handler(ctx) : (fallbackReject ?? { kind: 'rejected' });
     }
 
     if (isManagedAsk(first)) {
-      return handler ? handler(ctx) : { kind: 'rejected' };
+      return handler ? handler(ctx) : (fallbackReject ?? { kind: 'rejected' });
     }
+    const startedAt = Date.now();
 
     // A prompt whose whole purpose is collecting user input (AskUser's
     // answers, the plan dialogs) is not an authorization prompt: a hook
@@ -630,10 +700,17 @@ export function withPermissionRequestHookHandler(
         signal: ctx.signal,
       });
       if (settlement) {
-        bridge.askFacts.record(ctx.toolUseId, { winnerParty: 'hook' });
+        recordHookAskMetrics({
+          toolUseId: ctx.toolUseId,
+          settlement,
+          hookPhase: 'serial',
+          startedAt,
+          askMetrics: bridge.askMetrics,
+          base: askMetricsBase,
+        });
         return settlement;
       }
-      return { kind: 'rejected' };
+      return fallbackReject ?? { kind: 'rejected' };
     }
 
     // Race the hook against the channel prompt; first settlement wins. The
@@ -670,10 +747,16 @@ export function withPermissionRequestHookHandler(
         if (!settlement) {
           return;
         }
-        // The hook beat the channel: record the win so the gate can
-        // attribute the settlement, then settle (ignored if the channel won
-        // first).
-        bridge.askFacts.record(ctx.toolUseId, { winnerParty: 'hook' });
+        // The hook beat the channel: record the win so the ask columns are
+        // not blank, then settle (ignored if the channel won first).
+        recordHookAskMetrics({
+          toolUseId: ctx.toolUseId,
+          settlement,
+          hookPhase: 'race',
+          startedAt,
+          askMetrics: bridge.askMetrics,
+          base: askMetricsBase,
+        });
         finish(settlement);
       });
       void channelSettlement.then(finish);

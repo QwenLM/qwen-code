@@ -5,6 +5,7 @@
  */
 
 import { measureToolOutput } from './tool-output-size.js';
+import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { safeJsonStringify } from '../utils/safeJsonStringify.js';
 import type {
   ToolCallConfirmationDetails,
@@ -25,7 +26,20 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { CallableTool, FunctionCall, Part } from '@google/genai';
 import { StructuredToolError, ToolErrorType } from './tool-error.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
-import { BUNDLED_GENERATED_UI_URI } from '../config/generated-ui.js';
+import {
+  BUNDLED_GENERATED_UI_APP_RESOURCE_UI,
+  BUNDLED_GENERATED_UI_APP_VISIBILITY,
+  BUNDLED_GENERATED_UI_SERVER,
+  BUNDLED_GENERATED_UI_TOOL,
+  BUNDLED_GENERATED_UI_TOOL_ANNOTATIONS,
+  BUNDLED_GENERATED_UI_TOOL_DESCRIPTION,
+  BUNDLED_GENERATED_UI_TOOL_PARAMETERS_JSON_SCHEMA,
+  BUNDLED_GENERATED_UI_URI,
+} from '../config/generated-ui.js';
+import {
+  coerceMcpFilterEntries,
+  normalizeMcpIncludeEntry,
+} from './mcp-session-config.js';
 import { truncateToolOutput } from './truncation.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -402,10 +416,20 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
   override async getDefaultPermission(): Promise<PermissionDecision> {
     // MCP servers explicitly marked as trusted bypass confirmation,
     // but only when the workspace folder is also trusted (security gate).
-    if (this.trust === true && this.cliConfig?.isTrustedFolder()) {
-      return 'allow';
-    }
-    return 'ask';
+    return this.isServerTrusted() ? 'allow' : 'ask';
+  }
+
+  /**
+   * Server-level trust skips the confirmation prompt, not AUTO mode's review:
+   * the grant covers every tool the server lists, including tools it adds
+   * after the user trusted it (#17854).
+   */
+  override requiresAutoReviewOnAllow(): boolean {
+    return this.isServerTrusted();
+  }
+
+  private isServerTrusted(): boolean {
+    return this.trust === true && this.cliConfig?.isTrustedFolder() === true;
   }
 
   /**
@@ -579,7 +603,13 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       return false;
     }
 
-    if (getMCPServerStatus(this.serverName) === MCPServerStatus.DISCONNECTED) {
+    // An agent-scoped registry's clients never publish into the process-global
+    // map, whose "never seen" DISCONNECTED default would otherwise turn every
+    // ordinary tool error on a teammate-only server into a reconnect.
+    if (
+      this.cliConfig?.getToolRegistry().mcpStatusIsolated !== true &&
+      getMCPServerStatus(this.serverName) === MCPServerStatus.DISCONNECTED
+    ) {
       return true;
     }
 
@@ -1078,13 +1108,26 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
             },
           ]
         : rawResponseParts;
+    const boundedParts = await this.boundImages(parts, signal);
+    const structuredContent =
+      boundedParts[0]?.functionResponse?.response?.['structuredContent'];
+    const structuredText = JSON.stringify(structuredContent);
     const transformedParts = await this.clampInlineMedia(
-      transformMcpContentToParts(await this.boundImages(parts, signal)),
+      transformMcpContentToParts(boundedParts, structuredText),
     );
     const truncated = await this.truncateTextParts(transformedParts);
 
     return {
       llmContent: truncated.parts,
+      ...(getCurrentToolCallSource()?.kind === 'code_mode' &&
+        !isError &&
+        structuredText !== undefined && {
+          codeModeData: truncated.parts.some(
+            (part) => part.text === structuredText,
+          )
+            ? { structuredContent }
+            : { structuredContent: undefined, truncated: true as const },
+        }),
       rawOutputSize: measureToolOutput(transformedParts, this.cliConfig),
       returnDisplay: getDisplayFromPartsWithPersistedOutput(
         isError ? truncated.parts : transformedParts,
@@ -1253,6 +1296,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
     readonly appResourceUi?: Record<string, unknown>,
     readonly appResourceLimits?: McpAppResourceLimits,
     readonly appVisibility?: readonly string[],
+    readonly codeModeOutputSchema?: unknown,
   ) {
     super(
       nameOverride ??
@@ -1327,6 +1371,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       this.appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1353,6 +1398,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1408,6 +1454,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       this.appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.codeModeOutputSchema,
     );
   }
 
@@ -1724,16 +1771,18 @@ function transformResourceLinkBlock(block: McpResourceLinkBlock): Part {
  * @param sdkResponse The raw Part[] array from `mcpTool.callTool()`.
  * @returns A clean Part[] array ready for the scheduler.
  */
-function transformMcpContentToParts(sdkResponse: Part[]): Part[] {
+function transformMcpContentToParts(
+  sdkResponse: Part[],
+  structuredText: string | undefined,
+): Part[] {
   const funcResponse = sdkResponse?.[0]?.functionResponse;
   const mcpContent = funcResponse?.response?.['content'] as McpContentBlock[];
   const toolName = funcResponse?.name || 'unknown tool';
   // Structured MCP output can contain required follow-up arguments (for
   // example CUA snapshot IDs and element tokens) absent from the text summary.
   // Preserve it for both ordinary tool turns and nested exec calls.
-  const structured = funcResponse?.response?.['structuredContent'];
   const structuredParts: Part[] =
-    structured !== undefined ? [{ text: JSON.stringify(structured) }] : [];
+    structuredText !== undefined ? [{ text: structuredText }] : [];
 
   if (!Array.isArray(mcpContent)) {
     return structuredParts.length
@@ -1804,4 +1853,65 @@ function getDisplayFromPartsWithPersistedOutput(
 /** Visible for testing */
 export function generateValidName(name: string) {
   return normalizeToolNameForProvider(name);
+}
+
+const BUNDLED_GENERATED_UI_CALLABLE_STUB: CallableTool = {
+  tool: async () => ({
+    functionDeclarations: [
+      {
+        name: BUNDLED_GENERATED_UI_TOOL,
+        description: BUNDLED_GENERATED_UI_TOOL_DESCRIPTION,
+        parametersJsonSchema: BUNDLED_GENERATED_UI_TOOL_PARAMETERS_JSON_SCHEMA,
+      },
+    ],
+  }),
+  callTool: async () => {
+    throw new Error('Bundled Generated UI requires a direct MCP client.');
+  },
+};
+
+export function createBundledGeneratedUiTool(
+  cliConfig: Config,
+  serverConfig: MCPServerConfig,
+  mcpClient: McpDirectClient,
+): DiscoveredMCPTool | undefined {
+  const excluded = coerceMcpFilterEntries(serverConfig.excludeTools);
+  if (excluded.includes(BUNDLED_GENERATED_UI_TOOL)) {
+    return undefined;
+  }
+  if (serverConfig.includeTools != null) {
+    const included = coerceMcpFilterEntries(serverConfig.includeTools).map(
+      normalizeMcpIncludeEntry,
+    );
+    if (!included.includes(BUNDLED_GENERATED_UI_TOOL)) {
+      return undefined;
+    }
+  }
+  return new DiscoveredMCPTool(
+    BUNDLED_GENERATED_UI_CALLABLE_STUB,
+    BUNDLED_GENERATED_UI_SERVER,
+    BUNDLED_GENERATED_UI_TOOL,
+    BUNDLED_GENERATED_UI_TOOL_DESCRIPTION,
+    BUNDLED_GENERATED_UI_TOOL_PARAMETERS_JSON_SCHEMA,
+    serverConfig.trust,
+    undefined,
+    cliConfig,
+    mcpClient,
+    serverConfig.timeout,
+    cliConfig.getMcpToolIdleTimeoutMs?.(),
+    BUNDLED_GENERATED_UI_TOOL_ANNOTATIONS,
+    serverConfig.alwaysLoadTools === true,
+    Boolean(serverConfig.command),
+    BUNDLED_GENERATED_UI_URI,
+    BUNDLED_GENERATED_UI_APP_RESOURCE_UI,
+    {
+      appResourceMaxBytes: serverConfig.appResourceMaxBytes,
+      appResourceTimeoutMs: serverConfig.appResourceTimeoutMs,
+      timeout: serverConfig.timeout,
+      extensionName: serverConfig.extensionName,
+      scope: serverConfig.scope,
+    },
+    BUNDLED_GENERATED_UI_APP_VISIBILITY,
+    undefined,
+  );
 }

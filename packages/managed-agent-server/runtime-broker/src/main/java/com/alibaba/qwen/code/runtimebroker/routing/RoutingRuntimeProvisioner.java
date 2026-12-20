@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.routing;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
@@ -181,6 +182,31 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
                 leaseReleaser.accept(lease);
             }
         });
+    }
+
+    @Override
+    public void forgetPlacement(RuntimeBindingRecord binding) {
+        if (binding == null || binding.isActive()) {
+            return;
+        }
+        String kind = binding.getRequest().getProvisionerKind();
+        if (!supportsKind(kind)) {
+            return;
+        }
+        RuntimeProvisioner delegate = provider(kind);
+        delegate.forgetPlacement(binding);
+        RuntimeLease lease = binding.getLease();
+        if (lease != null && !delegate.isUsable(lease)) {
+            issued.remove(leaseKey(lease), kind);
+            leaseReleaser.accept(lease);
+        }
+    }
+
+    @Override
+    public void configureTracer(ManagedTracer tracer) {
+        for (RuntimeProvisioner delegate : new LinkedHashSet<>(delegates.values())) {
+            delegate.configureTracer(tracer);
+        }
     }
 
     @Override

@@ -29,8 +29,24 @@
 const LOCAL_BUDGET_MS = 60_000;
 const SELF_HOSTED_MULTIPLIER = 3;
 
-export function documentExportBudgetMs(env: NodeJS.ProcessEnv): number {
+function documentExportBudgetMs(env: NodeJS.ProcessEnv): number {
   return env['RUNNER_ENVIRONMENT'] === 'self-hosted'
     ? LOCAL_BUDGET_MS * SELF_HOSTED_MULTIPLIER
     : LOCAL_BUDGET_MS;
+}
+
+export function assertDocumentBudget(
+  durationMs: number,
+  env: NodeJS.ProcessEnv,
+): void {
+  const budgetMs = documentExportBudgetMs(env);
+  if (!(durationMs < budgetMs)) {
+    throw new Error(
+      `Maximum document took ${durationMs}ms, expected less than ${budgetMs}ms`,
+    );
+  }
+}
+
+export function documentCaseCeilingMs(env: NodeJS.ProcessEnv): number {
+  return documentExportBudgetMs(env) + 30_000;
 }

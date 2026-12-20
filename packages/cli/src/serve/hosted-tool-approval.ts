@@ -66,6 +66,7 @@ const PREAPPROVED_TOOLS: Readonly<
     'read_file',
     'task_list',
     'todo_write',
+    'record_artifact',
     'exit_plan_mode',
     'team_plan_approval',
     'cron_list',
@@ -75,6 +76,7 @@ const PREAPPROVED_TOOLS: Readonly<
     'read_file',
     'task_list',
     'todo_write',
+    'record_artifact',
     'exit_plan_mode',
     'team_plan_approval',
     'cron_list',
@@ -86,6 +88,7 @@ const PREAPPROVED_TOOLS: Readonly<
     'edit',
     'task_list',
     'todo_write',
+    'record_artifact',
     'exit_plan_mode',
     'team_plan_approval',
     'cron_list',
@@ -502,6 +505,7 @@ export type HostedRefusalReason =
   | 'takeover_failed'
   | 'takeover_unrecovered'
   | 'takeover_unsupported'
+  | 'tenant_guard_contended'
   | 'turn_blocked'
   | 'turn_unsettled'
   | 'undo_unsettled'
@@ -549,6 +553,7 @@ export async function resolveHostedAction(
   requestId: string,
   body: unknown,
   isBlocked: () => boolean = () => false,
+  onCommitted?: () => void,
 ): Promise<HostedActionResolution> {
   waiters.beginResolution(requestId);
   try {
@@ -558,6 +563,7 @@ export async function resolveHostedAction(
       requestId,
       body,
       isBlocked,
+      onCommitted,
     );
   } finally {
     waiters.endResolution(requestId);
@@ -570,6 +576,7 @@ async function resolveHostedActionRegistered(
   requestId: string,
   body: unknown,
   isBlocked: () => boolean = () => false,
+  onCommitted?: () => void,
 ): Promise<HostedActionResolution> {
   const authority = session.authority;
   const existing = authority.action(requestId);
@@ -685,6 +692,9 @@ async function resolveHostedActionRegistered(
   } catch (cause) {
     return failed(cause);
   }
+  // Signal the caller before waking waiters so live-poll auto-approval is
+  // visible to the resumed wait on the same turn.
+  onCommitted?.();
   waiters.notify(requestId);
   return { status: 200, body: response };
 }
@@ -697,6 +707,7 @@ export function hostedLiveApprovalPoll(
   signal: AbortSignal,
   globProfile = false,
   isBlocked: () => boolean = () => false,
+  onAutoApproved?: () => void,
 ): () => Promise<void> {
   return async () => {
     if (isBlocked())
@@ -722,6 +733,7 @@ export function hostedLiveApprovalPoll(
         policyRevision: options.policyRevision,
       },
       () => signal.aborted || isBlocked(),
+      onAutoApproved,
     );
     if (result.status !== 200 && result.status !== 409)
       throw new Error(`Hosted live approval failed: ${result.code}`);

@@ -5,11 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  REFUSAL_REASON,
-  type ToolExecutionBatch,
-  type ToolExecutor,
-} from '../../tool-executor/tool-executor.js';
+import { REFUSAL_REASON, type ToolExecutionBatch, type ToolExecutor, } from '../../tool-executor/tool-executor.js';
 import {
   completeToolExecutions,
   type ToolExecutionSummary,
@@ -18,20 +14,11 @@ import { isCancellationError } from '../../utils/errors.js';
 import { runLogger } from '../../utils/runLogger.js';
 import type { QueryEventBus } from '../bus.js';
 import type { AnyBusEvent, BusEvent, ToolCancelReason } from '../events.js';
-import {
-  emitOutput,
-  publishFor,
-  createEventLoopYieldBudget,
-} from '../handler-support.js';
+import { createEventLoopYieldBudget, emitOutput, publishFor, } from '../handler-support.js';
 import type { EventHandler } from '../event-handler.js';
 import type { AnyHandleResult } from '../results.js';
-import {
-  currentRound,
-  type QueryRound,
-  type QueryState,
-  type QueryStateStore,
-  type ToolRound,
-} from '../state.js';
+import { currentRound, type QueryRound, type QueryState, type QueryStateStore, type ToolRound, } from '../state.js';
+import type { ToolHandleResult } from './tool-handle-result.js';
 
 const RESPONSE_ABORT_REASONS: Record<ToolCancelReason, string> = {
   refusal: REFUSAL_REASON,
@@ -40,8 +27,6 @@ const RESPONSE_ABORT_REASONS: Record<ToolCancelReason, string> = {
 };
 
 const CANCELLED = Symbol('cancelled');
-
-const NO_RESULT: AnyHandleResult = { source: 'tool', result: undefined };
 
 /**
  * Executes dispatched tool calls and settles each response's batch. Writes
@@ -99,38 +84,45 @@ export class ToolHandler implements EventHandler {
 
   // Callbacks only start work, so cancellation never waits behind a tool.
   handle(event: AnyBusEvent): AnyHandleResult {
+    const result: ToolHandleResult = {};
     const state = this.store.get(event.queryId);
-    if (!state) return NO_RESULT;
+    if (!state) return { source: 'tool', result };
     switch (event.type) {
       case 'query.cancelled': {
         const tools = state.round?.tools;
         if (tools) this.cancelRound(tools, state.control.abort.signal.reason);
-        return NO_RESULT;
+        break;
       }
       case 'tool.cancel': {
         const tools = currentRound(state, event.roundId)?.tools;
-        if (tools) this.cancelRound(tools, RESPONSE_ABORT_REASONS[event.data.reason]);
-        return NO_RESULT;
+        if (tools)
+          this.cancelRound(tools, RESPONSE_ABORT_REASONS[event.data.reason]);
+        break;
       }
       case 'llm.tool_use':
-        this.execute(state, event);
-        return NO_RESULT;
+        this.execute(state, event, result);
+        break;
       case 'llm.settled':
         this.startSettlement(state, event);
-        return NO_RESULT;
+        break;
       case 'handler.failed':
         if (event.data.source === 'llm') this.releaseAfterLlmFailure(state);
-        return NO_RESULT;
+        break;
       default:
-        return NO_RESULT;
+        break;
     }
+    return { source: 'tool', result };
   }
 
   private executor(state: QueryState): ToolExecutor | undefined {
     return state.input.params.toolExecutor;
   }
 
-  private execute(state: QueryState, event: BusEvent<'llm.tool_use'>): void {
+  private execute(
+    state: QueryState,
+    event: BusEvent<'llm.tool_use'>,
+    result: ToolHandleResult,
+  ): void {
     const round = currentRound(state, event.roundId);
     const toolExecutor = this.executor(state);
     const dispatch = round?.dispatch;
@@ -146,8 +138,8 @@ export class ToolHandler implements EventHandler {
     ]);
     tools.pendingToolResponseId = responseId;
     tools.dispatched.push(block);
-    input.runInContext(() => {
-      void toolExecutor.execute(block, {
+    result.toolCall = input.runInContext(() =>
+      toolExecutor.execute(block, {
         agentContext: input.toolAgentContext,
         agentType: options.isSubagent ? options.agentType : undefined,
         onCompletedToolCall: input.toolAgentContext.onCompletedToolCall,
@@ -160,12 +152,12 @@ export class ToolHandler implements EventHandler {
         businessInfo: lifecycle.businessInfo,
         assistantMessageUuid,
         modelEntry: dispatch.modelEntry,
-        repeatedCallStats: input.taskRunStats,
+        repeatedCallStats: input.taskTelemetry,
         repeatedCallAllowedKeys: options.repeatedToolCallAllowedKeys,
         executionDisabled: options.executionDisabled,
         imagePreparation: { config: input.config, modelKey: dispatch.modelKey },
-      });
-    });
+      }),
+    );
   }
 
   private baseBatch(
@@ -238,6 +230,7 @@ export class ToolHandler implements EventHandler {
     toolExecutor: ToolExecutor,
     event: BusEvent<'llm.settled'>,
   ): Promise<ToolExecutionSummary> {
+    const options = state.input.params;
     const result = round.modelResult!;
     const { assistantMessageUuid, terminalInterruption } = event.data;
     const base = this.baseBatch(state, round, tools, terminalInterruption);
@@ -262,6 +255,8 @@ export class ToolHandler implements EventHandler {
         interrupted: result.outcome === 'interrupted',
       };
       completionBatch = waitBatch;
+      const endToolStageTiming =
+        options.requestPreparationTiming?.turn.begin('tools');
       runLogger.log(
         `[AgentLoop] Awaiting execution results for ${result.toolUseBlocks.length} tool(s)`,
       );
@@ -283,6 +278,7 @@ export class ToolHandler implements EventHandler {
           },
         });
       }
+      endToolStageTiming?.();
     }
     return completeToolExecutions(
       result.toolUseBlocks,

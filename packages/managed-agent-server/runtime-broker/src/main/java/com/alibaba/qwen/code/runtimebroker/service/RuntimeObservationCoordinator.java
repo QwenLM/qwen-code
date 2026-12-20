@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
@@ -15,6 +16,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore.StageBatchRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore.StageOutcome;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.BindingContext;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
@@ -30,6 +32,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -185,10 +188,11 @@ final class RuntimeObservationCoordinator {
         if (bindingRegistry.session(runtimeId) != null) {
             return bindingRegistry.requireReadySession(harnessId, runtimeId);
         }
+        Executor inCaller = bindingProvisioning.tracing().tracer().inCurrentContext();
         return bindingRegistry.persistedSession(harnessId, runtimeId)
-                .thenCompose(saved -> {
+                .thenComposeAsync(saved -> {
                     RuntimeBindingRecord binding = bindingRepository.findById(saved.getBindingId());
-                    if (!observation && !isExternalFilesBinding(binding)) {
+                    if (!observation && !isExternalRequestBinding(binding)) {
                         throw notFound("runtime_session_not_found",
                                 "Runtime Session is not active in this Broker process");
                     }
@@ -200,19 +204,36 @@ final class RuntimeObservationCoordinator {
                                     && binding.getState() != RuntimeBindingRecord.State.DRAINING)) {
                         throw conflict("runtime_admission_closed", "Runtime generation is no longer live");
                     }
-                    return ensureLiveBinding(binding).thenCompose(live -> adoptSession(saved, live, observation));
-                })
-                .thenCompose(ignored -> bindingRegistry.requireReadySession(harnessId, runtimeId));
+                    return adoptBindingAndSession(saved, binding, observation);
+                }, inCaller)
+                .thenComposeAsync(ignored -> bindingRegistry.requireReadySession(harnessId, runtimeId), inCaller);
     }
 
-    static boolean isExternalFilesBinding(RuntimeBindingRecord binding) {
-        return binding != null && WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
-                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(binding.getRequest().getScope().getCapabilityDigest());
+    static boolean isExternalRequestBinding(RuntimeBindingRecord binding) {
+        if (binding == null) {
+            return false;
+        }
+        RuntimeProvisionRequest request = binding.getRequest();
+        if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)) {
+            return true;
+        }
+        return RuntimeProviderKinds.EXTERNAL_SCRATCH.equals(request.getProvisionerKind())
+                && !request.isManagedContext()
+                && "session".equals(request.getScope().getIsolationClass());
     }
 
-    CompletionStage<SessionContext> adoptExternalFileRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
+    CompletionStage<SessionContext> adoptExternalRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
         // The binding must be locally attested before the release path can use it.
-        return ensureLiveBinding(binding).thenCompose(live -> adoptSession(saved, live, false));
+        return adoptBindingAndSession(saved, binding, false);
+    }
+
+    private CompletionStage<SessionContext> adoptBindingAndSession(
+            RuntimeSessionRecord saved, RuntimeBindingRecord binding, boolean scanExecutions) {
+        return bindingProvisioning.tracing().traceLifecycle("managed_agent.runtime.adopt", binding, () -> {
+            Executor inAdopt = bindingProvisioning.tracing().tracer().inCurrentContext();
+            return ensureLiveBinding(binding)
+                    .thenComposeAsync(live -> adoptSession(saved, live, scanExecutions), inAdopt);
+        });
     }
 
     CompletionStage<Map<String, Object>> installPublisher(
@@ -224,7 +245,7 @@ final class RuntimeObservationCoordinator {
         Map<String, Object> descriptor = immutableMap(publisher, "publisher");
         CompletionStage<SessionContext> sessionStage = writerGeneration != null
                 ? requireOrAdoptReadySession(harnessSessionId, runtimeSessionId)
-                : bindingRegistry.requireReadySession(harnessSessionId, runtimeSessionId);
+                : requireRequestSession(harnessSessionId, runtimeSessionId);
         return sessionStage.thenCompose(context -> {
             context.lock();
             try {
@@ -512,13 +533,7 @@ final class RuntimeObservationCoordinator {
         }
         state.inFlight = true;
         long sentAck = state.pendingAck;
-        safeStage(() -> transport.pullObservations(
-                lease,
-                run.executionCallId(),
-                state.afterSeq,
-                sentAck,
-                pullWaitMs,
-                DEFAULT_MAX_ENTRIES))
+        pull(lease, run, state.afterSeq, sentAck, pullWaitMs, DEFAULT_MAX_ENTRIES)
                 .whenCompleteAsync((response, error) -> {
                     state.inFlight = false;
                     if (closed.get()) {
@@ -578,8 +593,7 @@ final class RuntimeObservationCoordinator {
                     }
                     if (outcome.terminalSettled() || closedOnWorker) {
                         long finalAck = state.pendingAck;
-                        safeStage(() -> transport.pullObservations(
-                                lease, run.executionCallId(), state.afterSeq, finalAck, 0, 1))
+                        pull(lease, run, state.afterSeq, finalAck, 0, 1)
                                 .whenCompleteAsync((ackRes, ackErr) -> {
                                     if (ackErr == null) {
                                         state.ackedOnWorker = finalAck;
@@ -592,8 +606,7 @@ final class RuntimeObservationCoordinator {
                         driveRun(active, lease, run, state);
                     } else if (state.pendingAck > state.ackedOnWorker) {
                         long capAck = state.pendingAck;
-                        safeStage(() -> transport.pullObservations(
-                                lease, run.executionCallId(), state.afterSeq, capAck, 0, 1))
+                        pull(lease, run, state.afterSeq, capAck, 0, 1)
                                 .whenCompleteAsync((ackRes, ackErr) -> {
                                     if (ackErr == null && capAck > state.ackedOnWorker) {
                                         state.ackedOnWorker = capAck;
@@ -601,6 +614,49 @@ final class RuntimeObservationCoordinator {
                                 }, pullerExecutor);
                     }
                 }, pullerExecutor);
+    }
+
+    /**
+     * Pulls background observations from the worker. Idle empty polls,
+     * empty final acks, and attached/missing/superseded cooldown ticks emit no
+     * spans so long-lived background processes do not flood the trace backend;
+     * meaningful polls (entries delivered or pull failure) emit a single root
+     * span linked back to the originating execution's admission trace.
+     */
+    private CompletionStage<Map<String, Object>> pull(RuntimeLease lease, PullableRun run,
+            long afterSeq, long ackThrough, int waitMs, int maxEntries) {
+        long startedAt = System.nanoTime();
+        CompletionStage<Map<String, Object>> pulled = safeStage(() -> transport.pullObservations(
+                lease, run.executionCallId(), afterSeq, ackThrough, waitMs, maxEntries));
+        return pulled.whenComplete((response, error) -> {
+            int entryCount = response != null && response.get("entries") instanceof List<?> entries
+                    ? entries.size() : 0;
+            if (error == null && entryCount == 0) {
+                return;
+            }
+            long durationMs = Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
+            String status = response != null && response.get("status") instanceof String s ? s : null;
+            var builder = bindingProvisioning.tracing().tracer()
+                    .spanBuilder("managed_agent.runtime.observation_pull")
+                    .root()
+                    .link(run.trace())
+                    .attribute("managed_agent.tenant_id", run.tenantId())
+                    .attribute("session.id", run.harnessSessionId())
+                    .attribute("managed_agent.runtime.binding_id", run.bindingId())
+                    .attribute("managed_agent.runtime.generation", run.runtimeGeneration())
+                    .attribute("managed_agent.execution_call_id", run.executionCallId())
+                    .attribute("managed_agent.observation.entry_count", entryCount)
+                    .attribute("managed_agent.observation.duration_ms", durationMs)
+                    .attribute("http.route", "/internal/managed-runtime/v3/observations/pull");
+            if (status != null) {
+                builder.attribute("managed_agent.observation.status", status);
+            }
+            try (var span = builder.start()) {
+                if (error != null) {
+                    span.recordSafeError(error);
+                }
+            }
+        });
     }
 
     private static String bindingKey(String bindingId, long generation) {

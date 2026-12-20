@@ -71,7 +71,7 @@ describe('attachment context restoration', () => {
 
   it('restores scoped skill deltas and removes an empty initial listing', () => {
     const ctx = createAttachmentContext(cwd, 'worker');
-    ctx.sentSkillNames.set('other', new Set(['keep']));
+    ctx.sentSkillFingerprints.set('other', new Map([['keep', sha1('keep')]]));
     for (const payload of [
       { names: ['old'], isInitial: true },
       { names: ['new'], isInitial: false },
@@ -81,14 +81,19 @@ describe('attachment context restoration', () => {
         ...payload,
       })!.restoreAttachmentContext(ctx, cwd);
     }
-    expect([...ctx.sentSkillNames.get('worker')!]).toEqual(['old', 'new']);
+    expect([...ctx.sentSkillFingerprints.get('worker')!]).toEqual([
+      ['old', undefined],
+      ['new', undefined],
+    ]);
     restoreAttachment({
       type: 'skill_listing',
       names: [],
       isInitial: true,
     })!.restoreAttachmentContext(ctx, cwd);
-    expect(ctx.sentSkillNames.has('worker')).toBe(false);
-    expect([...ctx.sentSkillNames.get('other')!]).toEqual(['keep']);
+    expect(ctx.sentSkillFingerprints.has('worker')).toBe(false);
+    expect([...ctx.sentSkillFingerprints.get('other')!]).toEqual([
+      ['keep', sha1('keep')],
+    ]);
   });
 
   it('defaults the skill scope to main and tolerates legacy missing names', () => {
@@ -101,7 +106,9 @@ describe('attachment context restoration', () => {
       ctx,
       cwd,
     );
-    expect([...ctx.sentSkillNames.get('main')!]).toEqual(['review']);
+    expect([...ctx.sentSkillFingerprints.get('main')!]).toEqual([
+      ['review', undefined],
+    ]);
   });
 
   it.each(['plain data', 'instances'] as const)(
@@ -191,7 +198,7 @@ describe('attachment context restoration', () => {
       snapshot: 'summary',
     })!.restoreAttachmentContext(ctx, cwd);
     expect(ctx.readFileState.size).toBe(0);
-    expect(ctx.sentSkillNames.size).toBe(0);
+    expect(ctx.sentSkillFingerprints.size).toBe(0);
   });
 
   it.each(['plain data', 'instances'] as const)(
@@ -302,8 +309,7 @@ describe('attachment context restoration', () => {
     };
     ctx.fileReadState.set(file, state);
     ctx.readFileState.set(file, state);
-    ctx.sentSkillNames.set('main', new Set(['old']));
-    ctx.sentSkillListingFingerprints = new Map([['main', 'keep']]);
+    ctx.sentSkillFingerprints.set('main', new Map([['old', sha1('old')]]));
     ctx.announcedMcpInstructionServers.add('old');
     ctx.announcedAgentTypes.add('old');
     ctx.announcedAgentDescriptions?.set('old', 'description');
@@ -319,8 +325,7 @@ describe('attachment context restoration', () => {
 
     expect(ctx.fileReadState.size).toBe(0);
     expect(ctx.readFileState.get(file)?.content).toBe('cached');
-    expect(ctx.sentSkillNames.size).toBe(0);
-    expect(ctx.sentSkillListingFingerprints.get('main')).toBe('keep');
+    expect(ctx.sentSkillFingerprints.size).toBe(0);
     expect(ctx.announcedMcpInstructionServers.size).toBe(0);
     expect(ctx.announcedAgentTypes.size).toBe(0);
     expect(ctx.announcedAgentDescriptions?.size).toBe(0);

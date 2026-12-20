@@ -11,6 +11,28 @@ import type { Duplex } from 'node:stream';
 import express from 'express';
 import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
+import { mountManagedLocalAssetsBridgeRoutes } from './managed-local-assets-bridge.js';
+
+export interface ManagedLocalOpsRuntimeInfo {
+  cliVersion?: string;
+  javaVersion?: string;
+  javaSource?: 'bundled' | 'system';
+  serverSha256Prefix?: string;
+  approvalMode?: string;
+  modelCount?: number;
+  defaultModelId?: string;
+  mcpManifestActive?: boolean;
+  hookManifestActive?: boolean;
+}
+
+export interface ManagedLocalOpsRuntimeContext {
+  startedAt: string;
+  javaPid?: number;
+  harnessPid?: number;
+  harnessToken?: string;
+  redactedSecrets?: readonly string[];
+  runtimeInfo?: ManagedLocalOpsRuntimeInfo;
+}
 
 export interface ManagedLocalWebOptions {
   javaUrl: string;
@@ -20,46 +42,85 @@ export interface ManagedLocalWebOptions {
   productScope: string;
   agentId: string;
   managedOnly?: boolean;
+  approvalMode?: 'default' | 'auto-edit';
+  dataDirectory?: string;
+  resolveTrustedWorkspaceCwd?: (cwd: string) => string | null;
   modelPresets?: ReadonlyArray<{
     agentId: string;
     label: string;
     modelId?: string;
   }>;
+  localOps?: ManagedLocalOpsRuntimeContext;
 }
 
 const MANAGED_TERMINAL_UPGRADE_PATH =
   /^\/api\/agent\/web-shell\/v1\/sessions\/(?!\.{1,2}\/)[A-Za-z0-9._-]+\/terminal$/;
+const WS_BEARER_SUBPROTOCOL_PREFIX = 'qwen-bearer.';
 
 const TERMINAL_REQUEST_HEADERS = [
   'sec-websocket-key',
   'sec-websocket-version',
   'sec-websocket-protocol',
   'sec-websocket-extensions',
+  'traceparent',
+  'tracestate',
+  'x-request-id',
 ];
 const TERMINAL_RESPONSE_HEADERS = [
   'sec-websocket-accept',
   'sec-websocket-protocol',
   'sec-websocket-extensions',
+  'x-request-id',
+  'x-trace-id',
 ];
 
 export function isManagedTerminalUpgradePath(rawPath: string): boolean {
   return MANAGED_TERMINAL_UPGRADE_PATH.test(rawPath);
 }
 
+export function isManagedAcpUpgradePath(
+  rawPath: string,
+  managedOnly = false,
+): boolean {
+  return rawPath === (managedOnly ? '/acp' : '/managed/acp');
+}
+
+export function isManagedAcpUpgradeRequest(
+  req: IncomingMessage,
+  managedOnly = false,
+): boolean {
+  const rawUrl = req.url ?? '';
+  if (!isManagedAcpUpgradePath(rawUrl, managedOnly)) {
+    return false;
+  }
+  const wsKey = req.headers['sec-websocket-key'];
+  if (typeof wsKey !== 'string' || !wsKey.trim()) return false;
+  const protocolHeader = req.headers['sec-websocket-protocol'];
+  if (typeof protocolHeader !== 'string') return false;
+  return protocolHeader.split(',').some((entry) => {
+    const token = entry.trim();
+    return (
+      token.startsWith(WS_BEARER_SUBPROTOCOL_PREFIX) &&
+      token.length > WS_BEARER_SUBPROTOCOL_PREFIX.length
+    );
+  });
+}
+
 /**
- * Relays the terminal WebSocket upgrade to the control plane. The browser
- * cannot set the gateway's bearer on an upgrade, so the terminal carries a
- * single-use ticket in the Sec-WebSocket-Protocol subprotocol instead; the
- * gateway forwards only the WebSocket handshake headers (never cookies or
- * authorization) and lets the control plane consume the ticket. Every other
- * upgrade path stays refused.
+ * Relays a ticket-authenticated Managed WebSocket upgrade (terminal or `/acp`)
+ * to the control plane. The browser cannot set the gateway's bearer on an
+ * upgrade, so it carries a single-use ticket in Sec-WebSocket-Protocol instead;
+ * the gateway forwards only the WebSocket handshake headers (never cookies,
+ * authorization, or HMAC headers) and lets the control plane consume the ticket.
+ * Every other upgrade path stays refused.
  */
-export function forwardManagedTerminalUpgrade(
+function forwardManagedWebSocketUpgrade(
   java: URL,
   req: IncomingMessage,
   socket: Duplex,
   head: Buffer,
   tracked: Set<Duplex>,
+  upstreamPath: string | undefined,
 ): void {
   // Track both ends (including the in-flight upgrade) so gateway shutdown can
   // destroy them; closeAllConnections() does not reach upgraded sockets.
@@ -75,7 +136,7 @@ export function forwardManagedTerminalUpgrade(
   }
   const upstream = httpRequest(java, {
     method: 'GET',
-    path: req.url,
+    path: upstreamPath,
     headers,
   });
   // Track the upstream socket as soon as it is assigned — before the 101
@@ -105,10 +166,11 @@ export function forwardManagedTerminalUpgrade(
     socket.pipe(upstreamSocket);
     // After the 101 Node detaches the socket from the ClientRequest, so the
     // outer upstream.destroy() on browser close is a no-op on this leg. An
-    // abrupt browser teardown (RST) emits 'close' without 'end', which pipe
-    // does not forward; destroy the tunnel explicitly or the control-plane
-    // relay never sees EOF and the PTY plus its durable hold leak.
+    // abrupt teardown (RST) emits 'close' without 'end', which pipe does not
+    // forward; destroy the opposite leg explicitly in both directions so
+    // neither side leaks.
     socket.once('close', () => upstreamSocket.destroy());
+    upstreamSocket.once('close', () => socket.destroy());
   });
   upstream.on('response', (res) => {
     socket.write(
@@ -125,6 +187,26 @@ export function forwardManagedTerminalUpgrade(
   // close() and a late 101 is relayed to a client that no longer exists.
   socket.once('close', () => upstream.destroy());
   upstream.end();
+}
+
+export function forwardManagedTerminalUpgrade(
+  java: URL,
+  req: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+  tracked: Set<Duplex>,
+): void {
+  forwardManagedWebSocketUpgrade(java, req, socket, head, tracked, req.url);
+}
+
+export function forwardManagedAcpUpgrade(
+  java: URL,
+  req: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+  tracked: Set<Duplex>,
+): void {
+  forwardManagedWebSocketUpgrade(java, req, socket, head, tracked, '/acp');
 }
 
 export function signedManagedHeaders(options: {
@@ -168,11 +250,45 @@ const RESPONSE_HEADERS = [
   'accept-ranges',
   'etag',
   'retry-after',
+  'acp-connection-id',
+  'x-accel-buffering',
+  'x-request-id',
+  'x-trace-id',
   'x-qwen-request-id',
   'x-qwen-idempotent-replay',
 ];
+const ACP_REQUEST_HEADERS = [
+  'acp-connection-id',
+  'acp-session-id',
+  'last-event-id',
+];
 const ARTIFACT_CONTENT =
-  /^\/v1\/agents\/sessions\/[^/?]+\/artifacts\/[^/?]+\/content$/u;
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/artifacts\/(?!\.\.?\/)[^/?]+\/content$/u;
+const DELIVERABLE_CONTENT =
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/deliverables\/(?!\.\.?\/)[^/?]+\/content$/u;
+const HOOK_CATALOG =
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/hook-catalog$/u;
+
+function hasSafePathSegments(rawPath: string): boolean {
+  for (const segment of rawPath.split('/')) {
+    if (!segment) continue;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return false;
+    }
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function parseManagedLocalJavaUrl(javaUrl: string): URL {
   const java = new URL(javaUrl);
@@ -195,6 +311,7 @@ export function mountManagedLocalWeb(
   options: ManagedLocalWebOptions,
 ): void {
   const java = parseManagedLocalJavaUrl(options.javaUrl);
+  const localOpsAvailable = Boolean(options.localOps && options.dataDirectory);
   app.get('/managed/boot', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({
       mode: 'managed',
@@ -203,20 +320,49 @@ export function mountManagedLocalWeb(
       enableWorkspaceBinding: true,
       modelPresets: options.modelPresets,
       ...(options.managedOnly ? { managedOnly: true } : {}),
+      ...(localOpsAvailable ? { localOpsAvailable: true } : {}),
     });
   });
+  if (options.dataDirectory) {
+    mountManagedLocalAssetsBridgeRoutes(app, {
+      dataDirectory: options.dataDirectory,
+      tenantId: options.tenantId,
+      resolveTrustedWorkspaceCwd: options.resolveTrustedWorkspaceCwd,
+    });
+  }
+  // Standalone Managed gateways own `/acp` directly; dual-path `qwen serve --managed`
+  // keeps `/acp` for the local daemon and exposes Managed ACP at `/managed/acp`.
+  const acpMountPath = options.managedOnly ? '/acp' : '/managed/acp';
   app.use(
-    ['/api/agent/web-shell/v1', ARTIFACT_CONTENT],
+    [
+      acpMountPath,
+      '/api/agent/web-shell/v1',
+      ARTIFACT_CONTENT,
+      DELIVERABLE_CONTENT,
+      HOOK_CATALOG,
+    ],
     express.raw({ type: () => true, limit: 10 * 1024 * 1024, inflate: false }),
     (req, res) => {
-      const rawPath = req.originalUrl.split('?')[0]!;
+      const queryIndex = req.originalUrl.indexOf('?');
+      const rawPath =
+        queryIndex < 0 ? req.originalUrl : req.originalUrl.slice(0, queryIndex);
+      const rawQuery = queryIndex < 0 ? '' : req.originalUrl.slice(queryIndex);
+      const isAcp =
+        rawPath === acpMountPath &&
+        (req.method === 'POST' ||
+          req.method === 'GET' ||
+          req.method === 'DELETE');
       if (
+        !hasSafePathSegments(rawPath) ||
         !(
+          isAcp ||
           /^\/api\/agent\/web-shell\/v1\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*\/?$/iu.test(
             rawPath,
           ) ||
           ((req.method === 'GET' || req.method === 'HEAD') &&
-            ARTIFACT_CONTENT.test(rawPath))
+            (ARTIFACT_CONTENT.test(rawPath) ||
+              DELIVERABLE_CONTENT.test(rawPath))) ||
+          (req.method === 'GET' && HOOK_CATALOG.test(rawPath))
         )
       ) {
         res.status(404).json({ error: 'not_found' });
@@ -232,12 +378,13 @@ export function mountManagedLocalWeb(
         res.status(400).json({ error: 'invalid_request' });
         return;
       }
+      const upstreamPath = isAcp ? `/acp${rawQuery}` : req.originalUrl;
       const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const idempotencyKey = req.get('idempotency-key');
       const headers: Record<string, string> = {
         ...signedManagedHeaders({
           method: req.method,
-          path: req.originalUrl,
+          path: upstreamPath,
           body,
           signingKey: options.signingKey,
           tenantId: options.tenantId,
@@ -246,13 +393,28 @@ export function mountManagedLocalWeb(
         }),
         'content-length': String(body.byteLength),
       };
-      for (const name of ['content-type', 'accept', 'if-match', 'range']) {
+      for (const name of [
+        'content-type',
+        'accept',
+        'if-match',
+        'if-range',
+        'range',
+        'traceparent',
+        'tracestate',
+        'x-request-id',
+      ]) {
         const value = req.get(name);
         if (value !== undefined) headers[name] = value;
       }
+      if (isAcp) {
+        for (const name of ACP_REQUEST_HEADERS) {
+          const value = req.get(name);
+          if (value !== undefined) headers[name] = value;
+        }
+      }
       const upstream = httpRequest(
         java,
-        { method: req.method, path: req.originalUrl, headers },
+        { method: req.method, path: upstreamPath, headers },
         (response) => {
           res.status(response.statusCode ?? 502);
           for (const name of RESPONSE_HEADERS) {

@@ -103,6 +103,7 @@ import type {
   ThreadCallContext,
   ThreadHost,
   ThreadNotice,
+  ThreadSetModelRequest,
   ThreadTerminationReason,
 } from './contract/hostContext.js';
 import { isCancelledTurnResult } from './command/commandLifecycle.js';
@@ -117,8 +118,8 @@ import * as metaHandlers from './handlers/metaHandlers.js';
 import * as initializeHandlers from './handlers/initializeHandlers.js';
 import type { ThreadSessionInternals } from './contract/handlerContract.js';
 import type { ThreadResumeData } from './contract/threadResumeData.js';
-import { SessionPhaseLog } from './phase-log/sessionPhaseLog.js';
-import { isFirstTextMessage } from './phase-log/firstOutput.js';
+import { SessionPhaseLog } from './telemetry/sessionPhaseLog.js';
+import { isFirstTextMessage } from './telemetry/firstOutput.js';
 import type {
   ThreadAgentRegistrationFailure,
   ThreadInitializeResult,
@@ -126,6 +127,8 @@ import type {
   ThreadInterruptResult,
   ThreadAddDirectoriesResult,
   ThreadAppliedFlagSettings,
+  ThreadReloadSkillsResult,
+  ThreadSkillsDialog,
   ThreadGoalResult,
   ThreadPlanModeResult,
   ThreadProxyResult,
@@ -162,6 +165,10 @@ import { registerHostMcpServers } from './host/sessionHostMcpServers.js';
 import { registerHostAgents } from './host/sessionHostAgents.js';
 import {
   drainBackgroundWorkBeforeClose,
+  isPrintBackgroundTask,
+  PrintBackgroundStopError,
+  type PrintBackgroundResult,
+  waitForPrintBackgroundTasks,
 } from './turn/backgroundWindDown.js';
 import { SessionCommandManager } from './command/sessionCommandManager.js';
 import { installThreadPermissionHandling } from './host/sessionPermissionChannel.js';
@@ -255,9 +262,9 @@ export interface ThreadSessionParams {
   readonly backgroundWindDownPolicy?: BackgroundWindDownPolicy;
   /** 宿主已确立的认证类型；缺省从会话 settings 推导。 */
   readonly authType?: import('@qwen-code/core').AuthType;
-/**
- * 仅 resume 路径会传：transcript 的绝对路径；不改变本会话的配置根。
- */
+  /**
+   * 仅 resume 路径会传：transcript 的绝对路径；不改变本会话的配置根。
+   */
   readonly resumeTranscriptPath?: string;
   /** fork 既有历史结果，或普通 candidate 的投影；来源必须由独立 candidate 区分。 */
   readonly resumeData?: ThreadResumeData;
@@ -349,10 +356,10 @@ export class ThreadSession implements ThreadSessionInternals {
   private settings: LoadedSettings | undefined;
   /** 本会话 argv 声明的 setting sources；undefined = 未声明（全来源）。 */
   private settingSources: readonly SettingSource[] | undefined;
-/**
- * runner 面 initialize 声明的暂存：runner 懒建，握手期的声明先存这里，
- * runner 建好后回放一次，避免提示词来源、memory 等声明被静默丢弃。
- */
+  /**
+   * runner 面 initialize 声明的暂存：runner 懒建，握手期的声明先存这里，
+   * runner 建好后回放一次，避免提示词来源、memory 等声明被静默丢弃。
+   */
   private pendingRunnerDeclarations: PendingRunnerDeclarations = {};
   private runner: SessionQueryRunner | null = null;
   /** 懒建 + memoize；普通装配失败可重试，本次恢复失败由 openingFailure 保留。 */
@@ -420,11 +427,12 @@ export class ThreadSession implements ThreadSessionInternals {
    * 恰好补启动一次。
    */
   private pendingGoalKickoff = false;
-/**
- * 后台任务登记表：复用 Config 上已有的登记表，否则本会话新建并挂回；
- * close 时只解绑自己新建的那一份。
- */
+  /**
+   * 后台任务登记表：复用 Config 上已有的登记表，否则本会话新建并挂回；
+   * close 时只解绑自己新建的那一份。
+   */
   private taskRegistryRef: TaskRegistry | undefined;
+  private printBackgroundResult?: PrintBackgroundResult;
   private ownsTaskRegistry = false;
   private cleanupTaskRegistryBridge: (() => void) | undefined;
   private cleanupBackgroundSubagentTaskListener: (() => void) | undefined;
@@ -444,26 +452,27 @@ export class ThreadSession implements ThreadSessionInternals {
   /** initialize 显式模型优先于 Writer 接管后的历史配置恢复。 */
   private hasInitializeRuntimeOverride = false;
   private promptSuggestionsEnabled = false;
-/** SDK 是否把 plan mode 与 permission mode 当作独立控制面，决定 init 帧的视图。 */
+  /** SDK 是否把 plan mode 与 permission mode 当作独立控制面，决定 init 帧的视图。 */
   private independentPlanModeControls = false;
-/** initialize 声明的两个装配开关；回调按调用时的值门禁，不在装配时快照。 */
+  /** initialize 声明的两个装配开关；回调按调用时的值门禁，不在装配时快照。 */
   private modelPolicyProviderEnabled = false;
   private resolveSessionArtifactsEnabled = false;
   private artifactPresentationEnabled = false;
-/**
- * `initialize` 的 `supportsCatalogReadyInitialize` 声明：为真时推理就绪流程
- * 才跑完整运行时阶段，用于把别名/展示名归一到 catalog key。
- */
+  /**
+   * `initialize` 的 `supportsCatalogReadyInitialize` 声明：为真时推理就绪流程
+   * 才跑完整运行时阶段，用于把别名/展示名归一到 catalog key。
+   */
   private catalogReadyInitializeEnabled = false;
 
   // ── SDK memory / skill evolution（initialize 声明驱动，宿主实现） ──
   private memoryEnabled = false;
   private skillEvolutionEnabled = false;
-/** 回包要合并进 control_response 的两个字段。 */
+  /** 回包要合并进 control_response 的两个字段。 */
   private effectiveMemory: Record<string, unknown> | undefined;
   private effectiveSkillEvolution: Record<string, unknown> | undefined;
   /** initialize 声明的 agent 注册结果；回包据此透出未生效的声明。 */
-  private agentRegistrationFailures: readonly ThreadAgentRegistrationFailure[] = [];
+  private agentRegistrationFailures: readonly ThreadAgentRegistrationFailure[] =
+    [];
 
   // ── 入站派发 ──
   private transcriptUnsubscribe: (() => void) | undefined;
@@ -472,9 +481,9 @@ export class ThreadSession implements ThreadSessionInternals {
 
   // ── 会话级中止 ──
   private readonly sessionAbort = new AbortController();
-/**
- * bridge 准入判定器：懒建并缓存 CommandService；使用会话级信号，随会话一起中止。
- */
+  /**
+   * bridge 准入判定器：懒建并缓存 CommandService；使用会话级信号，随会话一起中止。
+   */
   private bridgeSlashDecider: SessionBridgeSlashDecider | undefined;
   private terminated = false;
   /** 信道关闭结果（含 transcript flush 屏障）；closeChannel 幂等复用。 */
@@ -520,15 +529,17 @@ export class ThreadSession implements ThreadSessionInternals {
         controller,
         commandUuid,
         backgroundWakeBusinessId,
-        continuationId) =>
+        continuationId,
+      ) =>
         this.runTurn(
           msg,
           controller,
           commandUuid,
           backgroundWakeBusinessId,
-          continuationId
+          continuationId,
         ),
-      abortRunner: () => this.runner?.abort(),
+      abortRunner: () =>
+        this.runner?.abort({ source: 'headless_interrupt', origin: 'user' }),
       cancelPromptSuggestion: () => this.runner?.cancelPromptSuggestion(),
       hasPersistedUuid: (uuid) =>
         this.runner?.hasPersistedMessageUuid(uuid) ?? false,
@@ -595,7 +606,7 @@ export class ThreadSession implements ThreadSessionInternals {
       if (attempt) await attempt.run(() => session.start());
       else await session.start();
       attempt?.check();
-      // open 完成即归还进程级读取名额：会话可能空闲很久，租约与 60s 时限只覆盖
+      // open 完成即归还进程级读取名额：会话可能空闲很久，租约只覆盖
       // 真正的读取/装配；runner 懒建到首个 prompt 时再按候选重建 attempt。
       // 外层还有 Manager 的 run() 时由它在 open 成功后释放，避免嵌套者提前终结。
       if (attempt && !attempt.hasActiveRun()) session.releaseResumeLease();
@@ -620,15 +631,15 @@ export class ThreadSession implements ThreadSessionInternals {
   // 生命周期
   // ===========================================================================
 
-/**
- * 装配会话运行时。runner 按首个 prompt 懒建，open 回执不等模型目录与工具注册表。
- */
+  /**
+   * 装配会话运行时。runner 按首个 prompt 懒建，open 回执不等模型目录与工具注册表。
+   */
   private async start(): Promise<void> {
     const { cliArgs, cwd, sessionId, settingsService } = this.params;
     // 诊断 segment 按会话声明的目录归档：daemon 进程内多会话，process.cwd() 是部署目录。
     sessionLogger.bindSessionProject(sessionId, cwd);
-// `--include-hook-events` 来自本会话 argv，但 core 的开关是进程级单例：
-// 任一需要 hook 事件的会话会为整个 daemon 打开，归多会话串扰统一处理。
+    // `--include-hook-events` 来自本会话 argv，但 core 的开关是进程级单例：
+    // 任一需要 hook 事件的会话会为整个 daemon 打开，归多会话串扰统一处理。
     if (cliArgs.includeHookEvents) {
       setAllHookEventsEnabled(true);
       runLogger.log('[thread-session] all hook events enabled', { sessionId });
@@ -702,7 +713,8 @@ export class ThreadSession implements ThreadSessionInternals {
     this.unsubscribeCodeModeTools = attachSessionCodeModeTools({
       snapshots: config.toolCallSnapshots,
       sessionId: config.getSessionId(),
-      emitMessage: message => this.host.events.emit({ kind: 'threadMessage', message }),
+      emitMessage: (message) =>
+        this.host.events.emit({ kind: 'threadMessage', message }),
     });
     // Replay creation entries before initialization can append target metadata.
     if (cliArgs.sessionMirror) {
@@ -748,8 +760,8 @@ export class ThreadSession implements ThreadSessionInternals {
       },
     );
 
-// Config 初始化后的启动生命周期：接线 auto-mode 判定器并预热 shell/git，
-// 否则 auto 模式会退回人工审批、首轮请求承担采集成本。
+    // Config 初始化后的启动生命周期：接线 auto-mode 判定器并预热 shell/git，
+    // 否则 auto 模式会退回人工审批、首轮请求承担采集成本。
     await this.phaseLog.phase(
       'Config 初始化后启动生命周期',
       'runAfterConfigInitializedStartup：initializeAutoModeClassifier + shell/git 预热 + 会话配置快照',
@@ -764,8 +776,8 @@ export class ThreadSession implements ThreadSessionInternals {
       () => this.copyForkPlanState(config),
     );
 
-// 认证是 daemon 级共享事实，会话不再单独初始化；推理面就绪（authType 绑定、
-// 目录预热、模型对齐）属于 initialize，见 inferenceReadiness.ts。
+    // 认证是 daemon 级共享事实，会话不再单独初始化；推理面就绪（authType 绑定、
+    // 目录预热、模型对齐）属于 initialize，见 inferenceReadiness.ts。
     this.phaseLog.phaseSync(
       '会话广播与桥接装配',
       '任务注册表、状态广播面、hook 事件订阅、MCP elicitation 桥、压缩状态桥、记忆管线、命令面挂载',
@@ -775,6 +787,9 @@ export class ThreadSession implements ThreadSessionInternals {
           config,
           sessionId,
           emitNotice: (notice) => this.emitNotice(notice),
+          buildSessionModelList: this.host.requests.buildSessionModelList?.bind(
+            this.host.requests,
+          ),
           getQueryRunner: () => this.runner,
           getSettings: () => this.getCurrentSettings(),
           isIndependentPlanModeControls: () => this.independentPlanModeControls,
@@ -783,7 +798,7 @@ export class ThreadSession implements ThreadSessionInternals {
           sessionId,
           emitNotice: (notice) => this.emitNotice(notice),
         });
-// MCP elicitation 桥；不装则所有需要用户补充输入的授权流会静默 cancel。
+        // MCP elicitation 桥；不装则所有需要用户补充输入的授权流会静默 cancel。
         installElicitationBridge({
           config,
           sessionId,
@@ -791,17 +806,24 @@ export class ThreadSession implements ThreadSessionInternals {
           elicit: (payload, options) =>
             this.host.requests.elicit(payload, options),
         });
-        // MCP 目录变更桥：会话内 server 的工具目录刷新要通知宿主（query.mcp.server_updated）。
+        // MCP 目录与资源变更桥：会话内 server 的工具目录刷新或资源内容更新要通知宿主。
         this.unsubscribeMcpServerUpdates = config
-          .getMcpClientManager()
+          .getSessionMcpManager()
           ?.onServerEvent((key, event) => {
-            if (event.type !== 'tools') return;
-            this.emitNotice({
-              kind: 'mcpServerUpdated',
-              serverName: key.name,
-              change: 'tools',
-              toolsCount: event.tools.length,
-            });
+            if (event.type === 'tools') {
+              this.emitNotice({
+                kind: 'mcpServerUpdated',
+                serverName: key.name,
+                change: 'tools',
+                toolsCount: event.tools.length,
+              });
+            } else if (event.type === 'resource_updated') {
+              this.emitNotice({
+                kind: 'mcpResourceUpdated',
+                serverName: key.name,
+                uri: event.uri,
+              });
+            }
           });
         // 自动压缩状态桥。worker 在 headless 输出侧装了同语义的一份；daemon 不装则
         // 自动压缩期间宿主只看到静默等待，手动 /compact 的帧仍由命令链自己发。
@@ -855,12 +877,13 @@ export class ThreadSession implements ThreadSessionInternals {
       });
   }
 
-/**
- * 关闭信道：封出站、取消在途 turn / 排队命令 / 反向请求、跑 SessionEnd 并启动
- * transcript flush。返回的 `transcriptFlushed` 是新 open 的串行屏障。
- * 不抛错，失败只记日志。
- */
+  /**
+   * 关闭信道：封出站、取消在途 turn / 排队命令 / 反向请求、跑 SessionEnd 并启动
+   * transcript flush。返回的 `transcriptFlushed` 是新 open 的串行屏障。
+   * 不抛错，失败只记日志。
+   */
   async closeChannel(): Promise<{ transcriptFlushed: Promise<void> }> {
+    this.config?.bindGoalCheckinRuntime(undefined);
     this.channelClosePromise ??= Promise.resolve().then(async () => {
       this.terminated = true;
       this.resumeAbort.abort();
@@ -1116,22 +1139,26 @@ export class ThreadSession implements ThreadSessionInternals {
     continuationId?: string,
   ): Promise<'completed' | 'cancelled'> {
     const runner = await this.getQueryRunner();
-// SessionStart 必须先于 init 帧，且 runner 已建好，hook 输出才有队列可塞。
+    // SessionStart 必须先于 init 帧，且 runner 已建好，hook 输出才有队列可塞。
     await this.hooks.ensureStart();
-// SessionStart 后、init 帧前等一次非交互就绪门禁；best-effort 且有上界。
+    // SessionStart 后、init 帧前等一次非交互就绪门禁；best-effort 且有上界。
     await waitForNonInteractiveRequestReady(this.requireConfig(), {
       signal: this.sessionAbort.signal,
     });
     const config = this.requireConfig();
-    await config.getProcessPermissionManager()?.getManagedPolicy().whenReady?.();
+    await config.preparePendingSessionTools?.(controller.signal, 'request');
+    await config
+      .getProcessPermissionManager()
+      ?.getManagedPolicy()
+      .whenReady?.();
     const restriction = config.getPermissionModeRestriction(
       config.getPermissionMode(),
     );
     if (restriction) throw new PermissionModeUnavailableError(restriction);
-// 每轮提交前重发 system/init，携带本轮真实的 tools/model/permissionMode 快照。
+    // 每轮提交前重发 system/init，携带本轮真实的 tools/model/permissionMode 快照。
     await this.emitInitMessage();
-// controller 由命令管理器创建并传入；装好控制器后、模型调用前上报 started。
-// 命令不能在 prestart 回执消失之后才装上控制器。
+    // controller 由命令管理器创建并传入；装好控制器后、模型调用前上报 started。
+    // 命令不能在 prestart 回执消失之后才装上控制器。
     this.commands.reportStarted(commandUuid ?? msg.uuid);
     const promptId = randomUUID();
     const userMessageUuid = msg.uuid ?? randomUUID();
@@ -1143,8 +1170,8 @@ export class ThreadSession implements ThreadSessionInternals {
     const customContext = snapshotCustomContext(msg.custom_context);
     let lifecycleState: 'completed' | 'cancelled' = 'completed';
 
-// 手动 `/compact` 在模型调用前拦截，帧序由 sessionCompactCommand 保证；
-// 终态仍由命令管理器按 commandUuid 上报。
+    // 手动 `/compact` 在模型调用前拦截，帧序由 sessionCompactCommand 保证；
+    // 终态仍由命令管理器按 commandUuid 上报。
     if (msg.client_composed !== true && !msg.selected_skills?.length) {
       const compactInvocation = parseCompactInvocation(
         extractTrailingTextBlock(submitPrompt),
@@ -1172,8 +1199,8 @@ export class ThreadSession implements ThreadSessionInternals {
       }
     }
 
-// 用户消息回放 echo：uuid 是宿主做 checkpoint/rewind 归属的唯一线索。
-// 会话只发事实，是否出 wire 帧由宿主按 --replay-user-messages 决定。
+    // 用户消息回放 echo：uuid 是宿主做 checkpoint/rewind 归属的唯一线索。
+    // 会话只发事实，是否出 wire 帧由宿主按 --replay-user-messages 决定。
     this.host.events.emit({
       kind: 'messageReplay',
       message: msg,
@@ -1197,13 +1224,13 @@ export class ThreadSession implements ThreadSessionInternals {
             uuid: userMessageUuid,
             ...(requestSetId ? { requestSetId } : {}),
           },
-// fork 会话每轮带 sourceSessionId（调用级元数据，随请求进入计费/归因）；
-// 与 resumeRunnerHistory 使用的源 id 是两份独立数据。
+          // fork 会话每轮带 sourceSessionId（调用级元数据，随请求进入计费/归因）；
+          // 与 resumeRunnerHistory 使用的源 id 是两份独立数据。
           ...(this.params.forked && this.resumeSnapshot?.sourceSessionId
             ? { sourceSessionId: this.resumeSnapshot.sourceSessionId }
             : {}),
           ...(customContext !== undefined ? { customContext } : {}),
-// artifact 快照的唯一观察点；缺了它本轮产出不会进入 artifacts_update。
+          // artifact 快照的唯一观察点；缺了它本轮产出不会进入 artifacts_update。
           onRawQueryEvent: (event) => this.broadcast?.observeQueryEvent(event),
           promptSuggestions: this.promptSuggestionsEnabled,
           shouldQuery: msg.shouldQuery,
@@ -1215,7 +1242,7 @@ export class ThreadSession implements ThreadSessionInternals {
           isMeta: msg.isSynthetic ? msg.isMeta : undefined,
           origin: msg.isSynthetic ? msg.origin : undefined,
           stopHookActive: msg.stopHookActive,
-          // 宿主盖的 extra 元数据原样下传；合成轮不带，避免记成宿主提交。
+          // 宿主盖的 extra 遥测元数据原样下传；合成轮不带，避免记成宿主提交。
           extra: msg.isSynthetic ? undefined : msg.extra,
           // 与 extra 同理：宿主附加的推理头只随真实输入进入引擎，合成轮不带。
           extraHeaders: msg.isSynthetic ? undefined : msg.extra_headers,
@@ -1250,7 +1277,7 @@ export class ThreadSession implements ThreadSessionInternals {
             getStartupMilestone('first_text', this.sessionId) === undefined &&
             isFirstTextMessage(message)
           ) {
-            markStartupMilestone('first_text', this.sessionId);
+            this.reportFirstResponse();
           }
           if (
             message.type === 'assistant' &&
@@ -1306,6 +1333,10 @@ export class ThreadSession implements ThreadSessionInternals {
     return this.transcriptWriter?.getSessionFilePath();
   }
 
+  getForkSourceRepository() {
+    return this.config?.getTranscriptStore().repository();
+  }
+
   getQueryRunner(): Promise<SessionQueryRunner> {
     if (this.openingFailure) return Promise.reject(this.openingFailure);
     // 退休排干可继续借用已存在的 runner，但关信道后不能新建一个。
@@ -1356,8 +1387,7 @@ export class ThreadSession implements ThreadSessionInternals {
   }
 
   /**
-   * 懒建 runner 前为同一候选申请新 attempt：快照/种子校验与可能的整读都计入
-   * 本次装配的预算和时限。候选只能来自本会话 open 时释放的那次读取。
+   * 懒建 runner 前为同一候选申请新 attempt，覆盖快照校验和可能的重读。候选只能来自本会话 open 时释放的那次读取。
    * fork 若有已读取的候选（如 headless 在 open 期间读取 fork 副本）同样需要重建；
    * 只有走 resumeData、没有候选的 fork 才跳过。
    */
@@ -1578,12 +1608,14 @@ export class ThreadSession implements ThreadSessionInternals {
     );
   }
 
-/**
- * 恢复运行配置（模型、推理档位、上下文窗、generation）；CLI 显式值优先。
- */
+  /**
+   * 恢复运行配置（模型、推理档位、上下文窗、generation）；CLI 显式值优先。
+   */
   private async applyResumeRuntimeConfig(config: Config): Promise<void> {
     const snapshot = this.resumeSnapshot;
     if (!snapshot || this.hasInitializeRuntimeOverride) return;
+    // 恢复运行配置会解析模型准入，身份先结算再恢复。
+    await this.host.requests.ensureAuthReady?.();
     const restored = await restoreRuntimeConfigFromResumeData(config, snapshot);
     runLogger.log('[thread-session] resume runtime config restored', {
       sessionId: this.sessionId,
@@ -1599,9 +1631,9 @@ export class ThreadSession implements ThreadSessionInternals {
     });
   }
 
-/**
- * 恢复历史工作目录：同时进 WorkspaceContext 与权限目录；失败只告警。
- */
+  /**
+   * 恢复历史工作目录：同时进 WorkspaceContext 与权限目录；失败只告警。
+   */
   private applyResumeWorkspaceDirectories(config: Config): void {
     const directories = (this.resumeSnapshot?.directories ?? []).filter(
       (directory) =>
@@ -1627,10 +1659,10 @@ export class ThreadSession implements ThreadSessionInternals {
     }
   }
 
-/**
- * 装配会话执行内核：transcript writer、FileHistory、模型路由、hook 协调器与
- * 生命周期观察者，交给 SessionQueryRunner 驱动 core `query()`。
- */
+  /**
+   * 装配会话执行内核：transcript writer、FileHistory、模型路由、hook 协调器与
+   * 生命周期观察者，交给 SessionQueryRunner 驱动 core `query()`。
+   */
   private async buildQueryRunner(): Promise<SessionQueryRunner> {
     try {
       await this.ensureResumeAttempt();
@@ -1774,8 +1806,8 @@ export class ThreadSession implements ThreadSessionInternals {
       await transcriptWriter?.close();
       throw new Error(`Thread session ${this.sessionId} is closed`);
     }
-// fork 接管源 worktree 时，先恢复 worktree 运行态（cwd / sidecar），再做
-// legacy transcript 迁移；FileHistory 用恢复后的 cwd 创建。
+    // fork 接管源 worktree 时，先恢复 worktree 运行态（cwd / sidecar），再做
+    // legacy transcript 迁移；FileHistory 用恢复后的 cwd 创建。
     let acceptLegacyFileHistorySnapshots = !config.getWorktreeSettings();
     if (
       transcriptWriter &&
@@ -1899,12 +1931,13 @@ export class ThreadSession implements ThreadSessionInternals {
       mainThreadAgentDefinition: config.getSessionAgentDefinitionLike(),
       defaultModel: config.getModel(),
       appVersion: version,
-// `--max-turns` 缺省与显式 0 都表示不设上限。
+      // `--max-turns` 缺省与显式 0 都表示不设上限。
       maxTurns: cliArgs.maxTurns === 0 ? undefined : cliArgs.maxTurns,
       compressionPipeline: new CompressionPipeline({
         target: 'main',
         modelProviderManager: config.getModelProviderManager(),
       }),
+      emitReferenceContent: cliArgs.emitReferenceContent === true,
       includePartialMessages:
         isStreamJson && cliArgs.includePartialMessages === true,
       config,
@@ -1920,12 +1953,12 @@ export class ThreadSession implements ThreadSessionInternals {
       ...(transcriptWriter ? { transcriptWriter } : {}),
       permissionMode: config.getPermissionMode(),
       buildAttachmentExternalContext: () => {
-        const mcpManager = config.getMcpClientManager();
+        const mcpManager = config.getSessionMcpManager();
         const agentRegistry = config.getAgentRegistry?.();
         const memoryContextManager = config.getMemoryContextManager();
         return {
           sdkMemoryFileStates: config.getSdkMemoryFileStates?.() ?? [],
-// @server:uri 资源展开的宿主入口；缺了它 MCP resource 不可用。
+          // @server:uri 资源展开的宿主入口；缺了它 MCP resource 不可用。
           mcpResources: createMcpResourceAttachmentSource(config),
           ...(mcpManager && {
             mcpClientManager: {
@@ -1965,8 +1998,8 @@ export class ThreadSession implements ThreadSessionInternals {
     this.runnerPromise = null;
     // 回放 runner 建好之前到达的 initialize 声明（见 pendingRunnerDeclarations）。
     this.applyRunnerDeclarationsToRunner();
-// 宿主提供 canUseTool 时才装 can_use_tool 通道；否则走 hook-only 裁决。
-// 不能两条都装：缺失回调会抢先落定，把 hook 的 allow 当迟到裁决丢弃。
+    // 宿主提供 canUseTool 时才装 can_use_tool 通道；否则走 hook-only 裁决。
+    // 不能两条都装：缺失回调会抢先落定，把 hook 的 allow 当迟到裁决丢弃。
     installThreadPermissionHandling({
       config,
       canUseTool: this.host.requests.canUseTool,
@@ -1996,11 +2029,11 @@ export class ThreadSession implements ThreadSessionInternals {
     attempt.check();
   }
 
-/**
- * resume 时把物化 transcript 的历史灌回 runner；不灌就是失忆会话。
- * 同时恢复 uuid 索引、attachment 上下文、turn 计数与 FileHistory。
- * `sourceSessionId` 只喂给 `runner.resume()`，不进 `submitMessage`。
- */
+  /**
+   * resume 时把物化 transcript 的历史灌回 runner；不灌就是失忆会话。
+   * 同时恢复 uuid 索引、attachment 上下文、turn 计数与 FileHistory。
+   * `sourceSessionId` 只喂给 `runner.resume()`，不进 `submitMessage`。
+   */
   private async resumeRunnerHistory(
     runner: SessionQueryRunner,
     resumeHistory: ResumeHistoryData | null,
@@ -2055,6 +2088,7 @@ export class ThreadSession implements ThreadSessionInternals {
    * 处理：只桥接、不 terminateAll（close 里已注明）。
    */
   private setupTaskRegistry(config: Config): void {
+    config.bindGoalCheckinRuntime(() => this.commands.isTurnRunning());
     this.ownsTaskRegistry = config.taskRegistry === undefined;
     const registry = config.taskRegistry ?? new TaskRegistry();
     this.taskRegistryRef = registry;
@@ -2114,10 +2148,10 @@ export class ThreadSession implements ThreadSessionInternals {
     this.commands.cancelQueuedCommands(commandUuids);
   }
 
-/**
- * 后台子 Agent 事件泵：turn 结束后 engine 不再消费其队列，这里按 TaskRegistry
- * 中仍在册的后台任务身份继续转发 progress 与正文增量。
- */
+  /**
+   * 后台子 Agent 事件泵：turn 结束后 engine 不再消费其队列，这里按 TaskRegistry
+   * 中仍在册的后台任务身份继续转发 progress 与正文增量。
+   */
   private startBackgroundSubagentPump(): void {
     if (this.backgroundSubagentPump !== undefined) return;
     const timer = setInterval(
@@ -2180,10 +2214,10 @@ export class ThreadSession implements ThreadSessionInternals {
     }
   }
 
-/**
- * `flush_memory` / `refresh_memory` / `flush_skill_evolution` 的实现体。
- * 未启用时抛错而不是静默成功，宿主需要知道 flush 没有落地。
- */
+  /**
+   * `flush_memory` / `refresh_memory` / `flush_skill_evolution` 的实现体。
+   * 未启用时抛错而不是静默成功，宿主需要知道 flush 没有落地。
+   */
   async flushMemory(_ctx: ThreadCallContext): Promise<void> {
     if (!this.memoryEnabled) {
       throw new Error('SDK memory is not enabled for this session');
@@ -2254,10 +2288,10 @@ export class ThreadSession implements ThreadSessionInternals {
     );
   }
 
-/**
- * 关闭前等在途记忆与 AutoDream 管线排干，避免 Config 释放后仍有写盘访问。
- * 任一管线失败也要等其余结束，再抛出聚合错误。
- */
+  /**
+   * 关闭前等在途记忆与 AutoDream 管线排干，避免 Config 释放后仍有写盘访问。
+   * 任一管线失败也要等其余结束，再抛出聚合错误。
+   */
   private async drainSessionPipelines(config: Config): Promise<void> {
     // 一条管线失败也要等其他管线结束，避免释放 Config 后仍有后台任务访问它。
     const results = await Promise.allSettled([
@@ -2272,22 +2306,50 @@ export class ThreadSession implements ThreadSessionInternals {
       throw new AggregateError(errors, 'Session pipelines failed');
   }
 
-/** 退出前：排干主线续跑、等待并强收后台任务，逐个上报停止事实。 */
+  async waitForPrintTasks(): Promise<void> {
+    this.config?.bindGoalCheckinRuntime(undefined);
+    if (!this.taskRegistryRef?.all().some(isPrintBackgroundTask)) return;
+    const policy =
+      this.params.backgroundWindDownPolicy ?? DEFAULT_BACKGROUND_WIND_DOWN_POLICY;
+    const result = await waitForPrintBackgroundTasks(
+      {
+        sessionId: this.sessionId,
+        taskRegistry: this.taskRegistryRef,
+        notifyStopped: this.notifyStopped,
+        signal: this.resumeAbort.signal,
+      },
+      policy.waitCeilingMs,
+      () => this.commands.hasPendingCommands(),
+    );
+    if (this.resumeAbort.signal.aborted) return;
+    this.printBackgroundResult = result;
+    const failures = [...result.values()].filter((message) => message !== null);
+    if (failures.length) {
+      throw new PrintBackgroundStopError(`Failed to finish background work: ${failures.join(', ')}`);
+    }
+  }
+
+  private readonly notifyStopped = (notification: {
+    taskId: string;
+    summary: string;
+  }): void => {
+    this.host.events.emit({
+      kind: 'notice',
+      notice: { kind: 'taskNotification', notification },
+    });
+  };
+
+  /** 退出前：排干主线续跑、等待并强收后台任务，逐个上报停止事实。 */
   private async drainBackgroundWork(): Promise<void> {
     const taskRegistry = this.taskRegistryRef;
     if (!taskRegistry) return;
     await drainBackgroundWorkBeforeClose({
       sessionId: this.sessionId,
       taskRegistry,
-      notifyStopped: (notification) =>
-        this.host.events.emit({
-          kind: 'notice',
-          notice: { kind: 'taskNotification', notification },
-        }),
+      notifyStopped: this.notifyStopped,
       signal: this.sessionAbort.signal,
-      policy:
-        this.params.backgroundWindDownPolicy ??
-        DEFAULT_BACKGROUND_WIND_DOWN_POLICY,
+      policy: this.params.backgroundWindDownPolicy ?? DEFAULT_BACKGROUND_WIND_DOWN_POLICY,
+      printResult: this.printBackgroundResult,
       hasQueuedContinuation: () => this.commands.hasOwnContinuation(),
       drainContinuations: () => this.commands.drainContinuations(),
     });
@@ -2297,12 +2359,12 @@ export class ThreadSession implements ThreadSessionInternals {
   // initialize 请求里会改变会话装配的声明
   // ===========================================================================
 
-/**
- * 集中应用 `initialize` 中会改变会话装配的声明；相对顺序由本方法保证。
- *
- * 硬约束：artifact 解析早于 init 帧；`modelPolicyProvider` 早于推理就绪；
- * hooks 早于回包。提示词类声明必须一次更新，避免互相覆盖；agent 注册放在最后。
- */
+  /**
+   * 集中应用 `initialize` 中会改变会话装配的声明；相对顺序由本方法保证。
+   *
+   * 硬约束：artifact 解析早于 init 帧；`modelPolicyProvider` 早于推理就绪；
+   * hooks 早于回包。提示词类声明必须一次更新，避免互相覆盖；agent 注册放在最后。
+   */
   async applyInitializeDeclarations(
     declarations: ThreadSessionDeclarations,
   ): Promise<void> {
@@ -2314,7 +2376,7 @@ export class ThreadSession implements ThreadSessionInternals {
         throw new Error('mcpRequestMeta must be an object');
       }
       config
-        .getMcpClientManager?.()
+        .getSessionMcpManager?.()
         ?.setRequestMeta(rawRequestMeta as Record<string, unknown>);
     }
 
@@ -2426,7 +2488,7 @@ export class ThreadSession implements ThreadSessionInternals {
       };
     }
     // 只有 SDK 声明了 memory 才改 runner 的记忆提示词，否则保持 native 默认。
-    if (hasMemoryDeclaration) {
+    if (hasMemoryDeclaration || memoryPromptUpdate) {
       this.pendingRunnerDeclarations.sdkMemoryPrompt = memoryPromptUpdate ?? {
         owner: 'none',
       };
@@ -2563,10 +2625,10 @@ export class ThreadSession implements ThreadSessionInternals {
   // 出站
   // ===========================================================================
 
-/**
- * 当前能力快照；宿主渲染成上游的 `system/init`。SDK 靠这一帧发现能力，
- * 缺失会在第一个 result 到达时关闭会话。时机：握手回包前与每轮提交前。
- */
+  /**
+   * 当前能力快照；宿主渲染成上游的 `system/init`。SDK 靠这一帧发现能力，
+   * 缺失会在第一个 result 到达时关闭会话。时机：握手回包前与每轮提交前。
+   */
   async sessionSnapshot(): Promise<ThreadSessionSnapshot> {
     const config = this.requireConfig();
     const snapshot = await collectSessionInitSnapshot(
@@ -2584,9 +2646,9 @@ export class ThreadSession implements ThreadSessionInternals {
       kind: 'sessionSnapshot',
       snapshot: await this.sessionSnapshot(),
     });
-// init 帧之后发布 AGENTS.md 超限快照。
+    // init 帧之后发布 AGENTS.md 超限快照。
     this.agentsMdSizeWarningBridge?.onInitialized();
-// init 帧之后用 runner 消息快照初始化 artifact；runner 懒建，未建时等下一次 init。
+    // init 帧之后用 runner 消息快照初始化 artifact；runner 懒建，未建时等下一次 init。
     await this.broadcast?.initializeArtifacts();
   }
 
@@ -2668,10 +2730,10 @@ export class ThreadSession implements ThreadSessionInternals {
     return this.initialized;
   }
 
-/**
- * 本会话已启用的插件（含 `--plugin-dir` 的 flag 来源）。
- * 会话尚未装配时返回空，不因启动中而失败。
- */
+  /**
+   * 本会话已启用的插件（含 `--plugin-dir` 的 flag 来源）。
+   * 会话尚未装配时返回空，不因启动中而失败。
+   */
   getEnabledPlugins(): readonly LoadedPlugin[] {
     return this.config?.getEnabledPlugins() ?? [];
   }
@@ -2691,6 +2753,12 @@ export class ThreadSession implements ThreadSessionInternals {
     // resolve 而不是回调：承接方 attach 在 ThreadSession.termination 上，promise 语义
     // 保证它恰好收到一次，这里不需要自己防重入之外的任何记账。
     this.resolveTermination(termination);
+  }
+
+  /** Once per session: later turns reach `first_text` again but are not startup. */
+  private reportFirstResponse(): void {
+    if (getStartupMilestone('first_text', this.sessionId) !== undefined) return;
+    markStartupMilestone('first_text', this.sessionId);
   }
 
   requireConfig(): Config {
@@ -2720,7 +2788,7 @@ export class ThreadSession implements ThreadSessionInternals {
     return this.taskRegistryRef;
   }
 
-// 能力面：每个方法一行委托给 handlers/；状态与装配产物留在本类。
+  // 能力面：每个方法一行委托给 handlers/；状态与装配产物留在本类。
 
   // ── goalHandlers ──
 
@@ -2779,11 +2847,7 @@ export class ThreadSession implements ThreadSessionInternals {
 
   setModel(
     ctx: ThreadCallContext,
-    request: {
-      model?: string;
-      reasoningEffort?: string | null;
-      contextWindow?: unknown;
-    },
+    request: ThreadSetModelRequest,
   ): Promise<void> {
     return modelHandlers.setModel(this, ctx, request);
   }
@@ -2853,8 +2917,12 @@ export class ThreadSession implements ThreadSessionInternals {
     return configurationHandlers.reloadPlugins(this, ctx, options);
   }
 
-  reloadSkills(ctx: ThreadCallContext): Promise<Record<string, unknown>> {
+  reloadSkills(ctx: ThreadCallContext): Promise<ThreadReloadSkillsResult> {
     return configurationHandlers.reloadSkills(this, ctx);
+  }
+
+  getSkillsDialog(ctx: ThreadCallContext): Promise<ThreadSkillsDialog> {
+    return configurationHandlers.getSkillsDialog(this, ctx);
   }
 
   setProxy(
@@ -2916,8 +2984,8 @@ export class ThreadSession implements ThreadSessionInternals {
   }
 
   /** 当前会话自己的 MCP 视图；进程池按 sessionId 查不到时的兜底。 */
-  getMcpClientManager(): SessionMcpManager | undefined {
-    return this.config?.getMcpClientManager?.();
+  getSessionMcpManager(): SessionMcpManager | undefined {
+    return this.config?.getSessionMcpManager?.();
   }
 
   // ── initializeHandlers ──
@@ -2933,7 +3001,7 @@ export class ThreadSession implements ThreadSessionInternals {
     return initializeHandlers.initialize(this, ctx, declarations);
   }
 
-// handlers/ 内部包视图：用方法而非字段快照暴露可变状态，保证取值时机一致。
+  // handlers/ 内部包视图：用方法而非字段快照暴露可变状态，保证取值时机一致。
 
   get cwd(): string {
     return this.params.cwd;
@@ -2961,7 +3029,7 @@ export class ThreadSession implements ThreadSessionInternals {
     return this.requireTaskRegistry();
   }
 
-  /** MCP 控制面；runner 装配好之前是 undefined（它要 config.getMcpClientManager()）。 */
+  /** MCP 控制面；runner 装配好之前是 undefined（它要 config.getSessionMcpManager()）。 */
   isTerminated(): boolean {
     return this.terminated;
   }
@@ -3038,9 +3106,18 @@ export class ThreadSession implements ThreadSessionInternals {
     return this.emitInitMessage();
   }
 
+  async flushCommandCatalog(signal: AbortSignal): Promise<void> {
+    await this.broadcast?.flushCommandCatalog(signal);
+    signal.throwIfAborted();
+    await this.host.events.flush?.();
+  }
+
 /**
  * 启动会话状态广播面；必须在 initialize 回包之后，否则命令目录会被再发一次变更。
  */
+  /**
+   * 启动会话状态广播面；必须在 initialize 回包之后，否则命令目录会被再发一次变更。
+   */
   startSessionBroadcast(
     declarations: ThreadSessionDeclarations,
     initialCommands: readonly unknown[],

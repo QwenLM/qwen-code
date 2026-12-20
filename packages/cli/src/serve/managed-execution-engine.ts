@@ -8,7 +8,7 @@ import type { SpawnChannelFactoryOptions } from '@qwen-code/acp-bridge/spawnChan
 import {
   evaluateManagedCompatibility,
   type ManagedCompatibilityRuntime,
-} from '../config/managed-compatibility.js';
+} from '@qwen-code/serve/support/config/managed-compatibility.js';
 import { createManagedEngineChannelFactory } from './managed-engine-channel-factory.js';
 import type { ManagedExecutionEngine } from './session-execution-engine-selector.js';
 

@@ -48,6 +48,7 @@ export async function stopTask(
       registry: session.taskRegistry,
       sessionId: session.requireConfig().getSessionId(),
       taskId,
+      source: 'sdk',
     });
     return {
       payload: undefined,

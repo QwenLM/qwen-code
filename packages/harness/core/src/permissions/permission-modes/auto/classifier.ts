@@ -69,17 +69,17 @@ export type ClassifierUsage = {
 };
 
 /** The route selected for one classification; it does not imply success. */
-export type AutoModeClassifierDetails = {
+export type AutoModeClassifierTelemetry = {
   route: 'jev' | 'jev_fallback_llm' | 'llm';
   fallbackReason?: 'jev-input-too-long' | 'jev-unavailable';
 };
 
 /**
- * The classifier's verdict on one action, plus the stats it reports.
+ * The classifier's verdict on one action, plus the metrics telemetry reports.
  * Two-stage: a fast pass, escalating to a thinking pass when it is unsure.
  */
 export type AutoModeClassifierResult = {
-  fallbackReason?: AutoModeClassifierDetails['fallbackReason'];
+  fallbackReason?: AutoModeClassifierTelemetry['fallbackReason'];
   thinking?: string;
   shouldBlock: boolean;
   reason: string;
@@ -105,7 +105,7 @@ export type AutoModeClassifierResult = {
   stage?: 'fast' | 'thinking';
   /** True when the thinking pass escalated instead of trusting the fast pass. */
   escalated?: boolean;
-  /** The fast pass's verdict label, kept for stage diagnostics. */
+  /** The fast pass's verdict label, kept for stage telemetry. */
   stage1Verdict?: ClassifierStageVerdictLabel;
   stage1Usage?: ClassifierUsage;
   stage1DurationMs?: number;
@@ -1132,7 +1132,7 @@ export async function classifyAutoModeAction(
   // entirely; anything it does not clear is escalated rather than trusted.
   const stage1 = await invokeStage('fast');
   const stage1Metadata = stage1.metadata;
-  const stage1Details = stage1Metadata && {
+  const stage1Telemetry = stage1Metadata && {
     stage1RequestId: stage1Metadata.requestId,
     stage1ServerRequestId: stage1Metadata.serverRequestId,
     stage1MsgId: stage1Metadata.messageId,
@@ -1154,7 +1154,7 @@ export async function classifyAutoModeAction(
       stage: 'fast',
       escalated: false,
       stage1Verdict: 'allow',
-      ...stage1Details,
+      ...stage1Telemetry,
     };
   }
 
@@ -1169,7 +1169,7 @@ export async function classifyAutoModeAction(
       stage: 'fast',
       escalated: false,
       stage1Verdict: 'transcript_too_long',
-      ...stage1Details,
+      ...stage1Telemetry,
     };
   }
 
@@ -1184,7 +1184,7 @@ export async function classifyAutoModeAction(
       stage: 'fast',
       escalated: false,
       stage1Verdict: 'aborted',
-      ...stage1Details,
+      ...stage1Telemetry,
     };
   }
 
@@ -1222,7 +1222,7 @@ export async function classifyAutoModeAction(
     escalated: true as const,
     stage1Verdict,
     parseRetries,
-    ...stage1Details,
+    ...stage1Telemetry,
     ...(stage2Metadata && {
       stage2RequestId: stage2Metadata.requestId,
       stage2ServerRequestId: stage2Metadata.serverRequestId,

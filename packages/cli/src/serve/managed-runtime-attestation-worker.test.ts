@@ -5,7 +5,9 @@
  */
 
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { Server } from 'node:http';
+import { prepareManagedExtensionPackage } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import { connect, createServer, type AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -49,7 +51,10 @@ import {
 import { MANAGED_SHELL_PUBLISHER_ROUTE } from './managed-shell-publisher.js';
 import { MANAGED_SHELL_WORKER_ROUTE } from './managed-shell-routes.js';
 import { MANAGED_MONITOR_WORKER_ROUTE } from './managed-monitor-routes.js';
-import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
+import {
+  WORKSPACE_CAPABILITY_DIGEST,
+  WORKSPACE_CONTEXT_CONFIG_REF,
+} from './managed-workspace-activation.js';
 import { EXTERNAL_PUBLICATION_ROUTES } from './managed-external-publication.js';
 import type { ManagedExternalContextBoot } from './managed-external-storage.js';
 import { MANAGED_TOOL_RESULT_PROTOCOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
@@ -194,7 +199,7 @@ describe('Managed Runtime attestation worker', () => {
           csi,
           undefined,
           undefined,
-          true,
+          43190,
           sshRuntime,
         ),
       ).rejects.toThrow('Managed Runtime worker boot payload is invalid.');
@@ -229,7 +234,7 @@ describe('Managed Runtime attestation worker', () => {
         contextBoot,
         undefined,
         undefined,
-        false,
+        undefined,
         sshRuntime,
       );
       try {
@@ -685,6 +690,278 @@ describe('Managed Runtime attestation worker', () => {
     30_000,
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'serves Shell and Monitor and projects external package agents per Session',
+    async () => {
+      const directory = await realpath(
+        await mkdtemp(path.join(tmpdir(), 'qwen-external-routes-')),
+      );
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const workspace = path.join(directory, 'workspace');
+      await mkdir(path.join(workspace, 'services', 'api'), {
+        recursive: true,
+        mode: 0o700,
+      });
+      const source = path.join(directory, 'source');
+      await mkdir(path.join(source, 'agents'), { recursive: true });
+      await writeFile(
+        path.join(source, 'qwen-extension.json'),
+        JSON.stringify({
+          name: 'agents-fixture',
+          version: '1.0.0',
+          mcpServers: {
+            selected: { httpUrl: 'https://selected.example.test/mcp' },
+            unselected: { httpUrl: 'https://unselected.example.test/mcp' },
+          },
+        }),
+      );
+      await writeFile(
+        path.join(source, 'agents', 'reviewer.md'),
+        '---\nname: reviewer\ndescription: Reviews changes.\n---\nReview the change.\n',
+      );
+      const target =
+        process.platform === 'darwin'
+          ? {
+              platform: 'darwin' as const,
+              arch: process.arch as 'arm64' | 'x64',
+            }
+          : {
+              platform: 'linux' as const,
+              arch: process.arch as 'arm64' | 'x64',
+            };
+      // The artifact is the producer's, not a hand-rolled tarball: the real
+      // prepare route rewrites `qwen-extension.json` with `managedTarget` /
+      // `managedSource` and packs its own file list, so a test that tars two
+      // hardcoded entries pins a shape no client uploads.
+      const artifact = await prepareManagedExtensionPackage(
+        { type: 'local', source },
+        { target, destination: path.join(directory, 'prepared') },
+      );
+      const bytes = readFileSync(artifact.archivePath);
+      const pin = {
+        extensionId: 'one',
+        packageRevision: 1,
+        packageDigest: artifact.packageDigest,
+      };
+      const contextBoot: ManagedContextBoot = {
+        ...contextFixtures.boot,
+        isolationClass: 'workspace',
+        mountRoot: workspace,
+        capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+        managedExtensions: {
+          enabled: true,
+          mode: 'developer-process-group',
+          cacheDirectory: path.join(directory, 'private-cache'),
+        },
+      };
+      const externalBoot: ManagedExternalContextBoot = {
+        ...contextBoot,
+        storageId: contextBoot.workspaceId,
+        storage: {
+          kind: 'ephemeral',
+          mountRoot: workspace,
+          workspaceId: contextBoot.workspaceId,
+          registrationRevision: 1,
+          provisionRequestId: contextBoot.provisionRequestId,
+          runtimeIncarnation: contextBoot.runtimeIncarnation,
+        },
+      };
+      const containerBootPath = path.join(directory, 'boot.json');
+      await writeFile(containerBootPath, JSON.stringify(externalBoot), {
+        mode: 0o600,
+      });
+      const child = spawnWorker(containerBootPath);
+      const ready = await waitForReady(child);
+      const headers = {
+        authorization: `Bearer ${contextBoot.token}`,
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-qwen-managed-lease-id': contextBoot.leaseId,
+        'x-qwen-managed-lease-epoch': String(contextBoot.epoch),
+      };
+      const post = (route: string, body: unknown) =>
+        fetch(ready.url + route, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+
+      // The full-execution lane keeps the background Shell and Monitor routes:
+      // a foreground-only regression would answer 501 here instead.
+      const shell = await post(MANAGED_SHELL_WORKER_ROUTE.path, {});
+      expect(shell.status).toBe(400);
+      expect(await shell.json()).toEqual({ code: 'managed_shell_invalid' });
+      const monitor = await post(MANAGED_MONITOR_WORKER_ROUTE.path, {});
+      expect(monitor.status).toBe(400);
+      expect(await monitor.json()).toEqual({ code: 'managed_monitor_invalid' });
+
+      const uploaded = await fetch(
+        `${ready.url}/internal/managed-runtime/v3/extensions/packages/${pin.packageDigest}`,
+        {
+          method: 'PUT',
+          headers: { ...headers, 'content-type': 'application/gzip' },
+          body: bytes,
+        },
+      );
+      expect(uploaded.status).toBe(200);
+      const prepareRequest = (operationId: string, storageId: string) => ({
+        protocolVersion: 1,
+        sessionKey: {
+          tenantId: contextBoot.tenantId,
+          workspaceId: contextBoot.workspaceId,
+          sessionId: '550e8400-e29b-41d4-a716-446655440201',
+        },
+        contextBinding: {
+          tenantId: contextBoot.tenantId,
+          workspaceId: contextBoot.workspaceId,
+          workspaceGeneration: contextBoot.workspaceGeneration,
+          storageId,
+          cwdRelative: 'services/api',
+          contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
+          contextRevision: '1',
+        },
+        operation: {
+          kind: 'extension-prepare',
+          operationId,
+          command: {
+            operationId,
+            actorKey: 'a'.repeat(64),
+            expectedRevision: 0,
+            extensions: [pin],
+          },
+          expectedRevision: 0,
+          extensions: [pin],
+          baseMcpServers: [],
+          baseHookCatalog: null,
+          toolProfile: 'hosted-workspace-shell/1',
+          packageManifests: { one: artifact.manifest },
+        },
+      });
+      const prepared = await post(
+        '/internal/managed-runtime/v3/extensions',
+        prepareRequest(randomUUID(), contextBoot.workspaceId),
+      );
+      expect(prepared.status).toBe(200);
+      const body = (await prepared.json()) as {
+        result: {
+          packages: Array<{
+            degradedComponents?: string[];
+            contributions: { agents: unknown[] };
+          }>;
+        };
+      };
+      // A legacy prepare from the same deployment still gets Skills only.
+      expect(body.result.packages[0]!.degradedComponents).toEqual(['agents']);
+      expect(body.result.packages[0]!.contributions.agents).toEqual([]);
+      const authorized = prepareRequest(randomUUID(), contextBoot.workspaceId);
+      authorized.sessionKey.sessionId = randomUUID();
+      const prepareAuthorized = (toolProfile: string) =>
+        post('/internal/managed-runtime/v3/extensions', {
+          ...authorized,
+          operation: {
+            ...authorized.operation,
+            toolProfile,
+            externalPackageChildren: true,
+          },
+        });
+      expect(
+        (await prepareAuthorized('hosted-workspace-external-files/1')).status,
+      ).toBe(409);
+      const admitted = await prepareAuthorized('hosted-workspace-shell/1');
+      expect(admitted.status).toBe(200);
+      const active = (await admitted.json()).result;
+      expect(active.externalPackageChildren).toBe(true);
+      expect(active.packages[0].contributions.agents).toHaveLength(1);
+      expect(active.packages[0].degradedComponents).toBeUndefined();
+      const downgraded = await post(
+        '/internal/managed-runtime/v3/extensions',
+        authorized,
+      );
+      expect(downgraded.status).toBe(409);
+      const childPrepare = prepareRequest(
+        randomUUID(),
+        contextBoot.workspaceId,
+      );
+      childPrepare.sessionKey.sessionId = randomUUID();
+      const prepareDirectChild = (servers: string[]) =>
+        post('/internal/managed-runtime/v3/extensions', {
+          ...childPrepare,
+          operation: {
+            ...childPrepare.operation,
+            externalPackageChildren: true,
+            externalPackageChildMcpServers: servers,
+          },
+        });
+      const childResponse = await prepareDirectChild(['selected']);
+      expect(childResponse.status).toBe(200);
+      const childResult = (await childResponse.json()).result;
+      expect(childResult.externalPackageChildMcpServers).toEqual(['selected']);
+      expect(childResult.packages[0].contributions.agents).toEqual([]);
+      expect(
+        Object.keys(childResult.packages[0].contributions.mcpServers),
+      ).toEqual(['selected']);
+      expect(
+        childResult.mcpServers.map(
+          (server: { serverId: string }) => server.serverId,
+        ),
+      ).toEqual(['one:selected']);
+      expect((await prepareDirectChild(['unselected'])).status).toBe(409);
+
+      const exited = new Promise<number | null>((resolve) =>
+        child.once('exit', resolve),
+      );
+      child.kill('SIGTERM');
+      expect(await exited).toBe(0);
+
+      // Control for the other disjunct of `agentsEnabled`: the same package on
+      // a local worker keeps its agents, so dropping `transport !== 'external'`
+      // — or narrowing the expression to the mode test — goes red here. The
+      // mode is forced on every platform: the existing local worker test picks
+      // it by platform, which on Linux satisfies the second disjunct instead.
+      const local = spawnWorker();
+      local.stdin?.end(JSON.stringify(contextBoot));
+      const localReady = await waitForReady(local);
+      const localUpload = await fetch(
+        `${localReady.url}/internal/managed-runtime/v3/extensions/packages/${pin.packageDigest}`,
+        {
+          method: 'PUT',
+          headers: { ...headers, 'content-type': 'application/gzip' },
+          body: bytes,
+        },
+      );
+      expect(localUpload.status).toBe(200);
+      const localPrepared = await fetch(
+        `${localReady.url}/internal/managed-runtime/v3/extensions`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(
+            prepareRequest(randomUUID(), contextBoot.storageId),
+          ),
+        },
+      );
+      expect(localPrepared.status).toBe(200);
+      const localBody = (await localPrepared.json()) as {
+        result: {
+          packages: Array<{
+            degradedComponents?: string[];
+            contributions: { agents: unknown[] };
+          }>;
+        };
+      };
+      expect(localBody.result.packages[0]!.degradedComponents).toBeUndefined();
+      expect(localBody.result.packages[0]!.contributions.agents).toHaveLength(
+        1,
+      );
+      const localExited = new Promise<number | null>((resolve) =>
+        local.once('exit', resolve),
+      );
+      local.kill('SIGTERM');
+      expect(await localExited).toBe(0);
+    },
+    30_000,
+  );
+
   it.each([
     ['boot v2 with an extra key', { ...contextFixtures.boot, extra: true }],
     [
@@ -874,7 +1151,7 @@ describe('CSI root descriptor ownership in worker startup', () => {
     vi.stubEnv('QWEN_NODE_NAME', 'not/a/node');
     const listen = vi.spyOn(Server.prototype, 'listen');
     await expect(
-      startManagedRuntimeAttestationWorker(boot, undefined, undefined, true),
+      startManagedRuntimeAttestationWorker(boot, undefined, undefined, 43190),
     ).rejects.toThrow();
     expect(observe).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
@@ -890,7 +1167,7 @@ describe('CSI root descriptor ownership in worker startup', () => {
       return this;
     });
     await expect(
-      startManagedRuntimeAttestationWorker(boot, undefined, undefined, true),
+      startManagedRuntimeAttestationWorker(boot, undefined, undefined, 43190),
     ).rejects.toThrow('listener failed');
     expect(close).toHaveBeenCalledTimes(1);
   });
@@ -923,7 +1200,7 @@ describe('CSI root descriptor ownership in worker startup', () => {
         });
       }
       await expect(
-        startManagedRuntimeAttestationWorker(boot, undefined, undefined, true),
+        startManagedRuntimeAttestationWorker(boot, undefined, undefined, 43190),
       ).rejects.toMatchObject({
         message: primary,
         cause: expect.objectContaining({ message: primary }),
@@ -945,7 +1222,7 @@ describe('CSI root descriptor ownership in worker startup', () => {
       boot,
       undefined,
       undefined,
-      true,
+      43190,
     );
     vi.spyOn(ManagedToolExecutor.prototype, 'close').mockRejectedValue(
       new Error('executor close failed'),
@@ -968,7 +1245,7 @@ describe('CSI root descriptor ownership in worker startup', () => {
       boot,
       undefined,
       undefined,
-      true,
+      43190,
     );
     const executorFailure = new Error('executor close failed');
     const listenerFailure = new Error('listener close failed');
@@ -1032,7 +1309,7 @@ describe('boot-v3 original-worker ACK ownership', () => {
           boot,
           publisher,
           undefined,
-          true,
+          43190,
         );
         openWorkers.add(worker);
         expect(listen).toHaveBeenCalledWith(43190, '0.0.0.0');

@@ -45,6 +45,7 @@ vi.mock('./uds-client.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./uds-client.js')>();
   return { ...actual, sendCrossSessionMessage: sendCrossSessionMessageMock };
 });
+
 const FEATURE_ENV = `${ENV_FEATURE_PREFIX}${CROSS_SESSION_FEATURE_NAME}`;
 const LIST_AGENTS_ENV = `${ENV_FEATURE_PREFIX}${CROSS_SESSION_LIST_AGENTS_FEATURE_NAME}`;
 
@@ -107,6 +108,7 @@ describe('SendMessage cross-session surface', () => {
     previousListAgents = process.env[LIST_AGENTS_ENV];
     delete process.env[LIST_AGENTS_ENV];
     _resetOutboundTrackingForTest();
+
     listAllPeersMock.mockReset();
     sendCrossSessionMessageMock.mockReset();
     // Explicit default: a session that never bound has no identity, and leaving

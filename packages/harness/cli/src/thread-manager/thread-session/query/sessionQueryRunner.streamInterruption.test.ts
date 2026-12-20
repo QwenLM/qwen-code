@@ -125,7 +125,6 @@ function createRunnerConfig(
     hookCoordinator: {
       fireBefore: vi.fn().mockResolvedValue(null),
       fireAfter: vi.fn().mockResolvedValue(null),
-      drainPendingAsyncContext: vi.fn().mockReturnValue(undefined),
       fireStopFailure: vi.fn().mockResolvedValue(undefined),
       dispose: vi.fn(),
     },
@@ -192,6 +191,90 @@ async function collectEvents(
   }
   return events;
 }
+
+describe('SessionQueryRunner 流式上下文占比', () => {
+  it('完整回复去重后仍交付新占比，正文只出现一次', async () => {
+    const { streamProviderRequest } = await import(
+      '../../../../../core/src/core/model-request-execution.js'
+    );
+    const { createModelStreamResponse } = await import(
+      '../../../../../core/src/provider/modelStreamResponseFactory.js'
+    );
+    const { annotateContextUsageRatio } = await import(
+      '../../../../../core/src/protocol/provider/usage-converter.js'
+    );
+    const provider = {
+      inference: async () =>
+        createModelStreamResponse(
+          (async function* () {
+            yield {
+              type: 'message_start' as const,
+              message: {
+                id: 'after-compact',
+                role: 'assistant' as const,
+                model: MODEL_KEY,
+                usage: { inputTokens: 10000, cacheReadInputTokens: 9000 },
+              },
+            };
+            yield {
+              type: 'content_block_start' as const,
+              index: 0,
+              contentBlock: { type: 'text' as const, text: '' as const },
+            };
+            yield {
+              type: 'content_block_delta' as const,
+              index: 0,
+              delta: { type: 'text_delta' as const, text: 'New answer' },
+            };
+            yield { type: 'content_block_stop' as const, index: 0 };
+            yield {
+              type: 'message_delta' as const,
+              delta: { stopReason: 'end_turn' as const },
+              usage: { outputTokens: 100 },
+            };
+            yield { type: 'message_stop' as const };
+          })(),
+        ),
+    };
+    const config = createRunnerConfig({ includePartialMessages: true });
+    const executionConfig = {
+      ...config.config,
+      hasModelProviderManager: () => true,
+      getModelProviderManager: () => provider,
+    } as unknown as SessionQueryRunnerConfig['config'];
+    mockQuery.mockImplementation(async function* () {
+      yield* streamProviderRequest(
+        executionConfig,
+        {
+          resolution: modelResolution.testModelResolution(MODEL_KEY, {
+            contextWindow: 400000,
+          }),
+          prompt: { messages: [] },
+          qoder: { identity: { requestId: 'request-after-compact' } },
+        },
+        {},
+      );
+      const complete = makeAssistant('after-compact', 'New answer');
+      complete.message.usage = { ...cloneUsage(), input_tokens: 10000 };
+      annotateContextUsageRatio(complete.message.usage, 400000);
+      yield complete;
+      return makeTerminal();
+    });
+    const events = await collectEvents(config);
+    expect(
+      events
+        .filter((event) => event.type === 'assistant')
+        .flatMap((event) => event.message.content),
+    ).toMatchObject([{ type: 'text', text: 'New answer' }]);
+    expect(
+      events.find(
+        (event) =>
+          event.type === 'stream_event' && event.event.type === 'message_delta',
+      ),
+    ).toMatchObject({ event: { usage: { context_usage_ratio: 0.025 } } });
+    expect(events.at(-1)).toMatchObject({ type: 'result', subtype: 'success' });
+  });
+});
 
 describe('SessionQueryRunner input persistence receipt', () => {
   it('does not report a dispatched peer input as an unpersisted host input when cancelled', async () => {
@@ -433,7 +516,7 @@ describe('SessionQueryRunner stream interruption', () => {
       const history = [boundary, kept, toolResult, user];
       mockQuery.mockImplementation(async function* () {
         for (const [index, block] of blocks.entries()) {
-          yield { type: 'assistant_block', index, message: makeModelMessage('kept', [block]) };
+          yield { type: 'assistant_block', uuid: `kept-block-${index}`, index, message: makeModelMessage('kept', [block]) };
         }
         yield kept;
         yield toolResult;
@@ -531,6 +614,7 @@ describe('SessionQueryRunner stream interruption', () => {
       mockQuery.mockImplementation(async function* () {
         yield {
           type: 'assistant_block',
+          uuid: text.uuid,
           index: 0,
           message: makeModelMessage('interrupted', [
             { type: 'text', text: 'partial answer' },
@@ -590,6 +674,7 @@ describe('SessionQueryRunner stream interruption', () => {
     mockQuery.mockImplementation(async function* () {
       yield {
         type: 'assistant_block',
+        uuid: thinking.uuid,
         index: 0,
         message: makeModelMessage('interrupted', [
           { type: 'thinking', thinking: 'let me see', signature: '' },

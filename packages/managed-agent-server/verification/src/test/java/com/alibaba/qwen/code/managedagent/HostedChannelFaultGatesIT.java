@@ -28,7 +28,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
@@ -47,7 +46,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -63,8 +61,6 @@ class HostedChannelFaultGatesIT {
     private static final String TOKEN = "fg7-harness-token";
     private static final String DIGEST = "sha256:" + "a".repeat(64);
     private static final String ACTOR = "actor";
-    private static final Pattern LISTENING = Pattern.compile(
-            "listening on http://127\\.0\\.0\\.1:(\\d+)");
     private final ObjectMapper json = new ObjectMapper();
     private final StringBuilder harnessLog = new StringBuilder();
     private final List<String> modelMarkers = new ArrayList<>();
@@ -75,7 +71,6 @@ class HostedChannelFaultGatesIT {
     private HttpServer model;
     private int modelPort;
     private Process harness;
-    private int harnessPort = -1;
     private ServletWebServerApplicationContext spring;
     private JdbcTemplate jdbc;
     private HostedChannelGateSupport support;
@@ -221,7 +216,6 @@ class HostedChannelFaultGatesIT {
         // The harness pins its port so the control plane can name it in
         // base-url before the packaged process exists; the harness opens
         // Workspace sessions only after the broker URL it carries is live.
-        harnessPort = reservePort();
         startSpring(tenant, internal);
         support = new HostedChannelGateSupport(jdbc,
                 System.getProperty("node.executable"), repoRoot());
@@ -310,10 +304,12 @@ class HostedChannelFaultGatesIT {
                         Map.of("openai", List.of(Map.of("id", MODEL,
                                 "envKey", "OPENAI_API_KEY", "baseUrl",
                                 modelUrl))))));
+        Path healthFile = temporary.resolve("harness-runtime")
+                .resolve("hosted-harness-health.json");
+        Files.deleteIfExists(healthFile);
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--port", String.valueOf(harnessPort), "--hostname",
-                "127.0.0.1", "--require-auth", "--no-web", "--workspace",
+                "--require-auth", "--no-web", "--workspace",
                 workspace.toString(), "--managed-runtime-broker-url",
                 brokerUrl, "--managed-runtime-broker-token",
                 "fg7-broker-token")
@@ -333,6 +329,9 @@ class HostedChannelFaultGatesIT {
                 "OPENAI_MODEL", MODEL, "QWEN_MODEL", MODEL,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST));
+        environment.put("QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString());
+        environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        environment.put("QWEN_MANAGED_HARNESS_WORK_URL", brokerUrl);
         environment.put("TMPDIR", temporary.toString());
         environment.put("TMP", temporary.toString());
         environment.put("TEMP", temporary.toString());
@@ -360,46 +359,18 @@ class HostedChannelFaultGatesIT {
                 }
             }
         });
-        await("harness listening", 90, () -> {
+        await("harness ready", 90, () -> {
             if (!harness.isAlive()) {
                 return new IllegalStateException("harness exited:\n"
                         + harnessLogSnapshot());
             }
-            synchronized (harnessLog) {
-                var match = LISTENING.matcher(harnessLog);
-                if (!match.find()) {
-                    return null;
-                }
-                // --profile hosted-harness exits on EADDRINUSE instead of
-                // moving, so a collision surfaces as a harness exit; this check
-                // keeps the pre-baked harness.base-url honest should it move.
-                if (Integer.parseInt(match.group(1)) != harnessPort) {
-                    return new IllegalStateException("harness bound port "
-                            + match.group(1) + " instead of the reserved "
-                            + harnessPort + ":\n" + harnessLogSnapshot());
-                }
-                return true;
-            }
+            JsonNode health = HostedGateTestSupport.readHarnessHealth(healthFile);
+            return health != null
+                    && health.path("pid").asLong(-1L) == harness.pid()
+                    && !health.path("bootId").asText("").isBlank()
+                    ? true : null;
         });
-        await("harness ready", 30, () -> harnessReady() ? true : null);
-    }
-
-    private boolean harnessReady() {
-        HttpURLConnection connection = null;
-        try {
-            connection = (HttpURLConnection) URI.create("http://127.0.0.1:"
-                    + harnessPort + "/capabilities").toURL().openConnection();
-            connection.setRequestProperty("Authorization", "Bearer " + TOKEN);
-            connection.setConnectTimeout(1000);
-            connection.setReadTimeout(1000);
-            return connection.getResponseCode() == 200;
-        } catch (IOException unavailable) {
-            return false;
-        } finally {
-            if (connection != null) {
-                connection.disconnect();
-            }
-        }
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private static Path cliEntry() {
@@ -432,9 +403,9 @@ class HostedChannelFaultGatesIT {
                 "--spring.datasource.druid.max-active=8",
                 "--qwen.managed-agent.session-store.enabled=true",
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + internal,
+                "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=workspace-0",
                 "--qwen.managed-agent.harness.enabled=true",
-                "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + harnessPort,
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",

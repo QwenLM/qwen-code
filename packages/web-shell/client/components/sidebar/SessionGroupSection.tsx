@@ -25,6 +25,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
+import { SessionList } from './SessionList';
 import styles from './WebShellSidebar.module.css';
 
 const GROUP_MENU_PORTAL_STYLE: CSSProperties = {
@@ -50,6 +51,8 @@ export interface SessionGroupSectionProps {
   limitSessions?: boolean;
   isTouchActions?: boolean;
   onMenuOpenChange?: (open: boolean) => void;
+  visibleCount?: number;
+  onVisibleCountChange?: (visibleCount: number) => void;
 }
 
 export function SessionGroupSection({
@@ -70,6 +73,8 @@ export function SessionGroupSection({
   limitSessions = true,
   isTouchActions = false,
   onMenuOpenChange,
+  visibleCount: controlledVisibleCount,
+  onVisibleCountChange,
 }: SessionGroupSectionProps) {
   const { t } = useI18n();
   const menuOpenRef = useRef(false);
@@ -84,14 +89,41 @@ export function SessionGroupSection({
     },
     [isTouchActions],
   );
-  const [visibleCount, setVisibleCount] = useState(
+  const [internalVisibleCount, setInternalVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
+  const visibleCount = controlledVisibleCount ?? internalVisibleCount;
+  const controlledVisibleCountRef = useRef(controlledVisibleCount);
+  controlledVisibleCountRef.current = controlledVisibleCount;
+  const onVisibleCountChangeRef = useRef(onVisibleCountChange);
+  onVisibleCountChangeRef.current = onVisibleCountChange;
+  const setVisibleCount = (updater: (count: number) => number) => {
+    const next = updater(visibleCount);
+    if (controlledVisibleCount === undefined) setInternalVisibleCount(next);
+    onVisibleCountChangeRef.current?.(next);
+  };
   const items = Children.toArray(children);
   const total = itemCount ?? items.length;
   useEffect(() => {
-    if (!expanded) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
-  }, [expanded]);
+    if (!expanded) {
+      if (controlledVisibleCount === undefined) {
+        setInternalVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      } else if (controlledVisibleCount !== SIDEBAR_SESSION_PREVIEW_LIMIT) {
+        onVisibleCountChangeRef.current?.(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      }
+    }
+  }, [controlledVisibleCount, expanded]);
+  useEffect(
+    () => () => {
+      if (
+        controlledVisibleCountRef.current !== undefined &&
+        controlledVisibleCountRef.current !== SIDEBAR_SESSION_PREVIEW_LIMIT
+      ) {
+        onVisibleCountChangeRef.current?.(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      }
+    },
+    [],
+  );
   const previewLimited = limitSessions && total > visibleCount;
   const colorClass = color?.startsWith('#')
     ? styles.groupColorCustom
@@ -219,7 +251,7 @@ export function SessionGroupSection({
         )}
       </div>
       {expanded && (
-        <div className={styles.sessionGroupList}>
+        <SessionList className={styles.sessionGroupList}>
           {renderChildren
             ? renderChildren(previewLimited ? visibleCount : total)
             : previewLimited
@@ -241,7 +273,7 @@ export function SessionGroupSection({
               })}
             </button>
           )}
-        </div>
+        </SessionList>
       )}
     </section>
   );

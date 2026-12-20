@@ -106,6 +106,24 @@ describe('GitWorktreeService custom worktree.root integration', () => {
     expect(excludeAfterRemove).not.toContain('/.worktrees/feat-custom/');
   });
 
+  it('removes its registered worktree through a symlink to the source repository', async () => {
+    const { root, repo } = await initRepo();
+    const alias = path.join(root, 'alias');
+    await fs.symlink(repo, alias, 'junction');
+    const options = { worktreeRoot: '.worktrees' };
+    const worktree = path.join(repo, '.worktrees', 'topic');
+    git(repo, ['worktree', 'add', '-b', 'worktree-topic', worktree]);
+
+    const foreign = await initRepo();
+    const otherService = new GitWorktreeService(foreign.repo, options);
+    expect(await otherService.getRegisteredWorktreeBranch(worktree)).toBeNull();
+
+    const service = new GitWorktreeService(alias, options);
+    const removed = await service.removeUserWorktree('topic');
+    expect(removed.success).toBe(true);
+    await expect(fs.stat(worktree)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('scopes custom-root info/exclude per checkout so pre-existing user files in the root dir stay visible to git (R1-7)', async () => {
     const { repo } = await initRepo();
     await fs.mkdir(path.join(repo, 'docs'), { recursive: true });
@@ -344,23 +362,18 @@ describe('GitWorktreeService custom worktree.root integration', () => {
 
     // R2-3: SessionReferenceService also resolves the custom-root transcript
     // only when configured with worktreeRoot.
-    const refWithoutRoot = new SessionReferenceService(repo, {
-      runtimeBaseDir,
-    });
-    expect(await refWithoutRoot.resolve(sessionId)).toEqual({
-      notFound: true,
-    });
-
-    const refWithRoot = new SessionReferenceService(repo, {
-      runtimeBaseDir,
-      worktreeRoot: '.worktrees',
-    });
-    const resolvedRef = await refWithRoot.resolve(sessionId);
-    expect('notFound' in resolvedRef).toBe(false);
-    if (!('notFound' in resolvedRef)) {
-      expect(resolvedRef.meta.sessionId).toBe(sessionId);
-      expect(resolvedRef.text).toContain('hello from custom wt');
-    }
+    const signal = new AbortController().signal;
+    await expect(
+      new SessionReferenceService(withoutRoot).readPage(
+        sessionId,
+        undefined,
+        signal,
+      ),
+    ).rejects.toThrow();
+    const resolvedRef = await new SessionReferenceService(
+      withCustomRoot,
+    ).readPage(sessionId, undefined, signal);
+    expect(resolvedRef.text).toContain('hello from custom wt');
   });
 
   it('removes both checkout and per-checkout exclude rule on unmerged-index carry refusal (R3-3)', async () => {

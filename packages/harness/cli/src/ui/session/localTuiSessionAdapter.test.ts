@@ -6,6 +6,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withModelSwitchFixture } from '@qwen-code/core/test-utils';
 import { SessionArtifactRuntime } from '../../session/artifacts/sessionArtifactRuntime.js';
 import {
   makeFakeConfig,
@@ -13,7 +14,10 @@ import {
   runLogger,
   createUserMessage,
   ToolConfirmationOutcome,
+  switchModel,
+  modelSwitchSaved,
   type Model,
+  type ModelProvider,
   type QueryEvent,
 } from '@qwen-code/core';
 import type {
@@ -36,8 +40,10 @@ import {
   type LocalTuiSessionSource,
 } from './localTuiSessionAdapter.js';
 
-function fixture(overrides: Partial<LocalTuiSessionSource> = {}) {
-  const config = makeFakeConfig();
+function fixture(
+  overrides: Partial<LocalTuiSessionSource> = {},
+  config = makeFakeConfig(),
+) {
   const permissionQueue = createPermissionQueueStore();
   const messages = [createUserMessage('existing', { uuid: 'existing' })];
   const runtime = {
@@ -108,6 +114,7 @@ function fixture(overrides: Partial<LocalTuiSessionSource> = {}) {
     },
   };
   vi.spyOn(config, 'getModel').mockImplementation(() => owner.state.model);
+  withModelSwitchFixture(config);
   vi.spyOn(config, 'getPermissionMode').mockImplementation(
     () => owner.state.permissionMode,
   );
@@ -370,7 +377,11 @@ describe('local TUI session adapter', () => {
     'preserves the native model save result %s',
     async (saved) => {
       const h = fixture();
-      h.operations.setModel.mockResolvedValueOnce(saved);
+      const apply = h.operations.setModel.getMockImplementation()!;
+      h.operations.setModel.mockImplementationOnce(async (model) => {
+        await apply(model);
+        return saved;
+      });
       await expect(
         h.adapter.setModel('next', undefined, undefined, {
           sessionOnly: false,
@@ -387,7 +398,7 @@ describe('local TUI session adapter', () => {
     h.operations.setPermissionMode.mockImplementationOnce(() => {
       throw new Error('mode unavailable');
     });
-    const metadata = { trigger: 'shortcut' as const };
+    const metadata = { trigger: 'shortcut' as const, inPermissionPrompt: true };
     expect(() => h.adapter.setPermissionMode('yolo', metadata)).toThrow(
       'mode unavailable',
     );
@@ -431,6 +442,19 @@ describe('local TUI session adapter', () => {
     );
   });
 
+  it('preserves the existing cancellation source and origin', async () => {
+    const h = fixture();
+    const binding = createSessionUiBinding(h.adapter, 'local');
+    binding.uiSession.interrupt(undefined, {
+      source: 'ctrl_c',
+      origin: 'user',
+    });
+    expect(h.operations.interrupt).toHaveBeenCalledExactlyOnceWith(
+      'ctrl_c',
+      'user',
+    );
+    await binding.dispose();
+  });
   it('uses the original local input history when consumed by the common UI binding', async () => {
     const h = fixture();
     const binding = createSessionUiBinding(h.adapter);
@@ -974,18 +998,126 @@ describe('local TUI session adapter', () => {
     });
   });
 
-  it('delegates remote model changes to the host and keeps local changes in Config', async () => {
+  it.each(['fallback', 'host'] as const)(
+    'accepts an uppercase catalog key and writes canonical preferences through %s',
+    async (path) => {
+      const target = testProviderModel('after');
+      const provider: ModelProvider = {
+        providerId: 'qoder',
+        start: async () => {}, stop: async () => {},
+        listModels: async () => [target],
+        getModel: async (key) => key === 'after' ? target : undefined,
+        getModelConfig: () => undefined,
+        setModelConfig: () => true,
+        select: async () => { throw new Error('unused'); },
+        inference: async () => { throw new Error('unused'); },
+      };
+      const changeModel = vi.fn<NonNullable<LocalTuiSessionSource['changeModel']>>(
+        async (config, model, options) =>
+          modelSwitchSaved(await switchModel(config, model, options)),
+      );
+      const h = fixture(path === 'host' ? { changeModel } : {},
+        makeFakeConfig({ modelProviderFactory: () => [provider] }));
+      // Keep the real manager lookup, including its case-insensitive catalog fallback.
+      vi.mocked(h.config.getModelProviderManager().getModel).mockRestore();
+
+      await expect(h.adapter.setModel('AFTER', 'high', 200000, {
+        sessionOnly: false,
+      })).resolves.toBe(true);
+      expect(h.config.getModel()).toBe('after');
+      expect(h.operations.setModel).toHaveBeenCalledExactlyOnceWith('after', false);
+      expect(h.operations.setContextWindow).toHaveBeenCalledExactlyOnceWith(target, {
+        reasoning: { effort: 'high' }, context: { contextWindow: 200000 },
+      }, true);
+      if (path === 'host') {
+        expect(changeModel).toHaveBeenCalledExactlyOnceWith(h.config, 'AFTER',
+          expect.objectContaining({ isTemporary: false, persisted: true }));
+      }
+      await expect(h.adapter.setModel('AFTER', 'high', 200000)).resolves.toBeUndefined();
+      expect(h.operations.setContextWindow).toHaveBeenLastCalledWith(target, {
+        reasoning: { effort: 'high' }, context: { contextWindow: 200000 },
+      }, false);
+    },
+  );
+
+  it.each(['binding', 'config', 'session', 'identity', 'newer request'] as const)(
+    'does not invoke an old model change after %s changes during target lookup',
+    async (changed) => {
+      const changeModel = vi.fn<NonNullable<LocalTuiSessionSource['changeModel']>>(
+        async (config, model) => config.setModel(model, true),
+      );
+      const h = fixture({ changeModel });
+      let complete!: (model: Model) => void;
+      const lookup = new Promise<Model>((resolve) => { complete = resolve; });
+      vi.mocked(h.config.getModelProviderManager().getModel).mockReturnValueOnce(lookup);
+      const pending = h.adapter.setModel('after', 'high', 200000, { sessionOnly: true });
+      if (changed === 'binding') { await h.adapter.release(); await h.adapter.start(); }
+      else if (changed === 'config') h.update({ config: makeFakeConfig() });
+      else if (changed === 'session') vi.spyOn(h.config, 'getSessionId').mockReturnValue('restored');
+      else if (changed === 'identity') vi.spyOn(h.config, 'getModelRequestIdentity').mockReturnValue('other-account');
+      else await h.adapter.setModel('newer', undefined, undefined, { sessionOnly: true });
+      complete(testProviderModel('after'));
+      await expect(pending).resolves.toBe(false);
+      expect(changeModel).not.toHaveBeenCalledWith(h.config, 'after', expect.anything());
+      expect(h.operations.setContextWindow).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not write preferences to a newer model while the host was awaiting Post', async () => {
+    const h = fixture({ changeModel: async (config, model) => {
+      await config.setModel(model, true);
+      await config.setModel('newer', true);
+      return true;
+    } });
+    await expect(h.adapter.setModel('after', 'high', 200000, { sessionOnly: true }))
+      .resolves.toBe(false);
+    expect(h.config.getModel()).toBe('newer');
+    expect(h.operations.setContextWindow).not.toHaveBeenCalled();
+  });
+
+  it('delegates all explicit model changes to the host with their scope and origin', async () => {
     const changeModel = vi.fn<NonNullable<LocalTuiSessionSource['changeModel']>>(
-      async (config, model) => config.setModel(model, true),
+      async (config, model, options) => config.setModel(model, options?.isTemporary),
     );
     const h = fixture({ changeModel });
     await h.adapter.setModel('remote-model');
-    expect(changeModel).toHaveBeenCalledExactlyOnceWith(h.config, 'remote-model');
+    expect(changeModel).toHaveBeenCalledExactlyOnceWith(h.config, 'remote-model', expect.objectContaining({ isTemporary: true }));
     expect(h.operations.setModel).toHaveBeenCalledExactlyOnceWith('remote-model', true);
 
     await h.adapter.setModel('local-model', undefined, undefined, { sessionOnly: false });
-    expect(changeModel).toHaveBeenCalledOnce();
+    expect(changeModel).toHaveBeenCalledTimes(2);
     expect(h.operations.setModel).toHaveBeenLastCalledWith('local-model', false);
+  });
+
+  it('publishes the host model projection from a single live session lookup', async () => {
+    const projected = [{ modelId: 'm', displayName: 'Host model', source: 'system' as const, hostLabel: 'product-owned' }];
+    const projectSessionModels = vi.fn(() => projected);
+    const h = fixture({ projectSessionModels });
+    const listed = [testProviderModel('m')];
+    h.operations.refreshModels.mockResolvedValue(listed);
+    const updates: SessionUpdate[] = [];
+    h.adapter.observeUpdates(update => updates.push(update));
+
+    await expect(h.adapter.refreshModels()).resolves.toBe(projected);
+    expect(h.operations.refreshModels).toHaveBeenCalledExactlyOnceWith({ skipCache: true });
+    expect(projectSessionModels).toHaveBeenCalledExactlyOnceWith(listed);
+    expect(h.adapter.getState().models).toBe(projected);
+    expect(updates.filter(update => update.type === 'models')).toEqual([{ type: 'models', models: projected }]);
+  });
+
+  it('retains the previous catalog when the host projection fails', async () => {
+    const projected = [{ modelId: 'm', displayName: 'Host model', source: 'system' as const }];
+    const projectSessionModels = vi.fn(() => projected);
+    const h = fixture({ projectSessionModels });
+    await h.adapter.refreshModels();
+    const updates: SessionUpdate[] = [];
+    h.adapter.observeUpdates(update => updates.push(update));
+    const failure = new Error('host model projection failed');
+    projectSessionModels.mockImplementationOnce(() => { throw failure; });
+
+    await expect(h.adapter.refreshModels()).rejects.toBe(failure);
+    expect(h.adapter.getState().models).toBe(projected);
+    expect(updates.some(update => update.type === 'models')).toBe(false);
   });
 
   it('uses the original Config and Provider for settings, preserves failures, and retains models', async () => {
@@ -1016,10 +1148,13 @@ describe('local TUI session adapter', () => {
       'auto',
     );
     expect(h.operations.setTitle).toHaveBeenCalledExactlyOnceWith('title');
-    expect(h.operations.interrupt).toHaveBeenCalledOnce();
+    expect(h.operations.interrupt).toHaveBeenCalledExactlyOnceWith(
+      'remote_interrupt',
+      'user',
+    );
     const failure = new Error('model failed');
     h.operations.setModel.mockRejectedValueOnce(failure);
-    await expect(h.adapter.setModel('bad')).rejects.toBe(failure);
+    await expect(h.adapter.setModel('bad')).rejects.toThrow(failure.message);
     const models = await h.adapter.refreshModels();
     h.adapter.sync();
     expect(h.adapter.getState().models).toBe(models);
@@ -1064,7 +1199,7 @@ describe('local TUI session adapter', () => {
   it.each(['config', 'session', 'model', 'identity', 'binding'] as const)(
     'does not publish a model list after %s changes during refresh',
     async (changed) => {
-      const h = fixture();
+      const h = fixture({ projectSessionModels: () => [{ modelId: 'old', displayName: 'Old host model', source: 'system' }] });
       let identity = 'identity-before';
       let model = 'model-before';
       let sessionId = h.config.getSessionId();

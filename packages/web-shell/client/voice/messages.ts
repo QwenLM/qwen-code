@@ -9,6 +9,7 @@ type VoiceMessage =
   | ((vars?: Record<string, string | number>) => string);
 
 export const VOICE_MESSAGES_EN: Record<string, VoiceMessage> = {
+  'voice.error.noVoiceDetected': 'No voice detected. Please start speaking',
   'voice.noSpeech': 'No speech detected.',
   'voice.stopDictation': 'Stop dictation',
   'voice.transcribing': 'Transcribing…',
@@ -61,6 +62,7 @@ export const VOICE_MESSAGES_EN: Record<string, VoiceMessage> = {
 };
 
 export const VOICE_MESSAGES_ZH: Record<string, VoiceMessage> = {
+  'voice.error.noVoiceDetected': '暂未检测到声音，请开始说话。',
   'voice.noSpeech': '未检测到语音。',
   'voice.stopDictation': '停止语音输入',
   'voice.transcribing': '正在转录…',

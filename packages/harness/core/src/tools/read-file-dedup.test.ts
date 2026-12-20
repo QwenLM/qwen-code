@@ -100,6 +100,19 @@ describe('ReadFileTool deduplication', () => {
     expect(ctx.fileReadState!.get(file)).toBe(state);
   });
 
+  it('reports EOF on each out-of-range read and preserves the previous valid view', async () => {
+    const first = await read({ offset: 1, limit: 2 });
+    expect(first.toolUseResult).toMatchObject({ type: 'text' });
+    for (let i = 0; i < 2; i++) {
+      const result = await read({ offset: 5, limit: 2 });
+      expect(result.returnDisplay).toBe('Read 0 lines');
+      expect(result.toolUseResult).toMatchObject({ type: 'text', file: { numLines: 0 } });
+    }
+    expect((await read({ offset: 1, limit: 2 })).toolUseResult).toMatchObject({
+      type: 'file_unchanged',
+    });
+  });
+
   it('deduplicates only the most recently read offset and limit', async () => {
     await read();
     expect((await read({ offset: 2, limit: 2 })).toolUseResult).toMatchObject({

@@ -17,14 +17,16 @@ import type {
   ShellProgressData,
 } from '@qwen-code/qwen-code-core';
 import {
-  formatVisionBridgeNoticeDisplay,
   createNotStartedToolErrorResponse,
   LlmEventType,
+} from '@qwen-code/qwen-code-core/core/turn.js';
+import {
+  formatVisionBridgeNoticeDisplay,
   isVisionBridgeNoticeDisplay,
-  ToolErrorType,
-  parseAndFormatApiError,
-  toolResultBoundaryArtifact,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import { toolResultBoundaryArtifact } from '@qwen-code/qwen-code-core/tools/tool-result-boundary-diagnostics.js';
+import { parseAndFormatApiError } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
 import type { Part, GenerateContentResponseUsageMetadata } from '@google/genai';
 import type {
   CLIAssistantMessage,
@@ -67,6 +69,7 @@ export interface MessageState {
  */
 export interface ResultOptions {
   readonly isError: boolean;
+  readonly terminalReason?: string;
   readonly errorMessage?: string;
   readonly durationMs: number;
   readonly apiDurationMs: number;
@@ -709,6 +712,21 @@ export abstract class BaseJsonOutputAdapter {
         this.appendText(state, errorText, null);
         break;
       }
+      case LlmEventType.ChatCompressed:
+        if (
+          event.value?.triggerReason === 'repetitive_tool_calls' ||
+          event.value?.triggerReason === 'stalled_tool_calls'
+        ) {
+          this.emitSystemMessage('chat_compressed', {
+            triggerReason: event.value.triggerReason,
+            originalTokenCount: event.value.originalTokenCount,
+            newTokenCount: event.value.newTokenCount,
+            originalTokenCountIsEstimated:
+              event.value.originalTokenCountIsEstimated,
+            newTokenCountIsEstimated: event.value.newTokenCountIsEstimated,
+          });
+        }
+        break;
       case LlmEventType.ModelFallback:
         // Surface model fallback transitions so non-interactive consumers
         // (CI pipelines, SDK clients) can observe capacity-driven model
@@ -1266,6 +1284,9 @@ export abstract class BaseJsonOutputAdapter {
 
     const baseUuid = randomUUID();
     const baseSessionId = this.getSessionId();
+    const terminal = options.terminalReason
+      ? { terminal_reason: options.terminalReason }
+      : {};
 
     if (options.isError) {
       const errorMessage = options.errorMessage ?? 'Unknown error';
@@ -1277,6 +1298,7 @@ export abstract class BaseJsonOutputAdapter {
         uuid: baseUuid,
         session_id: baseSessionId,
         is_error: true,
+        ...terminal,
         duration_ms: options.durationMs,
         duration_api_ms: options.apiDurationMs,
         num_turns: options.numTurns,
@@ -1313,6 +1335,7 @@ export abstract class BaseJsonOutputAdapter {
         uuid: baseUuid,
         session_id: baseSessionId,
         is_error: false,
+        ...terminal,
         duration_ms: options.durationMs,
         duration_api_ms: options.apiDurationMs,
         num_turns: options.numTurns,

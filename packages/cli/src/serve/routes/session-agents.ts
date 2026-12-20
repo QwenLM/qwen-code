@@ -45,7 +45,7 @@ import {
   type SessionAgentStopReason,
 } from '../session-agents/orchestrator.js';
 import { getSessionAgentEventHub } from '../session-agents/events.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { detectFromLoopback } from '../server/request-helpers.js';
 import {
   requireTrustedWorkspaceRuntime,
@@ -324,11 +324,12 @@ export function registerSessionAgentRoutes(
       if (!runtime) return;
       const sessionId = sessionIdParam(req, res);
       if (!sessionId) return;
-      // A read never creates an orchestrator: no orchestrator, no runs.
+      // A read never creates an orchestrator. Its snapshot awaits recovery.
       const orchestrator = getSessionAgentOrchestrator(runtime.workspaceCwd);
       try {
         res.json({
           frames: orchestrator ? await orchestrator.snapshot(sessionId) : [],
+          authoritative: orchestrator !== undefined,
         });
       } catch (error) {
         fail(res, error);

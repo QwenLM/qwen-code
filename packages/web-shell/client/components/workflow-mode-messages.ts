@@ -31,7 +31,7 @@ const EN = {
 };
 
 const ZH: typeof EN = {
-  label: 'Workflow 模式',
+  label: '工作流模式',
   menuDescription: '新任务可交给 workflow 执行',
   short: {
     unbound: '需要先有会话',
@@ -59,7 +59,7 @@ const ZH: typeof EN = {
 };
 
 const ZH_TW: typeof EN = {
-  label: 'Workflow 模式',
+  label: '工作流模式',
   menuDescription: '新任務可交給 workflow 執行',
   short: {
     unbound: '需要先有會話',

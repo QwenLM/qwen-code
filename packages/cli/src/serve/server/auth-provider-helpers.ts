@@ -4,10 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { resolveVoiceTransport } from '../../services/voice-model.js';
+import { resolveVoiceTransport } from '@qwen-code/serve/support/services/voice-model.js';
 
 import * as net from 'node:net';
-import { ALL_PROVIDERS, shouldShowStep } from '@qwen-code/qwen-code-core';
+import { ALL_PROVIDERS } from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { shouldShowStep } from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import type {
   ServeAuthProviderCatalog,
   ServeAuthProviderDescriptor,

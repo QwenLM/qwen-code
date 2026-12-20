@@ -2,6 +2,7 @@
  * cron_list tool — lists all active cron jobs (in-session and durable).
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
@@ -147,26 +148,58 @@ class CronListInvocation extends BaseToolInvocation<
 
     if (jobs.length === 0) {
       const result = 'No active cron jobs or loop wakeups.';
-      return { llmContent: result, returnDisplay: result };
+      return {
+        ...codeModeFields(() => ({ jobs: [] })),
+        llmContent: result,
+        returnDisplay: result,
+      };
     }
 
-    const llmLines = jobs.map((job) => {
-      const type = job.recurring ? 'recurring' : 'one-shot';
-      const durability = job.durable ? 'durable' : 'session-only';
-      // A disabled durable task stays on disk but never fires — mark it so the
-      // agent doesn't assume it is active.
-      const status = job.enabled === false ? ', disabled' : '';
-      const schedule =
+    const publicJobs = jobs.map((job) => ({
+      id: job.id,
+      schedule:
         job.cron === '@wakeup'
           ? displaySchedule(job.cron, job.fireAtMs)
-          : job.cron;
-      const prompt =
-        job.cron === '@wakeup' ? truncatePrompt(job.prompt) : job.prompt;
+          : job.cron,
+      ...(job.cron === '@wakeup' && job.fireAtMs !== undefined
+        ? { scheduled_for: new Date(job.fireAtMs).toISOString() }
+        : {}),
+      prompt: job.cron === '@wakeup' ? truncatePrompt(job.prompt) : job.prompt,
+      ...(job.cron === '@wakeup' && job.prompt.length > 60
+        ? { prompt_truncated: true }
+        : {}),
+      recurring: job.recurring,
+      durable: job.durable,
+      enabled: job.enabled !== false,
+      ...(job.name ? { name: job.name } : {}),
+      ...(job.gate ? { gate: job.gate } : {}),
+      ...(job.gate && job.gateStatus
+        ? {
+            gate_status: {
+              lastAt: job.gateStatus.lastAt,
+              lastOutcome: job.gateStatus.lastOutcome,
+              quietSinceDelivery: job.gateStatus.quietSinceDelivery,
+              consecutiveFailures: job.gateStatus.consecutiveFailures,
+              ...(job.gateStatus.lastDeliveredAt !== undefined
+                ? { lastDeliveredAt: job.gateStatus.lastDeliveredAt }
+                : {}),
+              ...(job.gateStatus.consecutiveFailures > 0 &&
+              job.gateStatus.lastError
+                ? { lastError: job.gateStatus.lastError }
+                : {}),
+            },
+          }
+        : {}),
+    }));
+    const llmLines = publicJobs.map((job) => {
+      const type = job.recurring ? 'recurring' : 'one-shot';
+      const durability = job.durable ? 'durable' : 'session-only';
+      const status = job.enabled ? '' : ', disabled';
       const label = job.name ? `${job.name}: ` : '';
       const gate = job.gate
-        ? `\n    gate: ${job.gate} — ${describeGateStatus(job.gateStatus)}`
+        ? `\n    gate: ${job.gate} — ${describeGateStatus(job.gate_status)}`
         : '';
-      return `${job.id} — ${schedule} (${type}) [${durability}${status}]: ${label}${prompt}${gate}`;
+      return `${job.id} — ${job.schedule} (${type}) [${durability}${status}]: ${label}${job.prompt}${gate}`;
     });
     const llmContent = llmLines.join('\n');
 
@@ -176,7 +209,11 @@ class CronListInvocation extends BaseToolInvocation<
     );
     const returnDisplay = displayLines.join('\n');
 
-    return { llmContent, returnDisplay };
+    return {
+      ...codeModeFields(() => ({ jobs: publicJobs })),
+      llmContent,
+      returnDisplay,
+    };
   }
 }
 
@@ -184,6 +221,8 @@ export class CronListTool extends BaseDeclarativeTool<
   CronListParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'jobs?: Array<{ id: string; schedule: string; scheduled_for?: string; prompt: string; prompt_truncated?: boolean; recurring: boolean; durable: boolean; enabled: boolean; name?: string; gate?: string; gate_status?: { lastAt: number; lastOutcome: string; quietSinceDelivery: number; lastDeliveredAt?: number; consecutiveFailures: number; lastError?: string } }>; truncated?: boolean';
   static readonly Name = ToolNames.CRON_LIST;
 
   constructor(private config: Config) {

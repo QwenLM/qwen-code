@@ -9,31 +9,38 @@ import {
   getSystemContext,
   prewarmShellProvider,
   runLogger,
+  startupProfiler,
   startupTaskId,
   type Config,
+  type StartupSummaryReportParams,
 } from '@qwen-code/core';
 import { registerCleanup } from '../utils/cleanup.js';
 
 const POST_CONFIG_STARTUP_TASK = startupTaskId<boolean>(
   'lifecycle:post-config',
 );
+const FLUSH_METRICS_STARTUP_TASK = startupTaskId<boolean>(
+  'lifecycle:flush-metrics',
+);
 
-export function runAfterAuthAttemptStartup(_config: Config): Promise<void> {
-  return Promise.resolve();
-}
-
-export function runAfterConfigInitializedStartup(
+export async function runAfterConfigInitializedStartup(
   config: Config,
+  options?: { authenticated?: boolean },
 ): Promise<boolean> {
   if (!config.isInitialized?.()) {
     runLogger.debug(
       '[startup] Skipping config-initialized lifecycle before config.initialize()',
     );
-    return Promise.resolve(false);
+    return false;
   }
 
   if (config.getBuiltinPluginContributions()?.isReady())
     config.getBuiltinPluginContributions()!.markHostReady();
+
+  await config.preparePendingSessionTools?.(
+    undefined,
+    options?.authenticated ? 'authenticated' : 'initialize',
+  );
 
   return config
     .getStartupRuntime()
@@ -58,6 +65,8 @@ async function runAfterConfigInitializedStartupOnce(
   // visible under `-p`, where startup is immediately followed by a submit and
   // nothing masks the latency.
   startGitSystemContextPrewarm(config);
+
+  // 这里只记录 Config 初始化时的配置快照，不再为 Worktree 做路径探测或等待。
 }
 
 function startGitSystemContextPrewarm(config: Config): void {
@@ -142,4 +151,14 @@ function startShellSnapshotPrewarm(config: Config): void {
       err instanceof Error ? err.message : err,
     );
   }
+}
+
+export async function flushStartupMetrics(
+  config: Config,
+  summary?: Partial<StartupSummaryReportParams>,
+): Promise<boolean> {
+  return config.getStartupRuntime().runOnce(FLUSH_METRICS_STARTUP_TASK, () => {
+    startupProfiler.flush();
+    return true;
+  });
 }

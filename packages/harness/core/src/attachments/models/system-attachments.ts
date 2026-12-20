@@ -89,6 +89,24 @@ export class StreamInterruptionAttachment extends BaseAttachment {
 }
 
 /**
+ * Receipts of CodeMode scripts whose results never reached the model, e.g.
+ * cancelled when the turn ended. Delivered at the start of the agent's next
+ * turn; it never starts one.
+ */
+export class CodeModeReceiptAttachment extends BaseAttachment {
+  readonly type = 'code_mode_receipt' as const;
+  declare receipts: string[];
+
+  constructor(data: AttachmentData<CodeModeReceiptAttachment>) {
+    super(data);
+  }
+
+  override toUserMessages(): ModelStreamUserMessage[] {
+    return [systemReminder(this.receipts.join('\n\n'))];
+  }
+}
+
+/**
  * Token usage reporting for budget-aware agents.
  * Normalized as <system-reminder> token usage report.
  */

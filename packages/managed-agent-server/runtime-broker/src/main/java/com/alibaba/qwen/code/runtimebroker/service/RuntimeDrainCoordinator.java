@@ -21,9 +21,11 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Sessio
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -101,6 +103,31 @@ final class RuntimeDrainCoordinator {
                 .thenCompose(ignored -> settleHarnessSessions(tenantId, harnessSessionId, null, true, null));
     }
 
+    CompletionStage<List<RuntimeDrainReceipt>> drainHarnessReceipts(String tenantId, String harnessSessionId) {
+        requireOpen(closed);
+        List<RuntimeDrainReceipt> receipts = new ArrayList<>();
+        String cursor = null;
+        for (int page = 0; page < 10; page++) {
+            var batch = bindingRepository.findByHarnessSession(tenantId, harnessSessionId, cursor, 50);
+            for (var binding : batch) {
+                if (!tenantId.equals(binding.getRequest().getScope().getTenantId())
+                        || !harnessSessionId.equals(binding.getRequest().getIsolationKey())) {
+                    return failed(conflict("workspace_close_identity_unverified", "Saved drainage scope differs"));
+                }
+                if (binding.getState() != RuntimeBindingRecord.State.RELEASED || binding.getDrainReceipt() == null
+                        || !binding.getDrainReceipt().matches(binding)) {
+                    return failed(conflict("workspace_close_identity_unverified", "Original binding has no matching drain proof"));
+                }
+                receipts.add(binding.getDrainReceipt());
+            }
+            if (batch.size() < 50) {
+                return CompletableFuture.completedFuture(List.copyOf(receipts));
+            }
+            cursor = batch.getLast().getBindingId();
+        }
+        return failed(conflict("workspace_close_identity_unverified", "Drain proof inventory exceeded its read budget"));
+    }
+
     CompletionStage<Void> drainHarnessResources(String tenantId, String harnessSessionId,
             RuntimeLifecycleAuthority authority, boolean stoppedOnly) {
         requireOpen(closed);
@@ -175,6 +202,7 @@ final class RuntimeDrainCoordinator {
 
     private CompletionStage<Void> drainResourceBindings(String tenantId, String harnessSessionId,
             RuntimeLifecycleAuthority authority, boolean stoppedOnly, String cursor) {
+        Executor inCaller = bindingProvisioning.tracing().tracer().inCurrentContext();
         var batch = bindingRepository.findByHarnessSession(tenantId, harnessSessionId, cursor, 50);
         CompletionStage<Void> work = CompletableFuture.completedFuture(null);
         for (var binding : batch) {
@@ -183,15 +211,19 @@ final class RuntimeDrainCoordinator {
                     || !harnessSessionId.equals(binding.getRequest().getIsolationKey())) {
                 return failed(conflict("workspace_close_identity_unverified", "Saved resource scope differs"));
             }
-            work = work.thenCompose(ignored -> {
+            work = work.thenComposeAsync(ignored -> {
                 bindingRepository.requireHarnessCleanup(binding.getRequest().getScope(), harnessSessionId, authority);
                 if (binding.getState() == RuntimeBindingRecord.State.RELEASED) {
-                    if (binding.getDrainReceipt() == null || !binding.getDrainReceipt().matches(binding)) {
+                    bindingRegistry.forgetBinding(binding);
+                    boolean recoveredCgroup = RuntimeProviderKinds.isLocalProcessCgroup(binding.getResourceHandle())
+                            && binding.hasStoppedWriters();
+                    if (!recoveredCgroup && (binding.getDrainReceipt() == null || !binding.getDrainReceipt().matches(binding))) {
                         return failed(conflict("workspace_close_identity_unverified", "Original stop receipt is missing"));
                     }
                     return CompletableFuture.completedFuture(null);
                 }
-                if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
+                if ((WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
+                        || RuntimeProviderKinds.isLocalProcessCgroup(binding.getResourceHandle()))
                         && (binding.getDrainReceipt() != null || !stoppedOnly)) {
                     return drainBinding(binding, null, authority, () ->
                             bindingRepository.requireHarnessCleanup(binding.getRequest().getScope(), harnessSessionId, authority));
@@ -201,7 +233,7 @@ final class RuntimeDrainCoordinator {
                         return failed(conflict("workspace_close_identity_unverified", "Original stop identity is incomplete"));
                     }
                     return provisioner.reconcile(binding.getRequest(), binding.getProvisionSeed(),
-                            binding.getResourceHandle(), binding.getLease()).thenCompose(observation -> {
+                            binding.getResourceHandle(), binding.getLease()).thenComposeAsync(observation -> {
                                 if (observation == null || observation.getOutcome() != RuntimeObservation.Outcome.NOT_FOUND
                                         || observation.getLossEvidence() == null || !observation.getLossEvidence().matches(
                                                 binding.getProvisionSeed(), binding.getResourceHandle(), binding.getLease())) {
@@ -209,13 +241,13 @@ final class RuntimeDrainCoordinator {
                                 }
                                 bindingRepository.requireHarnessCleanup(binding.getRequest().getScope(), harnessSessionId, authority);
                                 return drainBinding(binding, observation.getLossEvidence(), authority, null);
-                            });
+                            }, inCaller);
                 }
                 return drainResourceSessions(binding, authority, null);
-            });
+            }, inCaller);
         }
-        return work.thenCompose(ignored -> batch.size() < 50 ? CompletableFuture.completedFuture(null)
-                : drainResourceBindings(tenantId, harnessSessionId, authority, stoppedOnly, batch.getLast().getBindingId()));
+        return work.thenComposeAsync(ignored -> batch.size() < 50 ? CompletableFuture.completedFuture(null)
+                : drainResourceBindings(tenantId, harnessSessionId, authority, stoppedOnly, batch.getLast().getBindingId()), inCaller);
     }
 
     private CompletionStage<Void> drainResourceSessions(RuntimeBindingRecord binding,
@@ -236,6 +268,7 @@ final class RuntimeDrainCoordinator {
     }
 
     private CompletionStage<Void> drainBindings(String tenantId, String harnessSessionId, String cursor) {
+        Executor inCaller = bindingProvisioning.tracing().tracer().inCurrentContext();
         var batch = bindingRepository.findByHarnessSession(tenantId, harnessSessionId, cursor, 50);
         CompletionStage<Void> work = CompletableFuture.completedFuture(null);
         for (var binding : batch) {
@@ -243,14 +276,14 @@ final class RuntimeDrainCoordinator {
                     || !harnessSessionId.equals(binding.getRequest().getIsolationKey())) {
                 return failed(conflict("workspace_close_identity_unverified", "Saved drain scope differs"));
             }
-            work = work.thenCompose(ignored -> drainBinding(binding, null, null, () -> {
+            work = work.thenComposeAsync(ignored -> drainBinding(binding, null, null, () -> {
                 if (!bindingRepository.isHarnessDraining(tenantId, harnessSessionId)) {
                     throw conflict("runtime_admission_closed", "A durable drain fence is required");
                 }
-            }));
+            }), inCaller);
         }
-        return work.thenCompose(ignored -> batch.size() < 50 ? CompletableFuture.completedFuture(null)
-                : drainBindings(tenantId, harnessSessionId, batch.getLast().getBindingId()));
+        return work.thenComposeAsync(ignored -> batch.size() < 50 ? CompletableFuture.completedFuture(null)
+                : drainBindings(tenantId, harnessSessionId, batch.getLast().getBindingId()), inCaller);
     }
 
     CompletionStage<Void> retireStorageBinding(String tenantId, String storageId,
@@ -264,6 +297,7 @@ final class RuntimeDrainCoordinator {
             return failed(conflict("migration_conflict", "Original storage retirement identity differs"));
         }
         if (saved.getState() == RuntimeBindingRecord.State.RELEASED) {
+            bindingRegistry.forgetBinding(saved);
             if (saved.getDrainReceipt() == null && !saved.hasStoppedWriters()) {
                 return failed(conflict("workspace_migration_stop_unverified", "Original worker stop is unproven"));
             }
@@ -279,6 +313,7 @@ final class RuntimeDrainCoordinator {
     private CompletionStage<Void> drainBinding(RuntimeBindingRecord saved,
             RuntimeRecoveryEvidence absence, RuntimeLifecycleAuthority authority, Runnable requireDrainFence) {
         if (saved.getState() == RuntimeBindingRecord.State.RELEASED) {
+            bindingRegistry.forgetBinding(saved);
             return saved.getDrainReceipt() != null || saved.hasStoppedWriters()
                     ? CompletableFuture.completedFuture(null)
                     : failed(conflict("workspace_close_identity_unverified", "Released binding has no original stop proof"));
@@ -299,7 +334,8 @@ final class RuntimeDrainCoordinator {
         if (bindingRegistry.reserveBinding(saved.getBindingId(), reservation) != null) {
             return failed(unavailable("runtime_close_claim_pending", "Original binding is still in use"));
         }
-        return safeStage(() -> claimAndDrainBinding(saved, absence, authority, resume ? requireDrainFence : null))
+        return bindingProvisioning.tracing().traceLifecycle("managed_agent.runtime.drain", saved,
+                () -> claimAndDrainBinding(saved, absence, authority, resume ? requireDrainFence : null))
                 .whenComplete((ignored, error) -> {
                     bindingRegistry.finishBindingOperation(saved.getBindingId(), reservation);
                     reservation.completeExceptionally(unavailable("runtime_admission_closed", "Session is draining"));
@@ -315,6 +351,7 @@ final class RuntimeDrainCoordinator {
 
     private CompletionStage<Void> claimAndDrainBinding(RuntimeBindingRecord saved,
             RuntimeRecoveryEvidence absence, RuntimeLifecycleAuthority authority, Runnable requireDrainFence) {
+        Executor inDrain = bindingProvisioning.tracing().tracer().inCurrentContext();
         var claimed = bindingRepository.claimOperation(saved.getBindingId(), brokerOwnerId, operationLeaseDuration);
         if (claimed == null) {
             return failed(unavailable("runtime_close_claim_pending", "Original binding is still claimed"));
@@ -327,7 +364,8 @@ final class RuntimeDrainCoordinator {
                 requireDrainFence.run();
                 if (canResumeProvision(claimed)) {
                     return resumeProvisionForDrain(claimed, requireDrainFence)
-                            .thenCompose(attested -> claimAndDrainBinding(attested.record(), absence, authority, requireDrainFence));
+                            .thenComposeAsync(attested -> claimAndDrainBinding(
+                                    attested.record(), absence, authority, requireDrainFence), inDrain);
                 }
             }
             if (!provisioner.supportsDrainedStop(claimed)) {
@@ -338,6 +376,11 @@ final class RuntimeDrainCoordinator {
             return failed(failure);
         }
         boolean lost = claimed.getState() == RuntimeBindingRecord.State.LOST;
+        boolean contained = RuntimeProviderKinds.isLocalProcessCgroup(claimed.getResourceHandle());
+        if (lost && contained) {
+            bindingRegistry.releaseOperationQuietly(claimed.getBindingId(), claimed.getOperationGeneration());
+            return failed(conflict("workspace_close_execution_unsettled", "Lost Runtime resources require recovery"));
+        }
         if (absence != null && !absence.matches(claimed.getProvisionSeed(), claimed.getResourceHandle(), claimed.getLease())) {
             bindingRegistry.releaseOperationQuietly(claimed.getBindingId(), claimed.getOperationGeneration());
             return failed(conflict("workspace_close_identity_unverified", "Original worker stop identity changed"));
@@ -376,7 +419,7 @@ final class RuntimeDrainCoordinator {
             // A LOST binding has no stop proof yet: stop the worker and commit
             // its receipt before releasing any row, so the release below runs
             // on proven retirement instead of a runtime the broker lost track of.
-            if (draining.getDrainReceipt() != null || absence != null || authority != null || lost) {
+            if (draining.getDrainReceipt() != null || absence != null || authority != null || lost || contained) {
                 if (authority != null) {
                     bindingRepository.requireHarnessCleanup(draining.getRequest().getScope(), draining.getRequest().getIsolationKey(), authority);
                 }
@@ -392,11 +435,11 @@ final class RuntimeDrainCoordinator {
                             renewal.persistDrainReceipt(proof, authority);
                         });
             }
-            return stopped.thenCompose(ignored ->
+            return stopped.thenComposeAsync(ignored ->
                 // The sessions release — and their sweep of provably ended
                 // background exits — run BEFORE the unsettled gate: a row the
                 // sweep can prove never blocks the close on a stale active.
-                releaseDrainedSessions(draining, renewal, authority)).thenCompose(ignored -> {
+                releaseDrainedSessions(draining, renewal, authority), inDrain).thenComposeAsync(ignored -> {
                     if (sessionRepository.countActiveByBinding(draining.getBindingId(), draining.getGeneration()) != 0
                             || executionRepository.hasActiveByBinding(draining.getBindingId(), draining.getGeneration())) {
                         throw conflict("workspace_close_execution_unsettled", "Original resources are unsettled");
@@ -405,8 +448,8 @@ final class RuntimeDrainCoordinator {
                     var receipt = current.getDrainReceipt();
                     return receipt == null ? stopAcknowledgedRuntime(current, renewal, authority)
                             : CompletableFuture.completedFuture(receipt);
-                }).thenAccept(receipt -> renewal.persistDrainReceipt(receipt, authority))
-                        .thenCompose(ignored -> releaseRetiredHolders(draining, renewal, authority)).thenRun(() -> {
+                }, inDrain).thenAccept(receipt -> renewal.persistDrainReceipt(receipt, authority))
+                        .thenComposeAsync(ignored -> releaseRetiredHolders(draining, renewal, authority), inDrain).thenRun(() -> {
                             if (authority != null) {
                                 bindingRepository.requireHarnessCleanup(draining.getRequest().getScope(), draining.getRequest().getIsolationKey(), authority);
                             }
@@ -417,12 +460,15 @@ final class RuntimeDrainCoordinator {
                             if (current == null || current.getDrainReceipt() == null
                                     || !current.getDrainReceipt().matches(current)
                                     || current.getOperationLeaseUntil() == null
-                                    || !current.getOperationLeaseUntil().isAfter(clock.instant())
-                                    || bindingRepository.compareAndSet(current,
-                                            current.withState(RuntimeBindingRecord.State.RELEASED, current.getLease(), clock.instant())) == null) {
+                                    || !current.getOperationLeaseUntil().isAfter(clock.instant())) {
                                 throw unavailable("runtime_close_claim_pending", "Drain completion was fenced");
                             }
-                            bindingRegistry.forgetBinding(draining.getBindingId());
+                            var released = bindingRepository.compareAndSet(current,
+                                    current.withState(RuntimeBindingRecord.State.RELEASED, current.getLease(), clock.instant()));
+                            if (released == null) {
+                                throw unavailable("runtime_close_claim_pending", "Drain completion was fenced");
+                            }
+                            bindingRegistry.forgetBinding(released);
                         });
         });
         return result.toCompletableFuture().orTimeout(bindingProvisioning.operationDeadlineMillis(), TimeUnit.MILLISECONDS)
@@ -462,7 +508,8 @@ final class RuntimeDrainCoordinator {
      */
     private CompletionStage<Void> releaseDrainedSessions(RuntimeBindingRecord binding,
             BindingRenewal renewal, RuntimeLifecycleAuthority authority) {
-        return drainSessions(binding, renewal, authority, null).exceptionallyCompose(error -> {
+        Executor inDrain = bindingProvisioning.tracing().tracer().inCurrentContext();
+        return drainSessions(binding, renewal, authority, null).exceptionallyComposeAsync(error -> {
             if (!workerRefusedRelease(error) || !provisioner.supportsDrainedStop(binding)) {
                 return CompletableFuture.<Void>failedFuture(error);
             }
@@ -471,8 +518,8 @@ final class RuntimeDrainCoordinator {
                 return current.getDrainReceipt() == null ? stopAcknowledgedRuntime(current, renewal, authority)
                         : CompletableFuture.completedFuture(current.getDrainReceipt());
             }).thenAccept(receipt -> renewal.persistDrainReceipt(receipt, authority))
-                    .thenCompose(ignored -> drainSessions(binding, renewal, authority, null));
-        });
+                    .thenComposeAsync(ignored -> drainSessions(binding, renewal, authority, null), inDrain);
+        }, inDrain);
     }
 
     /**
@@ -494,13 +541,14 @@ final class RuntimeDrainCoordinator {
 
     private CompletionStage<Void> releaseRetiredHolders(RuntimeBindingRecord binding, BindingRenewal renewal,
             RuntimeLifecycleAuthority authority, String cursor) {
+        Executor inDrain = bindingProvisioning.tracing().tracer().inCurrentContext();
         var batch = sessionRepository.findByBinding(binding.getBindingId(), binding.getGeneration(), cursor, 100);
         CompletionStage<Void> work = CompletableFuture.completedFuture(null);
         for (var record : batch) {
             if (record.isActive()) {
                 continue;
             }
-            work = work.thenCompose(ignored -> safeStage(() -> {
+            work = work.thenComposeAsync(ignored -> safeStage(() -> {
                 var current = renewal.requireDrainClaim();
                 if (current.getDrainReceipt() == null || !current.getDrainReceipt().matches(current)) {
                     throw conflict("workspace_close_identity_unverified", "Original stop receipt differs");
@@ -511,7 +559,7 @@ final class RuntimeDrainCoordinator {
                             session.getTurnKind(), session.getScope().withLifecycleAuthority(authority));
                 }
                 return transport.releaseRetired(current.getLease(), session);
-            }))
+            }), inDrain)
                     .thenAccept(retired -> {
                         if (!Boolean.TRUE.equals(retired)) {
                             throw unavailable("runtime_session_release_failed",
@@ -519,20 +567,21 @@ final class RuntimeDrainCoordinator {
                         }
                     });
         }
-        return work.thenCompose(ignored -> batch.size() < 100
+        return work.thenComposeAsync(ignored -> batch.size() < 100
                 ? CompletableFuture.completedFuture(null)
-                : releaseRetiredHolders(binding, renewal, authority, batch.getLast().getRuntimeSessionId()));
+                : releaseRetiredHolders(binding, renewal, authority, batch.getLast().getRuntimeSessionId()), inDrain);
     }
 
     private CompletionStage<Void> drainSessions(RuntimeBindingRecord binding, BindingRenewal renewal,
             RuntimeLifecycleAuthority authority, String cursor) {
+        Executor inDrain = bindingProvisioning.tracing().tracer().inCurrentContext();
         var batch = sessionRepository.findByBinding(binding.getBindingId(), binding.getGeneration(), cursor, 100);
         CompletionStage<Void> work = CompletableFuture.completedFuture(null);
         for (var record : batch) {
             if (!record.isActive()) {
                 continue;
             }
-            work = work.thenCompose(ignored -> {
+            work = work.thenComposeAsync(ignored -> {
                 if (authority != null) {
                     if (!renewal.releaseStoppedSession(record, authority)) {
                         return failed(conflict("workspace_close_identity_unverified", "Original stop receipt is missing"));
@@ -540,10 +589,10 @@ final class RuntimeDrainCoordinator {
                     return CompletableFuture.completedFuture(null);
                 }
                 return releaseSavedSession(binding, record, renewal);
-            });
+            }, inDrain);
         }
-        return work.thenCompose(ignored -> batch.size() < 100 ? CompletableFuture.completedFuture(null)
-                : drainSessions(binding, renewal, authority, batch.getLast().getRuntimeSessionId()));
+        return work.thenComposeAsync(ignored -> batch.size() < 100 ? CompletableFuture.completedFuture(null)
+                : drainSessions(binding, renewal, authority, batch.getLast().getRuntimeSessionId()), inDrain);
     }
 
     CompletionStage<Void> acknowledgeDrainedTools(RuntimeBindingRecord binding, String cursor) {
@@ -557,14 +606,15 @@ final class RuntimeDrainCoordinator {
                 || binding.getLease() == null) {
             return CompletableFuture.completedFuture(null);
         }
+        Executor inDrain = bindingProvisioning.tracing().tracer().inCurrentContext();
         var batch = executionRepository.findByBinding(binding.getBindingId(), binding.getGeneration(), cursor, 100);
         CompletionStage<Void> work = CompletableFuture.completedFuture(null);
         for (var execution : batch) {
-            work = work.thenCompose(ignored -> executionDispatcher.acknowledgePersistedTools(
-                    renewal == null ? binding : drainClaimForIo(renewal, authority), execution));
+            work = work.thenComposeAsync(ignored -> executionDispatcher.acknowledgePersistedTools(
+                    renewal == null ? binding : drainClaimForIo(renewal, authority), execution), inDrain);
         }
-        return work.thenCompose(ignored -> batch.size() < 100 ? CompletableFuture.completedFuture(null)
-                : acknowledgeDrainedTools(binding, batch.getLast().getExecutionCallId(), renewal, authority));
+        return work.thenComposeAsync(ignored -> batch.size() < 100 ? CompletableFuture.completedFuture(null)
+                : acknowledgeDrainedTools(binding, batch.getLast().getExecutionCallId(), renewal, authority), inDrain);
     }
 
     private RuntimeBindingRecord drainClaimForIo(BindingRenewal renewal, RuntimeLifecycleAuthority authority) {
@@ -578,6 +628,9 @@ final class RuntimeDrainCoordinator {
 
     CompletionStage<RuntimeDrainReceipt> stopAcknowledgedRuntime(RuntimeBindingRecord binding,
             BindingRenewal renewal, RuntimeLifecycleAuthority authority) {
+        if (RuntimeProviderKinds.isLocalProcessCgroup(binding.getResourceHandle())) {
+            return provisioner.stopDrained(drainClaimForIo(renewal, authority));
+        }
         if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
             return stopAcknowledgedRuntime(binding);
         }
@@ -585,8 +638,9 @@ final class RuntimeDrainCoordinator {
         if (executionRepository.hasActiveByBinding(current.getBindingId(), current.getGeneration())) {
             return failed(conflict("workspace_close_execution_unsettled", "Original resources are unsettled"));
         }
+        Executor inDrain = bindingProvisioning.tracing().tracer().inCurrentContext();
         return acknowledgeDrainedTools(current, null, renewal, authority)
-                .thenCompose(ignored -> provisioner.stopDrained(drainClaimForIo(renewal, authority)));
+                .thenComposeAsync(ignored -> provisioner.stopDrained(drainClaimForIo(renewal, authority)), inDrain);
     }
 
     private CompletionStage<RuntimeDrainReceipt> stopAcknowledgedRuntime(RuntimeBindingRecord binding) {
@@ -595,11 +649,13 @@ final class RuntimeDrainCoordinator {
                         || executionRepository.hasActiveByBinding(binding.getBindingId(), binding.getGeneration()))) {
             return failed(conflict("workspace_close_identity_unverified", "External file drain is not verified"));
         }
+        Executor inDrain = bindingProvisioning.tracing().tracer().inCurrentContext();
         if (!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind()) || binding.getLease() == null) {
-            return acknowledgeDrainedTools(binding, null).thenCompose(ignored -> provisioner.stopDrained(binding));
+            return acknowledgeDrainedTools(binding, null)
+                    .thenComposeAsync(ignored -> provisioner.stopDrained(binding), inDrain);
         }
         return safeStage(() -> provisioner.reconcile(binding.getRequest(), binding.getProvisionSeed(),
-                binding.getResourceHandle(), binding.getLease())).handle((observation, error) -> {
+                binding.getResourceHandle(), binding.getLease())).handleAsync((observation, error) -> {
                     if (error != null) {
                         Throwable cause = unwrap(error);
                         if (cause instanceof RuntimeBrokerException failure && failure.getCode().contains("conflict")) {
@@ -614,8 +670,9 @@ final class RuntimeDrainCoordinator {
                         return RuntimeBrokerSupport.<RuntimeDrainReceipt>failed(conflict("workspace_close_identity_unverified",
                                 "Original SSH worker identity changed"));
                     }
-                    return acknowledgeDrainedTools(binding, null).thenCompose(ignored -> provisioner.stopDrained(binding));
-                }).thenCompose(stage -> stage);
+                    return acknowledgeDrainedTools(binding, null)
+                            .thenComposeAsync(ignored -> provisioner.stopDrained(binding), inDrain);
+                }, inDrain).thenCompose(stage -> stage);
     }
 
     CompletionStage<Void> releaseSavedSession(RuntimeBindingRecord binding, RuntimeSessionRecord record,
@@ -637,8 +694,9 @@ final class RuntimeDrainCoordinator {
         CompletionStage<SessionContext> context = bindingRegistry.session(record.getRuntimeSessionId());
         CompletionStage<Void> result;
         if (context == null) {
+            Executor inDrain = bindingProvisioning.tracing().tracer().inCurrentContext();
             result = provisioner.reconcile(binding.getRequest(), binding.getProvisionSeed(),
-                    binding.getResourceHandle(), binding.getLease()).thenCompose(observation -> {
+                    binding.getResourceHandle(), binding.getLease()).thenComposeAsync(observation -> {
                         if (observation != null
                                 && observation.getOutcome() == RuntimeObservation.Outcome.NOT_FOUND
                                 && observation.getLossEvidence() != null
@@ -679,7 +737,7 @@ final class RuntimeDrainCoordinator {
                                         bindingRegistry.removeSession(record.getRuntimeSessionId(), adopted);
                                     }
                                 });
-                    });
+                    }, inDrain);
         } else {
             result = releaseOriginalSession(binding, record, context, release);
         }

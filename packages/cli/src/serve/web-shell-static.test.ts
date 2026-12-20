@@ -21,7 +21,7 @@ import {
 } from './web-shell-static.js';
 
 const stderr = vi.hoisted(() => ({ writeStderrLine: vi.fn() }));
-vi.mock('../utils/stdioHelpers.js', () => stderr);
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => stderr);
 
 describe('Web Shell sandbox framing', () => {
   it('allows live previews and PDF blobs while retaining shell isolation', () => {
@@ -35,7 +35,9 @@ describe('Web Shell sandbox framing', () => {
       "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' data:;",
     );
     expect(csp).toContain("style-src 'self' 'unsafe-inline' data:;");
-    expect(csp).toContain("connect-src 'self' https://unpkg.com/@qwen-code/");
+    expect(csp).toContain(
+      "connect-src 'self' https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/",
+    );
     expect(csp).not.toContain('frame-src *');
   });
 
@@ -342,8 +344,8 @@ describe('public PWA HTTP routes', () => {
           ),
         ).toBe(
           enabled
-            ? "connect-src 'self' http://127.0.0.1:47821 https://unpkg.com/@qwen-code/"
-            : "connect-src 'self' https://unpkg.com/@qwen-code/",
+            ? "connect-src 'self' http://127.0.0.1:47821 https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/"
+            : "connect-src 'self' https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/",
         );
       }
     },
@@ -440,6 +442,7 @@ describe('public PWA HTTP routes', () => {
     '/live',
     '/scheduled-tasks',
     '/pr-watches',
+    '/event-inbox',
     '/goals',
     '/artifacts',
     '/settings',
@@ -468,6 +471,11 @@ describe('public PWA HTTP routes', () => {
   );
 
   it('retains authentication for API requests and writes', async () => {
+    await request(app)
+      .get('/index.html')
+      .expect(200)
+      .expect(/<title>Shell/);
+    await request(app).post('/index.html').expect(401);
     await request(app).get('/capabilities').expect(401);
     await request(app).post('/sw.js').expect(401);
     await request(app).post('/manifest.webmanifest').expect(401);

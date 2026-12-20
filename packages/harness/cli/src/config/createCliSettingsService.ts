@@ -172,6 +172,8 @@ export type CommandSettings = Pick<
   | 'deleteValue'
   | 'updateValue'
   | 'mutateScope'
+  | 'flag'
+  | 'getSettingsService'
 >;
 
 /** Resolve one standalone command's settings without creating a session. */

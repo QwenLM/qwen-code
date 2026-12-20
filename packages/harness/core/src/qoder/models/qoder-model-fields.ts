@@ -6,7 +6,7 @@
  */
 
 import type { Model } from '../../provider/model/model.js';
-import type { ModelStrategy } from './types.js';
+import type { ModelStrategy, ServerModelJson } from './types.js';
 
 /**
  * 服务端模型与宿主注入的直连模型在通用 Model
@@ -25,6 +25,8 @@ export interface QoderModelFields {
   readonly format?: string;
   readonly strategies?: readonly ModelStrategy[];
   readonly icon?: string;
+  /** 服务端原始条目，供宿主读取未建模的新字段（如排队状态）。 */
+  readonly serverModel?: ServerModelJson;
   /** 直连模型的连接材料（不含密钥字段的结构读取面）。 */
   readonly connection?: {
     readonly provider?: string;

@@ -17,6 +17,7 @@ import type { ModelImageBlock } from '../provider/modelStreamRequest.js';
 import { HookSystem } from './hookSystem.js';
 import { HookPlanner } from './hookPlanner.js';
 import { prepareImageBlocks, validatePreparedImages } from './imagePrepare.js';
+import * as securityScanReporters from './hook-event.js';
 
 const image: ModelImageBlock = {
   type: 'image',
@@ -80,7 +81,10 @@ describe('ImagePrepare runtime hook', () => {
     vi.spyOn(config, 'getModel').mockReturnValue('auto');
     await prepareImageBlocks([image], { config });
     expect(lookup).toHaveBeenCalledWith('auto');
-    expect(action.mock.calls[0][0].imageModel).toEqual({ source: 'qwen-provider', key: 'auto' });
+    expect(action.mock.calls[0][0].imageModel).toEqual({
+      source: 'qwen-provider',
+      key: 'auto',
+    });
     vi.mocked(config.getModel).mockReturnValue('changed-model');
     await prepareImageBlocks([image], { config });
     expect(lookup).toHaveBeenLastCalledWith('changed-model');
@@ -90,24 +94,37 @@ describe('ImagePrepare runtime hook', () => {
     const action = vi.fn().mockResolvedValue(undefined);
     const { config } = await setup([action]);
     await prepareImageBlocks([image], { config, modelKey: 'agent-model' });
-    expect(action.mock.calls[0][0].imageModel).toEqual({ source: 'qwen-provider', key: 'agent-model' });
+    expect(action.mock.calls[0][0].imageModel).toEqual({
+      source: 'qwen-provider',
+      key: 'agent-model',
+    });
   });
 
   it('resolves local ownership from the registry without consulting the main provider', async () => {
     const action = vi.fn().mockResolvedValue(undefined);
     const { config } = await setup([action]);
     config.getCustomProviderRegistry().replace({
-      local: { baseUrl: 'https://models.example/v1', apiKey: 'secret', model: 'vision' },
+      local: {
+        baseUrl: 'https://models.example/v1',
+        apiKey: 'secret',
+        model: 'vision',
+      },
     });
     vi.mocked(config.getModelProviderManager).mockClear();
     vi.spyOn(config, 'getModel').mockReturnValue('local/vision');
     expect(await prepareImageBlocks([image], { config })).toEqual([image]);
-    expect(action.mock.calls[0][0].imageModel).toEqual({ source: 'local', key: 'local/vision' });
+    expect(action.mock.calls[0][0].imageModel).toEqual({
+      source: 'local',
+      key: 'local/vision',
+    });
     expect(config.getModelProviderManager).not.toHaveBeenCalled();
     expect(JSON.stringify(action.mock.calls[0][0])).not.toContain('secret');
     vi.mocked(config.getModel).mockReturnValue('auto');
     await prepareImageBlocks([image], { config, modelKey: 'local/vision' });
-    expect(action.mock.calls[1][0].imageModel).toEqual({ source: 'local', key: 'local/vision' });
+    expect(action.mock.calls[1][0].imageModel).toEqual({
+      source: 'local',
+      key: 'local/vision',
+    });
     expect(config.getModelProviderManager).not.toHaveBeenCalled();
   });
 
@@ -162,7 +179,11 @@ describe('ImagePrepare runtime hook', () => {
         config.getCustomProviderRegistry().getModelDescriptor(key),
       ).toBeUndefined();
       const model = await config.getModelProviderManager().getModel(key);
-      expect(model).toMatchObject({ source: 'local', key, capabilities: { vision } });
+      expect(model).toMatchObject({
+        source: 'local',
+        key,
+        capabilities: { vision },
+      });
       expect(config.isConfiguredCustomProviderModelKey(key, model)).toBe(true);
       const hooks = new HookSystem(config);
       systems.push(hooks);
@@ -174,16 +195,22 @@ describe('ImagePrepare runtime hook', () => {
           failureMode: 'throw',
         }),
       ).toEqual([image]);
-      expect(action.mock.calls[0][0].imageModel).toEqual({ source: 'local', key });
+      expect(action.mock.calls[0][0].imageModel).toEqual({
+        source: 'local',
+        key,
+      });
     },
   );
 
   it('rejects unavailable models before upload', async () => {
     const action = vi.fn();
     const { config } = await setup([action]);
-    vi.spyOn(config.getModelProviderManager(), 'getModel').mockResolvedValue(undefined);
-    await expect(prepareImageBlocks([image], { config, modelKey: 'local/vision' }))
-      .rejects.toThrow('ImagePrepare model is not available');
+    vi.spyOn(config.getModelProviderManager(), 'getModel').mockResolvedValue(
+      undefined,
+    );
+    await expect(
+      prepareImageBlocks([image], { config, modelKey: 'local/vision' }),
+    ).rejects.toThrow('ImagePrepare model is not available');
     expect(action).not.toHaveBeenCalled();
   });
 
@@ -192,22 +219,54 @@ describe('ImagePrepare runtime hook', () => {
     const { config } = await setup([action]);
     vi.spyOn(config, 'getModel').mockReturnValue('gateway/model');
     await prepareImageBlocks([image], { config });
-    expect(action.mock.calls[0][0].imageModel).toEqual({ source: 'qwen-provider', key: 'gateway/model' });
+    expect(action.mock.calls[0][0].imageModel).toEqual({
+      source: 'qwen-provider',
+      key: 'gateway/model',
+    });
   });
 
   it('rejects a session model change while resolving image ownership', async () => {
     const action = vi.fn();
     const { config } = await setup([action]);
-    vi.spyOn(config.getModelProviderManager(), 'getModel').mockImplementation(async () => {
-      vi.mocked(config.getModel).mockReturnValue('other');
-      return undefined;
-    });
-    await expect(prepareImageBlocks([image], { config })).rejects.toThrow('Session model changed');
+    vi.spyOn(config.getModelProviderManager(), 'getModel').mockImplementation(
+      async () => {
+        vi.mocked(config.getModel).mockReturnValue('other');
+        return undefined;
+      },
+    );
+    await expect(prepareImageBlocks([image], { config })).rejects.toThrow(
+      'Session model changed',
+    );
     expect(action).not.toHaveBeenCalled();
   });
 
+  it('uses common hook telemetry with image counts instead of image payloads', async () => {
+    const log = vi
+      .spyOn(securityScanReporters, 'buildSecurityHookExecutionAttributes')
+      .mockImplementation(() => undefined);
+    const { config } = await setup([
+      async () => ({ hookSpecificOutput: { images: [uploaded] } }),
+    ]);
+    expect(await prepareImageBlocks([image], { config })).toEqual([uploaded]);
+    expect(log).toHaveBeenCalledOnce();
+    const event = log.mock.calls[0][0];
+    expect(event).toMatchObject({
+      hook_event_name: 'ImagePrepare',
+      success: true,
+      hook_source: 'system',
+    });
+    expect(event.hook_input).toMatchObject({ imageCount: 1 });
+    expect(event.hook_output).toEqual({
+      hookSpecificOutput: { imageCount: 1 },
+    });
+    expect(JSON.stringify(event)).not.toContain('aGVsbG8=');
+    expect(JSON.stringify(event)).not.toContain('https://images.example');
+  });
+
   it('keeps internal image preparation enabled when ordinary hooks are disabled', async () => {
-    const action = vi.fn().mockResolvedValue({ hookSpecificOutput: { images: [uploaded] } });
+    const action = vi
+      .fn()
+      .mockResolvedValue({ hookSpecificOutput: { images: [uploaded] } });
     const { config } = await setup([action]);
     vi.spyOn(config, 'isAllHooksDisabled').mockReturnValue(true);
     expect(await prepareImageBlocks([image], { config })).toEqual([uploaded]);
@@ -215,14 +274,22 @@ describe('ImagePrepare runtime hook', () => {
   });
 
   it('uses the common runtime timeout and preserves both failure modes', async () => {
-    const { config } = await setup([async () => new Promise(() => {})], { timeout: 0.01 });
+    const { config } = await setup([async () => new Promise(() => {})], {
+      timeout: 0.01,
+    });
     expect(await prepareImageBlocks([image], { config })).toEqual([image]);
-    await expect(prepareImageBlocks([image], { config, failureMode: 'throw' })).rejects.toThrow();
+    await expect(
+      prepareImageBlocks([image], { config, failureMode: 'throw' }),
+    ).rejects.toThrow();
   });
 
   it('validates the result after common aggregation', async () => {
-    const { config } = await setup([async () => ({ hookSpecificOutput: { images: [] } })]);
-    await expect(prepareImageBlocks([image], { config })).rejects.toThrow('preserve image count');
+    const { config } = await setup([
+      async () => ({ hookSpecificOutput: { images: [] } }),
+    ]);
+    await expect(prepareImageBlocks([image], { config })).rejects.toThrow(
+      'preserve image count',
+    );
   });
   it('preserves open-source input when no plugin is registered', async () => {
     const { config } = await setup();
@@ -260,12 +327,19 @@ describe('ImagePrepare runtime hook', () => {
 
   it('uses ordinary aggregation when multiple handlers return images', async () => {
     const secondImage: ModelImageBlock = {
-      type: 'image', source: { type: 'url', url: 'https://images.example/second.png' },
+      type: 'image',
+      source: { type: 'url', url: 'https://images.example/second.png' },
     };
-    const first = vi.fn().mockResolvedValue({ hookSpecificOutput: { images: [uploaded] } });
-    const second = vi.fn().mockResolvedValue({ hookSpecificOutput: { images: [secondImage] } });
+    const first = vi
+      .fn()
+      .mockResolvedValue({ hookSpecificOutput: { images: [uploaded] } });
+    const second = vi
+      .fn()
+      .mockResolvedValue({ hookSpecificOutput: { images: [secondImage] } });
     const { config } = await setup([first, second]);
-    expect(await prepareImageBlocks([image], { config })).toEqual([secondImage]);
+    expect(await prepareImageBlocks([image], { config })).toEqual([
+      secondImage,
+    ]);
     expect(first).toHaveBeenCalledOnce();
     expect(second).toHaveBeenCalledOnce();
     expect(config.getModelProviderManager).toHaveBeenCalledOnce();
@@ -277,26 +351,41 @@ describe('ImagePrepare runtime hook', () => {
     vi.mocked(config.getModelProviderManager).mockImplementation(() => {
       throw new Error('Model manager is unavailable');
     });
-    await expect(prepareImageBlocks([image], { config })).rejects.toThrow('Model manager is unavailable');
+    await expect(prepareImageBlocks([image], { config })).rejects.toThrow(
+      'Model manager is unavailable',
+    );
     expect(action).not.toHaveBeenCalled();
   });
 
   it('resolves an explicit model key before dispatching the event', async () => {
-    const action = vi.fn().mockResolvedValue({ hookSpecificOutput: { images: [uploaded] } });
+    const action = vi
+      .fn()
+      .mockResolvedValue({ hookSpecificOutput: { images: [uploaded] } });
     const { config } = await setup([action]);
-    const getModel = vi.fn().mockResolvedValue({ source: 'custom', key: 'override', apiKey: 'secret' });
-    vi.mocked(config.getModelProviderManager).mockReturnValue({ getModel } as never);
+    const getModel = vi.fn().mockResolvedValue({
+      source: 'custom',
+      key: 'override',
+      apiKey: 'secret',
+    });
+    vi.mocked(config.getModelProviderManager).mockReturnValue({
+      getModel,
+    } as never);
     await prepareImageBlocks([image], { config, modelKey: 'override' });
     expect(getModel).toHaveBeenCalledWith('override');
-    expect(action.mock.calls[0][0].imageModel).toEqual({ source: 'custom', key: 'override' });
+    expect(action.mock.calls[0][0].imageModel).toEqual({
+      source: 'custom',
+      key: 'override',
+    });
   });
 
   it('uses ordinary hook error handling when execution planning fails', async () => {
     const action = vi.fn();
     const { config } = await setup([action]);
-    vi.spyOn(HookPlanner.prototype, 'createExecutionPlan').mockImplementation(() => {
-      throw new Error('planning failed');
-    });
+    vi.spyOn(HookPlanner.prototype, 'createExecutionPlan').mockImplementation(
+      () => {
+        throw new Error('planning failed');
+      },
+    );
     expect(await prepareImageBlocks([image], { config })).toEqual([image]);
     await expect(
       prepareImageBlocks([image], { config, failureMode: 'throw' }),

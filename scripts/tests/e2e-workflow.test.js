@@ -11,14 +11,74 @@ import {
   mkdtempSync,
   mkdirSync,
   rmSync,
+  symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { execFile, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, matchesGlob } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
+
+describe('specialized workflow triggers', () => {
+  it.each(['pull_request', 'push'])(
+    'validates Landlock dependency changes on %s',
+    (event) => {
+      const workflow = parse(
+        readFileSync('.github/workflows/verify-landlock-helper.yml', 'utf8'),
+      );
+      expect(workflow.on[event].paths).toEqual([
+        '.github/workflows/verify-landlock-helper.yml',
+        'packages/core/vendor/landlock-run/**',
+        'scripts/build_landlock_run.mjs',
+        'scripts/tests/stdio-relay.test.py',
+        'scripts/tests/sandbox-stdio.test.py',
+        'scripts/tests/native-sandbox-cli.mjs',
+        'scripts/tests/managed-private-root-bwrap-linux.test.mjs',
+        'packages/core/src/sandbox/**',
+        'packages/cli/src/commands/sandbox*',
+        'packages/cli/src/config/**',
+        'packages/settings/src/config/**',
+        'packages/serve/src/support/config/sandboxConfig*',
+        'packages/cli/src/utils/write-with-backup*',
+        'packages/settings/src/utils/write-with-backup*',
+        'packages/cli/src/utils/flush-output*',
+        'integration-tests/fake-openai-server.ts',
+        'packages/core/src/services/shellExecutionService.ts',
+        'packages/core/src/tools/shell.ts',
+        'packages/cli/src/nonInteractive/io/BaseJsonOutputAdapter.ts',
+        'esbuild.config.js',
+        'scripts/copy_bundle_assets.js',
+        'scripts/prepare.js',
+        'package.json',
+        'pnpm-lock.yaml',
+        '!**/*.md',
+        '!packages/**/*.test.*',
+        '!packages/**/*.spec.*',
+        '!packages/**/__tests__/**',
+        '!packages/**/__snapshots__/**',
+      ]);
+    },
+  );
+
+  it.each(['mobile-shell', 'sdk-python', 'verify-landlock-helper'])(
+    'groups %s by PR, push commit or individual manual run',
+    (file) => {
+      const workflow = parse(
+        readFileSync(`.github/workflows/${file}.yml`, 'utf8'),
+      );
+      expect(workflow.concurrency).toEqual({
+        group:
+          file === 'sdk-python'
+            ? '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}'
+            : "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.run_id) || github.sha }}",
+        'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+      });
+    },
+  );
+});
 
 describe('TUI product evidence', () => {
   const workflow = parse(
@@ -135,6 +195,55 @@ describe('TUI product evidence', () => {
       ['component', 'render'],
     ],
     ['packages/core/src/telemetry/uiTelemetry.ts', ['component', 'render']],
+    [
+      'packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/utils/escape-ansi-ctrl-codes.test.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/utils/terminal-text.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/utils/terminal-text.test.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/export/export-transcript-document.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/export/formatters/markdown.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/export/formatters/html.ts',
+      ['component'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/voice-stream-session.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/qwen-asr-realtime-session.test.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/utils/history-gap-notice.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
+      ['component'],
+    ],
+    ['packages/settings/src/utils/jsonc-editor.ts', ['component', 'input']],
+    [
+      'packages/settings/src/utils/jsonc-editor.test.ts',
+      ['component', 'input'],
+    ],
     ['packages/cli/src/ui/opentui/clipboard.ts', ['component', 'input']],
     [
       'packages/cli/src/ui/components/shared/text-buffer.ts',
@@ -153,6 +262,7 @@ describe('TUI product evidence', () => {
       ['component', 'render', 'recovery'],
     ],
     ['packages/core/src/config/config.ts', lanes],
+    ['packages/settings/src/config/settings.ts', lanes],
     ['packages/cli/src/llm.tsx', lanes],
     ['packages/cli/src/utils/tui-runtime.ts', lanes],
     ['packages/cli/src/utils/npm-runtime.ts', lanes],
@@ -279,6 +389,17 @@ describe('TUI product evidence', () => {
     },
   );
 
+  it('R3-1 selects render acceptance for the dialog-bounds suite alone', async () => {
+    const { outputs, core } = await impact([
+      { filename: 'integration-tests/interactive/tui-dialog-bounds.test.ts' },
+    ]);
+    expect(core.setFailed).not.toHaveBeenCalled();
+    expect(outputs).toMatchObject(flags(['component', 'render']));
+    expect(condition(named('parity', 'Targeted product').if, outputs)).toBe(
+      true,
+    );
+  });
+
   it('unions both rename paths and reports only fixed reasons, never untrusted path text', async () => {
     const filename = 'packages/unknown/$(touch injected)\n<script>.ts';
     const files = [
@@ -299,7 +420,7 @@ describe('TUI product evidence', () => {
     expect(outputs.reason).not.toContain(filename);
   });
 
-  it('fails the classifier on API errors but routes all downstream full steps even without outputs', async () => {
+  it('fails the classifier on API errors with sanitized status/message detail and routes all downstream full steps', async () => {
     const { outputs, core } = await impact(
       [],
       0,
@@ -307,7 +428,13 @@ describe('TUI product evidence', () => {
       new Error('API unavailable'),
     );
     expect(core.setFailed).toHaveBeenCalledOnce();
+    expect(core.setFailed).toHaveBeenCalledWith(
+      'Cannot classify a complete PR diff (API unavailable); full acceptance requested',
+    );
     expect(outputs).toMatchObject(flags(lanes));
+    expect(outputs.reason).toBe(
+      'Impact detection failed: conservative full acceptance',
+    );
     for (const values of [outputs, {}]) {
       for (const [job, prefixes] of [
         [
@@ -332,6 +459,27 @@ describe('TUI product evidence', () => {
       expect(
         condition(named('parity', 'Targeted product').if, values, 'failure'),
       ).toBe(false);
+    }
+
+    const rateLimitError = Object.assign(
+      new Error('API rate limit exceeded for installation.\n\u202ESee docs'),
+      { status: 403 },
+    );
+    const rateLimited = await impact([], 0, 'pull_request', rateLimitError);
+    expect(rateLimited.core.setFailed).toHaveBeenCalledWith(
+      'Cannot classify a complete PR diff (HTTP 403: API rate limit exceeded for installation. See docs); full acceptance requested',
+    );
+    expect(rateLimited.outputs.reason).toBe(
+      'Impact detection failed: conservative full acceptance',
+    );
+    for (const err of [
+      { status: 502, message: { nested: true } },
+      { status: 502, message: ' \n\u202E\t ' },
+    ]) {
+      const res = await impact([], 0, 'pull_request', err);
+      expect(res.core.setFailed).toHaveBeenCalledWith(
+        'Cannot classify a complete PR diff (HTTP 502); full acceptance requested',
+      );
     }
   });
 
@@ -373,6 +521,7 @@ describe('TUI product evidence', () => {
   const runAcceptance = (step, outputs, failLeg = '') => {
     const root = mkdtempSync(join(tmpdir(), 'tui-workflow-test-'));
     mkdirSync(join(root, 'integration-tests'));
+    symlinkSync(join(process.cwd(), '.github'), join(root, '.github'));
     try {
       const env = { ...process.env, RUNNER_TEMP: root, FAIL_LEG: failLeg };
       delete env.QWEN_E2E_RUNTIME;
@@ -387,7 +536,7 @@ describe('TUI product evidence', () => {
         'bash',
         [
           '-c',
-          `npx() { printf '%s\\t' "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" "$@"; printf '\\n'; [ "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" != "$FAIL_LEG" ]; }\n${step.run}`,
+          `npx() { printf '%s\\t' "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" "$@"; printf '\\n'; [ "\${QWEN_E2E_RUNTIME:-unset}:\${QWEN_E2E_RENDERER:-unset}" != "$FAIL_LEG" ]; }\nexport -f npx\n${step.run}`,
         ],
         { cwd: root, env, encoding: 'utf8' },
       );
@@ -405,7 +554,7 @@ describe('TUI product evidence', () => {
     }
   };
   const groupFiles = {
-    render: ['tui-migration', 'statusline-parity'],
+    render: ['tui-migration', 'tui-dialog-bounds', 'statusline-parity'],
     input: ['tui-input-ownership', 'tui-editor-parity', 'tui-clipboard-source'],
     recovery: ['tui-session-recovery'],
     integration: [
@@ -614,11 +763,16 @@ describe('TUI product evidence', () => {
         entry.name ===
         'Three-leg product acceptance (Node+Ink, Bun+Ink, Bun+OpenTUI)',
     );
-    expect(step.run).toContain('node:ink bun:ink bun:opentui');
-    expect(step.run).toContain('interactive/tui-foreground-shell.test.ts');
-    expect(step.run).toContain('--retry=0');
-    expect(step.run).toContain('--dangerouslyIgnoreUnhandledErrors=false');
-    expect(step.run).not.toContain(' -t ');
+    expect(step.run).toBe('bash .github/scripts/tui-parity-acceptance.sh full');
+    const script = readFileSync(
+      '.github/scripts/tui-parity-acceptance.sh',
+      'utf8',
+    );
+    expect(script).toContain('node:ink bun:ink bun:opentui');
+    expect(script).toContain('interactive/tui-foreground-shell.test.ts');
+    expect(script).toContain('--retry=0');
+    expect(script).toContain('--dangerouslyIgnoreUnhandledErrors=false');
+    expect(script).not.toContain(' -t ');
   });
 
   it('cancels superseded PRs while keeping dispatches independent', () => {
@@ -673,6 +827,31 @@ describe('TUI product evidence', () => {
     ]);
     expect(outputs.component).toBe('false');
     expect(outputs.reason).toBe('Outside the TUI build/test closure');
+  });
+
+  it('selects no TUI lane for a Harness change or its dependency sync', async () => {
+    for (const files of [
+      [{ filename: 'packages/qwen/src/main.ts' }],
+      [
+        { filename: 'packages/harness/core/package.json' },
+        { filename: 'pnpm-lock.yaml' },
+        { filename: '.pnpmfile.mjs' },
+      ],
+    ]) {
+      const { outputs } = await impact(files);
+      expect(outputs.component).toBe('false');
+      expect(outputs.full).toBe('false');
+      expect(outputs.reason).toBe('Outside the TUI build/test closure');
+    }
+    const { outputs } = await impact([
+      { filename: 'packages/harness/core/package.json' },
+      { filename: 'pnpm-lock.yaml' },
+      { filename: 'packages/cli/src/index.ts' },
+    ]);
+    expect(outputs.full).toBe('true');
+    expect((await impact([{ filename: 'pnpm-lock.yaml' }])).outputs.full).toBe(
+      'true',
+    );
   });
 
   // Parse by value, not by literal spelling: a trailing comment or an
@@ -908,13 +1087,31 @@ describe('TUI product evidence', () => {
     expect(workflow.jobs.noflicker.name).toBe('OpenTUI no-flicker gate');
   });
 
-  it('watches shared build inputs and retains all package dependencies', () => {
+  it('watches shared build inputs, retains CLI package dependencies, and excludes unrelated packages and unit tests', () => {
     // Exact set, not arrayContaining: a floor still passes when a later PR
     // drops a trigger, and the three entries it hides are load-bearing —
     // esbuild.config.js drives the bundle step, package.json drives the
     // --cli-only filter, tui-parity.yml is this workflow's own self-trigger.
     expect([...workflow.on.pull_request.paths].sort()).toEqual(
       [
+        '!**/*.md',
+        '!integration-tests/managed-loop/**',
+        '!packages/**/__snapshots__/**',
+        '!packages/**/__tests__/**',
+        '!packages/**/src/**/*.spec.*',
+        '!packages/**/src/**/*.test.*',
+        '!packages/chrome-extension/**',
+        '!packages/cua-driver/**',
+        '!packages/desktop/**',
+        '!packages/live-host/**',
+        '!packages/managed-agent-server/**',
+        '!packages/mobile-mcp/**',
+        '!packages/mobile-shell/**',
+        '!packages/sdk-java/**',
+        '!packages/sdk-python/**',
+        '!packages/vscode-ide-companion/**',
+        '!packages/web-shell/**',
+        '!scripts/tests/**',
         '.github/actions/**',
         '.github/scripts/**',
         '.github/workflows/tui-parity.yml',
@@ -932,9 +1129,6 @@ describe('TUI product evidence', () => {
         'tsconfig.json',
       ].sort(),
     );
-    expect(
-      workflow.on.pull_request.paths.some((path) => path.startsWith('!')),
-    ).toBe(false);
   });
 
   it('budgets cold setup and all three serial product acceptance legs', () => {
@@ -945,12 +1139,14 @@ describe('TUI product evidence', () => {
     const product = steps.find((step) =>
       step.name?.startsWith('Three-leg product acceptance'),
     );
-    const commands = product.run
-      .split('\n')
-      .filter((line) => line.includes('npx vitest run'));
-    expect(commands).toHaveLength(2);
-    for (const command of commands) {
-      expect(command).toContain('--dangerouslyIgnoreUnhandledErrors=false');
+    expect(product.run).toBe(
+      'bash .github/scripts/tui-parity-acceptance.sh full',
+    );
+    const { status, calls } = runAcceptance(product, flags(lanes));
+    expect(status).toBe(0);
+    expect(calls).toHaveLength(4);
+    for (const call of calls) {
+      expect(call).toContain('--dangerouslyIgnoreUnhandledErrors=false');
     }
   });
 
@@ -958,24 +1154,21 @@ describe('TUI product evidence', () => {
     const product = steps.find((step) =>
       step.name?.startsWith('Three-leg product acceptance'),
     );
-    expect(product.run).toMatch(/for leg in node:ink bun:ink bun:opentui; do/);
-    const runtimeLoop = product.run.match(
-      /for leg[^\n]*; do([\s\S]*?)\n\s*done/,
-    );
-    expect(runtimeLoop).not.toBeNull();
-    const commands = runtimeLoop[1]
-      .split('\n')
-      .filter((line) => line.includes('npx vitest run'));
-    expect(commands).toHaveLength(1);
-    expect(commands[0].split(/\s+/)).toContain(
-      'interactive/tui-session-recovery.test.ts',
-    );
+    const { status, calls } = runAcceptance(product, flags(lanes));
+    expect(status).toBe(0);
+    const legCalls = calls.slice(1);
+    expect(legCalls.map((call) => call[0])).toEqual([
+      'node:ink',
+      'bun:ink',
+      'bun:opentui',
+    ]);
+    for (const call of legCalls) {
+      expect(call).toContain('interactive/tui-session-recovery.test.ts');
+      expect(call).toContain('interactive/tui-extension-acquisition.test.ts');
+    }
     expect(
       existsSync('integration-tests/interactive/tui-session-recovery.test.ts'),
     ).toBe(true);
-    expect(commands[0].split(/\s+/)).toContain(
-      'interactive/tui-extension-acquisition.test.ts',
-    );
     expect(
       existsSync(
         'integration-tests/interactive/tui-extension-acquisition.test.ts',
@@ -1020,11 +1213,56 @@ describe('e2e workflow', () => {
     );
   });
 
-  it('scopes main pushes by SHA and other events by ref', () => {
+  it('coalesces queued main pushes per ref while keeping cancel-in-progress off on main', () => {
     expect(yml.concurrency.group.trim()).toBe(
-      "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.head_ref || github.ref_name }}",
+      '${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}',
     );
   });
+
+  it.each([
+    ['README.md', false],
+    ['docs/users/configuration/settings.md', false],
+    ['packages/cli/README.md', false],
+    ['packages/sdk-java/pom.xml', false],
+    ['packages/sdk-python/pyproject.toml', false],
+    ['packages/managed-agent-server/pom.xml', false],
+    ['packages/vscode-ide-companion/src/extension.ts', false],
+    ['scripts/tests/e2e-workflow.test.js', false],
+    ['.github/ISSUE_TEMPLATE/bug_report.yml', false],
+    ['.github/pull_request_template.md', false],
+    ['.github/workflows/e2e.yml', true],
+    ['packages/core/src/skills/bundled/qc-helper/SKILL.md', true],
+    ['packages/cli/src/commands/extensions/examples/context/QWEN.md', true],
+    [
+      'integration-tests/fixtures/chat-transcript-contract/v1/capability-matrix.md',
+      true,
+    ],
+    ['packages/web-shell/client/App.tsx', true],
+    ['packages/vscode-ide-companion/scripts/generate-notices.js', true],
+  ])('sets push E2E eligibility for %s to %s', (path, expected) => {
+    const match = yml.on.push.paths.findLast((pattern) => {
+      const glob = pattern.startsWith('!') ? pattern.slice(1) : pattern;
+      // GitHub's catch-all also includes dotfiles.
+      return glob === '**' || matchesGlob(path, glob);
+    });
+    expect(match !== undefined && !match.startsWith('!')).toBe(expected);
+  });
+
+  it.each(['e2e-test-linux', 'e2e-test-macos'])(
+    'keeps case timings on ordinary failures without gating %s',
+    (job) => {
+      const { steps } = yml.jobs[job];
+      const run = steps.find((step) => step.name === 'Run E2E tests');
+      const upload = steps.find(
+        (step) => step.name === 'Upload E2E case timings',
+      );
+      expect(upload.with.path).toBe(run.env.QWEN_E2E_TIMINGS);
+      expect(upload.with.name).toContain('${{ strategy.job-index }}');
+      expect(upload.if).toBe('${{ !cancelled() }}');
+      expect(upload['continue-on-error']).toBe(true);
+      expect(upload.with['retention-days']).toBe(7);
+    },
+  );
 
   it('isolates child-process-heavy suites from the three parallel forks', () => {
     const linuxJob = yml.jobs['e2e-test-linux'];
@@ -1052,7 +1290,27 @@ describe('e2e workflow', () => {
       e2eRunScript.match(/--exclude '\*\*\/sdk-typescript\/\*\*'/g),
     ).toHaveLength(1);
     expect(e2eRunScript).toContain(
-      'run_vitest sdk-typescript cli/qwen-serve-routes.test.ts cli/qwen-serve-liveness-grace.test.ts --poolOptions.forks.maxForks=1',
+      'serial_suites=(sdk-typescript cli/qwen-serve-routes.test.ts)',
+    );
+    expect(e2eRunScript).toContain(
+      'serial_suites+=(cli/qwen-serve-liveness-grace.test.ts)',
+    );
+    expect(e2eRunScript).toContain(
+      'run_vitest "${serial_suites[@]}" --poolOptions.forks.maxForks=1',
+    );
+    // qwen-serve-liveness-grace is host-only and excluded from the container
+    // lane by containerSandboxExcludes (integration-tests/vitest.config.ts),
+    // so the isolated re-run lists it only outside the docker leg — re-listing
+    // it there would be silently dropped by vitest's discovery-time exclude.
+    expect(e2eRunScript).toContain(
+      'if [ "$sandbox" != \'sandbox:docker\' ]; then',
+    );
+    // The append must sit inside the docker-exclusion guard, not merely be
+    // present: re-listing qwen-serve-liveness-grace in the docker leg would be
+    // silently dropped by vitest's discovery-time exclude, losing the serial
+    // coverage this guard exists to preserve.
+    expect(e2eRunScript).toMatch(
+      /if \[ "\$sandbox" != 'sandbox:docker' \]; then[ \t]*\n(?:[ \t]*#[^\n]*\n)*[ \t]*serial_suites\+=\(cli\/qwen-serve-liveness-grace\.test\.ts\)[ \t]*\n[ \t]*fi/,
     );
     expect(e2eRunScript).not.toContain('--poolOptions.forks.singleFork');
     // The arrangement is load-bearing: the batch must run first and the
@@ -1061,7 +1319,7 @@ describe('e2e workflow', () => {
     // the pattern tolerates formatting-only rewrites (continuations, comment
     // lines, trailing spaces) so a benign edit cannot turn CI red.
     expect(e2eRunScript).toMatch(
-      /run_vitest "\$\{bulk_args\[@\]\}"[ \t]*&&[ \t]*\\?\n?(?:[ \t]*#[^\n]*\n)*[ \t]*run_vitest sdk-typescript cli\/qwen-serve-routes\.test\.ts cli\/qwen-serve-liveness-grace\.test\.ts --poolOptions\.forks\.maxForks=1[ \t]*\n\}/,
+      /run_vitest "\$\{bulk_args\[@\]\}"[ \t]*&&[ \t]*\\?\n?(?:[ \t]*#[^\n]*\n)*[ \t]*run_vitest "\$\{serial_suites\[@\]\}" --poolOptions\.forks\.maxForks=1[ \t]*\n\}/,
     );
     // Text pins never touch the tree: renaming the file or directory these
     // filters name silently returns the suites to the three-fork batch.
@@ -1090,127 +1348,11 @@ describe('e2e workflow', () => {
     ).toBe(true);
   });
 
-  describe('agent-loop legs (#17045)', () => {
-    // The nightly signal each surface's default change waits on: a Linux
-    // sandbox:none leg and an OpenTUI leg with the shared loop on, and the
-    // same two legs with both switches on (the event-bus kernel). Pushes
-    // keep the current loop only. These pins evaluate the workflow's actual
-    // matrix and env expressions — a substring pin would pass on a leg that
-    // exists but wires the wrong switch.
-    const jobs = ['e2e-test-linux', 'e2e-interactive-opentui'];
-    const runStepName = {
-      'e2e-test-linux': 'Run E2E tests',
-      'e2e-interactive-opentui': 'Run interactive E2E tests (OpenTUI)',
-    };
-    const arms = ['current', 'unified', 'kernel'];
-    const stripExpression = (raw) => String(raw).trim().slice(3, -2).trim();
-    // Like the macOS shard guard below: an unmodeled term must throw, not
-    // evaluate as undefined — a leg that wires an unmodeled github.* / matrix
-    // term would otherwise pass these pins while running the wrong switch.
-    const strict = (value) =>
-      value && typeof value === 'object'
-        ? new Proxy(value, {
-            get(target, prop) {
-              if (typeof prop === 'symbol' || prop in target)
-                return strict(target[prop]);
-              throw new Error(
-                `agent-loop expression carries an unmodeled term: ${String(prop)}`,
-              );
-            },
-          })
-        : value;
-    const evalExpression = (expression, context) =>
-      new Function(
-        ...Object.keys(context),
-        // GitHub expressions allow hyphenated property names
-        // (matrix.agent-loop); JavaScript reads that as subtraction.
-        `return (${expression.replace(/(\w+)\.([\w-]*-[\w-]*)/g, "$1['$2']")});`,
-      )(...Object.values(context).map(strict));
-    const agentLoopValues = (job, eventName) =>
-      evalExpression(
-        stripExpression(yml.jobs[job].strategy.matrix['agent-loop']),
-        { github: { event_name: eventName }, fromJSON: JSON.parse },
-      );
-    const switchEnv = (job, arm) => {
-      const step = yml.jobs[job].steps.find(
-        (candidate) => candidate.name === runStepName[job],
-      );
-      return [
-        'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-        'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
-      ].map((key) =>
-        evalExpression(stripExpression(step.env[key]), {
-          matrix: { 'agent-loop': arm },
-        }),
-      );
-    };
-
-    it.each(jobs)('%s runs only the current loop on push', (job) => {
-      expect(agentLoopValues(job, 'push')).toEqual(['current']);
-    });
-
-    it.each(jobs)(
-      '%s runs all three loop arms on schedule and dispatch',
-      (job) => {
-        for (const eventName of ['schedule', 'workflow_dispatch']) {
-          expect(agentLoopValues(job, eventName), eventName).toEqual(arms);
-        }
-      },
+  it('keeps the OpenTUI job on the opentui renderer', () => {
+    const step = yml.jobs['e2e-interactive-opentui'].steps.find(
+      (candidate) => candidate.name === 'Run interactive E2E tests (OpenTUI)',
     );
-
-    it('keeps both jobs on the identical matrix expression', () => {
-      // One expression, two jobs: a divergence would let one surface's
-      // nightly signal accrue on arms the other never runs.
-      expect(String(yml.jobs[jobs[0]].strategy.matrix['agent-loop'])).toBe(
-        String(yml.jobs[jobs[1]].strategy.matrix['agent-loop']),
-      );
-    });
-
-    it('excludes both switch legs from the docker sandbox', () => {
-      expect(yml.jobs['e2e-test-linux'].strategy.matrix.exclude).toEqual([
-        { sandbox: 'sandbox:docker', 'agent-loop': 'unified' },
-        { sandbox: 'sandbox:docker', 'agent-loop': 'kernel' },
-      ]);
-    });
-
-    it.each(jobs)('%s never cancels a sibling loop arm', (job) => {
-      expect(yml.jobs[job].strategy['fail-fast']).toBe(false);
-    });
-
-    it.each(jobs)('%s wires the switches per arm', (job) => {
-      expect(switchEnv(job, 'current')).toEqual(['0', '0']);
-      expect(switchEnv(job, 'unified')).toEqual(['1', '0']);
-      expect(switchEnv(job, 'kernel')).toEqual(['1', '1']);
-    });
-
-    it.each(jobs)('%s names each leg after its loop', (job) => {
-      const name = (arm) =>
-        String(yml.jobs[job].name).replace(
-          /\$\{\{(.*?)\}\}/g,
-          (_, expression) =>
-            evalExpression(expression.trim(), {
-              matrix: {
-                sandbox: 'sandbox:none',
-                shard: '1/1',
-                'agent-loop': arm,
-              },
-            }),
-        );
-      expect(name('current')).not.toContain('unified agent loop');
-      expect(name('current')).not.toContain('event-bus kernel');
-      expect(name('unified')).toContain(' - unified agent loop');
-      expect(name('kernel')).toContain(' - event-bus kernel');
-    });
-
-    it('keeps the OpenTUI leg on the opentui renderer in every arm', () => {
-      // The matrix adds loop arms, not renderer arms: a leg that silently
-      // fell back to ink would pass as a false OpenTUI signal.
-      const step = yml.jobs['e2e-interactive-opentui'].steps.find(
-        (candidate) =>
-          candidate.name === runStepName['e2e-interactive-opentui'],
-      );
-      expect(step.run).toContain('QWEN_E2E_RENDERER=opentui');
-    });
+    expect(step.run).toContain('QWEN_E2E_RENDERER=opentui');
   });
 
   describe('sandbox image preparation', () => {
@@ -1338,6 +1480,487 @@ describe('e2e workflow', () => {
       expect(aptProbeScript).toContain('apt probe:');
     });
 
+    it('forwards npm mirror and proxy build args with Dockerfile fallback', () => {
+      const dockerfile = readFileSync('Dockerfile', 'utf8');
+      // Both builder and runtime stages declare build-time-only registry ARGs
+      // and never persist them as ENV into the published runtime image.
+      expect(dockerfile.match(/^ARG NPM_CONFIG_REGISTRY=$/gm)).toHaveLength(2);
+      expect(dockerfile.match(/^ARG COREPACK_NPM_REGISTRY=$/gm)).toHaveLength(
+        1,
+      );
+      expect(dockerfile).not.toMatch(
+        /^ENV\s+(NPM_CONFIG_REGISTRY|COREPACK_NPM_REGISTRY|HTTP_PROXY|HTTPS_PROXY|NO_PROXY)/m,
+      );
+      // pnpm 11 gives project .npmrc precedence over NPM_CONFIG_REGISTRY, so
+      // the builder stage must pass --config.registry and fall back cleanly.
+      expect(dockerfile).toContain(
+        'corepack pnpm --config.registry="${NPM_CONFIG_REGISTRY}" install --frozen-lockfile --reporter=append-only',
+      );
+      expect(dockerfile).toContain(
+        'env -u NPM_CONFIG_REGISTRY -u npm_config_registry -u COREPACK_NPM_REGISTRY',
+      );
+      expect(dockerfile).toContain(
+        'npm install -g --registry="${NPM_CONFIG_REGISTRY}" /tmp/*.tgz',
+      );
+      expect(dockerfile).toContain(
+        'npm install -g --registry=https://registry.npmjs.org /tmp/*.tgz',
+      );
+
+      expect(e2eRunScript).toMatch(/^source .*docker-build-network\.sh"$/m);
+      const aptIndex = e2eRunScript.indexOf('apply_apt_mirror');
+      const netIndex = e2eRunScript.indexOf('apply_docker_build_network');
+      expect(netIndex).toBeGreaterThan(aptIndex);
+      expect(e2eRunScript.indexOf('if ! build_image;')).toBeGreaterThan(
+        netIndex,
+      );
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'sanitizes mirror, proxy, and NO_PROXY values in docker-build-network.sh',
+      async () => {
+        const execFileAsync = promisify(execFile);
+        const runHelper = async (extraEnv) => {
+          const env = { ...process.env };
+          for (const key of [
+            'BUILD_SANDBOX_FLAGS',
+            'APT_MIRROR',
+            'NPM_CONFIG_REGISTRY',
+            'npm_config_registry',
+            'COREPACK_NPM_REGISTRY',
+            'HTTP_PROXY',
+            'http_proxy',
+            'HTTPS_PROXY',
+            'https_proxy',
+            'NO_PROXY',
+            'no_proxy',
+          ]) {
+            delete env[key];
+          }
+          Object.assign(env, extraEnv);
+          const { stdout, stderr } = await execFileAsync(
+            'bash',
+            [
+              '-euo',
+              'pipefail',
+              '-c',
+              'source .github/scripts/docker-build-network.sh; apply_docker_build_network >&2; printf "%s" "${BUILD_SANDBOX_FLAGS:-}"',
+            ],
+            { env, encoding: 'utf8', timeout: 15_000 },
+          );
+          return { flags: stdout, log: stderr };
+        };
+
+        // Reuses npm_config_registry for corepack when COREPACK_NPM_REGISTRY is unset.
+        const reused = await runHelper({
+          npm_config_registry: 'https://registry.npmmirror.com',
+        });
+        expect(reused.flags).toBe(
+          '--build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com --build-arg COREPACK_NPM_REGISTRY=https://registry.npmmirror.com',
+        );
+
+        // Respects explicit default COREPACK_NPM_REGISTRY instead of overriding it.
+        const explicitDefaultCorepack = await runHelper({
+          npm_config_registry: 'https://registry.npmmirror.com',
+          COREPACK_NPM_REGISTRY: 'https://registry.npmjs.org',
+        });
+        expect(explicitDefaultCorepack.flags).toBe(
+          '--build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com',
+        );
+
+        // Respects explicit high-precedence default NPM_CONFIG_REGISTRY over lower-case alias.
+        const explicitDefaultNpm = await runHelper({
+          NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org',
+          npm_config_registry: 'https://registry.npmmirror.com',
+        });
+        expect(explicitDefaultNpm.flags).toBe('');
+
+        // Accepts scheme-less proxy, uppercase scheme, and bracketed IPv6 proxy/registry;
+        // keeps IPv6 host literals bracketed in NO_PROXY (for npm/Node URL.hostname matching)
+        // and single-quoted in BUILD_SANDBOX_FLAGS so bash never globs `[`/`]`.
+        const extendedForms = await runHelper({
+          HTTP_PROXY: '172.17.0.1:7890',
+          HTTPS_PROXY: 'HTTP://[fd00::10]:3128/',
+          NPM_CONFIG_REGISTRY: 'HTTPS://[fd00::1]:4873/npm/',
+          NO_PROXY:
+            '[2001:db8::1], 2001:db8::1, 2001:db8::/32, LOCALHOST, *.Aliyuncs.com, .aliyuncs.com',
+        });
+        expect(extendedForms.flags).toBe(
+          "--build-arg 'NPM_CONFIG_REGISTRY=https://[fd00::1]:4873/npm/'" +
+            " --build-arg 'COREPACK_NPM_REGISTRY=https://[fd00::1]:4873/npm/'" +
+            ' --build-arg HTTP_PROXY=http://172.17.0.1:7890 --build-arg http_proxy=http://172.17.0.1:7890' +
+            " --build-arg 'HTTPS_PROXY=http://[fd00::10]:3128' --build-arg 'https_proxy=http://[fd00::10]:3128'" +
+            " --build-arg 'NO_PROXY=localhost,127.0.0.1,[::1],[2001:db8::1],2001:db8::/32,.aliyuncs.com,[fd00::1]'" +
+            " --build-arg 'no_proxy=localhost,127.0.0.1,[::1],[2001:db8::1],2001:db8::/32,.aliyuncs.com,[fd00::1]'",
+        );
+
+        // Treats NO_PROXY='*' as bypass-all (does not forward proxy flags, keeps mirror).
+        const bypassAll = await runHelper({
+          npm_config_registry: 'https://registry.npmmirror.com',
+          HTTP_PROXY: 'http://172.17.0.1:7890',
+          HTTPS_PROXY: 'http://172.17.0.1:7890',
+          NO_PROXY: 'localhost, *',
+        });
+        expect(bypassAll.flags).toBe(
+          '--build-arg NPM_CONFIG_REGISTRY=https://registry.npmmirror.com --build-arg COREPACK_NPM_REGISTRY=https://registry.npmmirror.com',
+        );
+        expect(bypassAll.log).toContain('bypass-all');
+
+        // Rejects non-HTTP(S), port > 65535, path-bearing proxy, IPv6/octal/integer loopbacks,
+        // and unsafe NO_PROXY tokens, falling back to valid lower-case proxy aliases.
+        const sanitized = await runHelper({
+          HTTP_PROXY: 'socks5://172.17.0.1:7890',
+          http_proxy: 'http://172.17.0.1:7890/',
+          HTTPS_PROXY: 'http://172.17.0.1:99999',
+          https_proxy: 'http://172.17.0.1:7890',
+          NO_PROXY: '[::1], *.Aliyuncs.com, bad;host, 10.0.0.0/8',
+          NPM_CONFIG_REGISTRY: 'http://2130706433:4873',
+        });
+        expect(sanitized.flags).toBe(
+          '--build-arg HTTP_PROXY=http://172.17.0.1:7890 --build-arg http_proxy=http://172.17.0.1:7890' +
+            ' --build-arg HTTPS_PROXY=http://172.17.0.1:7890 --build-arg https_proxy=http://172.17.0.1:7890' +
+            " --build-arg 'NO_PROXY=localhost,127.0.0.1,[::1],.aliyuncs.com,10.0.0.0/8'" +
+            " --build-arg 'no_proxy=localhost,127.0.0.1,[::1],.aliyuncs.com,10.0.0.0/8'",
+        );
+
+        // Rejects IPv6 loopback proxies, octal IPv4, and path-bearing proxies with reason logs.
+        const rejectedProxies = await runHelper({
+          HTTP_PROXY: 'http://[::1]:7890',
+          http_proxy: 'http://[::ffff:127.0.0.1]:7890',
+          HTTPS_PROXY: 'http://172.17.0.1:7890/some/path',
+          https_proxy: 'http://0177.0.0.1:7890',
+        });
+        expect(rejectedProxies.flags).toBe('');
+        expect(rejectedProxies.log).toContain(
+          'skipped host proxy (reason: loopback,unsupported)',
+        );
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')(
+      'executes Dockerfile apt direct-path and mirror fallback cleanly under POSIX /bin/sh',
+      () => {
+        const dockerfile = readFileSync('Dockerfile', 'utf8');
+        const extractRunBody = (marker, fromIndex = 0) => {
+          const idx = dockerfile.indexOf(marker, fromIndex);
+          expect(idx, marker).toBeGreaterThan(-1);
+          const runStart = dockerfile.lastIndexOf('\nRUN ', idx);
+          expect(runStart, marker).toBeGreaterThan(-1);
+          const lines = dockerfile.slice(runStart + 1).split('\n');
+          const collected = [];
+          for (let i = 0; i < lines.length; i += 1) {
+            const line = i === 0 ? lines[i].replace(/^RUN\s+/, '') : lines[i];
+            collected.push(line);
+            if (!line.endsWith('\\')) {
+              break;
+            }
+          }
+          return {
+            body: collected.join('\n').replace(/\\\n/g, ''),
+            nextIndex: idx + marker.length,
+          };
+        };
+
+        const builderApt = extractRunBody('apt-get update');
+        const runtimeApt = extractRunBody(
+          'apt-get update',
+          builderApt.nextIndex,
+        );
+        const builderRun = extractRunBody(
+          'corepack pnpm --config.registry=',
+        ).body;
+        const runtimeRun = extractRunBody('npm install -g --registry=').body;
+
+        const dir = mkdtempSync(join(tmpdir(), 'dockerfile-fallback-'));
+        const bin = join(dir, 'bin');
+        const work = join(dir, 'work');
+        const tgzDir = join(dir, 'tgz');
+        const log = join(dir, 'calls.log');
+        mkdirSync(bin);
+        mkdirSync(join(work, 'dist'), { recursive: true });
+        mkdirSync(join(work, 'dist-native', `linux-${process.arch}`), {
+          recursive: true,
+        });
+        mkdirSync(tgzDir);
+        writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
+
+        writeFileSync(
+          join(bin, 'apt-get'),
+          [
+            '#!/bin/sh',
+            'printf "apt-get args=[%s] hp=[%s] hsp=[%s] lhp=[%s] lhsp=[%s] ap=[%s] lap=[%s]\\n" "$*" "${HTTP_PROXY:-UNSET}" "${HTTPS_PROXY:-UNSET}" "${http_proxy:-UNSET}" "${https_proxy:-UNSET}" "${ALL_PROXY:-UNSET}" "${all_proxy:-UNSET}" >> "$CALLS_LOG"',
+            'exit 0',
+          ].join('\n'),
+          { mode: 0o755 },
+        );
+        writeFileSync(
+          join(bin, 'corepack'),
+          [
+            '#!/bin/sh',
+            'printf "corepack args=[%s] reg=[%s] lc=[%s] cp=[%s] proxy=[%s] qsp=[%s]\\n" "$*" "${NPM_CONFIG_REGISTRY:-UNSET}" "${npm_config_registry:-UNSET}" "${COREPACK_NPM_REGISTRY:-UNSET}" "${HTTPS_PROXY:-UNSET}" "${QWEN_SKIP_PREPARE:-UNSET}" >> "$CALLS_LOG"',
+            'if [ "$FAIL_COREPACK" = "1" ] && [ "$1" = "pnpm" ] && [ "$2" = "--version" ] && [ -n "${COREPACK_NPM_REGISTRY:-}" ]; then echo "corepack download failed" >&2; exit 1; fi',
+            'if [ "$FAIL_MIRROR" = "fetch" ] && printf "%s" "$*" | grep -q -- "--config.registry="; then echo "ERR_PNPM_FETCH_404 GET https://registry.npmmirror.com/pkg: Not Found - 404" >&2; exit 1; fi',
+            'if [ "$FAIL_MIRROR" = "postinstall" ] && printf "%s" "$*" | grep -q -- "--config.registry="; then echo "prebuild-install warn install ETIMEDOUT"; echo "ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL ELIFECYCLE" >&2; exit 1; fi',
+            'if [ "$FAIL_FALLBACK" = "1" ] && [ "$2" = "install" ]; then echo "ERR_PNPM_META_FETCH_FAIL" >&2; exit 1; fi',
+            'exit 0',
+          ].join('\n'),
+          { mode: 0o755 },
+        );
+        writeFileSync(
+          join(bin, 'npm'),
+          [
+            '#!/bin/sh',
+            'printf "npm args=[%s] reg=[%s] lc=[%s] cp=[%s] proxy=[%s]\\n" "$*" "${NPM_CONFIG_REGISTRY:-UNSET}" "${npm_config_registry:-UNSET}" "${COREPACK_NPM_REGISTRY:-UNSET}" "${HTTPS_PROXY:-UNSET}" >> "$CALLS_LOG"',
+            'if [ "$FAIL_MIRROR" = "fetch" ] && printf "%s" "$*" | grep -q "registry.npmmirror.com"; then echo "npm error code E404" >&2; exit 1; fi',
+            'if [ "$FAIL_MIRROR" = "throttle" ] && printf "%s" "$*" | grep -q "registry.npmmirror.com"; then echo "npm error code E429" >&2; echo "npm error 429 Too Many Requests" >&2; exit 1; fi',
+            'if [ "$FAIL_MIRROR" = "postinstall" ] && printf "%s" "$*" | grep -q "registry.npmmirror.com"; then echo "prebuild-install warn socket hang up" >&2; echo "npm error code ELIFECYCLE" >&2; exit 1; fi',
+            'if [ "$FAIL_FALLBACK" = "1" ] && printf "%s" "$*" | grep -q "registry.npmjs.org"; then echo "npm error code ETIMEDOUT" >&2; exit 1; fi',
+            'if [ "$1" = "install" ]; then echo "RUNTIME-MIRROR-INSTALL-STDOUT-OK"; fi',
+            'exit 0',
+          ].join('\n'),
+          { mode: 0o755 },
+        );
+
+        const runSh = (script, extraEnv) => {
+          writeFileSync(log, '');
+          const res = spawnSync('/bin/sh', ['-c', script], {
+            cwd: work,
+            encoding: 'utf8',
+            env: {
+              PATH: `${bin}:${process.env.PATH}`,
+              CALLS_LOG: log,
+              NPM_CONFIG_REGISTRY: 'https://registry.npmmirror.com',
+              npm_config_registry: 'https://registry.npmmirror.com',
+              COREPACK_NPM_REGISTRY: 'https://registry.npmmirror.com',
+              HTTP_PROXY: 'http://172.17.0.1:7890',
+              HTTPS_PROXY: 'http://172.17.0.1:7890',
+              http_proxy: 'http://172.17.0.1:7890',
+              https_proxy: 'http://172.17.0.1:7890',
+              ALL_PROXY: 'http://172.17.0.1:7890',
+              all_proxy: 'http://172.17.0.1:7890',
+              FAIL_COREPACK: '0',
+              FAIL_MIRROR: '0',
+              FAIL_FALLBACK: '0',
+              ...extraEnv,
+            },
+          });
+          return { res, calls: readFileSync(log, 'utf8') };
+        };
+
+        try {
+          // Both apt RUN blocks must clear all proxy vars so apt uses the direct path graded by apt-mirror-probe.sh.
+          for (const aptBody of [builderApt.body, runtimeApt.body]) {
+            const isolatedApt = aptBody.replaceAll(
+              '/var/lib/apt/lists/*',
+              join(dir, 'apt-lists-none'),
+            );
+            const aptRes = runSh(isolatedApt, { APT_MIRROR: '' });
+            expect(aptRes.res.status, aptRes.res.stderr).toBe(0);
+            expect(aptRes.calls).toContain(
+              'apt-get args=[update] hp=[UNSET] hsp=[UNSET] lhp=[UNSET] lhsp=[UNSET] ap=[UNSET] lap=[UNSET]',
+            );
+          }
+
+          // Builder stage: mirror succeeds -> warm corepack once + single mirror install with QWEN_SKIP_PREPARE=1,
+          // and mirror vars are cleared before `npm run build`.
+          const builderMirrorOk = runSh(builderRun, {});
+          expect(builderMirrorOk.res.status, builderMirrorOk.res.stderr).toBe(
+            0,
+          );
+          expect(builderMirrorOk.res.stderr).not.toContain('falling back');
+          expect(
+            builderMirrorOk.calls.match(/corepack args=\[pnpm .*install/g),
+          ).toHaveLength(1);
+          expect(builderMirrorOk.calls).toContain(
+            'corepack args=[pnpm --config.registry=https://registry.npmmirror.com install --frozen-lockfile --reporter=append-only] reg=[https://registry.npmmirror.com] lc=[https://registry.npmmirror.com] cp=[https://registry.npmmirror.com] proxy=[http://172.17.0.1:7890] qsp=[1]',
+          );
+          expect(builderMirrorOk.calls).toContain(
+            'npm args=[run build] reg=[UNSET] lc=[UNSET] cp=[UNSET]',
+          );
+          expect(builderMirrorOk.calls).toContain(
+            'npm args=[pack --pack-destination ',
+          );
+
+          // Builder stage: registry fetch error clears mirror env vars and falls back via proxy with qsp=[1].
+          const builderFallback = runSh(builderRun, { FAIL_MIRROR: 'fetch' });
+          expect(builderFallback.res.status, builderFallback.res.stderr).toBe(
+            0,
+          );
+          expect(builderFallback.res.stderr).toContain(
+            'falling back to default registry',
+          );
+          expect(builderFallback.calls).toContain(
+            'corepack args=[pnpm install --frozen-lockfile --reporter=append-only] reg=[UNSET] lc=[UNSET] cp=[UNSET] proxy=[http://172.17.0.1:7890] qsp=[1]',
+          );
+          expect(builderFallback.calls).toContain(
+            'npm args=[run build] reg=[UNSET] lc=[UNSET] cp=[UNSET]',
+          );
+
+          // Builder stage: non-registry failure (postinstall/ELIFECYCLE) aborts without re-running install.
+          const builderPostinstallFail = runSh(builderRun, {
+            FAIL_MIRROR: 'postinstall',
+          });
+          expect(builderPostinstallFail.res.status).not.toBe(0);
+          expect(
+            builderPostinstallFail.calls.match(
+              /corepack args=\[pnpm .*install/g,
+            ),
+          ).toHaveLength(1);
+          expect(builderPostinstallFail.calls).not.toContain(
+            'npm args=[run build]',
+          );
+
+          // Builder stage: both mirror and fallback fail -> aborts before `npm run build`.
+          const builderBothFail = runSh(builderRun, {
+            FAIL_MIRROR: 'fetch',
+            FAIL_FALLBACK: '1',
+          });
+          expect(builderBothFail.res.status).not.toBe(0);
+          expect(builderBothFail.calls).not.toContain('npm args=[run build]');
+
+          // Builder stage: corepack-only mirror warms/falls back on `--version` only, then runs plain install once.
+          const builderCorepackOnly = runSh(builderRun, {
+            NPM_CONFIG_REGISTRY: '',
+            npm_config_registry: '',
+            COREPACK_NPM_REGISTRY: 'https://registry.npmmirror.com',
+            FAIL_COREPACK: '1',
+          });
+          expect(
+            builderCorepackOnly.res.status,
+            builderCorepackOnly.res.stderr,
+          ).toBe(0);
+          expect(builderCorepackOnly.res.stderr).toContain(
+            'corepack via configured mirror failed',
+          );
+          expect(builderCorepackOnly.calls).toContain(
+            'corepack args=[pnpm --version] reg=[UNSET] lc=[UNSET] cp=[UNSET]',
+          );
+          expect(
+            builderCorepackOnly.calls.match(/corepack args=\[pnpm .*install/g),
+          ).toHaveLength(1);
+          expect(builderCorepackOnly.calls).toContain(
+            'corepack args=[pnpm install --frozen-lockfile --reporter=append-only] reg=[UNSET] lc=[UNSET] cp=[UNSET] proxy=[http://172.17.0.1:7890] qsp=[1]',
+          );
+
+          // Builder stage: no mirror configured -> plain `else` install with qsp=[1], no `--version` warmup.
+          const builderNoMirror = runSh(builderRun, {
+            NPM_CONFIG_REGISTRY: '',
+            npm_config_registry: '',
+            COREPACK_NPM_REGISTRY: '',
+          });
+          expect(builderNoMirror.res.status, builderNoMirror.res.stderr).toBe(
+            0,
+          );
+          expect(builderNoMirror.calls).not.toContain('--version');
+          expect(builderNoMirror.calls).not.toContain('--config.registry=');
+          expect(builderNoMirror.calls).toContain(
+            'corepack args=[pnpm install --frozen-lockfile --reporter=append-only] reg=[UNSET] lc=[UNSET] cp=[UNSET] proxy=[http://172.17.0.1:7890] qsp=[1]',
+          );
+
+          // Runtime stage: isolate `/tmp/*.tgz` to our scratch directory.
+          expect(runtimeRun).toContain('/tmp/*.tgz');
+          const isolatedRuntimeRun = runtimeRun.replaceAll(
+            '/tmp/*.tgz',
+            `${tgzDir}/*.tgz`,
+          );
+
+          // Runtime stage: mirror succeeds -> prints install output, cleans temp log, skips fallback.
+          const runtimeTmp = join(dir, 'runtime-tmp');
+          mkdirSync(runtimeTmp);
+          writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
+          const runtimeMirrorOk = runSh(isolatedRuntimeRun, {
+            TMPDIR: runtimeTmp,
+          });
+          expect(runtimeMirrorOk.res.status, runtimeMirrorOk.res.stderr).toBe(
+            0,
+          );
+          expect(runtimeMirrorOk.res.stderr).not.toContain('falling back');
+          expect(runtimeMirrorOk.res.stdout).toContain(
+            'RUNTIME-MIRROR-INSTALL-STDOUT-OK',
+          );
+          expect(
+            runtimeMirrorOk.calls.match(/npm args=\[install -g/g),
+          ).toHaveLength(1);
+          expect(runtimeMirrorOk.calls).toContain(
+            `npm args=[install -g --registry=https://registry.npmmirror.com ${tgzDir}/pkg.tgz]`,
+          );
+          expect(runtimeMirrorOk.calls).toContain(
+            'npm args=[cache clean --force] reg=[UNSET] lc=[UNSET]',
+          );
+          expect(readdirSync(runtimeTmp)).toEqual([]);
+
+          // Runtime stage: registry fetch error (E404) falls back to npmjs.org via proxy.
+          writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
+          const runtimeFallback = runSh(isolatedRuntimeRun, {
+            FAIL_MIRROR: 'fetch',
+          });
+          expect(runtimeFallback.res.status, runtimeFallback.res.stderr).toBe(
+            0,
+          );
+          expect(runtimeFallback.calls).toContain(
+            `npm args=[install -g --registry=https://registry.npmmirror.com ${tgzDir}/pkg.tgz]`,
+          );
+          expect(runtimeFallback.calls).toContain(
+            `npm args=[install -g --registry=https://registry.npmjs.org ${tgzDir}/pkg.tgz] reg=[UNSET] lc=[UNSET] cp=[https://registry.npmmirror.com] proxy=[http://172.17.0.1:7890]`,
+          );
+          expect(runtimeFallback.calls).toContain(
+            'npm args=[cache clean --force] reg=[UNSET] lc=[UNSET]',
+          );
+
+          // Runtime stage: registry throttling error (E429) falls back to npmjs.org via proxy.
+          writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
+          const runtimeThrottleFallback = runSh(isolatedRuntimeRun, {
+            FAIL_MIRROR: 'throttle',
+          });
+          expect(
+            runtimeThrottleFallback.res.status,
+            runtimeThrottleFallback.res.stderr,
+          ).toBe(0);
+          expect(runtimeThrottleFallback.calls).toContain(
+            `npm args=[install -g --registry=https://registry.npmjs.org ${tgzDir}/pkg.tgz] reg=[UNSET] lc=[UNSET] cp=[https://registry.npmmirror.com] proxy=[http://172.17.0.1:7890]`,
+          );
+          expect(runtimeThrottleFallback.calls).toContain(
+            'npm args=[cache clean --force] reg=[UNSET] lc=[UNSET]',
+          );
+
+          // Runtime stage: non-registry failure (ELIFECYCLE) aborts without re-running install.
+          writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
+          const runtimePostinstallFail = runSh(isolatedRuntimeRun, {
+            FAIL_MIRROR: 'postinstall',
+          });
+          expect(runtimePostinstallFail.res.status).not.toBe(0);
+          expect(
+            runtimePostinstallFail.calls.match(/npm args=\[install -g/g),
+          ).toHaveLength(1);
+          expect(runtimePostinstallFail.calls).not.toContain('cache clean');
+
+          // Runtime stage: both fail -> aborts before `npm cache clean`.
+          writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
+          const runtimeBothFail = runSh(isolatedRuntimeRun, {
+            FAIL_MIRROR: 'fetch',
+            FAIL_FALLBACK: '1',
+          });
+          expect(runtimeBothFail.res.status).not.toBe(0);
+          expect(runtimeBothFail.calls).not.toContain('cache clean');
+
+          // Runtime stage: no mirror configured -> plain `npm install -g`.
+          writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
+          const runtimeNoMirror = runSh(isolatedRuntimeRun, {
+            NPM_CONFIG_REGISTRY: '',
+            npm_config_registry: '',
+          });
+          expect(runtimeNoMirror.res.status, runtimeNoMirror.res.stderr).toBe(
+            0,
+          );
+          expect(runtimeNoMirror.calls).toContain(
+            `npm args=[install -g ${tgzDir}/pkg.tgz]`,
+          );
+          expect(runtimeNoMirror.calls).not.toContain('--registry=');
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      },
+    );
+
     it.skipIf(process.platform === 'win32')(
       'bypasses host proxy env vars when probing apt mirrors',
       async () => {
@@ -1433,11 +2056,6 @@ describe('e2e workflow', () => {
     it('keeps the Docker build environment', () => {
       expect(runStep.env.QWEN_SANDBOX).toContain("'docker'");
       expect(runStep.env.VERBOSE).toBe('true');
-      // The two matrix legs have to pin opposite arms. An empty value means
-      // "no override" and would let both legs follow the
-      // `experimental.unifiedAgentLoop` default, so the scheduled signal that
-      // gates the default flip would report green while comparing nothing.
-      expect(runStep.env.QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP).toContain("'0'");
     });
 
     it('reaps only the sandbox containers owned by its matrix job', () => {
@@ -1607,35 +2225,14 @@ describe('e2e workflow', () => {
   describe('macOS lane capacity', () => {
     const macosJob = () => yml.jobs['e2e-test-macos'];
 
-    it('runs a single macOS shard on main pushes, two everywhere else', () => {
-      // macos-latest is the org-level bottleneck measured on #15052: two
-      // shards per main push serialized in the scarce regime, so the run
-      // ended with five green legs and a verdict lost to a slot-starved
-      // second shard. One unsharded leg keeps full coverage at the same
-      // runner-minute cost while halving slot acquisitions per main push.
-      const shard = macosJob().strategy.matrix.shard;
-      const matrixFor = (eventName, refName) => {
-        if (Array.isArray(shard)) return shard;
-        const expression = String(shard)
-          .replace(/^\$\{\{\s*/, '')
-          .replace(/\s*\}\}$/, '')
-          .replace(/github\.event_name/g, JSON.stringify(eventName))
-          .replace(/github\.ref_name/g, JSON.stringify(refName));
-        // Anything this guard does not model must throw, not evaluate as
-        // undefined — the failure is the contract, not a guess.
-        if (/github\.|\?[^:]/.test(expression)) {
-          throw new Error(
-            `macOS shard matrix carries an unmodeled term: ${expression}`,
-          );
-        }
-        return new Function('fromJSON', `return (${expression});`)(
-          JSON.parse.bind(JSON),
-        );
-      };
-      expect(matrixFor('push', 'main')).toEqual(['1/1']);
-      expect(matrixFor('push', 'feat/e2e/example')).toEqual(['1/2', '2/2']);
-      expect(matrixFor('schedule', 'main')).toEqual(['1/2', '2/2']);
-      expect(matrixFor('workflow_dispatch', 'main')).toEqual(['1/2', '2/2']);
+    it('restricts macOS E2E to nightly schedule and manual dispatch with two shards', () => {
+      // High-frequency main pushes saturate the scarce org-level macos-latest
+      // hosted pool while Linux E2E already runs on the ECS pool per push.
+      // Keep full two-shard macOS coverage on nightly schedule and dispatch.
+      expect(macosJob().if.trim()).toBe(
+        "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}",
+      );
+      expect(macosJob().strategy.matrix.shard).toEqual(['1/2', '2/2']);
     });
 
     it('keeps the macOS variant on macos-latest with the same shard plumbing', () => {
@@ -1922,14 +2519,15 @@ describe('e2e workflow', () => {
     });
 
     it('gates the build like the legs, so a skipped build skips them', () => {
-      // The three fork-gated legs carry the build's exact gate; the nightly
-      // legs are narrower (schedule/dispatch only), which is a subset.
-      for (const job of [
-        'e2e-test-linux',
-        'e2e-test-macos',
-        'e2e-interactive-opentui',
-      ]) {
+      // The Linux fork-gated legs carry the build's exact gate; macOS and the
+      // nightly legs are narrower (schedule/dispatch only), which is a subset.
+      for (const job of ['e2e-test-linux', 'e2e-interactive-opentui']) {
         expect(yml.jobs[job].if, job).toBe(build.if);
+      }
+      for (const job of ['e2e-test-macos', 'isolated-nightly']) {
+        expect(yml.jobs[job].if.trim(), job).toBe(
+          "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}",
+        );
       }
       // The whole expression, not a substring: the workflow declares no
       // pull_request trigger, so the `event_name != 'pull_request' ||`
@@ -2155,8 +2753,11 @@ describe('e2e workflow', () => {
     });
   });
 
-  it('routes Linux E2E scratch files away from /tmp', () => {
+  it('routes Linux E2E scratch files away from /tmp with dockerd check', () => {
     expect(e2eRunScript).toContain('mktemp -d /var/tmp/qwen-ci-XXXXXX');
+    expect(e2eRunScript).toContain(
+      '--mount "type=bind,source=${QWEN_CI_TMPDIR},target=/probe,readonly"',
+    );
     expect(e2eRunScript).toContain('rm -rf "$QWEN_CI_TMPDIR"');
   });
 });

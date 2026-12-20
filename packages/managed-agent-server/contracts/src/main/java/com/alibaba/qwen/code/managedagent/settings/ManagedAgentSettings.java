@@ -7,6 +7,10 @@ import java.util.List;
 import java.util.Map;
 
 public interface ManagedAgentSettings {
+    public default boolean isSessionComponentTimingsEnabled() {
+        return false;
+    }
+
     public Harness getHarness();
     public boolean admitsPublicChildAgents();
     public boolean isExternalWorkspaceFilesConfigured();
@@ -24,6 +28,12 @@ public interface ManagedAgentSettings {
                         || "workspace".equals(getRuntimeBroker().getBoundSessionIsolationClass()));
     }
 
+    public default boolean admitsExternalPackageChildAgents() {
+        return getHarness().isExternalWorkspacePackageChildAgentsEnabled()
+                && getHarness().isWorkspaceChildAgentsEnabled()
+                && isExternalWorkspaceExecutionConfigured();
+    }
+
     private static boolean isAbsolutePath(String directory) {
         try {
             return directory != null && Path.of(directory).isAbsolute();
@@ -31,14 +41,12 @@ public interface ManagedAgentSettings {
             return false;
         }
     }
-    /**
-     * Static configuration eligibility for the external foreground-Shell
-     * profile (#15512 slice C). Separate from the files verdict: it requires
-     * its own explicit switch, so enabling files never enables Shell.
-     */
+
+    /** Static eligibility for the separately configured external foreground-Shell profile. */
     public default boolean isExternalWorkspaceShellConfigured() {
         return false;
     }
+
     public Automation getAutomation();
     public Channels getChannels();
     public EventTransport getEventTransport();
@@ -48,6 +56,8 @@ public interface ManagedAgentSettings {
     /** Null means session-resource OSS externalization and journal compaction are disabled. */
     public default SessionResources getSessionResources() { return null; }
     public Artifacts getArtifacts();
+    /** Null means default deliverable settings apply. */
+    public default Deliverables getDeliverables() { return null; }
     public ManagedExtensions getManagedExtensions();
     public Extensions getExtensions();
     public Dispatch getDispatch();
@@ -67,22 +77,19 @@ public interface ManagedAgentSettings {
         public String getLabel();
     }
     public interface Harness {
-        public HarnessPool getPool();
         public Duration getApprovalTimeout();
         public boolean isEnabled();
         public boolean isWorkspaceFilesEnabled();
         public boolean isWorkspaceChildAgentsEnabled();
+        public default boolean isExternalWorkspacePackageChildAgentsEnabled() { return false; }
         public boolean isWorkspaceShellEnabled();
         /**
-         * Explicit switch for the external foreground-Shell profile (#15512
-         * slice C). Deliberately separate from {@link #isWorkspaceShellEnabled()},
-         * which enables the local Workspace Shell surface (background
-         * commands, monitors) that external workers must never gain.
+         * Explicit switch for the external foreground-Shell profile. The full
+         * external extension execution profile uses {@link #isWorkspaceShellEnabled()}.
          */
         public default boolean isExternalWorkspaceShellEnabled() {
             return false;
         }
-        public String getBaseUrl();
         public String getToken();
         public String getCapabilityDigest();
         public String getCredentialsFile();
@@ -92,19 +99,9 @@ public interface ManagedAgentSettings {
         public Duration getRequestTimeout();
         public Duration getHeartbeatInterval();
         public Duration getTurnDeadline();
-    }
-    public interface HarnessPool {
-        public boolean isEnabled();
-        public String getDiscovery();
-        public List<? extends HarnessInstance> getInstances();
-        public String getKeyStoreFile();
-        public String getKeyStorePasswordFile();
-        public String getTrustStoreFile();
-        public String getTrustStorePasswordFile();
-    }
-    public interface HarnessInstance {
-        public String getInstanceId();
-        public String getBaseUrl();
+        public default Duration getClaimDeadline() {
+            return Duration.ofSeconds(120);
+        }
     }
     public interface SessionStore {
         public boolean isEnabled();
@@ -160,6 +157,19 @@ public interface ManagedAgentSettings {
         public boolean isEnabled();
         public default boolean isSelfServiceEnabled() { return false; }
         public default boolean isRuntimeSkillImportEnabled() { return false; }
+        public default boolean isSkillAllowedToolsEnabled() { return false; }
+        public default List<String> getSkillGrantAllowedActors() { return List.of(); }
+        public default List<String> getSkillGrantAllowedSources() { return List.of(); }
+        public default List<String> getSkillGrantAllowedRules() { return List.of(); }
+        public default List<String> getSkillGrantDeniedRules() { return List.of(); }
+        public default boolean isMcpTrustEnabled() { return false; }
+        public default List<String> getMcpTrustAllowedActors() { return List.of(); }
+        public default List<String> getMcpTrustAllowedSources() { return List.of(); }
+        public default List<String> getMcpTrustAllowedServers() { return List.of(); }
+        public default boolean isSubagentApprovalModeEnabled() { return false; }
+        public default List<String> getSubagentApprovalModeAllowedActors() { return List.of(); }
+        public default List<String> getSubagentApprovalModeAllowedSources() { return List.of(); }
+        public default String getSubagentApprovalModeMax() { return "default"; }
         public String getArtifactDirectory();
         public List<String> getAllowedActors();
     }
@@ -167,6 +177,13 @@ public interface ManagedAgentSettings {
         public boolean isEnabled();
         public boolean isPublishOriginal();
         public boolean isPublishPreview();
+        public int getMaxConcurrentReads();
+        public Duration getReadTimeout();
+        public Duration getReadRevalidationInterval();
+    }
+    public interface Deliverables {
+        public long getMaxContentBytes();
+        public String getOssKeyPrefix();
         public int getMaxConcurrentReads();
         public Duration getReadTimeout();
         public Duration getReadRevalidationInterval();
@@ -187,6 +204,7 @@ public interface ManagedAgentSettings {
         public Duration getStreamTimeout();
         public Duration getBatchInterval();
         public Duration getMaterializeInterval();
+        public Duration getDeltaMaterializeDelay();
         public int getBatchMaxEvents();
         public int getBatchMaxBytes();
         public boolean isReplayFloorEnabled();
@@ -202,7 +220,6 @@ public interface ManagedAgentSettings {
             public Duration getScanDelay();
         }
         public interface Retention {
-            public boolean isEnabled();
             public Duration getMaxAge();
             public int getBatchSize();
             public Duration getScanDelay();
@@ -212,6 +229,9 @@ public interface ManagedAgentSettings {
         public String getToken();
         public String getProvisioner();
         public Map<String, String> getProviderOptions();
+        public default String privateRootfs() {
+            return getProviderOptions().get("private-rootfs");
+        }
         public String getWorkspaceId();
         public String getWorkspaceGeneration();
         public String getWorkspaceCwd();
@@ -226,7 +246,16 @@ public interface ManagedAgentSettings {
             return false;
         }
 
-        public boolean isSessionCreateWarm();
+        /**
+         * Whether external Shell workers ({@code hosted-workspace-external-shell/1}
+         * and developer-capability {@code hosted-workspace-shell/1}) admit direct
+         * user-initiated {@code !cmd} commands. Kept distinct from {@link #isWebTerminal()}
+         * so external hosts opt in explicitly without exposing interactive WebSocket PTYs.
+         */
+        public default boolean isExternalUserShell() {
+            return false;
+        }
+
         public List<? extends WorkspaceMount> getWorkspaceMounts();
         public String getWorkspaceCreationRoot();
         public boolean isLocalDirectoryImportEnabled();
@@ -236,6 +265,11 @@ public interface ManagedAgentSettings {
             public String root();
         }
         public boolean isDurableLocalProcess();
+        public static final int MAX_LOCAL_WARM_POOL_SIZE = 16;
+
+        public default int getLocalWarmPoolSize() {
+            return 0;
+        }
         public boolean isTrustedLocalRebootRecovery();
         public boolean isOperatorRecoveryEnabled();
         public boolean isVerifiedWorkspaceRecoveryEnabled();
@@ -279,11 +313,17 @@ public interface ManagedAgentSettings {
     public interface EventTransport {
         public String getCapabilityProbeGroup();
         public String getWakeBootstrapLiteTopic();
+        public int getWakeBootstrapShards();
         public String getWakeBootstrapGroup();
         public String getOwnerGroup();
         public Duration getOwnerReconcileInterval();
+        public int getProducerRetryBufferCapacity();
         public boolean isEnabled();
         public String getEndpoints();
         public String getTopic();
+        public String getNamespace();
+        public boolean isSslEnabled();
+        public String getAccessKey();
+        public String getSecretKey();
     }
 }

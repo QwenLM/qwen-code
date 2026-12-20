@@ -61,6 +61,7 @@ import {
   HookSuccessAttachment,
 } from '../attachments/models/hook-attachments.js';
 import { HookEventName } from '../hooks/types.js';
+import * as requestTraceModule from './compaction-request-trace.js';
 
 function ptlError(message: string): ModelInferenceError {
   return new ModelInferenceError(message, {
@@ -131,6 +132,98 @@ describe('CompressionPipeline', () => {
   // every subsequent test's tiny history tip into runForkCompact.
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it('links early failed attempts and the successful attempt in the final JSON', async () => {
+    const config = {
+      ...testRequestConfig(),
+      ...testCompressionConfig(),
+      getCompressionConfig: () => DEFAULT_COMPRESSION_CONFIG,
+      getSessionId: () => 'trace-parent-session',
+      getActiveSessionTranscriptPath: () => '/tmp/trace-parent.jsonl',
+      getWorkspaceContext: () => ({ getDirectories: () => [] }),
+    } as unknown as CompressOptions['config'];
+    const state = createEmptyCompressionPipelineState();
+    const pipeline = new CompressionPipeline(
+      { target: 'main', modelProviderManager: testModelProviderManager() },
+      {
+        getState: () => state,
+        saveState: vi.fn(),
+      } as unknown as CompressionStateStore,
+    );
+
+    vi.mocked(runForkedAgent).mockImplementationOnce(async (params) => {
+      for (const [requestId, status] of [
+        ['early-failure', 'error'],
+        ['final-success', 'success'],
+      ] as const) {
+        params.onObservation?.({
+          kind: 'request_finished',
+          request_id: requestId,
+          initial_request_id: 'early-failure',
+          model: 'test-model',
+          at_ms: Date.now(),
+          data: { status, latency_ms: 12 },
+        });
+      }
+      return {
+        messages: [],
+        totalUsage: cloneUsage(),
+        textContent: '<summary>short summary</summary>',
+      };
+    });
+    const history = [
+      makeUser('question '.repeat(300)),
+      makeAssistant([{ type: 'text', text: 'answer '.repeat(300) }]),
+    ];
+    const original = structuredClone(history);
+    const result = await pipeline.compress(history, {
+      promptId: 'trace-prompt',
+      force: true,
+      modelResolution: testProviderModelResolution(),
+      config,
+      parentRequestSetId: 'trace-task',
+    });
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(history).toEqual(original);
+  });
+
+  it('keeps compression successful if constructing its trace throws', async () => {
+    const observer = vi
+      .spyOn(requestTraceModule, 'createCompactionRequestTrace')
+      .mockImplementation(() => {
+        throw new Error('observation unavailable');
+      });
+    onTestFinished(() => observer.mockRestore());
+    const config = {
+      ...testRequestConfig(),
+      ...testCompressionConfig(),
+      getCompressionConfig: () => DEFAULT_COMPRESSION_CONFIG,
+      getSessionId: () => 'trace-disabled-session',
+      getActiveSessionTranscriptPath: () => '/tmp/trace-disabled.jsonl',
+      getWorkspaceContext: () => ({ getDirectories: () => [] }),
+    } as unknown as CompressOptions['config'];
+    const state = createEmptyCompressionPipelineState();
+    const pipeline = new CompressionPipeline(
+      { target: 'main', modelProviderManager: testModelProviderManager() },
+      {
+        getState: () => state,
+        saveState: vi.fn(),
+      } as unknown as CompressionStateStore,
+    );
+    const result = await pipeline.compress(
+      [
+        makeUser('question '.repeat(300)),
+        makeAssistant([{ type: 'text', text: 'answer '.repeat(300) }]),
+      ],
+      {
+        promptId: 'trace-disabled-prompt',
+        force: true,
+        modelResolution: testProviderModelResolution(),
+        config,
+      },
+    );
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
   });
 
   it.each(['main', 'subagent'] as const)(
@@ -341,6 +434,12 @@ describe('CompressionPipeline', () => {
       force: true,
       config,
       parentRequestSetId: 'request-set-at-trigger',
+      telemetryCtx: {
+        compactSeq: 2,
+        lastCompactIterationIndex: 5,
+        pendingPostCompactSeq: 0,
+        currentIterationIndex: 12,
+      },
     };
     const totalUsage = {
       ...cloneUsage(),
@@ -426,6 +525,7 @@ describe('CompressionPipeline', () => {
       getActiveSessionTranscriptPath: () => '/tmp/session-empty-summary.jsonl',
       getWorkspaceContext: () => ({ getDirectories: () => [] }),
     } as unknown as CompressOptions['config'];
+
     vi.mocked(runForkedAgent).mockImplementationOnce(async (params) => {
       params.onCompleted?.({
         model: params.model ?? params.config.getModel(),
@@ -491,6 +591,7 @@ describe('CompressionPipeline', () => {
       getActiveSessionTranscriptPath: () => '/tmp/session-provider-error.jsonl',
       getWorkspaceContext: () => ({ getDirectories: () => [] }),
     } as unknown as CompressOptions['config'];
+
     vi.mocked(runForkedAgent).mockRejectedValueOnce(
       Object.assign(new Error('Content filtered'), {
         code: 'MODEL_REFUSAL',
@@ -1077,10 +1178,13 @@ describe('CompressionPipeline', () => {
     },
   );
 
-  it('routes the compact model through hooks and the compact request', async () => {
+  it('reports the routed compact model in compact_model telemetry', async () => {
     // Regression: stages receive shallow copies of the pipeline input, so
-    // the resolver's write-back never reached the outer input.
+    // the resolver's write-back never reached the outer input — telemetry
+    // used to report the pre-routing session model instead of the model
+    // the compaction request actually used.
     forceLowAutoCompactThreshold();
+
     const originalHistory: Message[] = [
       makeUser([
         { type: 'text' as const, text: 'long conversation '.repeat(50) },
@@ -1134,7 +1238,7 @@ describe('CompressionPipeline', () => {
 
     const result = await pipeline.compress([...originalHistory], {
       modelResolution: testProviderModelResolution('session-model', {}),
-      promptId: 'prompt-compact-model-stats',
+      promptId: 'prompt-compact-model-telemetry',
       force: false,
       config,
       abortSignal,
@@ -1816,19 +1920,20 @@ describe('CompressionPipeline', () => {
   );
 });
 
-describe('automatic policy across pipeline stages', () => {
+describe('automatic policy telemetry across pipeline stages', () => {
   afterEach(() => vi.mocked(getConfigValue).mockReset());
   it.each([
     [599999, false],
     [600000, false],
     [10, true],
   ] as const)(
-    'applies the auto-compact threshold at %i tokens (force=%s)',
+    'reports one decision snapshot and preserves it in the result at %i tokens (force=%s)',
     async (tokens, force) => {
       vi.mocked(getConfigValue).mockReturnValue({
         enabled: true,
         model_threshold_caps: { qfmodel: 600000 },
       });
+
       const stateStore = {
         getState: () => createEmptyCompressionPipelineState(),
         saveState: vi.fn(),
@@ -1838,9 +1943,9 @@ describe('automatic policy across pipeline stages', () => {
         ...testCompressionConfig(),
         getModelProviderManager: requestModelSource.getModelProviderManager,
         getCompressionConfig: () => DEFAULT_COMPRESSION_CONFIG,
-        getSessionId: () => 'policy-stats-session',
+        getSessionId: () => 'policy-telemetry-session',
         getActiveSessionTranscriptPath: () =>
-          '/tmp/policy-stats-session.jsonl',
+          '/tmp/policy-telemetry-session.jsonl',
         getWorkspaceContext: () => ({ getDirectories: () => [] }),
       } as unknown as CompressOptions['config'];
       const assistant = makeAssistant([
@@ -1884,12 +1989,21 @@ describe('automatic policy across pipeline stages', () => {
         force,
         config,
       });
-      if (force || tokens >= 600000) {
+
+      if (force) {
         expect(result.info.compressionStatus).toBe(
           CompressionStatus.COMPRESSED,
         );
-      } else {
+
+        return;
+      }
+
+      if (tokens < 600000) {
         expect(result.info.compressionStatus).toBe(CompressionStatus.NOOP);
+      } else {
+        expect(result.info.compressionStatus).toBe(
+          CompressionStatus.COMPRESSED,
+        );
       }
     },
   );

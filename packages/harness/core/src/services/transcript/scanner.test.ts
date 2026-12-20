@@ -491,6 +491,25 @@ function shortReadHandle(
 }
 
 describe('EntryScanner bounded consume', () => {
+  it('reads 1 MiB per chunk by default and decodes a record spanning the final short read', async () => {
+    const chunkBytes = 1024 ** 2;
+    const entry = { type: 'summary', leafUuid: 'u', summary: '中'.repeat(350_000) };
+    const content = Buffer.from(JSON.stringify(entry));
+    const fake = shortReadHandle(content, content.length);
+    const visitor = vi.fn();
+    const attempt = await resumeAttempt();
+    await new EntryScanner().consume('/fixture/session.jsonl', visitor, {
+      attempt,
+      handle: fake.handle,
+    });
+    expect(fake.read.mock.calls.map(([, , length]) => length)).toEqual([
+      chunkBytes,
+      content.length - chunkBytes,
+    ]);
+    expect(visitor).toHaveBeenCalledTimes(1);
+    expect(visitor.mock.calls[0][0].decoded).toEqual({ kind: 'entry', entry });
+  });
+
   it('matches codec, BOM, blank, CRLF and final-record semantics across positive short reads', async () => {
     const content = Buffer.from(
       '\uFEFF{"customTitle":"中文","type":"custom-title","sessionId":"s"}\r\n \t\r\n' +
@@ -516,6 +535,69 @@ describe('EntryScanner bounded consume', () => {
     expect(attempt.stats.bytesRead).toBe(content.length);
     expect(attempt.stats.retainedEntries).toBe(0);
     expect(fake.close).not.toHaveBeenCalled();
+  });
+
+  const message = (type: string, uuid: string, body: unknown, trailing = '') =>
+    `{"type":"${type}","uuid":"${uuid}","timestamp":"t","message":${JSON.stringify(body)}` +
+    `,"parentUuid":null,"isSidechain":false,"cwd":"/w","sessionId":"s","userType":"external","version":"1"${trailing}}`;
+
+  it('skims user and assistant rows once the consumer wants it, in the same row order as decoding', async () => {
+    // 正文里的同名字段和行尾的嵌套对象都不能被当成这条记录自己的会话 ID。
+    const nested = { role: 'assistant', content: [{ text: '中'.repeat(400), sessionId: 'nested', userType: 'x' }] };
+    const rows = [
+      message('user', 'held', { role: 'user', content: 'decoded before skimming starts' }),
+      '{"type":"custom-title","sessionId":"s","customTitle":"t"}',
+      message('user', 'u-1', { role: 'user', content: 'x' }),
+      message('assistant', 'a-1', nested, ',"forkedFrom":{"sessionId":"source","messageUuid":"m"}'),
+      '{"type":"system","uuid":"sys","timestamp":"t","subtype":"informational","content":"c"}',
+    ];
+    const content = Buffer.from(rows.join('\n') + '\n');
+    const expected = scanTranscriptBuffer('/fixture', content).lines;
+    const attempt = await resumeAttempt();
+    const lines: ScannedTranscriptLine[] = [];
+    const taken: unknown[] = [];
+    // 31 字节一读，让每一行都跨多次读取。
+    await new EntryScanner({ chunkBytes: 31 }).consume(
+      await createFile(content),
+      (line) => {
+        lines.push(line);
+      },
+      {
+        attempt,
+        skim: { wanted: () => lines.length > 1, take: (row) => taken.push(row) },
+      },
+    );
+    const position = ({ order, byteOffset, byteLength, line }: ScannedTranscriptLine) => ({ order, byteOffset, byteLength, line });
+    expect(lines).toEqual([expected[0], expected[1], expected[4]]);
+    expect(taken).toEqual([
+      { ...position(expected[2]), uuid: 'u-1', sessionId: 's' },
+      { ...position(expected[3]), uuid: 'a-1', sessionId: 's' },
+    ]);
+  });
+
+  it.each([
+    ['another key order', '{"uuid":"u","type":"user","timestamp":"t","message":{},"sessionId":"s","userType":"e"}'],
+    ['an escaped uuid', message('user', 'a\\u0062', {})],
+    ['a message that is not an object', message('user', 'u', 'text')],
+    ['sessionId only inside a trailing nested value', '{"type":"user","uuid":"u","timestamp":"t","message":{},"origin":{"kind":"k","sessionId":"nested"}}'],
+    ['sessionId far from the end of the row', message('user', 'u', {}, `,"gitBranch":"${'b'.repeat(2000)}"`)],
+    ['a CRLF row ending', message('user', 'u', {}) + '\r'],
+    ['a BOM before the first row', '\uFEFF' + message('user', 'u', {})],
+    ['a malformed bracket closing', '{"type":"user","uuid":"u","timestamp":"t","message":{},"sessionId":"s"]'],
+  ])('decodes a row with %s instead of skimming it', async (_name, row) => {
+    const content = Buffer.from(row + '\n');
+    const attempt = await resumeAttempt();
+    const lines: ScannedTranscriptLine[] = [];
+    const take = vi.fn();
+    await new EntryScanner().consume(
+      await createFile(content),
+      (line) => {
+        lines.push(line);
+      },
+      { attempt, skim: { wanted: () => true, take } },
+    );
+    expect(take).not.toHaveBeenCalled();
+    expect(lines).toEqual(scanTranscriptBuffer('/fixture', content).lines);
   });
 
   it('ordinary full and metadata scans advance by actual short reads without decoding stale buffer bytes', async () => {
@@ -611,35 +693,10 @@ describe('EntryScanner bounded consume', () => {
     },
   );
 
-  it.each(['\n', ''])(
-    'rejects oversized lines before copying or decoding their next segment (ending=%j)',
-    async (ending) => {
-      const content = Buffer.from(
-        '{"type":"future-entry","value":"too long"}' + ending,
-      );
-      const fake = shortReadHandle(content, 4);
-      const attempt = await resumeAttempt({ limits: { maxLineBytes: 8 } });
-      const visitor = vi.fn();
-      await expect(
-        attempt.run(() =>
-          new EntryScanner({ chunkBytes: 4 }).consume(
-            '/fixture/session.jsonl',
-            visitor,
-            { attempt, handle: fake.handle },
-          ),
-        ),
-      ).rejects.toMatchObject({ reason: 'budget' });
-      expect(visitor).not.toHaveBeenCalled();
-      expect(attempt.stats.bytesRead).toBeLessThan(content.length);
-    },
-  );
-
-  it('accepts a line at its byte budget including CR and BOM but excluding LF', async () => {
+  it('reports the source byte length including CR and BOM but excluding LF', async () => {
     const content = Buffer.from('\uFEFF{"type":"future-entry"}\r\n');
     const filePath = await createFile(content);
-    const attempt = await resumeAttempt({
-      limits: { maxLineBytes: content.length - 1 },
-    });
+    const attempt = await resumeAttempt();
     const visitor = vi.fn();
     await attempt.run(() =>
       new EntryScanner({ chunkBytes: 2 }).consume(filePath, visitor, {
@@ -648,56 +705,7 @@ describe('EntryScanner bounded consume', () => {
     );
     expect(visitor).toHaveBeenCalledWith(
       expect.objectContaining({ byteLength: content.length - 1 }),
-      undefined, // Unknown records have no retained-entry count.
     );
-  });
-
-  it.each([
-    '{"type":"future-entry","items":[1,2,3]}',
-    '{"type":"custom-title","items":[1,2,3]}',
-    '{"type":"user","uuid":"u","timestamp":"t","message":{}}',
-  ])(
-    'validates decoded unknown, invalid and normalized entry subitems before delivery (%s)',
-    async (content) => {
-      const filePath = await createFile(content);
-      const attempt = await resumeAttempt({
-        limits: { maxNestedItemsPerEntry: 4 },
-      });
-      const visitor = vi.fn();
-      await expect(
-        attempt.run(() =>
-          new EntryScanner().consume(filePath, visitor, { attempt }),
-        ),
-      ).rejects.toMatchObject({ reason: 'budget' });
-      expect(visitor).not.toHaveBeenCalled();
-    },
-  );
-
-  it('does not charge discarded decoded bodies to cumulative residency', async () => {
-    const content = Array.from(
-      { length: 20 },
-      () => '{"type":"future-entry","value":[1,2]}',
-    ).join('\n');
-    const filePath = await createFile(content);
-    const attempt = await resumeAttempt({
-      limits: { maxRetainedBytes: 1, maxRetainedEntries: 1, maxNestedItems: 1 },
-    });
-    let count = 0;
-    await attempt.run(() =>
-      new EntryScanner({ chunkBytes: 7 }).consume(
-        filePath,
-        () => {
-          count++;
-        },
-        { attempt },
-      ),
-    );
-    expect(count).toBe(20);
-    expect(attempt.stats).toMatchObject({
-      retainedBytes: 0,
-      retainedEntries: 0,
-      nestedItems: 0,
-    });
   });
 
   it('awaits each visitor and stops before publishing later lines on cancellation', async () => {
@@ -769,11 +777,11 @@ describe('EntryScanner bounded consume', () => {
     expect(attempt.stats.bytesRead).toBe(content.length);
   });
 
-  it('一字节短读的分段对象受单行字节预算约束，不随读取次数增长', async () => {
+  it('一字节短读时分段对象不随读取次数增长', async () => {
     const entry = { type: 'summary', leafUuid: 'u', summary: 'x'.repeat(70_000) };
     const content = Buffer.from(JSON.stringify(entry));
     const fake = shortReadHandle(content, 1);
-    const attempt = await resumeAttempt({ limits: { maxLineBytes: content.length } });
+    const attempt = await resumeAttempt();
     const concat = vi.spyOn(Buffer, 'concat');
     const seen: unknown[] = [];
     await attempt.run(() =>

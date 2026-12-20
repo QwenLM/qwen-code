@@ -7,14 +7,23 @@
 import {
   appendFileSync,
   closeSync,
+  fstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
   statSync,
+  writeSync,
   type Stats,
 } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
+import {
+  isSameFileIdentity,
+  openNoFollow,
+  openSyncNoFollow,
+  openSyncNoFollowWrite,
+  readRangeAsync,
+} from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 
 /**
  * Per-session append-only ledger of prompt terminal outcomes.
@@ -70,8 +79,32 @@ export type PromptLedgerRecord =
   | PromptLedgerInFlightRecord
   | PromptLedgerTerminalRecord;
 
+/**
+ * Operator dismissal watermark for the restart-recovery inbox.
+ *
+ * Deliberately carries no `promptId` and no `terminal`: it is invisible to
+ * {@link readPromptLedgerRecordsAsync}, so prompt-terminal replay and
+ * dangling-prompt reconciliation never mistake an inbox dismissal for a prompt
+ * outcome, and older daemons ignore the line.
+ */
+export interface PromptLedgerRecoveryDismissedRecord {
+  v: 1;
+  kind: 'recovery_dismissed';
+  at: number;
+}
+
+export type PromptLedgerEntry =
+  | PromptLedgerRecord
+  | PromptLedgerRecoveryDismissedRecord;
+
+export function isPromptLedgerRecoveryDismissedRecord(
+  entry: PromptLedgerEntry,
+): entry is PromptLedgerRecoveryDismissedRecord {
+  return 'kind' in entry && entry.kind === 'recovery_dismissed';
+}
+
 export function isPromptLedgerTerminalRecord(
-  record: PromptLedgerRecord,
+  record: PromptLedgerEntry,
 ): record is PromptLedgerTerminalRecord {
   return 'terminal' in record;
 }
@@ -164,7 +197,123 @@ function coercePromptLedgerRecord(
   };
 }
 
-/** Options for {@link readPromptLedgerRecords}. */
+function coercePromptLedgerEntry(
+  value: unknown,
+): PromptLedgerEntry | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  const at = record['at'];
+  if (
+    record['v'] === 1 &&
+    record['kind'] === 'recovery_dismissed' &&
+    typeof at === 'number' &&
+    Number.isFinite(at)
+  ) {
+    return { v: 1, kind: 'recovery_dismissed', at };
+  }
+  return coercePromptLedgerRecord(value);
+}
+
+/**
+ * Append a `recovery_dismissed` watermark to an existing regular ledger file
+ * without following symlinks, blocking on FIFOs, or creating missing files.
+ * Synchronous by design so a caller can run its final admission guard and the
+ * append in one event-loop turn, leaving no window for a prompt admission to
+ * land its `in_flight` record before the watermark.
+ */
+export function appendPromptLedgerRecoveryDismissed(
+  filePath: string,
+  at: number = Date.now(),
+): void {
+  if (!Number.isFinite(at) || Math.abs(at) > 8.64e15) {
+    throw new RangeError(`Invalid dismissal timestamp: ${String(at)}`);
+  }
+  const fd = openSyncNoFollowWrite(filePath, {
+    access: 'append',
+    createExclusive: false,
+    nonBlocking: true,
+  });
+  let writeSucceeded = false;
+  try {
+    const writeStat = fstatSync(fd, { bigint: true });
+    if (!writeStat.isFile()) {
+      throw createNonRegularLedgerError(filePath, writeStat.isDirectory());
+    }
+
+    let needsSeal = false;
+    if (writeStat.size > 0n) {
+      let readFd: number | undefined;
+      try {
+        readFd = openSyncNoFollow(filePath, { nonBlocking: true });
+        const readStat = fstatSync(readFd, { bigint: true });
+        if (
+          readStat.isFile() &&
+          isSameFileIdentity(writeStat, readStat) &&
+          readStat.size > 0n &&
+          readStat.size <= BigInt(Number.MAX_SAFE_INTEGER)
+        ) {
+          const lastByte = Buffer.alloc(1);
+          const bytesRead = readSync(
+            readFd,
+            lastByte,
+            0,
+            1,
+            Number(readStat.size - 1n),
+          );
+          needsSeal = bytesRead !== 1 || lastByte[0] !== 0x0a;
+        } else {
+          needsSeal = true;
+        }
+      } catch {
+        needsSeal = true;
+      } finally {
+        if (readFd !== undefined) {
+          try {
+            closeSync(readFd);
+          } catch {
+            // Best-effort close on the auxiliary tail probe.
+          }
+        }
+      }
+    }
+
+    const record: PromptLedgerRecoveryDismissedRecord = {
+      v: 1,
+      kind: 'recovery_dismissed',
+      at,
+    };
+    const payload = Buffer.from(
+      `${needsSeal ? '\n' : ''}${JSON.stringify(record)}\n`,
+      'utf8',
+    );
+    let offset = 0;
+    while (offset < payload.length) {
+      const bytesWritten = writeSync(
+        fd,
+        payload,
+        offset,
+        payload.length - offset,
+      );
+      if (bytesWritten === 0) {
+        throw new Error(`Short write while appending dismissal to ${filePath}`);
+      }
+      offset += bytesWritten;
+    }
+    writeSucceeded = true;
+  } finally {
+    if (writeSucceeded) {
+      closeSync(fd);
+    } else {
+      try {
+        closeSync(fd);
+      } catch {
+        // Preserve the primary write or validation error.
+      }
+    }
+  }
+}
+
+/** Options for {@link readPromptLedgerRecordsAsync}. */
 export interface ReadPromptLedgerOptions {
   /**
    * Read at most this many trailing bytes instead of the whole file. The
@@ -174,58 +323,50 @@ export interface ReadPromptLedgerOptions {
    * entire ledger of a long session.
    */
   tailBytes?: number;
+  /**
+   * Fail closed with `code: 'EFBIG'` when the ledger exceeds this many bytes
+   * instead of allocating an unbounded whole-file buffer. Checked both before
+   * reading and while reading so concurrent growth cannot bypass the ceiling.
+   */
+  maxBytes?: number;
+  /** Optional signal to cancel an in-progress async read. */
+  signal?: AbortSignal;
 }
 
-/**
- * Read all records in file order. A torn tail (crash mid-append) or any
- * malformed line is dropped rather than fatal: the ledger is advisory
- * evidence, and reconciliation treats "unreadable" the same as "absent"
- * (fail-closed). Only ENOENT maps to an empty ledger; other I/O errors
- * propagate to the caller.
- *
- * With `options.tailBytes`, files larger than the window are read from the
- * tail only; the first line inside the window is always dropped because the
- * window start may fall mid-line.
- */
-export function readPromptLedgerRecords(
+const BOUNDED_READ_CHUNK_BYTES = 64 * 1024;
+
+function createNonRegularLedgerError(
   filePath: string,
-  options?: ReadPromptLedgerOptions,
-): PromptLedgerRecord[] {
-  let contents: string;
-  let dropFirstLine = false;
-  try {
-    const tailBytes = options?.tailBytes;
-    if (tailBytes === undefined) {
-      contents = readFileSync(filePath, 'utf8');
-    } else {
-      const size = statSync(filePath).size;
-      if (size <= tailBytes) {
-        contents = readFileSync(filePath, 'utf8');
-      } else {
-        const fd = openSync(filePath, 'r');
-        try {
-          const buffer = Buffer.alloc(tailBytes);
-          const bytesRead = readSync(
-            fd,
-            buffer,
-            0,
-            tailBytes,
-            size - tailBytes,
-          );
-          // A UTF-8 sequence torn at the window start is replaced with
-          // U+FFFD by toString; that torn first line is dropped below anyway.
-          contents = buffer.subarray(0, bytesRead).toString('utf8');
-          dropFirstLine = true;
-        } finally {
-          closeSync(fd);
-        }
-      }
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
-  }
-  const records: PromptLedgerRecord[] = [];
+  isDirectory: boolean,
+): NodeJS.ErrnoException {
+  const error = new Error(
+    isDirectory
+      ? `Prompt ledger path is a directory: ${filePath}`
+      : `Prompt ledger path is not a regular file: ${filePath}`,
+  ) as NodeJS.ErrnoException;
+  error.code = isDirectory ? 'EISDIR' : 'EINVAL';
+  error.path = filePath;
+  return error;
+}
+
+function createOversizedLedgerError(
+  filePath: string,
+  size: number,
+  maxBytes: number,
+): NodeJS.ErrnoException {
+  const error = new Error(
+    `Prompt ledger exceeds maxBytes (${size} > ${maxBytes}): ${filePath}`,
+  ) as NodeJS.ErrnoException;
+  error.code = 'EFBIG';
+  error.path = filePath;
+  return error;
+}
+
+function parsePromptLedgerEntries(
+  contents: string,
+  dropFirstLine: boolean,
+): PromptLedgerEntry[] {
+  const entries: PromptLedgerEntry[] = [];
   const lines = contents.split('\n');
   for (let i = dropFirstLine ? 1 : 0; i < lines.length; i++) {
     const line = lines[i];
@@ -236,10 +377,129 @@ export function readPromptLedgerRecords(
     } catch {
       continue;
     }
-    const record = coercePromptLedgerRecord(parsed);
-    if (record !== undefined) records.push(record);
+    const entry = coercePromptLedgerEntry(parsed);
+    if (entry !== undefined) entries.push(entry);
   }
-  return records;
+  return entries;
+}
+
+/**
+ * Read all ledger entries (prompt lifecycle records and restart-recovery
+ * dismissal markers) in file order asynchronously without blocking the Node.js
+ * event loop, refusing symlinks and non-regular files (such as FIFOs or
+ * directories). A torn tail (crash mid-append) or any malformed line is
+ * dropped rather than fatal: the ledger is advisory evidence, and
+ * reconciliation treats "unreadable" the same as "absent" (fail-closed). Only
+ * ENOENT maps to an empty ledger; other I/O errors propagate to the caller.
+ *
+ * With `options.tailBytes`, files larger than the window are read from the
+ * tail only; the first line inside the window is always dropped because the
+ * window start may fall mid-line.
+ *
+ * With `options.maxBytes`, files exceeding the ceiling fail closed with
+ * `code: 'EFBIG'` without allocating more than `maxBytes + 1` bytes.
+ */
+export async function readPromptLedgerEntriesAsync(
+  filePath: string,
+  options?: ReadPromptLedgerOptions,
+): Promise<PromptLedgerEntry[]> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
+  let handle: FileHandle | undefined;
+  let contents: string;
+  let dropFirstLine = false;
+  try {
+    handle = await openNoFollow(filePath, { nonBlocking: true });
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw createNonRegularLedgerError(filePath, stat.isDirectory());
+    }
+    signal?.throwIfAborted();
+    const maxBytes = options?.maxBytes;
+    if (maxBytes !== undefined && stat.size > maxBytes) {
+      throw createOversizedLedgerError(filePath, stat.size, maxBytes);
+    }
+    if (stat.size === 0) return [];
+
+    const tailBytes = options?.tailBytes;
+    if (tailBytes !== undefined && stat.size > tailBytes) {
+      const start = stat.size - tailBytes;
+      const buffer = Buffer.alloc(tailBytes);
+      const totalRead = await readRangeAsync(
+        handle,
+        buffer,
+        tailBytes,
+        start,
+        signal,
+      );
+      // A UTF-8 sequence torn at the window start is replaced with
+      // U+FFFD by toString; that torn first line is dropped below anyway.
+      contents = buffer.subarray(0, totalRead).toString('utf8');
+      dropFirstLine = true;
+    } else if (maxBytes !== undefined) {
+      const limit = maxBytes + 1;
+      const chunks: Buffer[] = [];
+      let total = 0;
+      while (total < limit) {
+        const remaining = limit - total;
+        const chunkSize =
+          total === 0
+            ? Math.min(Math.max(stat.size + 1, 1), remaining)
+            : Math.min(BOUNDED_READ_CHUNK_BYTES, remaining);
+        const chunk = Buffer.allocUnsafe(chunkSize);
+        const bytesRead = await readRangeAsync(
+          handle,
+          chunk,
+          chunkSize,
+          total,
+          signal,
+        );
+        if (bytesRead === 0) break;
+        total += bytesRead;
+        if (total > maxBytes) {
+          throw createOversizedLedgerError(filePath, total, maxBytes);
+        }
+        chunks.push(
+          bytesRead === chunkSize ? chunk : chunk.subarray(0, bytesRead),
+        );
+        if (bytesRead < chunkSize) break;
+      }
+      contents =
+        chunks.length === 0
+          ? ''
+          : chunks.length === 1
+            ? chunks[0]!.toString('utf8')
+            : Buffer.concat(chunks, total).toString('utf8');
+    } else {
+      contents = await handle.readFile(
+        signal ? { encoding: 'utf8', signal } : 'utf8',
+      );
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  } finally {
+    await handle?.close().catch(() => {
+      // Closing a read-only descriptor must not replace the read result/error.
+    });
+  }
+  return parsePromptLedgerEntries(contents, dropFirstLine);
+}
+
+/**
+ * Read all prompt lifecycle records in file order, excluding restart-recovery
+ * dismissal markers so terminal replay and reconciliation stay unaffected.
+ */
+export async function readPromptLedgerRecordsAsync(
+  filePath: string,
+  options?: ReadPromptLedgerOptions,
+): Promise<PromptLedgerRecord[]> {
+  const entries = await readPromptLedgerEntriesAsync(filePath, options);
+  return entries.filter(
+    (entry): entry is PromptLedgerRecord =>
+      !isPromptLedgerRecoveryDismissedRecord(entry),
+  );
 }
 
 /**

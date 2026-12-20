@@ -52,10 +52,7 @@ import { getModelDisplayName } from '../../utils/modelDisplay';
 import { workspaceLabel, workspaceLabelForCwd } from '../../utils/workspace';
 import { WorkspacePill } from '../WorkspacePill';
 import { DialogShell } from './DialogShell';
-import {
-  ScheduledTaskDeliveryFields,
-  sameDelivery,
-} from './ScheduledTaskDeliveryFields';
+import { ScheduledTaskDeliveryFields } from './ScheduledTaskDeliveryFields';
 import {
   buildCron,
   describeCron,
@@ -184,6 +181,7 @@ interface ScheduledTasksDialogProps {
    * silently, so it is never sent without the capability. */
   gateAvailable?: boolean;
   deliveryAvailable?: boolean;
+  multiDeliveryAvailable?: boolean;
   observedContactsAvailable?: boolean;
   /** The daemon advertises `autofix_pr_watches`: the card of an
    * `/autofix-pr` watch's task shows the watch's state, and can stop it. */
@@ -661,6 +659,27 @@ function PromptReferenceEditor({
   );
 }
 
+function getTaskDeliveries(task: DaemonScheduledTask): DaemonChannelDelivery[] {
+  return task.deliveries ?? (task.delivery ? [task.delivery] : []);
+}
+
+function sameDeliveries(
+  left: DaemonChannelDelivery[],
+  right: DaemonChannelDelivery[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every(({ target }, index) => {
+      const original = right[index]?.target;
+      return (
+        original?.channelName === target.channelName &&
+        original.type === target.type &&
+        original.id === target.id
+      );
+    })
+  );
+}
+
 export function ScheduledTasksDialog({
   onRunPrompt,
   onCreateViaChat,
@@ -672,6 +691,7 @@ export function ScheduledTasksDialog({
   currentSessionSchedulingAvailable,
   gateAvailable,
   deliveryAvailable = false,
+  multiDeliveryAvailable = false,
   observedContactsAvailable = false,
   autofixPrWatchesAvailable = false,
   shouldRefuseManualRun,
@@ -754,7 +774,7 @@ export function ScheduledTasksDialog({
   const sharedWatchesReload = sharedAutofixPrWatches?.reload;
   useEffect(() => {
     if (sharedWatchesReload && hasWatchTask) {
-      void sharedWatchesReload();
+      void sharedWatchesReload({ skipIfHidden: true });
     }
   }, [hasWatchTask, sharedWatchesReload]);
   const autofixPrWatches = sharedAutofixPrWatches ?? localAutofixPrWatches;
@@ -782,9 +802,15 @@ export function ScheduledTasksDialog({
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
   const [gate, setGate] = useState('');
-  const [delivery, setDelivery] = useState<DaemonChannelDelivery | null>(null);
-  const [editedDelivery, setEditedDelivery] =
-    useState<DaemonChannelDelivery | null>(null);
+  const [deliveries, setDeliveries] = useState<DaemonChannelDelivery[]>([]);
+  const [editedDeliveries, setEditedDeliveries] = useState<
+    DaemonChannelDelivery[]
+  >([]);
+  const hasMultipleTargets =
+    deliveries.length > 1 || editedDeliveries.length > 1;
+  const canEditDeliveries =
+    deliveryAvailable && (multiDeliveryAvailable || !hasMultipleTargets);
+  const deliveriesChanged = !sameDeliveries(deliveries, editedDeliveries);
   // The edited task's gate and recurrence as loaded: a save sends `gate` only
   // when the field changed it, and a one-shot (which refuses a gate) never
   // shows the field.
@@ -1250,8 +1276,8 @@ export function ScheduledTasksDialog({
     setPrompt('');
     setGate('');
     setEditedGate('');
-    setDelivery(null);
-    setEditedDelivery(null);
+    setDeliveries([]);
+    setEditedDeliveries([]);
     setEditedRecurring(true);
     setRunDestination('per_run');
     setModelServiceId('');
@@ -1289,8 +1315,8 @@ export function ScheduledTasksDialog({
     setPrompt('');
     setGate('');
     setEditedGate('');
-    setDelivery(null);
-    setEditedDelivery(null);
+    setDeliveries([]);
+    setEditedDeliveries([]);
     setEditedRecurring(true);
     setRunDestination('per_run');
     setModelServiceId('');
@@ -1313,8 +1339,9 @@ export function ScheduledTasksDialog({
       setPrompt(task.prompt);
       setGate(task.gate ?? '');
       setEditedGate(task.gate ?? '');
-      setDelivery(task.delivery ?? null);
-      setEditedDelivery(task.delivery ?? null);
+      const savedDeliveries = getTaskDeliveries(task);
+      setDeliveries(savedDeliveries);
+      setEditedDeliveries(savedDeliveries);
       setEditedRecurring(task.recurring);
       setRunDestination(
         task.sessionMode === 'per_run' ? 'per_run' : 'dedicated',
@@ -1340,17 +1367,16 @@ export function ScheduledTasksDialog({
       setFormError(t('scheduledTasks.error.workspaceUnavailable'));
       return;
     }
-    if (!deliveryAvailable && !sameDelivery(delivery, editedDelivery)) {
+    if (!canEditDeliveries && deliveriesChanged) {
       setFormError(t('scheduledTasks.delivery.unavailable'));
       return;
     }
-    if (delivery && runDestination === 'per_run') {
+    if (deliveries.length > 0 && runDestination === 'per_run') {
       setFormError(t('scheduledTasks.delivery.perRun'));
       return;
     }
     if (
-      delivery &&
-      (!delivery.target.channelName || !delivery.target.id.trim())
+      deliveries.some(({ target }) => !target.channelName || !target.id.trim())
     ) {
       setFormError(t('scheduledTasks.delivery.required'));
       return;
@@ -1422,8 +1448,10 @@ export function ScheduledTasksDialog({
             cron,
             prompt: prompt.trim(),
             name: name.trim() || null,
-            ...(deliveryAvailable && !sameDelivery(delivery, editedDelivery)
-              ? { delivery }
+            ...(canEditDeliveries && deliveriesChanged
+              ? multiDeliveryAvailable
+                ? { deliveries }
+                : { delivery: deliveries[0] ?? null }
               : {}),
             sessionMode:
               runDestination === 'per_run' ? 'per_run' : 'persistent',
@@ -1452,7 +1480,11 @@ export function ScheduledTasksDialog({
             name: name.trim() || null,
             recurring: true,
             enabled: true,
-            ...(deliveryAvailable && delivery ? { delivery } : {}),
+            ...(canEditDeliveries && deliveries[0]
+              ? multiDeliveryAvailable
+                ? { deliveries }
+                : { delivery: deliveries[0] }
+              : {}),
             sessionMode:
               runDestination === 'per_run' ? 'per_run' : 'persistent',
             ...(runDestination === 'per_run' && modelServiceId
@@ -1493,9 +1525,10 @@ export function ScheduledTasksDialog({
     currentSessionDisabledReason,
     editingId,
     editingSessionId,
-    delivery,
-    editedDelivery,
-    deliveryAvailable,
+    deliveries,
+    deliveriesChanged,
+    canEditDeliveries,
+    multiDeliveryAvailable,
     formWorkspaceCwd,
     formWorkspaceId,
     formWorkspaceMissing,
@@ -1779,8 +1812,8 @@ export function ScheduledTasksDialog({
                   }
                   onChange={(e) => {
                     setFormWorkspaceId(e.target.value || undefined);
-                    setDelivery(null);
-                    setEditedDelivery(null);
+                    setDeliveries([]);
+                    setEditedDeliveries([]);
                     setModelServiceId('');
                     setGroupChoice('');
                     setNewGroupName('');
@@ -1921,8 +1954,8 @@ export function ScheduledTasksDialog({
                 <option
                   value="per_run"
                   disabled={
-                    !deliveryAvailable &&
-                    (delivery !== null || editedDelivery !== null)
+                    !canEditDeliveries &&
+                    (deliveries.length > 0 || editedDeliveries.length > 0)
                   }
                 >
                   {t('scheduledTasks.sessionMode.perRun')}
@@ -1951,12 +1984,15 @@ export function ScheduledTasksDialog({
               </span>
             </label>
 
-            {(deliveryAvailable || delivery || editedDelivery) && (
+            {(deliveryAvailable ||
+              deliveries.length > 0 ||
+              editedDeliveries.length > 0) && (
               <ScheduledTaskDeliveryFields
                 key={`${formWorkspaceId ?? ''}:${formWorkspaceCwd ?? ''}`}
-                delivery={delivery}
-                onChange={setDelivery}
-                available={deliveryAvailable}
+                deliveries={deliveries}
+                onChange={setDeliveries}
+                multiple={multiDeliveryAvailable || hasMultipleTargets}
+                available={canEditDeliveries}
                 observedContactsAvailable={observedContactsAvailable}
                 workspaceId={formWorkspaceId}
                 workspaceCwd={formWorkspaceCwd}
@@ -1965,13 +2001,13 @@ export function ScheduledTasksDialog({
                 disabled={submitting}
               />
             )}
-            {!deliveryAvailable && !sameDelivery(delivery, editedDelivery) && (
+            {!canEditDeliveries && deliveriesChanged && (
               <button
                 type="button"
                 className={styles.secondaryButton}
                 disabled={submitting}
                 onClick={() => {
-                  setDelivery(editedDelivery);
+                  setDeliveries(editedDeliveries);
                   setFormError(null);
                 }}
               >
@@ -2274,9 +2310,13 @@ export function ScheduledTasksDialog({
           const taskWorkspaceCwd =
             task.workspaceCwd ??
             (!isMultiWorkspace ? primaryWorkspaceCwd : undefined);
-          const deliveryLabel = task.delivery
-            ? `${t('scheduledTasks.delivery.cardPrefix')} ${task.delivery.target.channelName} · ${task.delivery.target.id}`
-            : undefined;
+          const savedDeliveries = getTaskDeliveries(task);
+          const deliveryLabel =
+            savedDeliveries.length > 0
+              ? `${t('scheduledTasks.delivery.cardPrefix')} ${savedDeliveries
+                  .map(({ target }) => `${target.channelName} · ${target.id}`)
+                  .join('; ')}`
+              : undefined;
           const busy = busyId === taskKey(task);
           return (
             <div
@@ -2341,7 +2381,7 @@ export function ScheduledTasksDialog({
                   {task.prompt}
                 </div>
               )}
-              {task.delivery && (
+              {deliveryLabel && (
                 <div
                   className={styles.cardPrompt}
                   data-testid="scheduled-task-delivery"

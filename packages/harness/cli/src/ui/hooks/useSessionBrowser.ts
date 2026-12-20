@@ -15,8 +15,8 @@ import {
   TranscriptStore,
   type SessionResumeData,
   extractLastAssistantModelFromTranscript,
+  getResumeTitleSnapshot,
   toAttachedForkWorktreeSession,
-  ResumeReadError,
 } from '@qwen-code/core';
 import {
   SessionSelector,
@@ -81,12 +81,7 @@ export const useSessionBrowser = (
       let resumedSessionData: SessionResumeData;
       let cleanupFork: ((originalError?: unknown) => Promise<void>) | undefined;
       if (options.forkSession) {
-        if (resolved.resumeCandidate && resolved.resumeAttempt) {
-          if (resolved.resumeCandidate.snapshot.size > resolved.resumeAttempt.limits.maxRetainedBytes) {
-            throw new ResumeReadError('unsafe');
-          }
-          resolved.resumeAttempt.finish();
-        }
+        resolved.resumeAttempt?.finish();
         const sourceWorktree = resolved.sessionInfo.worktreeSession;
         const artifactProjectRoot =
           sourceWorktree?.originalCwd ??
@@ -177,6 +172,11 @@ export const useSessionBrowser = (
           {
             worktreeStartupRequest: options.worktreeStartupRequest,
             initialSessionTitle: options.initialSessionTitle,
+            ...(!options.forkSession && resolved.resumeCandidate
+              ? {
+                  resumeTitleSnapshot: getResumeTitleSnapshot(resolved.resumeCandidate),
+                }
+              : {}),
           },
         );
       } catch (error) {

@@ -8,9 +8,12 @@ import { describe, expect, it } from 'vitest';
 import type { ManagedSessionEvent } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import {
+  canProjectHostedHistoryFromCompaction,
+  consumedHostedModelRounds,
   excludedHostedPrompts,
   filterHostedTurnHistory,
   isExcludedHostedRecord,
+  lastManagedProjectedRecordUuid,
   normalizeHostedTurnRecords,
 } from './hosted-turn-history.js';
 import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
@@ -245,4 +248,219 @@ describe('Hosted snapshot turn identities', () => {
       expect(records).toEqual(original);
     },
   );
+
+  it('counts only non-client-initiated assistant records for the active prompt', () => {
+    const base = {
+      parentUuid: null,
+      sessionId: 'session',
+      timestamp: '2026-12-06T00:00:00.000Z',
+      cwd: '/workspace',
+      version: 'hosted-harness/1',
+    };
+    const records: ChatRecord[] = [
+      { ...base, uuid: 'p0-a', type: 'assistant', daemonPromptId: 'other' },
+      { ...base, uuid: 'p1-u', type: 'user', daemonPromptId: 'p1' },
+      {
+        ...base,
+        uuid: 'p1-skill',
+        type: 'assistant',
+        daemonPromptId: 'p1',
+        clientInitiatedSkills: true,
+      },
+      { ...base, uuid: 'p1-tr0', type: 'tool_result', daemonPromptId: 'p1' },
+      { ...base, uuid: 'p1-a1', type: 'assistant', daemonPromptId: 'p1' },
+      { ...base, uuid: 'p1-tr1', type: 'tool_result', daemonPromptId: 'p1' },
+      { ...base, uuid: 'p1-a2', type: 'assistant', daemonPromptId: 'p1' },
+      { ...base, uuid: 'p1-sys', type: 'system', daemonPromptId: 'p1' },
+    ];
+    expect(consumedHostedModelRounds(records, 'p1')).toBe(2);
+    expect(consumedHostedModelRounds(records, 'missing')).toBe(0);
+  });
+
+  it('resumes after the round stamped on the last batch, not the record count', () => {
+    const base = {
+      parentUuid: null,
+      sessionId: 'session',
+      timestamp: '2026-12-06T00:00:00.000Z',
+      cwd: '/workspace',
+      version: 'hosted-harness/1',
+      daemonPromptId: 'p1',
+    };
+    // Rounds 0 and 2 were Stop-hook continuations that committed nothing.
+    const records: ChatRecord[] = [
+      { ...base, uuid: 'p1-u', type: 'user' },
+      {
+        ...base,
+        uuid: 'p1-skill',
+        type: 'assistant',
+        clientInitiatedSkills: true,
+      },
+      { ...base, uuid: 'p1-a1', type: 'assistant', hostedModelRound: 1 },
+      { ...base, uuid: 'p1-tr1', type: 'tool_result' },
+      { ...base, uuid: 'p1-a3', type: 'assistant', hostedModelRound: 3 },
+      { ...base, uuid: 'p1-tr3', type: 'tool_result' },
+    ];
+    expect(consumedHostedModelRounds(records, 'p1')).toBe(4);
+  });
+
+  describe('canProjectHostedHistoryFromCompaction & lastManagedProjectedRecordUuid', () => {
+    const base = {
+      parentUuid: null,
+      sessionId: 'session',
+      timestamp: '2026-12-20T00:00:00.000Z',
+      cwd: '/workspace',
+      version: 'hosted-harness/1',
+    };
+
+    const event = (
+      sequence: number,
+      kind: string,
+      payload: Record<string, unknown>,
+    ) => ({ sequence, kind, payload }) as unknown as ManagedSessionEvent;
+
+    const compaction = (
+      overrides: Record<string, unknown> = {},
+    ): ChatRecord => ({
+      ...base,
+      uuid: 'compaction-1',
+      type: 'system',
+      subtype: 'chat_compression',
+      systemPayload: {
+        info: {
+          compressionStatus: CompressionStatus.COMPRESSED,
+          originalTokenCount: 1000,
+          newTokenCount: 200,
+        },
+        compressedHistory: [
+          { role: 'user', parts: [{ text: 'summary' }] },
+          { role: 'model', parts: [{ text: 'Understood.' }] },
+          { role: 'user', parts: [{ text: 'recent' }] },
+        ],
+        summaryPrefixLength: 2,
+        promptIds: [null, null, 'turn-2'],
+        ...overrides,
+      },
+    });
+
+    it('allows skipping pre-compaction reads for canonical snapshots with settled history', () => {
+      const events = [
+        event(2, 'input.accepted', { inputId: 'turn-1', turnId: 'turn-1' }),
+        event(4, 'turn.settled', { turnId: 'turn-1', outcome: 'completed' }),
+        event(5, 'input.accepted', { inputId: 'turn-2', turnId: 'turn-2' }),
+        event(7, 'turn.settled', { turnId: 'turn-2', outcome: 'completed' }),
+        event(8, 'context.compacted', {}),
+      ];
+      expect(
+        canProjectHostedHistoryFromCompaction(events, compaction(), 8),
+      ).toBe(true);
+    });
+
+    it('allows skipping pre-compaction reads after automatic mid-turn compression once that turn settles', () => {
+      const events = [
+        event(2, 'input.accepted', { inputId: 'turn-1', turnId: 'turn-1' }),
+        event(4, 'context.compacted', {}),
+        event(6, 'turn.settled', { turnId: 'turn-1', outcome: 'completed' }),
+      ];
+      expect(
+        canProjectHostedHistoryFromCompaction(
+          events,
+          compaction({ promptIds: [null, null, 'turn-1'] }),
+          4,
+        ),
+      ).toBe(true);
+    });
+
+    it('allows skipping for plain/imported snapshots without promptIds when no turns were excluded', () => {
+      const events = [
+        event(2, 'turn.settled', { turnId: 'turn-1', outcome: 'completed' }),
+        event(3, 'context.compacted', {}),
+      ];
+      const importedSnapshot = compaction({
+        summaryPrefixLength: undefined,
+        promptIds: undefined,
+      });
+      expect(
+        canProjectHostedHistoryFromCompaction(events, importedSnapshot, 3),
+      ).toBe(true);
+    });
+
+    it('falls back when an unmarked legacy tail coexists with an excluded turn', () => {
+      const events = [
+        event(2, 'input.accepted', { inputId: 'turn-1', turnId: 'turn-1' }),
+        event(3, 'turn.settled', { turnId: 'turn-1', outcome: 'error' }),
+        event(4, 'context.compacted', {}),
+      ];
+      const legacySnapshot = compaction({
+        promptIds: [null, null, null],
+      });
+      expect(
+        canProjectHostedHistoryFromCompaction(events, legacySnapshot, 4),
+      ).toBe(false);
+    });
+
+    it('falls back when snapshot promptIds contain an unmapped legacy rewind id', () => {
+      const events = [
+        event(2, 'input.accepted', { inputId: 'turn-1', turnId: 'turn-1' }),
+        event(4, 'turn.settled', { turnId: 'turn-1', outcome: 'completed' }),
+        event(5, 'context.compacted', {}),
+      ];
+      const legacySnapshot = compaction({
+        promptIds: [null, null, 'legacy-record-uuid'],
+      });
+      expect(
+        canProjectHostedHistoryFromCompaction(events, legacySnapshot, 5),
+      ).toBe(false);
+    });
+
+    it('falls back when any turn settled as a harness_interruption cancellation or remains unsettled before compaction', () => {
+      const interruptedEvents = [
+        event(2, 'input.accepted', { inputId: 'turn-1', turnId: 'turn-1' }),
+        event(4, 'turn.settled', {
+          turnId: 'turn-1',
+          outcome: 'cancelled',
+          stopReason: 'harness_interruption',
+        }),
+        event(5, 'context.compacted', {}),
+      ];
+      expect(
+        canProjectHostedHistoryFromCompaction(
+          interruptedEvents,
+          compaction({ promptIds: [null, null, 'turn-1'] }),
+          5,
+        ),
+      ).toBe(false);
+
+      const unsettledEvents = [
+        event(2, 'input.accepted', { inputId: 'turn-1', turnId: 'turn-1' }),
+        event(5, 'context.compacted', {}),
+      ];
+      expect(
+        canProjectHostedHistoryFromCompaction(
+          unsettledEvents,
+          compaction({ promptIds: [null, null, 'turn-1'] }),
+          5,
+        ),
+      ).toBe(false);
+    });
+
+    it('resolves lastManagedProjectedRecordUuid from message and branch-checkpoint events only', () => {
+      const events = [
+        event(2, 'message.committed', { messageId: 'msg-1' }),
+        event(3, 'checkpoint.committed', {
+          checkpointId: 'ckpt-state',
+          stateRef: { kind: 'managed-checkpoint' },
+        }),
+        event(4, 'checkpoint.committed', {
+          checkpointId: 'branch-1',
+          stateRef: { kind: 'managed-branch-checkpoint' },
+        }),
+        event(5, 'context.compacted', {}),
+        event(6, 'message.committed', { messageId: 'msg-2' }),
+      ];
+      expect(lastManagedProjectedRecordUuid(events, 5)).toBe('branch-1');
+      expect(lastManagedProjectedRecordUuid(events, 6)).toBe('msg-2');
+      expect(lastManagedProjectedRecordUuid(events, 3)).toBe('msg-1');
+      expect(lastManagedProjectedRecordUuid(events, 1)).toBeNull();
+    });
+  });
 });

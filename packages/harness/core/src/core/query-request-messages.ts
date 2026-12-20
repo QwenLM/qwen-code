@@ -20,14 +20,24 @@ export function createQueryRequestMessages(
   let attachments: Message[] = [];
 
   return {
-    prepare(state: QueryRuntimeState) {
-      let newMessages: readonly Message[] = [];
+    prepare(
+      state: QueryRuntimeState,
+      initialAttachments: readonly Attachment[] = [],
+      lateAttachments: readonly Attachment[] = [],
+    ) {
+      const newMessages: Message[] = [];
       if (turnCount !== state.turnCount) {
-        attachments = (getAttachments?.(state.turnCount) ?? []).map(
-          createAttachmentMessage,
-        );
+        attachments = [
+          ...initialAttachments,
+          ...(getAttachments?.(state.turnCount) ?? []),
+        ].map(createAttachmentMessage);
         turnCount = state.turnCount;
-        newMessages = attachments;
+        newMessages.push(...attachments);
+      }
+      if (lateAttachments.length > 0) {
+        const lateMessages = lateAttachments.map(createAttachmentMessage);
+        attachments.push(...lateMessages);
+        newMessages.push(...lateMessages);
       }
       // A retry can retain these attachments after the pending user message.
       // Keep one copy in the request tail even if compaction removed history.

@@ -234,7 +234,7 @@ export interface LocalAgentDefinition<
 
   /** Tool denylist — tools listed here are removed after registration. */
   disallowedTools?: string[];
-  /** Restrict available skills to this list. */
+  /** Skill contents to preload at startup; does not restrict later Skill calls. */
   skills?: string[];
   /** Reasoning effort level, mapped to thinkingBudget. Supports named levels or numeric budget. */
   effort?: EffortValue;

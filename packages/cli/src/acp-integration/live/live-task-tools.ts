@@ -4,18 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import {
   LIVE_TASK_TOOL_NAMES,
   type LiveTaskToolName,
 } from '@qwen-code/acp-bridge/bridgeOptions';
+import type {
+  PermissionDecision,
+  ToolInvocation,
+  ToolResult,
+} from '@qwen-code/qwen-code-core';
 import {
   BaseDeclarativeTool,
   BaseToolInvocation,
   Kind,
-  type PermissionDecision,
-  type ToolInvocation,
-  type ToolResult,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/tools.js';
 
 export { LIVE_TASK_TOOL_NAMES, type LiveTaskToolName };
 export type LiveTaskToolParams = Record<string, unknown>;
@@ -30,6 +33,7 @@ interface LiveTaskToolSpec {
   description: string;
   kind: Kind;
   parameters: Record<string, unknown>;
+  resultSignature?: string;
 }
 
 const HOST_ID = {
@@ -41,6 +45,8 @@ const HOST_ID = {
 const LIVE_TASK_TOOL_SPECS: readonly LiveTaskToolSpec[] = [
   {
     name: 'list_threads',
+    resultSignature:
+      'threads?: Array<{id: string; hostId: string; projectId: string | null; title: string; status: string; summary: string}>; pinnedThreads?: Array<{id: string; hostId: string; projectId: string | null; title: string; status: string; summary: string; pinnedIndex: number}>',
     displayName: 'ListTasks',
     description:
       'List tasks across Qwen Code WebShell. All tasks are peers regardless ' +
@@ -63,6 +69,8 @@ const LIVE_TASK_TOOL_SPECS: readonly LiveTaskToolSpec[] = [
   },
   {
     name: 'read_thread',
+    resultSignature:
+      'thread?: {id: string; hostId: string; title: string; status: {type: string; activeFlags?: string[]}}; page?: {limit: number; hasMore: boolean; nextCursor?: string}; turns?: Array<{id: string; status: string; items: Array<Record<string, unknown>>}>',
     displayName: 'ReadTask',
     description:
       'Read recent status and turn summaries for one task without opening ' +
@@ -127,6 +135,7 @@ const LIVE_TASK_TOOL_SPECS: readonly LiveTaskToolSpec[] = [
   },
   {
     name: 'send_message_to_thread',
+    resultSignature: 'threadId?: string',
     displayName: 'SendMessageToTask',
     description:
       'Send a follow-up prompt to an existing task in the background.',
@@ -144,6 +153,8 @@ const LIVE_TASK_TOOL_SPECS: readonly LiveTaskToolSpec[] = [
   },
   {
     name: 'create_thread',
+    resultSignature:
+      'threadId?: string; hostId?: string; projectlessOutputDirectory?: string',
     displayName: 'CreateTask',
     description:
       'Create a separate task only when the user explicitly asks for a new ' +
@@ -210,7 +221,11 @@ class LiveTaskToolInvocation extends BaseToolInvocation<
     const result = await this.executeTaskTool(this.name, this.params);
     signal.throwIfAborted();
     const serialized = JSON.stringify(result);
-    return { llmContent: serialized, returnDisplay: serialized };
+    return {
+      llmContent: serialized,
+      returnDisplay: serialized,
+      ...codeModeFields(() => ({ data: result })),
+    };
   }
 }
 
@@ -218,6 +233,8 @@ export class LiveTaskTool extends BaseDeclarativeTool<
   LiveTaskToolParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature?: string;
+
   constructor(
     private readonly spec: LiveTaskToolSpec,
     private readonly executeTaskTool: LiveTaskToolExecutor,
@@ -233,6 +250,8 @@ export class LiveTaskTool extends BaseDeclarativeTool<
       false,
       true,
     );
+    this.codeModeResultSignature =
+      spec.resultSignature && `data?: { ${spec.resultSignature} }`;
   }
 
   protected createInvocation(

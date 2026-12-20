@@ -6,7 +6,10 @@
 
 import { createHash } from 'node:crypto';
 import type { FunctionDeclaration } from '@google/genai';
-import { MANAGED_SKILL_BODY_MAX_BYTES } from '@qwen-code/qwen-code-core/extension/managed-skill-content.js';
+import {
+  MANAGED_SKILL_BODY_MAX_BYTES,
+  parseManagedSkillAllowedTools,
+} from '@qwen-code/qwen-code-core/extension/managed-skill-content.js';
 import { validateSkillName } from '@qwen-code/qwen-code-core/skills/types.js';
 import { renderAvailableSkillsBlock } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 import type { ManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-storage.js';
@@ -30,6 +33,10 @@ export interface HostedSkill {
   readonly model_invocable?: boolean;
   readonly user_invocable?: boolean;
   readonly asset_directory?: string;
+  readonly allowed_tools?: readonly string[];
+  readonly extension_id?: string;
+  readonly package_revision?: number;
+  readonly package_digest?: string;
 }
 
 export interface HostedCommand {
@@ -108,6 +115,10 @@ export function parseHostedSkills(value: unknown): readonly HostedSkill[] {
               'model_invocable',
               'user_invocable',
               'asset_directory',
+              'allowed_tools',
+              'extension_id',
+              'package_revision',
+              'package_digest',
             ].includes(key),
         ) ||
         !boundedText(skill['name'], 128) ||
@@ -129,6 +140,41 @@ export function parseHostedSkills(value: unknown): readonly HostedSkill[] {
         (typeof asset !== 'string' ||
           !/^extension:\/\/[A-Za-z0-9._:-]+\/(?:[^\\\s]*\/?)$/u.test(asset) ||
           asset.split('/').some((part) => part === '..' || part === '.'))
+      )
+        invalid();
+      const hasExtensionGrantFields =
+        skill['allowed_tools'] !== undefined ||
+        skill['extension_id'] !== undefined ||
+        skill['package_revision'] !== undefined ||
+        skill['package_digest'] !== undefined;
+      if (hasExtensionGrantFields && asset === undefined) invalid();
+      let allowedTools: readonly string[] | undefined;
+      if (skill['allowed_tools'] !== undefined) {
+        try {
+          allowedTools = parseManagedSkillAllowedTools(skill['allowed_tools']);
+        } catch {
+          invalid();
+        }
+        if (!allowedTools) invalid();
+      }
+      const extensionId = skill['extension_id'];
+      const packageRevision = skill['package_revision'];
+      const packageDigest = skill['package_digest'];
+      const pinFieldCount = [
+        extensionId !== undefined,
+        packageRevision !== undefined,
+        packageDigest !== undefined,
+      ].filter(Boolean).length;
+      if (pinFieldCount !== 0 && pinFieldCount !== 3) invalid();
+      if (
+        pinFieldCount === 3 &&
+        (typeof extensionId !== 'string' ||
+          !/^[A-Za-z0-9._:-]{1,128}$/u.test(extensionId) ||
+          typeof packageRevision !== 'number' ||
+          !Number.isSafeInteger(packageRevision) ||
+          packageRevision < 1 ||
+          typeof packageDigest !== 'string' ||
+          !/^[a-f0-9]{64}$/u.test(packageDigest))
       )
         invalid();
       if (base !== undefined) {
@@ -160,6 +206,16 @@ export function parseHostedSkills(value: unknown): readonly HostedSkill[] {
         ...(skill['user_invocable'] === undefined
           ? {}
           : { user_invocable: skill['user_invocable'] as boolean }),
+        ...(allowedTools === undefined
+          ? {}
+          : { allowed_tools: Object.freeze([...allowedTools]) }),
+        ...(pinFieldCount === 3
+          ? {
+              extension_id: extensionId as string,
+              package_revision: packageRevision as number,
+              package_digest: packageDigest as string,
+            }
+          : {}),
       });
     }),
   );
@@ -210,6 +266,13 @@ export class HostedSkillCatalog {
 
   entries(): readonly HostedSkill[] {
     return this.skills;
+  }
+
+  skill(args: unknown): HostedSkill | undefined {
+    if (!args || typeof args !== 'object') return undefined;
+    return this.skills.find(
+      (skill) => skill.name === (args as { skill?: unknown }).skill,
+    );
   }
 
   command(args: unknown): HostedCommand | undefined {
@@ -273,7 +336,7 @@ export class HostedSkillCatalog {
     return {
       name: 'skill',
       description:
-        'Load the instructions of a published skill in a separate batch before calling other tools. Loading does not run scripts or change tool permissions.',
+        'Load the instructions of a published skill in a separate batch before calling other tools.',
       parametersJsonSchema: {
         type: 'object',
         properties: {

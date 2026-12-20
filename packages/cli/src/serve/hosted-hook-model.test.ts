@@ -15,14 +15,14 @@ import {
 import type { ManagedHookModelScope } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadCliConfig } from '../config/config.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   createHostedPromptHookRunner,
   runHostedHookOperation,
 } from './hosted-hook-model.js';
 
 const state = vi.hoisted(() => ({ config: undefined as unknown }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({ merged: {} }),
 }));
 vi.mock('../config/config.js', () => ({

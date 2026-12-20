@@ -63,13 +63,20 @@ vi.mock('./InkSpinner.js', () => ({
   default: () => <Text>⠋</Text>,
 }));
 
-const mockUseSettings = vi.fn().mockReturnValue({
-  merged: {
-    ui: {
-      inlineThinkingMode: 'off',
-    },
-  },
-});
+// The i18n test provider binds to the settings store, so the mock carries
+// `getSnapshot`/`subscribe` alongside `merged`.
+function mockSettingsWithUi(ui: Record<string, unknown>) {
+  const merged = { ui };
+  return {
+    merged,
+    getSnapshot: () => ({ merged }),
+    subscribe: () => () => {},
+  };
+}
+
+const mockUseSettings = vi.fn().mockReturnValue(
+      mockSettingsWithUi({ inlineThinkingMode: 'off' }),
+    );
 
 vi.mock('../contexts/SettingsContext.js', async () => {
   const actual = await vi.importActual('../contexts/SettingsContext.js');
@@ -375,13 +382,9 @@ describe('MainContent', () => {
     vi.mocked(useAlternateBuffer).mockReturnValue(false);
     mockInkApp.requestTranscriptReplacement.mockClear();
     appHeaderMountCounter.mounts = 0;
-    mockUseSettings.mockReturnValue({
-      merged: {
-        ui: {
-          inlineThinkingMode: 'off',
-        },
-      },
-    });
+    mockUseSettings.mockReturnValue(
+      mockSettingsWithUi({ inlineThinkingMode: 'off' }),
+    );
   });
 
   afterEach(() => {
@@ -1371,13 +1374,9 @@ describe('MainContent', () => {
 
   // skip: 现存失败
   it.skip('renders multiple thinking messages sequentially correctly', async () => {
-    mockUseSettings.mockReturnValue({
-      merged: {
-        ui: {
-          inlineThinkingMode: 'expanded',
-        },
-      },
-    });
+    mockUseSettings.mockReturnValue(
+      mockSettingsWithUi({ inlineThinkingMode: 'expanded' }),
+    );
     vi.mocked(useAlternateBuffer).mockReturnValue(true);
 
     const uiState = {

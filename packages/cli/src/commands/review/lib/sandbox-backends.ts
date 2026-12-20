@@ -7,8 +7,9 @@
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { isFileSourcedEnvKey } from '../../../config/environment.js';
+import { probeBwrapRuntime } from './bwrap-sandbox.js';
 import { validateBridgeSocketEndpoint } from './guest-exec-bridge.js';
-import type { ReviewExecutionClass } from './sandbox-trust.js';
+import type { ReviewExecutionClass, ReviewPrTrust } from './sandbox-trust.js';
 
 export type ContainerRuntime = 'docker' | 'podman';
 
@@ -17,6 +18,7 @@ export type HardwareSandboxBackend = 'firecracker' | 'vfkit' | 'provider-vm';
 export type RequestedSandboxBackend =
   | 'auto'
   | 'container'
+  | 'bwrap'
   | HardwareSandboxBackend;
 
 export type ProviderVmDriver = 'fcsandbox' | 'aliyun-ecs';
@@ -24,6 +26,7 @@ export type ProviderVmDriver = 'fcsandbox' | 'aliyun-ecs';
 const VALID_REQUESTED_BACKENDS: ReadonlySet<string> = new Set([
   'auto',
   'container',
+  'bwrap',
   'firecracker',
   'vfkit',
   'provider-vm',
@@ -37,6 +40,8 @@ export interface ReviewBackendProbe {
   hasJailer: boolean;
   hasVfkit: boolean;
   hasSandboxExec: boolean;
+  /** Verified Linux `bwrap` binary path (capable of user/pid/net namespaces). */
+  bwrapPath?: string;
   firecrackerKernel?: string;
   firecrackerRootfs?: string;
   vfkitKernel?: string;
@@ -63,6 +68,12 @@ export type ReviewBackendSelection =
       kind: 'container';
       backend: 'container';
       runtime: ContainerRuntime;
+      executionClass: 'trusted-shared-kernel';
+    }
+  | {
+      kind: 'bwrap';
+      backend: 'bwrap';
+      bwrapPath: string;
       executionClass: 'trusted-shared-kernel';
     }
   | {
@@ -207,6 +218,7 @@ export function probeHostReviewBackends(
     hasSandboxExec:
       platform === 'darwin' &&
       canAccess('/usr/bin/sandbox-exec', fsConstants.X_OK),
+    bwrapPath: probeBwrapRuntime(env, fileSourced),
     firecrackerKernel: readableKernel,
     firecrackerRootfs: readableRootfs,
     vfkitKernel: readableKernel,
@@ -329,6 +341,15 @@ export interface SelectReviewBackendOptions {
   requestedBackend?: RequestedSandboxBackend;
   containerRuntime: ContainerRuntime | null;
   hostProbe?: ReviewBackendProbe;
+  /** Lazy host probe invoked only when selection needs host capabilities. */
+  probeHost?: () => ReviewBackendProbe;
+  /**
+   * Trust classification of the PR. When `external` (or downgraded via
+   * `external-content-allowlist`), `bwrap` is refused — that opt-in grants
+   * ONLY the hardened container tier, never shared-`/usr` bubblewrap.
+   */
+  prTrust?: ReviewPrTrust;
+  downgradeReasons?: readonly string[];
 }
 
 function resolveHardwareBridgeOrPlan(
@@ -379,18 +400,24 @@ function resolveHardwareBridgeOrPlan(
  * Selects the sandbox execution backend fail-closed for a given
  * `executionClass`.
  *
- * - `hardware-isolated` NEVER downgrades to `container` or `direct`.
- * - `trusted-shared-kernel` allows `container`, or an explicitly requested
- *   hardware backend.
+ * - `hardware-isolated` NEVER downgrades to `container`, `bwrap`, or `direct`.
+ * - `trusted-shared-kernel` prefers `container` first with Linux `bwrap`
+ *   fallback under `auto`, honours explicit `container` / `bwrap` selection,
+ *   or allows an explicitly requested hardware backend.
  */
 export function selectReviewSandboxBackend(
   opts: SelectReviewBackendOptions,
 ): ReviewBackendSelection {
   const requested = opts.requestedBackend ?? 'auto';
-  const probe = opts.hostProbe ?? probeHostReviewBackends();
+  const resolveProbe = (): ReviewBackendProbe =>
+    opts.hostProbe ?? opts.probeHost?.() ?? probeHostReviewBackends();
 
   if (opts.executionClass === 'trusted-shared-kernel') {
-    if (requested === 'auto' || requested === 'container') {
+    const externalContainerOnly =
+      opts.prTrust === 'external' ||
+      (opts.downgradeReasons?.includes('external-content-allowlist') ?? false);
+
+    if (requested === 'container') {
       if (opts.containerRuntime) {
         return {
           kind: 'container',
@@ -404,11 +431,81 @@ export function selectReviewSandboxBackend(
         backend: 'refused',
         executionClass: 'trusted-shared-kernel',
         reason:
-          'trusted-shared-kernel execution requires a container runtime (docker or podman), and neither answered',
+          'QWEN_REVIEW_SANDBOX_BACKEND=container requested for trusted-shared-kernel execution, but no container runtime (docker or podman) answered',
         checked: [],
       };
     }
+
+    if (requested === 'bwrap') {
+      if (externalContainerOnly) {
+        return {
+          kind: 'refused',
+          backend: 'refused',
+          executionClass: 'trusted-shared-kernel',
+          reason:
+            'external-content-allowlist downgrade authorizes only the hardened container tier, not shared-host bubblewrap (QWEN_REVIEW_SANDBOX_BACKEND=bwrap refused)',
+          checked: [],
+        };
+      }
+      const probe = resolveProbe();
+      if (probe.bwrapPath) {
+        return {
+          kind: 'bwrap',
+          backend: 'bwrap',
+          bwrapPath: probe.bwrapPath,
+          executionClass: 'trusted-shared-kernel',
+        };
+      }
+      return {
+        kind: 'refused',
+        backend: 'refused',
+        executionClass: 'trusted-shared-kernel',
+        reason:
+          'QWEN_REVIEW_SANDBOX_BACKEND=bwrap requested for trusted-shared-kernel execution, but Linux bubblewrap (bwrap with user/pid/net namespaces) is unavailable',
+        checked: [],
+      };
+    }
+
+    if (requested === 'auto') {
+      if (opts.containerRuntime) {
+        return {
+          kind: 'container',
+          backend: 'container',
+          runtime: opts.containerRuntime,
+          executionClass: 'trusted-shared-kernel',
+        };
+      }
+      if (externalContainerOnly) {
+        return {
+          kind: 'refused',
+          backend: 'refused',
+          executionClass: 'trusted-shared-kernel',
+          reason:
+            'external-content-allowlist downgrade requires a hardened container runtime (docker or podman) and will not fall back to bubblewrap (bwrap)',
+          checked: [],
+        };
+      }
+      const probe = resolveProbe();
+      if (probe.bwrapPath) {
+        return {
+          kind: 'bwrap',
+          backend: 'bwrap',
+          bwrapPath: probe.bwrapPath,
+          executionClass: 'trusted-shared-kernel',
+        };
+      }
+      return {
+        kind: 'refused',
+        backend: 'refused',
+        executionClass: 'trusted-shared-kernel',
+        reason:
+          'trusted-shared-kernel execution requires a container runtime (docker or podman) or Linux bubblewrap (bwrap), and none answered',
+        checked: [],
+      };
+    }
+
     // Operator explicitly requested hardware isolation even for a trusted PR.
+    const probe = resolveProbe();
     const plan = buildReviewBackendPlan(requested, probe);
     if (plan.ready) {
       return resolveHardwareBridgeOrPlan(plan, 'trusted-shared-kernel', probe, [
@@ -425,17 +522,20 @@ export function selectReviewSandboxBackend(
   }
 
   // executionClass === 'hardware-isolated'
-  if (requested === 'container') {
+  if (requested === 'container' || requested === 'bwrap') {
     return {
       kind: 'refused',
       backend: 'refused',
       executionClass: 'hardware-isolated',
       reason:
-        'execution class is "hardware-isolated", so QWEN_REVIEW_SANDBOX_BACKEND=container is refused — shared-kernel containers cannot run untrusted or high-risk PRs',
+        requested === 'container'
+          ? 'execution class is "hardware-isolated", so QWEN_REVIEW_SANDBOX_BACKEND=container is refused — shared-kernel containers cannot run untrusted or high-risk PRs'
+          : 'execution class is "hardware-isolated", so QWEN_REVIEW_SANDBOX_BACKEND=bwrap is refused — shared-kernel bubblewrap cannot run untrusted or high-risk PRs',
       checked: [],
     };
   }
 
+  const probe = resolveProbe();
   const candidates: HardwareSandboxBackend[] =
     requested === 'auto'
       ? hardwareCandidateOrder(probe.platform, probe.arch)

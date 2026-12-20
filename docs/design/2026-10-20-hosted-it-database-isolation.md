@@ -4,8 +4,8 @@
 
 ## Problem
 
-The `hosted-harness-mysql` profile runs `Hosted*IT` classes sequentially in one
-Failsafe fork against one disposable MySQL schema. A class closes its Spring
+The `hosted-harness-mysql` profile runs `Hosted*IT` classes sequentially within
+each Failsafe fork. Each fork uses one disposable MySQL schema. A class closes its Spring
 contexts, but its durable rows remain. The next class's recovery coordinators
 therefore discover operations and Turns belonging to earlier classes. Their
 Runtime credentials and Workspace mounts belong to a different fixture, so
@@ -43,9 +43,30 @@ Unrelated tables are left alone.
 
 Central class setup avoids a cleanup call in every fixture and avoids repeating
 schema migrations in a fresh catalog for every class. It relies on sequential
-execution and existing resource teardown. Sharing this database with another
-test process is unsupported. Any future class-level parallelism must introduce
-separate catalogs instead.
+execution and existing resource teardown. Each parallel job needs its own
+database and process resources.
+
+## CI shards
+
+The SDK Java workflow uses four Hosted MySQL jobs. Public Workspace runs
+`HostedPublicWorkspaceIT` alone. Workspace, Runtime and Session Relay, and
+Workflow and Extensions share the remaining classes. See the
+[timing analysis](2026-12-14-managed-agent-java-ci.md).
+
+Each job checks that the shard manifest assigns every Hosted IT source exactly
+once. The report checker produces an exact class-only selector before running
+Maven. It then requires that same selector and complete shard coverage in the
+Failsafe XML, and rejects other selectors and failed tests. The reusable
+workflow requires every active shard to succeed. Older releases with a
+three-shard manifest keep those three selectors. Releases without a manifest
+run the complete original suite on Workspace. Unknown layouts fail the job.
+
+Each shard uses its own MySQL container, host port and cgroup. The Workspace
+job checks the latency report. The Runtime and Session Relay job runs the
+Broker fault gates and O4, and Workflow and Extensions runs the
+Hosted admission gates. The auxiliary gates keep running after a failed
+Hosted verification when their setup succeeded. Each job uploads its Hosted
+reports before an auxiliary Maven clean can remove them.
 
 ## Validation and acceptance
 
@@ -56,5 +77,7 @@ separate catalogs instead.
   Flyway history and schema validation, and retention of state inside a class.
 - Verify the profile activates the extension automatically and keeps execution
   sequential. Run module verification and the CI profile contract tests.
+- Compare the combined Failsafe class, case and skip identities to the unsharded
+  suite at the same source revision. Check that each auxiliary gate runs once.
 - The complete Linux/cgroup Hosted fault suite remains CI validation; a macOS
   MySQL regression run does not establish those process-recovery guarantees.

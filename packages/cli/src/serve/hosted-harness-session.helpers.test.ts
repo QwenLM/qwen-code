@@ -280,6 +280,226 @@ describe('settleCancelledHookTurn', () => {
     expect(session.blocked).toBe(true);
   });
 
+  it('settles a cancelled PreToolUse turn whose sub-execution inputRef is chunked past 60 KiB', async () => {
+    const occurrenceId = hostedHookOccurrenceId(
+      HookEventName.PreToolUse,
+      'prompt:call-0',
+    );
+    const { record } = settledPreToolRecord(occurrenceId, 'r-chunked');
+    const fullBytes = Buffer.from(
+      JSON.stringify({
+        prompt_id: 'prompt',
+        tool_use_id: 'call-0',
+        tool_name: 'write_file',
+        tool_input: { content: '中文输入切片-'.repeat(4000) },
+      }),
+    );
+    expect(fullBytes.length).toBeGreaterThan(60 * 1024);
+    const part1Bytes = fullBytes.subarray(0, 60 * 1024);
+    const part2Bytes = fullBytes.subarray(60 * 1024);
+    const part1Ref = {
+      resourceId: 'r-chunked-part-1',
+      kind: 'managed-hook-input-part',
+      schemaVersion: 1,
+      byteLength: part1Bytes.length,
+      digest: '1'.repeat(64),
+    };
+    const part2Ref = {
+      resourceId: 'r-chunked-part-2',
+      kind: 'managed-hook-input-part',
+      schemaVersion: 1,
+      byteLength: part2Bytes.length,
+      digest: '2'.repeat(64),
+    };
+    const manifestBytes = Buffer.from(
+      JSON.stringify({ parts: [part1Ref, part2Ref] }),
+    );
+    const manifestRef = {
+      resourceId: 'r-chunked-manifest',
+      kind: 'managed-hook-input-chunks',
+      schemaVersion: 1,
+      byteLength: manifestBytes.length,
+      digest: '3'.repeat(64),
+    };
+    const cancelledRecord = {
+      ...record,
+      inputRef: manifestRef,
+      resultRef: null,
+      cancelRequested: true,
+      run: {
+        ...record.run,
+        state: 'cancelled',
+        execution: 'not_started_proven',
+      },
+    };
+    const resources = new Map<string, Buffer>([
+      [manifestRef.resourceId, manifestBytes],
+      [part1Ref.resourceId, part1Bytes],
+      [part2Ref.resourceId, part2Bytes],
+    ]);
+    const read = vi.fn(async (ref: unknown) => {
+      const bytes = resources.get((ref as { resourceId: string }).resourceId);
+      if (!bytes) throw new ManagedSessionRecordError('resource gone');
+      return bytes;
+    });
+    const session = preToolParkedSession([{ record: cancelledRecord }], read);
+    (session as unknown as { cwd: string }).cwd = '/workspace';
+    const written: Array<Record<string, unknown>> = [];
+    (
+      session.managed.sink as unknown as {
+        write: (entry: Record<string, unknown>) => Promise<void>;
+      }
+    ).write = vi.fn(async (entry) => {
+      written.push(entry);
+    });
+    await settleCancelledHookTurn(session);
+    expect(session.blocked).toBe(false);
+    expect(written.map((entry) => entry['type'])).toEqual([
+      'tool_result',
+      'system',
+    ]);
+    expect(written[1]).toMatchObject({
+      subtype: 'turn_result',
+      systemPayload: { promptId: 'prompt', state: 'cancelled' },
+    });
+
+    // Missing chunk part still skips cleanly and keeps recovery blocked.
+    resources.delete(part2Ref.resourceId);
+    const blockedSession = preToolParkedSession(
+      [{ record: cancelledRecord }],
+      read,
+    );
+    (blockedSession as unknown as { cwd: string }).cwd = '/workspace';
+    await expect(
+      settleCancelledHookTurn(blockedSession),
+    ).resolves.toBeUndefined();
+    expect(blockedSession.blocked).toBe(true);
+  });
+
+  it('settles a cancelled pre-model UserPromptSubmit turn whose inputRef is chunked past 60 KiB', async () => {
+    const occurrenceId = hostedHookOccurrenceId(
+      HookEventName.UserPromptSubmit,
+      'prompt',
+    );
+    const fullBytes = Buffer.from(
+      JSON.stringify({
+        prompt_id: 'prompt',
+        prompt: '大型提示词内容-'.repeat(4000),
+      }),
+    );
+    expect(fullBytes.length).toBeGreaterThan(60 * 1024);
+    const part1Bytes = fullBytes.subarray(0, 60 * 1024);
+    const part2Bytes = fullBytes.subarray(60 * 1024);
+    const part1Ref = {
+      resourceId: 'r-prompt-part-1',
+      kind: 'managed-hook-input-part',
+      schemaVersion: 1,
+      byteLength: part1Bytes.length,
+      digest: '4'.repeat(64),
+    };
+    const part2Ref = {
+      resourceId: 'r-prompt-part-2',
+      kind: 'managed-hook-input-part',
+      schemaVersion: 1,
+      byteLength: part2Bytes.length,
+      digest: '5'.repeat(64),
+    };
+    const manifestBytes = Buffer.from(
+      JSON.stringify({ parts: [part1Ref, part2Ref] }),
+    );
+    const manifestRef = {
+      resourceId: 'r-prompt-manifest',
+      kind: 'managed-hook-input-chunks',
+      schemaVersion: 1,
+      byteLength: manifestBytes.length,
+      digest: '6'.repeat(64),
+    };
+    const record = {
+      hookExecutionId: 'hook-user-prompt',
+      occurrenceId,
+      runtimeSessionId: 'runtime-1',
+      registrationId: 'registration-1',
+      eventName: HookEventName.UserPromptSubmit,
+      ordinal: 1,
+      hookId: 'hook-1',
+      planRef: {
+        resourceId: 'r-prompt-plan',
+        kind: 'managed-hook-plan',
+        schemaVersion: 1,
+        byteLength: 2,
+        digest: 'b'.repeat(64),
+      },
+      inputRef: manifestRef,
+      resultRef: null,
+      onceKey: null,
+      cancelRequested: true,
+      run: {
+        state: 'cancelled',
+        reason: null,
+        definition: {
+          definitionId: 'catalog',
+          definitionRevision: 1,
+          definitionDigest: 'a'.repeat(64),
+        },
+        executionCallId: null,
+        effectId: 'hook-user-prompt',
+        dispatchId: null,
+        deliveryId: null,
+        execution: 'not_started_proven',
+        runtime: null,
+        delivery: null,
+      },
+    };
+    const resources = new Map<string, Buffer>([
+      [manifestRef.resourceId, manifestBytes],
+      [part1Ref.resourceId, part1Bytes],
+      [part2Ref.resourceId, part2Bytes],
+    ]);
+    const written: Array<Record<string, unknown>> = [];
+    const session = {
+      blocked: true,
+      cwd: '/workspace',
+      hooks: { hasPendingOperations: false },
+      managed: {
+        authority: {
+          committedSequence: 5,
+          sessionHeader: { sessionKey: { sessionId: 's' } },
+          eventsInSequenceRange: () => [
+            {
+              kind: 'input.accepted',
+              sequence: 5,
+              payload: { turnId: 'prompt', source: 'hosted-harness' },
+            } as unknown as ManagedSessionEvent,
+          ],
+          extensionRecordsInDomain: () => [{ record }],
+        },
+        resources: {
+          read: vi.fn(async (ref: unknown) => {
+            const bytes = resources.get(
+              (ref as { resourceId: string }).resourceId,
+            );
+            if (!bytes) throw new ManagedSessionRecordError('resource gone');
+            return bytes;
+          }),
+        },
+        sink: {
+          project: async () => [],
+          write: vi.fn(async (entry: Record<string, unknown>) => {
+            written.push(entry);
+          }),
+        },
+      },
+    } as unknown as Parameters<typeof settleCancelledHookTurn>[0];
+    await settleCancelledHookTurn(session);
+    expect(session.blocked).toBe(false);
+    expect(written).toHaveLength(1);
+    expect(written[0]).toMatchObject({
+      type: 'system',
+      subtype: 'turn_result',
+      systemPayload: { promptId: 'prompt', state: 'cancelled' },
+    });
+  });
+
   it('does not settle a turn on a genuine callback-phase timeout receipt', async () => {
     const { record, resultRef } = settledPreToolRecord(
       hostedHookOccurrenceId(HookEventName.PreToolUse, 'prompt:call-0'),

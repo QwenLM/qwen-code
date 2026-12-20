@@ -31,15 +31,17 @@ vi.mock('../../oauth-token-storage.js', () => {
   const mockDeleteInvalidToken = vi.fn();
 
   return {
-    MCPOAuthTokenStorage: vi.fn(() => ({
-      saveToken: mockSaveToken,
-      saveRefreshedToken: mockSaveRefreshedToken,
-      getCredentials: mockGetCredentials,
-      isTokenExpired: mockIsTokenExpired,
-      deleteCredentials: mockdeleteCredentials,
-      deleteInvalidToken: mockDeleteInvalidToken,
-      credentialKey: (serverName: string) => serverName,
-    })),
+    MCPOAuthTokenStorage: vi.fn(function Mock () {
+      return {
+        saveToken: mockSaveToken,
+        saveRefreshedToken: mockSaveRefreshedToken,
+        getCredentials: mockGetCredentials,
+        isTokenExpired: mockIsTokenExpired,
+        deleteCredentials: mockdeleteCredentials,
+        deleteInvalidToken: mockDeleteInvalidToken,
+        credentialKey: (serverName: string) => serverName,
+      };
+    }),
   };
 });
 vi.mock('../../../utils/events.js', () => ({
@@ -176,6 +178,7 @@ describe('MCPOAuthProvider', () => {
     accessToken: 'access_token_123',
     refreshToken: 'refresh_token_456',
     tokenType: 'Bearer',
+    issuer: 'https://auth.example.com',
     scope: 'read write',
     expiresAt: Date.now() + 3600000,
   };
@@ -270,7 +273,11 @@ describe('MCPOAuthProvider', () => {
       );
 
       const authProvider = new MCPOAuthProvider();
-      const result = await authProvider.authenticate('test-server', mockConfig);
+      const result = await authProvider.authenticate(
+        'test-server',
+        mockConfig,
+        'https://mcp.example.com/mcp',
+      );
 
       expect(result).toEqual({
         accessToken: 'access_token_123',
@@ -285,7 +292,8 @@ describe('MCPOAuthProvider', () => {
         mockFetch.mock.calls[0][1].body as string,
       );
       expect(exchangeBody.get('grant_type')).toBe('authorization_code');
-      expect(exchangeBody.has('resource')).toBe(false);
+      // The token request names the resource the sign-in was for (RFC 8707).
+      expect(exchangeBody.get('resource')).toBe('https://mcp.example.com/mcp');
 
       expect(mockOpenBrowserSecurely).toHaveBeenCalledWith(
         expect.stringContaining('authorize'),
@@ -296,8 +304,8 @@ describe('MCPOAuthProvider', () => {
         expect.objectContaining({ accessToken: 'access_token_123' }),
         'test-client-id',
         'https://auth.example.com/token',
-        undefined,
-        undefined,
+        'https://mcp.example.com/mcp',
+        'https://mcp.example.com/mcp',
       );
     });
 
@@ -1679,6 +1687,64 @@ describe('MCPOAuthProvider', () => {
   });
 
   describe('refresh lock', () => {
+    it.each(['same identity', 'new sign-in'] as const)(
+      'handles %s saved while waiting without mixing client credentials',
+      async (change) => {
+        const credentials = {
+          serverName: 'test-server',
+          token: { ...mockToken, expiresAt: Date.now() - 1000 },
+          clientId: mockConfig.clientId,
+          tokenUrl: mockConfig.tokenUrl,
+          updatedAt: Date.now(),
+        };
+        const freshCredentials = {
+          ...credentials,
+          token: {
+            ...credentials.token,
+            refreshToken: 'rotated-refresh-token',
+            ...(change === 'new sign-in'
+              ? { issuer: 'https://new-issuer.example.com' }
+              : {}),
+          },
+          ...(change === 'new sign-in'
+            ? {
+                clientId: 'new-client',
+                tokenUrl: 'https://new-issuer.example.com/token',
+              }
+            : {}),
+        };
+        const tokenStorage = new MCPOAuthTokenStorage();
+        vi.mocked(tokenStorage.getCredentials)
+          .mockResolvedValue(freshCredentials)
+          .mockResolvedValueOnce(credentials);
+        vi.mocked(tokenStorage.isTokenExpired).mockReturnValue(true);
+        const provider = new MCPOAuthProvider(tokenStorage);
+        const refresh = vi
+          .spyOn(provider, 'refreshAccessToken')
+          .mockResolvedValue(mockTokenResponse);
+
+        const result = await provider.getValidOAuthToken(
+          'test-server',
+          mockConfig,
+        );
+        if (change === 'new sign-in') {
+          expect(result).toBeNull();
+          expect(refresh).not.toHaveBeenCalled();
+          expect(tokenStorage.saveRefreshedToken).not.toHaveBeenCalled();
+        } else {
+          expect(result?.accessToken).toBe(mockTokenResponse.access_token);
+          expect(refresh).toHaveBeenCalledExactlyOnceWith(
+            mockConfig,
+            'rotated-refresh-token',
+            mockConfig.tokenUrl,
+            undefined,
+            undefined,
+          );
+        }
+        expect(tokenStorage.deleteCredentials).not.toHaveBeenCalled();
+      },
+    );
+
     it('keeps the stored credentials when a refreshed token cannot be saved', async () => {
       const tokenStorage = new MCPOAuthTokenStorage();
       vi.mocked(tokenStorage.getCredentials).mockResolvedValue({
@@ -1979,6 +2045,8 @@ describe('MCPOAuthProvider', () => {
         token: { ...mockToken, expiresAt: Date.now() - 3600000 },
         clientId: 'test-client-id',
         tokenUrl: 'https://auth.example.com/token',
+        mcpServerUrl: 'https://api.example.com/mcp/',
+        resource: 'https://api.example.com/mcp/',
         updatedAt: Date.now(),
       };
 
@@ -2015,13 +2083,57 @@ describe('MCPOAuthProvider', () => {
         mockFetch.mock.calls[0][1].body as string,
       );
       expect(refreshBody.get('grant_type')).toBe('refresh_token');
-      expect(refreshBody.has('resource')).toBe(false);
+      // The refresh request reuses the resource the sign-in recorded.
+      expect(refreshBody.get('resource')).toBe('https://api.example.com/mcp/');
       expect(tokenStorage.saveRefreshedToken).toHaveBeenCalledWith(
         'test-server',
         expiredCredentials.token,
         expect.objectContaining({ accessToken: 'new_access_token' }),
         'test-client-id',
         'https://auth.example.com/token',
+        'https://api.example.com/mcp/',
+        'https://api.example.com/mcp/',
+      );
+    });
+
+    it('omits resource when the stored credentials name none', async () => {
+      const expiredCredentials = {
+        serverName: 'test-server',
+        token: { ...mockToken, expiresAt: Date.now() - 3600000 },
+        clientId: 'test-client-id',
+        tokenUrl: 'https://auth.example.com/token',
+        updatedAt: Date.now(),
+      };
+
+      const tokenStorage = new MCPOAuthTokenStorage();
+      vi.mocked(tokenStorage.getCredentials).mockResolvedValue(
+        expiredCredentials,
+      );
+      vi.mocked(tokenStorage.isTokenExpired).mockReturnValue(true);
+
+      mockFetch.mockResolvedValueOnce(
+        createMockResponse({
+          ok: true,
+          contentType: 'application/json',
+          text: JSON.stringify(mockTokenResponse),
+          json: mockTokenResponse,
+        }),
+      );
+
+      const authProvider = new MCPOAuthProvider();
+      await authProvider.getValidToken('test-server', mockConfig);
+
+      const refreshBody = new URLSearchParams(
+        mockFetch.mock.calls[0][1].body as string,
+      );
+      expect(refreshBody.has('resource')).toBe(false);
+      expect(tokenStorage.saveRefreshedToken).toHaveBeenCalledWith(
+        'test-server',
+        expiredCredentials.token,
+        expect.objectContaining({ accessToken: mockTokenResponse.access_token }),
+        'test-client-id',
+        'https://auth.example.com/token',
+        undefined,
         undefined,
       );
     });

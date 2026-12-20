@@ -74,7 +74,7 @@ function makeContext(): ProcessInputFullContext {
   const attachmentCtx = {
     pendingHookOutputs: [],
     pendingHookAttachments: [],
-    sentSkillNames: new Set<string>(),
+    sentSkillFingerprints: new Map<string, Map<string, string | undefined>>(),
     readFileState: new Map<string, unknown>(),
     cwd: tempDir,
   } as unknown as AttachmentToolUseContext;
@@ -101,7 +101,6 @@ function makeContext(): ProcessInputFullContext {
   const hookCoordinator: HookCoordinatorAdapter = {
     fireBefore: vi.fn(async () => null),
     fireAfter: vi.fn(async () => null),
-    drainPendingAsyncContext: vi.fn(() => undefined),
     fireStopFailure: vi.fn(async () => {}),
     dispose: vi.fn(),
   };

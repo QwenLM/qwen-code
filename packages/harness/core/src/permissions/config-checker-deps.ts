@@ -106,7 +106,7 @@ export function createCheckerDepsForConfig(
       // that a granted prompt then cannot run.
       isKnownTool: (qualifiedName) =>
         config
-          .getMcpClientManager()
+          .getSessionMcpManager()
           ?.getLazyDiscoveredMcpToolByQualifiedName(qualifiedName) !==
         undefined,
       parseQualifiedName: parseMcpToolName,

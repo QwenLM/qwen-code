@@ -32,8 +32,25 @@
         "maxSessions": {
           "description": "Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.",
           "type": "integer",
-          "default": 32,
+          "default": 128,
           "minimum": 0
+        },
+        "newSessionModel": {
+          "description": "Default model channel for new Web Shell workspace threads without a model selection.",
+          "type": "string",
+          "default": "default"
+        },
+        "subSessionModel": {
+          "description": "Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).",
+          "type": "string",
+          "default": "default"
+        },
+        "maxSubSessionDepth": {
+          "description": "Maximum depth for new create_sub_session calls in the same project workspace. The first child is level 1. Workspace settings cannot override this limit.",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 100
         },
         "maxConcurrentSubSessionsPerCaller": {
           "description": "Per-session ceiling on concurrent in-flight sub-sessions spawned via the create_sub_session tool.",
@@ -49,11 +66,11 @@
           "maximum": 1024
         },
         "sessionPrWatch": {
-          "description": "PR-state transitions delivered to the sessions bound to a pull request. Off until events are subscribed. Honored from user, system, and system-defaults settings only — a workspace settings file must not spend daemon-wide gh budget or inject prompts across workspaces; a hosted GitHub channel's prWatchEvents is the trust-gated per-workspace path.",
+          "description": "PR-state transitions delivered to the sessions bound to a pull request. Off until events are subscribed. Honored from user, system, and system-defaults settings only — a workspace settings file must not spend daemon-wide gh budget or inject prompts across workspaces; a hosted GitHub channel's prWatchEvents is the trust-gated per-workspace path. Re-read on each refresh tick when settings change, so updates take effect without restarting the daemon.",
           "type": "object",
           "properties": {
             "events": {
-              "description": "Transition types to deliver: ci_failure, merge_conflict, head_change, state_change. Empty (the default) runs no view and delivers nothing. QWEN_SESSION_PR_WATCH_EVENTS overrides this as a comma-separated list; an unrecognized entry is dropped with a warning and the recognized members still apply. Files under a served project may not set either this key or its environment override.",
+              "description": "Transition types to deliver: ci_failure, merge_conflict, head_change, state_change, checks_passed, checks_awaiting_approval, no_checks, merge_queue_removed, review_changes_requested, unresolved_review_threads, new_comment. Empty (the default) delivers nothing (UI observation still runs with the refresh timer). QWEN_SESSION_PR_WATCH_EVENTS overrides this as a comma-separated list; an unrecognized entry is dropped with a warning and the recognized members still apply. Files under a served project may not set either this key or its environment override.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -65,11 +82,199 @@
               "default": true
             },
             "actions": {
-              "description": "Operator instruction templates keyed by event type, optionally prefixed with a role (review, verify, fix). Without it, delivery is the single most recently active binder and the generic prompt. An unrecognized key, an empty template or one over 2000 code points refuses the boot. Settings-only: no environment override.",
+              "description": "Operator instruction templates keyed by event type, optionally prefixed with a role (review, verify, fix). Without it, delivery is the single most recently active binder and the generic prompt. An unrecognized key, an empty template or one over 2000 code points refuses the boot; during runtime hot reload an invalid edit logs a warning and keeps the last valid configuration. Settings-only: no environment override.",
               "type": "object",
               "additionalProperties": true
             }
           }
+        },
+        "cleanup": {
+          "description": "Automatic background cleanup for qwen serve. Honored from user, system, and system-defaults settings only — workspace settings cannot alter daemon-wide retention policies. Re-read on every pass, so changes take effect without restarting the daemon.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Run periodic safe cleanup in qwen serve (expired tool-result payloads, unreferenced managed npm update versions, and stale clean agent worktrees). Session-scoped sweeps such as file-history, debug logs, subagents, and empty project directories belong to the daemon housekeeping engine and are not controlled by this key.",
+              "type": "boolean",
+              "default": true
+            },
+            "intervalHours": {
+              "description": "Hours between scheduled daemon cleanup passes, measured from the previous pass completion. An integer from 1 through 596 — the largest whole hour below the Node 32-bit timer maximum; invalid values fall back to the default.",
+              "type": "integer",
+              "default": 6,
+              "minimum": 1,
+              "maximum": 596
+            },
+            "keepUpdateVersions": {
+              "description": "Number of newest managed npm update versions to retain per launcher, in addition to the active version, the pinned running version, versions held by a live cross-process lease, and versions modified within the last 24 hours.",
+              "type": "integer",
+              "default": 2,
+              "minimum": 1
+            },
+            "staleAgentWorktreeDays": {
+              "description": "Age in days before clean, merged ephemeral agent-<7hex> worktrees are eligible for automatic removal by the daemon. Dirty or unmerged worktrees and registered workspace roots are always preserved.",
+              "type": "integer",
+              "default": 7,
+              "minimum": 1
+            }
+          }
+        },
+        "oauth": {
+          "description": "Built-in third-party OAuth (GitHub, standard OIDC, and DingTalk) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "autofixPr": {
+          "description": "Daemon-wide autofix PR concurrency cap, central watch driver, and post-merge closeout policy. Honored from operator scopes only.",
+          "type": "object",
+          "properties": {
+            "maxConcurrentRounds": {
+              "description": "Maximum number of autofix PR repair rounds allowed to run concurrently across the daemon (integer 1-16, default 2).",
+              "type": "integer",
+              "default": 2,
+              "minimum": 1,
+              "maximum": 16
+            },
+            "centralDriver": {
+              "description": "Drive bounded autofix rounds from the daemon central PR watch scheduler with a global concurrency cap. Legacy per-session durable watch crons are removed separately by Slices 1 and 2 and are not disabled by this setting.",
+              "type": "boolean",
+              "default": false
+            },
+            "onMerged": {
+              "description": "Post-merge handling when an observed PR transitions to merged: notify_only (default) or safe_closeout (one-shot per PR/workspace; refused closeouts are not retried until restart, while error sub-results retry). Options: notify_only, safe_closeout",
+              "enum": [
+                "notify_only",
+                "safe_closeout"
+              ],
+              "default": "notify_only"
+            },
+            "deleteMergedBranch": {
+              "description": "In safe_closeout mode, delete the merged local branch via its pinned OID and any origin branch still at that same OID (--force-with-lease) after detaching a clean dedicated linked worktree.",
+              "type": "boolean",
+              "default": false
+            },
+            "audit": {
+              "description": "Post-fix multi-round open-ended and adversarial code audit settings for Watch and Fix pull requests. Configured in user or system settings; repository workspace overrides are ignored for trust safety.",
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "description": "When true (together with centralDriver), run isolated read-only multi-round open-ended and adversarial audits after a fix pushes a new head SHA. Defaults to false.",
+                  "type": "boolean",
+                  "default": false
+                },
+                "modelServiceId": {
+                  "description": "Preferred ACP modelServiceId for read-only audit sessions (for example \"<model>(<provider>)\" or a bare model ID). Leave empty to use the workspace default model.",
+                  "type": "string",
+                  "default": ""
+                },
+                "fallbackModelServiceIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 256
+                  },
+                  "maxItems": 8,
+                  "default": [],
+                  "description": "Ordered fallback ACP modelServiceIds (up to 8) tried when the primary audit model hits HTTP 403 quota exhaustion, HTTP 429 rate limiting, or is not registered."
+                },
+                "reasoningEffort": {
+                  "description": "Explicit reasoning effort applied to read-only audit sessions via startupConfig. Defaults to \"max\". Options: low, medium, high, xhigh, max, default, none",
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                    "default",
+                    "none"
+                  ],
+                  "default": "max"
+                },
+                "openEndedCleanRounds": {
+                  "description": "Number of consecutive clean Stage 1 open-ended blind audit rounds required before entering Stage 2 adversarial audit (integer 1-5, default 2).",
+                  "type": "integer",
+                  "default": 2,
+                  "minimum": 1,
+                  "maximum": 5
+                },
+                "maxAuditRounds": {
+                  "description": "Maximum total audit rounds for one fix-audit cycle before escalating to needs_human (integer 1-10, default 5).",
+                  "type": "integer",
+                  "default": 5,
+                  "minimum": 1,
+                  "maximum": 10
+                },
+                "adversarial": {
+                  "description": "When true, run a Stage 2 adversarial red-team audit round after Stage 1 achieves the required consecutive clean rounds. Defaults to true.",
+                  "type": "boolean",
+                  "default": true
+                },
+                "maxConcurrentAudits": {
+                  "description": "Maximum number of concurrent read-only audit sessions running across all watched PRs (integer 1-8, default 2).",
+                  "type": "integer",
+                  "default": 2,
+                  "minimum": 1,
+                  "maximum": 8
+                },
+                "auditTimeoutMs": {
+                  "description": "Maximum wall-clock duration in milliseconds for a single audit session round (integer 60000-3600000, default 900000).",
+                  "type": "integer",
+                  "default": 900000,
+                  "minimum": 60000,
+                  "maximum": 3600000
+                }
+              }
+            },
+            "repair": {
+              "description": "Repair model pool with multi-channel failover, cooldowns, and automatic escalation after consecutive PR repair failures. Configured in user or system settings; repository workspace overrides are ignored for trust safety.",
+              "type": "object",
+              "properties": {
+                "modelServiceId": {
+                  "description": "Preferred ACP modelServiceId for PR repair rounds (for example \"<model>(<provider>)\" or a bare model ID). Leave empty to keep the session current model.",
+                  "type": "string",
+                  "default": ""
+                },
+                "fallbackModelServiceIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 256
+                  },
+                  "maxItems": 8,
+                  "default": [],
+                  "description": "Ordered fallback ACP modelServiceIds (up to 8) tried when a repair channel hits HTTP 403 quota exhaustion, HTTP 429 rate limiting, transient 5xx/overload errors, or is not registered."
+                },
+                "escalationModelServiceId": {
+                  "description": "Optional stronger ACP modelServiceId automatically prioritized after consecutive failed repair rounds for a pull request.",
+                  "type": "string",
+                  "default": ""
+                },
+                "escalateAfterConsecutiveFailures": {
+                  "description": "Number of consecutive failed repair rounds for a pull request before automatically escalating to escalationModelServiceId (integer 1-10, default 2).",
+                  "type": "integer",
+                  "default": 2,
+                  "minimum": 1,
+                  "maximum": 10
+                },
+                "cooldownMs": {
+                  "description": "Cooldown duration in milliseconds after a repair model channel hits a failover-eligible error (integer 5000-3600000, default 120000).",
+                  "type": "integer",
+                  "default": 120000,
+                  "minimum": 5000,
+                  "maximum": 3600000
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "managed": {
+      "description": "Local Managed Agent launcher settings. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored.",
+      "type": "object",
+      "properties": {
+        "javaHome": {
+          "description": "Path to a local Java 21 installation directory (JAVA_HOME) used by `qwen serve --managed` when the JAVA_HOME environment variable is unset. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored so a repository cannot redirect Java execution.",
+          "type": "string"
         }
       }
     },
@@ -280,7 +485,7 @@
           "default": true
         },
         "sandbox": {
-          "description": "Run the REVIEWED repository's own commands — `npm ci` with its install scripts, the build, the test suite, and every mutation probe — inside an isolated boundary instead of directly as you. A review executes the code it is reviewing, and today those commands inherit the review process's whole environment (on CI that includes the model and GitHub credentials). \"auto\" uses a hardened container when docker or podman answers and runs directly when neither does; \"required\" refuses to run them unsandboxed, which makes the evidence that depends on execution (build/test findings, mutation verdicts, `Source: [probe]`, host tmux probes) unavailable for that run rather than ending the review; \"tiered\" classifies PR trust and high-risk changed files into `trusted-shared-kernel` (hardened container, no host fallback) vs `hardware-isolated` (firecracker / vfkit / provider-vm, fail-closed with no downgrade to container or host); \"off\" is today's behaviour and stays the default, because containerising a build by surprise changes what native modules compile against. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored, so a repository cannot switch off the containment that exists to contain it. Options: off, auto, required, tiered",
+          "description": "Run the REVIEWED repository's own commands — dependency installation (using two-phase online `--ignore-scripts` acquisition plus offline lifecycle rebuild in shared-kernel sandboxes), the build, the test suite, and every mutation probe — inside an isolated boundary instead of directly as you. A review executes the code it is reviewing, and unsandboxed commands inherit the review process's whole environment (on CI that includes model and GitHub credentials). \"auto\" uses a hardened container when docker or podman answers, falls back to Linux bubblewrap (`bwrap`) when no container runtime answers on Linux, and runs directly when none is available; \"required\" refuses to run them unsandboxed, which makes the evidence that depends on execution (build/test findings, mutation verdicts, `Source: [probe]`, host tmux probes) unavailable for that run rather than ending the review; \"tiered\" classifies PR trust and high-risk changed files into `trusted-shared-kernel` (hardened container first with Linux `bwrap` fallback for trusted PRs, container-only for external content-allowlist downgrades, no host fallback) vs `hardware-isolated` (firecracker / vfkit / provider-vm, fail-closed with no downgrade to container, bwrap, or host); \"off\" is today's behaviour and stays the default, because sandboxing a build by surprise changes what native modules compile against. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored, so a repository cannot switch off the containment that exists to contain it. Options: off, auto, required, tiered",
           "enum": [
             "off",
             "auto",
@@ -316,12 +521,14 @@
         "reverseAuditRounds": {
           "description": "Lower the reverse-audit loop's round cap for every high-effort review. The cap is normally chosen from the diff topology (10 small / 5 chunked; a huge diff is 3 when the run has a review deadline and 5 when it does not, because that reduction answers a CI ceiling and applies only where one exists) because a round costs one agent on a small diff and ~90 minutes on a huge one; this setting can only LOWER whichever tier applies, never raise it — a value that is not a whole number above zero, or that is out of range (below 3, or above the plan's own tier), is ignored and leaves the tier alone — JSON Schema has no integer type here, so a fraction validates in an editor and is then discarded at runtime. Understand what it buys before enabling: the loop ends on two consecutive dry rounds, so cutting the cap does not make reviews converge sooner, it makes them stop before converging more often — and every such stop is disclosed as unreviewed scope and caps the verdict at Comment, so a cheaper review is also one that can no longer Approve. To spend LESS on reviews generally, prefer \"effort\". Nothing here makes a loop run LONGER: a review deadline bounds a run rather than extending it, and on a huge diff setting one lowers the cap from 5 to 3 rather than raising it. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored, so a repository cannot set review policy for its reviewers.",
           "type": "number",
-          "default": 0
+          "default": 0,
+          "minimum": 0
         },
         "approachRounds": {
           "description": "How many rounds a pull request must reach before the review may add one advisory paragraph saying the shape of the change, rather than the current patch, looks like the open question. It appears only when the diff has also grown several times over since the review first measured it, and never on an Approve. It is disclosure only: it adds no finding, changes no verdict, and blocks nothing — it exists because every finding is anchored to a line in the current diff, so the review can report where an approach leaks but never that a different approach would retire all of the leaks at once. Leave at 0 to keep the built-in threshold of 5 rounds; raise it to make the paragraph appear later, and set it very high to silence it. A value that is not a whole number above zero is ignored. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored, so a repository cannot set review policy for its reviewers.",
           "type": "number",
-          "default": 0
+          "default": 0,
+          "minimum": 0
         }
       }
     },
@@ -378,7 +585,7 @@
       "type": "object",
       "properties": {
         "allowedApprovalModes": {
-          "description": "Execution approval modes offered by Web Shell. Omit to show default, auto-edit, auto and yolo; an empty list offers none. Host allowedApprovalModes overrides this setting. Presentation only: does not change the current mode or enforce backend permissions. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored with a warning. Edit settings.json directly.",
+          "description": "Execution approval modes offered by Web Shell. Omit to show default, auto-edit, auto and yolo; an empty list offers none. Host allowedApprovalModes overrides this setting. Presentation only: does not change the current mode or enforce backend permissions. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored with a warning. Editable at user scope in Web Shell Settings.",
           "type": "array",
           "items": {
             "type": "string",
@@ -396,7 +603,7 @@
           "default": "Qwen Dark"
         },
         "brand": {
-          "description": "Product name and logo the Web Shell presents. Read from operator scopes only (System Defaults, User, System) — a workspace settings file cannot rebrand the shell, because it commonly comes from a repository the person opening the shell did not write. Not editable from the in-browser Settings page; edit settings.json directly.",
+          "description": "Product name and logo the Web Shell presents. Read from operator scopes only (System Defaults, User, System) — a workspace settings file cannot rebrand the shell, because it commonly comes from a repository the person opening the shell did not write. Web Shell Settings supports user-level edits. Browser-selected logos must be SVG files directly under brand/ beside the user settings file.",
           "type": "object",
           "properties": {
             "name": {
@@ -429,8 +636,18 @@
               "description": "List the Artifacts entry in the Web Shell sidebar. Turning it off hides the workspace artifact library button only — a session's own artifacts panel is unaffected.",
               "type": "boolean",
               "default": true
+            },
+            "showResourceStrip": {
+              "description": "Pin a compact daemon load, memory, and disk headroom strip at the top of the Web Shell sidebar even when healthy.",
+              "type": "boolean",
+              "default": false
             }
           }
+        },
+        "showModelHealth": {
+          "description": "Show recent model health metrics in the Web Shell model picker.",
+          "type": "boolean",
+          "default": false
         },
         "autoModeAcknowledged": {
           "description": "True once the user has seen the first-time information message about the AUTO approval mode. Set automatically; not intended for manual configuration.",
@@ -533,6 +750,13 @@
           "type": "boolean",
           "default": true
         },
+        "followupSuggestionCount": {
+          "description": "Number of follow-up prompts generated after each answer in Web Shell (1-3). 1 keeps the single inline ghost-text suggestion; 2-3 replaces it with a clickable chip list.",
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 3
+        },
         "enableCacheSharing": {
           "description": "Use cache-aware forked queries for suggestion generation. Reduces cost on providers that support prefix caching (experimental).",
           "type": "boolean",
@@ -590,7 +814,7 @@
           "default": false
         },
         "showToolCallDetails": {
-          "description": "Show tool arguments and results inline. Disable to render ordinary tool calls as a one-line summary; click a summary in Virtualized History or press Ctrl+O to expand its details. Approval prompts, user-initiated shell commands, and focused interactive shells remain expanded.",
+          "description": "Show tool arguments and results inline. Disable to render ordinary tool calls as a one-line summary; in the Ink renderer's Virtualized History, click the summary to expand it and the first row of the expanded group to collapse it again, or press Ctrl+O for full details. Approval prompts, user-initiated shell commands, and focused interactive shells remain expanded.",
           "type": "boolean",
           "default": true
         },
@@ -602,7 +826,8 @@
         "shellOutputMaxLines": {
           "description": "Max number of shell output lines shown inline. Set to 0 to disable the cap and show full output. The hidden line count is still surfaced via the `+N lines` indicator.",
           "type": "number",
-          "default": 5
+          "default": 5,
+          "minimum": 0
         },
         "hideBanner": {
           "description": "Hide the startup ASCII banner and info panel.",
@@ -690,7 +915,7 @@
       "type": "object",
       "properties": {
         "enabled": {
-          "description": "Enable IDE integration mode",
+          "description": "Enable IDE integration mode. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored with a warning.",
           "type": "boolean",
           "default": false
         },
@@ -1048,7 +1273,7 @@
               "type": "number"
             },
             "streamIdleTimeoutMs": {
-              "description": "Maximum inactivity between streamed chunks for OpenAI-compatible and Anthropic models, in milliseconds. Set to 0 to disable the idle guard. For provider-backed models, configure this field in the selected modelProviders entry.",
+              "description": "Maximum inactivity between streamed chunks for OpenAI-compatible, Anthropic, Gemini, and Vertex AI models, in milliseconds. Set to 0 to disable the idle guard. For provider-backed models, configure this field in the selected modelProviders entry.",
               "type": "integer",
               "minimum": 0,
               "maximum": 2147483647
@@ -1121,7 +1346,7 @@
               ]
             },
             "splitToolMedia": {
-              "description": "When true, media (images / audio / video / files) returned by tool calls — including the built-in read_file and MCP tools — is split into a follow-up user message instead of being embedded in the `role: \"tool\"` message. The OpenAI Chat Completions spec only permits text on tool messages, so strict OpenAI-compatible servers (e.g., doubao / new-api / LM Studio) silently drop or reject embedded media and the model never sees an image read via read_file (QwenLM/qwen-code#4876, #3616). Default true is spec-compliant and safe for permissive providers; set false only to restore the legacy embed-in-tool-message behavior.",
+              "description": "When true, media (images / audio / video / files) returned by tool calls — including the built-in read_file and MCP tools — is moved into a follow-up user message. On Chat Completions this keeps it out of the `role: \"tool\"` message, where the spec permits text only, so strict OpenAI-compatible servers (e.g., doubao / new-api / LM Studio) no longer drop or reject media the model should see (QwenLM/qwen-code#4876, #3616). On the OpenAI Responses wire it moves media out of `function_call_output.output`, which inline images are spec-valid in but not every compatible proxy accepts. Default true is safe for permissive providers; set false only to restore the legacy embed-in-tool-output behavior.",
               "type": "boolean",
               "default": true
             },
@@ -1249,11 +1474,16 @@
             }
           }
         },
+        "autoCompactTokenLimit": {
+          "description": "Optional token limit for automatic context compaction. The percentage threshold and summary reserve can trigger compaction earlier.",
+          "type": "integer",
+          "minimum": 1
+        },
         "autoCompactThreshold": {
           "type": "number",
           "minimum": 0.01,
           "maximum": 1,
-          "description": "Target fraction of the context window at which auto-compaction triggers (greater than 0, up to 1). Acts as a ceiling on the trigger: on large windows this is the effective trigger (~85%); on smaller windows compaction may fire earlier to leave room to summarize. Default is 0.85 (85%)."
+          "description": "Upper bound for automatic context compaction, from 1% (0.01) to 100% (1). The default is 85% (0.85). Smaller context windows may compact earlier to leave room for the summary."
         }
       }
     },
@@ -1398,6 +1628,14 @@
       "description": "Configuration for skills (SKILL.md-based capabilities) exposed to the model.",
       "type": "object",
       "properties": {
+        "listing": {
+          "description": "Tier for the session-start <available_skills> listing. 'full' (default) includes skill names and descriptions. 'names' lists only names to reduce context usage; the model can request descriptions via the Skill tool's `query` parameter (select:<name> or keywords). Event-driven deltas (skills enabled mid-session or activated by file access) always carry full descriptions in either mode. Options: names, full",
+          "enum": [
+            "names",
+            "full"
+          ],
+          "default": "full"
+        },
         "disabledLevels": {
           "description": "Skill discovery levels to skip entirely. Supported levels are project, user, extension, and bundled. UNION-merged across settings scopes.",
           "type": "array",
@@ -1599,13 +1837,17 @@
           },
           "description": "Linux tool execution confinement. Operator scopes only; workspace settings cannot override it. Model/auth/session traffic stays on the host."
         },
-        "codeModeOnly": {
-          "description": "Expose ordinary tools through the isolated exec JavaScript tool. Load deferred descriptions and schemas on demand with tool_search; if search is unavailable, include all allowed signatures in exec. Direct control tools remain available. Ignored in safe and bare modes.",
-          "type": "boolean",
-          "default": false
+        "mode": {
+          "description": "Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools. Options: direct, code_mode, repl",
+          "enum": [
+            "direct",
+            "code_mode",
+            "repl"
+          ],
+          "default": "direct"
         },
         "freeform": {
-          "description": "Use raw text input for the Code Mode exec tool on OpenAI Responses models. Effective only when tools.codeModeOnly is true and the selected model uses wireApi \"responses\". Enable only for endpoints that support Responses Custom Tools.",
+          "description": "Use raw text input for exec in code_mode or repl mode on OpenAI Responses models. Enable only for endpoints that support Responses Custom Tools.",
           "type": "boolean",
           "default": false
         },
@@ -1672,11 +1914,11 @@
               "default": true
             },
             "threshold": {
+              "description": "Context-window percentage used as the session-start budget for preloading ordinary deferred tools (bundled built-ins and MCP alike). Defaults to 0, which performs no threshold-based preload; ordinary deferred tools normally stay behind the stable ToolSearch + ToolCall bridge, at the cost of one tool_search round trip before first use. Raise it to N so that, when every eligible deferred schema fits within N% of the context window, all are declared upfront for direct calls with no bridge round trip; otherwise they stay behind the bridge while both bridge tools are registered. Tools demoted by tools.eager are excluded from this preload and stay reachable on demand through that bridge while it is registered; when either bridge tool is unregistered (tools.toolSearch.enabled false denies both; a tool_search or tool_call deny rule removes one) the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. In Code Mode, exec lists eager signatures and ALL_TOOLS provides scoped signatures and parameter schemas for deferred tools. Code Mode skips deferred preload and startup reminders. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally. Separate paths can still declare deferred tools at 0: tools.visible; the live-history compatibility scan on every tool-set refresh (including resume, MCP discovery, first plan-mode entry, and subagent definition changes); the incomplete-bridge eager fallback. Daemon ACP late registration leaves sub-session tools deferred.",
               "type": "number",
-              "minimum": 0,
-              "maximum": 100,
               "default": 0,
-              "description": "Context-window percentage used as the session-start budget for preloading ordinary deferred tools (bundled built-ins and MCP alike). Defaults to 0, which performs no threshold-based preload; ordinary deferred tools normally stay behind the stable ToolSearch + ToolCall bridge, at the cost of one tool_search round trip before first use. Raise it to N so that, when every eligible deferred schema fits within N% of the context window, all are declared upfront for direct calls with no bridge round trip; otherwise they stay behind the bridge while both bridge tools are registered. Tools demoted by tools.eager are excluded from this preload and stay reachable on demand through that bridge while it is registered; when either bridge tool is unregistered (tools.toolSearch.enabled false denies both; a tool_search or tool_call deny rule removes one) the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. CodeModeOnly discovers deferred schemas through top-level tool_search and invokes them through exec. It skips deferred preload and startup catalogs; tools.eager also reduces the initial exec description. When search is unavailable in the current scope, exec includes all allowed tool signatures. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally. Separate paths can still declare deferred tools at 0: tools.visible; the live-history compatibility scan on every tool-set refresh (including resume, MCP discovery, first plan-mode entry, and subagent definition changes); the incomplete-bridge eager fallback; and daemon ACP late registration, which explicitly reveals and pins create_sub_session."
+              "minimum": 0,
+              "maximum": 100
             }
           }
         },
@@ -1769,7 +2011,7 @@
           }
         },
         "eager": {
-          "description": "Allowlist of eager-by-default built-in tool names whose schemas remain eligible for the initial model request. Unlisted non-exempt tools are deferred but stay registered, listed in /tools, and reachable through the tool_search + tool_call bridge. Tools already deferred by default stay on demand even when listed; use tools.visible to surface one at startup. tool_search, tool_call, structured_output, plan-mode lifecycle tools, task_stop, MCP tools, and computer_use__* tools are unaffected. An explicitly empty list ([]) defers every non-exempt eager-by-default tool; omit the setting for no restriction. Pairs with the ToolSearch + ToolCall bridge: when either half is not registered — tools.toolSearch.enabled false (which denies both), a tool_search or tool_call deny rule, or a tools.disabled entry — the allowlist still withholds the schemas, but nothing can load them back, so the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. CodeModeOnly discovers deferred schemas through top-level tool_search and invokes them through exec. It skips deferred preload and startup catalogs; tools.eager also reduces the initial exec description. When search is unavailable in the current scope, exec includes all allowed tool signatures. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally — except tools also listed in tools.visible, which are declared upfront, and sessions whose live history contains a direct call to a still-hidden demoted tool, which any tool-set refresh (resume, MCP discovery, the first plan-mode entry in a session, a subagent definition change) re-declares. Differs from tools.disabled, which removes tools entirely, and from permissions.allow, which only auto-approves calls.",
+          "description": "Allowlist of eager-by-default built-in tool names whose schemas remain eligible for the initial model request. Unlisted non-exempt tools are deferred but stay registered, listed in /tools, and reachable through the tool_search + tool_call bridge. Tools already deferred by default stay on demand even when listed; use tools.visible to surface one at startup. tool_search, tool_call, structured_output, plan-mode lifecycle tools, task_stop, MCP tools, and computer_use__* tools are unaffected. An explicitly empty list ([]) defers every non-exempt eager-by-default tool; omit the setting for no restriction. Pairs with the ToolSearch + ToolCall bridge: when either half is not registered — tools.toolSearch.enabled false (which denies both), a tool_search or tool_call deny rule, or a tools.disabled entry — the allowlist still withholds the schemas, but nothing can load them back, so the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. In Code Mode, exec lists eager signatures and ALL_TOOLS provides scoped signatures and parameter schemas for deferred tools. Code Mode skips deferred preload and startup reminders. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally — except tools also listed in tools.visible, which are declared upfront, and sessions whose live history contains a direct call to a still-hidden demoted tool, which any tool-set refresh (resume, MCP discovery, the first plan-mode entry in a session, a subagent definition change) re-declares. Differs from tools.disabled, which removes tools entirely, and from permissions.allow, which only auto-approves calls.",
           "type": "array",
           "items": {
             "type": "string"
@@ -1895,7 +2137,7 @@
           }
         },
         "toolIdleTimeoutMs": {
-          "description": "Idle timeout in milliseconds for MCP tool calls. If the MCP server does not produce any response or progress update within this time, the call is aborted. Default: 300000 (5 minutes). Can be overridden via QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable.",
+          "description": "Idle timeout in milliseconds for MCP tool calls. If the MCP server does not produce any response or progress update within this time, the call is aborted. Default: 300000 (5 minutes). Can be overridden via QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable. Also controls idle reclaim of the bundled generated-ui MCP child (how long it stays resident after its last call); 0 disables both per-call abort and idle reclaim.",
           "type": "number",
           "default": 300000,
           "minimum": 10000,
@@ -2132,7 +2374,7 @@
       }
     },
     "disableAllHooks": {
-      "description": "Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled).",
+      "description": "Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled). Changes take effect in running sessions without a restart; bare mode, safe mode and policy-locked sessions always keep hooks off.",
       "type": "boolean",
       "default": false
     },
@@ -2151,6 +2393,13 @@
       "description": "Hook event configurations for extending CLI behavior at various lifecycle points.",
       "type": "object",
       "properties": {
+        "disabled": {
+          "description": "Hooks to keep configured but switched off. Each entry matches either a stable hook key (v1:<Event>:<matcher>:<hash>, shown by hook listings) or a hook's non-empty \"name\". UNION-merged across settings scopes — a lower scope cannot re-enable a hook a higher scope disabled. Applies on the next hooks reload or session start.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "UserPromptSubmit": {
           "description": "Hooks that execute before agent processing. Can modify prompts or inject context.",
           "type": "array",
@@ -2183,8 +2432,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2220,6 +2476,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2250,6 +2509,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2295,8 +2566,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2332,6 +2610,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2362,6 +2643,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2407,8 +2700,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2444,6 +2744,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2474,6 +2777,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2519,8 +2834,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2556,6 +2878,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2586,6 +2911,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2631,8 +2968,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2668,6 +3012,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2698,6 +3045,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2743,8 +3102,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2780,6 +3146,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2810,6 +3179,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2855,8 +3236,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -2892,6 +3280,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -2922,6 +3313,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -2967,8 +3370,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3004,6 +3414,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3034,6 +3447,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3079,8 +3504,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3116,6 +3548,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3146,6 +3581,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3191,8 +3638,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3228,6 +3682,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3258,6 +3715,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3303,8 +3772,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3340,6 +3816,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3370,6 +3849,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3415,8 +3906,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3452,6 +3950,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3482,6 +3983,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3527,8 +4040,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3564,6 +4084,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3594,6 +4117,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3639,8 +4174,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3676,6 +4218,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3706,6 +4251,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3751,8 +4308,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3788,6 +4352,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3818,6 +4385,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3863,8 +4442,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -3900,6 +4486,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -3930,6 +4519,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -3975,8 +4576,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4012,6 +4620,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4042,6 +4653,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4087,8 +4710,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4124,6 +4754,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4154,6 +4787,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4199,8 +4844,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4236,6 +4888,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4266,6 +4921,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4311,8 +4978,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4348,6 +5022,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4378,6 +5055,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4423,8 +5112,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4460,6 +5156,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4490,6 +5189,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4535,8 +5246,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4572,6 +5290,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4602,6 +5323,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4647,8 +5380,15 @@
                       ]
                     },
                     "command": {
-                      "description": "The command to execute when the hook is triggered. Required for \"command\" type.",
+                      "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "args": {
+                      "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "url": {
                       "description": "The URL to send the POST request to. Required for \"http\" type.",
@@ -4684,6 +5424,9 @@
                       "description": "An optional description of what the hook does.",
                       "type": "string"
                     },
+                    "enabled": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "description": "Timeout in seconds for the hook execution. Defaults to 60 for command hooks, 600 for http hooks and 30 for prompt hooks. For command hooks, a value of 1000 or more is read as legacy milliseconds.",
                       "type": "number"
@@ -4714,6 +5457,18 @@
                         "bash",
                         "powershell"
                       ]
+                    },
+                    "onFailure": {
+                      "description": "For synchronous command and HTTP hooks, \"block\" converts startup errors, timeouts, exit codes other than 0 or 2, non-2xx HTTP responses and unparseable JSON output into blocking decisions. It is evaluated only on PreToolUse, PostToolUse, PostToolBatch, UserPromptSubmit, UserPromptExpansion, PreCompact, PermissionRequest and the TodoCreated validation phase. On PermissionRequest, it denies the request. Events such as PostToolUseFailure and StopFailure use the default \"continue\" behavior.",
+                      "type": "string",
+                      "enum": [
+                        "continue",
+                        "block"
+                      ]
+                    },
+                    "if": {
+                      "description": "A permission rule such as \"Bash(git *)\" or \"Edit(src/**)\", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with \"if\" never runs.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -4734,7 +5489,7 @@
       "type": "object",
       "properties": {
         "generatedUi": {
-          "description": "Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default; set to false to turn it off. Restart the owning session to apply changes.",
+          "description": "Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off from Web Shell settings applies to running sessions at once. To turn it back on, recreate any eligible session that did not activate the built-in feature at startup. Changes made outside Web Shell settings may require restarting the owning session.",
           "type": "boolean",
           "default": true
         },
@@ -4810,13 +5565,10 @@
           "type": "boolean",
           "default": false
         },
-        "unifiedAgentLoop": {
-          "description": "Run sessions on the shared agent loop. When unset, each surface uses its own default: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents run on the shared loop, while the Hosted Harness keeps its own loop (experimental there). `true` runs all of them on the shared loop (the Hosted Harness runs its model rounds on it while keeping its journaled tool dispatch), and `false` keeps all of them, headless, ACP sessions, both TUIs and subagents included, on their own loop. The QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP environment variable overrides this setting per surface: `1` enables every surface, `0` disables every surface, and a comma-separated list such as `headless,acp=0` forces individual surfaces (headless, acp, ink, opentui, agent-core, speculation, hosted). A bare `1`/`0` is only recognized as the whole value, not inside a list; surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.",
-          "type": "boolean"
-        },
-        "eventBusAgentLoop": {
-          "description": "Run the shared agent loop on the event-bus architecture. Applies to the surfaces that run on the shared agent loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents by default; other surfaces keep their current loop internals. When unset, headless sessions, the Ink TUI and subagents run on the kernel, and the other surfaces on the shared loop use its procedural path. `true` selects the kernel, and `false` selects the procedural path, including for those three. The QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP environment variable overrides this setting: `1` enables it, `0` disables it, and a comma-separated list such as `headless=0` forces individual surfaces (headless, acp, ink, opentui, agent-core; `speculation` is reserved). Only those wired surfaces take effect today; a bare `1`/`0` is only recognized as the whole value, not inside a list, and surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.",
-          "type": "boolean"
+        "streamingToolDispatch": {
+          "description": "Start eligible local read-only tools (read_file, grep_search, glob, list_directory) on the event-bus kernel as soon as OpenAI Responses marks each call complete (response.output_item.done), instead of waiting for the full model stream to end. Stays off when tool lifecycle hooks, Mod tool hooks, managed remote execution, or finite headless tool budgets are active. Can be overridden via QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 or =0. A project `.env` or `settings.env` cannot set it.",
+          "type": "boolean",
+          "default": false
         },
         "modelAvailabilityTracking": {
           "description": "Remember model health across requests within a session (experimental). When a fallback model exhausts its retries on a capacity error (429/503/529), the model fallback chain skips it for the rest of the turn instead of re-trying it on every request, and re-probes it once on the next turn; an explicit retry also re-probes skipped models. The primary model is still attempted on every request. Permanent quota exhaustion still fails fast and is not treated as a transient capacity skip. When disabled, the fallback chain behaves exactly as before.",
@@ -4951,6 +5703,53 @@
           "default": 15,
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "cleanArchived": {
+          "description": "When true and `worktree.maxRetained` is 0, retention sweeps still evict eligible archived session worktrees. Pinned, cron-bound, and sessions owning an open non-review PR stay protected. Active session worktrees remain untouched while `worktree.maxRetained` is 0. Has no effect when `worktree.maxRetained` is greater than 0, where archived worktrees are already reclaimed.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "autofixPr": {
+      "description": "Operator defaults for /autofix-pr watch loops, read from user-level settings.json only (never a PR repository checkout): default round instructions, first-round proactive self-audit, configurable push budget, context-compression threshold, and trusted bot report markers.",
+      "type": "object",
+      "properties": {
+        "defaultInstructions": {
+          "description": "Default round instructions applied when scheduling an /autofix-pr watch without explicit instructions.",
+          "type": "string",
+          "default": ""
+        },
+        "auditOnStart": {
+          "description": "When true, a fresh first round with no external CI failures or review comments emits proactiveAuditDue.",
+          "type": "boolean",
+          "default": false
+        },
+        "maxPushes": {
+          "description": "Maximum fix pushes an /autofix-pr watch may make (default 20, bounded 1..100).",
+          "type": "integer",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 100
+        },
+        "autoCompressBeforeRound": {
+          "description": "Automatically compress session context before starting a new PR autofix round when the session is idle and context usage reaches autofixPr.autoCompressContextRatio (hot-reloaded without restarting the daemon).",
+          "type": "boolean",
+          "default": false
+        },
+        "autoCompressContextRatio": {
+          "description": "Context usage ratio threshold at which round-begin recommends running /compress (default 0.65, bounded 0.2..0.95).",
+          "type": "number",
+          "default": 0.65,
+          "minimum": 0.2,
+          "maximum": 0.95
+        },
+        "trustedBotReportMarkers": {
+          "description": "Additional trusted HTML comment markers for bot issue_comment reports (each 4..200 chars, up to 32 markers).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

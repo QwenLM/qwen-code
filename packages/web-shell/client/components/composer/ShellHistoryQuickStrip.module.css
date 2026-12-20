@@ -1,0 +1,75 @@
+.strip {
+  min-width: 0;
+  padding: 2px 0 6px;
+}
+
+.scroller {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.scroller::-webkit-scrollbar {
+  display: none;
+}
+
+.item {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  min-height: 28px;
+  padding: 2px 9px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.item:hover,
+.item:focus-visible {
+  border-color: color-mix(in srgb, var(--foreground) 24%, var(--border));
+  background: var(--accent);
+  outline: none;
+}
+
+.prefix {
+  flex: 0 0 auto;
+  color: var(--chat-editor-accent-color, var(--primary));
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:global([data-web-shell-mobile-composer]) .item {
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.38462;
+}
+
+@media (pointer: coarse) {
+  .item {
+    min-height: 44px;
+    padding: 6px 12px;
+  }
+}

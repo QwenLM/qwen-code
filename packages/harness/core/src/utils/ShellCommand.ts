@@ -98,7 +98,7 @@ export type ShellCommand = {
    */
   result: Promise<ExecResult>;
   /** Kill the process tree. */
-  kill: () => Promise<void>;
+  kill: (reason?: string) => Promise<void>;
   /** Current state of the command. */
   status: 'running' | 'backgrounded' | 'completed' | 'killed';
   /** Whether the deadline initiated termination. */
@@ -142,6 +142,11 @@ class StreamWrapper {
   }
 }
 
+type TerminateShell = (
+  onLeaderSignaled: () => void,
+  userStopLeaderExited?: () => boolean,
+) => Promise<void>;
+
 /**
  * Implementation of the ShellCommand interface.
  */
@@ -165,7 +170,7 @@ class ShellCommandImpl implements ShellCommand {
   #resultReject!: (error: unknown) => void;
   #isExited = false;
   #killPromise: Promise<void> | undefined;
-  #terminationError: unknown;
+  #terminationError?: { cause: unknown; exitedBeforeSignal: boolean };
   #killRequested = false;
   #timeoutAttempted = false;
   #outputLimitAttempted = false;
@@ -183,7 +188,7 @@ class ShellCommandImpl implements ShellCommand {
     shouldAutoBackground: boolean = false,
     taskOutput?: TaskOutput,
     private readonly shellType: ShellType = 'bash',
-    private readonly terminate?: () => Promise<void>,
+    private readonly terminate?: TerminateShell,
   ) {
     this.#childProcess = childProcess;
     this.pid = childProcess.pid;
@@ -300,17 +305,17 @@ class ShellCommandImpl implements ShellCommand {
     return true;
   }
 
-  kill(): Promise<void> {
-    return this.#startKill(true);
+  kill(reason?: string): Promise<void> {
+    return this.#startKill(reason === 'user_shell_stop' ? reason : 'kill');
   }
 
-  #startKill(markKilled: boolean): Promise<void> {
+  #startKill(reason: 'kill' | 'user_shell_stop' | 'timeout'): Promise<void> {
     if (this.#killPromise) {
       return this.#killPromise;
     }
-    if (this.#isExited && this.#terminationError !== undefined) {
+    if (this.#terminationError && this.#hasLeaderExited()) {
       // The original leader is gone; do not retry against a possibly reused PID.
-      return Promise.reject(this.#terminationError);
+      return Promise.reject(this.#terminationError.cause);
     }
     if (this.#status === 'completed') {
       return Promise.resolve();
@@ -321,17 +326,30 @@ class ShellCommandImpl implements ShellCommand {
     );
     this.#killRequested = true;
     const previousStatus = this.#status;
-    if (markKilled) this.#status = 'killed';
+    const markSignaled = () => {
+      if (reason !== 'timeout') this.#status = 'killed';
+    };
+    // A background shell may finish while its process tree is being enumerated.
+    if (reason === 'kill') markSignaled();
     this.#terminationError = undefined;
-    this.#killPromise = this.#doKill().catch((error: unknown) => {
+    this.#killPromise = this.#doKill(
+      markSignaled,
+      reason === 'user_shell_stop' ? () => this.#hasLeaderExited() : undefined,
+    ).catch((error: unknown) => {
       // A rejected attempt is not a terminal state. Keep the command owned
       // and allow TaskStop or shutdown to retry, without reviving an exited PID.
+      // A failed cleanup is still reported to the stop caller. A shell that
+      // exited before this user stop signaled it retains its own exit result.
+      const exitedBeforeSignal =
+        reason === 'user_shell_stop' &&
+        this.#hasLeaderExited() &&
+        this.#status !== 'killed';
       if (!this.#isExited) {
         this.#status = previousStatus;
         this.#killedForTimeout = false;
         this.#killedForOutputLimit = false;
       }
-      this.#terminationError = error;
+      this.#terminationError = { cause: error, exitedBeforeSignal };
       this.#killPromise = undefined;
       runLogger.warn(
         `[ShellCommand] pid=${this.pid} termination failed: ${String(error)}`,
@@ -378,7 +396,7 @@ class ShellCommandImpl implements ShellCommand {
   #stopAtTimeout(retryIfRunning: boolean): void {
     this.#timeoutAttempted = true;
     this.#killedForTimeout = true;
-    void this.#startKill(false).catch(() => {
+    void this.#startKill('timeout').catch(() => {
       if (!retryIfRunning || this.#hasLeaderExited()) return;
 
       this.#timeoutId = setTimeout(() => {
@@ -410,9 +428,12 @@ class ShellCommandImpl implements ShellCommand {
     );
   }
 
-  async #doKill(): Promise<void> {
+  async #doKill(
+    onLeaderSignaled: () => void,
+    userStopLeaderExited?: () => boolean,
+  ): Promise<void> {
     if (this.terminate) {
-      await this.terminate();
+      await this.terminate(onLeaderSignaled, userStopLeaderExited);
       return;
     }
     const pid = this.#childProcess.pid;
@@ -430,6 +451,7 @@ class ShellCommandImpl implements ShellCommand {
           pid,
           escalate: true,
           isLeaderExited: rootExited,
+          onLeaderSignaled,
         });
         runLogger.debug(
           `[ShellCommand] pid=${pid} termination succeeded, attempt=${attempt}/${maxAttempts}, elapsedMs=${Date.now() - startedAt}`,
@@ -573,7 +595,8 @@ class ShellCommandImpl implements ShellCommand {
           }
         : {}),
       ...(signalNumber ? { signal: signalNumber } : {}),
-      interrupted: this.#status === 'killed' || this.#abortSignal.aborted,
+      interrupted: this.#status === 'killed' ||
+        (this.#backgroundTaskId === undefined && this.#abortSignal.aborted),
       timedOut: this.#killedForTimeout,
       ...(this.#killedForTimeout ? { timeoutMs: this.#timeout } : {}),
       outputLimitExceeded: this.#killedForOutputLimit,
@@ -599,16 +622,21 @@ class ShellCommandImpl implements ShellCommand {
       });
     };
 
+    const settleResult = () => {
+      if (this.#terminationError && !this.#terminationError.exitedBeforeSignal) {
+        this.#resultReject(buildTerminationError(this.#terminationError.cause));
+      } else {
+        this.#resultResolve({
+          ...result,
+          // Windows taskkill may confirm delivery after the child exit event.
+          interrupted: result.interrupted || this.#status === 'killed',
+        });
+      }
+    };
     if (this.#killPromise) {
-      void this.#killPromise.then(
-        () => this.#resultResolve(result),
-        (error: unknown) =>
-          this.#resultReject(buildTerminationError(error)),
-      );
-    } else if (this.#terminationError !== undefined) {
-      this.#resultReject(buildTerminationError(this.#terminationError));
+      void this.#killPromise.then(settleResult, settleResult);
     } else {
-      this.#resultResolve(result);
+      settleResult();
     }
   }
 }
@@ -628,7 +656,7 @@ export function wrapSpawn(
   shouldAutoBackground?: boolean,
   taskOutput?: TaskOutput,
   shellType: ShellType = 'bash',
-  terminate?: () => Promise<void>,
+  terminate?: TerminateShell,
 ): ShellCommand {
   return new ShellCommandImpl(
     childProcess,

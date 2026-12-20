@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -43,6 +44,7 @@ import {
   createExtensionProvider,
   createFileProvider,
   createMcpResourcesProvider,
+  createSessionProvider,
   escapeAtReferenceText,
   EXTENSIONS_PROVIDER_ID,
   FILE_PROVIDER_ID,
@@ -83,6 +85,7 @@ import menuStyles from './AddMenu.module.css';
 export interface AddMenuProps {
   disabled?: boolean;
   availabilityKey: string;
+  workspaceClient?: object;
   addFileAvailable: boolean;
   uploadAvailable: boolean;
   onAddFiles: (files: File[], destination: 'attach' | 'upload') => void;
@@ -102,6 +105,7 @@ export interface AddMenuProps {
   plan?: AddMenuPlanControl;
   workflow?: WorkflowModeControlOptions;
   btw?: { onSelect: () => void; disabledReason?: string };
+  onHistory?: () => void;
   mobileActions?: {
     commands: readonly CommandInfo[];
     categoryOrder?: CommandDisplayCategoryOrder;
@@ -109,6 +113,8 @@ export interface AddMenuProps {
     onToggleShell: () => void;
     shellMode: boolean;
     onLiveVoice?: () => void;
+    /** Runs synchronously inside the tap gesture before the drawer closes. */
+    onPrepareLiveVoice?: () => void;
   };
   commandsOnly?: boolean;
   simpleMode?: boolean;
@@ -125,6 +131,7 @@ export interface AddMenuPlanControl {
 type MobilePage =
   | 'root'
   | 'files'
+  | 'sessions'
   | 'extensions'
   | 'mcp'
   | 'skills'
@@ -371,6 +378,7 @@ function SearchableProviderSubmenu({
 export function AddMenu({
   disabled,
   availabilityKey,
+  workspaceClient,
   addFileAvailable,
   uploadAvailable,
   onAddFiles,
@@ -386,6 +394,7 @@ export function AddMenu({
   plan,
   workflow,
   btw,
+  onHistory,
   mobileActions,
   commandsOnly = false,
   simpleMode = false,
@@ -398,14 +407,20 @@ export function AddMenu({
     ? getWorkflowModeControlState(workflow, language)
     : null;
   const [open, setOpen] = useState(false);
+  const [skillsSubmenuOpen, setSkillsSubmenuOpen] = useState(false);
   const [page, setPage] = useState<MobilePage>('root');
   const [commandQuery, setCommandQuery] = useState('');
   const [referenceSearchAutoFocus, setReferenceSearchAutoFocus] =
     useState(false);
+  const [mobileScrollEl, setMobileScrollEl] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const [mobileScrollHasMore, setMobileScrollHasMore] = useState(false);
   const [fileInputGeneration, setFileInputGeneration] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const filePickerPendingRef = useRef(false);
   const availabilityKeyRef = useRef(availabilityKey);
+  const workspaceClientRef = useRef(workspaceClient);
   const fileDestinationRef = useRef<'attach' | 'upload'>('attach');
   const pendingCloseActionRef = useRef<(() => void) | null>(null);
   const cacheRef = useRef<BuiltinProviderCache>(createBuiltinProviderCache());
@@ -423,8 +438,14 @@ export function AddMenu({
   }, [fileInputGeneration, onFilePickerCancel]);
 
   useEffect(() => {
-    if (availabilityKeyRef.current === availabilityKey) return;
+    if (
+      availabilityKeyRef.current === availabilityKey &&
+      workspaceClientRef.current === workspaceClient
+    ) {
+      return;
+    }
     availabilityKeyRef.current = availabilityKey;
+    workspaceClientRef.current = workspaceClient;
     const restoreFocus = open || filePickerPendingRef.current;
     filePickerPendingRef.current = false;
     cacheRef.current = createBuiltinProviderCache();
@@ -434,7 +455,7 @@ export function AddMenu({
     setReferenceSearchAutoFocus(false);
     setFileInputGeneration((generation) => generation + 1);
     if (restoreFocus) onFilePickerCancel();
-  }, [availabilityKey, onFilePickerCancel, open]);
+  }, [availabilityKey, workspaceClient, onFilePickerCancel, open]);
 
   // Availability is recomputed on every open so the menu reflects the
   // current workspace without subscribing to it.
@@ -442,6 +463,7 @@ export function AddMenu({
     const actions = open ? getWorkspaceActions() : undefined;
     return {
       referenceFile: Boolean(actions?.globWorkspace ?? actions?.listDirectory),
+      sessions: Boolean(actions?.listSessionReferences),
       extensions: Boolean(actions?.loadExtensionsStatus),
       mcp: Boolean(actions?.loadMcpStatus),
       skills: Boolean(onSkillsOpenChange) || skills.length > 0,
@@ -451,6 +473,7 @@ export function AddMenu({
     addFileAvailable ||
     uploadAvailable ||
     availability.referenceFile ||
+    (mobileActions !== undefined && availability.sessions) ||
     availability.extensions ||
     availability.mcp ||
     availability.skills;
@@ -471,6 +494,11 @@ export function AddMenu({
 
   const extensionsProvider = useMemo(
     () => createExtensionProvider(getWorkspaceActions, getCache, '', ''),
+    [getWorkspaceActions, getCache],
+  );
+
+  const sessionsProvider = useMemo(
+    () => createSessionProvider(getWorkspaceActions, getCache, '', ''),
     [getWorkspaceActions, getCache],
   );
 
@@ -504,17 +532,30 @@ export function AddMenu({
     };
   }, [getWorkspaceActions, getCache, t]);
 
+  const handleSkillsSubmenuOpenChange = (nextOpen: boolean) => {
+    setSkillsSubmenuOpen(nextOpen);
+    onSkillsOpenChange?.(nextOpen);
+  };
+
   useEffect(() => {
-    if (!open) onSkillsOpenChange?.(false);
+    if (!open) {
+      setSkillsSubmenuOpen(false);
+      onSkillsOpenChange?.(false);
+    }
     return () => onSkillsOpenChange?.(false);
   }, [open, onSkillsOpenChange]);
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
+      // A closed drawer no longer swallows pointer events, so the trigger can
+      // be tapped again during the exit animation — before onCloseAutoFocus
+      // has run the chosen action. Run it here instead of dropping it.
+      const pendingAction = pendingCloseActionRef.current;
       cacheRef.current = createBuiltinProviderCache();
       pendingCloseActionRef.current = null;
       setPage(commandsOnly ? 'commands' : 'root');
       setCommandQuery('');
+      pendingAction?.();
     }
     setOpen(nextOpen);
     onOpenChange?.(nextOpen);
@@ -600,6 +641,7 @@ export function AddMenu({
   const pageLabels: Record<MobilePage, string> = {
     root: t('composerAdd.trigger'),
     files: t('composerAdd.referenceFile.label'),
+    sessions: t('at.category.sessions'),
     extensions: t('composerAdd.extensions.label'),
     mcp: t('composerAdd.mcp.label'),
     skills: t('composerAdd.skills.label'),
@@ -607,12 +649,67 @@ export function AddMenu({
   };
   const pageDescriptions = {
     files: t('composerAdd.referenceFile.description'),
+    sessions: t('at.category.sessions.description'),
     extensions: t('composerAdd.extensions.description'),
     mcp: t('composerAdd.mcp.description'),
     skills: t('composerAdd.skills.description'),
   };
   const mobileRowClass =
     'h-auto min-h-11 w-full justify-start whitespace-normal text-start';
+  const mobileQuickTileClass = `${mobileRowClass} ${menuStyles.mobileQuickTile}`;
+
+  useLayoutEffect(() => {
+    if (mobileScrollEl) mobileScrollEl.scrollTop = 0;
+  }, [mobileScrollEl, page]);
+
+  useLayoutEffect(() => {
+    if (!mobileActions || !open || !mobileScrollEl) {
+      setMobileScrollHasMore(false);
+      return undefined;
+    }
+    const updateOverflow = () => {
+      const hasMore =
+        mobileScrollEl.scrollHeight -
+          mobileScrollEl.scrollTop -
+          mobileScrollEl.clientHeight >
+        2;
+      setMobileScrollHasMore((current) =>
+        current === hasMore ? current : hasMore,
+      );
+    };
+    updateOverflow();
+    mobileScrollEl.addEventListener('scroll', updateOverflow, {
+      passive: true,
+    });
+    const resizeObserver =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(updateOverflow);
+    resizeObserver?.observe(mobileScrollEl);
+    for (const child of Array.from(mobileScrollEl.children)) {
+      resizeObserver?.observe(child);
+    }
+    return () => {
+      mobileScrollEl.removeEventListener('scroll', updateOverflow);
+      resizeObserver?.disconnect();
+    };
+  }, [
+    mobileActions,
+    open,
+    mobileScrollEl,
+    page,
+    disabled,
+    simpleMode,
+    addFileAvailable,
+    uploadAvailable,
+    availability,
+    workflowControl,
+    plan,
+    btw,
+    mobileActions?.onLiveVoice,
+    skills.length,
+    matchingCommands.length,
+  ]);
 
   return (
     <>
@@ -677,353 +774,400 @@ export function AddMenu({
                 <XIcon />
               </Button>
             </div>
-            <div className="min-h-0 overflow-y-auto px-3" data-vaul-no-drag>
-              {page === 'root' && (
-                <div className="flex flex-col gap-1">
-                  {!disabled &&
-                    simpleMode &&
-                    !anyAvailable &&
-                    !workflowControl && (
-                      <div
-                        className="p-3 text-muted-foreground"
-                        data-testid="composer-add-menu-empty"
-                      >
-                        {t('composerAdd.emptyState')}
-                      </div>
-                    )}
-                  {!disabled && addFileAvailable && (
-                    <>
+            <div
+              className={menuStyles.mobileScrollFrame}
+              data-web-shell-mobile-add-menu-scroll-more={
+                mobileScrollHasMore ? 'true' : undefined
+              }
+            >
+              <div
+                ref={setMobileScrollEl}
+                className="min-h-0 overflow-y-auto px-3"
+                data-vaul-no-drag
+                data-web-shell-mobile-add-menu-scroll
+              >
+                {page === 'root' && (
+                  <div className="flex flex-col gap-1">
+                    {!disabled &&
+                      simpleMode &&
+                      !anyAvailable &&
+                      !workflowControl && (
+                        <div
+                          className="p-3 text-muted-foreground"
+                          data-testid="composer-add-menu-empty"
+                        >
+                          {t('composerAdd.emptyState')}
+                        </div>
+                      )}
+                    {!disabled && !simpleMode && mobileActions.onLiveVoice && (
                       <Button
                         variant="ghost"
+                        data-testid="composer-add-menu-live-voice"
                         className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                        onClick={() => pickMobileFiles('photos')}
-                      >
-                        <ActionContent
-                          icon={<ImageIcon />}
-                          label={t('composerMobile.photos')}
-                        />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                        onClick={() => pickMobileFiles('camera')}
-                      >
-                        <ActionContent
-                          icon={<CameraIcon />}
-                          label={t('composerMobile.camera')}
-                        />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                        onClick={() => pickMobileFiles('attach')}
-                      >
-                        <ActionContent
-                          icon={<PaperclipIcon />}
-                          label={t('composerMobile.files')}
-                        />
-                      </Button>
-                    </>
-                  )}
-                  {!disabled && uploadAvailable && (
-                    <Button
-                      variant="ghost"
-                      className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                      onClick={() => pickMobileFiles('upload')}
-                    >
-                      <ActionContent
-                        icon={<UploadIcon />}
-                        label={t('composer.dropChoice.upload')}
-                      />
-                    </Button>
-                  )}
-                  {(
-                    [
-                      ['files', availability.referenceFile, FileTextIcon],
-                      ['extensions', availability.extensions, BlocksIcon],
-                      ['mcp', availability.mcp, PlugIcon],
-                      [
-                        'skills',
-                        availability.skills && !mobileActions.shellMode,
-                        SparklesIcon,
-                      ],
-                    ] as const
-                  )
-                    .filter(([, available]) => !disabled && available)
-                    .map(([id, , Icon]) => (
-                      <Button
-                        key={id}
-                        data-testid={`composer-add-menu-${id === 'files' ? 'reference-file' : id}`}
-                        variant="ghost"
-                        className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                        aria-label={pageLabels[id]}
-                        aria-describedby={`${actionDescriptionId}-${id}`}
                         onClick={() => {
-                          setPage(id);
-                          if (id === 'skills') onSkillsOpenChange?.(true);
+                          mobileActions.onPrepareLiveVoice?.();
+                          closeAndRun(mobileActions.onLiveVoice!);
                         }}
                       >
                         <ActionContent
-                          icon={<Icon />}
-                          label={pageLabels[id]}
-                          description={pageDescriptions[id]}
-                          descriptionId={`${actionDescriptionId}-${id}`}
+                          icon={<AudioLinesIcon />}
+                          label={t('live.open')}
                         />
                       </Button>
-                    ))}
-                  {!disabled && !simpleMode && (
-                    <>
+                    )}
+                    {!disabled && (addFileAvailable || uploadAvailable) && (
                       <div
-                        className={`my-1 border-t ${menuStyles.mobileSeparator}`}
-                      />
-                      {!mobileActions.shellMode &&
-                        mobileActions.commands.length > 0 && (
+                        className={menuStyles.mobileQuickGrid}
+                        data-web-shell-mobile-add-menu-quick-grid
+                      >
+                        {addFileAvailable && (
+                          <>
+                            <Button
+                              variant="ghost"
+                              className={mobileQuickTileClass}
+                              onClick={() => pickMobileFiles('photos')}
+                            >
+                              <ActionContent
+                                icon={<ImageIcon />}
+                                label={t('composerMobile.photos')}
+                              />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              className={mobileQuickTileClass}
+                              onClick={() => pickMobileFiles('camera')}
+                            >
+                              <ActionContent
+                                icon={<CameraIcon />}
+                                label={t('composerMobile.camera')}
+                              />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              className={mobileQuickTileClass}
+                              onClick={() => pickMobileFiles('attach')}
+                            >
+                              <ActionContent
+                                icon={<PaperclipIcon />}
+                                label={t('composerMobile.files')}
+                              />
+                            </Button>
+                          </>
+                        )}
+                        {uploadAvailable && (
                           <Button
                             variant="ghost"
-                            className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                            onClick={() => setPage('commands')}
+                            className={mobileQuickTileClass}
+                            onClick={() => pickMobileFiles('upload')}
                           >
                             <ActionContent
-                              icon={<SlashIcon />}
-                              label={t('composerMobile.commands')}
+                              icon={<UploadIcon />}
+                              label={t('composer.dropChoice.upload')}
                             />
                           </Button>
                         )}
-                      <Button
-                        variant="ghost"
-                        className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                        onClick={() => closeAndRun(mobileActions.onHistory)}
-                      >
-                        <ActionContent
-                          icon={<HistoryIcon />}
-                          label={t('composerMobile.history')}
+                      </div>
+                    )}
+                    {(
+                      [
+                        ['files', availability.referenceFile, FileTextIcon],
+                        [
+                          'sessions',
+                          availability.sessions && !mobileActions.shellMode,
+                          HistoryIcon,
+                        ],
+                        ['extensions', availability.extensions, BlocksIcon],
+                        ['mcp', availability.mcp, PlugIcon],
+                        [
+                          'skills',
+                          availability.skills && !mobileActions.shellMode,
+                          SparklesIcon,
+                        ],
+                      ] as const
+                    )
+                      .filter(([, available]) => !disabled && available)
+                      .map(([id, , Icon]) => (
+                        <Button
+                          key={id}
+                          data-testid={`composer-add-menu-${id === 'files' ? 'reference-file' : id}`}
+                          variant="ghost"
+                          className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
+                          aria-label={pageLabels[id]}
+                          aria-describedby={`${actionDescriptionId}-${id}`}
+                          onClick={() => {
+                            setPage(id);
+                            if (id === 'skills') onSkillsOpenChange?.(true);
+                          }}
+                        >
+                          <ActionContent
+                            icon={<Icon />}
+                            label={pageLabels[id]}
+                            description={pageDescriptions[id]}
+                            descriptionId={`${actionDescriptionId}-${id}`}
+                          />
+                        </Button>
+                      ))}
+                    {!disabled && !simpleMode && (
+                      <>
+                        <div
+                          className={`my-1 border-t ${menuStyles.mobileSeparator}`}
                         />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                        onClick={() => closeAndRun(mobileActions.onToggleShell)}
-                      >
-                        <ActionContent
-                          icon={<TerminalIcon />}
-                          label={t(
-                            mobileActions.shellMode
-                              ? 'quickActions.exitShellMode'
-                              : 'quickActions.shellMode',
+                        {!mobileActions.shellMode &&
+                          mobileActions.commands.length > 0 && (
+                            <Button
+                              variant="ghost"
+                              className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
+                              onClick={() => setPage('commands')}
+                            >
+                              <ActionContent
+                                icon={<SlashIcon />}
+                                label={t('composerMobile.commands')}
+                              />
+                            </Button>
                           )}
-                        />
-                      </Button>
-                      {mobileActions.onLiveVoice && (
+                        <Button
+                          variant="ghost"
+                          className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
+                          onClick={() => closeAndRun(mobileActions.onHistory)}
+                        >
+                          <ActionContent
+                            icon={<HistoryIcon />}
+                            label={t('composerMobile.history')}
+                          />
+                        </Button>
                         <Button
                           variant="ghost"
                           className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
                           onClick={() =>
-                            closeAndRun(mobileActions.onLiveVoice!)
+                            closeAndRun(mobileActions.onToggleShell)
                           }
                         >
                           <ActionContent
-                            icon={<AudioLinesIcon />}
-                            label={t('live.open')}
+                            icon={<TerminalIcon />}
+                            label={t(
+                              mobileActions.shellMode
+                                ? 'quickActions.exitShellMode'
+                                : 'quickActions.shellMode',
+                            )}
                           />
                         </Button>
-                      )}
-                    </>
-                  )}
-                  {!disabled && btw && !simpleMode && (
-                    <Button
-                      variant="ghost"
-                      className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                      disabled={Boolean(btw.disabledReason)}
-                      data-testid="composer-add-menu-btw"
-                      onClick={() => closeAndRun(btw.onSelect)}
-                    >
-                      <span className={menuStyles.iconTile} aria-hidden="true">
-                        <MessageCircleQuestionIcon />
-                      </span>
-                      <span className={menuStyles.actionText}>
-                        <span className={menuStyles.actionLabel}>
-                          {t('composerAdd.btw.label')}
-                        </span>
-                        <span className={menuStyles.description}>
-                          {btw.disabledReason ??
-                            t('composerAdd.btw.description')}
-                        </span>
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        /btw
-                      </span>
-                    </Button>
-                  )}
-                  {!disabled && plan && !simpleMode && (
-                    <Button
-                      variant="ghost"
-                      className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                      aria-label={t('composerAdd.plan.label')}
-                      aria-describedby={`${actionDescriptionId}-plan${plan.disabled ? '-busy' : ''}`}
-                      aria-pressed={plan.checked}
-                      disabled={plan.disabled}
-                      data-testid="composer-add-menu-plan"
-                      onClick={() => closeAndRun(plan.onToggle)}
-                    >
-                      <ActionContent
-                        icon={<ModeIcon mode="plan" />}
-                        label={t('composerAdd.plan.label')}
-                        description={t('composerAdd.plan.description')}
-                        descriptionId={`${actionDescriptionId}-plan`}
-                      />
-                      {plan.disabled && (
+                      </>
+                    )}
+                    {!disabled && btw && !simpleMode && (
+                      <Button
+                        variant="ghost"
+                        className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
+                        disabled={Boolean(btw.disabledReason)}
+                        data-testid="composer-add-menu-btw"
+                        onClick={() => closeAndRun(btw.onSelect)}
+                      >
                         <span
-                          id={`${actionDescriptionId}-plan-busy`}
-                          className="text-xs text-muted-foreground"
+                          className={menuStyles.iconTile}
+                          aria-hidden="true"
                         >
-                          {t('composerAdd.plan.busy')}
+                          <MessageCircleQuestionIcon />
                         </span>
-                      )}
-                      <PlanIndicator checked={plan.checked} />
-                    </Button>
-                  )}
-                  {workflowControl && (
-                    <Button
-                      variant="ghost"
-                      className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
-                      aria-label={workflowControl.messages.label}
-                      aria-describedby={workflowDescriptionId}
-                      title={workflowControl.description}
-                      aria-pressed={Boolean(workflowControl.mode?.requested)}
-                      aria-busy={workflowControl.pending || undefined}
-                      disabled={workflowControl.disabled}
-                      data-testid="composer-add-menu-workflow"
-                      data-workflow-state={workflowControl.status}
-                      onClick={() =>
-                        closeAndRun(() =>
-                          workflow?.onWorkflowModeChange?.(
-                            !workflowControl.mode?.requested,
-                          ),
-                        )
-                      }
-                    >
-                      <span className={menuStyles.iconTile} aria-hidden="true">
-                        <GitBranchIcon />
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-start">
-                        <span className={menuStyles.actionLabel}>
-                          Workflow{workflowControl.mode?.requested ? ' ✓' : ''}
+                        <span className={menuStyles.actionText}>
+                          <span className={menuStyles.actionLabel}>
+                            {t('composerAdd.btw.label')}
+                          </span>
+                          <span className={menuStyles.description}>
+                            {btw.disabledReason ??
+                              t('composerAdd.btw.description')}
+                          </span>
                         </span>
-                        <span id={workflowDescriptionId} className="sr-only">
-                          {workflowControl.description}
-                        </span>
-                      </span>
-                    </Button>
-                  )}
-                </div>
-              )}
-              {(page === 'files' ||
-                page === 'extensions' ||
-                page === 'mcp') && (
-                <SearchableProviderSubmenu
-                  key={page}
-                  mobile
-                  provider={
-                    page === 'files'
-                      ? referenceFileProvider
-                      : page === 'extensions'
-                        ? extensionsProvider
-                        : mcpProvider
-                  }
-                  onInsertReference={insertReference}
-                  allowDirectories={page === 'files'}
-                  placeholder={
-                    page === 'files'
-                      ? t('composerAdd.referenceFile.searchPlaceholder')
-                      : undefined
-                  }
-                  emptyMessage={
-                    page === 'extensions'
-                      ? t('composerAdd.extensions.empty')
-                      : page === 'mcp'
-                        ? t('composerAdd.mcp.empty')
-                        : undefined
-                  }
-                  testIdPrefix={`composer-add-menu-${page === 'files' ? 'reference-file' : page}`}
-                />
-              )}
-              {page === 'skills' && !mobileActions.shellMode && (
-                <>
-                  {(skillsLoading ||
-                    skillsLoadError ||
-                    (skillsLoaded && skills.length === 0)) && (
-                    <div role="status" className="p-3 text-muted-foreground">
-                      {t(
-                        skillsLoading
-                          ? 'skills.loading'
-                          : skillsLoadError
-                            ? 'composerAdd.loadError'
-                            : 'composerAdd.noResults',
-                      )}
-                    </div>
-                  )}
-                  {skills.map((skill) => (
-                    <Button
-                      key={skill.name}
-                      data-testid="composer-add-menu-skills-item"
-                      variant="ghost"
-                      className={mobileRowClass}
-                      onClick={() => prependSkill(`/${skill.name}`)}
-                    >
-                      <span className="flex min-w-0 flex-col">
-                        <span>/{skill.name}</span>
                         <span className="text-xs text-muted-foreground">
-                          {skill.description}
+                          /btw
                         </span>
-                      </span>
-                    </Button>
-                  ))}
-                </>
-              )}
-              {page === 'commands' && (
-                <div className="flex min-h-0 flex-col">
-                  <input
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    enterKeyHint="search"
-                    className="sticky top-0 z-10 shrink-0 mb-2 h-11 w-full rounded-md border bg-background px-3 text-base"
-                    value={commandQuery}
-                    aria-label={t('composerMobile.searchCommands')}
-                    placeholder={t('composerMobile.searchCommands')}
-                    onChange={(event) => setCommandQuery(event.target.value)}
+                      </Button>
+                    )}
+                    {!disabled && plan && !simpleMode && (
+                      <Button
+                        variant="ghost"
+                        className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
+                        aria-label={t('composerAdd.plan.label')}
+                        aria-describedby={`${actionDescriptionId}-plan${plan.disabled ? '-busy' : ''}`}
+                        aria-pressed={plan.checked}
+                        disabled={plan.disabled}
+                        data-testid="composer-add-menu-plan"
+                        onClick={() => closeAndRun(plan.onToggle)}
+                      >
+                        <ActionContent
+                          icon={<ModeIcon mode="plan" />}
+                          label={t('composerAdd.plan.label')}
+                          description={t('composerAdd.plan.description')}
+                          descriptionId={`${actionDescriptionId}-plan`}
+                        />
+                        {plan.disabled && (
+                          <span
+                            id={`${actionDescriptionId}-plan-busy`}
+                            className="text-xs text-muted-foreground"
+                          >
+                            {t('composerAdd.plan.busy')}
+                          </span>
+                        )}
+                        <PlanIndicator checked={plan.checked} />
+                      </Button>
+                    )}
+                    {workflowControl && (
+                      <Button
+                        variant="ghost"
+                        className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
+                        aria-label={workflowControl.messages.label}
+                        aria-describedby={workflowDescriptionId}
+                        title={workflowControl.description}
+                        aria-pressed={Boolean(workflowControl.mode?.requested)}
+                        aria-busy={workflowControl.pending || undefined}
+                        disabled={workflowControl.disabled}
+                        data-testid="composer-add-menu-workflow"
+                        data-workflow-state={workflowControl.status}
+                        onClick={() =>
+                          closeAndRun(() =>
+                            workflow?.onWorkflowModeChange?.(
+                              !workflowControl.mode?.requested,
+                            ),
+                          )
+                        }
+                      >
+                        <span
+                          className={menuStyles.iconTile}
+                          aria-hidden="true"
+                        >
+                          <GitBranchIcon />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-start">
+                          <span className={menuStyles.actionLabel}>
+                            {t('workflow.title')}
+                            {workflowControl.mode?.requested ? ' ✓' : ''}
+                          </span>
+                          <span id={workflowDescriptionId} className="sr-only">
+                            {workflowControl.description}
+                          </span>
+                        </span>
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {(page === 'files' ||
+                  page === 'sessions' ||
+                  page === 'extensions' ||
+                  page === 'mcp') && (
+                  <SearchableProviderSubmenu
+                    key={page}
+                    mobile
+                    provider={
+                      page === 'files'
+                        ? referenceFileProvider
+                        : page === 'sessions'
+                          ? sessionsProvider
+                          : page === 'extensions'
+                            ? extensionsProvider
+                            : mcpProvider
+                    }
+                    onInsertReference={insertReference}
+                    allowDirectories={page === 'files'}
+                    placeholder={
+                      page === 'files'
+                        ? t('composerAdd.referenceFile.searchPlaceholder')
+                        : page === 'sessions'
+                          ? t('sidebar.searchPlaceholder')
+                          : undefined
+                    }
+                    emptyMessage={
+                      page === 'extensions'
+                        ? t('composerAdd.extensions.empty')
+                        : page === 'mcp'
+                          ? t('composerAdd.mcp.empty')
+                          : undefined
+                    }
+                    testIdPrefix={`composer-add-menu-${page === 'files' ? 'reference-file' : page}`}
                   />
-                  {matchingCommands.length === 0 && (
-                    <div role="status" className="p-3 text-muted-foreground">
-                      {t('composerAdd.noResults')}
-                    </div>
-                  )}
-                  {matchingCommands.map((command) => (
-                    <Button
-                      key={command.id}
-                      variant="ghost"
-                      className={mobileRowClass}
-                      onClick={() => prependSkill(command.apply.trimEnd())}
-                    >
-                      <span className="flex min-w-0 flex-col">
-                        <span>{command.label}</span>
-                        {command.argumentHint && (
-                          <span className="text-xs text-muted-foreground">
-                            {command.argumentHint}
-                          </span>
+                )}
+                {page === 'skills' && !mobileActions.shellMode && (
+                  <>
+                    {(skillsLoading ||
+                      skillsLoadError ||
+                      (skillsLoaded && skills.length === 0)) && (
+                      <div role="status" className="p-3 text-muted-foreground">
+                        {t(
+                          skillsLoading
+                            ? 'skills.loading'
+                            : skillsLoadError
+                              ? 'composerAdd.loadError'
+                              : 'composerAdd.noResults',
                         )}
-                        {command.section && (
+                      </div>
+                    )}
+                    {skills.map((skill) => (
+                      <Button
+                        key={skill.name}
+                        data-testid="composer-add-menu-skills-item"
+                        variant="ghost"
+                        className={mobileRowClass}
+                        onClick={() => prependSkill(`/${skill.name}`)}
+                      >
+                        <span className="flex min-w-0 flex-col">
+                          <span>/{skill.name}</span>
                           <span className="text-xs text-muted-foreground">
-                            {command.section}
+                            {skill.description}
                           </span>
-                        )}
-                        <span className="text-xs text-muted-foreground">
-                          {command.detail}
                         </span>
-                      </span>
-                    </Button>
-                  ))}
-                </div>
+                      </Button>
+                    ))}
+                  </>
+                )}
+                {page === 'commands' && (
+                  <div className="flex min-h-0 flex-col">
+                    <input
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      enterKeyHint="search"
+                      className="sticky top-0 z-10 shrink-0 mb-2 h-11 w-full rounded-md border bg-background px-3 text-base"
+                      value={commandQuery}
+                      aria-label={t('composerMobile.searchCommands')}
+                      placeholder={t('composerMobile.searchCommands')}
+                      onChange={(event) => setCommandQuery(event.target.value)}
+                    />
+                    {matchingCommands.length === 0 && (
+                      <div role="status" className="p-3 text-muted-foreground">
+                        {t('composerAdd.noResults')}
+                      </div>
+                    )}
+                    {matchingCommands.map((command) => (
+                      <Button
+                        key={command.id}
+                        variant="ghost"
+                        className={mobileRowClass}
+                        onClick={() => prependSkill(command.apply.trimEnd())}
+                      >
+                        <span className="flex min-w-0 flex-col">
+                          <span>{command.label}</span>
+                          {command.argumentHint && (
+                            <span className="text-xs text-muted-foreground">
+                              {command.argumentHint}
+                            </span>
+                          )}
+                          {command.section && (
+                            <span className="text-xs text-muted-foreground">
+                              {command.section}
+                            </span>
+                          )}
+                          <span className="text-xs text-muted-foreground">
+                            {command.detail}
+                          </span>
+                        </span>
+                      </Button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {mobileScrollHasMore && (
+                <div
+                  aria-hidden="true"
+                  className={menuStyles.mobileScrollFade}
+                  data-web-shell-mobile-add-menu-scroll-fade
+                />
               )}
             </div>
           </DrawerContent>
@@ -1050,6 +1194,12 @@ export function AddMenu({
             sideOffset={6}
             className="w-[320px] max-w-[calc(100vw-1rem)] p-[6px]"
             onClick={(event) => event.stopPropagation()}
+            onFocusOutside={(event) => {
+              // Preparing the Skills session moves focus to the composer.
+              // Keep the menu the user is waiting on open until the catalog
+              // arrives; Escape and pointer interaction still close it.
+              if (skillsSubmenuOpen && skillsLoading) event.preventDefault();
+            }}
             onCloseAutoFocus={(event) => {
               const pendingCloseAction = pendingCloseActionRef.current;
               pendingCloseActionRef.current = null;
@@ -1061,6 +1211,7 @@ export function AddMenu({
           >
             {disabled ? null : !anyAvailable ? (
               (simpleMode || !btw) &&
+              !onHistory &&
               !workflowControl && (
                 <DropdownMenuLabel data-testid="composer-add-menu-empty">
                   {t('composerAdd.emptyState')}
@@ -1210,7 +1361,10 @@ export function AddMenu({
                     />
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
-                <DropdownMenuSub onOpenChange={onSkillsOpenChange}>
+                <DropdownMenuSub
+                  open={skillsSubmenuOpen}
+                  onOpenChange={handleSkillsSubmenuOpenChange}
+                >
                   <DropdownMenuSubTrigger
                     className={ACTION_ROW_CLASS}
                     aria-label={pageLabels.skills}
@@ -1297,6 +1451,28 @@ export function AddMenu({
                 </DropdownMenuItem>
               </>
             ) : null}
+            {!disabled && onHistory ? (
+              <>
+                {(anyAvailable || (!simpleMode && Boolean(btw))) && (
+                  <DropdownMenuSeparator className={menuStyles.separator} />
+                )}
+                <DropdownMenuItem
+                  className={ACTION_ROW_CLASS}
+                  data-testid="composer-add-menu-history"
+                  onSelect={() => closeAndRun(onHistory)}
+                >
+                  <span className={menuStyles.iconTile} aria-hidden="true">
+                    <HistoryIcon />
+                  </span>
+                  <span className={menuStyles.actionText}>
+                    <span className={menuStyles.actionLabel}>
+                      {t('composerMobile.history')}
+                    </span>
+                  </span>
+                  <span className="text-xs text-muted-foreground">Ctrl+R</span>
+                </DropdownMenuItem>
+              </>
+            ) : null}
             {!disabled && plan && !simpleMode ? (
               <>
                 <DropdownMenuSeparator className={menuStyles.separator} />
@@ -1348,7 +1524,7 @@ export function AddMenu({
                     <GitBranchIcon />
                   </span>
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate">Workflow</span>
+                    <span className="truncate">{t('workflow.title')}</span>
                     <span
                       className="hidden truncate text-xs text-muted-foreground sm:block"
                       aria-hidden="true"

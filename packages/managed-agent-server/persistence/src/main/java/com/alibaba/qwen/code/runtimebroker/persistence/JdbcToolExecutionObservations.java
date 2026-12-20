@@ -9,7 +9,7 @@ import java.time.Instant;
 import java.util.Map;
 
 import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.selectByExecutionId;
-import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.updateExecution;
+import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.updateExecutionIfVersion;
 
 final class JdbcToolExecutionObservations {
     private JdbcToolExecutionObservations() { }
@@ -21,7 +21,7 @@ final class JdbcToolExecutionObservations {
                 dataSource,
                 connection -> {
                     ToolExecutionRecord current =
-                            selectByExecutionId(connection, expected.getExecutionCallId(), true);
+                            selectByExecutionId(connection, expected.getExecutionCallId(), false);
                     if (current == null
                             || !current.sameIdentity(expected)
                             || !current.sameAuthorization(expected)
@@ -32,8 +32,8 @@ final class JdbcToolExecutionObservations {
                     ToolExecutionRecord updated =
                             current.withMeasurements(metadata)
                                     .withVersion(current.getVersion() + 1);
-                    updateExecution(connection, updated);
-                    return updated;
+                    return updateExecutionIfVersion(connection, updated, expected.getVersion())
+                            ? updated : null;
                 });
     }
 
@@ -47,7 +47,7 @@ final class JdbcToolExecutionObservations {
                 dataSource,
                 connection -> {
                     ToolExecutionRecord current =
-                            selectByExecutionId(connection, expected.getExecutionCallId(), true);
+                            selectByExecutionId(connection, expected.getExecutionCallId(), false);
                     if (current == null
                             || !current.sameIdentity(expected)
                             || current.getVersion() != expected.getVersion()
@@ -59,8 +59,8 @@ final class JdbcToolExecutionObservations {
                     ToolExecutionRecord resolved =
                             current.resolveUnsettled(resolutionResult, resolutionTime)
                                     .withVersion(current.getVersion() + 1);
-                    updateExecution(connection, resolved);
-                    return resolved;
+                    return updateExecutionIfVersion(connection, resolved, expected.getVersion())
+                            ? resolved : null;
                 });
     }
 }

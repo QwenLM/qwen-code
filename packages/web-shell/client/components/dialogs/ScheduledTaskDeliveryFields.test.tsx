@@ -92,8 +92,9 @@ describe('ScheduledTaskDeliveryFields configured destinations', () => {
       root.render(
         <I18nProvider language={language}>
           <ScheduledTaskDeliveryFields
-            delivery={delivery}
-            onChange={onChange}
+            deliveries={delivery ? [delivery] : []}
+            onChange={([next]) => onChange(next ?? null)}
+            multiple={false}
             available
             observedContactsAvailable
             workspaceId="secondary"

@@ -16,10 +16,15 @@ const LTR_CODE_SURFACES: Array<[string, string]> = [
   ['./messages/UserShellMessage.module.css', '.command'],
   ['./messages/PlanExecutionView.module.css', '.dagCanvas'],
   ['./messages/tools/DiffView.module.css', '.line'],
-  ['./messages/TasksStatusMessage.module.css', '.shellOutput'],
-  ['./messages/TasksStatusMessage.module.css', '.monitorCommand'],
+  ['./tasks/tasks-detail.module.css', '.outputPre'],
+  ['./tasks/tasks-detail.module.css', '.commandBlock'],
+  ['./tasks/tasks-detail.module.css', '.childCommand'],
+  ['./tasks/tasks-detail.module.css', '.eventLine'],
   ['./messages/ToolApproval.module.css', '.codeBlock'],
   ['./dialogs/GitDiffDialog.module.css', '.diffLine'],
+  ['./dialogs/DaemonStatusDialog.module.css', '.slowRoutesRoute'],
+  ['./dialogs/DaemonStatusDialog.module.css', '.diskMountPath'],
+  ['./dialogs/worktree-cleanup/WorktreeCleanup.module.css', '.previewItemPath'],
   [
     './artifacts/ArtifactPanel.module.css',
     '.codeMirrorDiff :global(.cm-editor)',
@@ -37,7 +42,8 @@ const LTR_CODE_SURFACES: Array<[string, string]> = [
 // identifying the render, and how many such renders must carry the pin — so
 // pinning a localized sibling fails here too.
 const LTR_MACHINE_RENDERS: Array<[string, string, string, number]> = [
-  ['./messages/TasksStatusMessage.tsx', 'div', 'shellFieldValue', 2],
+  ['./tasks/ShellTaskDetail.tsx', 'div', 'fieldValue', 2],
+  ['./tasks/MonitorTaskDetail.tsx', 'div', 'fieldValue', 1],
   ['./messages/MemoryMessage.tsx', 'div', 'detailPath', 1],
   ['./messages/ModelManagementSection.tsx', 'bdi', 'modelId', 1],
   ['./messages/ModelManagementSection.tsx', 'bdi', 'modelBaseUrl', 1],
@@ -88,6 +94,67 @@ describe('RTL shell keeps code surfaces LTR', () => {
     },
   );
 
+  it('aligns DaemonStatusDialog slow-route header, cells, and numeric columns with compound selectors and no !important (R2-2/R3-4)', () => {
+    const css = readFileSync(
+      fileURLToPath(
+        new URL('./dialogs/DaemonStatusDialog.module.css', import.meta.url),
+      ),
+      'utf8',
+    );
+    const root = postcss.parse(css);
+    const declValuesForExactSelector = (
+      exactSelector: string,
+      prop: string,
+    ): Array<{ value: string; important: boolean }> => {
+      const hits: Array<{ value: string; important: boolean }> = [];
+      root.walkRules((rule) => {
+        if (!rule.selectors.includes(exactSelector)) return;
+        rule.walkDecls(prop, (decl) =>
+          hits.push({
+            value: decl.value.trim(),
+            important: Boolean(decl.important),
+          }),
+        );
+      });
+      return hits;
+    };
+    // Exact compound selectors out-specify `.slowRoutesTable th/td { text-align: start }`.
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable th.slowRoutesRouteHeader',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'left', important: false });
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable td.slowRoutesRoute',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'left', important: false });
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable th.slowRoutesNum',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'end', important: false });
+    expect(
+      declValuesForExactSelector(
+        '.slowRoutesTable td.slowRoutesNum',
+        'text-align',
+      ),
+    ).toContainEqual({ value: 'end', important: false });
+    // Base `.slowRoutesRoute` still pins LTR isolation; header keeps document direction.
+    expect(
+      declValuesForExactSelector('.slowRoutesRoute', 'unicode-bidi'),
+    ).toContainEqual({ value: 'isolate', important: false });
+    expect(
+      directions(
+        './dialogs/DaemonStatusDialog.module.css',
+        '.slowRoutesRouteHeader',
+      ),
+    ).toEqual([]);
+  });
+
   // The shared output classes also render localized placeholders, quota
   // notices and arbitrary tool text, so their machine-output renders carry the
   // pin as `dir` attributes instead: the ShellToolOutput command/notices pres
@@ -120,12 +187,6 @@ describe('RTL shell keeps code surfaces LTR', () => {
   // The sibling localized renders of the same shared classes must stay
   // unpinned, or an Arabic placeholder would be forced LTR.
   it('leaves the localized siblings of the shared machine classes unpinned', () => {
-    expect(
-      directions(
-        './messages/TasksStatusMessage.module.css',
-        '.shellFieldValue',
-      ),
-    ).toEqual([]);
     expect(
       directions('./messages/tools/ToolChrome.module.css', '.shellFailure'),
     ).toEqual([]);

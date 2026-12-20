@@ -12,6 +12,7 @@ import {
   downgradeRejectedReasoningItems,
   parseReasoningIdRejection,
 } from './responses-reasoning-rejection.js';
+import { cleanOrphanedFunctionCalls } from './responses-converter.js';
 import type { ResponsesApiInputItem } from './types.js';
 
 // Contract matrices for the classifier and the downgrade, written after the
@@ -788,22 +789,27 @@ describe('downgradeRejectedReasoningItems', () => {
       userItem('next'),
     ]) as ResponsesApiInputItem[];
     expect(
-      downgradeRejectedReasoningItems(items, { namedIndex: 0, maxLength: 64 }),
+      downgradeRejectedReasoningItems(cleanOrphanedFunctionCalls(items), {
+        namedIndex: 0,
+        maxLength: 64,
+      }),
     ).toEqual([items[4]]);
   });
 
-  it('keeps tool media when its call group survived', () => {
-    const mediaFollowUp = Object.freeze({
-      type: 'message',
-      role: 'user',
-      content: [
-        {
-          type: 'input_text',
-          text: '(attached media from previous tool call)',
-        },
-        { type: 'input_image', image_url: 'data:image/png;base64,AAA' },
-      ],
-    }) as unknown as ResponsesApiInputItem;
+  it("drops every parallel output's media follow-up when the unit drop removes them", () => {
+    // Both outputs share a single wire follow-up after cleanup.
+    const media = (data: string) =>
+      Object.freeze({
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: '(attached media from previous tool call)',
+          },
+          { type: 'input_image', image_url: `data:image/png;base64,${data}` },
+        ],
+      }) as unknown as ResponsesApiInputItem;
     const items = Object.freeze([
       reasoningItem(LONG, []),
       Object.freeze({
@@ -813,9 +819,53 @@ describe('downgradeRejectedReasoningItems', () => {
         arguments: '{}',
       }),
       Object.freeze({
+        type: 'function_call',
+        call_id: 'c2',
+        name: 'g',
+        arguments: '{}',
+      }),
+      Object.freeze({
         type: 'function_call_output',
         call_id: 'c1',
-        output: 'ok',
+        output: 'one',
+      }),
+      media('AAA'),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c2',
+        output: 'two',
+      }),
+      media('BBB'),
+      userItem('next'),
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(cleanOrphanedFunctionCalls(items), {
+        namedIndex: 0,
+        maxLength: 64,
+      }),
+    ).toEqual([items[7]]);
+  });
+
+  it('keeps only the surviving call media in a grouped retry follow-up', () => {
+    const media = (data: string): ResponsesApiInputItem => ({
+      type: 'message',
+      role: 'user',
+      content: [
+        {
+          type: 'input_text',
+          text: '(attached media from previous tool call)',
+        },
+        { type: 'input_image', image_url: `data:image/png;base64,${data}` },
+      ],
+    });
+    const keptMedia = media('KEPT');
+    const items = Object.freeze([
+      reasoningItem(LONG, []),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
       }),
       reasoningItem('rs_short', ['kept']),
       Object.freeze({
@@ -826,14 +876,23 @@ describe('downgradeRejectedReasoningItems', () => {
       }),
       Object.freeze({
         type: 'function_call_output',
+        call_id: 'c1',
+        output: 'removed on retry',
+      }),
+      media('REMOVED'),
+      Object.freeze({
+        type: 'function_call_output',
         call_id: 'c2',
         output: 'ok',
       }),
-      mediaFollowUp,
+      keptMedia,
     ]) as ResponsesApiInputItem[];
     expect(
-      downgradeRejectedReasoningItems(items, { namedIndex: 0, maxLength: 64 }),
-    ).toEqual([items[3], items[4], items[5], mediaFollowUp]);
+      downgradeRejectedReasoningItems(cleanOrphanedFunctionCalls(items), {
+        namedIndex: 0,
+        maxLength: 64,
+      }),
+    ).toEqual([items[2], items[3], items[6], keptMedia]);
   });
 
   it('downgrades every reasoning item when no maximum is reported', () => {
