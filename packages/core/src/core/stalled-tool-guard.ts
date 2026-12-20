@@ -13,6 +13,8 @@ const reasons = {
   read: 'Repeated file reads returned only unchanged lines already seen at the same positions. Use the earlier evidence or identify the missing information.',
   search:
     'Increasing the search limit returned the same complete matches. Use those matches or change the query.',
+  completed:
+    'This background sleep has already completed. Use its final status and continue the task instead of polling it again.',
   wait: 'Starting a background sleep returns immediately. The same status keeps coming back. Wait for a meaningful event instead of launching more waits.',
 };
 
@@ -29,27 +31,36 @@ type Decision =
 const WARNING_ROUNDS = 6;
 const RECOVERY_ROUNDS = 2;
 const POLL_INTERVAL_MS = 10_000;
+const READ_WINDOW =
+  /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.\n\n---\n\n/;
 
-type SleepLaunch = { id: string; path: string; command: string };
-type WaitStatus = { name: string; args: object; output: string } | string;
+type SleepLaunch = {
+  id: string;
+  path: string;
+  command: string;
+  description?: string;
+};
+type WaitStatus =
+  | { pattern: 'wait'; output: string; name?: string; args?: object }
+  | { pattern: 'completed' };
 
-function runningSleepStatus(
+function sleepStatus(
   sleep: SleepLaunch,
   output: string,
-): string | undefined {
+  quick: boolean,
+): WaitStatus | undefined {
   try {
     const status = JSON.parse(output) as Record<string, unknown> | null;
-    if (
-      status?.['id'] !== sleep.id ||
-      status['command'] !== sleep.command ||
-      status['status'] !== 'running'
-    )
+    if (status?.['id'] !== sleep.id || status['command'] !== sleep.command)
       return;
-    // A fresh sleep changes these fields even when no work has advanced.
-    // Keep everything else so a progress update breaks the sequence.
+    if (status['status'] === 'completed') return { pattern: 'completed' };
+    if (!quick || status['status'] !== 'running') return;
+    // Only the launcher's own label can change without indicating progress.
+    if (status['description'] === sleep.description)
+      delete status['description'];
     for (const key of ['id', 'pid', 'toolUseId', 'startTime', 'updatedAt'])
       delete status[key];
-    return JSON.stringify(status);
+    return { pattern: 'wait', output: JSON.stringify(status) };
   } catch {
     return;
   }
@@ -72,14 +83,20 @@ export class StalledToolGuard {
   private pattern?: Pattern;
   private rounds = 0;
 
+  constructor(private readonly isCompleted?: (sleep: SleepLaunch) => boolean) {}
+
   reset(): void {
+    this.sleep = undefined;
+    this.resetProgress();
+  }
+
+  private resetProgress(): void {
     this.files.clear();
     this.extents.clear();
     this.storedChars = 0;
     this.search = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
-    this.sleep = undefined;
     this.lastStatusAt = undefined;
     this.pattern = undefined;
     this.rounds = 0;
@@ -91,12 +108,15 @@ export class StalledToolGuard {
     if (
       last?.role !== 'model' ||
       !calls.length ||
-      calls.length !== parts.length ||
-      last.parts?.some((p) => !p.thought && p.text?.trim())
+      calls.length !== parts.length
     ) {
       this.reset();
       return;
     }
+    // Narration breaks the streak, but a narrated launch still identifies
+    // a running job whose polls must not count as ordinary file rereads.
+    const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
+    if (hasText) this.resetProgress();
     const byId = new Map(calls.map((call) => [call.id, call]));
     const results: Array<Pattern | undefined> = [];
     for (const part of parts) {
@@ -122,6 +142,12 @@ export class StalledToolGuard {
       const now = Date.now();
       const started = this.waitStarted;
       this.waitStarted = undefined;
+      const sleep =
+        name === ToolNames.READ_FILE && args['file_path'] === this.sleep?.path
+          ? this.sleep
+          : undefined;
+      if (!sleep && this.status?.pattern === 'completed')
+        this.status = undefined;
       if (
         parts.length === 1 &&
         ((name === ToolNames.SHELL &&
@@ -142,43 +168,75 @@ export class StalledToolGuard {
           this.pattern = undefined;
           this.rounds = 0;
         }
-        this.waitStarted = now;
+        this.waitStarted = hasText ? undefined : now;
         const id = /^id: ([^\r\n]+)/m.exec(output)?.[1];
         const path = /^status file: ([^\r\n]+)/m.exec(output)?.[1];
+        const description = args['description'];
         this.sleep =
           name === ToolNames.SHELL && id && path
-            ? { id, path, command: String(args['command']).trim() }
+            ? {
+                id,
+                path,
+                command: String(args['command']).trim(),
+                description:
+                  typeof description === 'string'
+                    ? description.trim()
+                    : undefined,
+              }
             : undefined;
         return;
       }
+      if (hasText) return;
       // A shell command prints the same thing while its side effects advance,
       // so only a tool that reports status gives evidence here.
       const quick = started !== undefined && now - started < POLL_INTERVAL_MS;
-      const sleep =
-        name === ToolNames.READ_FILE && args['file_path'] === this.sleep?.path
-          ? this.sleep
-          : undefined;
       if (
         sleep ||
         (quick &&
           /(?:^|__)(?:get_status|check_status|check_progress)$/.test(name))
       ) {
         let next: WaitStatus | undefined;
+        let unchanged = true;
         if (!sleep) {
-          next = { name, args, output };
-        } else if (
-          quick &&
-          parts.length === 1 &&
-          !getToolOutputProvenance(part)?.truncated &&
-          (this.lastStatusAt === undefined ||
-            now - this.lastStatusAt < POLL_INTERVAL_MS)
-        ) {
-          next = runningSleepStatus(sleep, output);
+          next = { pattern: 'wait', name, args, output };
+        } else if (parts.length === 1) {
+          const source = getToolOutputProvenance(part);
+          // A requested line range is marked truncated by read_file. Only
+          // the registry can confirm completion from a partial snapshot.
+          if (
+            READ_WINDOW.test(output) &&
+            source?.budgetSource === undefined &&
+            this.isCompleted?.(sleep)
+          ) {
+            next = { pattern: 'completed' };
+          } else if (!source?.truncated) {
+            next =
+              this.status?.pattern === 'completed' &&
+              output.startsWith('Wasted call — file ') &&
+              output.includes(
+                'unchanged since it was last read in this conversation.',
+              )
+                ? this.status
+                : sleepStatus(sleep, output, quick);
+          }
+          if (next?.pattern === 'completed' && next !== this.status) {
+            unchanged = this.read(
+              sleep.path,
+              Number(args['offset'] ?? 0),
+              output,
+            );
+          }
         }
-        this.lastStatusAt = next ? now : undefined;
+        const paced =
+          sleep &&
+          this.lastStatusAt !== undefined &&
+          now - this.lastStatusAt >= POLL_INTERVAL_MS;
         results.push(
-          next && isDeepStrictEqual(this.status, next) ? 'wait' : undefined,
+          unchanged && !paced && next && isDeepStrictEqual(this.status, next)
+            ? next.pattern
+            : undefined,
         );
+        this.lastStatusAt = next ? now : undefined;
         this.status = next;
       } else if (
         name === ToolNames.READ_FILE &&
@@ -249,10 +307,7 @@ export class StalledToolGuard {
   }
 
   private read(path: string, offset: number, output: string): boolean {
-    const header =
-      /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.\n\n---\n\n/.exec(
-        output,
-      );
+    const header = READ_WINDOW.exec(output);
     if (!header && (offset !== 0 || output.startsWith('Wasted call')))
       return false;
     const lines = output.slice(header?.[0].length ?? 0).split('\n');
@@ -286,7 +341,9 @@ export class StalledToolGuard {
       seen.clear();
     this.storedChars += output.length + path.length + lines.length * 64;
     if (this.storedChars > 2_000_000) {
-      this.reset();
+      // The bound covers stored lines only. Dropping the job identity here
+      // would leave paced completed reads without their exemption.
+      this.resetProgress();
       return false;
     }
     lines.forEach((line, i) => seen.set(offset + i, line));

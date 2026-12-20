@@ -28,7 +28,7 @@ public final class ManagedSchema {
     public static final String RESOURCE = "/db/managed-schema/V1__managed_schema.sql";
     // V1 changes in place until the first formal release; re-pin with every change (#21129).
     public static final String FROZEN_V1_SHA256 =
-            "3d87c88d84a7d4f04e3f23e68bfa3597a5e34b76f8cfe8b4e605cc6ebaa91578";
+            "4737695afa139f73a670f485bf35c76d2059ffdb42c8d42f8c3d758b85fbb813";
 
     private static final String MIGRATION_PATTERN = "classpath*:db/managed-schema/**";
     private static final Pattern MIGRATION_NAME =
