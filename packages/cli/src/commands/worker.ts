@@ -25,6 +25,7 @@ interface ConnectArgs {
   root?: string[];
   shell?: boolean;
   allowUnsafeRoot?: boolean;
+  allowInsecureHttp?: boolean;
   config?: string;
 }
 
@@ -78,12 +79,19 @@ const connectCommand: CommandModule<object, ConnectArgs> = {
         describe:
           'Explicitly allow authorizing filesystem root or home directory',
       })
+      .option('allow-insecure-http', {
+        type: 'boolean',
+        default: false,
+        describe:
+          'Explicitly allow plaintext http:// for non-loopback server URLs',
+      })
       .option('config', {
         type: 'string',
         describe: 'Path to personal worker config file',
       }),
   handler: async (argv) => {
-    const serverUrl = normalizeServerUrl(argv.server);
+    const allowInsecureHttp = argv.allowInsecureHttp ?? false;
+    const serverUrl = normalizeServerUrl(argv.server, allowInsecureHttp);
     const configPath = argv.config ?? defaultPersonalWorkerConfigPath();
     const displayName = argv.name?.trim() || os.hostname();
     const rawRoots =
@@ -154,6 +162,7 @@ const connectCommand: CommandModule<object, ConnectArgs> = {
       displayName: resolvedName,
       allowedRoots,
       allowShell: argv.shell !== false,
+      ...(allowInsecureHttp ? { allowInsecureHttp: true } : {}),
     };
     await savePersonalWorkerConfig(config, configPath);
     process.stdout.write(

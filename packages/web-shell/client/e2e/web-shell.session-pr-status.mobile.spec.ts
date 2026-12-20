@@ -1,3 +1,4 @@
+import { openPrDetailsByHover } from './utils/prDetailsHover';
 import { expect, test, type Locator } from '@playwright/test';
 import type {
   DaemonSessionPrInfo,
@@ -157,60 +158,41 @@ test('renders a single-row compact PR action button on touch with zero extra hea
     const prAction = document
       .querySelector('[data-web-shell-session-pr-summary]')!
       .getBoundingClientRect();
-    const action = document
-      .querySelector('[data-web-shell-environment-toggle]')!
+    const more = document
+      .querySelector('[data-testid="chat-header-more-actions"]')!
       .getBoundingClientRect();
-    // The mobile-access QR entry must survive alongside the PR trigger in the
-    // compact leading-action fragment (R3-4).
-    const qr = document
-      .querySelector('button[aria-label="Mobile access"]')!
+    const prIcon = document
+      .querySelector('[data-web-shell-session-pr-summary] svg')!
       .getBoundingClientRect();
+    const hasHeaderNewSession =
+      document.querySelector('[data-testid="chat-header-new-session"]') !==
+      null;
     const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
     return {
       headerHeight: header.height,
-      prWidth: prAction.width,
-      prHeight: prAction.height,
-      hamburgerCenterY: centerY(hamburger),
+      prIconWidth: prIcon.width,
+      prIconHeight: prIcon.height,
+      hasHeaderNewSession,
       workspaceCenterY: centerY(workspace),
-      prActionCenterY: centerY(prAction),
-      actionCenterY: centerY(action),
-      qrCenterY: centerY(qr),
-      qrWidth: qr.width,
-      qrHeight: qr.height,
-      hamburgerWidth: hamburger.width,
-      hamburgerHeight: hamburger.height,
-      actionWidth: action.width,
-      actionHeight: action.height,
+      controls: [prAction, hamburger, more].map((rect) => ({
+        width: rect.width,
+        height: rect.height,
+        minimum: rect === prAction ? 44 : 30,
+        centerY: centerY(rect),
+      })),
       scrollWidth: document.documentElement.scrollWidth,
       clientWidth: document.documentElement.clientWidth,
     };
   });
+  expect(lineMetrics.hasHeaderNewSession).toBe(false);
   expect(lineMetrics.headerHeight).toBeLessThanOrEqual(56);
-  expect(lineMetrics.prWidth).toBeLessThanOrEqual(34);
-  expect(lineMetrics.prHeight).toBeLessThanOrEqual(34);
-  // Upper bounds alone would still pass if a control shrank below the design's
-  // 30x30 touch floor, so every header control is bounded from both sides.
-  for (const [width, height] of [
-    [lineMetrics.prWidth, lineMetrics.prHeight],
-    [lineMetrics.qrWidth, lineMetrics.qrHeight],
-    [lineMetrics.hamburgerWidth, lineMetrics.hamburgerHeight],
-    [lineMetrics.actionWidth, lineMetrics.actionHeight],
-  ]) {
-    expect(width).toBeGreaterThanOrEqual(30);
-    expect(height).toBeGreaterThanOrEqual(30);
+  expect(lineMetrics.prIconWidth).toBeLessThanOrEqual(34);
+  expect(lineMetrics.prIconHeight).toBeLessThanOrEqual(34);
+  for (const { width, height, centerY, minimum } of lineMetrics.controls) {
+    expect(width).toBeGreaterThanOrEqual(minimum);
+    expect(height).toBeGreaterThanOrEqual(minimum);
+    expect(Math.abs(centerY - lineMetrics.workspaceCenterY)).toBeLessThan(2);
   }
-  expect(
-    Math.abs(lineMetrics.hamburgerCenterY - lineMetrics.workspaceCenterY),
-  ).toBeLessThan(2);
-  expect(
-    Math.abs(lineMetrics.workspaceCenterY - lineMetrics.prActionCenterY),
-  ).toBeLessThan(2);
-  expect(
-    Math.abs(lineMetrics.prActionCenterY - lineMetrics.qrCenterY),
-  ).toBeLessThan(2);
-  expect(
-    Math.abs(lineMetrics.qrCenterY - lineMetrics.actionCenterY),
-  ).toBeLessThan(2);
   expect(lineMetrics.scrollWidth).toBe(lineMetrics.clientWidth);
 
   await expect
@@ -300,6 +282,29 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   await sheet.getByRole('button', { name: /^close$/i }).tap();
   await expect(sheet).toHaveCount(0);
   await expect(summary).toBeFocused();
+
+  await page.route('**/web-shell/pairing', (route) =>
+    route.fulfill({ json: { active: false } }),
+  );
+  await page.route('**/workspace/local-control', (route) =>
+    route.fulfill({ json: { active: false } }),
+  );
+  const more = page.getByTestId('chat-header-more-actions');
+  await more.tap();
+  const environment = page.getByRole('menuitem', {
+    name: 'Toggle environment information',
+  });
+  await expect(environment).toBeVisible();
+  await expect(environment).toBeEnabled();
+  await page.getByRole('menuitem', { name: 'Mobile access' }).tap();
+  const popover = page
+    .getByRole('dialog')
+    .filter({ hasText: 'HTTPS and home screen setup' });
+  await expect(popover).toBeVisible();
+  await expect(environment).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+  await expect(more).toBeFocused();
 });
 
 test('keeps single-row compact PR action and readable title at 320px and hands off cleanly to desktop sidebar/collapsed rules @smoke', async ({
@@ -352,20 +357,19 @@ test('keeps single-row compact PR action and readable title at 320px and hands o
     const hamburger = document
       .querySelector('button[aria-label="Toggle menu"]')!
       .getBoundingClientRect();
-    const qr = document
-      .querySelector('button[aria-label="Mobile access"]')!
-      .getBoundingClientRect();
-    const action = document
-      .querySelector('[data-web-shell-environment-toggle]')!
+    const more = document
+      .querySelector('[data-testid="chat-header-more-actions"]')!
       .getBoundingClientRect();
     return {
       headerHeight: header.height,
       titleWidth: title.width,
       prLeft: prAction.left,
       prRight: prAction.right,
-      controlSizes: [prAction, hamburger, qr, action].map((rect) => ({
+      // Below 360px the new-session shortcut yields its space to the title.
+      controlSizes: [prAction, hamburger, more].map((rect) => ({
         width: rect.width,
         height: rect.height,
+        minimum: rect === prAction ? 44 : 30,
       })),
       scrollWidth: Math.max(
         document.documentElement.scrollWidth,
@@ -376,8 +380,8 @@ test('keeps single-row compact PR action and readable title at 320px and hands o
   expect(narrowMetrics.headerHeight).toBeLessThanOrEqual(56);
   expect(narrowMetrics.titleWidth).toBeGreaterThanOrEqual(30);
   for (const size of narrowMetrics.controlSizes) {
-    expect(size.width).toBeGreaterThanOrEqual(30);
-    expect(size.height).toBeGreaterThanOrEqual(30);
+    expect(size.width).toBeGreaterThanOrEqual(size.minimum);
+    expect(size.height).toBeGreaterThanOrEqual(size.minimum);
   }
   expect(narrowMetrics.prLeft).toBeGreaterThanOrEqual(0);
   expect(narrowMetrics.prRight).toBeLessThanOrEqual(320);
@@ -414,8 +418,10 @@ test('keeps single-row compact PR action and readable title at 320px and hands o
   await expect(summary).toBeVisible();
   await expect(summary).toContainText('#201');
   await expect(summary).toContainText('Checks pending');
-  await summary.click();
-  await expect(details).toBeVisible();
+  // Focus the pill first (keyboard user), then hover-open: Escape must leave
+  // focus on the pill rather than stranding it.
+  await summary.focus();
+  await openPrDetailsByHover(page, summary);
   await expect(details).toContainText('Checks pending');
   await expect(sheet).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -490,15 +496,15 @@ test('keeps the exact same single-row compact header height whether or not a PR 
     const workspace = document
       .querySelector('[data-testid="chat-header-workspace"]')!
       .getBoundingClientRect();
-    const action = document
-      .querySelector('[data-web-shell-environment-toggle]')!
+    const more = document
+      .querySelector('[data-testid="chat-header-more-actions"]')!
       .getBoundingClientRect();
     const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
     return {
       headerHeight: headerBox.height,
       hamburgerCenterY: centerY(hamburger),
       workspaceCenterY: centerY(workspace),
-      actionCenterY: centerY(action),
+      moreCenterY: centerY(more),
     };
   });
   expect(lineMetrics.headerHeight).toBeLessThanOrEqual(56);
@@ -507,6 +513,6 @@ test('keeps the exact same single-row compact header height whether or not a PR 
     Math.abs(lineMetrics.hamburgerCenterY - lineMetrics.workspaceCenterY),
   ).toBeLessThan(2);
   expect(
-    Math.abs(lineMetrics.workspaceCenterY - lineMetrics.actionCenterY),
+    Math.abs(lineMetrics.workspaceCenterY - lineMetrics.moreCenterY),
   ).toBeLessThan(2);
 });

@@ -2,9 +2,9 @@
 
 [English](2026-12-19-managed-personal-nat-worker.md) | [简体中文](2026-12-19-managed-personal-nat-worker.zh-CN.md)
 
-- **状态：** 提案中（尚未实现）
+- **状态：** S1–S3 已实现（S4 待后续推进）
 - **日期：** 2026-12-19
-- **涉及范围：** `packages/managed-agent-server`（`contracts`、`control-plane`、`runtime-broker`、`persistence`、`adapters`、`server` 及新增 `runtime-personal`）、`packages/cli`、`packages/web-shell`
+- **涉及范围：** `packages/managed-agent-server`（`contracts`、`control-plane`、`runtime-broker`、`persistence`、`runtime-http`、`server`）、`packages/cli`、`packages/web-shell`
 
 ---
 
@@ -55,7 +55,7 @@
 | **Worker CLI 与协议**  | 同一 `qwen worker` CLI 与 `/v1/worker/v1/**` HTTPS/WSS 协议                                     | `qwen worker connect --server https://my.host`                   | `qwen worker connect --server https://cloud.host`                   |
 | **管理面鉴权**         | Public / WebShell 路由绑定 `TenantContext(tenantId, actorId)`                                   | `signed` 或经反代保护的 `open` 模式（单用户即单 tenant/actor）   | 平台网关 HMAC 签名注入 `(tenantId, actorId)`                        |
 | **Worker 数据面鉴权**  | `/v1/worker/v1/**` 独立 `WorkerTokenAuthFilter`（豁免 `SignatureAuthFilter`，同 `/acp` ticket） | 设备级最小权限 Bearer 令牌（绝不暴露内部 Harness/Broker 密钥）   | 同一设备级 Bearer 令牌；天然跨租户硬隔离与审计                      |
-| **持久化与多副本状态** | 标准 JDBC 表，通过 Flyway `V2__managed_personal_worker.sql` 交付（兼容 H2 + MySQL）             | 嵌入式 H2 或单机 MySQL，**零 Redis / MQ 依赖**                   | 共享 MySQL，支持无状态多副本水平扩展                                |
+| **持久化与多副本状态** | 标准 JDBC 表，通过 Flyway `V8__managed_personal_worker.sql` 交付（兼容 H2 + MySQL）             | 嵌入式 H2 或单机 MySQL，**零 Redis / MQ 依赖**                   | 共享 MySQL，支持无状态多副本水平扩展                                |
 | **指令唤醒**           | SQL 有界 TTL 队列表（`ma_personal_worker_request`）                                             | 同 JVM 进程内事件即时唤醒（亚毫秒，零 MQ）                       | SQL 轮询兜底 + 可选 `EventTransport`（RocketMQ LITE）跨副本即时唤醒 |
 | **大工具输出回传**     | Worker 凭单次 scoped `publicationToken` 主动出站 HTTPS 上传                                     | 公网受限上传端点，直接落服务端 SQL/本地存储                      | 同一端点，或在启用对象存储时签发 OSS/S3 预签名直传 URL              |
 | **后端共存能力**       | `RoutingRuntimeProvisioner` 按 `ma_storage.storage_kind` 分发                                   | 单独启用 `personal-worker`，或 `local-process + personal-worker` | `external-workspace + personal-worker`（云沙箱与本机目录并存）      |
@@ -113,7 +113,7 @@
 | `runtime-personal` _（新增）_ | 实现 `PersonalWorkerProviderFactory`（通过 `META-INF/services/com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderFactory` 注册）、`PersonalWorkerRuntimeProvisioner` 与 `OutboundRelayRuntimeTransport`。                                                      | 仅依赖 `contracts`（及复用线编解码时的 `runtime-http`）；零 Spring、零 SQL；新模块 `target/` 同步加入 Git/ESLint/Prettier 忽略清单。  |
 | `runtime-broker`              | 泛化 `RuntimeBackendSelection` 与 `RoutingRuntimeProvisioner`，使 `personal-worker` 既可作主 provisioner，也可作伴生后端与 `local-process`、`external-workspace` 或 `ssh-process` 并存路由。                                                                       | 零 Spring、零 SQL；拆分辅助类保证单类 `< 800` 行。                                                                                    |
 | `control-plane`               | 新增 `PersonalWorkerNodeService`、`PersonalWorkerWorkspaceService`、`PersonalWorkerRelayService` 与 `PersonalWorkerRecoveryService`；扩展 `WorkspaceRuntimeResolver` 增加 `PERSONAL` 存储分支。                                                                    | 零 SQL；全部持久化经由 `contracts` 端口。                                                                                             |
-| `persistence`                 | 新增 Flyway 增量迁移 `V2__managed_personal_worker.sql`（**不修改**冻结的 `V1__managed_schema.sql`）；新增拆分的 JDBC 仓库（`JdbcPersonalWorkerNodeStore`、`JdbcPersonalWorkerPairingStore`、`JdbcPersonalWorkerRelayStore`、`JdbcPersonalWorkerWorkspaceStore`）。 | 每类 `< 800` 行；同时兼容 H2 与 MySQL strict `sql_mode`。                                                                             |
+| `persistence`                 | 新增 Flyway 增量迁移 `V8__managed_personal_worker.sql`（**不修改**冻结的 `V1__managed_schema.sql`）；新增拆分的 JDBC 仓库（`JdbcPersonalWorkerNodeStore`、`JdbcPersonalWorkerPairingStore`、`JdbcPersonalWorkerRelayStore`、`JdbcPersonalWorkerWorkspaceStore`）。 | 每类 `< 800` 行；同时兼容 H2 与 MySQL strict `sql_mode`。                                                                             |
 | `adapters`                    | 可选的 RocketMQ LITE 唤醒发布/订阅适配，以及可选的 OSS 预签名上传 grant 生成器。                                                                                                                                                                                   | 仅 `adapters` 直接依赖 RocketMQ / OSS SDK。                                                                                           |
 | `server`                      | 新增 `PersonalWorkerSettings`（在 `ManagedAgentProperties` 上标 `@NestedConfigurationProperty`）、`WorkerTokenAuthFilter`、Public/WebShell/Worker Controller、`EmbeddedRuntimeBroker` 装配，以及 `PublicSurface` / `TenantContextFilter` 豁免。                    | `server` 编译期不依赖 `runtime-personal` 实现类（作为可选运行期构件，默认打入独立 `server` 可执行包）。                               |
 | `packages/cli`                | 新增 `qwen worker` 子命令族（`connect`、`start`、`status`、`logout`）、本地硬策略守卫、出站 poll/reply 循环及本地 `managed-context/1` 子进程监管器。                                                                                                               | 复用现有 `managed-context-worker` 路由面与 `managed-workspace-binding` 契约。                                                         |
@@ -165,15 +165,15 @@
 
 ---
 
-## 5. 数据模型与 Flyway 迁移（`V2__managed_personal_worker.sql`）
+## 5. 数据模型与 Flyway 迁移（`V8__managed_personal_worker.sql`）
 
-**冻结 V1 铁律：** 不得修改 `V1__managed_schema.sql` 与 `ManagedSchema.FROZEN_V1_SHA256`。所有新增表全部落在增量迁移 `packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V2__managed_personal_worker.sql`，遵守仓库 DDL 规范（无外键、`is_*` 布尔列用 `TINYINT UNSIGNED`、非负计数/版本与毫秒时间戳用 `BIGINT UNSIGNED`、`pk_`/`uk_`/`idx_` 约束命名、`InnoDB` + `utf8mb4_bin`、兼容 H2 与 MySQL strict `sql_mode`）。
+**冻结 V1 铁律：** 不得修改 `V1__managed_schema.sql` 与 `ManagedSchema.FROZEN_V1_SHA256`。所有新增表全部落在增量迁移 `packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V8__managed_personal_worker.sql`，遵守仓库 DDL 规范（无外键、`is_*` 布尔列用 `TINYINT UNSIGNED`、非负计数/版本与毫秒时间戳用 `BIGINT UNSIGNED`、`pk_`/`uk_`/`idx_` 约束命名、`InnoDB` + `utf8mb4_bin`、兼容 H2 与 MySQL strict `sql_mode`）。
 
 ### 5.1 复用 `ma_storage` 的注意事项
 
 冻结 `V1` 中 `ma_storage.storage_kind` 为 `VARCHAR(16)`。个人 Worker Workspace 登记使用 `storage_kind = 'PERSONAL'`（8 字符，安全落在 16 字符限制内）。`registration_json` 记录已验证的存储身份：`{ "version": 1, "nodeId": "...", "actorId": "...", "canonicalRoot": "...", "platform": "...", "markerId": "..." }`，`physical_id` 对 `(tenantId, "PERSONAL", nodeId, canonicalRoot)` 取哈希，使同一台机器同一目录的重复登记继续受 `ma_storage_owner` 围栏保护。
 
-### 5.2 `V2__managed_personal_worker.sql` 新增三张表
+### 5.2 `V8__managed_personal_worker.sql` 新增三张表
 
 仅需三张核心表（用户自助恢复记录直接复用 `ma_operation` 与 `ma_runtime_binding.loss_evidence_json`，避免引入冗余第四张表）：
 
@@ -254,7 +254,7 @@
 
 ### 5.3 必须同步的 Schema 门禁登记点
 
-落地 `V2__managed_personal_worker.sql` 时，必须同批同步以下门禁登记：
+落地 `V8__managed_personal_worker.sql` 时，必须同批同步以下门禁登记：
 
 - `ManagedSchemaContract`（登记 `V2` 表清单与目标版本）
 - `ManagedSchemaTest.BUSINESS_KEYS`
@@ -405,7 +405,7 @@
 ### S1 —— 核心配对、反向中继与文件 + 前台 Shell MVP
 
 - **服务端（`contracts`、`runtime-personal`、`runtime-broker`、`control-plane`、`persistence`、`server`）：**
-  - Flyway `V2__managed_personal_worker.sql` 与拆分 JDBC 仓库；
+  - Flyway `V8__managed_personal_worker.sql` 与拆分 JDBC 仓库；
   - Device Flow 与 Enrollment Token 双入口配对 + `WorkerTokenAuthFilter` + 设备查询/重命名/吊销；
   - `OutboundRelayRuntimeTransport`（HTTPS 长轮询 + SQL 队列 + 同进程快路径唤醒）；
   - `RuntimeBackendSelection` 伴生共存（支持独立 `personal-worker`，以及与 `local-process`、`external-workspace` 并存）；

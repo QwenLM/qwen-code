@@ -16,6 +16,7 @@ export interface PersonalWorkerConfig {
   displayName: string;
   allowedRoots: string[];
   allowShell: boolean;
+  allowInsecureHttp?: boolean;
 }
 
 export interface DirectoryAccessResult {
@@ -34,7 +35,20 @@ export function defaultPersonalWorkerConfigPath(): string {
   return path.join(os.homedir(), '.qwen', 'personal-worker.json');
 }
 
-export function normalizeServerUrl(raw: string): string {
+export function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return (
+    lower === 'localhost' ||
+    lower === '127.0.0.1' ||
+    lower === '::1' ||
+    lower === '[::1]'
+  );
+}
+
+export function normalizeServerUrl(
+  raw: string,
+  allowInsecureHttp = false,
+): string {
   const trimmed = raw.trim();
   if (!trimmed) {
     throw new Error('Server URL is required.');
@@ -47,6 +61,15 @@ export function normalizeServerUrl(raw: string): string {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`Server URL must use http:// or https://: ${raw}`);
+  }
+  if (
+    parsed.protocol === 'http:' &&
+    !allowInsecureHttp &&
+    !isLoopbackHost(parsed.hostname)
+  ) {
+    throw new Error(
+      `Refusing plaintext http:// for non-loopback host "${parsed.hostname}" to protect device credentials. Use https:// or pass --allow-insecure-http.`,
+    );
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new Error(
@@ -229,9 +252,10 @@ export async function loadPersonalWorkerConfig(
   ) {
     throw new Error(`Invalid personal worker config at ${configPath}`);
   }
+  const allowInsecureHttp = parsed.allowInsecureHttp === true;
   return {
     version: 1,
-    serverUrl: normalizeServerUrl(parsed.serverUrl),
+    serverUrl: normalizeServerUrl(parsed.serverUrl, allowInsecureHttp),
     nodeId: parsed.nodeId,
     deviceToken: parsed.deviceToken,
     displayName:
@@ -244,6 +268,7 @@ export async function loadPersonalWorkerConfig(
         )
       : [],
     allowShell: parsed.allowShell !== false,
+    ...(allowInsecureHttp ? { allowInsecureHttp: true } : {}),
   };
 }
 

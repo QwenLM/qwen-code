@@ -12,8 +12,9 @@ import type { ManagedHookModelScope } from '@qwen-code/qwen-code-core/managed-ru
 import { loadCliConfig, type CliArgs } from '../config/config.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { HostedPromptHookRunner } from './hosted-hook-session.js';
+import { generateContentWithStreamFallback } from './hosted-streaming-fallback.js';
 
 function validateResponse(response: GenerateContentResponse): void {
   const text = response.candidates?.[0]?.content?.parts
@@ -72,7 +73,11 @@ export function createHostedPromptHookRunner(
         const pending: Array<Promise<GenerateContentResponse>> = [];
         const wrap = (generator: ContentGenerator): ContentGenerator => ({
           generateContent(request) {
-            const response = generator.generateContent(request, operationId);
+            const response = generateContentWithStreamFallback(
+              generator,
+              request,
+              operationId,
+            );
             pending.push(response);
             return response.then((result) => {
               recordUsage({

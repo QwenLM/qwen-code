@@ -2,9 +2,9 @@
 
 [English](2026-12-19-managed-personal-nat-worker.md) | [简体中文](2026-12-19-managed-personal-nat-worker.zh-CN.md)
 
-- **Status:** Proposed (not yet implemented)
+- **Status:** S1–S3 Implemented (S4 planned)
 - **Date:** 2026-12-19
-- **Scope:** `packages/managed-agent-server` (`contracts`, `control-plane`, `runtime-broker`, `persistence`, `adapters`, `server`, new `runtime-personal`), `packages/cli`, `packages/web-shell`
+- **Scope:** `packages/managed-agent-server` (`contracts`, `control-plane`, `runtime-broker`, `persistence`, `runtime-http`, `server`), `packages/cli`, `packages/web-shell`
 
 ---
 
@@ -106,7 +106,7 @@ local hands" personal agent platform:
 | **Worker client CLI & wire protocol** | Same `qwen worker` CLI and `/v1/worker/v1/**` HTTPS/WSS protocol                                                 | `qwen worker connect --server https://my.host`                             | `qwen worker connect --server https://cloud.host`                                   |
 | **Management plane auth**             | Public / WebShell routes bound to `TenantContext(tenantId, actorId)`                                             | `signed` or reverse-proxied `open` mode (single user = one tenant/actor)   | Platform gateway HMAC signature injecting `(tenantId, actorId)`                     |
 | **Worker data plane auth**            | Dedicated `WorkerTokenAuthFilter` on `/v1/worker/v1/**` (exempt from `SignatureAuthFilter`, like `/acp` tickets) | Device-scoped bearer token (never exposes internal Harness/Broker secrets) | Same device-scoped bearer token; strict cross-tenant isolation & audit              |
-| **Persistence & multi-replica state** | JDBC tables via Flyway `V2__managed_personal_worker.sql` (H2 + MySQL compatible)                                 | Embedded H2 or single MySQL; **zero Redis/MQ required**                    | Shared MySQL across stateless server replicas                                       |
+| **Persistence & multi-replica state** | JDBC tables via Flyway `V8__managed_personal_worker.sql` (H2 + MySQL compatible)                                 | Embedded H2 or single MySQL; **zero Redis/MQ required**                    | Shared MySQL across stateless server replicas                                       |
 | **Dispatch wakeup**                   | SQL-backed bounded TTL queue (`ma_personal_worker_request`)                                                      | In-process wakeup listener on the same JVM (sub-millisecond, zero MQ)      | SQL poll fallback + optional `EventTransport` (RocketMQ LITE) cross-replica wakeup  |
 | **Large tool output upload**          | Worker outbound HTTPS with scoped `publicationToken`                                                             | Public scoped upload endpoint backed by server SQL/local storage           | Same endpoint or presigned OSS/S3 direct upload URL when object store is enabled    |
 | **Backend coexistence**               | `RoutingRuntimeProvisioner` dispatching by `ma_storage.storage_kind`                                             | Standalone `personal-worker` or `local-process + personal-worker`          | `external-workspace + personal-worker` (cloud sandbox + local machine side by side) |
@@ -166,7 +166,7 @@ and `runtime-broker` below the 800-line ratchet:
 | `runtime-personal` _(new)_ | Implement `PersonalWorkerProviderFactory` (registered in `META-INF/services/com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderFactory`), `PersonalWorkerRuntimeProvisioner`, and `OutboundRelayRuntimeTransport`.                                                    | Depends only on `contracts` (and `runtime-http` if sharing wire codecs); zero Spring, zero SQL; exclude `target/` from Git/ESLint/Prettier.         |
 | `runtime-broker`           | Generalize `RuntimeBackendSelection` and `RoutingRuntimeProvisioner` so `personal-worker` can be either the primary provisioner or an auxiliary companion routed alongside `local-process`, `external-workspace`, or `ssh-process`.                                       | Zero Spring, zero SQL; split new helpers to stay `< 800` lines.                                                                                     |
 | `control-plane`            | Add `PersonalWorkerNodeService`, `PersonalWorkerWorkspaceService`, `PersonalWorkerRelayService`, and `PersonalWorkerRecoveryService`; extend `WorkspaceRuntimeResolver` with the `PERSONAL` storage branch.                                                               | Zero SQL; all persistence via `contracts` ports.                                                                                                    |
-| `persistence`              | Add Flyway migration `V2__managed_personal_worker.sql` (do **not** edit frozen `V1__managed_schema.sql`); add compact JDBC stores (`JdbcPersonalWorkerNodeStore`, `JdbcPersonalWorkerPairingStore`, `JdbcPersonalWorkerRelayStore`, `JdbcPersonalWorkerWorkspaceStore`).  | Each class `< 800` lines; H2 + MySQL strict `sql_mode` compatible.                                                                                  |
+| `persistence`              | Add Flyway migration `V8__managed_personal_worker.sql` (do **not** edit frozen `V1__managed_schema.sql`); add compact JDBC stores (`JdbcPersonalWorkerNodeStore`, `JdbcPersonalWorkerPairingStore`, `JdbcPersonalWorkerRelayStore`, `JdbcPersonalWorkerWorkspaceStore`).  | Each class `< 800` lines; H2 + MySQL strict `sql_mode` compatible.                                                                                  |
 | `adapters`                 | Optional RocketMQ LITE wakeup publisher/subscriber for personal-worker request notifications and optional OSS presigned publication grant generator.                                                                                                                      | Only `adapters` touches RocketMQ / OSS SDKs.                                                                                                        |
 | `server`                   | Add `PersonalWorkerSettings` (`@NestedConfigurationProperty` under `ManagedAgentProperties`), `WorkerTokenAuthFilter`, Public/WebShell/Worker controllers, `EmbeddedRuntimeBroker` wiring, and `PublicSurface` / `TenantContextFilter` exemptions.                        | Server compiles without `runtime-personal` on compile classpath (optional runtime artifact, bundled in standalone `server` JAR).                    |
 | `packages/cli`             | Add `qwen worker` subcommands (`connect`, `start`, `status`, `logout`), local policy gate, outbound poll/reply loop, and local `managed-context/1` child worker supervisor.                                                                                               | Reuses existing `managed-context-worker` route surface and `managed-workspace-binding` contract.                                                    |
@@ -272,11 +272,11 @@ worker enforces hard local boundaries from `~/.qwen/personal-worker.json`
 
 ---
 
-## 5. Data Model and Flyway Migration (`V2__managed_personal_worker.sql`)
+## 5. Data Model and Flyway Migration (`V8__managed_personal_worker.sql`)
 
 **Frozen V1 rule:** `V1__managed_schema.sql` and `ManagedSchema.FROZEN_V1_SHA256`
 remain untouched. All new DDL lives in
-`packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V2__managed_personal_worker.sql`,
+`packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V8__managed_personal_worker.sql`,
 following repository DDL conventions (no foreign keys, `TINYINT UNSIGNED` for
 `is_*` booleans, `BIGINT UNSIGNED` epoch-millisecond timestamps, `pk_`/`uk_`/`idx_`
 constraint naming, `InnoDB` + `utf8mb4_bin`, H2 + MySQL strict `sql_mode`).
@@ -291,7 +291,7 @@ and `physical_id` hashes `(tenantId, "PERSONAL", nodeId, canonicalRoot)` so
 duplicate registrations of the same directory on the same machine remain fenced
 by `ma_storage_owner`.
 
-### 5.2 New Tables in `V2__managed_personal_worker.sql`
+### 5.2 New Tables in `V8__managed_personal_worker.sql`
 
 Three focused tables are sufficient (user-confirmed recovery records reuse
 `ma_operation` + `ma_runtime_binding.loss_evidence_json`, avoiding a fourth
@@ -378,7 +378,7 @@ table):
 
 ### 5.3 Required Schema Gate Registrations
 
-When landing `V2__managed_personal_worker.sql`, synchronize:
+When landing `V8__managed_personal_worker.sql`, synchronize:
 
 - `ManagedSchemaContract` (register `V2` tables and version)
 - `ManagedSchemaTest.BUSINESS_KEYS`
@@ -604,7 +604,7 @@ via `node scripts/generate-managed-agent-configuration-reference.mjs`.
 ### S1 — Core Pairing, Outbound Relay, and Files + Foreground Shell MVP
 
 - **Server (`contracts`, `runtime-personal`, `runtime-broker`, `control-plane`, `persistence`, `server`):**
-  - Flyway `V2__managed_personal_worker.sql` + JDBC stores;
+  - Flyway `V8__managed_personal_worker.sql` + JDBC stores;
   - Device Flow & Enrollment Token pairing + `WorkerTokenAuthFilter` + device CRUD/revoke;
   - `OutboundRelayRuntimeTransport` (HTTPS long-poll + SQL queue + in-process fast wakeup);
   - `RuntimeBackendSelection` companion coexistence (`personal-worker` standalone, with `local-process`, and with `external-workspace`);

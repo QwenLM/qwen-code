@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.managedschema;
 
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaCatalogSnapshot.ColumnMeta;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaCatalogSnapshot.TableKeys;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.CheckSpec;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.ColumnSpec;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.IndexSpec;
@@ -9,7 +11,6 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaDdlParser.
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 
 import java.sql.Connection;
-import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
@@ -21,7 +22,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 /** Catalog validation derived from the one canonical DDL resource. */
@@ -53,6 +53,11 @@ final class ManagedSchemaCatalog {
                             + " refused before DDL");
                 }
             }
+            String isolation = sessionTransactionIsolation(connection);
+            if (isolation == null || !"READ-COMMITTED".equalsIgnoreCase(isolation.trim())) {
+                throw new SQLException("Managed schema requires READ COMMITTED transaction isolation"
+                        + " for the current session; refused before DDL");
+            }
             if (isMariaDb(connection)) {
                 try (var statement = connection.prepareStatement(
                         "SELECT @@GLOBAL.check_constraint_checks, @@SESSION.check_constraint_checks");
@@ -63,6 +68,17 @@ final class ManagedSchemaCatalog {
                     }
                 }
             }
+        }
+    }
+
+    private static String sessionTransactionIsolation(Connection connection) throws SQLException {
+        // Query the server session variable directly instead of Connection.getTransactionIsolation(),
+        // which pooled wrappers such as Druid cache at physical connection creation time.
+        try (var statement = isMariaDb(connection)
+                        ? connection.prepareStatement("SELECT @@SESSION.tx_isolation")
+                        : connection.prepareStatement("SELECT @@SESSION.transaction_isolation");
+                var result = statement.executeQuery()) {
+            return result.next() ? result.getString(1) : null;
         }
     }
 
@@ -210,13 +226,15 @@ final class ManagedSchemaCatalog {
                     "Managed schema must contain exactly the " + expectedTables.size()
                             + " target tables: " + actual.keySet());
         }
-        if ("MySQL".equals(connection.getMetaData().getDatabaseProductName())
-                || isMariaDb(connection)) {
+        String product = connection.getMetaData().getDatabaseProductName();
+        boolean mariaDb = isMariaDb(connection);
+        String schema = schema(connection);
+        if ("MySQL".equals(product) || mariaDb) {
             try (var statement =
                     connection.prepareStatement(
                             "SELECT TABLE_NAME, ENGINE FROM INFORMATION_SCHEMA.TABLES WHERE"
                                     + " TABLE_SCHEMA = ?")) {
-                statement.setString(1, schema(connection));
+                statement.setString(1, schema);
                 try (var result = statement.executeQuery()) {
                     while (result.next()) {
                         if (expectedTables.contains(lower(result.getString(1)))
@@ -236,59 +254,33 @@ final class ManagedSchemaCatalog {
         for (IndexSpec index : parsed.indexes()) {
             externalIndexes.computeIfAbsent(index.table(), ignored -> new ArrayList<>()).add(index);
         }
+        ManagedSchemaCatalogSnapshot snapshot = ManagedSchemaCatalogSnapshot.load(
+                connection, expectedTables, schema, product, mariaDb);
         for (TableSpec table : parsed.tables().values()) {
-            validateColumns(connection, table);
-            validateGeneratedColumns(connection, table.name(), table.columns());
-            validateKeys(connection, table, externalIndexes.getOrDefault(table.name(), List.of()));
-            validateChecks(connection, table.name(), table.checks());
-            validateForeignKeys(connection, table.name());
+            validateColumns(snapshot, table);
+            verifyGeneratedColumns(table.name(), table.columns(), snapshot.generatedExpressions(table.name()));
+            validateKeys(snapshot, table, externalIndexes.getOrDefault(table.name(), List.of()));
+            verifyChecks(product, table.name(), table.checks(), snapshot.checks(table.name()));
+            if (snapshot.hasForeignKeys(table.name())) {
+                throw new SQLException("Managed schema must not contain foreign keys: " + table.name());
+            }
         }
     }
 
-    private static void validateColumns(Connection connection, TableSpec table)
+    private static void validateColumns(ManagedSchemaCatalogSnapshot snapshot, TableSpec table)
             throws SQLException {
         String name = table.name();
-        Map<String, Integer> actual = new HashMap<>();
-        Map<String, Integer> types = new HashMap<>();
-        Map<String, Boolean> unsigned = new HashMap<>();
-        Map<String, String> names = new HashMap<>();
-        Map<String, Boolean> required = new HashMap<>();
-        Map<String, Boolean> automatic = new HashMap<>();
-        try (var result =
-                connection
-                        .getMetaData()
-                        .getColumns(
-                                connection.getCatalog(),
-                                connection.getSchema(),
-                                storedName(connection, name),
-                                "%")) {
-            while (result.next()) {
-                actual.put(lower(result.getString("COLUMN_NAME")), result.getInt("COLUMN_SIZE"));
-                types.put(lower(result.getString("COLUMN_NAME")), result.getInt("DATA_TYPE"));
-                names.put(lower(result.getString("COLUMN_NAME")), result.getString("TYPE_NAME"));
-                required.put(
-                        lower(result.getString("COLUMN_NAME")),
-                        result.getInt("NULLABLE") == DatabaseMetaData.columnNoNulls);
-                automatic.put(lower(result.getString("COLUMN_NAME")),
-                        "YES".equals(result.getString("IS_AUTOINCREMENT")));
-            }
-        }
-        boolean nativeDatabase = "MySQL".equals(connection.getMetaData().getDatabaseProductName())
-                || isMariaDb(connection);
+        Map<String, ColumnMeta> actual = snapshot.columns(name);
+        boolean nativeDatabase = snapshot.nativeDatabase();
+        Map<String, Boolean> unsigned = snapshot.unsignedColumns(name);
         if (nativeDatabase) {
-            try (var statement =
-                    connection.prepareStatement(
-                            "SELECT COLUMN_NAME,COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS"
-                                    + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?")) {
-                statement.setString(1, schema(connection));
-                statement.setString(2, name);
-                try (var result = statement.executeQuery()) {
-                    while (result.next()) {
-                        unsigned.put(
-                                lower(result.getString(1)),
-                                lower(result.getString(2)).contains("unsigned"));
-                    }
-                }
+            // Do not baseline a history-free catalog before its workspace collation matches V5.
+            boolean checkWorkspaceId = "ma_workspace".equals(name) && table.columns().stream()
+                    .anyMatch(column -> "workspace_id".equals(column.name()) && column.collation() == null);
+            if (checkWorkspaceId && unsigned.containsKey("workspace_id")
+                    && !"utf8mb4_bin".equalsIgnoreCase(snapshot.columnCollations(name).get("workspace_id"))) {
+                throw new SQLException("Managed schema collation differs: ma_workspace.workspace_id"
+                        + " must use utf8mb4_bin");
             }
         }
         Set<String> expected = new HashSet<>();
@@ -298,10 +290,11 @@ final class ManagedSchemaCatalog {
             if (!expected.add(key)) {
                 throw new SQLException("Canonical DDL repeats a column: " + name + "." + key);
             }
-            if (!actual.containsKey(key)) {
+            ColumnMeta meta = actual.get(key);
+            if (meta == null) {
                 throw new SQLException("Managed schema column is missing: " + name + "." + key);
             }
-            if (!compatibleType(column.type(), types.get(key))) {
+            if (!compatibleType(column.type(), meta.dataType())) {
                 throw new SQLException("Managed schema column type differs: " + name + "." + key);
             }
             if (nativeDatabase && Set.of("BIGINT", "INT", "TINYINT").contains(column.type())
@@ -309,30 +302,30 @@ final class ManagedSchemaCatalog {
                 throw new SQLException(
                         "Managed schema integer signedness differs: " + name + "." + key);
             }
-            if (column.autoIncrement() != Boolean.TRUE.equals(automatic.get(key))) {
+            if (column.autoIncrement() != meta.autoIncrement()) {
                 throw new SQLException(
                         "Managed schema identity generation differs: " + name + "." + key);
             }
             if (Set.of("LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB").contains(column.type())
-                    && actual.get(key) < 1_048_576) {
+                    && meta.size() < 1_048_576) {
                 throw new SQLException("Managed schema body capacity differs: " + name + "." + key);
             }
-            if ("MySQL".equals(connection.getMetaData().getDatabaseProductName())
+            if ("MySQL".equals(snapshot.product())
                     && Set.of("LONGTEXT", "MEDIUMTEXT", "MEDIUMBLOB", "LONGBLOB")
                             .contains(column.type())
-                    && !column.type().equalsIgnoreCase(names.get(key))) {
+                    && !column.type().equalsIgnoreCase(meta.typeName())) {
                 throw new SQLException(
                         "Managed schema body storage type differs: " + name + "." + key);
             }
             boolean requiredByModel =
                     column.notNull() || column.inlinePrimaryKey() || primaryColumns.contains(key);
-            if (requiredByModel != Boolean.TRUE.equals(required.get(key))) {
+            if (requiredByModel != meta.notNull()) {
                 throw new SQLException(
                         "Managed schema column nullability differs: " + name + "." + key);
             }
             if (column.length() != null
                     && Set.of("VARBINARY", "VARCHAR", "CHAR").contains(column.type())
-                    && !actual.get(key).equals(column.length())) {
+                    && meta.size() != column.length()) {
                 throw new SQLException(
                         "Managed schema identity width differs: " + name + "." + key);
             }
@@ -349,102 +342,47 @@ final class ManagedSchemaCatalog {
     }
 
     private static void validateKeys(
-            Connection connection, TableSpec table, List<IndexSpec> externalIndexes)
+            ManagedSchemaCatalogSnapshot snapshot, TableSpec table, List<IndexSpec> externalIndexes)
             throws SQLException {
         String name = table.name();
-        DatabaseMetaData metadata = connection.getMetaData();
-        Map<Integer, String> actualPrimary = new TreeMap<>();
-        try (var result =
-                metadata.getPrimaryKeys(
-                        connection.getCatalog(),
-                        connection.getSchema(),
-                        storedName(connection, name))) {
-            while (result.next()) {
-                actualPrimary.put(result.getInt("KEY_SEQ"), lower(result.getString("COLUMN_NAME")));
-            }
-        }
-        if (!new ArrayList<>(actualPrimary.values()).equals(table.primaryKey())) {
+        TableKeys keys = snapshot.keys(name);
+        if (!keys.primaryKey().equals(table.primaryKey())) {
             throw new SQLException("Managed schema primary key differs: " + name);
         }
-        Map<String, Map<Integer, String>> indexes = new HashMap<>();
-        Set<String> uniqueIndexes = new HashSet<>();
-        try (var result =
-                metadata.getIndexInfo(
-                        connection.getCatalog(),
-                        connection.getSchema(),
-                        storedName(connection, name),
-                        false,
-                        false)) {
-            while (result.next()) {
-                String index = result.getString("INDEX_NAME");
-                String column = result.getString("COLUMN_NAME");
-                if (index != null && column != null) {
-                    indexes.computeIfAbsent(lower(index), ignored -> new TreeMap<>())
-                            .put(result.getInt("ORDINAL_POSITION"), lower(column));
-                    if (!result.getBoolean("NON_UNIQUE")) {
-                        uniqueIndexes.add(lower(index));
-                    }
-                }
-            }
-        }
+        Map<String, List<String>> indexes = keys.indexes();
+        Set<String> uniqueIndexes = keys.uniqueIndexes();
         for (UniqueKeySpec required : table.uniqueKeys()) {
             boolean found =
                     uniqueIndexes.stream()
                             .anyMatch(
                                     index ->
-                                            new ArrayList<>(indexes.get(index).values())
-                                                    .equals(required.columns()));
+                                            indexes.getOrDefault(index, List.of()).equals(required.columns()));
             if (!found) {
                 throw new SQLException(
                         "Managed schema unique key is missing: " + name + required.columns());
             }
         }
         for (IndexSpec index : externalIndexes) {
-            var actual = indexes.get(index.name());
+            List<String> actual = indexes.get(index.name());
             if (actual == null
-                    || !new ArrayList<>(actual.values()).equals(index.columns())
+                    || !actual.equals(index.columns())
                     || index.unique() && !uniqueIndexes.contains(index.name())) {
                 throw new SQLException("Managed schema index differs: " + index.name());
             }
-            validateIndexPrefix(connection, name, index.name(), index.prefixes());
-        }
-        for (IndexSpec inline : table.inlineIndexes()) {
-            var actual = indexes.get(inline.name());
-            if (actual == null || !new ArrayList<>(actual.values()).equals(inline.columns())) {
-                throw new SQLException("Managed schema index differs: " + inline.name());
-            }
-        }
-    }
-
-    private static void validateIndexPrefix(
-            Connection connection, String table, String index, List<Integer> expectedPrefixes)
-            throws SQLException {
-        if (!"MySQL".equals(connection.getMetaData().getDatabaseProductName())
-                && !isMariaDb(connection)) {
-            return;
-        }
-        try (var statement = connection.prepareStatement(
-                "SELECT SEQ_IN_INDEX, SUB_PART FROM INFORMATION_SCHEMA.STATISTICS"
-                        + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?")) {
-            statement.setString(1, schema(connection));
-            statement.setString(2, table);
-            statement.setString(3, index);
-            try (var rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    Integer expected = expectedPrefixes.get(rows.getInt(1) - 1);
-                    if (!Objects.equals(expected, rows.getObject(2, Integer.class))) {
-                        throw new SQLException("Managed schema index prefix differs: " + index);
+            if (snapshot.nativeDatabase()) {
+                Map<Integer, Integer> actualPrefixes = keys.indexPrefixes().getOrDefault(index.name(), Map.of());
+                for (Map.Entry<Integer, Integer> entry : actualPrefixes.entrySet()) {
+                    Integer expected = index.prefixes().get(entry.getKey() - 1);
+                    if (!Objects.equals(expected, entry.getValue())) {
+                        throw new SQLException("Managed schema index prefix differs: " + index.name());
                     }
                 }
             }
         }
-    }
-
-    private static void validateForeignKeys(Connection connection, String name) throws SQLException {
-        try (var keys = connection.getMetaData().getImportedKeys(
-                connection.getCatalog(), connection.getSchema(), storedName(connection, name))) {
-            if (keys.next()) {
-                throw new SQLException("Managed schema must not contain foreign keys: " + name);
+        for (IndexSpec inline : table.inlineIndexes()) {
+            List<String> actual = indexes.get(inline.name());
+            if (actual == null || !actual.equals(inline.columns())) {
+                throw new SQLException("Managed schema index differs: " + inline.name());
             }
         }
     }
@@ -476,12 +414,6 @@ final class ManagedSchemaCatalog {
 
     static void validateGeneratedColumns(Connection connection, String name, String body)
             throws SQLException {
-        validateGeneratedColumns(
-                connection, name, ManagedSchemaDdlParser.parseTableBody(name, body).columns());
-    }
-
-    private static void validateGeneratedColumns(
-            Connection connection, String name, List<ColumnSpec> columns) throws SQLException {
         Map<String, String> actual = new HashMap<>();
         try (var statement =
                 connection.prepareStatement(
@@ -495,6 +427,11 @@ final class ManagedSchemaCatalog {
                 }
             }
         }
+        verifyGeneratedColumns(name, ManagedSchemaDdlParser.parseTableBody(name, body).columns(), actual);
+    }
+
+    private static void verifyGeneratedColumns(
+            String name, List<ColumnSpec> columns, Map<String, String> actual) throws SQLException {
         for (ColumnSpec column : columns) {
             if (column.generatedExpression() == null) {
                 continue;
@@ -513,17 +450,12 @@ final class ManagedSchemaCatalog {
 
     static void validateChecks(Connection connection, String name, String body)
             throws SQLException {
-        validateChecks(connection, name, ManagedSchemaDdlParser.parseTableBody(name, body).checks());
-    }
-
-    private static void validateChecks(Connection connection, String name, List<CheckSpec> checks)
-            throws SQLException {
         Map<String, String> actual = new HashMap<>();
         String enforcement = isMariaDb(connection) ? "'YES'" : "t.ENFORCED";
         try (var statement =
                 connection.prepareStatement(
                         "SELECT t.CONSTRAINT_NAME, c.CHECK_CLAUSE, " + enforcement + " FROM"
-                            + " INFORMATION_SCHEMA.TABLE_CONSTRAINTS t JOIN"
+                            + " INFORMATION_SCHEMA.TABLE_CONSTRAINTS t LEFT JOIN"
                             + " INFORMATION_SCHEMA.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA ="
                             + " t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME WHERE"
                             + " t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ? AND t.CONSTRAINT_TYPE ="
@@ -532,19 +464,31 @@ final class ManagedSchemaCatalog {
             statement.setString(2, storedName(connection, name));
             try (var result = statement.executeQuery()) {
                 while (result.next()) {
-                    if ("YES".equalsIgnoreCase(result.getString(3))) {
-                        actual.put(lower(result.getString(1)), result.getString(2));
-                    }
+                    // A disabled or unreadable CHECK is present and must still fail validation.
+                    boolean enforced = "YES".equalsIgnoreCase(result.getString(3));
+                    actual.put(lower(result.getString(1)), enforced ? result.getString(2) : null);
                 }
             }
         }
+        verifyChecks(
+                connection.getMetaData().getDatabaseProductName(),
+                name,
+                ManagedSchemaDdlParser.parseTableBody(name, body).checks(),
+                actual);
+    }
+
+    private static void verifyChecks(
+            String product, String name, List<CheckSpec> checks, Map<String, String> actual)
+            throws SQLException {
         for (CheckSpec check : checks) {
+            if (!actual.containsKey(check.name())) {
+                continue;
+            }
             String expression = check.expression();
             String stored = actual.get(check.name());
             List<String> expected = expressionTokens(expression);
             boolean compareExpression =
-                    !"H2".equals(connection.getMetaData().getDatabaseProductName())
-                            || expected.contains("case");
+                    !"H2".equals(product) || expected.contains("case");
             if (stored == null
                     || compareExpression && !checkShape(expression).equals(checkShape(stored))) {
                 throw new SQLException(
@@ -553,7 +497,7 @@ final class ManagedSchemaCatalog {
                                 + "."
                                 + check.name()
                                 + " expected="
-                                + expressionTokens(expression)
+                                + expected
                                 + " actual="
                                 + (stored == null ? null : expressionTokens(stored)));
             }

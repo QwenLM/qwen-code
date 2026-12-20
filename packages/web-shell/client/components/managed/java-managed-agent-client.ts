@@ -27,6 +27,11 @@ import type {
   ManagedToolResultResponse,
 } from './managed-tool-result-types';
 import type {
+  ManagedDeliverableArtifactPage,
+  ManagedDeliverableContentOptions,
+  ManagedDeliverableQueryRequest,
+} from './managed-deliverables-types';
+import type {
   ManagedSideQuery,
   ManagedSideQueryContext,
   ManagedSideQueryCreate,
@@ -540,18 +545,30 @@ export class JavaManagedAgentClient {
     );
   }
 
-  getDiagnosticStatistics(sessionId: string, signal?: AbortSignal) {
+  getDiagnosticStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { includeChildren?: boolean },
+  ) {
     return this.post<Schemas['ManagedDiagnosticStats']>(
       '/session-stats/query',
-      { sessionId },
+      options?.includeChildren === true
+        ? { sessionId, includeChildren: true }
+        : { sessionId },
       signal,
     );
   }
 
-  getActivityStatistics(sessionId: string, signal?: AbortSignal) {
+  getActivityStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { includeChildren?: boolean },
+  ) {
     return this.post<Schemas['ManagedDiagnosticActivityStats']>(
       '/session-activity-stats/query',
-      { sessionId },
+      options?.includeChildren === true
+        ? { sessionId, includeChildren: true }
+        : { sessionId },
       signal,
     );
   }
@@ -586,12 +603,45 @@ export class JavaManagedAgentClient {
     );
   }
 
+  getComponentTimings(sessionId: string, signal?: AbortSignal) {
+    return this.post<Schemas['WebShellSessionComponentTimings']>(
+      '/session-component-timings/query',
+      { sessionId },
+      signal,
+    );
+  }
+
+  getTurnTimeline(sessionId: string, signal?: AbortSignal) {
+    return this.post<Schemas['ManagedTurnTimeline']>(
+      '/session-turn-timeline/query',
+      { sessionId },
+      signal,
+    );
+  }
+
   getSessionMcp(sessionId: string, signal?: AbortSignal) {
     return this.post<Schemas['PublicMcpCatalog']>(
       '/session-mcp/query',
       { sessionId },
       signal,
     );
+  }
+
+  async getSessionHooks(sessionId: string, signal?: AbortSignal) {
+    const headers = new Headers(await this.options.getHeaders?.());
+    headers.set('accept', 'application/json');
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/v1/agents/sessions/${encodeURIComponent(sessionId)}/hook-catalog`,
+      {
+        method: 'GET',
+        headers,
+        credentials: this.credentials,
+        signal,
+        redirect: 'error',
+      },
+    );
+    if (!response.ok) throw await toHttpError(response);
+    return (await response.json()) as Schemas['PublicHookCatalog'];
   }
 
   /**
@@ -974,6 +1024,76 @@ export class JavaManagedAgentClient {
       { sessionId, artifactId },
       signal,
     );
+  }
+
+  queryDeliverables(
+    request: ManagedDeliverableQueryRequest,
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedDeliverableArtifactPage>(
+      '/deliverables/query',
+      request,
+      signal,
+    );
+  }
+
+  async fetchDeliverableContent(
+    sessionId: string,
+    deliverableId: string,
+    options?: ManagedDeliverableContentOptions,
+  ): Promise<Blob> {
+    const maxBytes = options?.maxBytes ?? 32 * 1024 * 1024;
+    const headers = new Headers(await this.options.getHeaders?.());
+    headers.set('accept', 'application/octet-stream');
+    const path = `/v1/agents/sessions/${encodeURIComponent(sessionId)}/deliverables/${encodeURIComponent(deliverableId)}/content`;
+    const query =
+      options?.revision !== undefined
+        ? `?revision=${encodeURIComponent(String(options.revision))}`
+        : '';
+    const response = await this.fetchImpl(`${this.baseUrl}${path}${query}`, {
+      method: 'GET',
+      headers,
+      credentials: this.credentials,
+      signal: options?.signal,
+      redirect: 'error',
+    });
+    if (!response.ok) throw await toHttpError(response);
+    const contentLengthHeader = response.headers?.get?.('content-length');
+    if (contentLengthHeader != null) {
+      const contentLength = Number(contentLengthHeader);
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        await response.body?.cancel?.().catch(() => undefined);
+        throw createDeliverableSizeLimitError(maxBytes);
+      }
+    }
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw createDeliverableSizeLimitError(maxBytes);
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const contentType =
+        response.headers?.get?.('content-type') || 'application/octet-stream';
+      return new Blob(chunks as BlobPart[], { type: contentType });
+    }
+    const blob = await response.blob();
+    if (blob.size > maxBytes) {
+      throw createDeliverableSizeLimitError(maxBytes);
+    }
+    return blob;
   }
 
   async readArtifactRange(
@@ -1497,4 +1617,12 @@ async function toHttpError(
     requestId,
     traceId,
   );
+}
+
+function createDeliverableSizeLimitError(maxBytes: number): Error {
+  const error = new Error(
+    `Deliverable content exceeds size limit (${maxBytes} bytes).`,
+  );
+  error.name = 'DeliverableSizeLimitError';
+  return error;
 }

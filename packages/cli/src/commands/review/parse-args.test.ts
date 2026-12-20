@@ -34,7 +34,7 @@ import {
 import {
   writeStdoutLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
 
 // The handler reads the raw string from fd 0 (`--stdin`) and writes the
@@ -47,10 +47,16 @@ const fsState = vi.hoisted(() => ({
 }));
 
 const ensureReviewTmpDirMock = vi.hoisted(() => vi.fn());
-vi.mock('./lib/paths.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./lib/paths.js')>();
-  return { ...actual, ensureReviewTmpDir: ensureReviewTmpDirMock };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/paths.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/paths.js')
+      >();
+    return { ...actual, ensureReviewTmpDir: ensureReviewTmpDirMock };
+  },
+);
 
 vi.mock('node:fs', async (importOriginal) => {
   const real = (await importOriginal()) as Record<string, unknown>;
@@ -100,7 +106,7 @@ vi.mock(
   },
 );
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLineSafe: vi.fn(),
 }));
@@ -2533,6 +2539,10 @@ describe('parse-args warns when the bundle is not built from these sources', () 
       ),
     );
     fsReal.rmSync(join(repo, 'packages', 'cli', 'src', 'utils'), {
+      recursive: true,
+      force: true,
+    });
+    fsReal.rmSync(join(repo, 'packages', 'serve'), {
       recursive: true,
       force: true,
     });

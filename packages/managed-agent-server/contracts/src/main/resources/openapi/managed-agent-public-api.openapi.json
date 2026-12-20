@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.147.0",
+    "version": "1.150.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -1245,6 +1245,457 @@
           }
         ],
         "description": "Requires a trusted actor and current Workspace read/raw-content grants. revision is mandatory. One range up to 1 MiB; malformed, multiple, or oversized ranges return 400. A mismatched If-Range selects the full response. Authorization precedes validators and range parsing. No latest-version fallback or transparent compression."
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/deliverables": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "listDeliverables",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Lists Session-scoped deliverable artifacts ordered newest update first, optionally filtered by a single turn_id or a bounded list of turn_ids (matching both latest turn_id and cross-turn attributions). Independent of stdout/stderr tool-output artifacts.",
+        "parameters": [
+          {
+            "name": "turn_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "turn_ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "maxLength": 64
+              }
+            }
+          },
+          {
+            "name": "include_removed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ListLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deliverable artifact page.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDeliverableArtifactList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "createDeliverable",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Creates or updates a Session-scoped deliverable artifact and emits a transactional artifact.created or artifact.updated public event.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDeliverableRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recorded deliverable artifact.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDeliverableArtifact"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/deliverables/{deliverableId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        },
+        {
+          "$ref": "#/components/parameters/DeliverableId"
+        }
+      ],
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "getDeliverable",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Returns one Session-scoped deliverable artifact with its cross-turn attribution history.",
+        "responses": {
+          "200": {
+            "description": "Deliverable artifact metadata.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDeliverableArtifact"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Public Resources"],
+        "operationId": "deleteDeliverable",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Marks a Session-scoped deliverable artifact removed and emits a transactional artifact.removed public event.",
+        "parameters": [
+          {
+            "name": "turn_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed deliverable artifact metadata.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDeliverableArtifact"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/deliverables/{deliverableId}/content": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        },
+        {
+          "$ref": "#/components/parameters/DeliverableId"
+        }
+      ],
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "getDeliverableContent",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Streams stored binary bytes for a Session-scoped deliverable artifact as application/octet-stream with nosniff, private no-store no-transform caching, attachment disposition, and optional byte range / ETag validators.",
+        "parameters": [
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored deliverable bytes.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Repr-Digest": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string",
+                  "const": "nosniff"
+                }
+              },
+              "Accept-Ranges": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store, no-transform"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Partial deliverable byte range.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string",
+                  "const": "nosniff"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store, no-transform"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "412": {
+            "description": "If-Match mismatch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Unsatisfiable byte range.",
+            "headers": {
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Deliverable reader limit reached.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Deliverable content temporarily unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/agent/web-shell/v1/sessions/query": {
@@ -3999,6 +4450,212 @@
                 "$ref": "#/components/schemas/WebShellArtifactQueryRequest"
               }
             }
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/deliverables/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellDeliverables",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Queries Session-scoped deliverable artifacts for WebShell, optionally filtered by turnId or turnIds.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellDeliverableQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Deliverable artifact page.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellDeliverableArtifactPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/deliverables/get": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "getWebShellDeliverable",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Gets one Session-scoped deliverable artifact for WebShell.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellDeliverableGetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Deliverable artifact metadata.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDeliverableArtifact"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/deliverables/create": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "createWebShellDeliverable",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Creates or updates a Session-scoped deliverable artifact from WebShell.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellDeliverableCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recorded deliverable artifact metadata.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDeliverableArtifact"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/deliverables/delete": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "deleteWebShellDeliverable",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Removes a Session-scoped deliverable artifact from WebShell.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellDeliverableDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Removed deliverable artifact metadata.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "private, no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDeliverableArtifact"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }
@@ -8324,6 +8981,214 @@
         }
       }
     },
+    "/v1/agents/sessions/{sessionId}/component-timings": {
+      "parameters": [
+        {
+          "name": "sessionId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "description": "Process-local bounded in-memory inter-component span timing breakdown and recent turn trace references for a readable Session. Returns availability=disabled with empty arrays when session component timings collection is turned off.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session component timing diagnostics snapshot.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionComponentTimings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionComponentTimings"
+      }
+    },
+    "/api/agent/web-shell/v1/session-component-timings/query": {
+      "post": {
+        "description": "Process-local bounded in-memory inter-component span timing breakdown and recent turn trace references for a readable Session. Returns availability=disabled with empty arrays when session component timings collection is turned off.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session component timing diagnostics snapshot.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionComponentTimings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellSessionComponentTimings",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/turn-timeline": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "get": {
+        "description": "Read-only persisted execution timeline intervals (model, tool, agent, wait) and coarse per-turn platform wait summaries for a readable Session. Never starts a Runtime, Harness or MCP discovery.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session turn timeline and coarse platform wait summary.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedTurnTimeline"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionTurnTimeline"
+      }
+    },
+    "/api/agent/web-shell/v1/session-turn-timeline/query": {
+      "post": {
+        "description": "Read-only persisted execution timeline intervals (model, tool, agent, wait) and coarse per-turn platform wait summaries for a readable Session. Never starts a Runtime, Harness or MCP discovery.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session turn timeline and coarse platform wait summary.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedTurnTimeline"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellSessionTurnTimeline",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/agents/sessions/{sessionId}/stats": {
       "parameters": [
         {
@@ -12009,6 +12874,16 @@
           "maxLength": 128
         }
       },
+      "DeliverableId": {
+        "name": "deliverableId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
       "Cursor": {
         "name": "cursor",
         "in": "query",
@@ -14149,6 +15024,265 @@
             "default": false,
             "description": "Browser local-files registration is available for this Session: the Session is bound to a Workspace, the caller holds current execution authority, the deployment enables the client-files relay and the Harness supports it. A Workspace-less Session never advertises this capability. Registration admission still checks the actor grant and idle state separately.",
             "x-qwen-implementation-status": "implemented"
+          },
+          "componentTimings": {
+            "type": "boolean",
+            "description": "Present and true only when process-local session component timing diagnostics are enabled on this deployment and the Session is visible with task diagnostics. Omitted when disabled.",
+            "x-qwen-implementation-status": "implemented"
+          }
+        }
+      },
+      "WebShellComponentTimingPhase": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "count", "totalMs", "maxMs"],
+        "properties": {
+          "key": { "type": "string" },
+          "count": { "type": "integer", "format": "int64", "minimum": 0 },
+          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 }
+        }
+      },
+      "WebShellComponentTimingGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "count", "errorCount", "totalMs", "maxMs", "phases"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "harness",
+              "runtime_worker",
+              "session_store",
+              "client_files",
+              "event_dispatch"
+            ]
+          },
+          "count": { "type": "integer", "format": "int64", "minimum": 0 },
+          "errorCount": { "type": "integer", "format": "int64", "minimum": 0 },
+          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "phases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingPhase"
+            }
+          }
+        }
+      },
+      "WebShellComponentTimingSlowCall": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "spanName",
+          "groupId",
+          "route",
+          "startedAt",
+          "durationMs",
+          "outcome",
+          "traceId",
+          "turnId",
+          "phasesMs"
+        ],
+        "properties": {
+          "spanName": { "type": "string" },
+          "groupId": {
+            "type": "string",
+            "enum": [
+              "harness",
+              "runtime_worker",
+              "session_store",
+              "client_files",
+              "event_dispatch"
+            ]
+          },
+          "route": { "type": ["string", "null"] },
+          "startedAt": { "type": "integer", "format": "int64" },
+          "durationMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "outcome": { "type": "string" },
+          "traceId": { "type": ["string", "null"] },
+          "turnId": { "type": ["string", "null"] },
+          "phasesMs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "WebShellComponentTimingTurn": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "turnId",
+          "status",
+          "createdAt",
+          "completedAt",
+          "traceId",
+          "traceUrl"
+        ],
+        "properties": {
+          "turnId": { "type": "string" },
+          "status": { "type": "string" },
+          "createdAt": { "type": "integer", "format": "int64" },
+          "completedAt": { "type": ["integer", "null"], "format": "int64" },
+          "traceId": { "type": ["string", "null"] },
+          "traceUrl": { "type": ["string", "null"] }
+        }
+      },
+      "WebShellSessionComponentTimings": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "sessionId",
+          "availability",
+          "scope",
+          "capturedSince",
+          "updatedAt",
+          "truncated",
+          "groups",
+          "slowCalls",
+          "recentTurns"
+        ],
+        "properties": {
+          "schemaVersion": { "type": "integer", "const": 1 },
+          "sessionId": { "type": "string" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "not_recorded", "disabled"]
+          },
+          "scope": { "type": "string", "const": "process_memory" },
+          "capturedSince": { "type": ["integer", "null"], "format": "int64" },
+          "updatedAt": { "type": ["integer", "null"], "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "groups": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingGroup"
+            }
+          },
+          "slowCalls": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingSlowCall"
+            }
+          },
+          "recentTurns": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingTurn"
+            }
+          }
+        }
+      },
+      "ManagedTurnTimelineSpan": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "startMs", "endMs", "inferred"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": {
+            "type": "string",
+            "enum": ["model", "tool", "agent", "wait"]
+          },
+          "category": { "type": "string" },
+          "label": { "type": "string" },
+          "agentId": { "type": "string" },
+          "turnId": { "type": "string" },
+          "startMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "endMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "inferred": { "type": "boolean" }
+        }
+      },
+      "ManagedTurnTimelineTurnSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "turnId",
+          "status",
+          "createdAt",
+          "completedAt",
+          "wallMs",
+          "setupWaitMs",
+          "approvalWaitMs",
+          "workMs"
+        ],
+        "properties": {
+          "turnId": { "type": "string" },
+          "status": { "type": "string" },
+          "createdAt": { "type": "integer", "format": "int64", "minimum": 0 },
+          "completedAt": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "wallMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "setupWaitMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0,
+            "description": "Inferred gap from turn creation to the first observed span in milliseconds. Null when model history is unavailable/truncated or an unattributed work span overlaps the turn; upper bound on platform wait when coverageReasons is non-empty."
+          },
+          "approvalWaitMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "workMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0,
+            "description": "Union duration of attributed model, tool, and child-run spans inside the turn window in milliseconds. Null when model history is unavailable/truncated, an unattributed work span overlaps the turn, or no work spans were observed; lower bound when coverageReasons is non-empty."
+          }
+        }
+      },
+      "ManagedTurnTimeline": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "sessionId",
+          "availability",
+          "coverageReasons",
+          "truncated",
+          "spans",
+          "turns"
+        ],
+        "properties": {
+          "schemaVersion": { "type": "integer", "const": 1 },
+          "sessionId": { "type": "string" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded"]
+          },
+          "coverageReasons": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "truncated": { "type": "boolean" },
+          "spans": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/ManagedTurnTimelineSpan"
+            }
+          },
+          "turns": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/ManagedTurnTimelineTurnSummary"
+            }
           }
         }
       },
@@ -15097,6 +16231,28 @@
           "session_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "package_child": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "parent_session_id",
+              "parent_turn_id",
+              "parent_child_run_id"
+            ],
+            "properties": {
+              "parent_session_id": { "type": "string", "format": "uuid" },
+              "parent_turn_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "parent_child_run_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
           },
           "kind": {
             "const": "permission"
@@ -17781,6 +18937,465 @@
           }
         }
       },
+      "PublicDeliverableTurnAttribution": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["turn_id", "action", "revision", "occurred_at", "source"],
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "action": {
+            "type": "string",
+            "enum": ["created", "updated", "referenced", "removed"]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "occurred_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source": {
+            "type": "string",
+            "enum": ["tool", "hook", "client"]
+          },
+          "tool_name": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "tool_call_id": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "hook_event_name": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          }
+        }
+      },
+      "PublicDeliverableArtifact": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "object",
+          "session_id",
+          "kind",
+          "storage",
+          "source",
+          "status",
+          "content_status",
+          "title",
+          "revision",
+          "turn_attributions",
+          "can_read_content",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "object": {
+            "const": "agent.deliverable"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "link",
+              "html",
+              "image",
+              "video",
+              "audio",
+              "pdf",
+              "notebook",
+              "document",
+              "other"
+            ]
+          },
+          "storage": {
+            "type": "string",
+            "enum": ["workspace", "managed", "external_url", "published"]
+          },
+          "source": {
+            "type": "string",
+            "enum": ["tool", "hook", "client"]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["available", "removed"]
+          },
+          "content_status": {
+            "type": "string",
+            "enum": ["none", "available", "oversized", "unavailable"]
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "description": {
+            "type": ["string", "null"],
+            "maxLength": 2000
+          },
+          "workspace_path": {
+            "type": ["string", "null"],
+            "maxLength": 500
+          },
+          "managed_id": {
+            "type": ["string", "null"],
+            "maxLength": 256
+          },
+          "url": {
+            "type": ["string", "null"],
+            "maxLength": 2048
+          },
+          "mime_type": {
+            "type": ["string", "null"],
+            "maxLength": 255
+          },
+          "size_bytes": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          },
+          "metadata": {
+            "type": ["object", "null"],
+            "additionalProperties": {
+              "type": ["string", "number", "boolean", "null"]
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "turn_id": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          },
+          "tool_name": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "tool_call_id": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "hook_event_name": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          },
+          "turn_attributions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicDeliverableTurnAttribution"
+            }
+          },
+          "can_read_content": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PublicDeliverableArtifactList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["object", "data", "has_more", "next_cursor"],
+        "properties": {
+          "object": {
+            "const": "list"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicDeliverableArtifact"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": ["string", "null"]
+          }
+        }
+      },
+      "WebShellDeliverableArtifactPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["data", "nextCursor", "hasMore"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicDeliverableArtifact"
+            }
+          },
+          "nextCursor": {
+            "type": ["string", "null"]
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CreateDeliverableRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "kind": {
+            "type": ["string", "null"],
+            "enum": [
+              "file",
+              "link",
+              "html",
+              "image",
+              "video",
+              "audio",
+              "pdf",
+              "notebook",
+              "document",
+              "other",
+              null
+            ]
+          },
+          "storage": {
+            "type": ["string", "null"],
+            "enum": ["workspace", "managed", "external_url", "published", null]
+          },
+          "description": {
+            "type": ["string", "null"],
+            "maxLength": 2000
+          },
+          "workspace_path": {
+            "type": ["string", "null"],
+            "maxLength": 500
+          },
+          "managed_id": {
+            "type": ["string", "null"],
+            "maxLength": 256
+          },
+          "url": {
+            "type": ["string", "null"],
+            "maxLength": 2048
+          },
+          "mime_type": {
+            "type": ["string", "null"],
+            "maxLength": 255
+          },
+          "size_bytes": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "metadata": {
+            "type": ["object", "null"],
+            "additionalProperties": {
+              "type": ["string", "number", "boolean", "null"]
+            }
+          },
+          "turn_id": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          },
+          "tool_name": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "tool_call_id": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "hook_event_name": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          }
+        }
+      },
+      "WebShellDeliverableQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "turnId": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          },
+          "turnIds": {
+            "type": ["array", "null"],
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          "includeRemoved": {
+            "type": ["boolean", "null"]
+          },
+          "cursor": {
+            "type": ["string", "null"],
+            "maxLength": 2048
+          },
+          "limit": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "WebShellDeliverableGetRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "deliverableId"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "deliverableId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        }
+      },
+      "WebShellDeliverableCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "title"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "kind": {
+            "type": ["string", "null"],
+            "enum": [
+              "file",
+              "link",
+              "html",
+              "image",
+              "video",
+              "audio",
+              "pdf",
+              "notebook",
+              "document",
+              "other",
+              null
+            ]
+          },
+          "storage": {
+            "type": ["string", "null"],
+            "enum": ["workspace", "managed", "external_url", "published", null]
+          },
+          "description": {
+            "type": ["string", "null"],
+            "maxLength": 2000
+          },
+          "workspacePath": {
+            "type": ["string", "null"],
+            "maxLength": 500
+          },
+          "managedId": {
+            "type": ["string", "null"],
+            "maxLength": 256
+          },
+          "url": {
+            "type": ["string", "null"],
+            "maxLength": 2048
+          },
+          "mimeType": {
+            "type": ["string", "null"],
+            "maxLength": 255
+          },
+          "sizeBytes": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "metadata": {
+            "type": ["object", "null"],
+            "additionalProperties": {
+              "type": ["string", "number", "boolean", "null"]
+            }
+          },
+          "turnId": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          },
+          "toolName": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "toolCallId": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "hookEventName": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          }
+        }
+      },
+      "WebShellDeliverableDeleteRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "deliverableId"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "deliverableId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "turnId": {
+            "type": ["string", "null"],
+            "maxLength": 64
+          }
+        }
+      },
       "WebShellToolResultRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -20047,6 +21662,68 @@
         },
         "x-qwen-implementation-status": "implemented"
       },
+      "PublicSessionCloseProof": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operation", "drain_receipts"],
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/PublicCommandOperation"
+          },
+          "drain_receipts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuntimeDrainReceipt"
+            }
+          }
+        }
+      },
+      "RuntimeDrainReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "bindingId",
+          "generation",
+          "provisionRequestId",
+          "resourceHandle",
+          "stoppedAt"
+        ],
+        "properties": {
+          "bindingId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "provisionRequestId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "resourceHandle": {
+            "$ref": "#/components/schemas/RuntimeResourceHandle"
+          },
+          "stoppedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "executionMode": {
+            "enum": ["linux-cgroup", "developer-process-group"],
+            "nullable": true
+          },
+          "stopScope": {
+            "enum": ["process_tree", "process_group"],
+            "nullable": true
+          }
+        }
+      },
+      "RuntimeResourceHandle": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Provider-specific immutable execution-resource handle proving retirement of the original binding. It is opaque outside the originating runtime and does not issue new credentials."
+      },
       "PublicContextCompressionOperation": {
         "type": "object",
         "additionalProperties": false,
@@ -20098,6 +21775,10 @@
             "enum": ["compressed", "noop", null]
           },
           "failure_code": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "api_error_detail": {
             "type": ["string", "null"],
             "maxLength": 128
           },
@@ -20158,6 +21839,10 @@
             "enum": ["compressed", "noop", null]
           },
           "failureCode": {
+            "type": ["string", "null"],
+            "maxLength": 128
+          },
+          "apiErrorDetail": {
             "type": ["string", "null"],
             "maxLength": 128
           },

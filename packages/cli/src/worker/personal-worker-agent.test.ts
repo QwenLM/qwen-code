@@ -15,6 +15,7 @@ import {
   canonicalizeAllowedRoots,
   evaluateDirectoryAccess,
   loadPersonalWorkerConfig,
+  normalizeServerUrl,
   savePersonalWorkerConfig,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
@@ -52,6 +53,16 @@ describe('Personal NAT Worker policy and agent', () => {
     ).rejects.toThrow(/Refusing to authorize broad root/);
     await expect(canonicalizeAllowedRoots([os.homedir()])).rejects.toThrow(
       /Refusing to authorize broad root/,
+    );
+
+    expect(() => normalizeServerUrl('http://agent.example.com')).toThrow(
+      /Refusing plaintext http:\/\/ for non-loopback host/,
+    );
+    expect(normalizeServerUrl('http://127.0.0.1:8080/')).toBe(
+      'http://127.0.0.1:8080',
+    );
+    expect(normalizeServerUrl('http://agent.example.com/', true)).toBe(
+      'http://agent.example.com',
     );
 
     const cfg: PersonalWorkerConfig = {

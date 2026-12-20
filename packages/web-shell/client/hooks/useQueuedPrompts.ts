@@ -102,6 +102,8 @@ interface UseQueuedPromptsArgs {
   /** Keep ordinary submissions local until the Goal is paused, cleared, or the
    * user explicitly inserts one into the current turn. */
   holdQueuedPromptsLocally?: boolean;
+  /** Skip initial reconciliation GETs for a freshly created empty session. */
+  skipInitialReconcile?: boolean;
   sessionActions: DaemonSessionActions;
   store: DaemonTranscriptStore;
   editorRef: RefBox<EditorHandle | null>;
@@ -282,6 +284,7 @@ function areQueuedPromptsEqual(
       prompt.submittedPrompt === other.submittedPrompt &&
       (prompt.images?.length ?? 0) === (other.images?.length ?? 0) &&
       (prompt.files?.length ?? 0) === (other.files?.length ?? 0) &&
+      (prompt.extraBlocks?.length ?? 0) === (other.extraBlocks?.length ?? 0) &&
       (prompt.inputAnnotations?.length ?? 0) ===
         (other.inputAnnotations?.length ?? 0)
     );
@@ -420,6 +423,7 @@ function eventCannotReproducePayload(prompt: QueuedPrompt): boolean {
   return (
     (prompt.images?.length ?? 0) > 0 ||
     (prompt.files?.length ?? 0) > 0 ||
+    (prompt.extraBlocks?.length ?? 0) > 0 ||
     (prompt.inputAnnotations?.length ?? 0) > 0
   );
 }
@@ -505,6 +509,7 @@ export interface UseQueuedPromptsResult {
     inputAnnotations?: DaemonInputAnnotation[],
     onAdmitted?: () => void,
     submittedPrompt?: string,
+    extraBlocks?: readonly PromptContentBlock[],
   ) => boolean;
   removeQueuedPrompt: (id: number) => void;
   insertQueuedPrompt: (id: number) => Promise<void>;
@@ -533,6 +538,7 @@ export function useQueuedPrompts({
   streamingState,
   sessionHasActivePrompt = false,
   holdQueuedPromptsLocally = false,
+  skipInitialReconcile = false,
   sessionActions: unguardedSessionActions,
   store,
   editorRef,
@@ -976,6 +982,7 @@ export function useQueuedPrompts({
             if (
               hasDisplayedPrompt &&
               (rowHasAttachments ||
+                (submittingRow.extraBlocks?.length ?? 0) > 0 ||
                 (submittingRow.inputAnnotations?.length ?? 0) > 0)
             )
               continue;
@@ -1062,7 +1069,8 @@ export function useQueuedPrompts({
         prompt.payloadCompleteness === 'summary-only' ||
         (!caption &&
           (prompt.images?.length ?? 0) === 0 &&
-          (prompt.files?.length ?? 0) === 0)
+          (prompt.files?.length ?? 0) === 0 &&
+          (prompt.extraBlocks?.length ?? 0) === 0)
       ) {
         return;
       }
@@ -2019,6 +2027,7 @@ export function useQueuedPrompts({
       prevPendingVersionRef.current !== pendingPromptVersion;
     prevPendingVersionRef.current = pendingPromptVersion;
     if (!versionChanged) {
+      if (skipInitialReconcile && queuedPromptsRef.current.length === 0) return;
       if (!canQueryMidTurn && queuedPromptsRef.current.length > 0) return;
       if (!sessionActive && !canQueryMidTurn) return;
       if (initialRefreshSessionIdRef.current === sessionId) return;
@@ -2036,6 +2045,7 @@ export function useQueuedPrompts({
     sessionId,
     sessionActive,
     canQueryMidTurn,
+    skipInitialReconcile,
     ownerToken,
     refreshPendingPrompts,
     reconcileMidTurnMessages,
@@ -2314,6 +2324,7 @@ export function useQueuedPrompts({
             submittedPrompt: prompt.submittedPrompt,
             images: prompt.images,
             files: prompt.files,
+            extraBlocks: prompt.extraBlocks,
             inputAnnotations: prompt.inputAnnotations,
             beforeDispatch: () => {
               submitAbort.signal.throwIfAborted();
@@ -2372,6 +2383,7 @@ export function useQueuedPrompts({
             : {}),
           images: prompt.images,
           files: prompt.files,
+          extraBlocks: prompt.extraBlocks,
           inputAnnotations: prompt.inputAnnotations,
           optimisticUserMessage: false,
           sessionId: targetSessionId,
@@ -3150,9 +3162,15 @@ export function useQueuedPrompts({
       inputAnnotations?: DaemonInputAnnotation[],
       onAdmitted?: () => void,
       submittedPrompt?: string,
+      extraBlocks?: readonly PromptContentBlock[],
     ) => {
       const trimmed = text.trim();
-      if (!trimmed && (images?.length ?? 0) === 0 && (files?.length ?? 0) === 0)
+      if (
+        !trimmed &&
+        (images?.length ?? 0) === 0 &&
+        (files?.length ?? 0) === 0 &&
+        (extraBlocks?.length ?? 0) === 0
+      )
         return true;
       const targetSessionId = latestSessionIdRef.current;
       const targetWorkspaceCwd = latestWorkspaceCwdRef.current;
@@ -3184,6 +3202,7 @@ export function useQueuedPrompts({
       const shouldInsertMidTurn =
         !hostHoldQueuedPromptsRef.current &&
         latestSessionActiveRef.current &&
+        (extraBlocks?.length ?? 0) === 0 &&
         (imageList.length === 0 || canSendMidTurnMedia) &&
         (fileList.length === 0 || canSendMidTurnFiles) &&
         annotated !== undefined &&
@@ -3576,6 +3595,8 @@ export function useQueuedPrompts({
         text: trimmed,
         images: images ? [...images] : undefined,
         files: files ? [...files] : undefined,
+        extraBlocks:
+          extraBlocks && extraBlocks.length > 0 ? [...extraBlocks] : undefined,
         inputAnnotations: inputAnnotations ? [...inputAnnotations] : undefined,
         onComplete,
         onAdmitted,
@@ -3813,6 +3834,7 @@ export function useQueuedPrompts({
       }
     }
     if (!canQueryMidTurn) return;
+    if (skipInitialReconcile && queuedPromptsRef.current.length === 0) return;
     // Query-capable daemons own accepted rows. Never POST them again at idle;
     // only project the authoritative mid-turn and pending snapshots.
     const reconcileCtrl = new AbortController();
@@ -3831,6 +3853,7 @@ export function useQueuedPrompts({
     writeBlocked,
     holdForLocalQueue,
     canQueryMidTurn,
+    skipInitialReconcile,
     releaseChainedPrompt,
     submitPendingPrompt,
     restoreQueuedPromptsToEditor,

@@ -10,14 +10,31 @@ import {
   isWatchActivePhase,
   normalizePrUrlKey,
   parseAutofixPrInput,
+  prKeyToPrUrl,
   type IndexedAutofixPrWatch,
 } from '../../utils/autofixPrWatches';
+import {
+  getApplicableAuditEntry,
+  isAuditActivePhase,
+  isAuditBlockingReadyToMerge,
+  parseAutofixFleetAuditExtensions,
+  type AutofixFleetAuditEntry,
+  type AutofixFleetAuditTriggerResponse,
+  type AutofixFleetCollisionGroupSummary,
+} from './watch-fleet-audit';
+
+export type {
+  AutofixFleetAuditEntry,
+  AutofixFleetAuditTriggerResponse,
+  AutofixFleetCollisionGroupSummary,
+};
 
 export type WatchFleetMode = 'auto' | 'ask';
 
 export interface WatchFleetPreferences {
   mode: WatchFleetMode;
   auditOnStart: boolean;
+  strict?: boolean;
 }
 
 export const WATCH_FLEET_PREFS_STORAGE_KEY =
@@ -53,7 +70,11 @@ export function loadWatchFleetPreferences(
     }
     const mode: WatchFleetMode = parsed['mode'] === 'ask' ? 'ask' : 'auto';
     const auditOnStart = parsed['auditOnStart'] === true;
-    return { mode, auditOnStart };
+    return {
+      mode,
+      auditOnStart,
+      ...(parsed['strict'] === true ? { strict: true } : {}),
+    };
   } catch {
     return { ...DEFAULT_WATCH_FLEET_PREFERENCES };
   }
@@ -70,6 +91,7 @@ export function saveWatchFleetPreferences(
       JSON.stringify({
         mode: prefs.mode === 'ask' ? 'ask' : 'auto',
         auditOnStart: prefs.auditOnStart === true,
+        ...(prefs.strict === true ? { strict: true } : {}),
       }),
     );
   } catch {
@@ -117,12 +139,16 @@ export interface AutofixPrFleetItem {
 }
 
 export interface AutofixPrFleetSnapshot {
+  strictSupported?: boolean;
   paused: boolean;
   running: number;
   maxConcurrent: number;
   queued: number;
   items: AutofixPrFleetItem[];
   updatedAt?: string;
+  auditing?: AutofixFleetAuditEntry[];
+  auditStates?: Record<string, AutofixFleetAuditEntry>;
+  collisionGroups?: AutofixFleetCollisionGroupSummary[];
 }
 
 function asNonNegativeInt(value: unknown): number | undefined {
@@ -145,12 +171,6 @@ function parseFleetItemState(
     return normalized as AutofixPrFleetItemState;
   }
   return undefined;
-}
-
-function prKeyToPrUrl(prKey: string): string | undefined {
-  const match = /^([^/#\s]+)\/([^/#\s]+)\/([^#\s]+)#(\d+)$/.exec(prKey.trim());
-  if (!match) return undefined;
-  return `https://${match[1]}/${match[2]}/${match[3]}/pull/${match[4]}`;
 }
 
 function parseFleetItem(
@@ -293,6 +313,7 @@ export function parseAutofixPrFleetSnapshot(
     : (asNonNegativeInt(rec['queued'] ?? rec['queuedCount']) ??
       queuedFromItems);
   const updatedAt = asNonEmptyString(rec['updatedAt'] ?? rec['now']);
+  const auditExtensions = parseAutofixFleetAuditExtensions(rec);
 
   return {
     paused,
@@ -301,6 +322,10 @@ export function parseAutofixPrFleetSnapshot(
     queued,
     items,
     ...(updatedAt ? { updatedAt } : {}),
+    ...(typeof rec['strictSupported'] === 'boolean'
+      ? { strictSupported: rec['strictSupported'] }
+      : {}),
+    ...auditExtensions,
   };
 }
 
@@ -319,6 +344,7 @@ export type WatchFleetDecisionBucket =
   | 'ready_to_merge'
   | 'needs_human'
   | 'fixing'
+  | 'auditing'
   | 'queued'
   | 'watching'
   | 'unwatched';
@@ -327,6 +353,7 @@ export type WatchFleetFilter =
   | 'all'
   | 'ready_to_merge'
   | 'needs_human'
+  | 'auditing'
   | 'active'
   | 'unwatched';
 
@@ -354,10 +381,15 @@ export interface OpenPrFleetInput {
   sessionId?: string;
   workspaceId?: string;
   workspaceCwd?: string;
+  /** Workspace whose watch list supplied a watch-backed row. */
+  watchListCwd?: string;
   canStart?: boolean;
+  headSha?: string;
   activity?: WatchFleetPrActivityInput;
   watchEntry?: IndexedAutofixPrWatch;
   fleetItem?: AutofixPrFleetItem;
+  auditEntry?: AutofixFleetAuditEntry;
+  collisionGroup?: AutofixFleetCollisionGroupSummary;
   pendingStart?: boolean;
   localQueued?: boolean;
 }
@@ -371,7 +403,9 @@ export interface ClassifiedFleetPr {
   sessionId?: string;
   workspaceId?: string;
   workspaceCwd?: string;
+  watchListCwd?: string;
   canStart: boolean;
+  headSha?: string;
   bucket: WatchFleetDecisionBucket;
   isActivelyWatched: boolean;
   isQueued: boolean;
@@ -382,6 +416,8 @@ export interface ClassifiedFleetPr {
   fleetState?: AutofixPrFleetItemState;
   watchEntry?: IndexedAutofixPrWatch;
   fleetItem?: AutofixPrFleetItem;
+  auditEntry?: AutofixFleetAuditEntry;
+  collisionGroup?: AutofixFleetCollisionGroupSummary;
   activity?: WatchFleetPrActivityInput;
   pendingStart: boolean;
 }
@@ -448,12 +484,28 @@ export function classifyPrDecisionBucket(input: {
   activity?: WatchFleetPrActivityInput;
   watchEntry?: IndexedAutofixPrWatch;
   fleetItem?: AutofixPrFleetItem;
+  auditEntry?: AutofixFleetAuditEntry;
+  headSha?: string;
   pendingStart?: boolean;
   localQueued?: boolean;
 }): WatchFleetDecisionBucket {
-  const { activity, watchEntry, fleetItem, pendingStart, localQueued } = input;
-  const phase = watchEntry?.phase;
+  const {
+    activity,
+    watchEntry,
+    fleetItem,
+    auditEntry,
+    headSha,
+    pendingStart,
+    localQueued,
+  } = input;
+  const phase =
+    watchEntry?.phase === 'fixing'
+      ? 'fixing'
+      : (watchEntry?.watch.health ?? watchEntry?.phase);
   const fleetState = fleetItem?.state;
+  const effectiveHeadSha =
+    activity?.headSha ?? headSha ?? watchEntry?.watch.headSha;
+  const applicableAudit = getApplicableAuditEntry(auditEntry, effectiveHeadSha);
 
   const needsHumanCount = Math.max(
     watchEntry?.needsHumanCount ?? 0,
@@ -471,7 +523,9 @@ export function classifyPrDecisionBucket(input: {
     needsHumanCount > 0 ||
     hasConflict ||
     isFleetBlockedOrFailed ||
-    phase === 'abandonedFix'
+    phase === 'needs_human' ||
+    phase === 'abandonedFix' ||
+    applicableAudit?.phase === 'needs_human'
   ) {
     return 'needs_human';
   }
@@ -482,6 +536,10 @@ export function classifyPrDecisionBucket(input: {
     fleetState === 'running'
   ) {
     return 'fixing';
+  }
+
+  if (applicableAudit && isAuditActivePhase(applicableAudit.phase)) {
+    return 'auditing';
   }
 
   if (
@@ -495,8 +553,22 @@ export function classifyPrDecisionBucket(input: {
   const isDraft =
     activity?.isDraft === true ||
     normalizeLower(activity?.mergeStateStatus) === 'draft';
+  const strict =
+    watchEntry?.watch.strict === true ||
+    watchEntry?.strictInOtherClone === true ||
+    auditEntry?.strict === true;
+  const headMismatch =
+    strict &&
+    [headSha, watchEntry?.watch.headSha].some(
+      (sha) => sha && normalizeLower(sha) !== normalizeLower(effectiveHeadSha),
+    );
+  const auditBlocksReadyToMerge =
+    (strict && watchEntry?.cloneHeadMismatch === true) ||
+    headMismatch ||
+    isAuditBlockingReadyToMerge(auditEntry, effectiveHeadSha, strict);
 
   if (
+    !auditBlocksReadyToMerge &&
     !isDraft &&
     isApprovedDecision(activity?.reviewDecision) &&
     isChecksPassing(activity?.checks) &&
@@ -507,10 +579,17 @@ export function classifyPrDecisionBucket(input: {
     return 'ready_to_merge';
   }
 
+  if (phase === 'paused' || phase === 'degraded' || phase === 'stalled')
+    return 'needs_human';
+
+  if (phase === 'completed') return 'unwatched';
+
   if (
+    phase === 'initializing' ||
     phase === 'watching' ||
     fleetState === 'watching' ||
-    fleetState === 'paused'
+    fleetState === 'paused' ||
+    applicableAudit?.phase === 'findings_dispatched'
   ) {
     return 'watching';
   }
@@ -522,9 +601,10 @@ const BUCKET_SORT_ORDER: Record<WatchFleetDecisionBucket, number> = {
   needs_human: 0,
   ready_to_merge: 1,
   fixing: 2,
-  queued: 3,
-  watching: 4,
-  unwatched: 5,
+  auditing: 3,
+  queued: 4,
+  watching: 5,
+  unwatched: 6,
 };
 
 export function classifyOpenPrFleet(
@@ -540,6 +620,7 @@ export function classifyOpenPrFleet(
     if (!prKey) continue;
 
     const watchPhaseValue = input.watchEntry?.phase;
+    const health = input.watchEntry?.watch.health;
     if (watchPhaseValue === 'merged' || watchPhaseValue === 'closed') continue;
 
     const fleetState = input.fleetItem?.state;
@@ -552,25 +633,43 @@ export function classifyOpenPrFleet(
       input.activity?.mergeable,
       input.activity?.mergeStateStatus,
     );
+    const effectiveHeadSha =
+      input.activity?.headSha ??
+      input.headSha ??
+      input.watchEntry?.watch.headSha;
     const bucket = classifyPrDecisionBucket({
       activity: input.activity,
       watchEntry: input.watchEntry,
       fleetItem: input.fleetItem,
+      auditEntry: input.auditEntry,
+      headSha: input.headSha,
       pendingStart: input.pendingStart,
       localQueued: input.localQueued,
     });
 
+    const healthInactive =
+      health === 'stalled' ||
+      health === 'degraded' ||
+      health === 'paused' ||
+      health === 'needs_human' ||
+      health === 'completed';
     const isActivelyWatched =
-      (input.watchEntry !== undefined &&
-        isWatchActivePhase(input.watchEntry.phase)) ||
+      input.watchEntry?.phase === 'fixing' ||
+      (health
+        ? health === 'initializing' ||
+          health === 'watching' ||
+          health === 'fixing'
+        : input.watchEntry !== undefined &&
+          isWatchActivePhase(input.watchEntry.phase)) ||
       fleetState === 'running' ||
       fleetState === 'fixing' ||
-      fleetState === 'watching' ||
-      fleetState === 'paused';
+      (!healthInactive &&
+        (fleetState === 'watching' || fleetState === 'paused')) ||
+      bucket === 'auditing';
     const isQueued = fleetState === 'queued' || input.localQueued === true;
     const isAutonomous =
       input.fleetItem?.autonomous ??
-      (isActivelyWatched || isQueued ? defaultAutonomous : false);
+      (!health && (isActivelyWatched || isQueued) ? defaultAutonomous : false);
 
     const candidate: ClassifiedFleetPr = {
       prKey,
@@ -584,7 +683,9 @@ export function classifyOpenPrFleet(
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+      ...(input.watchListCwd ? { watchListCwd: input.watchListCwd } : {}),
       canStart: input.canStart !== false,
+      ...(effectiveHeadSha ? { headSha: effectiveHeadSha } : {}),
       bucket,
       isActivelyWatched,
       isQueued,
@@ -597,6 +698,8 @@ export function classifyOpenPrFleet(
       ...(fleetState ? { fleetState } : {}),
       ...(input.watchEntry ? { watchEntry: input.watchEntry } : {}),
       ...(input.fleetItem ? { fleetItem: input.fleetItem } : {}),
+      ...(input.auditEntry ? { auditEntry: input.auditEntry } : {}),
+      ...(input.collisionGroup ? { collisionGroup: input.collisionGroup } : {}),
       ...(input.activity ? { activity: input.activity } : {}),
       pendingStart: input.pendingStart === true,
     };
@@ -621,6 +724,7 @@ export interface WatchFleetBucketCounts {
   all: number;
   readyToMerge: number;
   needsHuman: number;
+  auditing: number;
   active: number;
   fixing: number;
   queued: number;
@@ -633,6 +737,7 @@ export function summarizeWatchFleetBuckets(
 ): WatchFleetBucketCounts {
   let readyToMerge = 0;
   let needsHuman = 0;
+  let auditing = 0;
   let fixing = 0;
   let queued = 0;
   let watching = 0;
@@ -645,6 +750,9 @@ export function summarizeWatchFleetBuckets(
         break;
       case 'needs_human':
         needsHuman += 1;
+        break;
+      case 'auditing':
+        auditing += 1;
         break;
       case 'fixing':
         fixing += 1;
@@ -665,7 +773,8 @@ export function summarizeWatchFleetBuckets(
     all: items.length,
     readyToMerge,
     needsHuman,
-    active: fixing + queued + watching,
+    auditing,
+    active: fixing + auditing + queued + watching,
     fixing,
     queued,
     watching,
@@ -684,9 +793,14 @@ export function matchesWatchFleetFilter(
       return bucket === 'ready_to_merge';
     case 'needs_human':
       return bucket === 'needs_human';
+    case 'auditing':
+      return bucket === 'auditing';
     case 'active':
       return (
-        bucket === 'fixing' || bucket === 'queued' || bucket === 'watching'
+        bucket === 'fixing' ||
+        bucket === 'auditing' ||
+        bucket === 'queued' ||
+        bucket === 'watching'
       );
     case 'unwatched':
       return bucket === 'unwatched';
@@ -704,6 +818,8 @@ export function selectBatchWatchTargets(
   return items.filter(
     (item) =>
       item.canStart &&
+      !item.watchEntry?.watch.health &&
+      item.watchEntry?.phase !== 'idle' &&
       !item.isActivelyWatched &&
       !item.isQueued &&
       !item.pendingStart,

@@ -39,7 +39,7 @@ import java.util.function.Function;
  * the other.
  */
 public final class TerminalRelayHandler extends AbstractWebSocketHandler
-        implements SubProtocolCapable {
+        implements SubProtocolCapable, AutoCloseable {
     /** The non-secret marker the handshake selects; never the bearer ticket. */
     private static final String WS_SUBPROTOCOL = "qwen-ws";
     private static final String WORKER_TERMINAL_PATH =
@@ -68,29 +68,50 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
     public static final int MAX_TERMINAL_MESSAGE_BYTES = 8 * 1024 * 1024;
 
     private final HttpClient client;
+    private final boolean ownsClient;
     private final RuntimeBrokerOperations broker;
     private final PersonalWorkerStreamRegistry personalStreams;
 
     public TerminalRelayHandler(RuntimeBrokerOperations broker) {
-        this(broker, HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(), null);
+        this(broker, HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(), true, null);
     }
 
     public TerminalRelayHandler(
             RuntimeBrokerOperations broker, PersonalWorkerStreamRegistry personalStreams) {
-        this(broker, HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(), personalStreams);
+        this(
+                broker,
+                HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(),
+                true,
+                personalStreams);
     }
 
     TerminalRelayHandler(RuntimeBrokerOperations broker, HttpClient client) {
-        this(broker, client, null);
+        this(broker, client, false, null);
     }
 
     TerminalRelayHandler(
             RuntimeBrokerOperations broker,
             HttpClient client,
             PersonalWorkerStreamRegistry personalStreams) {
+        this(broker, client, false, personalStreams);
+    }
+
+    private TerminalRelayHandler(
+            RuntimeBrokerOperations broker,
+            HttpClient client,
+            boolean ownsClient,
+            PersonalWorkerStreamRegistry personalStreams) {
         this.broker = broker;
         this.client = client;
+        this.ownsClient = ownsClient;
         this.personalStreams = personalStreams;
+    }
+
+    @Override
+    public void close() {
+        if (ownsClient) {
+            client.close();
+        }
     }
 
     @Override

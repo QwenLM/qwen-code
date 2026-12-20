@@ -27,7 +27,7 @@
 - 将 `/` 和所有路径代理到 `http://127.0.0.1:4170`。将上游 `Host` 设为 `127.0.0.1:4170`。保留浏览器的 `Origin`、Cookie 和查询参数。不要在日志中记录 Cookie 或 OAuth 回调参数。
 - 转发 WebSocket 升级请求，关闭服务器发送事件（SSE）的响应缓冲。不要缓存响应。将 `--allow-origin` 设为浏览器实际访问的源，不含路径和末尾的斜杠。
 
-注册 GitHub OAuth 应用，回调地址填 `https://qwen.example.com/auth/oauth/callback/github`。将以下内容保存到项目外的 `$HOME/qwen-oauth.json`。替换客户端 ID 和**你的 GitHub 数字用户 ID**。如需使用 OIDC，请参阅[内置 OAuth](./qwen-serve.md#built-in-third-party-oauth-login-github--oidc)。
+注册 GitHub OAuth 应用，回调地址填 `https://qwen.example.com/auth/oauth/callback/github`。将以下内容保存到项目外的 `$HOME/qwen-oauth.json`。替换客户端 ID 和**你的 GitHub 数字用户 ID**。如需使用 OIDC 或钉钉，请参阅[内置 OAuth](./qwen-serve-security.zh-CN.md#内置第三方-oauth-登录github--oidc--钉钉)。
 
 ```json
 {
@@ -47,7 +47,7 @@
 }
 ```
 
-通过密钥管理器提供 `QWEN_GITHUB_CLIENT_SECRET` 和独立生成的随机令牌 `QWEN_SERVER_TOKEN`。虽然 `allowBearer: false` 禁止在主监听端口上使用令牌登录，但回环监听的启动检查仍要求为非回环的 `--allow-origin` 配置令牌。先停止直连服务，再运行：
+通过密钥管理器提供 `QWEN_GITHUB_CLIENT_SECRET`。只有保留 bearer 登录（`allowBearer: true`）时才需要 `QWEN_SERVER_TOKEN`；设置 `allowBearer: false` 后，浏览器只通过 OAuth 登录。即使 `--allow-origin` 中没有重复写 `publicOrigin`，守护进程仍会把它作为受信任的浏览器源，放行来自该源的 OAuth HTTP 请求和 WebSocket 升级；在 `--allow-origin` 中列出浏览器实际访问的源，可以让配置的浏览器访问面保持显式。如果主机需要通过 HTTP 代理访问 GitHub 或 OIDC 提供商，请为守护进程设置 `HTTPS_PROXY` 或 `HTTP_PROXY`（以及排除项 `NO_PROXY`）；OAuth discovery、token、JWKS 和 userinfo 请求都会遵循这些代理设置。先停止直连服务，再运行：
 
 ```sh
 qwen serve --hostname 127.0.0.1 --port 4170 --require-auth --allow-origin https://qwen.example.com --oauth-config "$HOME/qwen-oauth.json"

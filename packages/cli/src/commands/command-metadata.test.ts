@@ -7,6 +7,12 @@
 import { describe, expect, it } from 'vitest';
 import { initializeI18n } from '../i18n/index.js';
 import { commandMetadata } from './command-metadata.js';
+// Static imports run during Vitest's collect phase (avoiding test-body timeout
+// on cold transform) and compile to sequential awaits in vite-node. Do not
+// replace them with `Promise.all([import(...), ...])`: concurrent dynamic
+// imports entering overlapping cycles in @qwen-code/qwen-code-core from
+// different entry points deadlock vite-node's circular-dependency check with
+// no test timeout.
 import { mcpCommand } from './mcp.js';
 import { memoryCommand } from './memory.js';
 import { extensionsCommand } from './extensions.js';

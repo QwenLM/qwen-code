@@ -26,7 +26,9 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_list: [],
   session_last_user_prompt_sort: [],
   session_recency_sort: [],
+  session_parent_activity_sort: [],
   session_created_at_sort: [],
+  session_archived_at_sort: [],
   session_catalog_batch: [],
   session_info: [],
   session_source_metadata: [],
@@ -39,6 +41,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   turn_skill_session_effects_check: [],
   turn_extension_store_lease: [],
   session_retire_if_idle: [],
+  session_transcript_compact: [],
   session_turn_status: [],
   // The marks gate on the capability directly in the app wiring; they are
   // not a chat region, so no region flips with this tag.
@@ -153,8 +156,11 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_init: [],
   workspace_github_setup: [],
   workspace_github_prs: [],
+  workspace_github_prs_refresh: [],
   workspace_github_pr_files: [],
   workspace_github_pr_resolve: [],
+  workspace_github_pr_decision: [],
+  workspace_github_pr_actions: [],
   workspace_git_log_exclude_refs: [],
   workspace_git_worktrees: [],
   workspace_git_check_ignore: [],
@@ -162,6 +168,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_input_history_metadata: [],
   workspace_mcp_restart: [],
   session_recap: [],
+  session_recap_cached: [],
   session_title_suggestion: [],
   session_mod_rows: [],
   session_generation: [],
@@ -230,10 +237,12 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_session_live_state: [],
   workspace_session_live_state_batch: [],
   restart_recovery: [],
+  restart_recovery_dismiss: [],
   workspace_session_metadata: ['sessionOps'],
   session_pr_refresh: [],
   session_pr_actions: [],
   session_pr_merge: [],
+  session_pr_unbind: [],
   session_worktree_persistence_v1: [],
   session_worktree_reset_v1: [],
   session_worktree_restore_v1: [],
@@ -250,6 +259,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   web_terminal: ['terminal'],
   session_search_stream: [],
   session_automatic_memory_opt_out: [],
+  session_external_records: [],
 };
 
 /**

@@ -26,16 +26,22 @@ public final class ManagedHistoryMaintenanceRecords {
         Set<String> fields = new HashSet<>(Set.of("schemaVersion", "kind", "operationId", "expectedCompactionRevision",
                 "historyCutSequence", "requestRef", "phase", "attempt", "candidateRef", "outcome",
                 "failureCode", "compactionRevision", "run"));
-        long version = count(body == null ? null : body.get("schemaVersion"), 1, 2, "schemaVersion");
-        if (version == 2) {
+        long version = count(body == null ? null : body.get("schemaVersion"), 1, 3, "schemaVersion");
+        if (version >= 2) {
             fields.add("modelStatsRef");
         }
+        if (version == 3) {
+            fields.add("apiErrorDetail");
+        }
         closed(body, fields, "historyMaintenance");
-        if (version == 2 && !body.get("modelStatsRef").isNull()) {
+        if (version >= 2 && !body.get("modelStatsRef").isNull()) {
             JsonNode ref = body.get("modelStatsRef");
             durableRef(ref, "modelStatsRef");
             require(ManagedModelDiagnostics.STATS_KIND.equals(ref.path("kind").asText())
                     && ref.path("schemaVersion").asInt() == 1, "Invalid maintenance model statistics reference.");
+        }
+        if (version == 3 && !body.get("apiErrorDetail").isNull()) {
+            id(body.get("apiErrorDetail"), "apiErrorDetail");
         }
         oneOf(body.get("kind"), List.of("context_compression"), "kind");
         id(body.get("operationId"), "operationId");
@@ -66,7 +72,7 @@ public final class ManagedHistoryMaintenanceRecords {
         boolean candidate = !body.get("candidateRef").isNull();
         require(!"admitted".equals(phase) || attempt == 0 && !candidate && "admitted".equals(state),
                 "History maintenance admission must have no attempt or candidate.");
-        require(version != 2 || !"admitted".equals(phase) || body.get("modelStatsRef").isNull(),
+        require(version == 1 || !"admitted".equals(phase) || body.get("modelStatsRef").isNull(),
                 "History maintenance admission has no model statistics.");
         require(!List.of("generating", "candidate").contains(phase)
                 || attempt >= 1 && List.of("running", "recovery_blocked").contains(state),
@@ -74,13 +80,16 @@ public final class ManagedHistoryMaintenanceRecords {
         require(!"generating".equals(phase) || !candidate, "Generation has no candidate.");
         require(!"candidate".equals(phase) || candidate, "Candidate phase requires its durable candidate.");
         if (!"settled".equals(phase)) {
-            require(outcome == null && body.get("failureCode").isNull() && body.get("compactionRevision").isNull(),
+            require(outcome == null && body.get("failureCode").isNull() && body.get("compactionRevision").isNull()
+                    && (version != 3 || body.get("apiErrorDetail").isNull()),
                     "An active operation has no outcome.");
         } else {
             require(outcome != null && ("failed".equals(outcome) ? "failed" : "settled").equals(state),
                     "A settled phase requires its terminal outcome.");
             require("failed".equals(outcome) != body.get("failureCode").isNull(),
                     "Only a failed outcome carries a failure code.");
+            require(version != 3 || "failed".equals(outcome) || body.get("apiErrorDetail").isNull(),
+                    "Only a failed outcome carries an API error detail.");
             require("compressed".equals(outcome) ? candidate && !body.get("compactionRevision").isNull()
                     && body.get("compactionRevision").longValue() > body.get("expectedCompactionRevision").longValue()
                     : body.get("compactionRevision").isNull(),

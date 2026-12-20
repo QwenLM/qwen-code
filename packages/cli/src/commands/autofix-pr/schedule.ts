@@ -15,14 +15,17 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import type { CommandModule } from 'yargs';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
+  assertOwnedBySession,
   assertWatching,
   autofixPrPaths,
   MAX_INSTRUCTIONS_CHARS,
+  readState,
   resolveWatchRoot,
   requireState,
   WATCH_INTERVALS,
   withWatchLock,
   writeState,
+  type AutofixPrSavedWatchOptions,
   type AutofixPrState,
   type AutofixPrWatchOptions,
 } from './state.js';
@@ -93,6 +96,7 @@ export function scheduledTask(
       (state.autonomous && state.authorCanPush === true
         ? ' --autonomous'
         : '') +
+      (state.strict === true ? ' --strict' : '') +
       (watch.reply ? '' : ' --no-reply') +
       (watch.resolve === false ? ' --no-resolve' : '') +
       (watch.instructions ? ` -- ${watch.instructions}` : ''),
@@ -135,11 +139,168 @@ export interface ScheduleArgs {
   /** Schedule the task recorded already again, for a session that took the
    * watch over: its options, under a new task id. */
   again?: boolean;
+  /** Internal: emit a rollback snapshot for daemon ACP confirmation. */
+  emitRollback?: boolean;
+}
+
+interface ScheduleRollbackSnapshot {
+  watch?: AutofixPrWatchOptions;
+  lastWatch?: AutofixPrSavedWatchOptions;
+  auditOnStart?: boolean;
+  maxPushes?: number;
+  activity?: AutofixPrState['activity'];
+}
+
+function parseSavedWatch(
+  raw: unknown,
+  mode: 'required' | 'optional' | 'omit',
+): AutofixPrWatchOptions | AutofixPrSavedWatchOptions | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  if (
+    typeof o['every'] !== 'number' ||
+    !(WATCH_INTERVALS as readonly number[]).includes(o['every']) ||
+    typeof o['reply'] !== 'boolean' ||
+    (o['resolve'] !== undefined && typeof o['resolve'] !== 'boolean') ||
+    typeof o['instructions'] !== 'string' ||
+    o['instructions'].length > MAX_INSTRUCTIONS_CHARS
+  ) {
+    return undefined;
+  }
+  if (
+    o['task'] !== undefined &&
+    (typeof o['task'] !== 'string' || !/^[0-9a-f]{12}$/.test(o['task']))
+  ) {
+    return undefined;
+  }
+  if (mode === 'required' && o['task'] === undefined) return undefined;
+  const base: AutofixPrSavedWatchOptions = {
+    every: o['every'],
+    reply: o['reply'],
+    ...(o['resolve'] !== undefined ? { resolve: o['resolve'] } : {}),
+    instructions: o['instructions'],
+  };
+  if (mode === 'omit' || o['task'] === undefined) return base;
+  return { ...base, task: o['task'] };
+}
+
+function decodeRollbackSnapshot(
+  encoded: string,
+): ScheduleRollbackSnapshot | null {
+  if (encoded.length > 65_536) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const o = parsed as Record<string, unknown>;
+  const snap: ScheduleRollbackSnapshot = {};
+  if (o['watch'] !== undefined) {
+    const w = parseSavedWatch(o['watch'], 'optional') as
+      | AutofixPrWatchOptions
+      | undefined;
+    if (!w) return null;
+    snap.watch = w;
+  }
+  if (o['lastWatch'] !== undefined) {
+    const lw = parseSavedWatch(o['lastWatch'], 'omit');
+    if (!lw) return null;
+    snap.lastWatch = lw;
+  }
+  if (o['auditOnStart'] !== undefined) {
+    if (typeof o['auditOnStart'] !== 'boolean') return null;
+    snap.auditOnStart = o['auditOnStart'];
+  }
+  if (o['maxPushes'] !== undefined) {
+    if (
+      typeof o['maxPushes'] !== 'number' ||
+      !Number.isInteger(o['maxPushes']) ||
+      o['maxPushes'] < 1
+    ) {
+      return null;
+    }
+    snap.maxPushes = o['maxPushes'];
+  }
+  if (o['activity'] !== undefined) {
+    if (!o['activity'] || typeof o['activity'] !== 'object') return null;
+    snap.activity = o['activity'] as AutofixPrState['activity'];
+  }
+  return snap;
+}
+
+export function runScheduleRollback(
+  pr: number,
+  task: string,
+  restoreTask?: string,
+  restoreSnapshotEncoded?: string,
+): { rolledBack: boolean } {
+  if (!/^[0-9a-f]{12}$/.test(task)) {
+    throw new TypeError(`--rollback must be a 12-hex task id, got ${task}`);
+  }
+  if (restoreTask !== undefined && !/^[0-9a-f]{12}$/.test(restoreTask)) {
+    throw new TypeError(
+      `--restore-task must be a 12-hex task id, got ${restoreTask}`,
+    );
+  }
+  const snapshot =
+    restoreSnapshotEncoded !== undefined
+      ? decodeRollbackSnapshot(restoreSnapshotEncoded)
+      : undefined;
+  if (restoreSnapshotEncoded !== undefined && snapshot === null) {
+    throw new TypeError('--restore-snapshot is invalid');
+  }
+  const paths = autofixPrPaths(resolveWatchRoot(pr), pr);
+  return withWatchLock(paths, pr, () => {
+    const state = readState(paths.statePath);
+    if (!state || state.prNumber !== pr || state.watch?.task !== task) {
+      return { rolledBack: false };
+    }
+    assertOwnedBySession(state);
+    assertNoFixInFlight(paths, pr);
+    if (snapshot) {
+      const {
+        watch: _w,
+        lastWatch: _lw,
+        auditOnStart: _a,
+        maxPushes: _m,
+        activity: _act,
+        ...rest
+      } = state;
+      writeState(paths.statePath, {
+        ...rest,
+        ...(snapshot.watch !== undefined ? { watch: snapshot.watch } : {}),
+        ...(snapshot.lastWatch !== undefined
+          ? { lastWatch: snapshot.lastWatch }
+          : {}),
+        ...(snapshot.auditOnStart !== undefined
+          ? { auditOnStart: snapshot.auditOnStart }
+          : {}),
+        ...(snapshot.maxPushes !== undefined
+          ? { maxPushes: snapshot.maxPushes }
+          : {}),
+        ...(snapshot.activity !== undefined
+          ? { activity: snapshot.activity }
+          : {}),
+      });
+    } else if (restoreTask) {
+      writeState(paths.statePath, {
+        ...state,
+        watch: { ...state.watch, task: restoreTask },
+      });
+    } else {
+      const { watch: _dropped, ...rest } = state;
+      writeState(paths.statePath, rest);
+    }
+    return { rolledBack: true };
+  });
 }
 
 export function runSchedule(
   args: ScheduleArgs,
-): ScheduledTask & AutofixPrWatchOptions {
+): ScheduledTask &
+  AutofixPrWatchOptions & { previousTask?: string; rollbackSnapshot?: string } {
   const paths = autofixPrPaths(resolveWatchRoot(args.pr), args.pr);
   if (
     args.again &&
@@ -242,6 +403,27 @@ export function runSchedule(
       profile?.configured.auditOnStart && !profile.envOverrides.auditOnStart;
     const persistMax =
       profile?.configured.maxPushes && !profile.envOverrides.maxPushes;
+    const previousTask = state.watch?.task;
+    const rollbackSnapshot = args.emitRollback
+      ? Buffer.from(
+          JSON.stringify({
+            ...(state.watch !== undefined ? { watch: state.watch } : {}),
+            ...(state.lastWatch !== undefined
+              ? { lastWatch: state.lastWatch }
+              : {}),
+            ...(state.auditOnStart !== undefined
+              ? { auditOnStart: state.auditOnStart }
+              : {}),
+            ...(state.maxPushes !== undefined
+              ? { maxPushes: state.maxPushes }
+              : {}),
+            ...(state.activity !== undefined
+              ? { activity: state.activity }
+              : {}),
+          } satisfies ScheduleRollbackSnapshot),
+          'utf8',
+        ).toString('base64')
+      : undefined;
     writeState(paths.statePath, {
       ...restState,
       ...keepPrior,
@@ -253,7 +435,12 @@ export function runSchedule(
         args.again || state.lastWatch ? 'resumed' : 'scheduled',
       ),
     });
-    return { ...task, ...watch };
+    return {
+      ...task,
+      ...watch,
+      ...(args.emitRollback && previousTask ? { previousTask } : {}),
+      ...(rollbackSnapshot ? { rollbackSnapshot } : {}),
+    };
   });
 }
 
@@ -296,8 +483,49 @@ export const scheduleCommand: CommandModule = {
         default: false,
         describe:
           'Schedule the task recorded already again, under a new id (after a take-over)',
+      })
+      .option('rollback', {
+        type: 'string',
+        hidden: true,
+        requiresArg: true,
+        describe: 'Revert an unconfirmed schedule generation',
+      })
+      .option('restore-task', {
+        type: 'string',
+        hidden: true,
+        requiresArg: true,
+        describe: 'Previous task generation to restore during rollback',
+      })
+      .option('restore-snapshot', {
+        type: 'string',
+        hidden: true,
+        requiresArg: true,
+        describe: 'Base64 snapshot of prior schedule fields to restore',
+      })
+      .option('emit-rollback', {
+        type: 'boolean',
+        hidden: true,
+        default: false,
+        describe: 'Include prior schedule rollback snapshot in output',
       }),
   handler: (argv) => {
+    if (typeof argv['rollback'] === 'string') {
+      writeStdoutLine(
+        JSON.stringify(
+          runScheduleRollback(
+            Number(argv['pr']),
+            argv['rollback'],
+            typeof argv['restoreTask'] === 'string'
+              ? argv['restoreTask']
+              : undefined,
+            typeof argv['restoreSnapshot'] === 'string'
+              ? argv['restoreSnapshot']
+              : undefined,
+          ),
+        ),
+      );
+      return;
+    }
     writeStdoutLine(
       JSON.stringify(
         runSchedule({
@@ -308,6 +536,7 @@ export const scheduleCommand: CommandModule = {
           noResolve: argv['resolve'] === false,
           instructions: Boolean(argv['instructions']),
           again: Boolean(argv['again']),
+          emitRollback: Boolean(argv['emitRollback']),
         }),
       ),
     );
