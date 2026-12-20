@@ -16,6 +16,8 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -110,14 +112,49 @@ public class ContextCompressionCoordinator {
         evidence = evidence(operation);
         if (evidence != null && "settled".equals(evidence.path("phase").asText())) {
             JsonNode revision = evidence.path("compactionRevision");
-            store.settleContextCompression(operation, owner, evidence.path("outcome").asText(),
+            String outcome = evidence.path("outcome").asText();
+            boolean settled = store.settleContextCompression(operation, owner, outcome,
                     revision.isIntegralNumber() ? revision.longValue() : null,
                     evidence.path("failureCode").textValue());
+            if (settled && "compressed".equals(outcome) && revision.isIntegralNumber()) {
+                recordContextCompacted(operation, evidence, revision.longValue());
+            }
             return;
         }
         String blocked = evidence != null && "recovery_blocked".equals(evidence.path("run").path("state").asText())
                 ? "context_compression_recovery_blocked" : null;
         store.awaitContextCompression(operation, owner, evidence != null, blocked, clock.millis() + 1000);
+    }
+
+    private void recordContextCompacted(OperationRecord operation, JsonNode evidence, long revision) {
+        JsonNode reference = evidence.path("candidateRef");
+        if (reference.isMissingNode() || reference.isNull()) {
+            return;
+        }
+        try {
+            JsonNode info = records.readRecordResource(operation.tenantId(), operation.sessionId(), reference)
+                    .path("info");
+            JsonNode original = info.path("originalTokenCount");
+            JsonNode next = info.path("newTokenCount");
+            if (!original.isIntegralNumber() || original.longValue() < 0
+                    || !next.isIntegralNumber() || next.longValue() < 0) {
+                return;
+            }
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("phase", "done");
+            meta.put("originalTokenCount", original.longValue());
+            meta.put("newTokenCount", next.longValue());
+            meta.put("originalTokenCountIsEstimated", info.path("originalTokenCountIsEstimated").asBoolean(false));
+            meta.put("newTokenCountIsEstimated", info.path("newTokenCountIsEstimated").asBoolean(false));
+            JsonNode warning = info.path("warning");
+            if (warning.isTextual() && !warning.textValue().isEmpty()) {
+                meta.put("warning", warning.textValue());
+            }
+            store.recordContextCompacted(operation.tenantId(), operation.sessionId(), revision, meta);
+        } catch (RuntimeException error) {
+            LOG.debug("Context compaction marker could not be recorded tenant={} session={} operation={} failure={}",
+                    operation.tenantId(), operation.sessionId(), operation.operationId(), error.getMessage());
+        }
     }
 
     private JsonNode evidence(OperationRecord operation) {

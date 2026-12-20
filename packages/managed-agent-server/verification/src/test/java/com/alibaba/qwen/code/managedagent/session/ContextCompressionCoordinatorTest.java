@@ -58,6 +58,33 @@ class ContextCompressionCoordinatorTest {
     }
 
     @Test
+    void settledCompressionRecordsContextCompactionFromCandidateInfo() throws Exception {
+        var fixture = new Fixture("HARNESS_ACCEPTED");
+        var json = new ObjectMapper();
+        var terminal = json.readTree("{\"phase\":\"settled\",\"outcome\":\"compressed\","
+                + "\"compactionRevision\":42,\"failureCode\":null,"
+                + "\"candidateRef\":{\"resourceId\":\"candidate-42\"}}");
+        when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of(terminal));
+        when(fixture.records.readRecordResource(eq("tenant"), eq("session"), any()))
+                .thenReturn(json.readTree("{\"info\":{\"originalTokenCount\":200,"
+                        + "\"newTokenCount\":80,\"originalTokenCountIsEstimated\":false,"
+                        + "\"newTokenCountIsEstimated\":true,\"warning\":\"shortened\"}}"));
+        when(fixture.store.settleContextCompression(eq(fixture.operation), anyString(),
+                eq("compressed"), eq(42L), eq(null))).thenReturn(true);
+        fixture.coordinator.dispatch("tenant", "session", "operation");
+        ArgumentCaptor<Map<String, Object>> meta = ArgumentCaptor.forClass(Map.class);
+        verify(fixture.store).recordContextCompacted(eq("tenant"), eq("session"), eq(42L), meta.capture());
+        assertThat(meta.getValue())
+                .containsEntry("phase", "done")
+                .containsEntry("originalTokenCount", 200L)
+                .containsEntry("newTokenCount", 80L)
+                .containsEntry("originalTokenCountIsEstimated", false)
+                .containsEntry("newTokenCountIsEstimated", true)
+                .containsEntry("warning", "shortened");
+    }
+
+    @Test
     void localPreparationFailureDoesNotBecomeUnknownWireAcceptance() {
         var fixture = new Fixture("JAVA_DURABLE");
         when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))

@@ -28,6 +28,7 @@ import type {
   DaemonTranscriptToolPhaseBreakdown,
 } from '@qwen-code/sdk/daemon';
 import { createManagedToolPhaseFrame } from '../../trajectory/managed-phase-meta';
+import { parseContextCompressionMeta } from '../../utils/contextCompression';
 import type { TrajectoryTranscriptClient } from '../../trajectory/transcriptPageLoader';
 import type { TrajectoryPageResult } from '../../trajectory/useTrajectoryWindow';
 import type { components } from './generated/managed-agent-api';
@@ -338,6 +339,37 @@ function userShellFrames(event: ManagedAgentSessionEvent): DaemonEvent[] {
   return frames;
 }
 
+function contextCompactedFrames(
+  event: ManagedAgentSessionEvent,
+): DaemonEvent[] {
+  const data = isRecord(event.data) ? event.data : {};
+  const payload = data['contextCompression'];
+  const meta = parseContextCompressionMeta(payload);
+  if (meta?.phase !== 'done') return [];
+  const result = meta.result;
+  const before = `${result.originalTokenCountIsEstimated ? '~' : ''}${result.originalTokenCount}`;
+  const after = `${result.newTokenCountIsEstimated ? '~' : ''}${result.newTokenCount}`;
+  const warning = result.warning ? `\n⚠️ ${result.warning}` : '';
+  const identity = transcriptIdentity(data);
+  return [
+    sessionUpdateFrame(
+      event.sessionId,
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: {
+          type: 'text',
+          text: `Context compressed (${before} -> ${after}).${warning}`,
+        },
+        _meta: {
+          ...(identity ?? {}),
+          contextCompression: payload,
+        },
+      },
+      event.id,
+    ),
+  ];
+}
+
 /**
  * Block frames for one projected Managed event. Result text and
  * lifecycle/context events produce no frames: turn boundaries derive from
@@ -394,6 +426,8 @@ function managedEventFrames(
       return textFrames('agent_message_chunk', event);
     case 'user_shell':
       return userShellFrames(event);
+    case 'context_compacted':
+      return contextCompactedFrames(event);
     case 'assistant_thought':
       return textFrames('agent_thought_chunk', event);
     case 'tool_requested':
@@ -1020,6 +1054,8 @@ const SETTLED_TYPES = new Set(['completed', 'failed', 'cancelled']);
  * - A completed `user_shell` event asks for the same window refresh without
  *   touching running overlays; its command and output live in the transcript
  *   item page rather than in a live lifecycle frame.
+ * - A `context_compacted` event asks for the same window refresh; its marker
+ *   lives in the transcript item page as a completed compression record.
  * - `stream_gap` yields `state_resync_required` and ends the feed; the caller
  *   reloads the transcript and resumes after its coverage sequence. The
  *   provider also projects `stream.reconciled` (Harness recovery retracted
@@ -1181,7 +1217,10 @@ export function createManagedTrajectoryLiveFeed(
             } else if (SETTLED_TYPES.has(event.type)) {
               const resetLiveOverlays = await settleTurn(event.at);
               options.onTurnSettled?.({ resetLiveOverlays });
-            } else if (event.type === 'user_shell') {
+            } else if (
+              event.type === 'user_shell' ||
+              event.type === 'context_compacted'
+            ) {
               options.onTurnSettled?.({ resetLiveOverlays: false });
             }
           }

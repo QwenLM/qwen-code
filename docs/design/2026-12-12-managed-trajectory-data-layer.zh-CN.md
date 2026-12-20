@@ -147,6 +147,13 @@ helper 返回最新页与实时流续传所需的覆盖序列号。
   记录的 `truncated` 标记会保留在块上，使详情面板展开后仍提示「Output preview
   truncated」，同时复制内容保持原记录文本不变。`tool_result_updated`、
   生命周期与上下文事件不产生块帧（结果文本归 S6 面；轮次边界由 user 行推导）。
+- **上下文压缩会被记录并投影。** 压缩操作以 `compressed` 落定时，服务端按压缩
+  修订号追加一条幂等的 `context.compacted` 公共事件，携带从已持久化候选中读到的
+  记录元数据 `contextCompression`（`phase: 'done'` 的 token 数、估算标记与可选
+  警告）。消息投影将其物化为无轮次的 `context_compaction` item；适配器发出带
+  记录字段 `_meta.contextCompression` 与可读压缩句子的 `agent_message_chunk`
+  帧。共享轨迹分析据此渲染 Context `↓` 点，行保持记录身份；缺少非负整数 token
+  数的畸形元数据不产生标记，绝不伪造。
 - **独立 Shell 行不归入模型请求。** 已完成的 `user_shell` 行在 Session 空闲时
   执行，因此不带 request index，也不继承上一轮模型请求的折叠组；首条真实提问
   之前的独立 Shell 命令由第一个真实回合接管，不会在其前面多出一个不完整回合
@@ -203,6 +210,8 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
 - `user_shell` 不发实时生命周期帧；feed 通过
   `onTurnSettled({ resetLiveOverlays: false })` 请求窗口刷新，使已完成的命令
   从转录 item 页加载，同时不扰动运行中的工具 overlay。
+- `context_compacted` 同样通过 `onTurnSettled({ resetLiveOverlays: false })`
+  请求窗口刷新，使其物化 item 与压缩标记从转录 item 页加载。
 - 轮次落定（`completed`/`failed`/`cancelled`）触发**一次**有界活动读取；对每个
   已观测到起点且测量可用的待决调用发 ended 帧（`executionStatus`/`outcome` 取
   记录的执行状态，`endedAt` 取落定事件，`executionDurationMs` 取测量值）。

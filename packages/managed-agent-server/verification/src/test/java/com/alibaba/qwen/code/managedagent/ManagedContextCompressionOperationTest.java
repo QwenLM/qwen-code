@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -135,6 +136,23 @@ class ManagedContextCompressionOperationTest {
         assertThat(tx(() -> store.settleContextCompression(second, "second", "noop", null, null))).isTrue();
         assertThat(store.contextCompressionState("tenant", session).operationId()).isNull();
         assertThat(store.contextCompressionState("tenant", session).compactionRevision()).isZero();
+    }
+
+    @Test
+    void contextCompactedRecordsOneIdempotentPublicEvent() {
+        Map<String, Object> meta = Map.of("phase", "done", "originalTokenCount", 200L,
+                "newTokenCount", 80L, "newTokenCountIsEstimated", true);
+        tx(() -> {
+            store.recordContextCompacted("tenant", session, 5L, meta);
+            store.recordContextCompacted("tenant", session, 5L, meta);
+            return null;
+        });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", Integer.class,
+                "tenant", session)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT data_json FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", String.class,
+                "tenant", session)).contains("compactionRevision").contains("originalTokenCount");
     }
 
     @Test

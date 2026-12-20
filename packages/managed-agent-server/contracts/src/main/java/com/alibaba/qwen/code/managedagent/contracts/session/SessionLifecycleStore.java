@@ -162,6 +162,9 @@ public interface SessionLifecycleStore {
     public default boolean settleContextCompression(OperationRecord operation, String owner,
             String outcome, Long revision, String failureCode) { return false; }
 
+    public default void recordContextCompacted(String tenantId, String sessionId,
+            long compactionRevision, Map<String, Object> contextCompression) {}
+
     public default void retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {}
 
     public default void awaitContextCompression(OperationRecord operation, String owner,

@@ -435,6 +435,15 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
+    public void recordContextCompacted(String tenantId, String sessionId,
+            long compactionRevision, Map<String, Object> contextCompression) {
+        appendPublicEventIfAbsent(tenantId, sessionId, null, "context.compacted",
+                ContextCompactionProjection.eventData(compactionRevision, contextCompression),
+                false, "context.compacted:" + compactionRevision);
+    }
+
+    @Override
+    @Transactional
     public void retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {
         executionOperations.retryContextCompressionPreparation(operation, owner, retryAt);
     }

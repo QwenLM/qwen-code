@@ -170,6 +170,17 @@ sequence the live stream resumes after.
   while copying the recorded text unchanged. `tool_result_updated`, lifecycle
   and context events produce no block frames (result text is S6's surface;
   turn boundaries derive from user rows).
+- **Context compactions are recorded and projected.** When a compression
+  operation settles as `compressed`, the server appends one idempotent
+  `context.compacted` public event keyed by the compaction revision, carrying
+  the recorded `contextCompression` metadata (`phase: 'done'` token counts,
+  estimate flags, and optional warning) read from the persisted candidate. The
+  message projection materializes it as a turn-less `context_compaction` item;
+  the adapter emits an `agent_message_chunk` frame with the recorded
+  `_meta.contextCompression` and a readable compression sentence. The shared
+  trajectory analysis renders the Context `↓` point and the row keeps its
+  recorded identity; malformed metadata without non-negative integer counts
+  produces no marker rather than a fabricated one.
 - **Standalone shell rows stay outside model requests.** A completed
   `user_shell` row runs while the Session is idle, so it carries no request
   index and does not inherit the previous model round's collapse group; a
@@ -242,6 +253,9 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
   refresh through `onTurnSettled({ resetLiveOverlays: false })` so the
   completed command loads from the transcript item page without disturbing
   running tool overlays.
+- `context_compacted` likewise asks for a window refresh through
+  `onTurnSettled({ resetLiveOverlays: false })` so its materialized item and
+  compression marker load from the transcript item page.
 - Turn settlement (`completed`/`failed`/`cancelled`) triggers **one** bounded
   activity read; for each pending call with an observed start and an available
   measurement it emits an ended frame (`executionStatus`/`outcome` from the

@@ -346,6 +346,49 @@ describe('createManagedTrajectoryTranscriptClient', () => {
     });
   });
 
+  it('projects a context compaction into an assistant block with compression metadata', async () => {
+    const compression = {
+      phase: 'done',
+      originalTokenCount: 200,
+      newTokenCount: 80,
+      originalTokenCountIsEstimated: false,
+      newTokenCountIsEstimated: true,
+      warning: 'summary shortened',
+    };
+    const events = [
+      event(1, 'context_compacted', {
+        itemId: 'context_compaction_1',
+        compactionRevision: 42,
+        contextCompression: compression,
+      }),
+      event(2, 'context_compacted', {
+        itemId: 'context_compaction_bad',
+        compactionRevision: 43,
+        contextCompression: { phase: 'done', originalTokenCount: -1 },
+      }),
+    ];
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+      }),
+      REQUEST,
+      { toolTiming: false },
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    expect(trajectory.rows).toHaveLength(1);
+    const row = trajectory.rows[0];
+    if (row?.kind !== 'message' || row.block.kind !== 'assistant') {
+      throw new Error('expected a compaction assistant row');
+    }
+    expect(row.block.text).toBe(
+      'Context compressed (200 -> ~80).\n⚠️ summary shortened',
+    );
+    expect(row.block.meta?.['contextCompression']).toEqual(compression);
+  });
+
   it('clamps the page limit to the server hard cap', async () => {
     const getTranscript = vi.fn(async () => transcript([]));
     const client = createManagedTrajectoryTranscriptClient(
@@ -1462,6 +1505,36 @@ describe('createManagedTrajectoryLiveFeed', () => {
           command: 'pwd',
           output: '/workspace\n',
           exitCode: 0,
+        }),
+      ],
+      listActivity,
+    );
+    await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+        onTurnSettled,
+      }),
+    );
+    expect(listActivity).not.toHaveBeenCalled();
+    expect(onTurnSettled).toHaveBeenCalledTimes(1);
+    expect(onTurnSettled).toHaveBeenCalledWith({ resetLiveOverlays: false });
+  });
+
+  it('asks for a window refresh when a context compaction completes', async () => {
+    const onTurnSettled = vi.fn();
+    const listActivity = vi.fn(async () => toolsPage([]));
+    const { provider } = feedProvider(
+      [
+        event(12, 'context_compacted', {
+          itemId: 'context_compaction_1',
+          compactionRevision: 42,
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: 200,
+            newTokenCount: 80,
+            originalTokenCountIsEstimated: false,
+            newTokenCountIsEstimated: true,
+          },
         }),
       ],
       listActivity,

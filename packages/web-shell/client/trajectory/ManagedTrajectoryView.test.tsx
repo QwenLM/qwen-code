@@ -479,6 +479,44 @@ describe('ManagedTrajectoryView', () => {
     expect(container.textContent).toContain('make test · exit 7');
   });
 
+  it('refreshes the window to show a completed context compaction', async () => {
+    let events = [...HISTORY_EVENTS];
+    const { provider, getTranscript, streams } = stubProvider(events);
+    getTranscript.mockImplementation(async () => ({
+      events,
+      lastEventId: events.at(-1)?.id ?? 0,
+      history: 'items',
+    }));
+    const container = await render(provider);
+    await flush();
+    const before = getTranscript.mock.calls.length;
+    const compaction = event(
+      4,
+      'context_compacted',
+      {
+        itemId: 'context_compaction_42',
+        compactionRevision: 42,
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount: 200,
+          newTokenCount: 80,
+          originalTokenCountIsEstimated: false,
+          newTokenCountIsEstimated: true,
+        },
+      },
+      6000,
+    );
+    await act(async () => {
+      events = [...events, compaction];
+      streams[0]!.established();
+      streams[0]!.push(compaction);
+    });
+    await flush();
+    await flush();
+    expect(getTranscript.mock.calls.length).toBeGreaterThan(before);
+    expect(container.textContent).toContain('Context compressed (200 -> ~80).');
+  });
+
   it('drops frames for another session', async () => {
     const { provider, streams } = stubProvider(HISTORY_EVENTS);
     const container = await render(provider);
