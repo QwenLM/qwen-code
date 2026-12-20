@@ -1494,7 +1494,7 @@ export class ChatCompressionService {
             .debug(
               `[chat-compression] cache-sharing request succeeded; ` +
                 `cachedContentTokenCount=` +
-                `${sharedResult.usage?.cachedContentTokenCount ?? 0}`,
+                `${sharedResult.usage?.cachedContentTokenCount ?? 'unknown'}`,
             );
         } else {
           config

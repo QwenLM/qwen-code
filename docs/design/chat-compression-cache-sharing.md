@@ -69,7 +69,9 @@ construction; provider/model gates; media preservation on the shared path;
 window preflight; media slimming after fallback; tool-call and
 malformed-response fallback; and cancellation behavior. Provider testing
 should compare the serialized request prefix and cached-token usage for the
-main turn and compression request.
+main turn and compression request. When the provider omits the cached-token
+count, the compression debug log shows `cachedContentTokenCount=unknown`.
+A value of `0` means the provider reported zero cached tokens.
 
 The reported live-provider cache figures are one-off validation evidence, not
 a checked-in benchmark. To reproduce them, route one interactive CLI process
