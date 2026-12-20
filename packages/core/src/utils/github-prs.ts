@@ -4047,15 +4047,15 @@ const GH_PR_COMMENT_ACTIVITY_BATCH_FRAGMENT = `fragment PrCommentActivityFields 
 ${GH_PR_COMMENT_ACTIVITY_FIELDS}
 }`;
 
-const MAX_RECENT_COMMENT_CANDIDATES = 50;
-
 export interface GitHubPullRequestCommentActivity {
   /** GitHub's review decision for the PR; `null` when reported as no decision. */
   reviewDecision?: GitHubPullRequestReviewDecision | null;
   latestComment?: SessionPrCommentActivity;
   /**
-   * Bounded recent comment metadata (oldest→newest, at most 50) so callers can
-   * select the newest actionable comment when the latest is bot/self noise.
+   * Every comment candidate in the bounded query window (oldest→newest) so
+   * callers can select the newest actionable comment when the latest is
+   * bot/self noise. Slicing this further would let a burst of noise inside the
+   * window hide an older human comment once the baseline moves past it.
    */
   recentComments?: SessionPrCommentActivity[];
   /** Latest sandboxed verification summary parsed from the recent issue-comment window. */
@@ -4176,9 +4176,7 @@ function parseGhPrCommentActivityRecord(
         ...(excerpt !== undefined ? { excerpt } : {}),
       }
     : undefined;
-  const recentComments = candidates
-    .slice(-MAX_RECENT_COMMENT_CANDIDATES)
-    .map((candidate) => candidate.comment);
+  const recentComments = candidates.map((candidate) => candidate.comment);
   const verification = parseSandboxedVerificationFromComments(
     issueCommentNodes.filter(
       (node): node is PrCommentInsightInput =>

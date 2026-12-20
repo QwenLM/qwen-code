@@ -10,9 +10,9 @@ import { join } from 'node:path';
 import {
   STATE_FILE_RE,
   type ObservedWatchFileSig,
-} from '../../commands/autofix-pr/status.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/status.js';
 import { runWithConcurrency } from '../concurrency.js';
-import { statSigAsync } from '../stat-cache-utils.js';
+import { statSigAsync } from '@qwen-code/serve/support/serve/stat-cache-utils.js';
 
 /**
  * Minimum age of a `.qwen/tmp` directory's mtime before a matching `stat`
