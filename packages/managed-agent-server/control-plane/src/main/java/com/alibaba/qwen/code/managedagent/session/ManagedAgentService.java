@@ -783,6 +783,25 @@ public class ManagedAgentService implements UserMessagePolicy {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "The Hosted Harness does not support Session Skills.");
         }
+        if (extensionPins != null && !harness.supportsSessionExtensions()) {
+            throw new ManagedAgentException(409, "unsupported_feature", "The Hosted Harness does not support extension packages.");
+        }
+        if (!input.isEmpty() && !harness.isWorkspaceFilesAvailable()) {
+            throw new ManagedAgentException(409,
+                    "workspace_unavailable",
+                    "Hosted Workspace execution is not available.");
+        }
+        Admission admission;
+        if (worktree != null && sessionWorktrees == null) {
+            throw new ManagedAgentException(409, "worktree_unavailable", "Session worktrees are unavailable.");
+        }
+        SessionWorktreeStore.Plan worktreePlan = worktree == null ? null
+                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree);
+        String worktreeWorkspaceId = worktreePlan == null ? null : worktreePlan.workspaceId();
+        WorkspaceSelection effectiveSelection = worktreeWorkspaceId != null && selection != null
+                && !worktreeWorkspaceId.equals(selection.workspaceId())
+                ? new WorkspaceSelection(worktreeWorkspaceId, selection.cwdRelative())
+                : selection;
         // Defaults are a bonus for extension-capable creations only: when the
         // resolved profile, lifecycle negotiation or import readiness cannot
         // admit pins, skip discovery and keep the legacy creation behavior
@@ -792,8 +811,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                 && harness.supportsSessionExtensions()
                 && (input.isEmpty() || harness.isWorkspaceFilesAvailable())
                 && (worktree == null || sessionWorktrees != null)) {
-            var workspace = selection == null ? workspaces.readableDefault(tenantId, actorId)
-                    : workspaces.findReadable(tenantId, actorId, selection.workspaceId());
+            var workspace = effectiveSelection == null ? workspaces.readableDefault(tenantId, actorId)
+                    : workspaces.findReadable(tenantId, actorId, effectiveSelection.workspaceId());
             if (workspace == null) {
                 if (selection == null) {
                     throw new ManagedAgentException(400, "workspace_required", "Select a Workspace.");
@@ -811,36 +830,13 @@ public class ManagedAgentService implements UserMessagePolicy {
                 var pins = extensionPackages.defaultSkillPins(tenantId, actorId, workspace.workspaceId(), idempotencyKey);
                 if (!pins.isEmpty()) {
                     extensionPins = pins;
-                    // Admitted defaults bind the resolved Workspace explicitly;
-                    // an empty catalog keeps the omitted selection and its
-                    // default tenant-scan lock order (see the lock inventory).
                     if (selection == null) {
                         selection = new WorkspaceSelection(workspace.workspaceId(), ".");
+                        effectiveSelection = selection;
                     }
                 }
             }
         }
-        if (extensionPins != null && !harness.supportsSessionExtensions()) {
-            throw new ManagedAgentException(409, "unsupported_feature", "The Hosted Harness does not support extension packages.");
-        }
-        if (!input.isEmpty() && !harness.isWorkspaceFilesAvailable()) {
-            throw new ManagedAgentException(409,
-                    "workspace_unavailable",
-                    "Hosted Workspace execution is not available.");
-        }
-        Admission admission;
-        Set<String> extensionLifecycleProfiles = extensionPins == null ? Set.of()
-                : Stream.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.SHELL_V3, WorkspaceToolProfiles.SHELL_V4, WorkspaceToolProfiles.MCP)
-                        .filter(harness::supportsLifecycle).collect(Collectors.toSet());
-        if (worktree != null && sessionWorktrees == null) {
-            throw new ManagedAgentException(409, "worktree_unavailable", "Session worktrees are unavailable.");
-        }
-        SessionWorktreeStore.Plan worktreePlan = worktree == null ? null
-                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree);
-        WorkspaceSelection effectiveSelection = worktreePlan != null && selection != null
-                && !worktreePlan.workspaceId().equals(selection.workspaceId())
-                ? new WorkspaceSelection(worktreePlan.workspaceId(), selection.cwdRelative())
-                : selection;
         ExtensionPackages.Selection extensionSelection = null;
         if (extensionPins != null) {
             if (extensionPackages == null) {
@@ -874,6 +870,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                         "The Hosted Harness does not support extension subagent approvalMode.");
             }
         }
+        Set<String> extensionLifecycleProfiles = extensionPins == null ? Set.of()
+                : Stream.of(WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.SHELL_V3, WorkspaceToolProfiles.SHELL_V4, WorkspaceToolProfiles.MCP)
+                        .filter(harness::supportsLifecycle).collect(Collectors.toSet());
         boolean approvalSelectionSupported = harness.supportsApprovalSelection()
                 && ("qwen-code".equals(agentId) || harness.supportsAgentDefinitionApprovalSelection());
         try {
@@ -2735,7 +2734,8 @@ public class ManagedAgentService implements UserMessagePolicy {
             return response(admission);
         }
         var session = store.requireSession(tenantId, admission.sessionId());
-        String resolved = session.workspace() == null ? null : session.workspace().getWorkspaceId();
+        String resolved = session == null || session.workspace() == null
+                ? null : session.workspace().getWorkspaceId();
         String requested = selection.workspaceId();
         if (resolved == null || requested.equals(resolved)) {
             return response(admission);

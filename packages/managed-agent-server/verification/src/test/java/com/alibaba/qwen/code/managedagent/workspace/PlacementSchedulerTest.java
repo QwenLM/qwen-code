@@ -289,6 +289,34 @@ class PlacementSchedulerTest {
     }
 
     @Test
+    void doesNotRetryMirrorFetchForDisabledNode() {
+        scheduler.configureLimits(
+                PlacementScheduler.DEFAULT_MIN_FREE_MEM_BYTES,
+                PlacementScheduler.DEFAULT_MIN_FREE_DISK_BYTES,
+                PlacementScheduler.DEFAULT_PROBE_FRESHNESS_MS,
+                0L,
+                2,
+                2);
+        connections.fetchFailure = new RuntimeBrokerException(503, "ssh_unreachable", "down", true);
+        assertThatThrownBy(() -> scheduler.resolveForWorktree(
+                TENANT, ACTOR, new WorkspaceSelection(POOL_WS, "."), "main"))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThat(poolStore.find(TENANT, POOL_WS, "build-01").orElseThrow().mirrorState())
+                .isEqualTo(WorkspacePoolStore.MIRROR_SYNC_FAILED);
+        connections.fetchFailure = null;
+        sshService.updateNode(TENANT, ACTOR, new ComputeNodeRegistry.UpdateCommand(
+                "build-01", null, ComputeNodeStore.STATUS_DISABLED, null, null, null, null));
+        int build01Fetches = connections.fetchCallsByNode.getOrDefault("build-01", 0);
+        var resolved = scheduler.resolveForWorktree(
+                TENANT, ACTOR, new WorkspaceSelection(POOL_WS, "."), "main");
+        assertThat(resolved.workspaceId()).isEqualTo("ws-build-02");
+        assertThat(connections.fetchCallsByNode.getOrDefault("build-01", 0))
+                .isEqualTo(build01Fetches);
+        assertThat(poolStore.find(TENANT, POOL_WS, "build-01").orElseThrow().mirrorState())
+                .isEqualTo(WorkspacePoolStore.MIRROR_SYNC_FAILED);
+    }
+
+    @Test
     void rejectsBindingWorkspaceHostedOnAnotherNode() {
         assertThatThrownBy(() -> scheduler.bindMember(TENANT, ACTOR,
                 new PlacementScheduler.BindCommand(POOL_WS, "build-02", "ws-build-01", null, 100)))
@@ -374,6 +402,7 @@ class PlacementSchedulerTest {
     private static final class FakeConnections implements SshConnections {
         final Map<String, RuntimeException> failingNodes = new ConcurrentHashMap<>();
         final List<String> ops = new ArrayList<>();
+        final Map<String, Integer> fetchCallsByNode = new LinkedHashMap<>();
         int fetchCalls;
         RuntimeException fetchFailure;
 
@@ -403,6 +432,7 @@ class PlacementSchedulerTest {
             }
             if ("mirror-fetch".equals(op)) {
                 fetchCalls += 1;
+                fetchCallsByNode.merge(node.nodeId(), 1, Integer::sum);
                 return Map.of("fetched", true);
             }
             return Map.of();

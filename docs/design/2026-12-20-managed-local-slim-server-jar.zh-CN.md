@@ -10,7 +10,7 @@
 
 - `org.apache.rocketmq:rocketmq-client-java`（26.52 MiB，单个 shaded uber-JAR）——仅在多节点事件传输（`qwen.managed-agent.event-transport.enabled=true`）或云端 MySQL 会话资源回收（`qwen.managed-agent.session-resource-gc.enabled=true`）启用时使用。
 - `com.aliyun.oss:aliyun-sdk-oss` 及其 27 个传递依赖（合计 13.48 MiB、28 个 JAR，包含 8.18 MiB 的 `bcprov-jdk18on`、`jaxb-*`、`httpclient`/`httpcore`、`jdom2`/`dom4j`/`jettison`、`gson`、`aliyun-java-sdk-*` 与 `opentracing-*`）——仅在 `qwen.managed-agent.object-storage.enabled=true` 时使用。
-- `qwen-managed-agent-runtime-external`、`qwen-managed-agent-runtime-ssh` 与 `qwen-managed-agent-runtime-static`（0.09 MiB、3 个 JAR）——`managed-local` 强制仅使用 `provisioner=local-process`。
+- `qwen-managed-agent-runtime-external` 与 `qwen-managed-agent-runtime-static`（0.06 MiB、2 个 JAR）——`managed-local` 使用 `local-process`，并通过 `runtime-ssh` 支持动态 SSH 算力节点。
 
 这些多余体积拖慢了首次运行时下载、`jarmode=tools extract` 解压与 AppCDS 训练，并放大了本机数据目录中的解压缓存占用。
 
@@ -18,7 +18,7 @@
 
 **目标**
 
-1. 为 `qwen serve --managed` 提供专用的精简可执行 JAR，剔除云端专属的 RocketMQ、Aliyun OSS（及其含 BouncyCastle 在内的完整传递闭包）以及非本地运行时提供者（`external`、`ssh`、`static`）。
+1. 为 `qwen serve --managed` 提供专用的精简可执行 JAR，剔除云端专属的 RocketMQ、Aliyun OSS（及其含 BouncyCastle 在内的完整传递闭包）以及非本地运行时提供者（`external`、`static`），保留 `runtime-ssh` 以支持动态 SSH 算力节点。
 2. 保持默认云端可执行 JAR（`server/target/qwen-managed-agent-server-<version>-exec.jar`）、Docker 镜像、参考部署发行包以及 Maven Central 发布产物 **100% 不变**。
 3. 完整保留 `managed-local` 已支持与规划内的全部能力：
    - 嵌入式 H2（默认）**及**可选 MySQL 8+（保留 `mysql-connector-j` 与 `flyway-mysql`）。

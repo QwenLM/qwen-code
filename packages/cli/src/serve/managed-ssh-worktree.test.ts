@@ -203,8 +203,67 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
     });
     expect(dirtyBlocker['blocker']).toBe('worktree_dirty');
 
-    // Ignored files must also block cleanup (matching LOCAL worktree behavior)
+    // Index-flag hidden modifications must block cleanup without deleting content
     await fs.rm(path.join(targetA.canonicalPath, 'file-wt_a.txt'));
+    const readmeA = path.join(targetA.canonicalPath, 'README.md');
+    git(targetA.canonicalPath, [
+      'update-index',
+      '--skip-worktree',
+      'README.md',
+    ]);
+    await fs.writeFile(readmeA, 'skip-worktree-edit\n', 'utf8');
+    const skipWorktreeBlocker = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-cleanup-blocker',
+      plan: plans[0],
+      savedIdentity: savedA,
+    });
+    expect(skipWorktreeBlocker['blocker']).toBe('worktree_index_flags');
+    const refusedSkipCleanup = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-cleanup',
+      plan: plans[0],
+      savedIdentity: savedA,
+    });
+    expect(refusedSkipCleanup['removed']).toBe(false);
+    expect(refusedSkipCleanup['blocker']).toBe('worktree_index_flags');
+    expect(await fs.readFile(readmeA, 'utf8')).toBe('skip-worktree-edit\n');
+    git(targetA.canonicalPath, [
+      'update-index',
+      '--no-skip-worktree',
+      'README.md',
+    ]);
+    git(targetA.canonicalPath, ['checkout', '--', 'README.md']);
+
+    git(targetA.canonicalPath, [
+      'update-index',
+      '--assume-unchanged',
+      'README.md',
+    ]);
+    await fs.writeFile(readmeA, 'assume-unchanged-edit\n', 'utf8');
+    const assumeBlocker = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-cleanup-blocker',
+      plan: plans[0],
+      savedIdentity: savedA,
+    });
+    expect(assumeBlocker['blocker']).toBe('worktree_index_flags');
+    const refusedAssumeCleanup = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-cleanup',
+      plan: plans[0],
+      savedIdentity: savedA,
+    });
+    expect(refusedAssumeCleanup['removed']).toBe(false);
+    expect(await fs.readFile(readmeA, 'utf8')).toBe('assume-unchanged-edit\n');
+    git(targetA.canonicalPath, [
+      'update-index',
+      '--no-assume-unchanged',
+      'README.md',
+    ]);
+    git(targetA.canonicalPath, ['checkout', '--', 'README.md']);
+
+    // Ignored files must also block cleanup (matching LOCAL worktree behavior)
     await fs.mkdir(path.join(repoDir, '.git', 'info'), { recursive: true });
     await fs.appendFile(
       path.join(repoDir, '.git', 'info', 'exclude'),
@@ -272,6 +331,9 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
     git(seedClone, ['add', 'app.txt']);
     git(seedClone, ['commit', '-m', 'v1']);
     git(seedClone, ['push', '-u', 'origin', 'main']);
+    git(seedClone, ['checkout', '-b', 'release']);
+    git(seedClone, ['push', '-u', 'origin', 'release']);
+    git(seedClone, ['checkout', 'main']);
     const v1Commit = git(seedClone, ['rev-parse', 'HEAD']);
 
     // 1. mirror-ensure clones the upstream repository inside allowedRoots
@@ -324,6 +386,12 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
     git(seedClone, ['push', 'origin', 'main']);
     const v2Commit = git(seedClone, ['rev-parse', 'HEAD']);
     expect(v2Commit).not.toBe(v1Commit);
+    git(seedClone, ['checkout', 'release']);
+    await fs.writeFile(path.join(seedClone, 'app.txt'), 'release-v2\n', 'utf8');
+    git(seedClone, ['commit', '-am', 'release v2']);
+    git(seedClone, ['push', 'origin', 'release']);
+    const releaseV2 = git(seedClone, ['rev-parse', 'HEAD']);
+    git(seedClone, ['checkout', 'main']);
 
     // 3. mirror-fetch refreshes origin/main on the remote node
     const fetched = await executeSshBootstrap({
@@ -371,5 +439,12 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
       preferRemoteRef: true,
     });
     expect(sourceDefaultBranch['commit']).toBe(v2Commit);
+    const sourceOtherBranch = await executeSshBootstrap({
+      ...mirrorRequest,
+      operation: 'worktree-source',
+      baseRef: 'release',
+      preferRemoteRef: true,
+    });
+    expect(sourceOtherBranch['commit']).toBe(releaseV2);
   });
 });

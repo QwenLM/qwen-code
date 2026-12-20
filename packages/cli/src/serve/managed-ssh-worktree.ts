@@ -347,6 +347,18 @@ async function computeCleanupBlocker(
   } catch {
     return 'worktree_identity_conflict';
   }
+  const indexFlags = await runGit(targetDir, ['ls-files', '-v', '-z']);
+  if (
+    indexFlags
+      .split('\0')
+      .some(
+        (entry) =>
+          entry.length > 0 &&
+          (entry.charAt(0) === 'S' || /[a-z]/.test(entry.charAt(0))),
+      )
+  ) {
+    return 'worktree_index_flags';
+  }
   const porcelain = await runGit(targetDir, [
     'status',
     '--porcelain=v1',
@@ -409,14 +421,7 @@ export async function executeSshWorktreeOperation(
       }
     }
     const cleanRef = baseRef ? cleanBaseRef(baseRef) : undefined;
-    const fetchArgs = cleanRef
-      ? [
-          'fetch',
-          'origin',
-          `+refs/heads/${cleanRef}:refs/remotes/origin/${cleanRef}`,
-        ]
-      : ['fetch', '--prune', 'origin'];
-    await runGit(repoTop, fetchArgs);
+    await runGit(repoTop, ['fetch', '--prune', 'origin']);
     const headCommit = cleanRef
       ? await runGit(repoTop, [
           'rev-parse',

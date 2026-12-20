@@ -241,6 +241,18 @@ class ComputeNodeRegistryTest {
     }
 
     @Test
+    void recordProbeDoesNotRevertReenabledDrainDuringProbe() {
+        service.registerNode(TENANT, ACTOR, registerCommand("race-online", "Race Online"));
+        service.updateNode(TENANT, ACTOR, new ComputeNodeRegistry.UpdateCommand(
+                "race-online", null, ComputeNodeStore.STATUS_DRAINING, null, null, null, null));
+        connections.onProbe.set(() -> service.updateNode(TENANT, ACTOR,
+                new ComputeNodeRegistry.UpdateCommand(
+                        "race-online", null, ComputeNodeStore.STATUS_ONLINE, null, null, null, null)));
+        var probed = service.probeNode(TENANT, ACTOR, "race-online");
+        assertThat(probed.status()).isEqualTo(ComputeNodeStore.STATUS_ONLINE);
+    }
+
+    @Test
     void rejectsNodeIdAlreadyRegisteredInAnotherTenant() {
         service.registerNode(TENANT, ACTOR, registerCommand("shared-01", "Build A"));
         assertThatThrownBy(() -> service.registerNode("tenant-other", "actor-other",

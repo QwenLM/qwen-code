@@ -49,7 +49,6 @@ class ManagedAgentPackagingIT {
             "gson-",
             "opentracing-",
             "qwen-managed-agent-runtime-external-",
-            "qwen-managed-agent-runtime-ssh-",
             "qwen-managed-agent-runtime-static-");
 
     @TempDir
@@ -135,6 +134,7 @@ class ManagedAgentPackagingIT {
             for (String requiredPrefix : List.of(
                     "qwen-managed-agent-server-" + version + ".jar",
                     "qwen-managed-agent-runtime-local-" + version + ".jar",
+                    "qwen-managed-agent-runtime-ssh-" + version + ".jar",
                     "qwen-managed-agent-adapters-" + version + ".jar",
                     "h2-",
                     "mysql-connector-j-",
@@ -210,6 +210,7 @@ class ManagedAgentPackagingIT {
         try (var libStream = Files.list(extractedLib)) {
             List<String> extractedNames = libStream.map(path -> path.getFileName().toString()).toList();
             assertThat(extractedNames).contains("qwen-managed-agent-runtime-local-" + version + ".jar");
+            assertThat(extractedNames).contains("qwen-managed-agent-runtime-ssh-" + version + ".jar");
             for (String forbiddenPrefix : CLOUD_ONLY_LIB_PREFIXES) {
                 assertThat(extractedNames).noneMatch(name -> name.startsWith(forbiddenPrefix));
             }

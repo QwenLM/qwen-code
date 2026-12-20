@@ -272,7 +272,7 @@ CREATE INDEX idx_ma_pool_member_node ON ma_workspace_pool_member (tenant_id, nod
 Extend `executeSshBootstrap()` (and an equivalent local helper) with:
 
 - `mirror-ensure`: given `(allowedRoots, mirrorPath, repoUrl, defaultBranch)`, verifies `mirrorPath` is inside `allowedRoots` and non-overlapping with `stateDirectory`; runs `git clone --origin origin <repoUrl> <mirrorPath>` if absent, otherwise verifies `origin` URL matches and runs `git fetch --prune origin` (bounded timeout, `GIT_TERMINAL_PROMPT=0`).
-- `mirror-fetch`: lightweight pre-worktree refresh when `now - last_fetch_at > fetchMinInterval` (e.g., 15s): a single requested ref is fetched as `git fetch origin +refs/heads/<ref>:refs/remotes/origin/<ref>` without `--prune`, falling back to `git fetch --prune origin` when no ref is given, so newly created worktrees see fresh commits without hammering Git remotes during burst fan-outs.
+- `mirror-fetch`: lightweight pre-worktree refresh when `now - last_fetch_at > fetchMinInterval` (e.g., 15s): `git fetch --prune origin` refreshes every remote-tracking branch, so the member-wide throttle and fetch scope match and newly created worktrees see fresh commits without hammering Git remotes during burst fan-outs.
 
 CLI helpers:
 

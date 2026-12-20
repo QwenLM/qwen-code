@@ -10,7 +10,7 @@ Status: Implemented, 2026-12-20.
 
 - `org.apache.rocketmq:rocketmq-client-java` (26.52 MiB, 1 shaded uber-JAR) — used only by multi-node event transport (`qwen.managed-agent.event-transport.enabled=true`) and cloud MySQL session resource GC (`qwen.managed-agent.session-resource-gc.enabled=true`).
 - `com.aliyun.oss:aliyun-sdk-oss` and its 27 transitive dependencies (13.48 MiB, 28 JARs total, including `bcprov-jdk18on` at 8.18 MiB, `jaxb-*`, `httpclient`/`httpcore`, `jdom2`/`dom4j`/`jettison`, `gson`, `aliyun-java-sdk-*`, and `opentracing-*`) — used only when `qwen.managed-agent.object-storage.enabled=true`.
-- `qwen-managed-agent-runtime-external`, `qwen-managed-agent-runtime-ssh`, and `qwen-managed-agent-runtime-static` (0.09 MiB, 3 JARs) — `managed-local` enforces `provisioner=local-process` exclusively.
+- `qwen-managed-agent-runtime-external` and `qwen-managed-agent-runtime-static` (0.06 MiB, 2 JARs) — `managed-local` uses `local-process` plus `runtime-ssh` for dynamic SSH compute nodes.
 
 This excess payload slowed first-time runtime downloads, `jarmode=tools extract`, AppCDS training, and inflated the per-runtime extracted cache directory on local developer machines.
 
@@ -18,7 +18,7 @@ This excess payload slowed first-time runtime downloads, `jarmode=tools extract`
 
 **Goals**
 
-1. Ship a dedicated slim executable JAR for `qwen serve --managed` that omits cloud-only RocketMQ, Aliyun OSS (plus its entire transitive closure including BouncyCastle), and non-local runtime providers (`external`, `ssh`, `static`).
+1. Ship a dedicated slim executable JAR for `qwen serve --managed` that omits cloud-only RocketMQ, Aliyun OSS (plus its entire transitive closure including BouncyCastle), and non-local runtime providers (`external`, `static`), while retaining `runtime-ssh` for dynamic SSH compute nodes.
 2. Keep the default cloud executable (`server/target/qwen-managed-agent-server-<version>-exec.jar`), Docker image, reference distribution, and Maven Central publication **100% unchanged**.
 3. Keep all supported `managed-local` features intact, including:
    - Embedded H2 (default) **and** MySQL 8+ (`mysql-connector-j` + `flyway-mysql`, required for optional local MySQL support).

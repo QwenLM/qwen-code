@@ -272,7 +272,7 @@ CREATE INDEX idx_ma_pool_member_node ON ma_workspace_pool_member (tenant_id, nod
 扩展 `executeSshBootstrap()`（及本机等价实现）：
 
 - `mirror-ensure`：接收 `(allowedRoots, mirrorPath, repoUrl, defaultBranch)`，校验 `mirrorPath` 位于 `allowedRoots` 内且不与 `stateDirectory` 重叠；目录不存在时执行 `git clone --origin origin <repoUrl> <mirrorPath>`，已存在时校验 `origin` URL 一致并执行 `git fetch --prune origin`（有界超时、`GIT_TERMINAL_PROMPT=0`）。
-- `mirror-fetch`：创建 worktree 前的轻量刷新（当 `now - last_fetch_at > fetchMinInterval`，例如 15s）：指定单个 ref 时执行 `git fetch origin +refs/heads/<ref>:refs/remotes/origin/<ref>` 且不带 `--prune`，未指定 ref 时回退到 `git fetch --prune origin`，既让新会话拿到最新提交，又避免突发批量派发时高频打爆远端 Git 服务器。
+- `mirror-fetch`：创建 worktree 前的轻量刷新（当 `now - last_fetch_at > fetchMinInterval`，例如 15s）：执行 `git fetch --prune origin` 刷新所有远端跟踪分支，使成员级限频范围与抓取范围一致，既让新会话拿到最新提交，又避免突发批量派发时高频打爆远端 Git 服务器。
 
 CLI 辅助命令：
 

@@ -267,6 +267,9 @@ public class PlacementScheduler {
                     || WorkspacePoolStore.LOCAL_NODE_ID.equals(member.nodeId())) {
                 continue;
             }
+            if (!mirrorRetryEligible(tenantId, actorId, member)) {
+                continue;
+            }
             try {
                 refreshMirrorIfStale(tenantId, actorId, member, baseRef);
             } catch (ManagedAgentException ignored) {
@@ -280,6 +283,9 @@ public class PlacementScheduler {
             return;
         }
         if (WorkspacePoolStore.LOCAL_NODE_ID.equals(member.nodeId())) {
+            return;
+        }
+        if (!mirrorRetryEligible(tenantId, actorId, member)) {
             return;
         }
         long now = clock.millis();
@@ -314,6 +320,18 @@ public class PlacementScheduler {
             throw new ManagedAgentException(503, code,
                     "Failed to refresh Git mirror on compute node " + member.nodeId() + ".");
         }
+    }
+
+    private boolean mirrorRetryEligible(String tenantId, String actorId, Member member) {
+        if (WorkspacePoolStore.LOCAL_NODE_ID.equals(member.nodeId())) {
+            return true;
+        }
+        if (nodeStore == null) {
+            return false;
+        }
+        ComputeNodeStore.Record node = nodeStore.find(tenantId, member.nodeId()).orElse(null);
+        return node != null && node.admits(tenantId, actorId)
+                && ComputeNodeStore.STATUS_ONLINE.equals(node.status());
     }
 
     private CandidateEvaluation evaluateMember(

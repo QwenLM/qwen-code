@@ -272,18 +272,15 @@ public final class ComputeNodeRegistry {
         try {
             Map<String, Object> telemetry = runNodeProbe(node.runtimeNode(), existing.config().qwenVersion(),
                     connections);
-            String nextStatus = ComputeNodeStore.STATUS_OFFLINE.equals(existing.status())
-                    ? ComputeNodeStore.STATUS_ONLINE : existing.status();
-            return toSummary(store.recordProbe(tenantId, cleanId, nextStatus, now, telemetry));
+            return toSummary(store.recordProbe(
+                    tenantId, cleanId, ComputeNodeStore.STATUS_ONLINE, now, telemetry));
         } catch (ManagedAgentException | RuntimeBrokerException failure) {
             String errorCode = failure instanceof ManagedAgentException mae ? mae.getCode()
                     : ((RuntimeBrokerException) failure).getCode();
             Map<String, Object> failedTelemetry = new LinkedHashMap<>();
             failedTelemetry.put("errorCode", errorCode);
-            String nextStatus = ComputeNodeStore.STATUS_DISABLED.equals(existing.status())
-                    || ComputeNodeStore.STATUS_DRAINING.equals(existing.status())
-                    ? existing.status() : ComputeNodeStore.STATUS_OFFLINE;
-            return toSummary(store.recordProbe(tenantId, cleanId, nextStatus, now, failedTelemetry));
+            return toSummary(store.recordProbe(
+                    tenantId, cleanId, ComputeNodeStore.STATUS_OFFLINE, now, failedTelemetry));
         }
     }
 
