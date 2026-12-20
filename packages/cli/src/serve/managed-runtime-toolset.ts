@@ -28,7 +28,10 @@ import type { AnyDeclarativeTool } from '@qwen-code/qwen-code-core/tools/tools.j
 import { WebFetchTool } from '@qwen-code/qwen-code-core/tools/web-fetch.js';
 import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';
 import { DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES } from '@qwen-code/qwen-code-core/utils/qwenIgnoreParser.js';
-import { registerSessionProjectDir } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
+import {
+  registerSessionModel,
+  registerSessionProjectDir,
+} from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import { shouldDefaultToNodePty } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
 import { ManagedAutomationGateTool } from './managed-automation-gate-tool.js';
@@ -98,6 +101,7 @@ export class ManagedWorkerToolConfig {
     this.workspaceContext =
       workspaceContext ?? new WorkspaceContext(this.targetDir, [workspaceRoot]);
     this.fileSystemService = new StandardFileSystemService();
+    registerSessionModel(this.sessionId, 'managed-runtime-worker');
   }
 
   getTargetDir(): string {
