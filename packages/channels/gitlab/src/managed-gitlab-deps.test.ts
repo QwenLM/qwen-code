@@ -358,6 +358,7 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
     expect(requests.map((r) => r.url)).toEqual([
       '/api/v4/todos?state=pending&per_page=100&page=1',
       '/api/v4/todos?state=pending&per_page=100&page=2',
+      '/api/v4/todos?state=pending&per_page=100&page=1',
     ]);
   });
 
@@ -391,6 +392,87 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
     page2Fails = false;
     const todos = await client.listPendingTodos();
     expect(todos.map((t) => t.id)).toEqual([20, 19, 1]);
+  });
+
+  it('aborts a multi-page read when X-Total changes between pages', async () => {
+    const { settings, requests } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        return {
+          status: 200,
+          body: [{ id: 2 }],
+          headers: { 'x-next-page': '2', 'x-total': '2' },
+        };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        return {
+          status: 200,
+          body: [{ id: 1 }],
+          headers: { 'x-next-page': '', 'x-total': '1' },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    await expect(client.listPendingTodos()).rejects.toThrow(
+      /changing pending list/,
+    );
+    expect(requests).toHaveLength(2);
+  });
+
+  it('keeps paginating a 10,001-todo backlog past 100 pages', async () => {
+    const total = 10_001;
+    const requestedPages: number[] = [];
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url?.startsWith('/api/v4/todos?state=pending&per_page=100')) {
+        const url = new URL(req.url, 'http://gitlab.invalid');
+        const page = Number(url.searchParams.get('page'));
+        requestedPages.push(page);
+        const start = (page - 1) * 100;
+        const items: Array<{ id: number }> = [];
+        for (
+          let id = total - start;
+          id > Math.max(0, total - start - 100);
+          id--
+        ) {
+          items.push({ id });
+        }
+        const hasNext = start + 100 < total;
+        return {
+          status: 200,
+          body: items,
+          headers: {
+            'x-next-page': hasNext ? String(page + 1) : '',
+            'x-total': String(total),
+          },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    const todos = await client.listPendingTodos();
+    expect(todos).toHaveLength(total);
+    expect(todos[0]?.id).toBe(total);
+    expect(todos.at(-1)?.id).toBe(1);
+    expect(requestedPages).toContain(101);
+    expect(requestedPages.filter((page) => page === 101)).toHaveLength(1);
+    expect(requestedPages.filter((page) => page === 1)).toHaveLength(2);
+  });
+
+  it('aborts a repeating page that makes no pagination progress', async () => {
+    const repeated = Array.from({ length: 100 }, (_, i) => ({ id: 100 - i }));
+    let polls = 0;
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url?.startsWith('/api/v4/todos?state=pending&per_page=100')) {
+        polls += 1;
+        return { status: 200, body: repeated };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    await expect(client.listPendingTodos()).rejects.toThrow(
+      /repeated page content|made no progress/,
+    );
+    expect(polls).toBe(2);
   });
 
   it('rejects malformed next-page headers instead of looping or truncating', async () => {
