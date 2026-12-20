@@ -610,3 +610,38 @@ it('enables TCP keepalive on accepted remote-access sockets', async () => {
     spy.mockRestore();
   }
 });
+
+it('dismisses a single rejected origin without modifying allowed origins', async () => {
+  const enabled = await (await manage('enable', { port: 0 })).json();
+  const { token } = await (await manage('reveal')).json();
+  expect(
+    (
+      await fetch(`${enabled.url}/session`, {
+        headers: {
+          Origin: 'https://keep.example',
+          Authorization: `Bearer ${token}`,
+        },
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await fetch(`${enabled.url}/session`, {
+        headers: {
+          Origin: 'https://dismiss.example',
+          Authorization: `Bearer ${token}`,
+        },
+      })
+    ).status,
+  ).toBe(403);
+
+  const dismissed = await (
+    await manage('dismiss-rejected-origin', {
+      origin: 'https://dismiss.example',
+    })
+  ).json();
+  expect(
+    dismissed.rejectedOrigins.map((entry: { origin: string }) => entry.origin),
+  ).toEqual(['https://keep.example']);
+  expect(dismissed.origins).toEqual([]);
+});

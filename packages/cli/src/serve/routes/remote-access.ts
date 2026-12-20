@@ -6,18 +6,23 @@
 
 import type { Application, Request, RequestHandler } from 'express';
 import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
-import { requestHasOperatorAuthority } from '../auth.js';
+import {
+  requestHasOperatorAuthority,
+  requestWasAuthenticated,
+} from '../auth.js';
 import { isLoopbackAddress, isLoopbackBind } from '../loopback-binds.js';
 import { listenerIdentityOf } from '../local-control/listener-identity.js';
 import {
   RemoteAccessError,
-  type RemoteAccessService,
-} from '../remote-access.js';
+  type PrimaryOriginApprovalManager,
+} from '../primary-origin-approval.js';
+import type { RemoteAccessService } from '../remote-access.js';
 
 export function registerRemoteAccessRoutes(
   app: Application,
   deps: {
     service: RemoteAccessService;
+    primaryOrigins?: PrimaryOriginApprovalManager;
     primaryHostname: string;
     trustedLoopbackMode: boolean;
     mutate: (options?: { strict?: boolean }) => RequestHandler;
@@ -32,21 +37,38 @@ export function registerRemoteAccessRoutes(
       req.socket.remoteAddress && isLoopbackAddress(req.socket.remoteAddress),
     ) &&
     requestHasOperatorAuthority(req, deps.trustedLoopbackMode);
+  const canManageExternalOrigins = (req: Request) =>
+    externallyConfigured &&
+    deps.primaryOrigins !== undefined &&
+    listenerIdentityOf(req).kind === 'primary' &&
+    requestWasAuthenticated(req);
+
+  const externalOriginResponse = () => ({
+    active: false,
+    canManage: false,
+    canManageOrigins: true,
+    externallyConfigured: true,
+    ...deps.primaryOrigins!.status(),
+  });
 
   // This is process-global administration, never selected-workspace state.
   app.get('/remote-access', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!canManage(req)) {
+    if (canManage(req)) {
       res.json({
-        active: deps.service.status().active,
-        canManage: false,
+        ...deps.service.status(),
+        canManage: true,
         externallyConfigured,
       });
       return;
     }
+    if (canManageExternalOrigins(req)) {
+      res.json(externalOriginResponse());
+      return;
+    }
     res.json({
-      ...deps.service.status(),
-      canManage: true,
+      active: deps.service.status().active,
+      canManage: false,
       externallyConfigured,
     });
   });
@@ -57,13 +79,18 @@ export function registerRemoteAccessRoutes(
     'reveal',
     'reset-token',
     'origins',
+    'dismiss-rejected-origin',
   ] as const) {
     app.post(
       `/remote-access/${action}`,
       deps.mutate({ strict: true }),
       async (req, res) => {
         res.setHeader('Cache-Control', 'no-store');
-        if (!canManage(req)) {
+        const originAction =
+          action === 'origins' || action === 'dismiss-rejected-origin';
+        const manageLocal = canManage(req);
+        const manageExternal = originAction && canManageExternalOrigins(req);
+        if (!manageLocal && !manageExternal) {
           res.status(403).json({
             code: 'local_operator_required',
             error:
@@ -89,11 +116,14 @@ export function registerRemoteAccessRoutes(
               typeof input['address'] !== 'string') ||
             (input['port'] !== undefined &&
               typeof input['port'] !== 'number') ||
-            (input['origins'] !== undefined &&
+            ((action === 'origins' || input['origins'] !== undefined) &&
               (!Array.isArray(input['origins']) ||
                 !input['origins'].every(
                   (entry: unknown) => typeof entry === 'string',
-                )))
+                ))) ||
+            (action === 'dismiss-rejected-origin' &&
+              (typeof input['origin'] !== 'string' ||
+                input['origin'].trim().length === 0))
           ) {
             throw new RemoteAccessError(
               'invalid_options',
@@ -104,7 +134,26 @@ export function registerRemoteAccessRoutes(
             address?: string;
             port?: number;
             origins?: string[];
+            origin?: string;
           };
+          if (manageExternal) {
+            const status =
+              action === 'origins'
+                ? await deps.primaryOrigins!.updateOrigins(
+                    options.origins ?? [],
+                  )
+                : await deps.primaryOrigins!.dismissRejectedOrigin(
+                    options.origin!,
+                  );
+            res.json({
+              active: false,
+              canManage: false,
+              canManageOrigins: true,
+              externallyConfigured: true,
+              ...status,
+            });
+            return;
+          }
           const status =
             action === 'enable'
               ? await deps.service.enable(options)
@@ -114,7 +163,11 @@ export function registerRemoteAccessRoutes(
                   ? await deps.service.resetToken()
                   : action === 'origins'
                     ? await deps.service.updateOrigins(options.origins ?? [])
-                    : deps.service.reveal();
+                    : action === 'dismiss-rejected-origin'
+                      ? await deps.service.dismissRejectedOrigin(
+                          options.origin!,
+                        )
+                      : deps.service.reveal();
           res.json({ ...status, canManage: true, externallyConfigured });
         } catch (error) {
           if (error instanceof RemoteAccessError) {

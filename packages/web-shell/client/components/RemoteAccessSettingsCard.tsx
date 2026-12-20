@@ -20,6 +20,7 @@ import {
 interface RemoteAccessStatus {
   active: boolean;
   canManage: boolean;
+  canManageOrigins?: boolean;
   externallyConfigured: boolean;
   defaultPort?: number;
   interfaces?: Array<{ address: string; interfaceName: string }>;
@@ -35,6 +36,7 @@ interface RemoteAccessStatus {
     validTo: string;
   };
   origins?: string[];
+  staticOrigins?: string[];
   rejectedOrigins?: Array<{
     origin: string;
     count: number;
@@ -241,12 +243,28 @@ export function RemoteAccessSettingsCard() {
       .map((value) => value.trim())
       .filter(Boolean);
   const allowOrigin = (origin: string) => {
-    const next = configuredOrigins();
+    const next = [...(status?.origins ?? [])];
     if (!next.includes(origin)) next.push(origin);
     void perform('origins', { origins: next });
   };
+  const applyOrigins = async () => {
+    const result = await perform('origins', { origins: configuredOrigins() });
+    if (result) setOrigins((result.origins ?? []).join('\n'));
+  };
+  const dismissOrigin = (origin: string) => {
+    void perform('dismiss-rejected-origin', { origin });
+  };
   const canManage =
-    available && status?.canManage && !status.externallyConfigured;
+    available && status?.canManage === true && !status.externallyConfigured;
+  const canManageExternalOrigins =
+    available &&
+    status?.externallyConfigured === true &&
+    status.canManageOrigins === true;
+  const canManageOrigins = canManage || canManageExternalOrigins;
+  const showRejectedOrigins =
+    canManageOrigins &&
+    (canManageExternalOrigins || status?.active === true) &&
+    (status?.rejectedOrigins?.length ?? 0) > 0;
 
   return (
     <section
@@ -297,10 +315,66 @@ export function RemoteAccessSettingsCard() {
                 ? t('remoteAccess.on')
                 : t('remoteAccess.off')}
       </p>
+      {status && status.externallyConfigured && !canManageExternalOrigins && (
+        <p className="text-xs text-muted-foreground">
+          {t('remoteAccess.externalFallbackHint')}
+        </p>
+      )}
       {status && !status.canManage && !status.externallyConfigured && (
         <p className="text-sm text-muted-foreground">
           {t('remoteAccess.localOnly')}
         </p>
+      )}
+      {showRejectedOrigins && (
+        <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-3">
+          <div className="flex flex-col gap-0.5">
+            <p className="text-sm font-medium">
+              {t('remoteAccess.rejectedOrigins')}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {canManageExternalOrigins
+                ? t('remoteAccess.rejectedOriginsExternalHint')
+                : t('remoteAccess.rejectedOriginsHint')}
+            </p>
+          </div>
+          <ul className="flex flex-col gap-2">
+            {status!.rejectedOrigins!.map((entry) => (
+              <li
+                key={entry.origin}
+                className="flex flex-col gap-1.5 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-2"
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <code className="break-all font-mono text-xs">
+                    {entry.origin}
+                  </code>
+                  <span className="whitespace-nowrap text-xs text-muted-foreground">
+                    {t('remoteAccess.rejectedOriginCount', {
+                      count: entry.count,
+                    })}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={busy}
+                    onClick={() => allowOrigin(entry.origin)}
+                  >
+                    {t('remoteAccess.allowOrigin')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => dismissOrigin(entry.origin)}
+                  >
+                    {t('remoteAccess.dismissOrigin')}
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {canManage &&
         !status?.active &&
@@ -434,13 +508,13 @@ export function RemoteAccessSettingsCard() {
           )}
         </div>
       )}
-      {canManage && (
+      {canManageOrigins && (
         <details>
           <summary className="cursor-pointer text-sm">
             {t('remoteAccess.advanced')}
           </summary>
           <div className="mt-3 flex flex-col gap-2">
-            {!status?.active && (
+            {canManage && !status?.active && (
               <>
                 <Label htmlFor="remote-access-port">
                   {t('remoteAccess.port')}
@@ -458,6 +532,21 @@ export function RemoteAccessSettingsCard() {
                 />
               </>
             )}
+            {canManageExternalOrigins &&
+              (status?.staticOrigins?.length ?? 0) > 0 && (
+                <div className="flex flex-col gap-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t('remoteAccess.staticOrigins')}
+                  </p>
+                  <ul className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/20 px-2.5 py-2">
+                    {status!.staticOrigins!.map((entry) => (
+                      <li key={entry} className="break-all font-mono text-xs">
+                        {entry}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             <Label htmlFor="remote-access-origins">
               {t('remoteAccess.origins')}
             </Label>
@@ -469,54 +558,19 @@ export function RemoteAccessSettingsCard() {
               onChange={(event) => setOrigins(event.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              {t('remoteAccess.originsHint')}
+              {canManageExternalOrigins
+                ? t('remoteAccess.externalOriginsHint')
+                : t('remoteAccess.originsHint')}
             </p>
-            {status?.active && (
+            {(canManageExternalOrigins || status?.active) && (
               <Button
                 className="w-fit"
                 variant="outline"
                 disabled={busy}
-                onClick={() =>
-                  void perform('origins', { origins: configuredOrigins() })
-                }
+                onClick={() => void applyOrigins()}
               >
                 {t('remoteAccess.apply')}
               </Button>
-            )}
-            {status?.active && (status.rejectedOrigins?.length ?? 0) > 0 && (
-              <div className="flex flex-col gap-1 rounded-md border border-border p-2">
-                <p className="text-sm font-medium">
-                  {t('remoteAccess.rejectedOrigins')}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {t('remoteAccess.rejectedOriginsHint')}
-                </p>
-                <ul className="flex flex-col gap-1">
-                  {status.rejectedOrigins!.map((entry) => (
-                    <li
-                      key={entry.origin}
-                      className="flex items-center justify-between gap-2 text-sm"
-                    >
-                      <span className="min-w-0 flex-1 break-all">
-                        {entry.origin}{' '}
-                        <span className="text-xs text-muted-foreground">
-                          {t('remoteAccess.rejectedOriginCount', {
-                            count: entry.count,
-                          })}
-                        </span>
-                      </span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => allowOrigin(entry.origin)}
-                      >
-                        {t('remoteAccess.allowOrigin')}
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
             )}
           </div>
         </details>

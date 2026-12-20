@@ -2425,6 +2425,7 @@ export function createBootstrapServeApp(input: {
   hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
   remoteOAuth?: RemoteOAuthRuntime;
+  persistedAllowedOrigins?: readonly string[];
   executionSandboxEnabled?: boolean;
 }): Application {
   const {
@@ -2451,6 +2452,7 @@ export function createBootstrapServeApp(input: {
     hostCapabilities,
     onHealthServed,
     remoteOAuth,
+    persistedAllowedOrigins,
     executionSandboxEnabled,
   } = input;
   const app = express();
@@ -2462,8 +2464,12 @@ export function createBootstrapServeApp(input: {
   // same reject body in every boot phase.
   app.use(hostAllowlist(opts.hostname, getPort));
   installRemoteSelfOriginMiddleware(app, opts.hostname, authSource);
-  if (opts.allowOrigins && opts.allowOrigins.length > 0) {
-    app.use(allowOriginCors(parseAllowOriginPatterns(opts.allowOrigins)));
+  const bootstrapOrigins = [
+    ...(opts.allowOrigins ?? []),
+    ...(persistedAllowedOrigins ?? []),
+  ];
+  if (bootstrapOrigins.length > 0) {
+    app.use(allowOriginCors(parseAllowOriginPatterns(bootstrapOrigins)));
   } else {
     app.use(denyBrowserOriginCors);
   }
@@ -4009,6 +4015,18 @@ async function runQwenServeImpl(
                 'gates API routes)'
               : ''),
     );
+  }
+  let persistedAllowedOrigins: string[] = [];
+  if (bootSettings?.serve?.allowedOrigins !== undefined) {
+    const { resolvePersistedAllowedOriginsForBoot } = await import(
+      './primary-origin-approval.js'
+    );
+    persistedAllowedOrigins = resolvePersistedAllowedOriginsForBoot({
+      rawValue: bootSettings.serve.allowedOrigins,
+      externallyConfigured: !isLoopbackBind(opts.hostname),
+      authConfigured: Boolean(token || remoteOAuthRuntime),
+      onMessage: writeStderrLine,
+    });
   }
   let channelSelectionFromSettings = false;
   // An explicit `--channel` selection bounds what this daemon hosts, at boot
@@ -8875,6 +8893,14 @@ async function runQwenServeImpl(
       bridge,
       webShellDir,
       remoteOAuth: remoteOAuthRuntime,
+      persistedAllowedOrigins,
+      persistAllowedOrigins: async (next) => {
+        const { persistUserAllowedOrigins } = await import(
+          './primary-origin-approval.js'
+        );
+        await persistUserAllowedOrigins(next, daemonRuntimeBaseEnv);
+        persistedAllowedOrigins = [...next];
+      },
       boundWorkspace,
       qwenCodeVersion: resolvedCliVersion,
       startup,
@@ -9683,6 +9709,7 @@ async function runQwenServeImpl(
   let bootstrapWorkspaceGenerationOptions: Promise<boolean> | undefined;
   bootstrapApp = createBootstrapServeApp({
     opts,
+    persistedAllowedOrigins,
     getPort: () => actualPort,
     boundWorkspace,
     startup,

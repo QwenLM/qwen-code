@@ -387,6 +387,17 @@ const SETTINGS_SCHEMA = {
         showInDialog: false,
         items: { type: 'string' },
       },
+      allowedOrigins: {
+        type: 'array',
+        label: 'Allowed Page Origins',
+        category: 'Advanced',
+        requiresRestart: false,
+        default: [] as string[],
+        description:
+          'Additional exact HTTP(S) browser page origins allowed to connect to an authenticated externally-configured qwen serve daemon across origins. Honored from user, system, and system-defaults settings only — a workspace settings file must not grant cross-origin browser access to the daemon.',
+        showInDialog: false,
+        items: { type: 'string' },
+      },
       tokenQr: {
         type: 'boolean',
         label: 'Token QR',

@@ -59,6 +59,7 @@ export type ServeFastPathSettings = Pick<
   policy?: ServeFastPathPolicyInput;
   serve?: {
     channels?: unknown;
+    allowedOrigins?: unknown;
     tokenQr?: unknown;
     maxSessions?: unknown;
     sessionPrWatch?: unknown;
@@ -507,6 +508,9 @@ function readSettingsSummary(
     if (serveSection['tokenQr'] !== undefined) {
       ignoredKeys.push('serve.tokenQr');
     }
+    if (serveSection['allowedOrigins'] !== undefined) {
+      ignoredKeys.push('serve.allowedOrigins');
+    }
     if (serveSection['maxSessions'] !== undefined) {
       ignoredKeys.push('serve.maxSessions');
     }
@@ -751,6 +755,9 @@ function pickFastPathSettings(
     // downgrading permission mediation to its default — because of one bad
     // value. The consumers validate and warn.
     const tokenQr = includeOperatorServe ? serve['tokenQr'] : undefined;
+    const allowedOrigins = includeOperatorServe
+      ? serve['allowedOrigins']
+      : undefined;
     const maxSessions = includeOperatorServe ? serve['maxSessions'] : undefined;
     // serve.sessionPrWatch spends daemon-wide gh budget and injects prompts
     // into sessions across workspaces, so a repository must not switch it on
@@ -763,6 +770,7 @@ function pickFastPathSettings(
     const autofixPr = includeOperatorServe ? serve['autofixPr'] : undefined;
     if (
       channels !== undefined ||
+      allowedOrigins !== undefined ||
       tokenQr !== undefined ||
       maxSessions !== undefined ||
       sessionPrWatch !== undefined ||
@@ -771,6 +779,7 @@ function pickFastPathSettings(
     ) {
       out.serve = {
         ...(channels !== undefined ? { channels } : {}),
+        ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
         ...(tokenQr !== undefined ? { tokenQr } : {}),
         ...(maxSessions !== undefined ? { maxSessions } : {}),
         ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
@@ -861,9 +870,16 @@ function mergeFastPathSettings(
       merged.policy = { ...(merged.policy ?? {}), ...source.policy };
     }
     if (source.serve) {
-      const { tokenQr, maxSessions, sessionPrWatch, oauth, autofixPr } =
-        source.serve;
+      const {
+        allowedOrigins,
+        tokenQr,
+        maxSessions,
+        sessionPrWatch,
+        oauth,
+        autofixPr,
+      } = source.serve;
       if (
+        allowedOrigins !== undefined ||
         tokenQr !== undefined ||
         maxSessions !== undefined ||
         sessionPrWatch !== undefined ||
@@ -872,6 +888,7 @@ function mergeFastPathSettings(
       ) {
         merged.serve = {
           ...(merged.serve ?? {}),
+          ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
           ...(tokenQr !== undefined ? { tokenQr } : {}),
           ...(maxSessions !== undefined ? { maxSessions } : {}),
           ...(sessionPrWatch !== undefined

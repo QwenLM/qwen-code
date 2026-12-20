@@ -15,7 +15,14 @@ import { MutableOriginAllowlist, parseAllowOriginPatterns } from './auth.js';
 import { PAIRING_LISTENER_MAX_CONNECTIONS } from './daemon-status.js';
 import type { CredentialStore } from './local-control/credentials.js';
 import { tagListener } from './local-control/listener-identity.js';
+import {
+  exactOrigins,
+  RejectedOriginTracker,
+  RemoteAccessError,
+} from './primary-origin-approval.js';
 import { SOCKET_KEEPALIVE_IDLE_MS } from './socket-keepalive.js';
+
+export { RemoteAccessError };
 
 export function remoteAccessInterfaces() {
   return Object.entries(networkInterfaces()).flatMap(
@@ -24,15 +31,6 @@ export function remoteAccessInterfaces() {
         .filter((entry) => entry.family === 'IPv4' && !entry.internal)
         .map(({ address }) => ({ interfaceName, address })),
   );
-}
-
-export class RemoteAccessError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
 }
 
 export interface RemoteAccessOptions {
@@ -79,74 +77,12 @@ function parseCertificate(cert: Buffer): RemoteAccessCertificate {
 }
 
 const LOCAL_ORIGINS = ['http://127.0.0.1:*', 'http://localhost:*'];
-const MAX_REJECTED_ORIGINS = 8;
-const REJECTED_ORIGIN_TTL_MS = 30 * 60_000;
-const MAX_REJECTED_ORIGIN_LENGTH = 512;
-
-interface RejectedOrigin {
-  origin: string;
-  count: number;
-  lastSeenAt: number;
-}
-
-function normalizeRejectedOrigin(origin: string): string | undefined {
-  if (
-    origin.length === 0 ||
-    origin.length > MAX_REJECTED_ORIGIN_LENGTH ||
-    origin === 'null'
-  ) {
-    return undefined;
-  }
-  try {
-    const url = new URL(origin);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      return undefined;
-    }
-    return url.origin === origin ? url.origin : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function exactOrigins(origins: string[]): string[] {
-  if (origins.length > 32) {
-    throw new RemoteAccessError(
-      'invalid_origins',
-      'At most 32 page origins are supported.',
-    );
-  }
-  return [
-    ...new Set(
-      origins.map((origin) => {
-        try {
-          const url = new URL(origin);
-          if (
-            !['http:', 'https:'].includes(url.protocol) ||
-            url.username ||
-            url.password ||
-            url.pathname !== '/' ||
-            url.search ||
-            url.hash ||
-            url.hostname.includes('*')
-          )
-            throw new Error();
-          return url.origin;
-        } catch {
-          throw new RemoteAccessError(
-            'invalid_origins',
-            'Enter exact HTTP or HTTPS page origins, without paths or wildcards.',
-          );
-        }
-      }),
-    ),
-  ];
-}
 
 export class RemoteAccessService {
   #active?: ActiveEntrance;
   #transition: Promise<unknown> = Promise.resolve();
   #disposed = false;
-  #rejectedOrigins = new Map<string, RejectedOrigin>();
+  #rejectedOrigins = new RejectedOriginTracker();
 
   constructor(
     private readonly deps: {
@@ -165,7 +101,7 @@ export class RemoteAccessService {
       active: Boolean(active),
       defaultPort: this.deps.getPort(),
       interfaces: remoteAccessInterfaces(),
-      rejectedOrigins: this.#rejectedOriginSnapshot(),
+      rejectedOrigins: this.#rejectedOrigins.snapshot(),
       ...(active
         ? {
             url: active.url,
@@ -215,7 +151,7 @@ export class RemoteAccessService {
         parseAllowOriginPatterns([...LOCAL_ORIGINS, ...origins]),
       );
       const onRejectedOrigin = (origin: string) => {
-        this.#recordRejectedOrigin(origin);
+        this.#rejectedOrigins.record(origin);
       };
       const tls = this.deps.tlsPaths;
       const tlsCert = tls ? readFileSync(tls.cert) : undefined;
@@ -313,12 +249,17 @@ export class RemoteAccessService {
         authority: `${active.address}:${active.port}`,
         origin: active.url,
         allowedOrigins: matcher,
-        onRejectedOrigin: (origin) => this.#recordRejectedOrigin(origin),
+        onRejectedOrigin: (origin) => this.#rejectedOrigins.record(origin),
       });
-      for (const origin of [...this.#rejectedOrigins.keys()]) {
-        if (matcher.allows(origin)) this.#rejectedOrigins.delete(origin);
-      }
+      this.#rejectedOrigins.pruneAllowed(matcher);
       this.#disconnect(active);
+      return this.status();
+    });
+  }
+
+  dismissRejectedOrigin(origin: string) {
+    return this.#serialize(async () => {
+      this.#rejectedOrigins.dismiss(origin);
       return this.status();
     });
   }
@@ -367,46 +308,6 @@ export class RemoteAccessService {
     this.deps.detachWebSocket(active.server);
     for (const socket of active.sockets) socket.destroy();
     this.deps.attachWebSocket(active.server);
-  }
-
-  #recordRejectedOrigin(origin: string): void {
-    const normalized = normalizeRejectedOrigin(origin);
-    if (!normalized) return;
-    const now = Date.now();
-    this.#pruneRejectedOrigins(now);
-    const existing = this.#rejectedOrigins.get(normalized);
-    if (existing) {
-      existing.count += 1;
-      existing.lastSeenAt = now;
-      this.#rejectedOrigins.delete(normalized);
-      this.#rejectedOrigins.set(normalized, existing);
-      return;
-    }
-    this.#rejectedOrigins.set(normalized, {
-      origin: normalized,
-      count: 1,
-      lastSeenAt: now,
-    });
-    while (this.#rejectedOrigins.size > MAX_REJECTED_ORIGINS) {
-      const oldest = this.#rejectedOrigins.keys().next().value;
-      if (oldest === undefined) break;
-      this.#rejectedOrigins.delete(oldest);
-    }
-  }
-
-  #pruneRejectedOrigins(now: number): void {
-    for (const [origin, entry] of this.#rejectedOrigins) {
-      if (now - entry.lastSeenAt >= REJECTED_ORIGIN_TTL_MS) {
-        this.#rejectedOrigins.delete(origin);
-      }
-    }
-  }
-
-  #rejectedOriginSnapshot(): RejectedOrigin[] {
-    this.#pruneRejectedOrigins(Date.now());
-    return [...this.#rejectedOrigins.values()]
-      .map((entry) => ({ ...entry }))
-      .sort((a, b) => b.lastSeenAt - a.lastSeenAt);
   }
 
   #serialize<T>(operation: () => Promise<T>): Promise<T> {

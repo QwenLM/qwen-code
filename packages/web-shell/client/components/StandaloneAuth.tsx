@@ -105,6 +105,7 @@ interface AuthCopy {
   remoteNetworkOrCert: string;
   remoteAllowedProbeFailed: string;
   openTargetAddress: string;
+  openTargetConnections: string;
   switchUnavailable: string;
   addressLabel: string;
   tokenLabel: string;
@@ -137,14 +138,15 @@ const EN_COPY: AuthCopy = {
   starting: 'Daemon is starting…',
   unreachable: 'Cannot reach the daemon. Retrying…',
   remoteOriginDenied: (origin) =>
-    `The target daemon refused this page’s origin: ${origin} (CORS). Add this origin under “Settings → Connections → Advanced connection settings → Additional page origins” on the target daemon, then retry.`,
+    `The target daemon refused this page’s origin: ${origin} (CORS). Open “Settings → Connections” on the target daemon and click Allow under blocked page origins (or add it under “Advanced connection settings → Additional page origins”), then retry.`,
   remoteCrossOriginBlocked: (origin) =>
-    `The target daemon is reachable, but the cross-origin request was blocked (CORS/preflight). This usually means the target daemon does not allow this page’s origin ${origin}, or the target is an older version. Add the origin under “Settings → Connections → Advanced connection settings → Additional page origins” on the target; if it is already added and still fails, upgrade the target daemon.`,
+    `The target daemon is reachable, but the cross-origin request was blocked (CORS/preflight). This usually means the target daemon does not allow this page’s origin ${origin}, or the target is an older version. Open “Settings → Connections” on the target daemon and allow this origin; if it is already allowed and still fails, upgrade the target daemon.`,
   remoteNetworkOrCert:
     'Cannot connect: the network is unreachable, or the target certificate is not trusted by this browser. Open the target address in a new tab to confirm any certificate prompt, check the network, then retry.',
   remoteAllowedProbeFailed:
     'The target daemon is reachable and this page’s origin is allowed, but the connection probe failed. Check proxy settings or the target daemon version, then retry.',
   openTargetAddress: 'Open target in new tab',
+  openTargetConnections: 'Open target connection settings',
   notReady: 'Daemon is not ready. Retrying…',
   startFailed: 'Daemon failed to start.',
   invalidToken:
@@ -199,14 +201,15 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     starting: '守護程序正在啟動…',
     unreachable: '無法訪問守護程序，正在重試…',
     remoteOriginDenied: (origin) =>
-      `目標 daemon 拒絕了目前頁面來源：${origin}（CORS）。請在目標 daemon 的「設定 → 連線 → 高級連線設定 → 額外頁面來源」加入這一行後重試。`,
+      `目標 daemon 拒絕了目前頁面來源：${origin}（CORS）。請開啟目標 daemon 的「設定 → 連線」，在被拒絕的頁面來源中點擊「允許」（或在「高階連線設定 → 額外頁面來源」加入這一行）後重試。`,
     remoteCrossOriginBlocked: (origin) =>
-      `目標 daemon 可抵達，但跨來源請求被拒（CORS/預檢）。通常是目標 daemon 未允許目前頁面來源 ${origin}，或目標版本較舊。請在目標「設定 → 連線 → 高級連線設定 → 額外頁面來源」加入該來源；若已加入仍失敗，請升級目標 daemon。`,
+      `目標 daemon 可抵達，但跨來源請求被拒（CORS/預檢）。通常是目標 daemon 未允許目前頁面來源 ${origin}，或目標版本較舊。請開啟目標「設定 → 連線」允許該來源；若已允許仍失敗，請升級目標 daemon。`,
     remoteNetworkOrCert:
       '無法建立連線：網路不可達，或目標憑證不被本瀏覽器信任。可在新分頁開啟目標位址確認憑證提示，並檢查網路後重試。',
     remoteAllowedProbeFailed:
       '目標 daemon 可抵達且頁面來源已被允許，但連線探測未通過。請檢查代理設定或目標 daemon 版本後重試。',
     openTargetAddress: '在新分頁開啟目標位址',
+    openTargetConnections: '開啟目標連線設定',
     notReady: '守護程序尚未就緒，正在重試…',
     startFailed: '守護程序啟動失敗。',
     invalidToken:
@@ -250,14 +253,15 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     starting: '守护进程正在启动…',
     unreachable: '无法访问守护进程，正在重试…',
     remoteOriginDenied: (origin) =>
-      `目标 daemon 拒绝了当前页面来源：${origin}（CORS）。请在目标 daemon 的「设置 → 连接 → 高级连接设置 → 额外页面来源」加入这一行后重试。`,
+      `目标 daemon 拒绝了当前页面来源：${origin}（CORS）。请打开目标 daemon 的「设置 → 连接」，在被拒绝的页面来源中点击「允许」（或在「高级连接设置 → 额外页面来源」加入这一行）后重试。`,
     remoteCrossOriginBlocked: (origin) =>
-      `目标 daemon 可达，但跨源请求被拒（CORS/预检）。通常是目标 daemon 未允许当前页面来源 ${origin}，或目标版本较旧。请在目标「设置 → 连接 → 高级连接设置 → 额外页面来源」加入该来源；若已加入仍失败，请升级目标 daemon。`,
+      `目标 daemon 可达，但跨源请求被拒（CORS/预检）。通常是目标 daemon 未允许当前页面来源 ${origin}，或目标版本较旧。请打开目标「设置 → 连接」允许该来源；若已允许仍失败，请升级目标 daemon。`,
     remoteNetworkOrCert:
       '无法建立连接：网络不可达，或目标证书不被本浏览器信任。可在新标签页打开目标地址确认证书提示，并检查网络后重试。',
     remoteAllowedProbeFailed:
       '目标 daemon 可达且页面来源已被允许，但连接探测未通过。请检查代理设置或目标 daemon 版本后重试。',
     openTargetAddress: '在新标签页打开目标地址',
+    openTargetConnections: '打开目标连接设置',
     notReady: '守护进程尚未就绪，正在重试…',
     startFailed: '守护进程启动失败。',
     invalidToken:
@@ -301,14 +305,15 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     starting: 'Демон запускается…',
     unreachable: 'Не удаётся связаться с демоном. Повторная попытка…',
     remoteOriginDenied: (origin) =>
-      `Целевой демон отклонил источник этой страницы: ${origin} (CORS). Добавьте этот источник в разделе «Настройки → Подключения → Расширенные настройки подключения → Дополнительные источники страниц» на целевом демоне и повторите попытку.`,
+      `Целевой демон отклонил источник этой страницы: ${origin} (CORS). Откройте «Настройки → Подключения» на целевом демоне и нажмите «Разрешить» в списке заблокированных источников (или добавьте его в разделе «Расширенные настройки подключения → Дополнительные источники страниц»), затем повторите попытку.`,
     remoteCrossOriginBlocked: (origin) =>
-      `Целевой демон доступен, но кросс-доменный запрос заблокирован (CORS/предварительный запрос). Обычно это означает, что целевой демон не разрешает источник этой страницы ${origin} или работает более старая версия. Добавьте источник в разделе «Настройки → Подключения → Расширенные настройки подключения → Дополнительные источники страниц» на целевом демоне; если он уже добавлен и ошибка сохраняется, обновите целевой демон.`,
+      `Целевой демон доступен, но кросс-доменный запрос заблокирован (CORS/предварительный запрос). Обычно это означает, что целевой демон не разрешает источник этой страницы ${origin} или работает более старая версия. Откройте «Настройки → Подключения» на целевом демоне и разрешите этот источник; если он уже разрешён и ошибка сохраняется, обновите целевой демон.`,
     remoteNetworkOrCert:
       'Не удалось подключиться: сеть недоступна или браузер не доверяет сертификату целевого демона. Откройте целевой адрес в новой вкладке, чтобы проверить предупреждение о сертификате, проверьте сеть и повторите попытку.',
     remoteAllowedProbeFailed:
       'Целевой демон доступен, а источник страницы разрешён, но проверка подключения не прошла. Проверьте настройки прокси или версию целевого демона и повторите попытку.',
     openTargetAddress: 'Открыть целевой адрес в новой вкладке',
+    openTargetConnections: 'Открыть настройки подключений цели',
     notReady: 'Демон ещё не готов. Повторная попытка…',
     startFailed: 'Демону не удалось запуститься.',
     invalidToken:
@@ -362,14 +367,15 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     starting: 'الخادم الخفي قيد التشغيل…',
     unreachable: 'تعذر الوصول إلى الخادم الخفي. جارٍ إعادة المحاولة…',
     remoteOriginDenied: (origin) =>
-      `رفض الخادم الخفي الهدف أصل هذه الصفحة: ${origin} (CORS). أضف هذا الأصل ضمن «الإعدادات → الاتصالات → إعدادات الاتصال المتقدمة → أصول صفحات إضافية» على الخادم الخفي الهدف، ثم أعد المحاولة.`,
+      `رفض الخادم الخفي الهدف أصل هذه الصفحة: ${origin} (CORS). افتح «الإعدادات → الاتصالات» على الخادم الخفي الهدف واضغط «سماح» ضمن مصادر الصفحات المحظورة (أو أضفه ضمن «إعدادات الاتصال المتقدمة → أصول صفحات إضافية»)، ثم أعد المحاولة.`,
     remoteCrossOriginBlocked: (origin) =>
-      `الخادم الخفي الهدف متاح، لكن الطلب عبر المصادر مرفوض (CORS/الطلب التمهيدي). يعني ذلك عادةً أن الخادم الخفي الهدف لا يسمح بأصل هذه الصفحة ${origin}، أو أن إصداره أقدم. أضف الأصل ضمن «الإعدادات → الاتصالات → إعدادات الاتصال المتقدمة → أصول صفحات إضافية» على الهدف؛ إذا كان مضافاً بالفعل وما زال يفشل، فحدّث الخادم الخفي الهدف.`,
+      `الخادم الخفي الهدف متاح، لكن الطلب عبر المصادر مرفوض (CORS/الطلب التمهيدي). يعني ذلك عادةً أن الخادم الخفي الهدف لا يسمح بأصل هذه الصفحة ${origin}، أو أن إصداره أقدم. افتح «الإعدادات → الاتصالات» على الهدف واسمح بهذا الأصل؛ إذا كان مسموحاً به بالفعل وما زال يفشل، فحدّث الخادم الخفي الهدف.`,
     remoteNetworkOrCert:
       'تعذر الاتصال: الشبكة غير متاحة، أو شهادة الهدف غير موثوقة في هذا المتصفح. افتح عنوان الهدف في علامة تبويب جديدة لتأكيد أي تحذير للشهادة، وتحقق من الشبكة ثم أعد المحاولة.',
     remoteAllowedProbeFailed:
       'الخادم الخفي الهدف متاح وأصل الصفحة مسموح به، لكن فحص الاتصال لم ينجح. تحقق من إعدادات الوكيل أو إصدار الخادم الخفي الهدف ثم أعد المحاولة.',
     openTargetAddress: 'فتح عنوان الهدف في علامة تبويب جديدة',
+    openTargetConnections: 'فتح إعدادات الاتصال للهدف',
     notReady: 'الخادم الخفي غير جاهز بعد. جارٍ إعادة المحاولة…',
     startFailed: 'فشل بدء تشغيل الخادم الخفي.',
     invalidToken:
@@ -414,6 +420,28 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
       'تعذر إنشاء جلسة OAuth. حاول تسجيل الدخول مجدداً.',
   },
 };
+
+function isOriginBlockFailure(failure: RemoteConnectionFailure): boolean {
+  return failure === 'origin-denied' || failure === 'cross-origin-blocked';
+}
+
+function targetActionUrl(
+  baseUrl: string,
+  failure: RemoteConnectionFailure,
+): string {
+  if (!isOriginBlockFailure(failure)) return baseUrl;
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return baseUrl;
+    const basePath = url.pathname.replace(/\/+$/, '');
+    url.pathname = `${basePath}/settings`;
+    url.search = '?category=Connections';
+    url.hash = '';
+    return url.toString();
+  } catch {
+    return baseUrl;
+  }
+}
 
 function remoteFailureMessage(
   copy: AuthCopy,
@@ -1150,8 +1178,14 @@ export function StandaloneAuth({
             <div className="flex flex-wrap items-center gap-2">
               <CopyPageOriginButton language={language} />
               <Button variant="outline" size="sm" asChild>
-                <a href={baseUrl} target="_blank" rel="noopener noreferrer">
-                  {copy.openTargetAddress}
+                <a
+                  href={targetActionUrl(baseUrl, helpContext.failure)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {isOriginBlockFailure(helpContext.failure)
+                    ? copy.openTargetConnections
+                    : copy.openTargetAddress}
                 </a>
               </Button>
             </div>
