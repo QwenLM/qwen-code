@@ -527,4 +527,6 @@ The check distinguishes four cases:
 - **Configured but disabled**: a server an extension contributes, switched off in that extension's settings — the warning says to re-enable it in `/mcp` or the extension's settings.
 - **Configured but not loaded**: sessions that run tools in a sandbox or a managed engine load no MCP servers, and safe mode loads only the servers passed with `--mcp-config`. The warning says so, since there is nothing to add to the configuration.
 
+Servers an agent declares in the `mcpServers` block of its own frontmatter count as configured inside that agent.
+
 This is a presence check only: installing or enabling servers remains a manual configuration step.
