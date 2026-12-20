@@ -3051,6 +3051,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPr': (v) => `拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `拉取請求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 個）`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `在 GitHub 上開啟拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrStateDraft': '草稿',
   'sidebar.sessionPrStateMerged': '已合入',
   'sidebar.sessionPrStateClosed': '已關閉',
@@ -4581,6 +4583,9 @@ export const ZH_TW: Record<string, MessageValue> = {
     `顯示其餘 ${v?.count ?? 0} 項 · ${v?.duration ?? ''}`,
   'tokenUsage.showFewer': '收起',
   'tokenUsage.approvalTimeNote': '工具耗時包含等待核准的時間。',
+  'tokenUsage.executionOnlyTimeNote':
+    '工具耗時僅統計執行階段，不含等待核准的時間。',
+  'tokenUsage.toolTimingPartialNote': '工具耗時僅涵蓋部分已記錄的工具執行。',
   'tokenUsage.excludedTime': '未計入的工具耗時',
   'tokenUsage.overlapTime': (v) => `重疊：${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `未歸類：${v?.duration ?? ''}`,
@@ -4624,6 +4629,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.toolTimeUnavailable': '此後端不提供工具耗時。',
   'tokenUsage.allModels': '全部模型',
   'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.otherTools': '其他工具',
+  'tokenUsage.timelineSetupQueue': '準備與排隊',
+  'tokenUsage.timelineApprovalWait': '等待核准',
+  'tokenUsage.timelineModelHook': 'Hook 呼叫',
+  'tokenUsage.timelineModelCompression': '上下文壓縮',
+  'tokenUsage.timelineChildAgent': '子智慧體',
+  'tokenUsage.timelineWorkflow': '工作流程',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `快取：${v?.count ?? 0}（已統計 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>
@@ -7109,12 +7121,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.experimental.agentCollaboration': '啟用 Agent 協作',
   'settings.description.experimental.agentCollaboration':
     '啟用持久化的工作區 Agent 在共享任務執行緒上協作（實驗性）。與 Agent Team 相互獨立：兩個開關互不隱含。啟用只表示允許協作；把 Agent 開放給外部呼叫方、信任某個連線、註冊 host 仍各自需要顯式配置。也可透過 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 環境變數啟用。',
-  'settings.label.experimental.unifiedAgentLoop': '統一 Agent Loop',
-  'settings.description.experimental.unifiedAgentLoop':
-    '讓會話執行在共享的 agent loop 上。所有入口總是執行在共享 loop 上，不受此設定和 QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數影響：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI、子代理、speculation（Ink TUI 對下一條輸入的預測）和 Hosted Harness（它的模型輪執行在共享 loop 上，同時保留其 journal 化工具派發）。',
-  'settings.label.experimental.eventBusAgentLoop': '事件匯流排 Agent Loop',
-  'settings.description.experimental.eventBusAgentLoop':
-    '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、ACP 會話、Ink TUI、OpenTUI 和子代理執行在核心上。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，這五個入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.streamingToolDispatch': '串流工具提前排程',
   'settings.description.experimental.streamingToolDispatch':
     '在事件匯流排核心上，當 OpenAI Responses 標記單一工具呼叫完成（response.output_item.done）時，立即提前啟動符合條件的本地唯讀工具（read_file、grep_search、glob、list_directory），無需等待完整模型串流結束。存在工具生命週期 Hook、Mod 工具 Hook、託管遠端執行或有限 headless 工具預算時自動回退標準批次路徑。可透過 QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 或 =0 覆蓋；專案級 `.env` 或 `settings.env` 無法設定該變數。',

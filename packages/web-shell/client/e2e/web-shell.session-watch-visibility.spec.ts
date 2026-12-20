@@ -1,3 +1,4 @@
+import { openPrDetailsByHover } from './utils/prDetailsHover';
 import { expect, type Locator, test } from '@playwright/test';
 import {
   createWebShellDaemonScenario,
@@ -250,7 +251,11 @@ for (const mobile of [false, true]) {
         await badge.hover();
         await expect(page.getByRole('tooltip')).toContainText('Watching');
       }
-      await summary.click();
+      if (mobile) {
+        await summary.click();
+      } else {
+        await openPrDetailsByHover(page, summary);
+      }
       await expect(summary).toHaveAttribute('aria-expanded', 'true');
     });
   });

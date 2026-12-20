@@ -326,9 +326,9 @@ function toMatcher(
  * 403). When no `Origin` header is present (CLI/SDK clients), passes
  * through with no work.
  *
- * Mirrors the `denyBrowserOriginCors` 403 body verbatim so existing
- * clients that parsed the wall's response don't have to special-case the
- * allowlist deployment shape.
+ * The unmatched-origin 403 keeps the `denyBrowserOriginCors` error message
+ * and adds a `code` for programmatic handling, with the rejected origin
+ * echoed so simple (non-preflighted) cross-origin requests can read it.
  *
  * OPTIONS preflight short-circuits with 204 when the browser includes a
  * preflight request header. Plain OPTIONS requests keep flowing downstream
@@ -420,14 +420,28 @@ export function allowOriginCors(
       next();
       return;
     }
+    if (listener.kind === 'remote-access') {
+      listener.onRejectedOrigin?.(origin);
+    }
     // `Vary: Origin` on the reject path too — the daemon now returns
     // different status codes for the same URL depending on Origin, and
     // an intermediary cache (corporate proxy, CDN) without origin
     // awareness could otherwise serve a stale 403 to a different
     // origin. The match path sets the same header for symmetry.
+    //
+    // Echo the rejected origin so a cross-origin page making a simple
+    // (non-preflighted) request can read this 403 instead of an opaque
+    // network error. Safe to expose: this pre-auth body is a constant with
+    // no credentials or allowlist detail, so it only tells the rejected
+    // origin that it was rejected. Preflight failures remain unreadable in
+    // browsers by CORS spec.
     res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Origin', origin);
     markPreAuthReject(res);
-    res.status(403).json({ error: 'Request denied by CORS policy' });
+    res.status(403).json({
+      error: 'Request denied by CORS policy',
+      code: 'cors_origin_denied',
+    });
   };
 }
 

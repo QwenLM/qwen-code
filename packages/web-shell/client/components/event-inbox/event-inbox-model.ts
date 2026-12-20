@@ -38,7 +38,8 @@ export const MAX_INBOX_SPLIT_RATIO = 0.6;
 export const INBOX_WIDE_BREAKPOINT_PX = 960;
 
 const SPLIT_RATIO_STORAGE_KEY = 'qwen-web-shell-event-inbox-split-ratio';
-const ACK_STORAGE_KEY = 'qwen-web-shell-event-inbox-acks-v1';
+export const ACK_STORAGE_KEY = 'qwen-web-shell-event-inbox-acks-v1';
+export const INBOX_ACKS_CHANGED_EVENT = 'qwen:event-inbox-acks-changed';
 
 export interface StoredAckEntry {
   fingerprint: string;
@@ -46,6 +47,9 @@ export interface StoredAckEntry {
 }
 
 export type EventInboxAckMap = Record<string, StoredAckEntry>;
+
+let memoryAckMap: EventInboxAckMap = {};
+let useMemoryAckMap = false;
 
 interface PreviousCardSnapshot {
   status: SessionCard['status'];
@@ -141,34 +145,47 @@ export function writeInboxSplitRatio(ratio: number): void {
 }
 
 export function readInboxAckMap(): EventInboxAckMap {
-  if (typeof window === 'undefined') return {};
+  if (typeof window === 'undefined') return memoryAckMap;
+  if (useMemoryAckMap) return memoryAckMap;
+  let raw: string | null;
   try {
-    const raw = window.localStorage.getItem(ACK_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {};
-    }
-    const result: EventInboxAckMap = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (
-        key !== '__proto__' &&
-        value &&
-        typeof value === 'object' &&
-        typeof (value as StoredAckEntry).fingerprint === 'string' &&
-        typeof (value as StoredAckEntry).ackedAt === 'number' &&
-        Number.isFinite((value as StoredAckEntry).ackedAt)
-      ) {
-        result[key] = {
-          fingerprint: (value as StoredAckEntry).fingerprint,
-          ackedAt: (value as StoredAckEntry).ackedAt,
-        };
-      }
-    }
-    return result;
+    raw = window.localStorage.getItem(ACK_STORAGE_KEY);
   } catch {
-    return {};
+    return memoryAckMap;
   }
+  if (!raw) {
+    memoryAckMap = {};
+    return memoryAckMap;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    memoryAckMap = {};
+    return memoryAckMap;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    memoryAckMap = {};
+    return memoryAckMap;
+  }
+  const result: EventInboxAckMap = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (
+      key !== '__proto__' &&
+      value &&
+      typeof value === 'object' &&
+      typeof (value as StoredAckEntry).fingerprint === 'string' &&
+      typeof (value as StoredAckEntry).ackedAt === 'number' &&
+      Number.isFinite((value as StoredAckEntry).ackedAt)
+    ) {
+      result[key] = {
+        fingerprint: (value as StoredAckEntry).fingerprint,
+        ackedAt: (value as StoredAckEntry).ackedAt,
+      };
+    }
+  }
+  memoryAckMap = result;
+  return result;
 }
 
 export function pruneInboxAckMap(ackMap: EventInboxAckMap): EventInboxAckMap {
@@ -179,15 +196,17 @@ export function pruneInboxAckMap(ackMap: EventInboxAckMap): EventInboxAckMap {
 }
 
 export function writeInboxAckMap(ackMap: EventInboxAckMap): void {
+  const pruned = pruneInboxAckMap(ackMap);
+  memoryAckMap = pruned;
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(
-      ACK_STORAGE_KEY,
-      JSON.stringify(pruneInboxAckMap(ackMap)),
-    );
+    window.localStorage.setItem(ACK_STORAGE_KEY, JSON.stringify(pruned));
+    useMemoryAckMap = false;
   } catch {
     // localStorage can be unavailable in private or embedded hosts.
+    useMemoryAckMap = true;
   }
+  window.dispatchEvent(new Event(INBOX_ACKS_CHANGED_EVENT));
 }
 
 export function makeEventInboxId(
@@ -195,6 +214,34 @@ export function makeEventInboxId(
   kind: EventInboxKind,
 ): string {
   return `${entityKey}\0${kind}`;
+}
+
+export function daemonIssueInboxKey(issue: DaemonStatusReportIssue): {
+  entityKey: string;
+  id: string;
+  fingerprint: string;
+} {
+  const entityKey = `daemon-issue:${issue.code}:${issue.section ?? ''}`;
+  return {
+    entityKey,
+    id: makeEventInboxId(entityKey, 'daemon_issue'),
+    fingerprint: `issue:${issue.severity}:${issue.message}`,
+  };
+}
+
+export function sessionErrorInboxKey(
+  identity: string,
+  parentSessionId: string | undefined,
+  updatedAt: string | undefined,
+): { kind: EventInboxKind; id: string; fingerprint: string } {
+  const kind: EventInboxKind = parentSessionId
+    ? 'sub_session_failed'
+    : 'turn_errored';
+  return {
+    kind,
+    id: makeEventInboxId(identity, kind),
+    fingerprint: `err:${updatedAt ?? ''}`,
+  };
 }
 
 function parseTimestamp(iso: string | undefined, fallback: number): number {
@@ -392,21 +439,23 @@ export function reconcileEventInbox(
 
     // 3. P0: Turn error (distinguish sub-session failure from primary session failure).
     if (card.status === 'error') {
-      const kind: EventInboxKind = isChild
-        ? 'sub_session_failed'
-        : 'turn_errored';
+      const { kind, id, fingerprint } = sessionErrorInboxKey(
+        entityKey,
+        card.parentSessionId,
+        card.updatedAt,
+      );
       const edgeTriggered =
         prev.cardsInitialized &&
         prevSnap !== undefined &&
         prevSnap.status !== 'error';
       upsertEvent({
-        id: makeEventInboxId(entityKey, kind),
+        id,
         entityKey,
         kind,
         severity: 'p0',
         inInbox: true,
         ackable: true,
-        fingerprint: `err:${card.updatedAt ?? ''}`,
+        fingerprint,
         occurredAt: edgeTriggered ? now : cardTimestamp,
         isLiveEdge: edgeTriggered,
         occurrences: 1,
@@ -542,8 +591,7 @@ export function reconcileEventInbox(
 
   // 8. Daemon-level operational issues (e.g. channel_restore_failed).
   for (const issue of daemonIssues) {
-    const entityKey = `daemon-issue:${issue.code}:${issue.section ?? ''}`;
-    const id = makeEventInboxId(entityKey, 'daemon_issue');
+    const { entityKey, id, fingerprint } = daemonIssueInboxKey(issue);
     const edgeTriggered = prev.issuesInitialized && !prev.rawActiveById[id];
     upsertEvent({
       id,
@@ -552,7 +600,7 @@ export function reconcileEventInbox(
       severity: issue.severity === 'error' ? 'p0' : 'p1',
       inInbox: true,
       ackable: true,
-      fingerprint: `issue:${issue.severity}:${issue.message}`,
+      fingerprint,
       occurredAt: edgeTriggered
         ? now
         : (prev.rawActiveById[id]?.occurredAt ?? now),

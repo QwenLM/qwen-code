@@ -7,7 +7,9 @@ import { I18nProvider } from '../../../i18n';
 import { managedEventsToMessages } from '../../managed/managed-session-messages';
 import {
   ToolDetailsContext,
+  useToolDetails,
   type ToolDetailsLoader,
+  type ToolDetailsNote,
 } from './ToolDetailsContext';
 
 vi.mock('../../../WebShellContexts', async () => {
@@ -524,4 +526,20 @@ it('refetches when status changes or after a failed or aborted read', async () =
   await act(async () => show({ ...failedTool, status: 'completed' }, true));
   expect(load).toHaveBeenCalledTimes(4);
   expect(container.textContent).toContain('completed output');
+});
+
+it('returns a stable empty notes array while no details are loaded', () => {
+  const seen: Array<readonly ToolDetailsNote[]> = [];
+  function Probe() {
+    const detail = useToolDetails(
+      tool({ args: { path: 'a.txt' }, rawOutput: 'existing output' }),
+      false,
+    );
+    seen.push(detail.notes);
+    return null;
+  }
+  render(<Probe />);
+  render(<Probe />);
+  expect(seen).toHaveLength(2);
+  expect(seen[0]).toBe(seen[1]);
 });

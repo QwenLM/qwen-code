@@ -441,6 +441,7 @@ describe('HookRunner', () => {
       HookEventName.Stop,
       HookEventName.SubagentStop,
       HookEventName.PreCompact,
+      HookEventName.UserPromptSubmit,
     ])('%s command hook exits', (eventName) => {
       it('preserves the exit code 2 block and structured stderr feedback', async () => {
         const feedback = { continue: false, stopReason: 'Run checks again' };
@@ -458,6 +459,20 @@ describe('HookRunner', () => {
       it('blocks on exit code 2 with empty stderr', async () => {
         const result = await runHook('exit 2', 2, '', '', eventName);
 
+        expect(result.outcome).toBe('blocking');
+        expect(result.output).toEqual({ decision: 'deny' });
+      });
+
+      it('blocks on exit code 2 with empty stderr while ignoring stdout JSON', async () => {
+        const result = await runHook(
+          'exit 2',
+          2,
+          JSON.stringify({ decision: 'block', reason: 'stop' }),
+          '',
+          eventName,
+        );
+
+        expect(result.outcome).toBe('blocking');
         expect(result.output).toEqual({ decision: 'deny' });
       });
 
