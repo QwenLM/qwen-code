@@ -91,7 +91,7 @@ Inside runtime inspection and execution, every session operation resolves strict
 
 - Untrusted session/PR fields (`summary`, `title`, `tailExcerpt`, `failingChecks`) are truncated and treated strictly as data in `planInboxActions`.
 - Hard blockers (`permission_requested`, `question_asked`, `pr_ready_to_merge`, `daemon_issue`, `state: 'human'`, missing evidence) are forced to `escalate_human` (`executable: false`).
-- `POST /daemon/inbox/agent` registers only `executable: true` candidates of kind `archive_session` or `dispatch_playbook`. For `dispatch_playbook`, `promptText` is always server-rendered via `renderPlaybookPrompt(action.playbookId, { prNumber })` using the PR number observed during trusted runtime inspection — never copied from model prose or client request payloads.
+- `POST /daemon/inbox/agent` registers only `executable: true` candidates of kind `archive_session` or `dispatch_playbook`. For `dispatch_playbook`, `promptText` is always server-rendered via `renderPlaybookPrompt(action.playbookId, { prNumber } | { prNumbers })` using the validated positive-integer PR number(s) observed during trusted runtime inspection (capped at `MAX_PROMPT_PRS = 8` for merged multi-PR actions) — never copied from model prose or client request payloads.
 - `POST /daemon/inbox/agent/execute` enforces `confirmed: z.literal(true)`, one-shot candidate consumption, per-target in-flight locking, live `isSessionIdle` verification, and fail-closed `hasActivePrWatch` (`undefined` -> `skipped_watching`).
 - Audit records persist atomically with `0600` permissions (`openSyncNoFollow` on restore) under `<runtimeBaseDir>/serve/inbox/<scope>.audit.json`.
 

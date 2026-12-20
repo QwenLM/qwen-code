@@ -511,6 +511,11 @@ export function EventInboxSidePane({
                     <SessionPrBadge
                       prs={card.prs}
                       sessionId={card.sessionId}
+                      workspaceCwd={
+                        isStandalone ? undefined : card.workspaceCwd
+                      }
+                      gitCwd={card.worktree?.path}
+                      gitSessionId={card.worktree ? card.sessionId : undefined}
                       compact
                     />
                     <span className="contents" ref={setPrSlot} />
