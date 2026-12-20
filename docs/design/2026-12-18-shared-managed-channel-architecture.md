@@ -2,7 +2,7 @@
 
 [English](2026-12-18-shared-managed-channel-architecture.md) | [简体中文](2026-12-18-shared-managed-channel-architecture.zh-CN.md)
 
-Status: implemented (Phase 1 — shared ledger store, shared managed channel driver, WeCom/DingTalk protocol extraction, and unified `qwen channel managed <name>` dispatcher; Phase 2 — `ManagedGithubAdapter` and `ManagedEmailAdapter` migration onto `ManagedChannelDriver`, converged driver defaults, and shared `github-protocol.ts` extraction; Phase 3 Slice 1 — `feishu` onboarded as the first net-new platform built directly on the shared three-layer foundation via `feishu-protocol.ts`, `ManagedLedgerStore`, `ManagedChannelDriver`, and the unified CLI dispatcher).
+Status: implemented (Phase 1 — shared ledger store, shared managed channel driver, WeCom/DingTalk protocol extraction, and unified `qwen channel managed <name>` dispatcher; Phase 2 — `ManagedGithubAdapter` and `ManagedEmailAdapter` migration onto `ManagedChannelDriver`, converged driver defaults, and shared `github-protocol.ts` extraction; Phase 3 Slice 1 — `feishu` onboarded on the shared three-layer foundation; Phase 3 Slice 3 — `dws` (DingTalk Workspace) onboarded on the shared three-layer foundation via `dws-protocol.ts`, `DwsClient`, `ManagedLedgerStore`, `ManagedChannelDriver`, and the unified CLI dispatcher with zero new external dependencies).
 
 ## Problem
 
@@ -49,19 +49,20 @@ Each channel package places protocol constants, URL/config validation, markdown 
 - `packages/channels/dingtalk/src/dingtalk-protocol.ts` — shared by `DingtalkChannel` (Daemon, which re-exports the constants for backward compatibility), `managed-dingtalk-deps.ts`, and `ManagedDingtalkAdapter` (`TOKEN_API`, `ROBOT_MESSAGE_HOSTS`, `PERMANENT_TOKEN_ERROR_CODES`, `extractDingtalkString`, `extractDingtalkTextContent`). Managed DingTalk deps no longer import `DingtalkAdapter.ts`.
 - `packages/channels/github/src/github-protocol.ts` — shared by `GithubChannel` (Daemon), `managed-github-deps.ts`, and `ManagedGithubAdapter` (`MAX_TIMER_DELAY_MS`, `SECONDARY_RATE_LIMIT_MESSAGE`, `REPOSITORY_FULL_NAME_RE`, `GithubRequestError`, `parseRateLimitCount`, `rateLimitRemaining`, `isRateLimitAnswer`, `rateLimitWaitHintMs`, `isWatchPassAbortError`).
 - `packages/channels/feishu/src/feishu-protocol.ts` — shared by `FeishuChannel` (Daemon), `managed-feishu-deps.ts`, and `ManagedFeishuAdapter` (`FEISHU_API_BASE_URL`, `FEISHU_ID_RE`, `FEISHU_API_TIMEOUT_MS`, `FeishuMessageEvent`, `extractFeishuSenderId`, `extractFeishuTextContent`, `isDefinitiveFeishuHttpStatus`, `FEISHU_INVALID_TOKEN_CODES`, `FEISHU_RATE_LIMIT_CODES`, `FEISHU_PERMANENT_AUTH_CODES`), alongside the already-shared `markdown.ts` chunk/card helpers.
+- `packages/channels/dws/src/dws-protocol.ts` — shared by `DwsChannel` (Daemon), `managed-dws-deps.ts`, and `ManagedDwsAdapter` (`DWS_MAX_IM_DELIVERY_CONTENT_CHARS`, `DWS_EVENT_RESTART_DELAY_MS`, `DWS_EVENT_RESTART_MAX_DELAY_MS`, `isDwsDirectEventType`, `validateDwsProfile`, `deriveDwsAccountId`, `splitDwsImText`, `deriveDwsChunkIdempotencyKey`, `isDefinitiveDwsSendFailure`), alongside the already zero-`ChannelBase`-dependency `dws-client.ts`, `dws-environment.ts`, and `dws-event-stream.ts`.
 
 ### Layer 2b: Shared Managed Infrastructure in `@qwen-code/channel-base`
 
 - **`ManagedLedgerStore<TState>`** (`packages/channels/base/src/managed-ledger-store.ts`):
   - Derives entry-scoped lock directories (`managedChannelEntryDir`) and registration-scoped ledger files (`managedChannelLedgerFile`), and provides `acquireManagedChannelLock` so new channel packages share one `proper-lockfile` dependency without per-platform lock boilerplate.
   - Implements atomic `wx` + `fsync` + `rename` writes, fail-closed `load()` with distinct read/JSON/schema errors carrying `cause`, `readStrandedLegacy()`, `archiveStrandedLegacy()`, `scanSiblingLedgers()`, `countUnsettledManagedOutbound()`, and `isManagedLegacyLedgerShape()`.
-  - Adopted by all five enabled managed state stores: `wecom`, `dingtalk`, `email`, `github`, and `feishu`.
+  - Adopted by all six enabled managed state stores: `wecom`, `dingtalk`, `email`, `github`, `feishu`, and `dws`.
 - **`ManagedChannelDriver`** (`packages/channels/base/src/managed-channel-driver.ts`):
   - Centralizes shared constants (`MANAGED_CLAIM_BATCH`, `MANAGED_PENDING_LIMIT`, `MANAGED_RECENT_LIMIT`, poll interval bounds, `MANAGED_INSTANCE_SCOPED_REFUSALS`), validation/classification helpers (`isValidManagedCredential`, `resolveManagedPollInterval`, `resolveManagedPrivatePolicy`, `isManagedSenderAllowed`, `isManagedRegistrationRefusal`, `isManagedDeterministicInboundRefusal`, `isManagedDeterministicReceiptRefusal`), and the full control-plane state machine (`ensureRegistered`, `resubmitPending`, `submitPending`, `pullOutbox`, `reportOrphanedOutbound`, `runPollLoop`).
   - Exposes narrow outbox hooks (`canClaim`, `canSendSegment`, `onClaimRegistrationRefusal`, `resolveTarget`, `onDeliveryRejected`, `prepareSegment` with rollback, `sendSegment`, `onSegmentOutcome`, `onSegmentReported`), inbound customization hooks (`itemNoun`, `isPendingAllowed`, `policyDropReason`, `recordSettledEvent` with rollback, `onRegisterError`), and an `onOrphanSettled` callback on `reportOrphanedOutbound`, so provider-specific mechanics (DingTalk card progress and webhook eviction, GitHub repo allowlist and `dispatchedComments` cursor, Email SMTP readiness and route `Message-ID` rollback) plug in without copying the state machine.
   - Behavioral defaults converge to the shared DingTalk/GitHub disk-resilience posture (`formatPersistErrorWithCause`, `rollbackOnSettlePersistFailure`, `containRefusalPersistFailure` default `true`; `logFreshStallReset`, `latchRegistrationErrors`, `containTransientOrphanRefusal` default `false`), so DingTalk and GitHub pass zero behavioral flags while WeCom keeps its explicit overrides.
   - Only the symbols the provider packages consume are re-exported from the package barrel; internal batch bounds, receipt classifiers, and structural record types stay module-local.
-  - Adopted across all five enabled managed adapters: `ManagedWecomAdapter`, `ManagedDingtalkAdapter`, `ManagedGithubAdapter`, `ManagedFeishuAdapter` (built on the converged disk-resilience defaults plus WeCom's `containTransientOrphanRefusal: true` and `latchRegistrationErrors: true`, with no per-platform CLI command file), and `ManagedEmailAdapter` (registration, stall re-arm, outbox/send, orphan replay, and shared refusal/policy classifiers; Email keeps its IMAP-rebuilding `submit`/`resubmitPending` and `uidValidity` epoch loop).
+  - Adopted across all six enabled managed adapters: `ManagedWecomAdapter`, `ManagedDingtalkAdapter`, `ManagedGithubAdapter`, `ManagedFeishuAdapter` and `ManagedDwsAdapter` (both built on the converged disk-resilience defaults plus WeCom's `containTransientOrphanRefusal: true` and `latchRegistrationErrors: true`, with no per-platform CLI command file), and `ManagedEmailAdapter` (registration, stall re-arm, outbox/send, orphan replay, and shared refusal/policy classifiers; Email keeps its IMAP-rebuilding `submit`/`resubmitPending` and `uidValidity` epoch loop).
 
 ### Layer 3: Unified CLI Dispatch
 
@@ -78,7 +79,7 @@ Each channel package places protocol constants, URL/config validation, markdown 
 ## Validation Plan and Acceptance Criteria
 
 - `@qwen-code/channel-base` unit tests cover `ManagedLedgerStore` and `ManagedChannelDriver` directly.
-- Full unit test suites pass with zero behavior regressions across `@qwen-code/channel-wecom`, `@qwen-code/channel-dingtalk`, `@qwen-code/channel-email`, `@qwen-code/channel-github`, and `@qwen-code/qwen-code` channel CLI commands.
+- Full unit test suites pass with zero behavior regressions across `@qwen-code/channel-wecom`, `@qwen-code/channel-dingtalk`, `@qwen-code/channel-email`, `@qwen-code/channel-github`, `@qwen-code/channel-feishu`, `@qwen-code/channel-dws`, and `@qwen-code/qwen-code` channel CLI commands.
 - `npm run build`, `npm run typecheck`, and `npm run lint` pass cleanly.
 
 ## Follow-up Work

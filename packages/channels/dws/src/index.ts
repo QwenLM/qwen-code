@@ -6,6 +6,7 @@
 
 import type { ChannelPlugin } from '@qwen-code/channel-base';
 import { DEFAULT_START_REACTION, DwsChannel } from './dws-channel.js';
+import { validateDwsProfile } from './dws-protocol.js';
 
 export { DwsChannel };
 export { DwsClient, DwsCommandError, parseDwsImEvent } from './dws-client.js';
@@ -30,6 +31,17 @@ export type {
   DwsEventProcessStarter,
   DwsEventSubscription,
 } from './dws-event-stream.js';
+export { ManagedDwsAdapter, dwsSettings } from './managed-dws-adapter.js';
+export type {
+  DwsReplyContext,
+  DwsSendFailure,
+  DwsSettings,
+  ManagedDwsAdapterDeps,
+  ManagedDwsAdapterOptions,
+  ManagedDwsClient,
+  ManagedReceipt,
+} from './managed-dws-adapter.js';
+export { createManagedDwsDeps } from './managed-dws-deps.js';
 
 export const plugin: ChannelPlugin = {
   channelType: 'dws',
@@ -119,13 +131,12 @@ export const plugin: ChannelPlugin = {
       },
     ],
     validateConfig: (config) => {
-      if (
-        config['profile'] !== undefined &&
-        (typeof config['profile'] !== 'string' ||
-          !config['profile'].trim() ||
-          config['profile'].includes(','))
-      ) {
-        return 'DWS profile must select exactly one login profile.';
+      try {
+        validateDwsProfile(config['profile']);
+      } catch (error) {
+        return error instanceof Error
+          ? error.message
+          : 'DWS profile must select exactly one login profile.';
       }
       if (
         config['approvalMode'] !== undefined &&
