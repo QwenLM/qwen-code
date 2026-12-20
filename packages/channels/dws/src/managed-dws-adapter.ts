@@ -440,6 +440,10 @@ export class ManagedDwsAdapter {
 
   /** One admission re-drive and one outbound pull, for callers that drive it. */
   async tick(): Promise<void> {
+    if (this.activeTick) {
+      await this.activeTick;
+      return;
+    }
     if (!this.running || this.ownershipLost || !this.state || !this.accountId) {
       return;
     }
@@ -837,7 +841,7 @@ export class ManagedDwsAdapter {
   }
 
   private persist(): void {
-    if (this.ownershipLost) return;
+    if (this.ownershipLost || !this.releaseLock) return;
     if (this.store && this.state) this.store.save(this.state);
   }
 
