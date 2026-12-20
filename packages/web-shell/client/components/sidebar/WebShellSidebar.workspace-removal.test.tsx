@@ -899,25 +899,43 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar session split action', () => {
-  it('offers a dropdown-only action that adds the selected session', async () => {
-    active.sessions.push({
-      sessionId: 'target',
-      workspaceCwd: '/tmp/project',
-      displayName: 'Target session',
-    });
-    const onAddSessionToSplitView = vi.fn();
-    const onLoadSession = vi.fn();
-    renderSidebar({
-      canOpenSplitView: true,
-      onAddSessionToSplitView,
-      onLoadSession,
-      sessionActions: { items: ['split'] },
-    });
-    await ensureWorkspaceExpanded('project');
-    await selectSessionMenuItem('Target session', 'Add to Split View');
-    expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith('target');
-    expect(onLoadSession).not.toHaveBeenCalled();
-  });
+  // A bound task row is only reachable with source metadata off: the sidebar's
+  // own catalog read is the `default` source, which excludes scheduled_task.
+  it.each([
+    { sourceType: 'default', stripSourceMetadata: false },
+    { sourceType: 'scheduled_task', stripSourceMetadata: true },
+  ])(
+    'offers a dropdown-only action for a $sourceType session',
+    async ({ sourceType, stripSourceMetadata }) => {
+      if (stripSourceMetadata) {
+        connection.capabilities = {
+          ...capabilities,
+          features: capabilities.features.filter(
+            (feature) => feature !== 'session_source_metadata',
+          ),
+        };
+        workspace.capabilities = connection.capabilities;
+      }
+      active.sessions.push({
+        sessionId: 'target',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Target session',
+        sourceType,
+      });
+      const onAddSessionToSplitView = vi.fn();
+      const onLoadSession = vi.fn();
+      renderSidebar({
+        canOpenSplitView: true,
+        onAddSessionToSplitView,
+        onLoadSession,
+        sessionActions: { items: ['split'] },
+      });
+      await ensureWorkspaceExpanded('project');
+      await selectSessionMenuItem('Target session', 'Add to Split View');
+      expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith('target');
+      expect(onLoadSession).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { label: 'small screens', canOpenSplitView: false },
@@ -1517,10 +1535,25 @@ describe('WebShellSidebar workspace removal', () => {
           : options?.sourceType === 'default',
       ),
     ).toBe(true);
+    const closedActivityCalls = listSecondarySessions.mock.calls.filter(
+      ([options]) => options?.pageSize === 100,
+    );
+    // Legacy daemon without workspace_session_live_state retains one bounded
+    // unfiltered root for closed-Activity attention.
+    expect(closedActivityCalls).toHaveLength(1);
+    const activityButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View activity"]',
+    );
+    expect(activityButton).not.toBeNull();
+    await act(async () => {
+      click(activityButton!);
+      await Promise.resolve();
+    });
     const activityCalls = listSecondarySessions.mock.calls.filter(
       ([options]) => options?.pageSize === 100,
     );
-    expect(activityCalls.length).toBeGreaterThan(0);
+    // This mock records each subscription without the shared store's cache.
+    expect(activityCalls).toHaveLength(closedActivityCalls.length + 1);
     for (const [options] of activityCalls) {
       expect(options).toEqual({
         pageSize: 100,
@@ -3970,9 +4003,9 @@ describe('WebShellSidebar workspace removal', () => {
     expect(menuItemLabels()).toEqual(['Copy path', 'Remove workspace']);
   });
 
-  it('never offers removal on the primary workspace menu', () => {
+  it('shows a disabled removal item with reason on the primary workspace menu', () => {
     // Even if a daemon reported the bound workspace as removable, the row
-    // must not offer to remove the runtime the connection lives in.
+    // must keep removal disabled and explain why.
     renderSidebar({
       workspaces: capabilities.workspaces.map((entry) =>
         entry.id === 'primary' ? { ...entry, removable: true } : entry,
@@ -3986,8 +4019,17 @@ describe('WebShellSidebar workspace removal', () => {
     expect(labels).toContain('Copy path');
     expect(labels).toContain('New session');
     expect(labels).toContain('Reload runtime');
-    expect(labels).not.toContain('Remove workspace');
     expect(labels).not.toContain('Rename…');
+    const removeItem = document.body.querySelector<HTMLElement>(
+      '[aria-label^="Remove workspace: /tmp/project"]',
+    );
+    expect(removeItem).not.toBeNull();
+    expect(removeItem?.getAttribute('aria-disabled')).toBe('true');
+    expect(removeItem?.textContent).toContain(
+      'Primary workspace cannot be removed',
+    );
+    act(() => click(removeItem!));
+    expect(workspaceActions.removeWorkspace).not.toHaveBeenCalled();
   });
 
   it('offers rename only on dynamic-registration daemons and saves through the registry', async () => {
@@ -4768,96 +4810,45 @@ describe('WebShellSidebar workspace removal', () => {
     expect(workspace.refreshCapabilities).toHaveBeenCalled();
   });
 
-  it('resets a cold draft when the workspace it targets is removed', async () => {
-    // A terminated session left the connection on a workspace the cold draft
-    // resolves as its own start workspace (the legacy single-workspace
-    // shape: the leftover is the draft's maintenance target). The cold
-    // draft never writes the selection (the #16992 fix), so the reset must
-    // fire from the resolved target or the next prompt targets the removed
-    // cwd.
-    connection.sessionId = null;
-    connection.sessionContext = { kind: 'workspace', cwd: '/tmp/other' };
-    connection.workspaceCwd = '/tmp/other';
-    const onSelectWorkspace = vi.fn();
-    renderSidebar({ draftWorkspaceCwd: '/tmp/other', onSelectWorkspace });
+  it.each([
+    [{ draftWorkspaceCwd: '/tmp/other' }, true],
+    [{ draftWorkspaceCwd: '/tmp/project' }, false],
+    [{}, false],
+    [{ selectedWorkspaceCwd: '/tmp/third' }, false],
+  ] as const)(
+    'removing a stale connection workspace with draft %j resets selection: %s',
+    async (draft, reset) => {
+      connection.sessionId = null;
+      connection.sessionContext = { kind: 'workspace', cwd: '/tmp/other' };
+      connection.workspaceCwd = '/tmp/other';
+      const onSelectWorkspace = vi.fn();
+      renderSidebar({ ...draft, onSelectWorkspace });
+      openRemoval('/tmp/other');
+      await act(async () => click(dialogButton('Remove workspace')));
+      expect(workspaceActions.removeWorkspace).toHaveBeenCalledWith(
+        'secondary',
+        { force: false },
+      );
+      if (reset) expect(onSelectWorkspace).toHaveBeenCalledWith(undefined);
+      else expect(onSelectWorkspace).not.toHaveBeenCalled();
+    },
+  );
 
+  it('surfaces a stale discovery record warning after removal', async () => {
+    const onError = vi.fn();
+    workspaceActions.removeWorkspace.mockResolvedValueOnce({
+      removed: true,
+      discoveryRecordWarning: true,
+    });
+    renderSidebar({ onError });
     openRemoval('/tmp/other');
 
     await act(async () => click(dialogButton('Remove workspace')));
 
-    expect(workspaceActions.removeWorkspace).toHaveBeenCalledWith('secondary', {
-      force: false,
-    });
-    expect(onSelectWorkspace).toHaveBeenCalledWith(undefined);
-  });
-
-  it('does not reset a cold draft targeting the primary when the leftover connection workspace is removed', async () => {
-    // A terminated session left the connection on the secondary workspace
-    // while the cold draft resolves to the trusted primary: removing the
-    // leftover must not reset the draft (the reset rewrites
-    // pendingSessionContext and bumps the composer version, an uninvited
-    // reset that reverts a subscription-model pick — R1-2 consequence).
-    connection.sessionId = null;
-    connection.sessionContext = { kind: 'workspace', cwd: '/tmp/other' };
-    connection.workspaceCwd = '/tmp/other';
-    const onSelectWorkspace = vi.fn();
-    renderSidebar({ draftWorkspaceCwd: '/tmp/project', onSelectWorkspace });
-
-    openRemoval('/tmp/other');
-
-    await act(async () => click(dialogButton('Remove workspace')));
-
-    expect(workspaceActions.removeWorkspace).toHaveBeenCalledWith('secondary', {
-      force: false,
-    });
-    expect(onSelectWorkspace).not.toHaveBeenCalled();
-  });
-
-  it('does not reset a projectless draft when the leftover connection workspace is removed', async () => {
-    // A terminated session left the connection on the secondary workspace
-    // while the user explicitly picked "No workspace" (standalone): both
-    // states read selectedWorkspaceCwd === undefined, and the draft has no
-    // resolved start workspace. Removing the leftover must not reset it —
-    // the reset would re-point the draft to the primary, a repo the user
-    // explicitly declined (R1-2).
-    connection.sessionId = null;
-    connection.sessionContext = { kind: 'workspace', cwd: '/tmp/other' };
-    connection.workspaceCwd = '/tmp/other';
-    const onSelectWorkspace = vi.fn();
-    renderSidebar({ onSelectWorkspace });
-
-    openRemoval('/tmp/other');
-
-    await act(async () => click(dialogButton('Remove workspace')));
-
-    expect(workspaceActions.removeWorkspace).toHaveBeenCalledWith('secondary', {
-      force: false,
-    });
-    expect(onSelectWorkspace).not.toHaveBeenCalled();
-  });
-
-  it('removing the leftover connection workspace must not clear a different draft pick', async () => {
-    // A terminated session left the connection on the secondary workspace
-    // while the user pointed the cold draft at a different one; removing
-    // the leftover workspace must not reset the draft back to the primary
-    // (#16992 via the removal path).
-    connection.sessionId = null;
-    connection.sessionContext = { kind: 'workspace', cwd: '/tmp/other' };
-    connection.workspaceCwd = '/tmp/other';
-    const onSelectWorkspace = vi.fn();
-    renderSidebar({
-      selectedWorkspaceCwd: '/tmp/third',
-      onSelectWorkspace,
-    });
-
-    openRemoval('/tmp/other');
-
-    await act(async () => click(dialogButton('Remove workspace')));
-
-    expect(workspaceActions.removeWorkspace).toHaveBeenCalledWith('secondary', {
-      force: false,
-    });
-    expect(onSelectWorkspace).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Error),
+      'The workspace was removed, but the daemon could not update its discovery record. `qwen daemon restart` may still replay it until the record is writable.',
+    );
   });
 
   it('shows activity and blocks force for the current session workspace', async () => {
@@ -5155,7 +5146,11 @@ describe('WebShellSidebar non-primary archive', () => {
     });
     const archiveItem = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent === 'Archive');
+    ).find((item) => item.textContent?.startsWith('Archive'));
+    expect(
+      archiveItem?.querySelector('[data-web-shell-action-disabled-reason]')
+        ?.textContent,
+    ).toBe(archiveItem?.title);
     expect(archiveItem).toBeDefined();
     expect(archiveItem?.getAttribute('data-disabled')).not.toBeNull();
     expect(archiveItem?.title).toBe(
@@ -5509,49 +5504,6 @@ describe('WebShellSidebar workflows entry', () => {
   it('hides workflows when the current session has not enabled them', () => {
     renderSidebar();
 
-    expect(
-      container.querySelector('button[aria-label="Workflows"]'),
-    ).toBeNull();
-  });
-
-  it('gates a cold draft on the workspace the draft starts in, not the leftover connection workspace', () => {
-    // A terminated session left the connection on the secondary workspace.
-    // The draft starts in the primary (where its first session is created),
-    // so the entry follows the primary's capability.
-    workspace.capabilities = {
-      ...capabilities,
-      workspaces: capabilities.workspaces.map((entry) =>
-        entry.primary ? { ...entry, workflowsEnabled: true } : entry,
-      ),
-    };
-    connection.capabilities = workspace.capabilities;
-    connection.sessionId = null;
-    connection.sessionContext = { kind: 'workspace', cwd: '/tmp/other' };
-    connection.workspaceCwd = '/tmp/other';
-    const onOpenWorkflows = vi.fn();
-    renderSidebar({ onOpenWorkflows });
-    const button = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Workflows"]',
-    );
-    expect(button).not.toBeNull();
-    click(button!);
-    expect(onOpenWorkflows).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps the cold draft entry hidden when only the leftover connection workspace has workflows', () => {
-    // The mirror: gating the draft on the connection workspace (instead of
-    // the primary the draft starts in) would turn this red.
-    workspace.capabilities = {
-      ...capabilities,
-      workspaces: capabilities.workspaces.map((entry) =>
-        entry.primary ? entry : { ...entry, workflowsEnabled: true },
-      ),
-    };
-    connection.capabilities = workspace.capabilities;
-    connection.sessionId = null;
-    connection.sessionContext = { kind: 'workspace', cwd: '/tmp/other' };
-    connection.workspaceCwd = '/tmp/other';
-    renderSidebar();
     expect(
       container.querySelector('button[aria-label="Workflows"]'),
     ).toBeNull();
@@ -8519,6 +8471,7 @@ describe('WebShellSidebar standalone grouping', () => {
     connection.capabilities = standaloneCapabilities;
     workspace.capabilities = standaloneCapabilities;
     connection.sessionId = 'standalone-active';
+    connection.sessionContext = { kind: 'standalone' };
     listStandaloneSessionsPage.mockResolvedValue({
       sessions: [
         {
@@ -8565,6 +8518,7 @@ describe('WebShellSidebar standalone grouping', () => {
     connection.capabilities = standaloneCapabilities;
     workspace.capabilities = standaloneCapabilities;
     connection.sessionId = 'standalone-current';
+    connection.sessionContext = { kind: 'standalone' };
     listStandaloneSessionsPage.mockImplementation(
       async ({ archiveState }: { archiveState: string }) => ({
         sessions:

@@ -15,12 +15,47 @@ import {
   isDaemonErrorExplicitlyNonRetryable,
   isStandaloneDaemonSession,
   resolveActionSessionContext,
+  resolveCreationWorkspaceCwd,
   resolveDraftSessionContext,
   resolveLiveSessionWorkspaceCwd,
   resolveProviderSessionContext,
   restoreSessionContextMatches,
   sessionContextKey,
 } from './session-context.js';
+
+describe('workspace for session creation', () => {
+  const draft = {
+    context: { kind: 'workspace', cwd: '/old' },
+    selected: undefined,
+    locked: undefined,
+    connected: '/old',
+    capabilities: undefined,
+    workspaces: [],
+  } as const;
+
+  it('allows the connected cwd when missing from a legacy catalog', () => {
+    expect(resolveCreationWorkspaceCwd(draft)).toBe('/old');
+  });
+
+  it('rejects a missing workspace other than the connected cwd', () => {
+    expect(() =>
+      resolveCreationWorkspaceCwd({ ...draft, connected: '/other' }),
+    ).toThrow('unavailable or untrusted');
+  });
+
+  it('rejects an explicitly untrusted connected workspace', () => {
+    const entry = {
+      id: 'old',
+      cwd: '/old',
+      primary: true,
+      trusted: false,
+      removable: false,
+    };
+    expect(() =>
+      resolveCreationWorkspaceCwd({ ...draft, workspaces: [entry] }),
+    ).toThrow('unavailable or untrusted');
+  });
+});
 
 describe('session context', () => {
   it('normalizes legacy workspace inputs at the provider boundary', () => {

@@ -208,6 +208,38 @@ describe('getComposerTaskChipGroups', () => {
       group.tasks.map((task) => task.id),
     ]);
 
+  it('merges degraded tracking of duplicate session sends, preferring lost contact', () => {
+    const session = (
+      id: string,
+      extra: Partial<DaemonSessionSubSessionTaskStatus> = {},
+    ): DaemonSessionSubSessionTaskStatus => ({
+      kind: 'session',
+      id,
+      sessionId: 'kid-1',
+      workspaceCwd: '/ws',
+      label: 'kid-1',
+      status: 'running',
+      startTime: 0,
+      runtimeMs: 0,
+      byPerson: false,
+      ...extra,
+    });
+    const groups = (tasks: DaemonSessionSubSessionTaskStatus[]) =>
+      getComposerTaskChipGroups(tasks, { includeAgents: false })[0]!.tasks;
+    expect(
+      groups([
+        session('a', { trackingStatus: 'no-progress' }),
+        session('b'),
+        session('c', { trackingStatus: 'lost-contact', waitingForInput: true }),
+      ]),
+    ).toEqual([
+      expect.objectContaining({
+        trackingStatus: 'lost-contact',
+        waitingForInput: true,
+      }),
+    ]);
+  });
+
   it('groups unfinished tasks by kind in a fixed order', () => {
     expect(
       summary([

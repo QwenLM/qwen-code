@@ -223,7 +223,7 @@ public final class ToolPublicationStore {
                 && row.workspace().equals(text(key, "workspaceId"))
                 && row.session().equals(text(key, "sessionId")), "Publication scope conflicts");
         var head = jdbc.query(
-                                "SELECT workspace_id, state, writer_id, writer_generation, writer_lease_until, CASE WHEN writer_lease_until > " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END AS writer_live, recovery_status, activation_epoch, journal_revision, activation_id, activation_phase, activation_event_epoch, activation_expires_at, activation_head_revision FROM ma_session_head WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ? FOR UPDATE", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
+                                "SELECT workspace_id, state, writer_id, writer_generation, writer_lease_until, writer_boot_epoch, " + HeadLiveness.bootLeaseColumn("ma_session_head") + ", CASE WHEN " + HeadLiveness.writerLive("ma_session_head") + " THEN 1 ELSE 0 END AS writer_live, recovery_status, activation_epoch, journal_revision, activation_id, activation_phase, activation_event_epoch, activation_expires_at, activation_head_revision FROM ma_session_head WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ? FOR UPDATE", (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                 row.tenant(), row.session()).getFirst();
         var current = jdbc.query(
                                 "SELECT token_hash, state, expires_at, binding_digest,"
@@ -272,8 +272,7 @@ public final class ToolPublicationStore {
                 ((Number) head.get("activation_expires_at")).longValue(), nowEpoch,
                 deferActivationLapse);
         nowEpoch = ToolPublicationRetentionStore.now(jdbc);
-        if (!(head.get("writer_lease_until") instanceof Number leaseUntil)
-                || leaseUntil.longValue() <= nowEpoch) {
+        if (!HeadLiveness.writerLive(head, nowEpoch)) {
             require(false, "Original Session or activation expired");
         }
         if (activationUntil <= nowEpoch) {
@@ -353,8 +352,9 @@ public final class ToolPublicationStore {
                             + " session_id, publication_id, execution_call_id, capture_id, binding_json,"
                         + " binding_digest, token_hash, state, expires_at, capture_bytes,"
                         + " producer_bytes, admission_bytes, capture_held_bytes,"
-                        + " producer_held_bytes, admission_held_bytes, is_write_evidence) VALUES (?,"
-                        + " ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, TRUE)",
+                        + " producer_held_bytes, admission_held_bytes, is_write_evidence, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, TRUE, "
+                        + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
                     scope, tenant, workspace, session, id, text(candidate, "executionCallId"),
                     text(candidate, "captureId"), candidate.toString(), digest, tokenHash, expires, bytes,
                     ToolPublicationContract.PRODUCER_BYTES, ToolPublicationContract.ADMISSION_BYTES,

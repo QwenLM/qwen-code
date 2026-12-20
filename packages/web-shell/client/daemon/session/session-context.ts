@@ -6,6 +6,7 @@
 
 import type {
   DaemonCapabilities,
+  DaemonWorkspaceCapability,
   DaemonSessionClient,
   DaemonStandaloneSession,
 } from '@qwen-code/sdk/daemon';
@@ -64,6 +65,52 @@ export function resolveDraftSessionContext(
 ): DaemonProductSessionContext | undefined {
   if (pending) return pending;
   return sessionId || current?.kind !== 'workspace' ? current : undefined;
+}
+
+// Keep creation and catalog registration on the workspace shown by the
+// picker. Only an explicit workspace context can inherit a connected cwd
+// that is no longer listed. An explicitly untrusted entry still wins.
+export function resolveCreationWorkspaceCwd({
+  context,
+  workspaces,
+  selected,
+  locked,
+  connected,
+  capabilities,
+}: {
+  context: DaemonProductSessionContext | undefined;
+  workspaces: readonly DaemonWorkspaceCapability[];
+  selected: string | undefined;
+  locked: string | undefined;
+  connected: string | undefined;
+  capabilities: DaemonCapabilities | null | undefined;
+}): string | undefined {
+  if (context?.kind === 'standalone') return undefined;
+  if (context?.kind === 'workspace') {
+    const entry = workspaces.find((item) => item.cwd === context.cwd);
+    if (
+      !context.cwd ||
+      entry?.trusted === false ||
+      (!entry && connected !== context.cwd)
+    ) {
+      throw new Error('The selected workspace is unavailable or untrusted');
+    }
+    return context.cwd;
+  }
+  // With no selection the picker shows the primary even while trust is
+  // settling. A legacy daemon without a catalog exposes only its own cwd.
+  return (
+    workspaces.find((item) => item.cwd === locked)?.cwd ??
+    (selected
+      ? workspaces.find(
+          (item) => item.cwd === selected && item.trusted !== false,
+        )?.cwd
+      : undefined) ??
+    workspaces.find((item) => item.primary && item.trusted !== false)?.cwd ??
+    (capabilities?.workspaces === undefined
+      ? capabilities?.workspaceCwd
+      : workspaces.find((item) => item.primary)?.cwd)
+  );
 }
 
 export function resolveActionSessionContext(

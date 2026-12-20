@@ -17,7 +17,7 @@ export function findConversationSearchRange(
     if (
       node.data &&
       !node.parentElement?.closest(
-        '[hidden], [aria-hidden="true"], [data-selection-copy-ignore], button',
+        '[hidden], [aria-hidden="true"], [data-selection-copy-ignore], button:not([data-selection-copy-include])',
       )
     ) {
       nodes.push({ node, start: text.length });

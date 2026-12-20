@@ -9,7 +9,7 @@ import { ConfirmationRequiredError, ShellProcessor } from './shellProcessor.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import type { CommandContext } from '../../ui/commands/types.js';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import os from 'node:os';
 import { quote } from 'shell-quote';
 import { createPartFromText } from '@google/genai';
@@ -59,16 +59,26 @@ vi.mock('@qwen-code/qwen-code-core/sandbox/runtime-shell.js', () => ({
   executeRuntimeShell: runtimeShellMock,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original = await importOriginal<object>();
-  return {
-    ...original,
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/shell-utils.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/shell-utils.js')
+    >()),
     checkCommandPermissions: mockCheckCommandPermissions,
+  }),
+);
+vi.mock(
+  '@qwen-code/qwen-code-core/services/shellExecutionService.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/shellExecutionService.js')
+    >()),
     ShellExecutionService: {
       execute: mockShellExecute,
     },
-  };
-});
+  }),
+);
 
 const SUCCESS_RESULT = {
   output: 'default shell output',

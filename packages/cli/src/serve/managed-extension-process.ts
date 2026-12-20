@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { ManagedExtensionExecutionUnknownError } from './managed-extension-error.js';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
@@ -40,6 +41,56 @@ export function admittedManagedExtensionProcessMode(
   return ['darwin', 'linux'].includes(platform) && hasLedger
     ? 'developer-process-group'
     : undefined;
+}
+
+/**
+ * Resolves once a cgroup launcher reports `joined` on fd 3, the moment the
+ * command it launches may receive its input. Refuses when the launcher reports
+ * `unavailable`, exits without joining, or stays silent for `timeoutMs`.
+ */
+export function waitForManagedExtensionMembership(
+  child: ChildProcess,
+  timeoutMs = 2_000,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let output = '';
+    let decided = false;
+    const fd3 = child.stdio[3];
+    const decide = (joined: boolean) => {
+      if (decided) return;
+      decided = true;
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      fd3?.off('data', onData);
+      fd3?.off('close', onClose);
+      if (joined) resolve();
+      else reject(new Error('Extension process membership is unproven.'));
+    };
+    const check = () => {
+      if (output.includes('joined\n')) decide(true);
+      else if (output.includes('unavailable\n')) decide(false);
+    };
+    const onData = (chunk: Buffer) => {
+      output += chunk.toString();
+      check();
+    };
+    const onClose = () => {
+      check();
+      decide(false);
+    };
+    // The exit can be handled before the read of fd 3 that became ready in
+    // the same loop turn, so the membership proof is checked once more after.
+    const onExit = () =>
+      setImmediate(() => {
+        check();
+        decide(false);
+      });
+    const timer = setTimeout(() => decide(false), timeoutMs);
+    fd3?.on('data', onData);
+    fd3?.once('close', onClose);
+    child.once('exit', onExit);
+    if (child.exitCode !== null || child.signalCode !== null) onExit();
+  });
 }
 
 export interface ManagedExtensionProcessReceipt {
@@ -144,6 +195,7 @@ export class ManagedExtensionProcessOwners {
     readonly env: NodeJS.ProcessEnv;
     readonly cwd: string;
     readonly prereadOutput?: boolean;
+    readonly onSpawned?: () => void;
   }): Promise<{
     ownerId: string;
     child: ChildProcess;
@@ -157,6 +209,10 @@ export class ManagedExtensionProcessOwners {
       input.configRevision < 1
     )
       throw new Error('Invalid extension process owner.');
+    // A missing AOT interpreter must fail before we journal an owner with no
+    // pid; cgroup launch() resolves it only after the owner and unit exist.
+    const useCgroup = this.mode === 'linux-cgroup';
+    const developerCommand = getJsInterpreterCommand(import.meta.url).command;
     const ownerId = `extension-${randomUUID()}`;
     const startedAt = Date.now();
     const uptimeMs = os.uptime() * 1000;
@@ -167,13 +223,12 @@ export class ManagedExtensionProcessOwners {
       startedAt,
       uptimeMs,
     });
-    const unit =
-      this.mode === 'linux-cgroup'
-        ? HookCommandCgroup.create(this.options.cgroupRoot, ownerId)
-        : undefined;
+    const unit = useCgroup
+      ? HookCommandCgroup.create(this.options.cgroupRoot, ownerId)
+      : undefined;
     const launch = unit?.launch(input.executable, [...input.args], input.env);
     const child = spawn(
-      launch?.executable ?? process.execPath,
+      launch?.executable ?? developerCommand,
       launch?.args ?? ['--input-type=commonjs', '--eval', DEVELOPER_LAUNCHER],
       {
         cwd: input.cwd,
@@ -184,6 +239,13 @@ export class ManagedExtensionProcessOwners {
     );
     child.on('error', () => undefined);
     child.stdio[3]?.on('error', () => undefined);
+    // Attach the fd-3 listener before yielding for saveOwner: a fast launcher
+    // can write `joined\n` and exit while the owner record is written, and
+    // Node discards unread bytes on a child pipe once the process exits.
+    const membership = unit
+      ? waitForManagedExtensionMembership(child)
+      : undefined;
+    void membership?.catch(() => undefined);
     // Capture output from the instant the child exists: the membership wait
     // below (and the durable save before it) yields the event loop, so a fast
     // command can write and exit before the caller installs its own listeners.
@@ -237,27 +299,10 @@ export class ManagedExtensionProcessOwners {
     };
     this.owners.set(ownerId, owner);
     try {
+      input.onSpawned?.();
       await this.saveOwner(owner);
-      if (unit) {
-        let joined = '';
-        child.stdio[3]?.on('data', (chunk: Buffer) => {
-          joined += chunk.toString();
-        });
-        for (
-          let attempt = 0;
-          attempt < 40 && !joined.includes('joined\n');
-          attempt++
-        ) {
-          if (
-            joined.includes('unavailable\n') ||
-            child.exitCode !== null ||
-            child.signalCode !== null
-          )
-            throw new Error('Extension process membership is unproven.');
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        if (!joined.includes('joined\n'))
-          throw new Error('Extension process membership is unproven.');
+      if (membership) {
+        await membership;
       } else {
         if (!child.pid) throw new Error('Extension process failed to start.');
         this.options.ledger!.addGroup({

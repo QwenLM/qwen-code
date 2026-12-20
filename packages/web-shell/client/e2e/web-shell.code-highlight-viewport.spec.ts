@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -7,6 +7,88 @@ import {
   turnCompleteEvent,
   userTextEvent,
 } from './utils/mockDaemon';
+
+for (const mode of ['light', 'dark', 'care']) {
+  test(`assistant code header and copy target in ${mode} mode @smoke`, async ({
+    page,
+    baseURL,
+  }) => {
+    const theme = mode === 'care' ? 'light' : mode;
+    if (mode === 'care') {
+      await page.addInitScript(() => {
+        localStorage.setItem('qwen-code-web-shell-care-mode', 'true');
+      });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    const scenario = createWebShellDaemonScenario({
+      events: [
+        userTextEvent('Example', { id: 1 }),
+        assistantTextEvent(
+          '~~~ts\nconst n = 1;\n~~~\n\n~~~mermaid\ngraph TD\nA-->B\n~~~',
+          { id: 2 },
+        ),
+        turnCompleteEvent('code-example', { id: 3 }),
+      ],
+    });
+    const daemon = await installMockDaemon(page, scenario, { baseURL });
+    await page.goto(`/session/${scenario.sessionId}?lang=en&theme=${theme}`);
+    await daemon.sse.waitForConnection(scenario.sessionId);
+    await daemon.sendEvent(
+      replayCompleteEvent({
+        sessionId: scenario.sessionId,
+        replayedCount: scenario.events.length,
+      }),
+    );
+    const block = page.locator('[data-selection-code-language="typescript"]');
+    const header = block.locator(':scope > [data-selection-copy-ignore]');
+    await expect(header).toContainText(/ts/i);
+    if (mode === 'care') {
+      await expect(page.locator('[data-web-shell-root]')).toHaveAttribute(
+        'data-web-shell-care-mode',
+        'true',
+      );
+      await expect(block).not.toHaveCSS('border-top-color', /\/ 0\.4\)$/);
+    } else {
+      await expect(block).toHaveCSS(
+        'border-top-color',
+        mode === 'light' ? /\/ 0\.4\)$/ : 'oklch(1 0 0 / 0.1)',
+      );
+    }
+    const padding = mode === 'light' ? '2px' : '4px';
+    await expect(header).toHaveCSS('padding-top', padding);
+    await expect(header).toHaveCSS('padding-bottom', padding);
+    await expect(header).toHaveCSS(
+      'min-height',
+      mode === 'light' ? '24px' : '32px',
+    );
+    const height = await header.evaluate(
+      (el) => el.getBoundingClientRect().height,
+    );
+    if (mode === 'light') {
+      expect(height).toBeLessThan(32);
+    } else {
+      expect(height).toBeGreaterThanOrEqual(32);
+    }
+    const copy = header.getByRole('button', { name: /copy/i });
+    await expect(copy).toBeVisible();
+    const box = await copy.boundingBox();
+    expect(box!.width).toBeGreaterThanOrEqual(20);
+    expect(box!.height).toBeGreaterThanOrEqual(20);
+    await expect(
+      page
+        .locator(
+          '[data-selection-code-language="mermaid"] > [data-selection-copy-ignore]',
+        )
+        .first(),
+    ).toHaveCSS('min-height', '32px');
+    await page.setViewportSize({ width: 320, height: 844 });
+    await expect(block).toHaveCSS('width', '296px');
+    const list = page.locator('[data-web-shell-message-list]');
+    await expect
+      .poll(() => list.evaluate((el) => el.scrollWidth - el.clientWidth))
+      .toBeLessThanOrEqual(1);
+  });
+}
 
 test('warms Shiki within the transcript scroll margin, not for the entire replay @smoke', async ({
   page,

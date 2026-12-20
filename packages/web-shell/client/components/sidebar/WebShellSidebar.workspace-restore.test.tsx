@@ -88,6 +88,7 @@ let container: HTMLDivElement;
 
 function renderSidebar(
   overrides: {
+    onOpenWorkflows?: () => void;
     selectedWorkspaceCwd?: string;
     onSelectWorkspace?: (workspaceCwd: string | undefined) => void;
   } = {},
@@ -107,6 +108,7 @@ function renderSidebar(
           onNewSession={() => false}
           onLoadSession={() => {}}
           onError={() => {}}
+          onOpenWorkflows={overrides.onOpenWorkflows}
           selectedWorkspaceCwd={overrides.selectedWorkspaceCwd}
           onSelectWorkspace={overrides.onSelectWorkspace}
         />
@@ -228,3 +230,31 @@ describe('WebShellSidebar workspace auto-restore', () => {
     expect(onSelectWorkspace).not.toHaveBeenCalled();
   });
 });
+
+it.each([true, false])(
+  'uses primary workflow availability (%s) for a cold draft',
+  (enabled) => {
+    workspace.capabilities = {
+      ...capabilities,
+      workspaces: capabilities.workspaces.map((entry) => ({
+        ...entry,
+        workflowsEnabled: entry.primary ? enabled : !enabled,
+      })),
+    };
+    connection.capabilities = workspace.capabilities;
+    connection.sessionContext = { kind: 'workspace', cwd: '/tmp/second' };
+    connection.workspaceCwd = '/tmp/second';
+    const onOpenWorkflows = vi.fn();
+    renderSidebar({ onOpenWorkflows });
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Workflows"]',
+    );
+    if (!enabled) {
+      expect(button).toBeNull();
+      return;
+    }
+    expect(button).not.toBeNull();
+    act(() => button!.click());
+    expect(onOpenWorkflows).toHaveBeenCalledTimes(1);
+  },
+);
