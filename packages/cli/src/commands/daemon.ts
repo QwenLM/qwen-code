@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import type { DaemonStatusResponse } from '../serve/daemon-status.js';
 import { commandMetadata } from './command-metadata.js';
 import { createDaemonCleanupCommand } from './daemon-cleanup.js';
@@ -591,6 +593,7 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
 function resolveCliEntry(): string | undefined {
   const configured = process.env['QWEN_CLI_ENTRY'];
   if (configured) return path.resolve(configured);
+  if (aotBundleDir()) return process.execPath;
   const entry = process.argv[1];
   return entry ? path.resolve(entry) : undefined;
 }
@@ -626,7 +629,7 @@ export function buildDaemonStartArgs(options: {
   }
   return isJavaScriptEntry(options.entry)
     ? {
-        command: process.execPath,
+        command: getJsInterpreterCommand(import.meta.url).command,
         args: [...process.execArgv, options.entry, ...childArgs],
       }
     : { command: options.entry, args: childArgs };
@@ -1526,7 +1529,9 @@ export function buildDaemonRestartPlan(
   }
 
   const javaScriptEntry = isJavaScriptEntry(entry);
-  const command = javaScriptEntry ? process.execPath : entry;
+  const command = javaScriptEntry
+    ? getJsInterpreterCommand(import.meta.url).command
+    : entry;
   const prefix = javaScriptEntry ? [...execArgv, entry] : [];
   const env = { ...baseEnv };
   if (bearer) {
