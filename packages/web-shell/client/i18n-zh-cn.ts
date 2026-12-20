@@ -33,6 +33,7 @@ import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-d
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
@@ -2644,6 +2645,25 @@ export const ZH: Messages = {
     '实时页面：从历史消息打开链接，也会显示当前内容，不是当时保存的版本。',
   'webPreview.invalidUrl':
     '请使用独立开发服务器的 HTTP/HTTPS 地址，主机名或 IPv4 均可，且不含登录凭据。不能预览 Web Shell 或 daemon 地址。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'webPreview.inspect': '点选元素',
+        'webPreview.inspectHint':
+          '点击预览中的任意元素，将其选择器和 HTML 带入对话',
+        'webPreview.inspectLoopbackOnly':
+          '点选元素仅支持本地回环开发服务器（localhost / 127.0.0.1）',
+        'webPreview.inspectActive':
+          '点选模式已开启——点击元素即可带入对话（Shift+点击可连续选择，Esc 退出）。',
+        'webPreview.diagnostics': '控制台',
+        'webPreview.diagnosticsHint': '捕获此预览页面的控制台错误与运行时异常',
+        'webPreview.diagnosticsEmpty': '暂未捕获到控制台警告或运行时错误。',
+        'webPreview.sendDiagnostics': '发送到对话',
+        'webPreview.clearDiagnostics': '清空诊断日志',
+        'webPreview.bridgeFailed': '无法启动本地预览审查桥接。',
+        'webPreview.stopCapture': '停止捕获',
+        'webPreview.stopCaptureHint': '撤销审查桥接会话，恢复直连预览',
+      } satisfies Messages)),
   'terminal.title': '终端',
   'terminal.open': '打开终端',
   'terminal.notice.exited': (v) => `进程已退出，退出码 ${v?.exitCode ?? '?'}`,
@@ -3117,6 +3137,8 @@ export const ZH: Messages = {
   'sidebar.sessionPr': (v) => `合并请求 #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `合并请求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 个）`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `在 GitHub 上打开拉取请求 #${v?.number ?? ''}`,
   'sidebar.sessionGoal': (v) =>
     `目标：${v?.status ?? ''} — ${v?.objective ?? ''}`,
   'sidebar.sessionPrStateMerged': '已合入',
@@ -5764,6 +5786,9 @@ export const ZH: Messages = {
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
   ...SESSION_STACK_MESSAGES_ZH,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : BACKGROUND_STATUS_MESSAGES_ZH),
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,

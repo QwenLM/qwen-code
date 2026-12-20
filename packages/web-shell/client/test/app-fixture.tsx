@@ -1124,6 +1124,10 @@ const {
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
       latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
+      latestTaskChipsMainPromptIdle: null as boolean | null,
+      latestTaskChipsOnCancelTask: null as
+        | ((task: DaemonSessionTaskWithWorkflowStatus) => Promise<void> | void)
+        | null,
       latestTaskChipsListContainerRef: null as {
         current: HTMLElement | null;
       } | null,
@@ -3158,7 +3162,11 @@ function mockComponent(path: string, exportName: string): void {
 
 vi.doMock('../components/ComposerTaskChips', async () => {
   const React = await import('react');
+  const actual = await vi.importActual<
+    typeof import('../components/ComposerTaskChips')
+  >('../components/ComposerTaskChips');
   return {
+    ...actual,
     ComposerTaskChips: React.forwardRef(function ComposerTaskChips(props: {
       tasks: readonly DaemonSessionTaskWithWorkflowStatus[];
       includeAgents: boolean;
@@ -3168,6 +3176,10 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       ) => void;
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
+      onCancelTask?: (
+        task: DaemonSessionTaskWithWorkflowStatus,
+      ) => Promise<void> | void;
+      mainPromptIdle?: boolean;
       onReturnToInput?: (text?: string) => void;
       sessionKey?: string;
       subSessionFleet?: Record<string, unknown>;
@@ -3180,6 +3192,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
+      testState.latestTaskChipsOnCancelTask = props.onCancelTask ?? null;
+      testState.latestTaskChipsMainPromptIdle = props.mainPromptIdle ?? null;
       testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
       testState.latestTaskChipsSessionKey = props.sessionKey ?? null;
       testState.latestTaskChipsSubSessionFleet = props.subSessionFleet ?? null;
@@ -4796,6 +4810,8 @@ beforeEach(() => {
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
+  testState.latestTaskChipsMainPromptIdle = null;
+  testState.latestTaskChipsOnCancelTask = null;
   testState.latestTaskChipsListContainerRef = null;
   testState.latestTaskChipsSessionKey = null;
   testState.latestTaskChipsSubSessionFleet = null;

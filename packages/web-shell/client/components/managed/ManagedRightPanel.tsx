@@ -335,6 +335,11 @@ export function ManagedRightPanel({
                     clientId={panelHost.clientId}
                     currentModel={panelHost.currentModel}
                     active={panelHost.active}
+                    running={panelHost.running}
+                    revision={panelHost.contextRevision}
+                    componentTimingsEnabled={
+                      panelHost.capabilities?.componentTimings === true
+                    }
                   />
                 ) : null,
             },

@@ -357,7 +357,9 @@ test('promotes remaining open PR when latest PRs are merged and collapses termin
   await badge.tap();
   const sheet = page.locator('[data-web-shell-session-action-sheet]');
   await expect(sheet).toBeVisible();
-  await expect(sheet.locator(`a[href="${prUrl}"]`)).toBeVisible();
+  await expect(
+    sheet.locator(`[data-web-shell-session-pr-open-console="17417"]`),
+  ).toBeVisible();
 
   // Active PR #17417 is immediately visible at the top; 2 terminal PRs collapse.
   const groups = sheet.locator('[data-web-shell-session-pr-group]');
