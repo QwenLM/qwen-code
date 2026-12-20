@@ -9,6 +9,7 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import WebSocket from 'ws';
 import { escapeAnsiCtrlCodes } from '../../utils/escape-ansi-ctrl-codes.js';
 import type { ProviderUsage } from '../../services/provider-usage.js';
+import type { VoicePinnedLookup } from '../../services/voice-transcriber.js';
 
 // Streaming ASR over the DashScope realtime "task" WebSocket protocol
 // (paraformer-realtime / fun-asr-realtime). Audio is pushed as raw binary PCM
@@ -55,9 +56,10 @@ export interface SocketLike {
 export interface VoiceStreamDeps {
   createWebSocket?: (
     url: string,
-    options: { headers: Record<string, string> },
+    options: { headers: Record<string, string>; lookup?: VoicePinnedLookup },
   ) => SocketLike;
   abortSignal?: AbortSignal;
+  lookup?: VoicePinnedLookup;
 }
 
 const CONNECT_TIMEOUT_MS = 8000;
@@ -97,6 +99,7 @@ export function openVoiceStream(
     ((url, options) =>
       new WebSocket(url, {
         headers: options.headers,
+        ...(options.lookup ? { lookup: options.lookup } : {}),
       }) as unknown as SocketLike);
 
   return new Promise<VoiceStreamSession>((resolve, reject) => {
@@ -109,6 +112,7 @@ export function openVoiceStream(
       headers: config.apiKey
         ? { Authorization: `Bearer ${config.apiKey}` }
         : {},
+      ...(deps.lookup ? { lookup: deps.lookup } : {}),
     });
     const taskId = randomUUID();
     let started = false;
