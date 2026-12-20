@@ -48,6 +48,8 @@ public interface ManagedWorkspaceRegistry {
     public boolean bindingCurrent(String tenantId, String workspaceId,
             long generation, String storageId);
 
+    public String workspaceNodeId(String tenantId, String workspaceId);
+
     /** Whether any registered EXTERNAL storage can host an external Workspace. */
     public boolean externalFilesAvailable();
 

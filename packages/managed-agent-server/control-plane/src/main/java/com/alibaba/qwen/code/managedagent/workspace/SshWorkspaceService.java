@@ -272,6 +272,9 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         var storage = runtimeStorage(binding);
         var node = configuredNode(storage.nodeId()).runtimeNode();
         Map<String, Object> request = new LinkedHashMap<>();
+        if (payload != null) {
+            request.putAll(payload);
+        }
         request.put("protocolVersion", 1);
         request.put("operation", operation);
         request.put("nodeId", node.nodeId());
@@ -280,9 +283,6 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         request.put("allowedRoots", node.allowedRoots());
         request.put("identity", storage.registration().get("identity"));
         request.put("marker", storage.registration().get("marker"));
-        if (payload != null) {
-            request.putAll(payload);
-        }
         return connections().bootstrap(node, request);
     }
 

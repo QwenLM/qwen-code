@@ -608,6 +608,30 @@ public class JdbcManagedWorkspaceRegistry
                 record.getPolicyRef());
     }
 
+    @Override
+    public String workspaceNodeId(String tenantId, String workspaceId) {
+        var rows = jdbc.queryForList(
+                "SELECT st.storage_kind, st.registration_json FROM ma_workspace w"
+                        + " JOIN ma_storage st ON st.tenant_id = w.tenant_id AND st.storage_id = w.storage_id"
+                        + " WHERE w.tenant_id = ? AND w.workspace_id = ?",
+                tenantId, workspaceId);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        var row = rows.getFirst();
+        if (!"SSH_LOCAL".equals(String.valueOf(row.get("storage_kind")))) {
+            return "local";
+        }
+        try {
+            String nodeId = JSON.readTree(String.valueOf(row.get("registration_json")))
+                    .path("nodeId").asText("");
+            return nodeId.isBlank() ? null : nodeId;
+        } catch (JsonProcessingException error) {
+            throw new ManagedAgentException(409, "workspace_unavailable",
+                    "Workspace registration is invalid.");
+        }
+    }
+
     void requireSshNodeAccess(String tenantId, String actorId, String storageId) {
         var remote = jdbc.queryForList("SELECT registration_json FROM ma_storage"
                 + " WHERE tenant_id = ? AND storage_id = ? AND storage_kind = 'SSH_LOCAL'",

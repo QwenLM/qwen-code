@@ -141,6 +141,11 @@ public class PlacementScheduler {
                 }
             }
         }
+        String workspaceNodeId = workspaces.workspaceNodeId(tenantId, command.memberWorkspaceId());
+        if (!nodeId.equals(workspaceNodeId)) {
+            throw new ManagedAgentException(409, "workspace_node_mismatch",
+                    "Member workspace is not hosted on compute node " + nodeId + ".");
+        }
         int weight = command.priorityWeight() == null ? 100 : command.priorityWeight();
         if (weight < 1 || weight > 1000) {
             throw new ManagedAgentException(400, "invalid_request",

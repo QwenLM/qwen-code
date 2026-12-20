@@ -215,6 +215,23 @@ class PlacementSchedulerTest {
         assertThat(nodeStore.find(TENANT, "build-01")).isEmpty();
     }
 
+    @Test
+    void rejectsBindingWorkspaceHostedOnAnotherNode() {
+        assertThatThrownBy(() -> scheduler.bindMember(TENANT, ACTOR,
+                new PlacementScheduler.BindCommand(POOL_WS, "build-02", "ws-build-01", null, 100)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(ex -> {
+                    var mae = (ManagedAgentException) ex;
+                    assertThat(mae.getStatus()).isEqualTo(409);
+                    assertThat(mae.getCode()).isEqualTo("workspace_node_mismatch");
+                });
+        assertThatThrownBy(() -> scheduler.bindMember(TENANT, ACTOR,
+                new PlacementScheduler.BindCommand(POOL_WS, "build-01", "ws-local", null, 100)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(ex -> ((ManagedAgentException) ex).getCode())
+                .isEqualTo("workspace_node_mismatch");
+    }
+
     private static ComputeNodeRegistry.RegisterCommand registerCmd(String id, int maxSessions, int maxTurns) {
         return new ComputeNodeRegistry.RegisterCommand(
                 id, id, "dev@10.0.0.21", "/usr/bin/node", "/usr/bin/qwen",

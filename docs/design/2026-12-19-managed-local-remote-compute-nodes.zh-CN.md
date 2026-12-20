@@ -1,10 +1,10 @@
-# Managed 本地模式动态注册远端算力节点设计（S1–S3）
+# Managed 本地模式动态注册远端算力节点设计（S1–S5）
 
 [English](2026-12-19-managed-local-remote-compute-nodes.md) | [简体中文](2026-12-19-managed-local-remote-compute-nodes.zh-CN.md)
 
 - **状态：** 提案（Proposed）
 - **日期：** 2026-12-19
-- **范围：** 切片 S1（动态算力节点注册表与 `managed-local` 解锁）、切片 S2（`SSH_LOCAL` 远端 `session-worktrees`）、切片 S3（容量探活、Git Mirror 仓库池与自动调度器）
+- **范围：** 切片 S1（动态算力节点注册表与 `managed-local` 解锁）、切片 S2（`SSH_LOCAL` 远端 `session-worktrees`）、切片 S3（容量探活、Git Mirror 仓库池与自动调度器）、切片 S4（WebShell 算力节点卡片）、切片 S5（本机多 Worker Hosted Harness 进程池）
 - **关联设计：**
   - [Managed 本地服务模式](2026-10-20-managed-local-serve.zh-CN.md)
   - [Managed SSH Runtime](2026-10-15-managed-ssh-runtime.zh-CN.md)
@@ -31,13 +31,12 @@
 - **实现跨机算力池自动并行（S3）：** 在各节点 `allowedRoots` 下独立维护 Git 镜像仓，经已复用的 SSH 通道低频采集节点剩余容量，在创建 `node=auto` 会话（及批量子会话派发）时自动调度到最闲健康节点。
 - **预留传输无关的数据与调度抽象：** 在节点表与调度层显式保留 `transport_kind`（首期 `SSH`），未来如需支持反向注册的 Pull-mode Node Agent（`PULL_AGENT`），可直接通过 `RuntimeProviderFactory` SPI 扩展，不返工表结构、调度器与 API。
 
-### 非目标（留待后续切片）
+### 非目标（留待后续工作）
 
-- **面向 NAT/Windows/容器节点的反向注册 Pull-mode Agent（`qwen node join`）：** 归入切片 S5。
-- **WebShell 节点管理界面与统一添加工作区弹窗接入：** 归入切片 S4（本设计定义 S4 消费的稳定 WebShell API 契约）。
-- **本机多实例 Hosted Harness（`--managed-harness-workers N`）与 MySQL 8 自举：** MySQL 8 支持由独立 PR（#21277）推进；多 Harness 进程归入切片 S5。
+- **面向 NAT/Windows/容器节点的反向注册 Pull-mode Agent（`qwen node join`）：** 不在 S1–S5 范围内，留待后续工作。
+- **MySQL 8 自举：** MySQL 8 支持由独立 PR（#21277）推进。
 - **主控机未提交本地脏改动的跨机同步：** 在各节点独立 Git Mirror 模式下，跨机自动调度基于远端可达的 Git 引用/分支，不同步主控机未提交脏文件。
-- **远端 Web Terminal（`SSH_LOCAL` 上的 `terminalCapable`）：** 不在 S1–S3 范围内，保持既有拒绝语义。
+- **远端 Web Terminal（`SSH_LOCAL` 上的 `terminalCapable`）：** 不在 S1–S5 范围内，保持既有拒绝语义。
 
 ## 3. 总体架构与核心决策
 
@@ -322,13 +321,13 @@ CLI 辅助命令：
 | **执行中途节点断联**       | 保持既有 `SshRuntimeProvisioner` 恢复语义：SSH 断联后将绑定标记为 `RECOVERY_BLOCKED` / `LOST`，绝不把结果未知的副作用静默重放到另一台机器。                                      |
 | **移除/修改在用节点**      | 当节点上仍存在活跃 `SSH_LOCAL` Workspace、worktree 或非终态绑定时，删除节点或收窄 `allowedRoots` 一律返回 `409 runtime_node_in_use`；需先置 `DRAINING`、待存量会话结束后再移除。 |
 | **突发派发惊群超卖**       | `PlacementScheduler` 读取数据库权威活跃会话/Turn 计数而非仅依赖 30s 探活快照，杜绝 16 路并发瞬间全落同一节点。                                                                   |
-| **H2 与 MySQL 并发上限**   | 默认 H2（连接池固定 20）建议用于 `<= 3` 台远端机 / `<= 25` 路并发；更高并发直接叠加 MySQL 8（PR #21277），S1–S3 表结构与 API 无需任何二次改造。                                  |
+| **H2 与 MySQL 并发上限**   | 默认 H2（连接池固定 20）建议用于 `<= 3` 台远端机 / `<= 25` 路并发；更高并发直接叠加 MySQL 8（PR #21277），S1–S5 表结构与 API 无需任何二次改造。                                  |
 
 ## 6. 验证计划与验收标准
 
 ### 切片 S1 验收标准
 
-1. **Schema 与迁移测试：** `V7__managed_runtime_nodes.sql` 在 H2（`MODE=MySQL`）与 MySQL 8 上均通过迁移验证（`ManagedLocalH2MigrationTest` + MySQL IT）。
+1. **Schema 与迁移测试：** 预发布 `V1__managed_schema.sql` 基线（原地加入 `ma_runtime_node` 与 `ma_workspace_pool_member` 并重钉 `FROZEN_V1_SHA256`）在 H2（`MODE=MySQL`）与 MySQL 8 上均通过初始化验证（`ManagedLocalH2MigrationTest` + MySQL IT）。
 2. **`managed-local` 启动与安全门禁测试：** `ManagedLocalConfigurationTest` 验证：
    - `managed-local` 在 `ssh.enabled=true` 且 `ssh.nodes=[]` 时正常启动并装配 `RoutingRuntimeProvisioner(local + ssh)`。
    - 非回环 `server.address` / `internal-server.address` 与非 `local-process` 主 provisioner 仍被拒绝。
@@ -350,6 +349,8 @@ CLI 辅助命令：
 ## 7. 发布兼容与后续工作
 
 - **向后兼容：** 既有使用静态 `qwen.managed-agent.runtime-broker.ssh.nodes[]` 的部署无需修改配置（自动标记为 `source = "static"`）；未启用远端节点的 `managed-local` 部署行为零变化。
-- **后续切片（不在本设计范围内）：**
-  - **S4（WebShell UI）：** 机群算力节点管理面板（注册、探活、Drain、负载水位）、统一添加工作区弹窗支持远端节点、会话节点徽章。
-  - **S5（控制面多 Harness 扩展与 Pull-Node SPI）：** `managed-local` 支持 `--managed-harness-workers N` 并衔接 MySQL 8（PR #21277）；按需经 `RuntimeProviderFactory` 扩展 `PULL_AGENT` 以覆盖 NAT/Windows/容器算力节点。
+- **核心算力池设计之外已交付的切片：**
+  - **S4（WebShell UI）：** Daemon Status 中挂载算力节点管理卡片（列表、注册、探活、Drain/启用、移除，以及工作区池查询/绑定/解绑/选择），并补齐工作区注册刷新与可用状态展示；统一添加工作区弹窗对远端节点的支持与会话节点徽章留待后续工作。
+  - **S5（控制面扩展）：** 本机多实例 Hosted Harness（`--managed-harness-workers N`），具备独立重启窗口。
+- **剩余后续工作：**
+  - MySQL 8 自举（PR #21277），以及按需经 `RuntimeProviderFactory` 扩展 `PULL_AGENT` 以覆盖 NAT/Windows/容器算力节点。

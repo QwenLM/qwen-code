@@ -1,10 +1,10 @@
-# Dynamic Remote Compute Nodes for Managed Local Mode (S1–S3)
+# Dynamic Remote Compute Nodes for Managed Local Mode (S1–S5)
 
 [English](2026-12-19-managed-local-remote-compute-nodes.md) | [简体中文](2026-12-19-managed-local-remote-compute-nodes.zh-CN.md)
 
 - **Status:** Proposed
 - **Date:** 2026-12-19
-- **Scope:** Slice S1 (Dynamic Compute Node Registry & `managed-local` Unlock), Slice S2 (Remote `session-worktrees` on `SSH_LOCAL`), Slice S3 (Capacity Probing, Git Mirror Pool & Auto-Placement Scheduler)
+- **Scope:** Slice S1 (Dynamic Compute Node Registry & `managed-local` Unlock), Slice S2 (Remote `session-worktrees` on `SSH_LOCAL`), Slice S3 (Capacity Probing, Git Mirror Pool & Auto-Placement Scheduler), Slice S4 (WebShell Compute Nodes Card), Slice S5 (Multi-Worker Local Hosted Harness Pool)
 - **Related Designs:**
   - [Managed Local Serve](2026-10-20-managed-local-serve.md)
   - [Managed SSH Runtime](2026-10-15-managed-ssh-runtime.md)
@@ -31,13 +31,12 @@ The current codebase already has strong distributed execution primitives in `pac
 - **Automatic multi-machine parallelism (`S3`):** Maintain independent per-node Git mirrors under each node's `allowedRoots`, probe live node headroom over multiplexed SSH sockets, and automatically place `node=auto` sessions (and sub-session fan-outs) onto the least-loaded healthy node.
 - **Transport-agnostic schema seam:** Model nodes and scheduling with an explicit `transport_kind` (`SSH` first) so a future Pull-mode Node Agent (`PULL_AGENT`) can plug into `RuntimeProviderFactory` SPI without redesigning tables, scheduling, or APIs.
 
-### Non-Goals (Deferred to Follow-Up Slices)
+### Non-Goals (Deferred to Follow-Up Work)
 
-- **Pull-mode Node Agent (`qwen node join`) for NAT/Windows/container hosts:** Deferred to Slice S5.
-- **WebShell UI node management views and unified add-workspace dialog wiring:** Deferred to Slice S4 (this design defines the stable WebShell API contracts S4 will consume).
-- **Multi-instance local Hosted Harness (`--managed-harness-workers N`) and MySQL 8 bootstrap:** MySQL 8 support is tracked separately (PR #21277); multi-Harness local workers are deferred to Slice S5.
+- **Pull-mode Node Agent (`qwen node join`) for NAT/Windows/container hosts:** Not part of S1–S5; remains follow-up work.
+- **MySQL 8 bootstrap:** MySQL 8 support is tracked separately (PR #21277).
 - **Cross-machine sync of uncommitted local working-tree edits:** Under the chosen per-node Git mirror model, cross-machine auto-placement operates on Git refs reachable from configured remotes (or pushed branches), not uncommitted dirty files on the control host.
-- **Remote Web Terminal (`terminalCapable` on `SSH_LOCAL`):** Out of scope for S1–S3; existing refusal semantics remain unchanged.
+- **Remote Web Terminal (`terminalCapable` on `SSH_LOCAL`):** Out of scope for S1–S5; existing refusal semantics remain unchanged.
 
 ## 3. Architecture Overview & Key Design Decisions
 
@@ -322,13 +321,13 @@ CLI helpers:
 | **Mid-turn node outage**             | Existing `SshRuntimeProvisioner` recovery semantics stay unchanged: lost SSH connections mark the binding `RECOVERY_BLOCKED` / `LOST` without silently re-running unknown side effects on a different machine.                                    |
 | **Deleting/mutating in-use node**    | Removing a node or removing an `allowedRoot` while active `SSH_LOCAL` workspaces, worktrees, or non-terminal bindings exist returns `409 runtime_node_in_use`. Operators drain first (`DRAINING`), let active sessions finish/close, then remove. |
 | **Thundering-herd burst scheduling** | `PlacementScheduler` reads DB-authoritative active session/turn counts rather than relying solely on 30s probe snapshots, preventing all 16 burst sessions from landing on the same node.                                                         |
-| **H2 vs MySQL concurrency ceiling**  | Under H2 (`managed-local` default, fixed pool 20), recommend `<= 3` remote nodes / `<= 25` concurrent sessions. Higher concurrency pairs with MySQL 8 (PR #21277) without requiring any schema or API changes in S1–S3.                           |
+| **H2 vs MySQL concurrency ceiling**  | Under H2 (`managed-local` default, fixed pool 20), recommend `<= 3` remote nodes / `<= 25` concurrent sessions. Higher concurrency pairs with MySQL 8 (PR #21277) without requiring any schema or API changes in S1–S5.                           |
 
 ## 6. Validation Plan & Acceptance Criteria
 
 ### Slice S1 Acceptance Criteria
 
-1. **Schema & migration tests:** Flyway `V7__managed_runtime_nodes.sql` migrates cleanly on both H2 (`MODE=MySQL`) and MySQL 8 (`ManagedLocalH2MigrationTest` + MySQL IT).
+1. **Schema & migration tests:** The pre-release `V1__managed_schema.sql` baseline (with `ma_runtime_node` and `ma_workspace_pool_member` added in place and `FROZEN_V1_SHA256` re-pinned) initializes cleanly on H2 (`MODE=MySQL`) and MySQL 8 (`ManagedLocalH2MigrationTest` + MySQL IT).
 2. **`managed-local` boot & security guard tests:** `ManagedLocalConfigurationTest` verifies:
    - `managed-local` boots with `ssh.enabled=true` and `ssh.nodes=[]`, wiring `RoutingRuntimeProvisioner(local + ssh)`.
    - Non-loopback `server.address` / `internal-server.address` and non-`local-process` primary provisioners are still rejected.
@@ -350,6 +349,8 @@ CLI helpers:
 ## 7. Rollout, Compatibility & Follow-Up Work
 
 - **Backward compatibility:** Existing deployments with static `qwen.managed-agent.runtime-broker.ssh.nodes[]` continue working unchanged (`source = "static"`). Existing `managed-local` setups without remote nodes observe zero behavioral change.
-- **Follow-up slices (out of scope for this document):**
-  - **S4 (WebShell UI):** Fleet compute-node card/panel (register, probe, drain, utilization bars), unified Add Workspace dialog support for remote nodes, and session node badges.
-  - **S5 (Control-Plane Scaling & Pull-Node SPI):** Multi-instance local Hosted Harness (`--managed-harness-workers N`) paired with MySQL 8 (PR #21277), plus optional `PULL_AGENT` `RuntimeProviderFactory` implementation for NAT/Windows/container workers.
+- **Delivered slices beyond the core pool design:**
+  - **S4 (WebShell UI):** Compute-node management card mounted in Daemon Status (list, register, probe, drain/enable, remove, and workspace-pool query/bind/unbind/select) plus workspace-registration refresh and availability states; unified Add Workspace dialog support for remote nodes and session node badges remain follow-up work.
+  - **S5 (Control-Plane Scaling):** Multi-instance local Hosted Harness (`--managed-harness-workers N`) with independent restart windows.
+- **Remaining follow-up work:**
+  - MySQL 8 bootstrap (PR #21277) and optional `PULL_AGENT` `RuntimeProviderFactory` implementation for NAT/Windows/container workers.

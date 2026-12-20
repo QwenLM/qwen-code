@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.alibaba.qwen.code.runtimebroker.spi.SshConnections;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeNode;
@@ -212,12 +213,31 @@ class SshSessionWorktreeTest {
                 "worktree-source", "worktree-prepare", "worktree-cleanup-blocker", "worktree-cleanup");
     }
 
+    @Test
+    void bootstrapWorktreeProtocolFieldsCannotBeOverriddenByPayload() {
+        var binding = new ContextBinding(TENANT, WORKSPACE_ID, 1, STORAGE_ID, ".", "cfg", 1);
+        sshService.bootstrapWorktree(binding, "worktree-verify", Map.of(
+                "operation", "evil",
+                "nodeId", "other",
+                "protocolVersion", 99,
+                "identity", "override",
+                "marker", "override"));
+        assertThat(connections.lastRequest)
+                .containsEntry("operation", "worktree-verify")
+                .containsEntry("nodeId", "build-01")
+                .containsEntry("protocolVersion", 1);
+        assertThat(connections.lastRequest.get("identity")).isNotEqualTo("override");
+        assertThat(connections.lastRequest.get("marker")).isNotEqualTo("override");
+    }
+
     private static final class FakeSshConnections implements SshConnections {
         final List<String> operations = new ArrayList<>();
+        Map<String, Object> lastRequest;
         String cleanupBlocker;
 
         @Override
         public Map<String, Object> bootstrap(SshRuntimeNode node, Map<String, Object> request) {
+            lastRequest = request;
             String op = String.valueOf(request.get("operation"));
             operations.add(op);
             return switch (op) {
