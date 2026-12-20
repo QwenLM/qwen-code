@@ -54,6 +54,7 @@ import {
   getDefaultBaseUrlForProtocol,
   getDefaultModelIds,
   getScopedEnvContents,
+  hasSessionWriterFence,
   QwenOAuth2Event,
   qwenOAuth2Events,
   resolveBaseUrl,
@@ -493,6 +494,7 @@ import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
   getCurrentAcpModelId,
+  getModelConfigurationPurpose,
   parseAcpBaseModelId,
   sanitizeProviderBaseUrl,
 } from '../utils/acpModelUtils.js';
@@ -9553,6 +9555,7 @@ class QwenAgent implements Agent {
               model.thinkingStrength,
             );
         const providerModel: ServeWorkspaceProviderModel = {
+          purpose: getModelConfigurationPurpose(model),
           modelId,
           baseModelId: parseAcpBaseModelId(effectiveModelId),
           name: model.label,
@@ -16724,6 +16727,8 @@ class QwenAgent implements Agent {
             );
             config.setBaseUrlOverrideLayers?.(reloadedLayers);
             if (config !== this.config) updateSubscriptionCatalog(config);
+            config.setFastModel?.(merged.fastModel);
+            config.setCompactionModel?.(merged.compactionModel);
             await config.setImageModel(merged.imageModel);
             configsRefreshed += 1;
           } catch {
@@ -16956,6 +16961,8 @@ class QwenAgent implements Agent {
                 `reload: setImageModel failed for session ${id}: ${err}`,
               );
             }
+            config.setFastModel?.(newMerged.fastModel);
+            config.setCompactionModel?.(newMerged.compactionModel);
 
             const reloadSwitch = resolveHotReloadModelSwitch(
               changed,
@@ -17779,7 +17786,19 @@ class QwenAgent implements Agent {
       ),
       experimental: {
         ...settings.merged.experimental,
-        sessionWriterLease: this.sessionWriterLeaseEnabledAtStartup,
+        // Older default recorders could leave a sealed deletion lease. Restore
+        // under the normal certified writer before loading a writable projection.
+        sessionWriterLease:
+          this.sessionWriterLeaseEnabledAtStartup ||
+          (resume === true &&
+            sessionId !== undefined &&
+            chatRecording !== false &&
+            !agentHostReadOnly &&
+            this.isTrustedManagedParent() &&
+            (await hasSessionWriterFence(
+              Storage.getRuntimeBaseDir(),
+              sessionId,
+            ))),
         ...(sessionSource?.sourceType === 'channel' || agentHostReadOnly
           ? { cron: false }
           : {}),
@@ -19035,6 +19054,8 @@ class QwenAgent implements Agent {
           settings.merged.providerProtocol ?? {},
         );
         baseUrlLayers.syncHostConfig(this, config, settings.merged);
+        config.setFastModel?.(settings.merged.fastModel);
+        config.setCompactionModel?.(settings.merged.compactionModel);
         await config.setImageModel(settings.merged.imageModel);
         if (options.deferWorkspaceActivation !== true) {
           const envReload = reloadWorkspaceEnvironment(

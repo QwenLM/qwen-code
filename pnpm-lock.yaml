@@ -2154,6 +2154,9 @@ importers:
       '@types/command-exists':
         specifier: ^1.2.3
         version: 1.2.3
+      '@types/yargs':
+        specifier: ^17.0.32
+        version: 17.0.33
       typescript:
         specifier: 5.8.3
         version: 5.8.3

@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -84,12 +85,23 @@ describe('assign-pr-owner: pure routing', () => {
       'acp-bridge': ['packages/acp-bridge/'],
       'browser-use': ['packages/browser-use/'],
       channels: ['packages/channels/'],
-      'cli-acp-integration': ['packages/cli/src/acp-integration/'],
-      'cli-serve': ['packages/cli/src/serve/'],
-      'cli-ui': ['packages/cli/src/ui/'],
+      'cli-acp-integration': [
+        'packages/cli/src/acp-integration/',
+        'packages/serve/src/support/acp-integration/',
+      ],
+      'cli-serve': [
+        'packages/cli/src/serve/',
+        'packages/serve/src/support/serve/',
+      ],
+      'cli-ui': ['packages/cli/src/ui/', 'packages/serve/src/support/ui/'],
       'cli-opentui': ['packages/cli/src/ui/opentui/'],
       'core-auth': ['packages/core/src/auth/', 'packages/cli/src/auth/'],
-      'core-config': ['packages/core/src/config/', 'packages/cli/src/config/'],
+      'core-config': [
+        'packages/core/src/config/',
+        'packages/cli/src/config/',
+        'packages/serve/src/support/config/',
+        'packages/settings/src/config/',
+      ],
       'core-core': ['packages/core/src/core/'],
       'core-extensions': ['packages/core/src/extension/'],
       'core-hooks': ['packages/core/src/hooks/'],
@@ -142,6 +154,31 @@ describe('assign-pr-owner: pure routing', () => {
       new Set(Object.keys(probes)),
       new Set(mapped.map((area) => area.name)),
     );
+  });
+
+  it('keeps the owners of CLI directories moved to the serve and settings packages', () => {
+    // #19476 moves CLI modules to packages/serve/src/support/<dir> and
+    // packages/settings/src/<dir>; a moved directory must stay with the area
+    // of the CLI directory it came from.
+    for (const area of policy.areas) {
+      for (const prefix of area.paths ?? []) {
+        const dir = /^packages\/cli\/src\/(.+\/)$/.exec(prefix)?.[1];
+        if (!dir) continue;
+        for (const moved of [
+          `packages/serve/src/support/${dir}`,
+          `packages/settings/src/${dir}`,
+        ]) {
+          if (!existsSync(join(repoRoot, moved))) continue;
+          assert.equal(
+            matchedAreasByPath(policy, [
+              { path: `${moved}routing-probe.ts` },
+            ])[0]?.name,
+            area.name,
+            `${moved} does not route to ${area.name}`,
+          );
+        }
+      }
+    }
   });
 
   it('never matches outside the mapped prefixes', () => {
