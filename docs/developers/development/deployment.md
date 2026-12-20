@@ -124,7 +124,7 @@ The variable decides only what a new release builds. The workflow that mirrors a
 
 **Bun AOT preview flavor (opt-in)**
 
-The Bun AOT preview is a separate opt-in evaluation channel (`qwen-code-<target>-bun-aot-preview.tar.gz`); no release workflow builds these archives yet, and the flavor never replaces the default npm package, classic Node.js standalone archives, or OpenTUI preview builds. Install an archive side-by-side with `scripts/installation/install-bun-aot-preview.sh` (defaults to `~/.qwen-aot-preview` without editing `PATH` or shell profiles).
+The Bun AOT preview is a separate opt-in evaluation channel (`qwen-code-<target>-bun-aot-preview.tar.gz`). Maintainers publish Linux x64 archives through the manual `.github/workflows/bun-aot-preview-release.yml` workflow (which defaults to `dry_run: true` and `draft: true`, and publishes isolated `bun-aot-preview-v<version>` GitHub prereleases with `--latest=false`), so the flavor never triggers or replaces the default npm package, classic Node.js standalone archives, OpenTUI preview builds, or Aliyun OSS mirroring. Install an archive side-by-side with `scripts/installation/install-bun-aot-preview.sh` (defaults to `~/.qwen-aot-preview` without editing `PATH` or shell profiles).
 
 - **Supported platforms & limitations**: Linux x64 (glibc required; musl/non-glibc is rejected) is the primary preview target; macOS arm64 is for local qualification until signing and notarization are qualified; Windows remains on Node.js until Bun PTY support is enabled. Enforced ACP V8 heap limits require the Node.js CLI.
 
@@ -132,7 +132,7 @@ The Bun AOT preview is a separate opt-in evaluation channel (`qwen-code-<target>
 
 AOT installs skip automatic npm update discovery. Use the same tool to update and roll back a preview. The two tools save separate backups, so switching tools can restore an older build or find no backup. Run only one operation at a time in the same directory.
 
-- **Installer** — Run `scripts/installation/install-bun-aot-preview.sh --archive <file> --sha256 <digest> --dir <dir>` again to upgrade. To restore `<dir>/qwen-code.previous`, run `scripts/installation/install-bun-aot-preview.sh --rollback --dir <dir>`.
+- **Installer** — Run `scripts/installation/install-bun-aot-preview.sh --tag <tag> --dir <dir>` (for example `--tag bun-aot-preview-v0.30.8`) or `--archive <file> --sha256 <digest> --dir <dir>` again to upgrade. To restore `<dir>/qwen-code.previous`, run `scripts/installation/install-bun-aot-preview.sh --rollback --dir <dir>`.
 - **CLI** — When a matching preview release is available, run `<dir>/qwen-code/bin/qwen update --target-version <version>`. To restore `<dir>/qwen-code.old`, launch `<dir>/qwen-code/bin/qwen` interactively and run `/doctor rollback`.
 
 To opt out, return to your existing `qwen` command. If you remove the preview, delete only its installation and backups. Remove the entire `<dir>` only if you dedicated it to the preview.

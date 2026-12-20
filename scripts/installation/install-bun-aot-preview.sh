@@ -6,7 +6,7 @@
 # and keep using your existing `qwen` command.
 #
 # Usage:
-#   install-bun-aot-preview.sh --tag v0.30.8-preview.0 [--target TARGET] [--dir DIR]
+#   install-bun-aot-preview.sh --tag bun-aot-preview-v0.30.8 [--target TARGET] [--dir DIR]
 #   install-bun-aot-preview.sh --archive FILE [--sha256 HEX] [--target TARGET] [--dir DIR]
 #   install-bun-aot-preview.sh --rollback [--dir DIR]
 
@@ -26,8 +26,8 @@ into a separate directory without modifying PATH, shell profiles, or your
 existing Node.js installation.
 
 Options:
-  --tag TAG        Release tag, e.g. v0.30.8-preview.0. Required unless
-                   --archive or --rollback.
+  --tag TAG        Release tag, e.g. bun-aot-preview-v0.30.8 or
+                   v0.30.8-preview.0. Required unless --archive or --rollback.
   --target TARGET  linux-x64 | darwin-arm64. Defaults to, and must match, the
                    current platform: the preview is activated and smoke-tested
                    here. Public preview targets Linux x64 glibc; macOS arm64 is
@@ -330,10 +330,44 @@ if [ -n "${expected_sha256}" ]; then
     [ "${#expected_sha256}" -eq 64 ] || fail "--sha256 must be a 64-character hex digest"
 fi
 
-case "${tag}" in
-    v[0-9A-Za-z.-]*) ;;
-    *) [ -n "${archive}" ] || fail "--tag must look like v0.30.8-preview.0 (required unless --archive)" ;;
-esac
+expected_version=""
+if [ -n "${tag}" ]; then
+    case "${tag}" in
+        *[!0-9A-Za-z.-]* | *..*)
+            fail "--tag must look like bun-aot-preview-v0.30.8 or v0.30.8-preview.0 (required unless --archive)"
+            ;;
+        bun-aot-preview-v[0-9]*)
+            expected_version="${tag#bun-aot-preview-v}"
+            case "${expected_version}" in
+                *-r)
+                    fail "--tag revision suffix must be a positive integer (e.g. -r2)"
+                    ;;
+                *-r0*)
+                    rev_part="${expected_version##*-r}"
+                    case "${rev_part}" in
+                        *[!0-9]*) ;;
+                        *) fail "--tag revision suffix must be a positive integer (e.g. -r2)" ;;
+                    esac
+                    ;;
+                *-r[1-9]*)
+                    rev_part="${expected_version##*-r}"
+                    case "${rev_part}" in
+                        *[!0-9]*) ;;
+                        *) expected_version="${expected_version%-r*}" ;;
+                    esac
+                    ;;
+            esac
+            ;;
+        v[0-9]*)
+            expected_version="${tag#v}"
+            ;;
+        *)
+            fail "--tag must look like bun-aot-preview-v0.30.8 or v0.30.8-preview.0 (required unless --archive)"
+            ;;
+    esac
+elif [ -z "${archive}" ]; then
+    fail "--tag must look like bun-aot-preview-v0.30.8 or v0.30.8-preview.0 (required unless --archive)"
+fi
 
 if [ -z "${target}" ]; then
     [ -n "${host_os_norm}" ] ||
@@ -356,10 +390,6 @@ if [ "${host_os}" = "Linux" ] && [ "${target}" = "linux-x64" ]; then
 fi
 
 archive_name="qwen-code-${target}-bun-aot-preview.tar.gz"
-expected_version=""
-if [ -n "${tag}" ]; then
-    expected_version="${tag#v}"
-fi
 
 fetch() {
     if command -v curl >/dev/null 2>&1; then

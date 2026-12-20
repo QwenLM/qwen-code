@@ -880,3 +880,98 @@ if [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi
     });
   },
 );
+
+describe.skipIf(!supportsHostTarget)(
+  'install-bun-aot-preview.sh isolated bun-aot-preview-v* tags',
+  () => {
+    it('accepts bun-aot-preview-v<version> and -r<N> tags, verifies manifest version, and rejects malformed tags', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-tag-dir');
+      const fixtureDir = path.join(root, 'release-fixtures');
+      mkdirSync(fixtureDir, { recursive: true });
+
+      const archive = buildArchive(root, 'isolated-tag', {
+        version: '0.30.8',
+      });
+      const archiveName = `qwen-code-${hostTarget}-bun-aot-preview.tar.gz`;
+      const archiveSha = hash(readFileSync(archive));
+      const servedArchive = path.join(fixtureDir, archiveName);
+      writeFileSync(servedArchive, readFileSync(archive));
+      put(
+        path.join(fixtureDir, 'SHA256SUMS'),
+        `${archiveSha}  ${archiveName}\n`,
+      );
+
+      const fakeBin = path.join(root, 'fake-curl-bin');
+      put(
+        path.join(fakeBin, 'curl'),
+        `#!/usr/bin/env sh
+set -eu
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    --connect-timeout|--max-time) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+file=$(basename "$url")
+cp '${fixtureDir}'/"$file" "$out"
+`,
+        true,
+      );
+      const envWithFakeCurl = {
+        HOME: home,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+      };
+
+      // Isolated tag without revision suffix
+      const res1 = runInstaller(
+        ['--tag', 'bun-aot-preview-v0.30.8', '--dir', installDir],
+        envWithFakeCurl,
+      );
+      expect(res1.status, res1.stderr).toBe(0);
+      expect(
+        execFileSync(
+          path.join(installDir, 'qwen-code/bin/qwen'),
+          ['--version'],
+          { encoding: 'utf8' },
+        ).trim(),
+      ).toBe('0.30.8');
+
+      // Isolated tag with positive integer revision suffix (-r2 -> expects 0.30.8)
+      const res2 = runInstaller(
+        ['--tag', 'bun-aot-preview-v0.30.8-r2', '--dir', installDir],
+        envWithFakeCurl,
+      );
+      expect(res2.status, res2.stderr).toBe(0);
+
+      // Version mismatch must fail closed
+      const mismatch = runInstaller(
+        ['--tag', 'bun-aot-preview-v0.30.9-r2', '--dir', installDir],
+        envWithFakeCurl,
+      );
+      expect(mismatch.status).not.toBe(0);
+      expect(mismatch.stderr).toContain('archive version mismatch');
+
+      // Malformed tags and invalid revisions must fail before download
+      for (const badTag of [
+        'bun-aot-preview-v',
+        'bun-aot-preview-v0.30.8-r0',
+        'bun-aot-preview-v0.30.8-r01',
+        'bun-aot-preview-v0.30.8-r',
+        'v0.30.8/../evil',
+        '0.30.8',
+      ]) {
+        const bad = runInstaller(
+          ['--tag', badTag, '--dir', installDir],
+          envWithFakeCurl,
+        );
+        expect(bad.status, `expected ${badTag} to fail`).not.toBe(0);
+      }
+    });
+  },
+);
