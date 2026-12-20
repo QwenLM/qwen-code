@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runStatus } from './lifecycle.js';
 import type { CiGuardProvider } from './provider.js';
 import {
   runCiLog,
@@ -187,11 +188,7 @@ describe('autofix-ci probe funnel', () => {
         tipSha,
         runs: [ciRun({ id: 77, headSha: tipSha })],
       });
-      const res = await probe(provider, {
-        cwd: linkedDir,
-        branch: 'release',
-        workspaceScoped: true,
-      });
+      const res = await probe(provider, { cwd: linkedDir, branch: 'release' });
       expect(res.branch).toBe('release');
       expect(
         readCiState(autofixCiPaths(linkedDir, 'release').statePath),
@@ -199,6 +196,8 @@ describe('autofix-ci probe funnel', () => {
       expect(
         readCiState(autofixCiPaths(repoDir, 'release').statePath),
       ).toBeNull();
+      const status = await runStatus({ cwd: linkedDir, branch: 'release' });
+      expect(status.stateExists).toBe(true);
     } finally {
       rmSync(linkedDir, { recursive: true, force: true });
     }

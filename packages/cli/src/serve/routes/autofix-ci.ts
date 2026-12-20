@@ -29,10 +29,12 @@ import {
 import { runStatus } from '../../commands/autofix-ci/lifecycle.js';
 import { AutofixCiRefusal } from '../../commands/autofix-ci/refusal.js';
 import { isSafeCustomRegex } from '../../commands/autofix-ci/signature.js';
+import { updateJsoncContent } from '@qwen-code/settings/utils/jsonc-editor.js';
 import {
   isValidGitRefName,
   isValidRemoteName,
   loadCiGuardConfig,
+  parseSettingsJsonObject,
   resolveWorkspaceRoot,
 } from '../../commands/autofix-ci/state.js';
 import { CI_GUARD_LIMITS } from '../../commands/autofix-ci/types.js';
@@ -193,7 +195,6 @@ export async function readAutofixCiStatus(
     const result = await runStatus({
       cwd: workspaceRoot,
       branch: branchOverride,
-      workspaceScoped: true,
     });
     assertGenerationOpen?.();
     return {
@@ -283,7 +284,7 @@ function persistWorkspaceCiGuardPatch(
     }
   }
   const settingsPath = join(qwenDir, 'settings.json');
-  let existingObj: Record<string, unknown> = {};
+  let existingRaw: string | null = null;
   let statExists = false;
   try {
     const lst = lstatSync(settingsPath);
@@ -322,14 +323,14 @@ function persistWorkspaceCiGuardPatch(
           'Existing .qwen/settings.json is not a readable regular file.',
         );
       }
-      const parsed = JSON.parse(readFileSync(fd, 'utf8')) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      const raw = readFileSync(fd, 'utf8');
+      if (!parseSettingsJsonObject(raw)) {
         throw new AutofixCiRefusal(
           'settings_unreadable',
           'Existing .qwen/settings.json must be a JSON object; refusing to overwrite.',
         );
       }
-      existingObj = { ...(parsed as Record<string, unknown>) };
+      existingRaw = raw;
     } catch (err) {
       if (err instanceof AutofixCiRefusal) throw err;
       throw new AutofixCiRefusal(
@@ -341,6 +342,7 @@ function persistWorkspaceCiGuardPatch(
     }
   }
 
+  const existingObj = existingRaw ? parseSettingsJsonObject(existingRaw)! : {};
   const existingCiGuard =
     existingObj['ciGuard'] &&
     typeof existingObj['ciGuard'] === 'object' &&
@@ -355,13 +357,11 @@ function persistWorkspaceCiGuardPatch(
       existingCiGuard[key] = value;
     }
   }
-  existingObj['ciGuard'] = existingCiGuard;
   mkdirSync(dirname(settingsPath), { recursive: true });
-  atomicWriteFileSync(
-    settingsPath,
-    `${JSON.stringify(existingObj, null, 2)}\n`,
-    { noFollow: true },
-  );
+  const updated = existingRaw
+    ? updateJsoncContent(existingRaw, { ciGuard: existingCiGuard })
+    : `${JSON.stringify({ ciGuard: existingCiGuard }, null, 2)}\n`;
+  atomicWriteFileSync(settingsPath, updated, { noFollow: true });
 }
 
 async function handleGetStatus(
@@ -426,7 +426,6 @@ async function handlePostProbe(
       branch: parsed.data.branch,
       applyRerun: parsed.data.applyRerun,
       force: parsed.data.force,
-      workspaceScoped: true,
     });
     assertGenerationOpen?.();
     const status = await readAutofixCiStatus(

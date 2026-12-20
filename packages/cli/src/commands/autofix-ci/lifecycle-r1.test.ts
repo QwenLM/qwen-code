@@ -6,6 +6,7 @@
 
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -482,8 +483,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
   });
 
   it('accepts a genuine single-commit git revert under strategy revert', async () => {
-    const provider = makeProvider(repo.brokenSha);
-    const prepared = await prepare(repo, provider);
+    const prepared = await prepare(repo, makeProvider(repo.brokenSha));
     gitIn(prepared.worktreePath, 'revert', '--no-edit', repo.brokenSha);
     const { createDraftPr, publish } = draftSetup(98);
     const published = await publish({ strategy: 'revert' });
@@ -536,6 +536,49 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     await expect(publish()).rejects.toMatchObject({
       code: 'already_green',
       next: 'reconcile',
+    });
+    expect(createDraftPr).not.toHaveBeenCalled();
+  });
+
+  it('accepts a genuine revert of a commit that added a file', async () => {
+    writeFileSync(join(repo.cloneDir, 'extra.js'), 'export const x = 1;\n');
+    gitIn(repo.cloneDir, 'add', 'extra.js');
+    gitIn(repo.cloneDir, 'commit', '-m', 'add extra');
+    const addedSha = gitIn(repo.cloneDir, 'rev-parse', 'HEAD');
+    const provider = makeProvider(addedSha);
+    const prepared = await prepare(repo, provider);
+    gitIn(prepared.worktreePath, 'revert', '--no-edit', addedSha);
+    const published = await publishFix(repo, provider, {
+      strategy: 'revert',
+    });
+    expect(published.published).toBe(true);
+  });
+
+  it('rechecks the branch tip after verification before pushing', async () => {
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    const marker = join(repo.root, 'verified-flag');
+    const newTip = 'abcdef1234567890abcdef1234567890abcdef12';
+    const { publish } = draftSetup(103, {
+      getBranchTipSha: async () =>
+        existsSync(marker) ? newTip : repo.brokenSha,
+    });
+    const verifyCommand = `node -e 'require("fs").writeFileSync(${JSON.stringify(marker)},"1")'`;
+    await expect(publish({ verifyCommand })).rejects.toMatchObject({
+      code: 'superseded',
+      next: 'retry',
+    });
+  });
+
+  it('rejects a revert candidate that leaves a file mode change in place', async () => {
+    const prepared = await prepare(repo, makeProvider(repo.brokenSha));
+    gitIn(prepared.worktreePath, 'revert', '--no-edit', repo.brokenSha);
+    chmodSync(join(prepared.worktreePath, 'calc.js'), 0o755);
+    gitIn(prepared.worktreePath, 'add', 'calc.js');
+    gitIn(prepared.worktreePath, 'commit', '--amend', '--no-edit');
+    const { createDraftPr, publish } = draftSetup(104);
+    await expect(publish({ strategy: 'revert' })).rejects.toMatchObject({
+      code: 'invalid_revert',
+      next: 'triage_only',
     });
     expect(createDraftPr).not.toHaveBeenCalled();
   });

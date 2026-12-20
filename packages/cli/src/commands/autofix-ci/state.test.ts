@@ -74,9 +74,34 @@ describe('ciGuard settings loading', () => {
     expect(cfg.pollIntervalMinutes).toBe(40);
     expect(cfg.infraFailurePatterns).toEqual(['TRANSIENT_ERR_503']);
   });
+
+  it('ignores workspace ciGuard for untrusted folders under folder trust', () => {
+    const home = makeDir('autofix-ci-trust-home-');
+    const repo = makeDir('autofix-ci-trust-repo-');
+    const qwen = join(home, '.qwen');
+    mkdirSync(qwen, { recursive: true });
+    const trustedFolders = join(qwen, 'trustedFolders.json');
+    writeFileSync(trustedFolders, '{}');
+    const user = { security: { folderTrust: { enabled: true } } };
+    writeFileSync(join(qwen, 'settings.json'), JSON.stringify(user));
+    mkdirSync(join(repo, '.qwen'), { recursive: true });
+    const guard = { ciGuard: { enabled: true } };
+    writeFileSync(join(repo, '.qwen', 'settings.json'), JSON.stringify(guard));
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('QWEN_HOME', qwen);
+    vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', trustedFolders);
+    expect(loadCiGuardConfig(repo).enabled).toBe(false);
+  });
 });
 
 describe('ciGuard state writes & locks', () => {
+  it('refuses paths below a symlinked .qwen/tmp ancestor', () => {
+    const repo = makeDir('autofix-ci-ancestor-');
+    mkdirSync(join(repo, '.qwen'), { recursive: true });
+    symlinkSync(makeDir('autofix-ci-outside-'), join(repo, '.qwen', 'tmp'));
+    expect(() => autofixCiPaths(repo, 'main')).toThrow(/symlinked/);
+  });
+
   it('refuses to write state through a symlink and leaves the victim untouched', () => {
     const repo = makeDir('autofix-ci-state-');
     const paths = autofixCiPaths(repo, 'main');

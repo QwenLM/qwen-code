@@ -99,6 +99,9 @@ describe('autofix_ci on-demand tool activation', () => {
         .some((entry) => entry.name === ToolNames.AUTOFIX_CI),
     ).toBe(true);
     expect(JSON.stringify(setTools.mock.lastCall?.[0])).toBe(before);
+    const calls = setTools.mock.calls.length;
+    await config.enableAutofixCiTool('/autofix-ci tick');
+    expect(setTools).toHaveBeenCalledTimes(calls);
 
     const tool = registry.getTool(ToolNames.AUTOFIX_CI)!;
     expect((tool as unknown as { shouldDefer: boolean }).shouldDefer).toBe(

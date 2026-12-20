@@ -48,7 +48,7 @@ Web Shell (S5)   AutofixPrWatchesDialog (compact Main CI Guard section)
                      │  (only mounted when daemon advertises `autofix_ci_guard`)
 Daemon (S4)      GET /autofix-ci/status, POST /autofix-ci/probe, PUT /autofix-ci/config
                  (plus /workspaces/:workspace/autofix-ci/* workspace-qualified routes)
-                 Shares AutofixConcurrencyGate with PR autofix rounds
+                 Each branch state file is guarded by its own file lock
                      │
 Core & Skill     Tool `autofix_ci` (loaded only when bundled `/autofix-ci` activates)
 (S3)             Bundled skill `/autofix-ci` (runtime-gated by session activation, so cron ticks can load it)
@@ -120,7 +120,7 @@ Defined in `packages/settings/src/config/ci-guard-schema.ts` and mounted under `
 | `ciGuard.pushRemote`             | `string`   | `'auto'`                   | `'auto' \| 'origin' \| 'fork' \| <remoteName>`           |
 | `ciGuard.closeStaleDraftOnGreen` | `boolean`  | `true`                     | Auto-close unmerged draft fix PR once branch turns green |
 
-Security note: `ciGuard.protectedPaths`, `ciGuard.maxChangedFiles`, `ciGuard.maxNetLines`, and `ciGuard.maxOpenFixPrs` follow safe clamping in code so untrusted workspace config cannot silently weaken core guardrails beyond safe bounds.
+Security note: `ciGuard.protectedPaths`, `ciGuard.maxChangedFiles`, `ciGuard.maxNetLines`, and `ciGuard.maxOpenFixPrs` follow safe clamping in code. When folder trust is enabled, a workspace `ciGuard` block from an untrusted folder is ignored; state, lock, log, brief, and worktree writes refuse symlinked `.qwen`/`.qwen/tmp` ancestors and symlinked target files.
 
 ### 4.4 Core Tool & Bundled Skill (S3)
 
@@ -128,7 +128,7 @@ Security note: `ciGuard.protectedPaths`, `ciGuard.maxChangedFiles`, `ciGuard.max
   - Runs `qwen autofix-ci <command>` without a shell using typed parameters (`probe`, `ci-log`, `rerun`, `prepare`, `publish`, `reconcile`, `status`, `cleanup`).
   - Registered lazily only when the bundled `/autofix-ci` skill is activated (`config.enableAutofixCiTool()`), and denied in workspace-agent/plan subagent read-only policies (`ToolNames.AUTOFIX_CI: 'deny'`).
 - **Bundled Skill**: `packages/core/src/skills/bundled/autofix-ci/SKILL.md`.
-  - Sets `disable-model-invocation: true` so it consumes **0 characters** of `BUNDLED_LISTING_BUDGET` and cannot be invoked unsolicited by the model; users invoke `/autofix-ci [--once | --watch | --triage-only | status | stop]` explicitly and scheduled tasks invoke `/autofix-ci tick`.
+  - Stays model-invocable so scheduled ticks (plain prompts and `/autofix-ci tick`) can load its body, while `SkillManager` lists it only after session activation by a `/autofix-ci` prompt. `autofix_ci` is registered deferred, so the skill directs the model to discover it through `tool_search` when it is not listed. Users invoke `/autofix-ci [--once | --watch | --triage-only | status | stop]` explicitly.
 
 ### 4.5 Daemon Routes & Ownership (S4)
 
@@ -143,20 +143,20 @@ Advertised capability in `packages/sdk-typescript/src/daemon/capabilities.ts`: `
 | `POST /workspaces/:workspace/autofix-ci/probe` | Selected workspace runtime | Workspace-scoped on-demand probe (never falls back to primary runtime) |
 | `PUT /workspaces/:workspace/autofix-ci/config` | Selected workspace runtime | Workspace-scoped config update (never falls back to primary runtime)   |
 
-All workspace-scoped routes resolve strictly inside the requested runtime, check trust and draining fences, and return structured `403`/`404`/`409`/`503` errors without ever falling back to the primary runtime. Concurrent fix runs share `AutofixConcurrencyGate` with PR autofix rounds.
+All workspace-scoped routes resolve strictly inside the requested runtime, check trust and draining fences, and return structured `403`/`404`/`409`/`503` errors without ever falling back to the primary runtime. Config, state, and worktrees for a linked worktree live inside that worktree's own root.
 
 ### 4.6 Web Shell Integration (S5)
 
 - **Zero new top-level navigation items or persistent chrome bars.**
 - **`AutofixPrWatchesDialog`**: Adds a compact collapsible/inline `Main CI Guard` section (`packages/web-shell/client/components/autofixCi/MainCiGuardSection.tsx`) shown only when the daemon advertises `autofix_ci_guard`. Displays current branch health badge, enable toggle, mode summary, last check timestamp, open draft fix PR link (if any), and a `Check now` action.
-- **`EventInbox`**: Adds `EventInboxKind = 'main_ci_guard'` so actionable branch CI failures (`triage_only` diagnostics, newly created draft fix PRs, or guardrail refusals) surface in the existing inbox with one-click deep link to the draft PR or repair session.
+- **`EventInbox`**: Adds `EventInboxKind = 'main_ci_guard'` so failing branches and open Draft fix PRs surface in the existing inbox with links to the run and draft PR. Polling targets trusted non-`live` workspaces, uses workspace-qualified routes, and times out hung requests.
 - **Managed-host isolation**: All daemon-backed `autofixCi` hooks and UI are isolated from `managed-host` exports so the managed-host bundle remains 100% daemon-free.
 
 ## 5. Design Decisions and Rationale
 
-1. **Symmetric `/autofix-ci` sibling instead of overloading `/autofix-pr`**: A PR watch assumes a mutable PR head branch, review threads, and PR number. A branch CI guard has no PR until a fix is verified, must dedupe across remote PRs by failure signature, and must handle reverts and self-healing closeouts. Sharing low-level utilities (`worktree`, `ci-log`, `refusal`, `AutofixConcurrencyGate`) while keeping state machines separate keeps both implementations simple and auditable.
+1. **Symmetric `/autofix-ci` sibling instead of overloading `/autofix-pr`**: A PR watch assumes a mutable PR head branch, review threads, and PR number. A branch CI guard has no PR until a fix is verified, must dedupe across remote PRs by failure signature, and must handle reverts and self-healing closeouts. Sharing low-level utilities (`worktree`, `ci-log`, `refusal`) while keeping state machines separate keeps both implementations simple and auditable.
 2. **Draft PR + local reproduction by default**: Experience from real CI pipelines shows that non-reproducible flakes and infra glitches dominate red-build volume. Requiring `fail-before` reproduction before any edit and publishing Draft PRs eliminates nearly all low-value PR spam.
-3. **`disable-model-invocation: true` on `/autofix-ci` skill**: Protects the bundled skill listing character budget and prevents models from autonomously spinning up branch watchers during unrelated conversations.
+3. **Runtime-gated `/autofix-ci` skill listing**: The skill stays model-invocable so scheduled ticks load it, while `SkillManager` hides it until a `/autofix-ci` prompt activates the session; this prevents models from spinning up branch watchers during unrelated conversations.
 4. **HTML comment signature marker (`<!-- qwen-autofix-ci:v1 ... -->`)**: Works across every GitHub repository without requiring custom repository labels (which contributors without triage permissions cannot create).
 
 ## 6. Constraints and Risks
@@ -175,7 +175,7 @@ All workspace-scoped routes resolve strictly inside the requested runtime, check
   - S1: Settled/superseded filtering, infra classification + attempt-1 rerun gating, multi-ecosystem signature extraction & normalization, remote open-PR dedupe, refusal JSON contract.
   - S2: Detached worktree creation & gitfile safety, diff budget & protected-path & anti-skip-gaming rejection, pre-publish race re-check, Draft PR body marker formatting, `reconcile` self-healing closeout.
   - S3: `autofix_ci` tool parameter allowlist, skill activation/lazy registration, `bundled-skills.integration.test.ts` budget check, settings schema validation & locale coverage (`workspace-settings-i18n.test.ts`).
-  - S4: Daemon routes for legacy and workspace-qualified endpoints, fail-closed untrusted/draining/unknown workspace checks, shared `AutofixConcurrencyGate` contention, `integration-tests/cli/qwen-serve-routes.test.ts` capabilities list.
+  - S4: Daemon routes for legacy and workspace-qualified endpoints, fail-closed untrusted/draining/unknown workspace checks, per-branch state lock contention, `integration-tests/cli/qwen-serve-routes.test.ts` capabilities list.
   - S5: Web Shell daemon workspace actions, `MainCiGuardSection` rendering/toggle/probe states, `EventInbox` `main_ci_guard` mapping & dedupe, `vite-config.test.ts` proxy coverage, `managed-host` daemon-free check.
 - **Real-environment local verification**: Run built CLI (`qwen autofix-ci`) against a local bare Git remote + mocked `gh` binary (zero external network side effects) exercising the full `probe -> prepare -> fail-before -> fix -> pass-after -> publish -> reconcile` lifecycle.
 - **Full gates**: `npm run build`, `npm run typecheck`, `npm run lint`, and targeted package vitest runs.

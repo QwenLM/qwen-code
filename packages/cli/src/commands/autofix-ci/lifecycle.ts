@@ -32,7 +32,7 @@ import {
   loadCiGuardConfig,
   parseGitHubRemoteUrl,
   readCiState,
-  resolveCloneRoot,
+  readCiStateForRepo,
   resolveGitHubRepo,
   resolveWorkspaceRoot,
   withCiGuardLock,
@@ -224,7 +224,7 @@ export async function runPrepare(options: {
 }): Promise<PrepareResult> {
   const provider = options.provider ?? new GitHubActionsCiProvider();
   const now = options.now ?? (() => Date.now());
-  const root = resolveCloneRoot(options.cwd);
+  const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -246,7 +246,11 @@ export async function runPrepare(options: {
   const paths = autofixCiPaths(root, branch);
 
   return withCiGuardLock(paths, async () => {
-    const state: AutofixCiState = readCiState(paths.statePath) ?? {
+    const state: AutofixCiState = readCiStateForRepo(
+      paths.statePath,
+      repoInfo,
+      branch,
+    ) ?? {
       version: 1,
       host: repoInfo.host,
       owner: repoInfo.owner,
@@ -385,7 +389,7 @@ export async function runPrepare(options: {
     );
 
     mkdirSync(dirname(paths.logPath), { recursive: true });
-    atomicWriteFileSync(paths.logPath, `${combinedLog}\n`);
+    atomicWriteFileSync(paths.logPath, `${combinedLog}\n`, { noFollow: true });
     const brief = buildBriefMarkdown({
       owner: repoInfo.owner,
       repo: repoInfo.repo,
@@ -406,7 +410,7 @@ export async function runPrepare(options: {
       logPath: paths.logPath,
       worktreePath,
     });
-    atomicWriteFileSync(paths.briefPath, brief);
+    atomicWriteFileSync(paths.briefPath, brief, { noFollow: true });
 
     const preparedAt = new Date(now()).toISOString();
     state.activeWorktree = {
@@ -622,6 +626,17 @@ function blobIdAt(
   );
 }
 
+function fileModeAt(
+  worktreePath: string,
+  rev: string,
+  filePath: string,
+): string | null {
+  const out = gitOpt('-C', worktreePath, 'ls-tree', '-z', rev, '--', filePath);
+  const record = out?.split('\0')[0] ?? '';
+  const [mode, type] = record.split(' ');
+  return mode && type ? mode : null;
+}
+
 function changedPathsBetween(
   worktreePath: string,
   fromRev: string,
@@ -796,6 +811,16 @@ function validateRevertCandidate(
         reason: `file ${path} in the prepared base does not match the reverted commit`,
       };
     }
+    const headMode = fileModeAt(worktreePath, 'HEAD', path);
+    const preRevertMode = fileModeAt(worktreePath, revertedParent, path);
+    const baseMode = fileModeAt(worktreePath, baseSha, path);
+    const revertedMode = fileModeAt(worktreePath, revertedSha, path);
+    if (headMode !== preRevertMode || baseMode !== revertedMode) {
+      return {
+        ok: false,
+        reason: `reverted file ${path} mode does not match the pre-revert tree`,
+      };
+    }
   }
   return { ok: true, revertedSha };
 }
@@ -867,7 +892,7 @@ export async function runPublish(options: {
   }
   const provider = options.provider ?? new GitHubActionsCiProvider();
   const now = options.now ?? (() => Date.now());
-  const root = resolveCloneRoot(options.cwd);
+  const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -896,7 +921,7 @@ export async function runPublish(options: {
         'triage_only',
       );
     }
-    const state = readCiState(paths.statePath);
+    const state = readCiStateForRepo(paths.statePath, repoInfo, branch);
     const active = state?.activeWorktree;
     if (!state || !active) {
       throw new AutofixCiRefusal(
@@ -1001,79 +1026,81 @@ export async function runPublish(options: {
       );
     }
 
-    // Pre-publish race re-check against remote branch & open PRs.
-    const [tipSha, recentRuns, openPrs] = await Promise.all([
-      provider.getBranchTipSha({
-        host: repoInfo.host,
-        owner: repoInfo.owner,
-        repo: repoInfo.repo,
-        branch,
-      }),
-      provider.listBranchRuns({
-        host: repoInfo.host,
-        owner: repoInfo.owner,
-        repo: repoInfo.repo,
-        branch,
-        perPage: 30,
-      }),
-      provider.listOpenPrs({
-        host: repoInfo.host,
-        owner: repoInfo.owner,
-        repo: repoInfo.repo,
-        baseBranch: branch,
-      }),
-    ]);
+    const assertPublishRace = async (): Promise<void> => {
+      // Pre-publish race re-check against remote branch & open PRs.
+      const [tipSha, recentRuns, openPrs] = await Promise.all([
+        provider.getBranchTipSha({
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          branch,
+        }),
+        provider.listBranchRuns({
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          branch,
+          perPage: 30,
+        }),
+        provider.listOpenPrs({
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          baseBranch: branch,
+        }),
+      ]);
 
-    const tipWorkflowRun = findNewestTipRunForWorkflow(
-      recentRuns,
-      tipSha,
-      active.workflowName,
-    );
-    if (isSettledGreenRun(tipWorkflowRun)) {
-      throw new AutofixCiRefusal(
-        'already_green',
-        `Workflow "${active.workflowName}" already recovered on ${branch} tip ${tipSha.slice(0, 12)}; aborting publish.`,
+      const tipWorkflowRun = findNewestTipRunForWorkflow(
+        recentRuns,
+        tipSha,
+        active.workflowName,
       );
-    }
-    if (tipSha !== active.baseSha) {
-      const tipDetail = tipWorkflowRun
-        ? tipWorkflowRun.status === 'completed'
-          ? `conclusion ${tipWorkflowRun.conclusion ?? 'unknown'}`
-          : tipWorkflowRun.status
-        : 'no run on the new tip';
-      throw new AutofixCiRefusal(
-        'superseded',
-        `Branch ${branch} tip moved from prepared base ${active.baseSha.slice(0, 12)} to ${tipSha.slice(0, 12)} (workflow "${active.workflowName}": ${tipDetail}); run a fresh probe/prepare against the current tip before publishing.`,
-        'retry',
-      );
-    }
-    if (tipWorkflowRun && tipWorkflowRun.status !== 'completed') {
-      throw new AutofixCiRefusal(
-        'superseded',
-        `Workflow "${active.workflowName}" is still ${tipWorkflowRun.status} on ${branch} tip ${tipSha.slice(0, 12)}; waiting for a settled failure before publishing.`,
-        'retry',
-      );
-    }
+      if (isSettledGreenRun(tipWorkflowRun)) {
+        throw new AutofixCiRefusal(
+          'already_green',
+          `Workflow "${active.workflowName}" already recovered on ${branch} tip ${tipSha.slice(0, 12)}; aborting publish.`,
+        );
+      }
+      if (tipSha !== active.baseSha) {
+        const tipDetail = tipWorkflowRun
+          ? tipWorkflowRun.status === 'completed'
+            ? `conclusion ${tipWorkflowRun.conclusion ?? 'unknown'}`
+            : tipWorkflowRun.status
+          : 'no run on the new tip';
+        throw new AutofixCiRefusal(
+          'superseded',
+          `Branch ${branch} tip moved from prepared base ${active.baseSha.slice(0, 12)} to ${tipSha.slice(0, 12)} (workflow "${active.workflowName}": ${tipDetail}); run a fresh probe/prepare against the current tip before publishing.`,
+          'retry',
+        );
+      }
+      if (tipWorkflowRun && tipWorkflowRun.status !== 'completed') {
+        throw new AutofixCiRefusal(
+          'superseded',
+          `Workflow "${active.workflowName}" is still ${tipWorkflowRun.status} on ${branch} tip ${tipSha.slice(0, 12)}; waiting for a settled failure before publishing.`,
+          'retry',
+        );
+      }
 
-    const managedOpenPrs = openPrs.filter(
-      (pr) => pr.baseRefName === branch && isAutofixCiPr(pr),
-    );
-    const existingDup = managedOpenPrs.find((pr) =>
-      prMatchesSignature(pr, active.sig12),
-    );
-    if (existingDup) {
-      throw new AutofixCiRefusal(
-        'duplicate_remote_pr',
-        `Open autofix-ci PR #${existingDup.number} (${existingDup.url}) already addresses signature ${active.sig12}.`,
+      const managedOpenPrs = openPrs.filter(
+        (pr) => pr.baseRefName === branch && isAutofixCiPr(pr),
       );
-    }
-    if (managedOpenPrs.length >= config.maxOpenFixPrs) {
-      throw new AutofixCiRefusal(
-        'max_open_prs_reached',
-        `${managedOpenPrs.length} open autofix-ci PR(s) already exist for ${branch} (limit ${config.maxOpenFixPrs}).`,
+      const existingDup = managedOpenPrs.find((pr) =>
+        prMatchesSignature(pr, active.sig12),
       );
-    }
-
+      if (existingDup) {
+        throw new AutofixCiRefusal(
+          'duplicate_remote_pr',
+          `Open autofix-ci PR #${existingDup.number} (${existingDup.url}) already addresses signature ${active.sig12}.`,
+        );
+      }
+      if (managedOpenPrs.length >= config.maxOpenFixPrs) {
+        throw new AutofixCiRefusal(
+          'max_open_prs_reached',
+          `${managedOpenPrs.length} open autofix-ci PR(s) already exist for ${branch} (limit ${config.maxOpenFixPrs}).`,
+        );
+      }
+    };
+    await assertPublishRace();
     const headBeforeVerification = gitOpt(
       '-C',
       safeWorktreePath,
@@ -1186,6 +1213,7 @@ export async function runPublish(options: {
     } finally {
       removeWorktreeSafely(root, verificationWorktreePath);
     }
+    await assertPublishRace();
     const verification = {
       baseSha: active.baseSha,
       headSha: candidateHead,
@@ -1313,7 +1341,7 @@ export async function runReconcile(options: {
   provider?: CiGuardProvider;
 }): Promise<ReconcileResult> {
   const provider = options.provider ?? new GitHubActionsCiProvider();
-  const root = resolveCloneRoot(options.cwd);
+  const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -1361,7 +1389,7 @@ export async function runReconcile(options: {
 
     const closedPrs: ReconcileResult['closedPrs'] = [];
     const skippedPrs: ReconcileResult['skippedPrs'] = [];
-    const state = readCiState(paths.statePath);
+    const state = readCiStateForRepo(paths.statePath, repoInfo, branch);
     const persistedOpenFixPrs = state?.openFixPrs ?? [];
 
     for (const pr of openPrs) {
@@ -1430,11 +1458,8 @@ export async function runStatus(options: {
   host?: string;
   branch?: string;
   configOverrides?: Partial<CiGuardConfig>;
-  workspaceScoped?: boolean;
 }): Promise<CiGuardStatusResult> {
-  const root = options.workspaceScoped
-    ? resolveWorkspaceRoot(options.cwd)
-    : resolveCloneRoot(options.cwd);
+  const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -1454,7 +1479,7 @@ export async function runStatus(options: {
   }
   const branch = assertValidGitRefName(rawBranch);
   const paths = autofixCiPaths(root, branch);
-  const state = readCiState(paths.statePath);
+  const state = readCiStateForRepo(paths.statePath, repoInfo, branch);
   const lastProbe = state?.lastProbe ?? null;
   let health: CiGuardStatusResult['health'] = 'unknown';
   if (state?.activeWorktree && existsSync(state.activeWorktree.path)) {
@@ -1493,11 +1518,12 @@ export async function runCleanup(options: {
   branch?: string;
   all?: boolean;
 }): Promise<{ cleaned: boolean; branch: string; removedWorktree: boolean }> {
-  const root = resolveCloneRoot(options.cwd);
+  const root = resolveWorkspaceRoot(options.cwd);
   const config = loadCiGuardConfig(root);
   let defaultLocalBranch: string | null = null;
+  let repoInfo: ReturnType<typeof resolveGitHubRepo> | null = null;
   try {
-    const repoInfo = resolveGitHubRepo(root, {
+    repoInfo = resolveGitHubRepo(root, {
       repo: options.repo,
       host: options.host,
     });
@@ -1514,7 +1540,9 @@ export async function runCleanup(options: {
   const paths = autofixCiPaths(root, branch);
 
   return withCiGuardLock(paths, () => {
-    const state = readCiState(paths.statePath);
+    const state = repoInfo
+      ? readCiStateForRepo(paths.statePath, repoInfo, branch)
+      : readCiState(paths.statePath);
     let removedWorktree = false;
     const candidatePaths = new Set<string>();
     if (state?.activeWorktree?.path) {

@@ -24,8 +24,7 @@ import {
   autofixCiPaths,
   detectLocalDefaultBranch,
   loadCiGuardConfig,
-  readCiState,
-  resolveCloneRoot,
+  readCiStateForRepo,
   resolveGitHubRepo,
   resolveWorkspaceRoot,
   withCiGuardLock,
@@ -57,8 +56,6 @@ export interface ProbeOptions {
   force?: boolean;
   respectPollInterval?: boolean;
   provider?: CiGuardProvider;
-  /** Resolve paths/config/state strictly from the selected workspace root. */
-  workspaceScoped?: boolean;
 }
 
 export function matchesWorkflowFilter(
@@ -341,9 +338,7 @@ export async function runProbe(
 ): Promise<ProbeResult> {
   const provider = options.provider ?? new GitHubActionsCiProvider();
   const now = () => Date.now();
-  const root = options.workspaceScoped
-    ? resolveWorkspaceRoot(options.cwd)
-    : resolveCloneRoot(options.cwd);
+  const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -360,7 +355,11 @@ export async function runProbe(
 
   return withCiGuardLock(paths, async () => {
     const checkedAt = new Date(now()).toISOString();
-    const existingState: AutofixCiState = readCiState(paths.statePath) ?? {
+    const existingState: AutofixCiState = readCiStateForRepo(
+      paths.statePath,
+      repoInfo,
+      branch,
+    ) ?? {
       version: 1,
       host: repoInfo.host,
       owner: repoInfo.owner,
@@ -795,7 +794,7 @@ export async function runCiLog(options: {
   provider?: CiGuardProvider;
 }): Promise<{ runId: number; logPath: string; jobs: number; sig12: string }> {
   const provider = options.provider ?? new GitHubActionsCiProvider();
-  const root = resolveCloneRoot(options.cwd);
+  const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -837,7 +836,7 @@ export async function runCiLog(options: {
     maxLines,
   });
   mkdirSync(dirname(paths.logPath), { recursive: true });
-  atomicWriteFileSync(paths.logPath, `${combinedLog}\n`);
+  atomicWriteFileSync(paths.logPath, `${combinedLog}\n`, { noFollow: true });
   return {
     runId: options.runId,
     logPath: paths.logPath,
@@ -855,7 +854,7 @@ export async function runRerunCi(options: {
   provider?: CiGuardProvider;
 }): Promise<{ rerun: true; runId: number; branch: string }> {
   const provider = options.provider ?? new GitHubActionsCiProvider();
-  const root = resolveCloneRoot(options.cwd);
+  const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
@@ -876,7 +875,7 @@ export async function runRerunCi(options: {
   );
   const paths = autofixCiPaths(root, branch);
   return withCiGuardLock(paths, async () => {
-    const state = readCiState(paths.statePath);
+    const state = readCiStateForRepo(paths.statePath, repoInfo, branch);
     if (state?.rerunRunIds.includes(options.runId)) {
       throw new AutofixCiRefusal(
         'rerun_failed',

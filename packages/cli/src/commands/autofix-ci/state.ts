@@ -15,12 +15,12 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import stripJsonComments from 'strip-json-comments';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   HOSTNAME_RE,
@@ -28,6 +28,17 @@ import {
   normalizeGhHostForUrl,
 } from '../review/lib/gh.js';
 import { gitOpt } from '../review/lib/git.js';
+import {
+  getSystemDefaultsPath,
+  getSystemSettingsPath,
+} from '../../config/settings.js';
+import {
+  getTrustedFoldersPath,
+  loadTrustedFoldersFresh,
+  LoadedTrustedFolders,
+} from '@qwen-code/settings/config/trustedFolders.js';
+import { v1ToV2Migration } from '@qwen-code/settings/config/migration/versions/v1-to-v2.js';
+import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
 import { AutofixCiRefusal } from './refusal.js';
 import {
   CI_GUARD_LIMITS,
@@ -125,18 +136,12 @@ export function assertValidRemoteName(remote: string): string {
 }
 
 /**
- * Verifies a persisted worktree path stays strictly inside `<realRoot>/.qwen/tmp/`
- * with an `autofix-ci-` directory prefix and is not a symlink before any deletion.
+ * Refuses symlinked `.qwen` or `.qwen/tmp` ancestors so state, lock, log and
+ * worktree writes can never be redirected outside the repository root.
  */
-export function assertManagedWorktreePath(
-  root: string,
-  candidatePath: string,
-): string {
-  const realRoot = realpathSync.native(root);
+function assertSafeQwenTmpAncestors(realRoot: string): string {
   const qwenDir = resolve(realRoot, '.qwen');
   const expectedParent = resolve(qwenDir, 'tmp');
-  // Refuse symlinked `.qwen` or `.qwen/tmp` ancestor directories so cleanup
-  // can never be redirected outside the repository root.
   for (const ancestor of [qwenDir, expectedParent]) {
     try {
       const st = lstatSync(ancestor);
@@ -151,6 +156,19 @@ export function assertManagedWorktreePath(
       if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
     }
   }
+  return expectedParent;
+}
+
+/**
+ * Verifies a persisted worktree path stays strictly inside `<realRoot>/.qwen/tmp/`
+ * with an `autofix-ci-` directory prefix and is not a symlink before any deletion.
+ */
+export function assertManagedWorktreePath(
+  root: string,
+  candidatePath: string,
+): string {
+  const realRoot = realpathSync.native(root);
+  const expectedParent = assertSafeQwenTmpAncestors(realRoot);
   const resolvedCandidate = resolve(candidatePath);
   const requiredPrefix = `${expectedParent}${sep}autofix-ci-`;
   if (!resolvedCandidate.startsWith(requiredPrefix)) {
@@ -198,7 +216,7 @@ export function branchSlug(branch: string): string {
 
 export function autofixCiPaths(root: string, branch: string): AutofixCiPaths {
   const realRoot = realpathSync.native(root);
-  const tmpDir = join(realRoot, '.qwen', 'tmp');
+  const tmpDir = assertSafeQwenTmpAncestors(realRoot);
   const slug = branchSlug(branch);
   return {
     root: realRoot,
@@ -227,28 +245,6 @@ export function worktreePathForSignature(
  */
 export function resolveWorkspaceRoot(cwd?: string): string {
   const target = cwd ? resolve(cwd) : process.cwd();
-  const top = gitOpt('-C', target, 'rev-parse', '--show-toplevel');
-  if (top) return realpathSync.native(top);
-  throw new AutofixCiRefusal(
-    'not_git_repo',
-    `Directory is not inside a Git repository: ${target}`,
-  );
-}
-
-export function resolveCloneRoot(cwd?: string): string {
-  const target = cwd ? resolve(cwd) : process.cwd();
-  const common = gitOpt('-C', target, 'rev-parse', '--git-common-dir');
-  if (common) {
-    const commonAbs = resolve(target, common);
-    const parent = dirname(commonAbs);
-    try {
-      if (lstatSync(join(parent, '.git')).isDirectory()) {
-        return realpathSync.native(parent);
-      }
-    } catch {
-      // Bare or non-standard layout: fall through to --show-toplevel.
-    }
-  }
   const top = gitOpt('-C', target, 'rev-parse', '--show-toplevel');
   if (top) return realpathSync.native(top);
   throw new AutofixCiRefusal(
@@ -336,26 +332,106 @@ function expandQwenHome(raw: string | undefined): string {
   return resolve(trimmed);
 }
 
+export function parseSettingsJsonObject(
+  raw: string,
+): Record<string, unknown> | null {
+  try {
+    return parseJsoncObject(raw);
+  } catch {
+    return null;
+  }
+}
+
 function readSettingsCiGuardBlock(
   settingsPath: string,
 ): Record<string, unknown> | null {
   const raw = readRegularTextFile(settingsPath);
   if (raw === null) return null;
-  let parsed: unknown;
-  try {
-    const withoutBom = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-    parsed = JSON.parse(stripJsonComments(withoutBom)) as unknown;
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return null;
-  }
-  const block = (parsed as Record<string, unknown>)['ciGuard'];
+  const block = parseSettingsJsonObject(raw)?.['ciGuard'];
   if (!block || typeof block !== 'object' || Array.isArray(block)) {
     return null;
   }
   return block as Record<string, unknown>;
+}
+
+function readTrustLayerRaw(settingsPath: string): {
+  raw?: string;
+  missing?: true;
+  error?: true;
+} {
+  try {
+    const st = statSync(settingsPath);
+    if (!st.isFile() || st.size > 4 * 1024 * 1024) return { error: true };
+    return { raw: readFileSync(settingsPath, 'utf8') };
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'ENOENT'
+      ? { missing: true }
+      : { error: true };
+  }
+}
+
+function folderTrustLayer(
+  settingsPath: string,
+  scope: 'System' | 'User' | 'SystemDefaults',
+): { value?: boolean; error?: true } {
+  const read = readTrustLayerRaw(settingsPath);
+  if (read.error) return { error: true };
+  if (read.missing) return {};
+  const parsed = parseSettingsJsonObject(read.raw!);
+  if (!parsed) return { error: true };
+  const settings = v1ToV2Migration.shouldMigrate(parsed)
+    ? (v1ToV2Migration.migrate(parsed, scope).settings as Record<
+        string,
+        unknown
+      >)
+    : parsed;
+  if (!('security' in settings)) return {};
+  const security = settings['security'];
+  if (!security || typeof security !== 'object' || Array.isArray(security)) {
+    return { error: true };
+  }
+  if (!('folderTrust' in security)) return {};
+  const folderTrust = (security as Record<string, unknown>)['folderTrust'];
+  if (
+    !folderTrust ||
+    typeof folderTrust !== 'object' ||
+    Array.isArray(folderTrust)
+  ) {
+    return { error: true };
+  }
+  if (!('enabled' in folderTrust)) return {};
+  const enabled = (folderTrust as Record<string, unknown>)['enabled'];
+  return typeof enabled === 'boolean' ? { value: enabled } : { error: true };
+}
+
+function isWorkspaceCiGuardConfigTrusted(root: string): boolean {
+  try {
+    const userSettingsPath = join(
+      expandQwenHome(process.env['QWEN_HOME']),
+      'settings.json',
+    );
+    const system = folderTrustLayer(getSystemSettingsPath(), 'System');
+    const user = folderTrustLayer(userSettingsPath, 'User');
+    const defaults = folderTrustLayer(
+      getSystemDefaultsPath(),
+      'SystemDefaults',
+    );
+    if (system.error || user.error || defaults.error) return false;
+    const enabled = system.value ?? user.value ?? defaults.value ?? false;
+    if (!enabled) return true;
+    const folders = loadTrustedFoldersFresh();
+    if (folders.errors.length > 0) return false;
+    const trusted = new LoadedTrustedFolders(
+      {
+        path: getTrustedFoldersPath(),
+        config: { ...folders.user.config },
+      },
+      [],
+    );
+    return trusted.isPathTrusted(root) === true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -369,9 +445,12 @@ export function loadCiGuardConfig(
 ): CiGuardConfig {
   const qwenHome = expandQwenHome(process.env['QWEN_HOME']);
   const userBlock = readSettingsCiGuardBlock(join(qwenHome, 'settings.json'));
-  const workspaceBlock = readSettingsCiGuardBlock(
+  let workspaceBlock = readSettingsCiGuardBlock(
     join(root, '.qwen', 'settings.json'),
   );
+  if (workspaceBlock !== null && !isWorkspaceCiGuardConfigTrusted(root)) {
+    workspaceBlock = null;
+  }
 
   const merged: Record<string, unknown> = {
     ...(userBlock ?? {}),
@@ -530,6 +609,24 @@ export function readCiState(statePath: string): AutofixCiState | null {
       ? (obj['openFixPrs'] as AutofixCiState['openFixPrs'])
       : [],
   };
+}
+
+export function readCiStateForRepo(
+  statePath: string,
+  identity: Pick<ResolvedGitHubRepo, 'host' | 'owner' | 'repo'>,
+  branch: string,
+): AutofixCiState | null {
+  const state = readCiState(statePath);
+  if (
+    state &&
+    state.host === identity.host &&
+    state.owner === identity.owner &&
+    state.repo === identity.repo &&
+    state.branch === branch
+  ) {
+    return state;
+  }
+  return null;
 }
 
 export function writeCiState(statePath: string, state: AutofixCiState): void {

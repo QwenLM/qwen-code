@@ -516,9 +516,14 @@ export function EventInboxPanel({
     (connection.capabilities?.features?.includes('autofix_ci_guard') ??
       workspace.capabilities?.features?.includes('autofix_ci_guard')) === true;
   const ciGuardTargets = useMemo(() => {
-    if (visibleWorkspaces && visibleWorkspaces.length > 0) {
+    if (visibleWorkspaces !== undefined) {
       return visibleWorkspaces
-        .filter((entry) => (entry.primary || entry.trusted) && entry.cwd)
+        .filter(
+          (entry) =>
+            (entry.primary || entry.trusted) &&
+            entry.kind !== 'live' &&
+            entry.cwd,
+        )
         .map((entry) => ({
           id: entry.primary ? undefined : entry.id,
           cwd: entry.cwd,

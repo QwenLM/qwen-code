@@ -40,6 +40,8 @@ Parse `<skill-args>`:
 
 ## Round workflow
 
+Run each helper with the `autofix_ci` tool (find it with `tool_search` when it is not listed).
+
 1. **Probe**: call `autofix_ci(command:"probe", branch: <branch>)` (omit `branch` only when the user did not select one and `ciGuard.branch` is configured; the scheduled gate already ran `--apply-rerun`).
    - `healthy` / `waiting` / `superseded` / `deduped_*`: report one concise line and stop.
    - `rerun_infra`: if `rerunApplied` is false, call `autofix_ci(command:"rerun", run_id: <failure.runId>, branch: <branch>)` (rerun requires an explicit positive integer `run_id`); report the rerun run ID and stop.

@@ -17,6 +17,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express, { type RequestHandler } from 'express';
+import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   registerAutofixCiRoutes,
@@ -245,7 +246,6 @@ describe('autofix-ci daemon routes', () => {
       branch: 'main',
       applyRerun: true,
       force: undefined,
-      workspaceScoped: true,
     });
   });
 
@@ -348,7 +348,6 @@ describe('autofix-ci daemon routes', () => {
       branch: 'release',
       applyRerun: undefined,
       force: undefined,
-      workspaceScoped: true,
     });
   });
 
@@ -494,8 +493,21 @@ describe('autofix-ci daemon routes', () => {
 
     mkdirSync(join(primaryDir, '.qwen'), { recursive: true });
     const settingsPath = join(primaryDir, '.qwen', 'settings.json');
-    const brokenContent =
-      '{ // jsonc comment not valid strict json\n  "theme": "dark" }\n';
+    writeFileSync(
+      settingsPath,
+      '\uFEFF{ // jsonc comment\n  "theme": "dark" }\n',
+    );
+    const jsoncPut = await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', {
+      enabled: true,
+    });
+    expect(jsoncPut.status).toBe(200);
+    const savedJsonc = readFileSync(settingsPath, 'utf8');
+    expect(savedJsonc).toContain('// jsonc comment');
+    expect(parseJsoncObject(savedJsonc)).toMatchObject({
+      theme: 'dark',
+      ciGuard: { enabled: true },
+    });
+    const brokenContent = '{ "theme": ';
     writeFileSync(settingsPath, brokenContent);
     const malformedPut = await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', {
       enabled: true,

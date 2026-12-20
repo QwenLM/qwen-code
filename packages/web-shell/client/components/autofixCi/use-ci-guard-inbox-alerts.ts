@@ -52,6 +52,7 @@ function buildStatusUrl(baseUrl: string, workspaceId?: string): string {
 }
 
 export const CI_GUARD_ALERT_REFRESH_MS = 30_000;
+export const CI_GUARD_ALERT_REQUEST_TIMEOUT_MS = 15_000;
 
 export function useCiGuardInboxAlerts(input: {
   enabled: boolean;
@@ -93,10 +94,15 @@ export function useCiGuardInboxAlerts(input: {
       try {
         const results = await Promise.all(
           latestTargets.current.map(async (target) => {
+            const controller = new AbortController();
+            const timeout = setTimeout(
+              () => controller.abort(),
+              CI_GUARD_ALERT_REQUEST_TIMEOUT_MS,
+            );
             try {
               const res = await fetcher(
                 buildStatusUrl(baseUrl ?? '', target.id),
-                { headers },
+                { headers, signal: controller.signal },
               );
               if (!res.ok) return { target, ok: false as const };
               const status = (await res.json()) as DaemonAutofixCiStatus;
@@ -107,6 +113,8 @@ export function useCiGuardInboxAlerts(input: {
               };
             } catch {
               return { target, ok: false as const };
+            } finally {
+              clearTimeout(timeout);
             }
           }),
         );

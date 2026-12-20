@@ -11603,13 +11603,16 @@ export class Config {
     if (!this.canEnableAutofixHelperTool()) return;
     this.autofixCiSessionActive = true;
     const registry = this.getToolRegistry();
-    if (!registry) return;
-    if (!registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
-      await this.registerLazyTool(registry, ToolNames.AUTOFIX_CI, async () => {
-        const { AutofixCiTool } = await import('../tools/autofix-ci.js');
-        return new AutofixCiTool(this);
-      });
+    if (
+      !registry ||
+      registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)
+    ) {
+      return;
     }
+    await this.registerLazyTool(registry, ToolNames.AUTOFIX_CI, async () => {
+      const { AutofixCiTool } = await import('../tools/autofix-ci.js');
+      return new AutofixCiTool(this);
+    });
     if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
       await this.getLlmClient()?.setTools();
     }
