@@ -32,7 +32,10 @@ import {
   resolveManagedLocalDatabaseConfig,
   type ManagedLocalDatabaseConfig,
 } from './managed-local-database.js';
-import { serializeManagedLocalEnvExclusions } from '@qwen-code/settings/config/managed-env-exclusions.js';
+import {
+  MANAGED_LOCAL_ENV_EXCLUSIONS_ENV,
+  serializeManagedLocalEnvExclusions,
+} from '@qwen-code/settings/config/managed-env-exclusions.js';
 import {
   buildFrontDoorRunQwenServeOptions,
   parseManagedLocalApprovalMode,
@@ -588,6 +591,7 @@ export async function runManagedLocalServe(
       QWEN_MANAGED_RUNTIME_BROKER_URL: javaUrl,
       QWEN_MANAGED_RUNTIME_BROKER_TOKEN: state.brokerToken,
       QWEN_RUNTIME_DIR: harnessDir,
+      [MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]: managedLocalEnvExclusions,
     };
     const startHarness = (isRestart: boolean): ChildProcess => {
       rmSync(harnessHealthFile, { force: true });

@@ -1102,7 +1102,16 @@ describe('Managed local startup supervision', () => {
         ).toBeUndefined();
         expect(harnessSpawnEnv?.['SPRING_DATASOURCE_URL']).toBeUndefined();
         expect(harnessSpawnEnv?.['MY_DB_SECRET_VAR']).toBeUndefined();
+        expect(harnessSpawnEnv?.['QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS']).toBe(
+          JSON.stringify({
+            prefixes: ['QWEN_MANAGED_LOCAL_DB_', 'SPRING_DATASOURCE_'],
+            names: ['MY_DB_SECRET_VAR'],
+          }),
+        );
         expect(javaSpawnEnv?.['MY_DB_SECRET_VAR']).toBeUndefined();
+        expect(
+          javaSpawnEnv?.['QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS'],
+        ).toBeUndefined();
         expect(javaSpawnEnv?.['SPRING_DATASOURCE_URL']).toBe(
           'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false',
         );
