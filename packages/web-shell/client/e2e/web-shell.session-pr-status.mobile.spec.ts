@@ -1,3 +1,4 @@
+import { openPrDetailsByHover } from './utils/prDetailsHover';
 import { expect, test, type Locator } from '@playwright/test';
 import type {
   DaemonSessionPrInfo,
@@ -163,16 +164,17 @@ test('renders a single-row compact PR action button on touch with zero extra hea
     const prIcon = document
       .querySelector('[data-web-shell-session-pr-summary] svg')!
       .getBoundingClientRect();
-    const newSession = document
-      .querySelector('[data-testid="chat-header-new-session"]')!
-      .getBoundingClientRect();
+    const hasHeaderNewSession =
+      document.querySelector('[data-testid="chat-header-new-session"]') !==
+      null;
     const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
     return {
       headerHeight: header.height,
       prIconWidth: prIcon.width,
       prIconHeight: prIcon.height,
+      hasHeaderNewSession,
       workspaceCenterY: centerY(workspace),
-      controls: [prAction, hamburger, newSession, more].map((rect) => ({
+      controls: [prAction, hamburger, more].map((rect) => ({
         width: rect.width,
         height: rect.height,
         minimum: rect === prAction ? 44 : 30,
@@ -182,6 +184,7 @@ test('renders a single-row compact PR action button on touch with zero extra hea
       clientWidth: document.documentElement.clientWidth,
     };
   });
+  expect(lineMetrics.hasHeaderNewSession).toBe(false);
   expect(lineMetrics.headerHeight).toBeLessThanOrEqual(56);
   expect(lineMetrics.prIconWidth).toBeLessThanOrEqual(34);
   expect(lineMetrics.prIconHeight).toBeLessThanOrEqual(34);
@@ -415,8 +418,10 @@ test('keeps single-row compact PR action and readable title at 320px and hands o
   await expect(summary).toBeVisible();
   await expect(summary).toContainText('#201');
   await expect(summary).toContainText('Checks pending');
-  await summary.click();
-  await expect(details).toBeVisible();
+  // Focus the pill first (keyboard user), then hover-open: Escape must leave
+  // focus on the pill rather than stranding it.
+  await summary.focus();
+  await openPrDetailsByHover(page, summary);
   await expect(details).toContainText('Checks pending');
   await expect(sheet).toHaveCount(0);
   await page.keyboard.press('Escape');

@@ -130,7 +130,6 @@ export default {
   Auth: 'Authentifizierung',
   Model: 'Modell',
   'Fast Model': 'Schnelles Modell',
-  'Agent Loop': 'Agent-Loop',
   Sandbox: 'Sandbox',
   'Session ID': 'Sitzungs-ID',
   'Base URL': 'Base URL',
@@ -1065,11 +1064,12 @@ export default {
     'Keine verwalteten Auto-Speicher-Einträge gefunden: {{query}}',
   'Bind a GitHub pull request to this session':
     'GitHub-Pull-Request an diese Sitzung binden',
-  'Usage: /pr <number | url>': 'Verwendung: /pr <Nummer | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
   'No PRs bound to this session.': 'An diese Sitzung sind keine PRs gebunden.',
   'Bound PRs: {{list}}': 'Gebundene PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Ungültiger PR-Verweis. Verwendung: /pr <Nummer | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Ungültiger PR-Verweis. Verwendung: /pr [Nummer | url | ~Nummer | unbind <Nummer | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'PR #{{number}} konnte über gh nicht aufgelöst werden. Geben Sie stattdessen die vollständige PR-URL an.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1080,6 +1080,14 @@ export default {
     'PR #{{number}} konnte nicht gebunden werden.',
   'Failed to bind PR #{{number}}: {{message}}':
     'PR #{{number}} konnte nicht gebunden werden: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'Bindung von PR #{{number}} an diese Sitzung gelöst: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} ist nicht an diese Sitzung gebunden.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} ist in dieser Sitzung an eine andere URL gebunden: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Bindung von PR #{{number}} konnte nicht gelöst werden: {{message}}',
   'Could not read the PR bindings for this session.':
     'Die PR-Bindungen dieser Sitzung konnten nicht gelesen werden.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':

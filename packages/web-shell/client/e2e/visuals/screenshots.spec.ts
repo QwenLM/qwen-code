@@ -21,7 +21,7 @@ import {
   userTextEvent,
   type WebShellDaemonScenario,
 } from '../utils/mockDaemon';
-import { expandModel, openModelActions } from '../utils/modelSettings';
+import { openModelActions } from '../utils/modelSettings';
 import {
   captureScreenshot,
   completeReplay,
@@ -2847,7 +2847,9 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'PR watches' }).first().click();
       const watchesPage = page.getByTestId('pr-watches-page');
-      await expect(watchesPage.getByTestId('autofix-pr-watch')).toHaveCount(3);
+      await expect(
+        watchesPage.locator('article[data-kind="watch"]'),
+      ).toHaveCount(3);
       await watchesPage.getByText('Needs your decision (1)').click();
       await captureScreenshot(page, `pr-watches-${theme}`);
 
@@ -3022,16 +3024,17 @@ for (const theme of THEMES) {
       await expect(
         models.getByText('Qwen Test', { exact: true }),
       ).toBeVisible();
-      await expect(models.getByText('Current', { exact: true })).toBeVisible();
+      await expect(
+        models.getByRole('radio', { name: 'Qwen Test · Default' }),
+      ).toBeChecked();
       await expect(
         models.getByRole('button', { name: '+ Add Model', exact: true }),
       ).toHaveCount(0);
       const actions = await openModelActions(page, 'Managed Test Model');
-      await expect(actions).toHaveText(['Set current']);
-      await page.keyboard.press('Escape');
-      await expandModel(page, 'Managed Test Model');
+      await expect(actions).toHaveText(['Provider configuration']);
+      await actions.click();
       await expect(
-        models.getByRole('button', {
+        page.getByRole('button', {
           name: 'Provider window limit Managed Test Model',
           exact: true,
         }),

@@ -26,6 +26,7 @@ import {
   clearAutofixPrWatchesCacheForTesting,
   listAutofixPrWatches,
   registerAutofixPrWatchesRoutes,
+  scanReconciliationWatches,
 } from './autofix-pr-watches.js';
 
 const HEAD = 'a'.repeat(40);
@@ -83,6 +84,92 @@ describe('autofix-pr watch routes activity projection', () => {
     rmSync(tempBase, { recursive: true, force: true });
   });
 
+  it('does not recover a PR with two state files even though status picks one', async () => {
+    expect((await scanReconciliationWatches(root)).watches).toHaveLength(1);
+    const sibling = join(tempBase, 'sibling');
+    git(root, 'worktree', 'add', '--detach', sibling);
+    const other = autofixPrPaths(sibling, 7);
+    mkdirSync(dirname(other.statePath), { recursive: true });
+    writeState(
+      other.statePath,
+      watchState({ sessionId: 'second', worktreePath: other.worktreePath }),
+    );
+    expect((await listAutofixPrWatches(root)).watches).toHaveLength(1);
+    expect((await scanReconciliationWatches(root)).watches).toEqual([]);
+  });
+
+  it('uses native observations rather than a missing cron stamp without rewriting the clone cache', async () => {
+    mkdirSync(paths.worktreePath);
+    const app = express();
+    const lastCheck = new Date(Date.now() - 5 * 60_000).toISOString();
+    registerAutofixPrWatchesRoutes(app, {
+      boundWorkspace: root,
+      readWatchEvidence: () => ({
+        status: 'present',
+        nativeWorkspaceId: 'ws',
+        lastCheck,
+        intervalMs: 300_000,
+      }),
+    });
+    const res = await request(app).get('/autofix-pr/watches').expect(200);
+    expect(res.body.watches[0]).toMatchObject({
+      nativeWorkspaceId: 'ws',
+      lastCheck,
+      checkedRecently: true,
+      health: 'watching',
+      watch: { every: 2 },
+    });
+    expect((await listAutofixPrWatches(root)).watches[0].lastCheck).toBeNull();
+  });
+
+  it('keeps initializing health right after resume without faking lastCheck or mutating watch.every', async () => {
+    mkdirSync(paths.worktreePath);
+    const app = express();
+    const recentBoundAt = new Date().toISOString();
+    registerAutofixPrWatchesRoutes(app, {
+      boundWorkspace: root,
+      readWatchEvidence: () => ({
+        status: 'present',
+        nativeWorkspaceId: 'ws',
+        lastCheck: null,
+        boundAt: recentBoundAt,
+        intervalMs: 90_000,
+      }),
+    });
+    const res = await request(app).get('/autofix-pr/watches').expect(200);
+    expect(res.body.watches[0]).toMatchObject({
+      nativeWorkspaceId: 'ws',
+      lastCheck: null,
+      checkedRecently: false,
+      health: 'initializing',
+      watch: { every: 2 },
+    });
+  });
+
+  it('refreshes health without mutating the cached listing or lastCheck', async () => {
+    mkdirSync(paths.worktreePath);
+    writeFileSync(paths.checkedPath, '');
+    const app = express();
+    let paused = false;
+    registerAutofixPrWatchesRoutes(app, {
+      boundWorkspace: root,
+      readWatchEvidence: () => (paused ? 'paused' : 'present'),
+    });
+    const read = async () =>
+      (await request(app).get('/autofix-pr/watches').expect(200)).body
+        .watches[0];
+    const before = await read();
+    expect(before.health).toBe('watching');
+    paused = true;
+    expect(await read()).toMatchObject({
+      health: 'paused',
+      lastCheck: before.lastCheck,
+    });
+    expect((await listAutofixPrWatches(root)).watches[0]).not.toHaveProperty(
+      'health',
+    );
+  });
+
   it('projects only bounded, sanitized activity and sanitizes aged-out stored lastFix over HTTP', async () => {
     expect((await listAutofixPrWatches(root)).watches[0]).not.toHaveProperty(
       'activity',
@@ -138,5 +225,18 @@ describe('autofix-pr watch routes activity projection', () => {
       lastFix: fix,
     });
     expect(JSON.stringify(res.body)).not.toMatch(/"private"|"secret"/);
+  });
+
+  it('omits health for a legacy watch without a task id', async () => {
+    writeState(
+      paths.statePath,
+      watchState({ watch: { every: 2, reply: true, instructions: '' } }),
+    );
+    clearAutofixPrWatchesCacheForTesting();
+    const app = express();
+    registerAutofixPrWatchesRoutes(app, { boundWorkspace: root });
+    const res = await request(app).get('/autofix-pr/watches').expect(200);
+    expect(res.body.watches).toHaveLength(1);
+    expect(res.body.watches[0]).not.toHaveProperty('health');
   });
 });

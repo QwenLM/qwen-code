@@ -402,6 +402,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/agents/sessions/{sessionId}/hook-catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getSessionHookCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/tool-results/get": {
         parameters: {
             query?: never;
@@ -444,6 +462,74 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["queryWebShellArtifacts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/deliverables/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Queries Session-scoped deliverable artifacts for WebShell, optionally filtered by turnId or turnIds. */
+        post: operations["queryWebShellDeliverables"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/deliverables/get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Gets one Session-scoped deliverable artifact for WebShell. */
+        post: operations["getWebShellDeliverable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/deliverables/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Creates or updates a Session-scoped deliverable artifact from WebShell. */
+        post: operations["createWebShellDeliverable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/deliverables/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Removes a Session-scoped deliverable artifact from WebShell. */
+        post: operations["deleteWebShellDeliverable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1235,6 +1321,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/session-component-timings/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Process-local bounded in-memory inter-component span timing breakdown and recent turn trace references for a readable Session. Returns availability=disabled with empty arrays when session component timings collection is turned off. */
+        post: operations["queryWebShellSessionComponentTimings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-turn-timeline/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Read-only persisted execution timeline intervals (model, tool, agent, wait) and coarse per-turn platform wait summaries for a readable Session. Never starts a Runtime, Harness or MCP discovery. */
+        post: operations["queryWebShellSessionTurnTimeline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/session-stats/query": {
         parameters: {
             query?: never;
@@ -2016,6 +2136,120 @@ export interface components {
              * @default false
              */
             clientFiles?: boolean;
+            /** @description Present and true only when process-local session component timing diagnostics are enabled on this deployment and the Session is visible with task diagnostics. Omitted when disabled. */
+            componentTimings?: boolean;
+        };
+        WebShellComponentTimingPhase: {
+            key: string;
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            totalMs: number;
+            /** Format: int64 */
+            maxMs: number;
+        };
+        WebShellComponentTimingGroup: {
+            /** @enum {string} */
+            id: "harness" | "runtime_worker" | "session_store" | "client_files" | "event_dispatch";
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            errorCount: number;
+            /** Format: int64 */
+            totalMs: number;
+            /** Format: int64 */
+            maxMs: number;
+            phases: components["schemas"]["WebShellComponentTimingPhase"][];
+        };
+        WebShellComponentTimingSlowCall: {
+            spanName: string;
+            /** @enum {string} */
+            groupId: "harness" | "runtime_worker" | "session_store" | "client_files" | "event_dispatch";
+            route: string | null;
+            /** Format: int64 */
+            startedAt: number;
+            /** Format: int64 */
+            durationMs: number;
+            outcome: string;
+            traceId: string | null;
+            turnId: string | null;
+            phasesMs: {
+                [key: string]: number;
+            };
+        };
+        WebShellComponentTimingTurn: {
+            turnId: string;
+            status: string;
+            /** Format: int64 */
+            createdAt: number;
+            /** Format: int64 */
+            completedAt: number | null;
+            traceId: string | null;
+            traceUrl: string | null;
+        };
+        WebShellSessionComponentTimings: {
+            /** @constant */
+            schemaVersion: 1;
+            sessionId: string;
+            /** @enum {string} */
+            availability: "available" | "not_recorded" | "disabled";
+            /** @constant */
+            scope: "process_memory";
+            /** Format: int64 */
+            capturedSince: number | null;
+            /** Format: int64 */
+            updatedAt: number | null;
+            truncated: boolean;
+            groups: components["schemas"]["WebShellComponentTimingGroup"][];
+            slowCalls: components["schemas"]["WebShellComponentTimingSlowCall"][];
+            recentTurns: components["schemas"]["WebShellComponentTimingTurn"][];
+        };
+        ManagedTurnTimelineSpan: {
+            id: string;
+            /** @enum {string} */
+            kind: "model" | "tool" | "agent" | "wait";
+            category?: string;
+            label?: string;
+            agentId?: string;
+            turnId?: string;
+            /** Format: int64 */
+            startMs: number;
+            /** Format: int64 */
+            endMs: number;
+            inferred: boolean;
+        };
+        ManagedTurnTimelineTurnSummary: {
+            turnId: string;
+            status: string;
+            /** Format: int64 */
+            createdAt: number;
+            /** Format: int64 */
+            completedAt: number | null;
+            /** Format: int64 */
+            wallMs: number | null;
+            /**
+             * Format: int64
+             * @description Inferred gap from turn creation to the first observed span in milliseconds. Null when model history is unavailable/truncated or an unattributed work span overlaps the turn; upper bound on platform wait when coverageReasons is non-empty.
+             */
+            setupWaitMs: number | null;
+            /** Format: int64 */
+            approvalWaitMs: number | null;
+            /**
+             * Format: int64
+             * @description Union duration of attributed model, tool, and child-run spans inside the turn window in milliseconds. Null when model history is unavailable/truncated, an unattributed work span overlaps the turn, or no work spans were observed; lower bound when coverageReasons is non-empty.
+             */
+            workMs: number | null;
+        };
+        ManagedTurnTimeline: {
+            /** @constant */
+            schemaVersion: 1;
+            sessionId: string;
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded";
+            coverageReasons: string[];
+            truncated: boolean;
+            spans: components["schemas"]["ManagedTurnTimelineSpan"][];
+            turns: components["schemas"]["ManagedTurnTimelineTurnSummary"][];
         };
         WebShellSessionPage: {
             data: components["schemas"]["WebShellSession"][];
@@ -2502,6 +2736,27 @@ export interface components {
         };
         /** @description state_changed, output or artifact. The set is open: a later minor version may add types and optional fields. Clients ignore unknown optional fields and unknown types, while still checkpointing event cursors; strict validation against an older minor response schema is not supported. Existing fields forbidden for a known type cannot be repurposed on that type. */
         TaskEventType: string;
+        PublicHookCatalog: {
+            /** @constant */
+            object: "agent.hook_catalog";
+            /** Format: uuid */
+            session_id: string;
+            catalogs: {
+                catalog_id: string;
+                catalog_revision: number;
+                hooks: {
+                    hook_id: string;
+                    event_name: string;
+                    /** @enum {string} */
+                    type: "command" | "http" | "prompt" | "function";
+                    sequential: boolean;
+                    async: boolean;
+                    fail_closed: boolean;
+                    once: boolean;
+                    matcher?: string;
+                }[];
+            }[];
+        };
         ToolResultPreview: {
             text: string;
             truncated: boolean;
@@ -2551,6 +2806,104 @@ export interface components {
             data: components["schemas"]["ArtifactResponse"][];
             nextCursor: string | null;
             hasMore: boolean;
+        };
+        PublicDeliverableTurnAttribution: {
+            turn_id: string;
+            /** @enum {string} */
+            action: "created" | "updated" | "referenced" | "removed";
+            /** Format: int64 */
+            revision: number;
+            /** Format: int64 */
+            occurred_at: number;
+            /** @enum {string} */
+            source: "tool" | "hook" | "client";
+            tool_name?: string | null;
+            tool_call_id?: string | null;
+            hook_event_name?: string | null;
+        };
+        PublicDeliverableArtifact: {
+            id: string;
+            /** @constant */
+            object: "agent.deliverable";
+            session_id: string;
+            /** @enum {string} */
+            kind: "file" | "link" | "html" | "image" | "video" | "audio" | "pdf" | "notebook" | "document" | "other";
+            /** @enum {string} */
+            storage: "workspace" | "managed" | "external_url" | "published";
+            /** @enum {string} */
+            source: "tool" | "hook" | "client";
+            /** @enum {string} */
+            status: "available" | "removed";
+            /** @enum {string} */
+            content_status: "none" | "available" | "oversized" | "unavailable";
+            title: string;
+            description?: string | null;
+            workspace_path?: string | null;
+            managed_id?: string | null;
+            url?: string | null;
+            mime_type?: string | null;
+            /** Format: int64 */
+            size_bytes?: number | null;
+            sha256?: string | null;
+            metadata?: {
+                [key: string]: string | number | boolean | null;
+            } | null;
+            /** Format: int64 */
+            revision: number;
+            turn_id?: string | null;
+            tool_name?: string | null;
+            tool_call_id?: string | null;
+            hook_event_name?: string | null;
+            turn_attributions: components["schemas"]["PublicDeliverableTurnAttribution"][];
+            can_read_content: boolean;
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int64 */
+            updated_at: number;
+        };
+        WebShellDeliverableArtifactPage: {
+            data: components["schemas"]["PublicDeliverableArtifact"][];
+            nextCursor: string | null;
+            hasMore: boolean;
+        };
+        WebShellDeliverableQueryRequest: {
+            sessionId: string;
+            turnId?: string | null;
+            turnIds?: string[] | null;
+            includeRemoved?: boolean | null;
+            cursor?: string | null;
+            limit?: number | null;
+        };
+        WebShellDeliverableGetRequest: {
+            sessionId: string;
+            deliverableId: string;
+        };
+        WebShellDeliverableCreateRequest: {
+            sessionId: string;
+            title: string;
+            /** @enum {string|null} */
+            kind?: "file" | "link" | "html" | "image" | "video" | "audio" | "pdf" | "notebook" | "document" | "other" | null;
+            /** @enum {string|null} */
+            storage?: "workspace" | "managed" | "external_url" | "published" | null;
+            description?: string | null;
+            workspacePath?: string | null;
+            managedId?: string | null;
+            url?: string | null;
+            mimeType?: string | null;
+            /** Format: int64 */
+            sizeBytes?: number | null;
+            metadata?: {
+                [key: string]: string | number | boolean | null;
+            } | null;
+            turnId?: string | null;
+            toolName?: string | null;
+            toolCallId?: string | null;
+            hookEventName?: string | null;
+        };
+        WebShellDeliverableDeleteRequest: {
+            sessionId: string;
+            deliverableId: string;
+            turnId?: string | null;
         };
         WebShellToolResultRequest: {
             sessionId: string;
@@ -4313,6 +4666,7 @@ export interface components {
     };
     parameters: {
         IdempotencyKey: string;
+        SessionId: string;
     };
     requestBodies: never;
     headers: {
@@ -5047,6 +5401,32 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
         };
     };
+    getSessionHookCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sanitized planning summary of the latest settled Hook registration in this Session. A pending or failed replacement preserves the previous catalog. Hook recipes, prompts, credentials and handler implementations are never returned. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicHookCatalog"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     getWebShellToolResult: {
         parameters: {
             query?: never;
@@ -5234,6 +5614,124 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+        };
+    };
+    queryWebShellDeliverables: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellDeliverableQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Deliverable artifact page. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellDeliverableArtifactPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getWebShellDeliverable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellDeliverableGetRequest"];
+            };
+        };
+        responses: {
+            /** @description Deliverable artifact metadata. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicDeliverableArtifact"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createWebShellDeliverable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellDeliverableCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded deliverable artifact metadata. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicDeliverableArtifact"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    deleteWebShellDeliverable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellDeliverableDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Removed deliverable artifact metadata. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicDeliverableArtifact"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     queryWebShellWorkspaceArtifacts: {
@@ -6752,6 +7250,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ManagedDiagnosticContextUsage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    queryWebShellSessionComponentTimings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Session component timing diagnostics snapshot. */
+            200: {
+                headers: {
+                    /** @description no-store, private */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellSessionComponentTimings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    queryWebShellSessionTurnTimeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Session turn timeline and coarse platform wait summary. */
+            200: {
+                headers: {
+                    /** @description no-store, private */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedTurnTimeline"];
                 };
             };
             400: components["responses"]["BadRequest"];

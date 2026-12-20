@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -167,7 +168,21 @@ public final class ApiModels {
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean childAgents, boolean btw, boolean recap,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean terminal,
             @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("userShell") Boolean userShell,
-            boolean clientFiles) {
+            boolean clientFiles,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean componentTimings) {
+        public WebShellSessionCapabilities(boolean tasks, boolean artifacts, boolean actions,
+                boolean workspaceTurns, boolean sessionClose, boolean sessionArchive,
+                boolean sessionUnarchive, boolean sessionDelete, boolean cwdChange,
+                Boolean foregroundShell, Boolean modelChange, Boolean approvalModeChange,
+                Boolean inputAttachments, Boolean rename, boolean contextCompression,
+                Boolean childAgents, boolean btw, boolean recap, Boolean terminal,
+                Boolean userShell, boolean clientFiles) {
+            this(tasks, artifacts, actions, workspaceTurns, sessionClose, sessionArchive,
+                    sessionUnarchive, sessionDelete, cwdChange, foregroundShell, modelChange,
+                    approvalModeChange, inputAttachments, rename, contextCompression,
+                    childAgents, btw, recap, terminal, userShell, clientFiles, null);
+        }
+
         @JsonProperty("diagnostics")
         public boolean diagnostics() {
             return tasks;
@@ -257,6 +272,11 @@ public final class ApiModels {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PublicSessionCloseProof(PublicCommandOperation operation,
+            @JsonProperty("drain_receipts") List<RuntimeDrainReceipt> drainReceipts) {
+    }
+
     public record PublicList<T>(String object, List<T> data,
             @JsonProperty("has_more") boolean hasMore,
             @JsonProperty("next_cursor") String nextCursor) {
@@ -319,6 +339,10 @@ public final class ApiModels {
     }
 
     public record WebShellSessionRequest(@NotBlank String sessionId) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException("Unknown session request field: " + name);
+        }
     }
 
     public record WebShellTerminalTicketRequest(
@@ -548,6 +572,12 @@ public final class ApiModels {
             String sessionId, String type, String status, long expectedCompactionRevision,
             Long compactionRevision, String outcome, String failureCode,
             String apiErrorDetail, boolean replayed) {
+        public WebShellContextCompressionOperation(String operationId,
+                String sessionId, String type, String status, long expectedCompactionRevision,
+                Long compactionRevision, String outcome, String failureCode, boolean replayed) {
+            this(operationId, sessionId, type, status, expectedCompactionRevision,
+                    compactionRevision, outcome, failureCode, null, replayed);
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -1140,6 +1170,56 @@ public final class ApiModels {
             @JsonProperty("environment_template_id") @Size(max = 128)
                     String environmentTemplateId,
             Map<String, Object> metadata) {
+    }
+
+    public record WebShellComponentTimingPhase(
+            String key,
+            long count,
+            long totalMs,
+            long maxMs) {
+    }
+
+    public record WebShellComponentTimingGroup(
+            String id,
+            long count,
+            long errorCount,
+            long totalMs,
+            long maxMs,
+            List<WebShellComponentTimingPhase> phases) {
+    }
+
+    public record WebShellComponentTimingSlowCall(
+            String spanName,
+            String groupId,
+            String route,
+            long startedAt,
+            long durationMs,
+            String outcome,
+            String traceId,
+            String turnId,
+            Map<String, Long> phasesMs) {
+    }
+
+    public record WebShellComponentTimingTurn(
+            String turnId,
+            String status,
+            long createdAt,
+            Long completedAt,
+            String traceId,
+            String traceUrl) {
+    }
+
+    public record WebShellSessionComponentTimings(
+            int schemaVersion,
+            String sessionId,
+            String availability,
+            String scope,
+            Long capturedSince,
+            Long updatedAt,
+            boolean truncated,
+            List<WebShellComponentTimingGroup> groups,
+            List<WebShellComponentTimingSlowCall> slowCalls,
+            List<WebShellComponentTimingTurn> recentTurns) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

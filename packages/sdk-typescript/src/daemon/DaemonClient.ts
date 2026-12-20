@@ -5,6 +5,11 @@
  */
 
 import type {
+  DaemonModelHealthResponse,
+  DaemonProviderModelHealthInput,
+  DaemonProviderModelHealthPushResponse,
+} from './model-health-types.js';
+import type {
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
 } from './managed-extension-package-types.js';
@@ -26,14 +31,11 @@ import { DaemonEtagCache } from './etag-cache.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
+import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type * as Cleanup from './cleanup-types.js';
-import {
-  validateInboxState,
-  validateInboxAnalysis,
-  type DaemonInboxAgentState,
-  type DaemonInboxAnalysis,
-} from './inbox-agent.js';
+import * as InboxAgent from './inbox-agent.js';
+import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -170,6 +172,7 @@ import type {
   DaemonSessionToolCalls,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
@@ -240,6 +243,7 @@ import type {
   DaemonGitCheckoutResult,
   DaemonGitWorktreesResult,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
   DaemonGitPullResult,
@@ -781,6 +785,10 @@ export interface CreateSessionRequest {
   sourceType?: string;
   /** Optional source-specific identifier. Requires `sourceType`. */
   sourceId?: string;
+  /** Optional initial display title applied atomically on fresh spawns (`attached: false`). */
+  displayName?: string;
+  /** Optional provenance paired with `displayName` (`'auto'` by default). */
+  titleSource?: 'manual' | 'auto';
   /**
    * Create the session in an isolated git worktree. The daemon creates
    * a worktree under `<repoRoot>/.qwen/worktrees/<slug>` and relocates
@@ -789,7 +797,13 @@ export interface CreateSessionRequest {
    * Requires the workspace to be a git repository. Worktree sessions
    * are always created with `sessionScope: 'thread'`.
    */
-  worktree?: { slug?: string };
+  worktree?: {
+    slug?: string;
+    /** Optional branch, tag, or commit SHA; defaults to workspace HEAD. */
+    baseRef?: string;
+    /** Optional new branch name; defaults to a detached checkout. */
+    branch?: string;
+  };
   /**
    * Create a new git branch and check it out before starting the
    * session. The session runs in the same working directory but on
@@ -1663,6 +1677,30 @@ export class DaemonClient {
     );
   }
 
+  async daemonModelHealth(options?: {
+    refresh?: boolean;
+    signal?: AbortSignal;
+  }): Promise<DaemonModelHealthResponse> {
+    const q = options?.refresh ? '?refresh=1' : '';
+    return this.jsonRequest<DaemonModelHealthResponse>(
+      `/daemon/model-health${q}`,
+      'GET /daemon/model-health',
+      { mode: 'rest', ...(options?.signal ? { signal: options.signal } : {}) },
+    );
+  }
+
+  async reportProviderModelHealth(
+    payload:
+      | DaemonProviderModelHealthInput
+      | { routes: readonly DaemonProviderModelHealthInput[] },
+  ): Promise<DaemonProviderModelHealthPushResponse> {
+    return this.jsonRequest<DaemonProviderModelHealthPushResponse>(
+      '/daemon/model-health/provider',
+      'POST /daemon/model-health/provider',
+      { method: 'POST', body: payload, mode: 'rest' },
+    );
+  }
+
   /** Download and verify the checked release without activating it. */
   async prepareDaemonUpdate(): Promise<DaemonUpdateStatus> {
     return await this.jsonRequest<DaemonUpdateStatus>(
@@ -1681,26 +1719,55 @@ export class DaemonClient {
     );
   }
 
-  getInboxAgent(signal?: AbortSignal): Promise<DaemonInboxAgentState> {
-    return this.jsonRequest('/daemon/inbox/agent', 'GET /daemon/inbox/agent', {
-      mode: 'rest',
-      signal,
-      validate: validateInboxState,
-    });
+  triageSessions(
+    workspaceId: string,
+    req: Supervisor.SessionSupervisorRequest,
+    signal?: AbortSignal,
+  ) {
+    const send = this.jsonRequest.bind(this);
+    return Supervisor.triageSessions(send, workspaceId, req, signal);
+  }
+
+  followUpSession(
+    workspaceId: string,
+    req: Supervisor.SessionSupervisorFollowUpRequest,
+    signal?: AbortSignal,
+  ): Promise<'sent' | 'stale'> {
+    const send = this.jsonRequest.bind(this);
+    const is409 = (e: unknown) =>
+      e instanceof DaemonHttpError && e.status === 409;
+    return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
+  }
+
+  getInboxAgent(
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxAgentState> {
+    return this.jsonRequest(...InboxAgent.getInboxAgentRequest(signal));
   }
 
   analyzeInbox(
     request: { modelServiceId: string; question?: string },
     signal?: AbortSignal,
-  ): Promise<DaemonInboxAnalysis> {
-    return this.jsonRequest('/daemon/inbox/agent', 'POST /daemon/inbox/agent', {
-      method: 'POST',
-      body: request,
-      mode: 'rest',
-      signal,
-      timeoutMs: 120_000,
-      validate: validateInboxAnalysis,
-    });
+  ): Promise<InboxAgent.DaemonInboxAnalysis> {
+    return this.jsonRequest(...InboxAgent.analyzeInboxRequest(request, signal));
+  }
+
+  executeInboxActions(
+    request: { actionIds: string[]; confirmed: true; modelServiceId?: string },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxExecuteResult> {
+    return this.jsonRequest(
+      ...InboxAgent.executeInboxActionsRequest(request, signal),
+    );
+  }
+
+  undoInboxAction(
+    request: { executionId: string },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxUndoResult> {
+    return this.jsonRequest(
+      ...InboxAgent.undoInboxActionRequest(request, signal),
+    );
   }
 
   /** Read the daemon cleanup controller status and supported categories. */
@@ -3848,6 +3915,12 @@ export class DaemonClient {
             ? { sourceType: req.sourceType }
             : {}),
           ...(req.sourceId !== undefined ? { sourceId: req.sourceId } : {}),
+          ...(req.displayName !== undefined
+            ? { displayName: req.displayName }
+            : {}),
+          ...(req.titleSource !== undefined
+            ? { titleSource: req.titleSource }
+            : {}),
           ...(req.worktree !== undefined ? { worktree: req.worktree } : {}),
           ...(req.branch !== undefined ? { branch: req.branch } : {}),
         }),
@@ -4252,6 +4325,7 @@ export class DaemonClient {
       {
         clientId: opts.clientId,
         mode: 'rest',
+        conditionalGet: true,
       },
     );
   }
@@ -4275,7 +4349,7 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionTurnIndexPage>(
       `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts)}`,
       'GET /session/:id/turn-index',
-      { clientId: opts.clientId, mode: 'rest' },
+      { clientId: opts.clientId, mode: 'rest', conditionalGet: true },
     );
   }
 
@@ -4288,6 +4362,18 @@ export class DaemonClient {
       `/session/${urlEncode(sessionId)}/turn-chapter-title`,
       'POST /session/:id/turn-chapter-title',
       { method: 'POST', body: chapter, clientId, mode: 'rest' },
+    );
+  }
+
+  addSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.jsonRequest<DaemonSessionTurnBookmarksResult>(
+      ...turnBookmarkRequest('PUT', id, turnId, clientId),
+    );
+  }
+
+  removeSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.jsonRequest<DaemonSessionTurnBookmarksResult>(
+      ...turnBookmarkRequest('DELETE', id, turnId, clientId),
     );
   }
 
@@ -8054,6 +8140,26 @@ export class DaemonClient {
     );
   }
 
+  async retryNow(
+    sessionId: string,
+    clientId?: string,
+  ): Promise<{ skipped: boolean }> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/retry-now`,
+      {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
+        body: '{}',
+      },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'POST /session/:id/retry-now');
+        }
+        return (await res.json()) as { skipped: boolean };
+      },
+    );
+  }
+
   // -- Events stream -----------------------------------------------------
 
   async *subscribeEvents(
@@ -8924,6 +9030,7 @@ export class DaemonClient {
           const body = (await res.json()) as {
             displayName?: unknown;
             prs?: unknown;
+            unboundPr?: unknown;
           };
           const result: SessionMetadataResult = {};
           if (typeof body.displayName === 'string') {
@@ -8932,9 +9039,13 @@ export class DaemonClient {
           if (Array.isArray(body.prs)) {
             // Per-entry gate: a buggy or hostile daemon response cannot
             // surface a non-http(s) url or malformed number downstream (the
-            // tooltip renders these as links). Valid entries survive.
+            // tooltip renders these as links). Valid entries survive; an
+            // explicit empty array (last binding removed) is preserved.
             const valid = body.prs.filter(isDaemonSessionPrInfo);
-            if (valid.length > 0) result.prs = valid;
+            if (valid.length > 0 || body.prs.length === 0) result.prs = valid;
+          }
+          if (isDaemonSessionPrInfo(body.unboundPr)) {
+            result.unboundPr = body.unboundPr;
           }
           return result;
         }
@@ -9760,6 +9871,17 @@ export class WorkspaceDaemonClient {
     );
   }
 
+  workspaceGitWorktreeStatuses(
+    paths: string[],
+  ): Promise<DaemonGitWorktreeStatusesResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeStatusesResult>(
+      this.workspaceSelector,
+      '/git/worktrees/statuses',
+      'POST /workspaces/:workspace/git/worktrees/statuses',
+      { method: 'POST', body: { paths }, mode: 'rest' },
+    );
+  }
+
   workspaceGitRemoveWorktree(
     path: string,
     opts?: { force?: boolean },
@@ -10433,7 +10555,7 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       `/session/${urlEncode(sessionId)}/transcript${transcriptPageSuffix(opts)}`,
       'GET /workspaces/:workspace/session/:id/transcript',
-      { clientId: opts.clientId, mode: 'rest' },
+      { clientId: opts.clientId, mode: 'rest', conditionalGet: true },
     );
   }
 
@@ -10473,7 +10595,21 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts)}`,
       'GET /workspaces/:workspace/session/:id/turn-index',
-      { clientId: opts.clientId, mode: 'rest' },
+      { clientId: opts.clientId, mode: 'rest', conditionalGet: true },
+    );
+  }
+
+  addSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.client.workspaceJsonRequest<DaemonSessionTurnBookmarksResult>(
+      this.workspaceSelector,
+      ...turnBookmarkRequest('PUT', id, turnId, clientId, true),
+    );
+  }
+
+  removeSessionTurnBookmark(id: string, turnId: string, clientId?: string) {
+    return this.client.workspaceJsonRequest<DaemonSessionTurnBookmarksResult>(
+      this.workspaceSelector,
+      ...turnBookmarkRequest('DELETE', id, turnId, clientId, true),
     );
   }
 

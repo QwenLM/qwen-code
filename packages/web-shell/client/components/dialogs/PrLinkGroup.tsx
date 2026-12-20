@@ -5,16 +5,23 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import { ExternalLinkIcon } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useWorkspaceActions } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
+import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import {
+  canonicalKey,
   normalizePrUrlKey,
   watchPrUrlKey,
   parseAutofixPrInput,
 } from '../../utils/autofixPrWatches';
 import { githubEventWebUrl } from '../channels/channel-platform';
 import { Button } from '../ui/button';
+import {
+  usePrConsoleOpener,
+  type OpenPrConsoleHandler,
+} from '../SessionPrBadge';
 import type { Row } from './AutofixPrWatchesDialog';
 import styles from './AutofixPrWatchesDialog.module.css';
 
@@ -28,11 +35,7 @@ interface Group {
   channels: Set<string>;
 }
 
-export function canonicalKey(key: string) {
-  return key
-    .replace(/^([^/:]+)\.(?=[:/])/, '$1')
-    .replace(/^www\.github\.com\//, 'github.com/');
-}
+export { canonicalKey };
 
 function parseObservedAt(value: string | undefined) {
   const ms = value ? Date.parse(value) : NaN;
@@ -167,13 +170,21 @@ const prLinkMergeableLabels = {
 export function PrLinkGroup({
   group,
   onOpenSession,
+  onOpenPrConsole,
 }: {
   group: Group;
   onOpenSession: (id: string, cwd: string) => void;
+  onOpenPrConsole?: OpenPrConsoleHandler;
 }) {
   const { t } = useI18n();
+  const openExternalLink = useExternalLinkOpener();
+  const contextOpenPrConsole = usePrConsoleOpener();
+  const openPrConsole = onOpenPrConsole ?? contextOpenPrConsole;
   const unknown = t('prLinks.unknown');
   const pr = parseAutofixPrInput(group.url);
+  const workspaceCwd = group.links.find((link) => link.cwd)?.cwd;
+  const canOpenInApp =
+    pr?.kind === 'url' && openPrConsole !== undefined && workspaceCwd;
   const activity = group.links
     .flatMap((link) => link.activity ?? [])
     .sort(
@@ -189,14 +200,59 @@ export function PrLinkGroup({
   return (
     <>
       {pr?.kind === 'url' && (
-        <a
-          className="font-medium text-primary hover:underline break-all"
-          href={pr.url}
-          target="_blank"
-          rel="noreferrer noopener"
-        >
-          {group.key}
-        </a>
+        <span className="inline-flex min-w-0 items-center gap-1">
+          <a
+            className="font-medium text-primary hover:underline break-all"
+            href={pr.url}
+            target="_blank"
+            rel="noreferrer noopener"
+            data-web-shell-pr-link-open-console={
+              canOpenInApp ? pr.number : undefined
+            }
+            onClick={(event) => {
+              if (!canOpenInApp || !openPrConsole || !workspaceCwd) return;
+              if (
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              ) {
+                return;
+              }
+              event.preventDefault();
+              const handled = openPrConsole({
+                number: pr.number,
+                url: pr.url,
+                workspaceCwd,
+              });
+              if (handled !== false) return;
+              const openedByShell = openExternalLink(event, pr.url);
+              if (!openedByShell) {
+                window.open(pr.url, '_blank', 'noopener,noreferrer');
+              }
+            }}
+          >
+            {group.key}
+          </a>
+          {canOpenInApp ? (
+            <a
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+              href={pr.url}
+              target="_blank"
+              rel="noreferrer noopener"
+              aria-label={t('sidebar.sessionPrOpenExternal', {
+                number: pr.number,
+              })}
+              title={t('sidebar.sessionPrOpenExternal', {
+                number: pr.number,
+              })}
+              data-web-shell-pr-link-open-external={pr.number}
+              onClick={(event) => openExternalLink(event, pr.url)}
+            >
+              <ExternalLinkIcon size={12} aria-hidden="true" />
+            </a>
+          ) : null}
+        </span>
       )}
       {group.links.length > 0 && (
         <div className={styles.description} title={activity?.observedAt}>

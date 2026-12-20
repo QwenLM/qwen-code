@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import type { ChildHeapMode } from '@qwen-code/acp-bridge/childHeapPolicy';
+import {
+  DEFAULT_RING_MAX_BYTES,
+  DEFAULT_RING_SIZE,
+} from '@qwen-code/acp-bridge/eventBus';
+import { DEFAULT_COMPACTED_REPLAY_MAX_BYTES } from '@qwen-code/acp-bridge/replayWindowLimits';
 import type { ServeArgs, ServeOptions } from './types.js';
 import {
   assertServeHostnameSyntax,
@@ -64,6 +70,7 @@ export interface ManagedLocalServeOptions
   extends ManagedLocalFrontDoorTuningOptions {
   port: number;
   hostname?: string;
+  managedOnly?: boolean;
   dataDirectory?: string;
   approvalMode?: ManagedLocalApprovalMode;
   token?: string;
@@ -82,8 +89,31 @@ const ALWAYS_TRUE_MANAGED_FLAGS = new Set([
   '--http-bridge',
 ]);
 
+export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
+  '--managed',
+  '--managed-only',
+  '--managed-data-dir',
+  '--managed-approval-mode',
+  '--port',
+  '--hostname',
+  '--tls-cert',
+  '--tls-key',
+  '--allow-origin',
+  '--token',
+  '--require-auth',
+  '--web',
+  '--open',
+  '--no-open',
+  '--open-with-auth',
+  '--no-open-with-auth',
+  '--token-qr',
+  '--no-token-qr',
+]);
+
 export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--managed',
+  '--managed-only',
+  '--no-managed-only',
   '--managed-data-dir',
   '--managed-approval-mode',
   '--port',
@@ -140,6 +170,60 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--rate-limit-window-ms',
 ]);
 
+const LEGACY_DAEMON_OPTION_FLAGS: ReadonlyArray<
+  readonly [keyof ManagedLocalServeOptions, string]
+> = [
+  ['workspace', '--workspace'],
+  ['conversationsDir', '--conversations-dir'],
+  ['openaiLoggingDir', '--openai-logging-dir'],
+  ['maxSessions', '--max-sessions'],
+  ['maxTotalSessions', '--max-total-sessions'],
+  ['maxSessionsPerChild', '--max-sessions-per-child'],
+  ['maxPendingPromptsPerSession', '--max-pending-prompts-per-session'],
+  ['maxConnections', '--max-connections'],
+  ['maxSseConnections', '--max-sse-connections'],
+  ['eventRingSize', '--event-ring-size'],
+  ['eventRingMaxBytes', '--event-ring-max-bytes'],
+  ['compactedReplayMaxBytes', '--compacted-replay-max-bytes'],
+  ['maxJournalEvents', '--max-journal-events'],
+  ['maxJournalBytes', '--max-journal-bytes'],
+  ['loadAdmission', '--load-admission'],
+  ['memoryBudgetMb', '--memory-budget-mb'],
+  ['memoryPressureMode', '--memory-pressure-mode'],
+  ['childHeapMode', '--child-heap-mode'],
+  ['initializeTimeoutMs', '--initialize-timeout-ms'],
+  ['sessionRestoreTimeoutMs', '--session-restore-timeout-ms'],
+  ['sessionReapIntervalMs', '--session-reap-interval-ms'],
+  ['sessionIdleTimeoutMs', '--session-idle-timeout-ms'],
+  [
+    'sessionPromptSettledCloseGraceMs',
+    '--session-prompt-settled-close-grace-ms',
+  ],
+  ['writerIdleTimeoutMs', '--writer-idle-timeout-ms'],
+  ['channelIdleTimeoutMs', '--channel-idle-timeout-ms'],
+  ['idleAcpReclaimAfterMs', '--idle-acp-reclaim-after-ms'],
+  ['promptDeadlineMs', '--prompt-deadline-ms'],
+  ['permissionResponseTimeoutMs', '--permission-response-timeout-ms'],
+  ['mcpClientBudget', '--mcp-client-budget'],
+  ['mcpBudgetMode', '--mcp-budget-mode'],
+  ['rateLimit', '--rate-limit'],
+  ['rateLimitPrompt', '--rate-limit-prompt'],
+  ['rateLimitMutation', '--rate-limit-mutation'],
+  ['rateLimitRead', '--rate-limit-read'],
+  ['rateLimitWindowMs', '--rate-limit-window-ms'],
+];
+
+const YARGS_LEGACY_DAEMON_DEFAULTS = {
+  loadAdmission: true,
+  maxPendingPromptsPerSession: 5,
+  maxConnections: 256,
+  eventRingSize: DEFAULT_RING_SIZE,
+  eventRingMaxBytes: DEFAULT_RING_MAX_BYTES,
+  compactedReplayMaxBytes: DEFAULT_COMPACTED_REPLAY_MAX_BYTES,
+  memoryPressureMode: 'observe',
+  childHeapMode: 'observe',
+} as const;
+
 const CONFLICTING_FLAG_HINTS: Readonly<Record<string, string>> = {
   '--profile': '--managed starts its own loopback Hosted Harness.',
   '--hosted-harness-capability-digest':
@@ -167,7 +251,13 @@ function unsupportedFlagMessage(flag: string): string {
     : `${flag} is not supported with --managed.`;
 }
 
+function unsupportedManagedOnlyFlagMessage(flag: string): string {
+  return `${flag} is not supported with --managed-only because --managed-only does not start the legacy Local Daemon.`;
+}
+
 export function validateManagedLocalFlags(args: readonly string[]): void {
+  const seenFlags: string[] = [];
+  let managedOnlyEnabled = false;
   for (const arg of args) {
     if (arg === '--') break;
     if (!arg.startsWith('--')) continue;
@@ -182,6 +272,33 @@ export function validateManagedLocalFlags(args: readonly string[]): void {
       arg.slice(eqIndex + 1).toLowerCase() === 'false'
     ) {
       throw new Error(unsupportedFlagMessage(`--no-${flag.slice(2)}`));
+    }
+    if (flag === '--managed-only') {
+      if (eqIndex >= 0) {
+        const rawValue = arg.slice(eqIndex + 1).toLowerCase();
+        if (rawValue === 'true') {
+          managedOnlyEnabled = true;
+        } else if (rawValue === 'false') {
+          managedOnlyEnabled = false;
+        } else {
+          throw new Error(
+            `Invalid --managed-only value "${arg.slice(eqIndex + 1)}": expected "true" or "false".`,
+          );
+        }
+      } else {
+        managedOnlyEnabled = true;
+      }
+    } else if (flag === '--no-managed-only') {
+      managedOnlyEnabled = false;
+    }
+    seenFlags.push(flag);
+  }
+  if (managedOnlyEnabled) {
+    for (const flag of seenFlags) {
+      if (flag === '--no-managed-only') continue;
+      if (!SUPPORTED_MANAGED_ONLY_FLAGS.has(flag)) {
+        throw new Error(unsupportedManagedOnlyFlagMessage(flag));
+      }
     }
   }
 }
@@ -284,6 +401,9 @@ export function normalizeManagedLocalDataDirectory(
   if (!trimmed) {
     throw new Error('--managed-data-dir must not be empty.');
   }
+  if (trimmed.includes(path.delimiter)) {
+    throw new Error(`--managed-data-dir must not contain "${path.delimiter}".`);
+  }
   return trimmed;
 }
 
@@ -310,6 +430,28 @@ export function validateManagedLocalFrontDoorConfig(
     options.tlsKey,
   );
   const explicitToken = validateExplicitManagedLocalToken(options.token);
+  if (options.managedOnly) {
+    for (const [key, flag] of LEGACY_DAEMON_OPTION_FLAGS) {
+      const value = options[key];
+      if (value === undefined) continue;
+      const reportedFlag =
+        key === 'loadAdmission' && value === false
+          ? '--no-load-admission'
+          : key === 'rateLimit' && value === false
+            ? '--no-rate-limit'
+            : flag;
+      throw new Error(unsupportedManagedOnlyFlagMessage(reportedFlag));
+    }
+    return {
+      hostname,
+      approvalMode,
+      ...(tlsCert !== undefined ? { tlsCert } : {}),
+      ...(tlsKey !== undefined ? { tlsKey } : {}),
+      ...(explicitToken !== undefined ? { explicitToken } : {}),
+      ...(dataDirectory !== undefined ? { dataDirectory } : {}),
+      workspace: fallbackCwd,
+    };
+  }
   const workspace = normalizeManagedLocalWorkspace(
     options.workspace,
     fallbackCwd,
@@ -331,6 +473,114 @@ export function validateManagedLocalFrontDoorConfig(
     ...(dataDirectory !== undefined ? { dataDirectory } : {}),
     workspace,
   };
+}
+
+function assertNoLegacyDaemonArgvForManagedOnly(
+  argv: ManagedLocalCliArgv,
+): void {
+  const hasWorkspace = Array.isArray(argv.workspace)
+    ? argv.workspace.length > 0
+    : argv.workspace !== undefined;
+  if (hasWorkspace) {
+    throw new Error(unsupportedManagedOnlyFlagMessage('--workspace'));
+  }
+  const hasOpenAILoggingDir = Array.isArray(argv['openai-logging-dir'])
+    ? argv['openai-logging-dir'].length > 0
+    : argv['openai-logging-dir'] !== undefined;
+  if (hasOpenAILoggingDir) {
+    throw new Error(unsupportedManagedOnlyFlagMessage('--openai-logging-dir'));
+  }
+  const optionalLegacyArgvFlags: ReadonlyArray<
+    readonly [keyof ManagedLocalCliArgv, string]
+  > = [
+    ['conversations-dir', '--conversations-dir'],
+    ['max-sessions', '--max-sessions'],
+    ['max-total-sessions', '--max-total-sessions'],
+    ['max-sessions-per-child', '--max-sessions-per-child'],
+    ['max-sse-connections', '--max-sse-connections'],
+    ['max-journal-events', '--max-journal-events'],
+    ['max-journal-bytes', '--max-journal-bytes'],
+    ['memory-budget-mb', '--memory-budget-mb'],
+    ['initialize-timeout-ms', '--initialize-timeout-ms'],
+    ['session-restore-timeout-ms', '--session-restore-timeout-ms'],
+    ['session-reap-interval-ms', '--session-reap-interval-ms'],
+    ['session-idle-timeout-ms', '--session-idle-timeout-ms'],
+    [
+      'session-prompt-settled-close-grace-ms',
+      '--session-prompt-settled-close-grace-ms',
+    ],
+    ['writer-idle-timeout-ms', '--writer-idle-timeout-ms'],
+    ['channel-idle-timeout-ms', '--channel-idle-timeout-ms'],
+    ['idle-acp-reclaim-after-ms', '--idle-acp-reclaim-after-ms'],
+    ['prompt-deadline-ms', '--prompt-deadline-ms'],
+    ['permission-response-timeout-ms', '--permission-response-timeout-ms'],
+    ['mcp-client-budget', '--mcp-client-budget'],
+    ['mcp-budget-mode', '--mcp-budget-mode'],
+    ['rate-limit-prompt', '--rate-limit-prompt'],
+    ['rate-limit-mutation', '--rate-limit-mutation'],
+    ['rate-limit-read', '--rate-limit-read'],
+    ['rate-limit-window-ms', '--rate-limit-window-ms'],
+  ];
+  for (const [key, flag] of optionalLegacyArgvFlags) {
+    if (argv[key] !== undefined) {
+      throw new Error(unsupportedManagedOnlyFlagMessage(flag));
+    }
+  }
+  if (argv['rate-limit'] !== undefined) {
+    throw new Error(
+      unsupportedManagedOnlyFlagMessage(
+        argv['rate-limit'] ? '--rate-limit' : '--no-rate-limit',
+      ),
+    );
+  }
+  if (argv['load-admission'] !== YARGS_LEGACY_DAEMON_DEFAULTS.loadAdmission) {
+    throw new Error(unsupportedManagedOnlyFlagMessage('--no-load-admission'));
+  }
+  if (
+    argv['max-pending-prompts-per-session'] !==
+    YARGS_LEGACY_DAEMON_DEFAULTS.maxPendingPromptsPerSession
+  ) {
+    throw new Error(
+      unsupportedManagedOnlyFlagMessage('--max-pending-prompts-per-session'),
+    );
+  }
+  if (argv['max-connections'] !== YARGS_LEGACY_DAEMON_DEFAULTS.maxConnections) {
+    throw new Error(unsupportedManagedOnlyFlagMessage('--max-connections'));
+  }
+  if (argv['event-ring-size'] !== YARGS_LEGACY_DAEMON_DEFAULTS.eventRingSize) {
+    throw new Error(unsupportedManagedOnlyFlagMessage('--event-ring-size'));
+  }
+  if (
+    argv['event-ring-max-bytes'] !==
+    YARGS_LEGACY_DAEMON_DEFAULTS.eventRingMaxBytes
+  ) {
+    throw new Error(
+      unsupportedManagedOnlyFlagMessage('--event-ring-max-bytes'),
+    );
+  }
+  if (
+    argv['compacted-replay-max-bytes'] !==
+    YARGS_LEGACY_DAEMON_DEFAULTS.compactedReplayMaxBytes
+  ) {
+    throw new Error(
+      unsupportedManagedOnlyFlagMessage('--compacted-replay-max-bytes'),
+    );
+  }
+  if (
+    argv['memory-pressure-mode'] !== undefined &&
+    argv['memory-pressure-mode'] !==
+      YARGS_LEGACY_DAEMON_DEFAULTS.memoryPressureMode
+  ) {
+    throw new Error(
+      unsupportedManagedOnlyFlagMessage('--memory-pressure-mode'),
+    );
+  }
+  if (
+    argv['child-heap-mode'] !== undefined &&
+    argv['child-heap-mode'] !== YARGS_LEGACY_DAEMON_DEFAULTS.childHeapMode
+  ) {
+    throw new Error(unsupportedManagedOnlyFlagMessage('--child-heap-mode'));
+  }
 }
 
 export function buildManagedLocalServeOptionsFromArgv(
@@ -436,6 +686,42 @@ export function buildManagedLocalServeOptionsFromArgv(
   const approvalMode = parseManagedLocalApprovalMode(
     argv['managed-approval-mode'],
   );
+
+  if (argv['managed-only'] === true) {
+    assertNoLegacyDaemonArgvForManagedOnly(argv);
+    const managedOnlyOptions: ManagedLocalServeOptions = {
+      port: argv.port,
+      hostname: argv.hostname,
+      managedOnly: true,
+      approvalMode,
+      ...(argv['managed-data-dir'] !== undefined
+        ? { dataDirectory: argv['managed-data-dir'] }
+        : {}),
+      ...(argv.token !== undefined ? { token: argv.token } : {}),
+      ...(argv['tls-cert'] !== undefined ? { tlsCert: argv['tls-cert'] } : {}),
+      ...(argv['tls-key'] !== undefined ? { tlsKey: argv['tls-key'] } : {}),
+      ...(argv['allow-origin'] && argv['allow-origin'].length > 0
+        ? { allowOrigins: argv['allow-origin'] }
+        : {}),
+      ...(argv['token-qr'] !== undefined ? { tokenQr: argv['token-qr'] } : {}),
+    };
+    const validated = validateManagedLocalFrontDoorConfig(managedOnlyOptions);
+    return {
+      ...managedOnlyOptions,
+      hostname: validated.hostname,
+      approvalMode: validated.approvalMode,
+      ...(validated.tlsCert !== undefined
+        ? { tlsCert: validated.tlsCert }
+        : {}),
+      ...(validated.tlsKey !== undefined ? { tlsKey: validated.tlsKey } : {}),
+      ...(validated.explicitToken !== undefined
+        ? { token: validated.explicitToken }
+        : {}),
+      ...(validated.dataDirectory !== undefined
+        ? { dataDirectory: validated.dataDirectory }
+        : {}),
+    };
+  }
 
   const rawOpenAILoggingDir = argv['openai-logging-dir'];
   const lastOpenAILoggingDir = Array.isArray(rawOpenAILoggingDir)

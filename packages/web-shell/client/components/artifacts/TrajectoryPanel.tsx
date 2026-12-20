@@ -18,6 +18,11 @@ import {
   ChevronRightIcon,
   ChevronDownIcon,
   CornerDownRightIcon,
+  FileTextIcon,
+  PencilIcon,
+  TerminalIcon,
+  UsersIcon,
+  WrenchIcon,
 } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
@@ -53,6 +58,7 @@ import {
 import { userShellStatusLabel } from '../../trajectory/userShellStatus';
 import { formatTimelinePoint, TrajectoryOverview } from './TrajectoryOverview';
 import { TrajectoryDetail } from './TrajectoryDetail';
+import { formatTurnPhaseNote } from './turn-phase-detail';
 import { TrajectoryTrends } from './TrajectoryTrends';
 import {
   trajectoryTarget,
@@ -235,6 +241,9 @@ function metricsOf(
     }
     return parts;
   }
+  if (row.kind === 'phase') {
+    return [formatDuration(row.timing.durationMs)];
+  }
   return [];
 }
 
@@ -297,6 +306,15 @@ function labelOf(
         badge: row.block.toolName ?? t('trajectory.badge.tool'),
         ...(toolStatusTone(row) ? { badgeTone: toolStatusTone(row)! } : {}),
         text: `${row.block.title || (row.block.toolName ?? '')}${toolStatusTone(row) === styles.toneError ? ` · ${t('trajectory.toolFailed')}` : ''}`,
+      };
+    case 'phase':
+      return {
+        badge: t('trajectory.badge.env'),
+        ...(row.status === 'failed' ? { badgeTone: styles.toneError } : {}),
+        text:
+          row.status === 'failed'
+            ? `${t('trajectory.phase.environment')} · ${t('trajectory.phase.failed')}`
+            : t('trajectory.phase.environment'),
       };
     default:
       return otherLabel(row.block, t);
@@ -365,6 +383,7 @@ function hasAnyTiming(trajectory: Trajectory): boolean {
   return trajectory.rows.some(
     (row) =>
       row.kind === 'request' ||
+      row.kind === 'phase' ||
       (row.kind === 'tool' && row.timing !== undefined),
   );
 }
@@ -482,6 +501,15 @@ export function TrajectoryPanel({
     loader: loadPage,
     revision: refreshRevision,
   });
+  // Captured before the refresh effect updates `lastRefreshRevision` so a
+  // chat->trajectory jump arriving in the same commit as a reactivation or
+  // settlement bump waits for the pending refresh instead of failing on stale
+  // rows.
+  const refreshPending =
+    refreshRevision !== undefined &&
+    lastRefreshRevision.current.loader === loadPage &&
+    lastRefreshRevision.current.revision !== refreshRevision &&
+    windowMode === 'latest';
   useEffect(() => {
     if (lastRefreshRevision.current.loader !== loadPage) {
       lastRefreshRevision.current = {
@@ -589,8 +617,7 @@ export function TrajectoryPanel({
 
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
   const [inspectorSelection, setInspectorSelection] = useState<
-    | { of: Trajectory | undefined; loader: TrajectoryPageLoader; key: string }
-    | undefined
+    { loader: TrajectoryPageLoader; key: string } | undefined
   >();
   const executions = useMemo(
     () =>
@@ -618,14 +645,6 @@ export function TrajectoryPanel({
     setInspectorSelection(undefined);
     setExecutionSelection(undefined);
   }, [loadPage]);
-  useEffect(() => {
-    if (
-      inspectorSelection?.of &&
-      trajectory &&
-      inspectorSelection.of !== trajectory
-    )
-      setInspectorSelection({ ...inspectorSelection, of: undefined });
-  }, [inspectorSelection, trajectory]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const settledOnceRef = useRef(false);
   /** Last offset this panel knows the reader at; see the resize effect. */
@@ -656,6 +675,8 @@ export function TrajectoryPanel({
   );
 
   const viewportControl = useTimelineViewport(timeline);
+  const from = viewportControl.viewport?.start ?? 0;
+  const to = viewportControl.viewport?.end ?? timeline?.total ?? 0;
   const spansByKey = useMemo(
     () => new Map(timeline?.spans.map((span) => [span.row.key, span])),
     [timeline],
@@ -972,7 +993,7 @@ export function TrajectoryPanel({
       setExecutionSelection(undefined);
       setSelectedKey(key);
       if (inspectorOpen && trajectory && loadPage) {
-        setInspectorSelection({ of: trajectory, loader: loadPage, key });
+        setInspectorSelection({ loader: loadPage, key });
       }
       scrollRowIntoView(clamped);
     },
@@ -1000,7 +1021,7 @@ export function TrajectoryPanel({
       setExecutionSelection(undefined);
       setSelectedKey(key);
       if (inspectorOpen && trajectory && loadPage) {
-        setInspectorSelection({ of: trajectory, loader: loadPage, key });
+        setInspectorSelection({ loader: loadPage, key });
       }
       // In drill-in the grid stays mounted but inert beneath the inspector,
       // and focus() on an inert subtree is ignored; hand focus to the panel
@@ -1020,7 +1041,6 @@ export function TrajectoryPanel({
       pauseFollowing();
       setExecutionSelection(undefined);
       setInspectorSelection({
-        of: trajectory,
         loader: loadPage,
         key,
       });
@@ -1157,16 +1177,20 @@ export function TrajectoryPanel({
         : undefined,
     [trajectory, windowMode, truncated, summarySupplement],
   );
-  const inspectorCurrent =
-    inspectorSelection !== undefined &&
-    inspectorSelection.of === trajectory &&
-    inspectorSelection.loader === loadPage;
-  const inspectorIndex = inspectorCurrent
+  // A refreshed window that still contains the selected key keeps the
+  // inspector open and renders the refreshed record in place; only a window
+  // that dropped the key marks the selection stale.
+  const inspectorLoaderMatches =
+    inspectorSelection !== undefined && inspectorSelection.loader === loadPage;
+  const inspectorIndex = inspectorLoaderMatches
     ? trajectory?.rowIndexByKey.get(inspectorSelection.key)
     : undefined;
-  const inspectorTurn = inspectorCurrent
+  const inspectorTurn = inspectorLoaderMatches
     ? turnsByKey.get(inspectorSelection.key)
     : undefined;
+  const inspectorCurrent =
+    inspectorLoaderMatches &&
+    (inspectorIndex !== undefined || inspectorTurn !== undefined);
   const inspectorRow = inspectorTurn
     ? inspectorTurn.userRowKey === undefined
       ? undefined
@@ -1446,8 +1470,9 @@ export function TrajectoryPanel({
       !trajectory?.rows.length
     )
       return;
-    consumed.current = navigation.target;
     const key = trajectoryTarget(trajectory.rows, navigation.target);
+    if (!key && (status === 'loading' || refreshPending)) return;
+    consumed.current = navigation.target;
     navigation.consume();
     setInspectorOpen(false);
     setMissingTarget(!key);
@@ -1459,7 +1484,7 @@ export function TrajectoryPanel({
       // the table it is the reader's own selection and stays.
       if (!wide) setExecutionSelection(undefined);
     }
-  }, [navigation, trajectory, selectSpan, wide]);
+  }, [navigation, trajectory, status, refreshPending, selectSpan, wide]);
 
   useLayoutEffect(() => {
     const key = pendingRevealRef.current;
@@ -1478,7 +1503,9 @@ export function TrajectoryPanel({
     (span: TimelineSpan) => {
       const parts = [labelOf(span.row, t).text];
       const startedAt =
-        span.row.kind === 'request' || span.row.kind === 'tool'
+        span.row.kind === 'request' ||
+        span.row.kind === 'tool' ||
+        span.row.kind === 'phase'
           ? span.row.timing?.startedAt
           : undefined;
       if (startedAt !== undefined) {
@@ -1893,6 +1920,29 @@ export function TrajectoryPanel({
                   ? t('trajectory.window.changed')
                   : ''}
               </span>
+              {visualRows.length > 0 && to > from && (
+                <div className={styles.axisWrap}>
+                  <div className={styles.axis}>
+                    <span>{t('trajectory.title')}</span>
+                    <span
+                      className={styles.ruler}
+                      data-testid="trajectory-ruler"
+                    >
+                      {[from, (from + to) / 2, to].map((ms) => (
+                        <bdi key={ms}>
+                          {formatTimelinePoint(
+                            timeline,
+                            ms,
+                            to - from,
+                            language,
+                          )}
+                        </bdi>
+                      ))}
+                    </span>
+                    <span>{t('trajectory.trend.time')}</span>
+                  </div>
+                </div>
+              )}
               {visualRows.length === 0 ? (
                 <>
                   {trajectory && boundaryRow}
@@ -2149,6 +2199,10 @@ function TurnHeaderRow({
             turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
         };
   const fullSummary = t(summaryKey, summaryVars);
+  const phaseNote = formatTurnPhaseNote(turn.phaseTimings, t);
+  const fullSummaryTitle = phaseNote
+    ? `${fullSummary} · ${phaseNote}`
+    : fullSummary;
   const summaryText = compactSummary
     ? t(compactSummaryKey, summaryVars)
     : fullSummary;
@@ -2187,11 +2241,36 @@ function TurnHeaderRow({
           {t('trajectory.collapsed', { count: hiddenCount })}
         </span>
       )}
-      <span className={styles.turnSummary} title={fullSummary}>
+      <span className={styles.turnSummary} title={fullSummaryTitle}>
         {summaryText}
       </span>
+      {phaseNote && (
+        <span
+          className={styles.turnPhaseNote}
+          data-testid="trajectory-turn-phase-note"
+          title={phaseNote}
+        >
+          {' · '}
+          {phaseNote}
+        </span>
+      )}
     </div>
   );
+}
+
+export function toolIcon(row: TrajectoryToolRow) {
+  if (row.subagentSummary || row.block.subagentType) return UsersIcon;
+  switch (row.block.toolName) {
+    case 'read_file':
+      return FileTextIcon;
+    case 'edit':
+    case 'write_file':
+      return PencilIcon;
+    case 'run_shell_command':
+      return TerminalIcon;
+    default:
+      return WrenchIcon;
+  }
 }
 
 function RecordRow({
@@ -2230,6 +2309,7 @@ function RecordRow({
     hasUsageMetric || (row.kind === 'tool' && row.subagentSummary)
       ? metrics.length - 1
       : metrics.length;
+  const Icon = row.kind === 'tool' ? toolIcon(row) : undefined;
   const toolTitle = row.kind === 'tool' ? row.block.title : undefined;
   const repeatsTool =
     row.kind === 'tool' &&
@@ -2245,6 +2325,7 @@ function RecordRow({
       data-selected={selected ? 'true' : undefined}
       onClick={onSelect}
       data-testid={`trajectory-row-${row.kind}`}
+      data-kind={row.kind}
       data-depth={row.depth}
       data-grouped={grouped || undefined}
       data-context={context || undefined}
@@ -2257,7 +2338,9 @@ function RecordRow({
           onToggle={fold.onToggle}
         />
       ) : (
-        <span className={styles.foldSpacer} />
+        <span className={styles.foldSpacer} aria-hidden="true">
+          {Icon && <Icon size={13} strokeWidth={1.6} />}
+        </span>
       )}
       {row.depth > 0 && (
         <CornerDownRightIcon
@@ -2308,7 +2391,8 @@ function RecordRow({
         data-testid="trajectory-row-metrics"
         title={metrics.length > 0 ? metrics.join(' · ') : undefined}
       >
-        {metrics.slice(0, timingCount).join(' · ')}
+        {timingCount > 0 && <strong>{metrics[0]}</strong>}
+        {timingCount > 1 && ` · ${metrics.slice(1, timingCount).join(' · ')}`}
         {metrics.length > timingCount && <span>{metrics[timingCount]}</span>}
       </span>
     </div>

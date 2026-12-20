@@ -32,8 +32,8 @@ type LocalTranscriptDeps = {
   SessionTranscriptPageTooLargeError: typeof import('@qwen-code/qwen-code-core/services/session-transcript-reader.js').SessionTranscriptPageTooLargeError;
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES: number;
   encodeSessionTranscriptCursor: typeof import('@qwen-code/qwen-code-core/services/session-transcript-reader.js').encodeSessionTranscriptCursor;
-  replayTranscriptRecordPage: typeof import('../acp-integration/session/history-replay-page.js').replayTranscriptRecordPage;
-  acquireLightweightTranscriptReplayConfig: typeof import('../acp-integration/session/history-replay-page.js').acquireLightweightTranscriptReplayConfig;
+  replayTranscriptRecordPage: typeof import('@qwen-code/serve/support/acp-integration/session/history-replay-page.js').replayTranscriptRecordPage;
+  acquireLightweightTranscriptReplayConfig: typeof import('@qwen-code/serve/support/acp-integration/session/history-replay-page.js').acquireLightweightTranscriptReplayConfig;
   debugLogger: ReturnType<
     typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js').createDebugLogger
   >;
@@ -64,7 +64,7 @@ function loadLocalTranscriptDeps(): Promise<LocalTranscriptDeps> {
         '@qwen-code/qwen-code-core/utils/debugLogger.js'
       );
       const replayMod = await import(
-        '../acp-integration/session/history-replay-page.js'
+        '@qwen-code/serve/support/acp-integration/session/history-replay-page.js'
       );
       return {
         RequestError: sdkMod.RequestError,
@@ -229,6 +229,7 @@ export interface SameHostBridgeOptionsInput {
     sshWorkspace?: unknown;
   };
   allowSameHostToolWritesOutsideWorkspace?: boolean;
+  blockDelegatedWrites?: boolean;
   isWorkspaceTrusted: () => boolean;
   sessionRuntimeBaseDir: string | null | undefined;
   daemonLog?: Pick<DaemonLogger, 'warn'>;
@@ -259,12 +260,16 @@ export function createSameHostBridgeOptions(
     workspaceCwd,
     fsFactory,
     allowSameHostToolWritesOutsideWorkspace = true,
+    blockDelegatedWrites = false,
     isWorkspaceTrusted,
     sessionRuntimeBaseDir,
     daemonLog,
   } = input;
+  const allowOutsideToolWrites =
+    allowSameHostToolWritesOutsideWorkspace && !blockDelegatedWrites;
   const fileSystem = createBridgeFileSystemAdapter(fsFactory, {
-    allowSameHostToolWritesOutsideWorkspace,
+    allowSameHostToolWritesOutsideWorkspace: allowOutsideToolWrites,
+    blockDelegatedWrites,
   });
   const enableSameHostOffload =
     allowSameHostToolWritesOutsideWorkspace && !fsFactory.sshWorkspace;
@@ -502,7 +507,7 @@ export function createSameHostBridgeOptions(
   return {
     delegateReadTextFileToClient: false,
     fileSystem,
-    stageLargeSameHostWrites: true,
+    ...(blockDelegatedWrites ? {} : { stageLargeSameHostWrites: true }),
     readLocalTranscriptPage,
     readLocalWorkflowHistory,
   };

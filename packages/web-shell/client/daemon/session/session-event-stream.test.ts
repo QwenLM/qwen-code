@@ -425,6 +425,59 @@ describe('session-event-stream helpers', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it('detaches through the host-relayed fetch, including from the pagehide endpoint snapshot', async () => {
+      // A browser-hosted webview gets a non-routable base URL and no token, so
+      // the browser's own fetch cannot reach the daemon.
+      const nativeFetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockRejectedValue(new TypeError('Failed to fetch'));
+      vi.stubGlobal('fetch', nativeFetch);
+      const relayFetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const baseUrl = 'http://qwen-daemon.invalid';
+
+      detachDaemonSessionBestEffort({
+        session: {
+          sessionId: 'sess-relay',
+          clientId: 'client-relay',
+        } as unknown as DaemonSessionClient,
+        adapterOwnedSessions: new WeakSet(),
+        baseUrl,
+        token: undefined,
+        fetch: relayFetch,
+      });
+      await vi.waitFor(() => {
+        expect(relayFetch).toHaveBeenCalledTimes(1);
+      });
+      expect(relayFetch.mock.calls[0]?.[0]).toBe(
+        `${baseUrl}/session/sess-relay/detach`,
+      );
+
+      const controls = createSessionEventStreamControls({
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        sessionRef: { current: undefined },
+        teardownRef: {
+          current: createSessionPageHideState(baseUrl, undefined, relayFetch),
+        },
+        adapterOwnedSessions: new WeakSet(),
+        restartEventStreamOnPrompt: false,
+      });
+      controls.detachSessionOnPageHide({
+        sessionId: 'sess-pagehide',
+        clientId: 'client-pagehide',
+      });
+      await vi.waitFor(() => {
+        expect(relayFetch).toHaveBeenCalledTimes(2);
+      });
+      expect(relayFetch.mock.calls[1]?.[0]).toBe(
+        `${baseUrl}/session/sess-pagehide/detach`,
+      );
+      expect(relayFetch.mock.calls[1]?.[1]?.keepalive).toBe(true);
+      expect(nativeFetch).not.toHaveBeenCalled();
+    });
+
     it('ignores persisted bfcache pagehide, settles pending load, releases in-flight and active sessions with updated endpoint, and never double-detaches', async () => {
       const fetchMock = vi.fn().mockResolvedValue({ status: 204 });
       vi.stubGlobal('fetch', fetchMock);

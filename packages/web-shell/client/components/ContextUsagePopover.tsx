@@ -21,7 +21,6 @@ export function ContextUsagePopover({
   known: observedKnown,
   controls,
   onOpenDetails,
-  onOpenCompactionSettings,
   onShowSnapshot,
   children,
 }: {
@@ -30,7 +29,6 @@ export function ContextUsagePopover({
   known?: boolean;
   controls?: ContextCompressionControls;
   onOpenDetails?: () => void;
-  onOpenCompactionSettings?: () => void;
   onShowSnapshot?: () => void;
   children: ReactElement;
 }) {
@@ -59,6 +57,18 @@ export function ContextUsagePopover({
   const pinned = useRef(false);
   const known = observedKnown ?? (tokenCount > 0 && contextWindow > 0);
   const percentage = known ? (tokenCount / contextWindow) * 100 : 0;
+  const feedbackId = `${id}-compression-feedback`;
+  const disabledReasonId = `${id}-compression-disabled-reason`;
+  const disabledReason =
+    controls && !controls.compressing && !controls.canCompress
+      ? controls.disabledReason
+      : undefined;
+  const disabledReasonVisible = Boolean(disabledReason);
+  const showFeedback = Boolean(
+    controls?.compressing ||
+      controls?.result !== dismissedResult ||
+      disabledReasonVisible,
+  );
 
   useEffect(
     () => () => {
@@ -101,8 +111,8 @@ export function ContextUsagePopover({
   const enterActions = () => {
     if (
       !controls?.canCompress &&
+      !controls?.canCancel &&
       !onOpenDetails &&
-      !onOpenCompactionSettings &&
       !onShowSnapshot &&
       !(instructionsOpen && controls?.supportsCustomInstructions)
     )
@@ -141,10 +151,6 @@ export function ContextUsagePopover({
   const openDetails = () => {
     closeFromAction();
     onOpenDetails?.();
-  };
-  const openCompactionSettings = () => {
-    closeFromAction();
-    onOpenCompactionSettings?.();
   };
   const showSnapshot = () => {
     closeFromAction();
@@ -344,18 +350,18 @@ export function ContextUsagePopover({
         {observedKnown === false && (
           <p className="text-muted-foreground">{t('contextUsage.unknown')}</p>
         )}
-        {(controls?.compressing || controls?.result !== dismissedResult) && (
+        {showFeedback && (
           <ContextCompressionFeedback
+            id={feedbackId}
+            disabledReasonId={disabledReasonId}
             controls={controls}
-            className="text-muted-foreground [&[role=alert]]:text-destructive"
+            showResult={controls?.result !== dismissedResult}
+            className="text-muted-foreground"
           />
         )}
         <ContextCompressionActions
           controls={controls}
           onOpenDetails={onOpenDetails ? openDetails : undefined}
-          onOpenCompactionSettings={
-            onOpenCompactionSettings ? openCompactionSettings : undefined
-          }
           onShowSnapshot={onShowSnapshot ? showSnapshot : undefined}
           preserveFocus={preserveFocus}
           onRequestPin={pinOpen}
@@ -364,6 +370,7 @@ export function ContextUsagePopover({
           getLatestInstructions={() => latestInstructions.current}
           instructionsOpen={instructionsOpen}
           onInstructionsOpenChange={setInstructionsOpen}
+          disabledReasonId={disabledReasonId}
         />
       </PopoverContent>
     </Popover>

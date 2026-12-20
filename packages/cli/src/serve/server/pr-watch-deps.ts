@@ -18,6 +18,16 @@ import {
   linkedTasks,
 } from '../routes/pr-link-lifecycle.js';
 import { resolvePrRecipients } from './pr-watch-drain.js';
+import {
+  createActiveAutofixWatchChecker,
+  createAutofixWatchLookupCache,
+  createSelfCommentContextResolver,
+} from './pr-watch-autofix-mutex.js';
+import {
+  observeAutofixWatch,
+  listAutofixWatchIntents,
+  readAutofixWatch,
+} from './autofix-watch-ownership.js';
 import { strictWatchCheckout } from './strict-watch-owner.js';
 import { runStrictVerifier } from './strict-verification-runner.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
@@ -26,6 +36,8 @@ import {
   defaultPrWatchUiDir,
   prWatchFilePath,
   updatePrWatchAuditState,
+  type PrTransitionType,
+  type PrWatchUiDirOptions,
 } from './pr-watch-store.js';
 import { readGhConfiguredHosts } from './pr-watch-gh-hosts.js';
 import {
@@ -38,15 +50,22 @@ import type {
   PrWatchRecipient,
   PrWatchWakeOutcome,
 } from './pr-watch-drain.js';
-import type {
-  AutofixPrConfig,
-  HostedGithubChannel,
-  PrWatchSubscription,
+import {
+  DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
+  type AutofixPrConfig,
+  type HostedGithubChannel,
+  type PrWatchSubscription,
 } from './pr-watch-config.js';
-import type { PrTransitionType } from './pr-watch-store.js';
+import {
+  applySessionModelTransient,
+  PrRepairModelRouter,
+} from './pr-repair-model-router.js';
 import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
+import { createCentralDriverPrecompressHook } from './autofix-round-precompress.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   AutofixCentralDriver,
+  type CentralDriverPromptDeliveryResult,
   resolveStrictWorkspaceRuntime,
 } from './autofix-central-driver.js';
 import {
@@ -164,12 +183,21 @@ export interface PrWatchDepsSources {
   autofixGate?: AutofixConcurrencyGate;
   /** Optional prebuilt central driver instance preserved across channel rebuilds. */
   autofixCentralDriver?: AutofixCentralDriver;
+  /** Optional prebuilt PR repair model router preserved across channel rebuilds. */
+  repairModelRouter?: PrRepairModelRouter;
   /** Optional custom read-only audit session runner (defaults to bridge Plan-mode session). */
   strictVerifier?: string;
   strictVerifierEnv?: Readonly<NodeJS.ProcessEnv>;
   runReadOnlyAuditSession?: AuditSessionRunner;
   /** Optional audit telemetry hook. */
   onAuditEvent?: (event: AutofixAuditEvent) => void;
+  /**
+   * Optional root directory and namespace for the observation-only
+   * `pr-watch-ui/` directory. Used by `qwen serve --managed` so its front door
+   * does not collide on `owner.pid` with a regular `qwen serve` daemon sharing
+   * the same primary workspace. Ignored when drain is enabled.
+   */
+  uiWatchDirOptions?: PrWatchUiDirOptions;
 }
 
 export interface PrWatchDeps {
@@ -179,6 +207,8 @@ export interface PrWatchDeps {
   drainEnabled: boolean;
   /** Daemon central PR watch driver (when `autofixPr` config was supplied). */
   autofixCentralDriver?: AutofixCentralDriver;
+  /** Stateful PR repair model router (when `autofixPr` config was supplied). */
+  repairModelRouter?: PrRepairModelRouter;
 }
 
 /**
@@ -216,6 +246,25 @@ export function resolveGithubChannelWatchHost(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Computes isolated observation-only `pr-watch-ui/` options for a Managed Local
+ * front door so it does not contend on `owner.pid` with a standalone `qwen serve`
+ * daemon sharing the same primary workspace.
+ */
+export function resolveManagedLocalPrWatchUiDirOptions(managedLocalWeb: {
+  dataDirectory?: string;
+  productScope?: string;
+}): PrWatchUiDirOptions {
+  const baseDir = managedLocalWeb.dataDirectory?.trim();
+  if (baseDir) {
+    return { baseDir, scopeKey: 'managed-local' };
+  }
+  const productScope = managedLocalWeb.productScope?.trim();
+  return {
+    scopeKey: productScope ? `managed-local:${productScope}` : 'managed-local',
+  };
 }
 
 let warnedSharedAutofixWatchDir = false;
@@ -283,10 +332,12 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
   };
   const watchDir = effectiveDrainEnabled
     ? defaultPrWatchDir()
-    : defaultPrWatchUiDir(primaryWorkspaceKey);
+    : defaultPrWatchUiDir(primaryWorkspaceKey, sources.uiWatchDirOptions);
   const locks = sources.locks ?? new PathMutexRegistry();
+  const autofixWatchLookupCache = createAutofixWatchLookupCache();
+  const daemonGhEnv = process.env;
   const allowedHosts = new Set<string>(['github.com']);
-  for (const host of readGhConfiguredHosts(process.env, log)) {
+  for (const host of readGhConfiguredHosts(daemonGhEnv, log)) {
     allowedHosts.add(host);
   }
   for (const channel of sources.hostedGithubChannels()) {
@@ -348,6 +399,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     locks,
     allowedHosts,
     drainEnabled: effectiveDrainEnabled,
+    autofixLookupCache: autofixWatchLookupCache,
     lifecycle: async (runtime, bindings, coveragePartial) => {
       const links = await linkedTasks(runtime);
       if (!links.length) return;
@@ -460,6 +512,12 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     viewCommentActivity: fetchGitHubPullRequestCommentActivity,
     viewWatchFingerprintsBatch: fetchGitHubPullRequestWatchFingerprintsBatch,
     viewWorkflowRunSupplements: fetchGitHubWorkflowRunSupplements,
+    resolveSelfComments: createSelfCommentContextResolver({
+      workspaceRegistry: sources.workspaceRegistry,
+      env: daemonGhEnv,
+      log,
+      cache: autofixWatchLookupCache,
+    }),
     ...(sources.language ? { language: sources.language } : {}),
     log,
   };
@@ -505,7 +563,9 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     sessionId: string,
     promptText: string,
     idempotencyKey: string,
-  ): Promise<{ deduplicated: boolean; settled?: Promise<void> }> => {
+    assertCurrent?: () => void,
+    guard?: () => Promise<void>,
+  ): Promise<CentralDriverPromptDeliveryResult> => {
     const deps = admissionDeps();
     if (!deps) throw new Error('PR watch: no archive coordinator');
     // The caller obligations admitSessionPrompt documents, in the route's
@@ -519,8 +579,21 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
           runtime.bridge,
           sessionId,
         );
+        if (guard) await guard();
         runtime.generationGuard?.assertOpen();
+        if (assertCurrent || guard) {
+          assertCurrent?.();
+          const summary = runtime.bridge.getSessionSummary(sessionId);
+          if (
+            summary.hasActivePrompt ||
+            (summary.pendingPromptCount ?? 0) > 0
+          ) {
+            throw new Error('Autofix deferred: session busy');
+          }
+        }
         // Synchronous, so no await separates the assert from the call.
+        let failed = false;
+        let cancelled = false;
         const admission = withPrimedTranscriptTailUuid(
           runtime.bridge,
           sessionId,
@@ -538,15 +611,36 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
                 requestedChannelPrompt: true,
               },
               idempotencyKey,
+              onTurnFailed:
+                assertCurrent || guard
+                  ? (outcome) => {
+                      failed = true;
+                      cancelled = outcome === 'cancelled';
+                    }
+                  : undefined,
             }),
         );
         return {
           deduplicated: admission.deduplicated,
+          failed: () => failed,
+          cancelled: () => cancelled,
           ...(!admission.deduplicated ? { settled: admission.settled } : {}),
         };
       }),
     );
   };
+
+  if (sources.autofixCentralDriver) {
+    sources.autofixCentralDriver.setWakeDormant?.(sources.wakeDormant);
+  }
+  const repairModelRouter =
+    sources.repairModelRouter ??
+    (autofixPr
+      ? new PrRepairModelRouter(
+          autofixPr.repair ?? DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
+          { log },
+        )
+      : undefined);
 
   const centralDriver =
     sources.autofixCentralDriver ??
@@ -564,12 +658,32 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
           wakeDormant: sources.wakeDormant,
           wakeSession: (runtime, sessionId) =>
             wakeSessionForRuntime(runtime, sessionId),
-          deliverPrompt: ({ runtime, sessionId, promptText, idempotencyKey }) =>
+          deliverPrompt: ({
+            runtime,
+            sessionId,
+            promptText,
+            idempotencyKey,
+            assertCurrent,
+            prUrl,
+          }) =>
             admitPromptWithSettlement(
               runtime,
               sessionId,
               promptText,
               idempotencyKey,
+              assertCurrent,
+              prUrl
+                ? async () => {
+                    const pr = prWatchIdentityFromUrl(prUrl);
+                    if (!pr) return;
+                    const native = await readAutofixWatch(pr);
+                    if (native && !native.disabled) {
+                      throw new Error(
+                        'Autofix deferred: PR is owned by a native watch',
+                      );
+                    }
+                  }
+                : undefined,
             ),
           archiveCoordinator: sources.archiveCoordinator,
           ghCwd: watchDir,
@@ -593,6 +707,86 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
                 : runBridgeReadOnlyAuditSession(request)),
           listAuditAvailableModels: (runtime) =>
             listRuntimeAuditModels(runtime),
+          preCompressSession: createCentralDriverPrecompressHook({
+            readUserAutofixPrConfig: (workspaceCwd) =>
+              loadSettings(workspaceCwd).user.settings.autofixPr,
+            admitCompressPrompt: async ({ runtime, sessionId, signal }) => {
+              if (signal.aborted) {
+                throw new Error('Autofix pre-compression aborted');
+              }
+              // Timeout bounds how long the driver waits here rather than
+              // cancelling an already-admitted /compress turn; if compaction
+              // outlives the wait, the follow-up repair prompt safely defers
+              // through the existing busy-session gate until the session idles.
+              const delivery = await admitPromptWithSettlement(
+                runtime as WorkspaceRuntime,
+                sessionId,
+                '/compress',
+                `autofix-precompress:${sessionId.slice(0, 48)}:${Date.now()}`,
+              );
+              await delivery.settled;
+            },
+            log,
+          }),
+          ...(repairModelRouter
+            ? {
+                applyRepairModel: async ({
+                  runtime,
+                  sessionId,
+                  prKey,
+                  prUrl,
+                }) => {
+                  if (!repairModelRouter.hasCandidatesFor(prKey)) {
+                    return {
+                      applied: false as const,
+                      reason: 'unconfigured' as const,
+                      attempts: [],
+                    };
+                  }
+                  const run = async () => {
+                    if (prUrl) {
+                      const pr = prWatchIdentityFromUrl(prUrl);
+                      const native = pr
+                        ? await readAutofixWatch(pr)
+                        : undefined;
+                      if (native && !native.disabled) {
+                        throw new Error(
+                          'Autofix deferred: PR is owned by a native watch',
+                        );
+                      }
+                    }
+                    runtime.generationGuard?.assertOpen();
+                    const summary =
+                      typeof runtime.bridge.getSessionSummary === 'function'
+                        ? runtime.bridge.getSessionSummary(sessionId)
+                        : undefined;
+                    if (
+                      summary &&
+                      (summary.hasActivePrompt ||
+                        (summary.pendingPromptCount ?? 0) > 0)
+                    ) {
+                      throw new Error('Autofix deferred: session busy');
+                    }
+                    return repairModelRouter.selectAndApplySessionModel({
+                      runtime,
+                      sessionId,
+                      prKey,
+                      listAvailableModels: listRuntimeAuditModels,
+                      setSessionModel: applySessionModelTransient,
+                    });
+                  };
+                  const coordinator = sources.archiveCoordinator();
+                  return runRuntimeActivity(runtime, () =>
+                    coordinator
+                      ? coordinator.runSharedMany([sessionId], run)
+                      : run(),
+                  );
+                },
+                recordRepairOutcome: (prKey, outcome) => {
+                  repairModelRouter.recordPrOutcome(prKey, outcome);
+                },
+              }
+            : {}),
           persistAuditState: (identity, audit) =>
             locks.runExclusive(
               prWatchFilePath(watchDir, identity),
@@ -616,9 +810,40 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
         })
       : undefined);
 
+  const gate = centralDriver?.gate ?? sources.autofixGate;
+  if (gate) {
+    watch.nativeIntents = listAutofixWatchIntents;
+    watch.observeAutofix = (runtime, url, observation, startedAt) =>
+      observeAutofixWatch(
+        {
+          registry: sources.workspaceRegistry,
+          gate,
+          wake: wakeSessionForRuntime,
+          admit: (target, id, prompt, key, guard) =>
+            admitPromptWithSettlement(
+              target,
+              id,
+              prompt,
+              key,
+              undefined,
+              guard,
+            ),
+        },
+        runtime,
+        url,
+        observation,
+        startedAt,
+      );
+  }
+
   const drain: PrWatchDrainDeps = {
+    hasAutofixOwner: async (pr) => {
+      const owner = await readAutofixWatch(pr);
+      return owner !== undefined && !owner.disabled;
+    },
     watchDir,
     locks,
+    autofixLookupCache: autofixWatchLookupCache,
     // The explicit setting keeps the legacy single winner when it carries no
     // template; the alias returns a per-type map, possibly empty, to stay
     // role-aware. Both were declared-and-read seams with no setter until the
@@ -759,6 +984,11 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
       }
       return undefined;
     },
+    isAutofixWatchActive: createActiveAutofixWatchChecker({
+      workspaceRegistry: sources.workspaceRegistry,
+      log,
+      cache: autofixWatchLookupCache,
+    }),
     log,
   };
 
@@ -767,5 +997,6 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     drain,
     drainEnabled: effectiveDrainEnabled,
     ...(centralDriver ? { autofixCentralDriver: centralDriver } : {}),
+    ...(repairModelRouter ? { repairModelRouter } : {}),
   };
 }

@@ -314,25 +314,46 @@ describe('bundled autofix-pr skill', () => {
       'when it has to run through the shell, with no `autofix_pr` tool, set the shell tool',
     );
     // The start reports a watch only when its task exists.
-    expect(body).toContain('When step 8 created the task, tell the user');
+    expect(body).toContain(
+      "When the watch is registered (step 6's `nativeRegistration` receipt in a daemon session, or step 8's created task in a terminal) and still active",
+    );
     // Whether another session still runs a watch is the helper's to say.
     expect(body).toContain('`checkedRecently` true and no task of the PR');
     // The scheduled task — its gate the probe, run outside the model — is
     // made from what schedule printed before the round, which nothing the
     // round's fix agent did can change.
     expect(body).toContain(
-      "They were printed before the round, so nothing the round's fix agent did can change them.",
+      'For a standing watch, proceed only after step 6 recorded the task — in a daemon session only after its `nativeRegistration` receipt verified; a terminal watch gets its cron task in step 8.',
     );
+    // A daemon start/resume schedules once through the tool (which registers
+    // natively); verification never invokes schedule a second time, or the
+    // second task would supersede the one the round's --task names.
+    const startStep6 = body.slice(
+      body.indexOf('\n6. **Unless `--once`'),
+      body.indexOf('\n7. **Run one round now**'),
+    );
+    const startStep8 = body.slice(
+      body.indexOf('\n8. **Unless `--once`'),
+      body.indexOf('\n9. When the watch is registered'),
+    );
+    expect(startStep6).toContain('run the `autofix_pr` tool for `schedule`');
+    expect(startStep6).toContain(
+      '`nativeRegistration` receipt matching `prUrl`, `sessionId` and `task`; skip `cron_create`',
+    );
+    expect(startStep8).toContain('do not call `schedule` again');
+    const resume = body.slice(body.indexOf('## Resume'));
+    expect(resume).toContain(
+      'run this through the `autofix_pr` tool (`command: "schedule"`, `pr`, `again: true`) instead',
+    );
+    expect(resume).toContain('without calling `schedule` again');
     expect(body).toContain(
       "create the task with `cron_create` from step 6's `cron`, `recurring`, `gate` and `prompt`",
     );
-    // A daemon session reclaims an idle one, which would stop a session-only
-    // watch with no report: the task it prints is durable and bound there.
     expect(body).toContain(
-      'prints `durable: true` with `sessionMode: "current"`',
+      '`nativeRegistration` receipt matching `prUrl`, `sessionId` and `task`; skip `cron_create`',
     );
-    // A daemon conversation binds one task, so a second watch says so.
-    expect(body).toContain('`session_already_bound`');
+    expect(body).toContain('stop without a round or cron fallback');
+    expect(body).toContain('disables the matching native registration');
     // A durable task of another session is project-visible: a bare stop must
     // leave it, and resume must warn about it, before anything is deleted.
     expect(body).toContain('A task whose watch another session still runs');
@@ -692,6 +713,33 @@ describe('bundled autofix-pr skill', () => {
       'autofix-pr push <n> --snapshot-round <roundId>',
     );
     expect(roundSection).toContain(
+      'push <n> --adopt --snapshot-round <roundId>',
+    );
+    // Both adoption answers must be classified before the generic no-action
+    // fallback: an adopted head is `pushed: false` with no `action` too, so
+    // read by that rule alone a recovery that succeeded reports "my fix left
+    // no commit".
+    const pushRecoveryRules =
+      roundSection.split('**Standalone push/recovery rules**')[1] ?? '';
+    const missingCommitAt = pushRecoveryRules.indexOf(
+      'the items it claimed fixed are `needs_human`',
+    );
+    const adoptedAt = pushRecoveryRules.indexOf(
+      '`pushed: false` with `adopted: true`',
+    );
+    const adoptHintAt = pushRecoveryRules.indexOf('carrying `adoptCommand`');
+    expect(missingCommitAt).toBeGreaterThan(-1);
+    expect(adoptedAt).toBeGreaterThan(-1);
+    expect(adoptHintAt).toBeGreaterThan(-1);
+    expect(Math.max(adoptedAt, adoptHintAt)).toBeLessThan(missingCommitAt);
+    // The offer is keyed off the structured `adoptCommand`, never off `--adopt`
+    // appearing in a `reason`: two refusals spell `--adopt` while refusing it
+    // ("run … without --adopt", "--adopt requires --snapshot-round"), and a
+    // prose key sends the agent straight back into the refusal it just got.
+    expect(pushRecoveryRules).toContain(
+      'instead of repeating the refused `push --adopt`',
+    );
+    expect(roundSection).toContain(
       'Derive the final report line directly from `commits`, `verified`, `audit`, `realEnv`, and `lagging`',
     );
     expect(roundSection).toContain(
@@ -912,5 +960,71 @@ describe('bundled autofix-pr skill', () => {
     expect(body).toContain(
       'a non-autonomous in-place watch never holds an `unattended` grant',
     );
+  });
+
+  it('defines a human-facing communication contract that hides internal protocol terms and keeps quiet ticks silent', () => {
+    const { body } = loadSkill();
+    const commSection = body.slice(
+      body.indexOf('## Communication & Pace'),
+      body.indexOf('## Refusals'),
+    );
+    expect(commSection).toContain('Keep internal protocol vocabulary out');
+    for (const token of [
+      '`tool_search`',
+      '`prepare`',
+      '`schedule`',
+      '`round-begin`',
+      '`round-finish`',
+      '`roundId`',
+      '`resolvedWorkspaceMode`',
+      '`authorCanPush`',
+      '`plan.json`',
+      '`plan_data`',
+      '`brief.md`',
+      '`SKILL.md`',
+    ]) {
+      expect(commSection).toContain(token);
+    }
+    expect(commSection).toContain('2–3 beat rhythm');
+    expect(commSection).toContain('One-line triage after reading PR state');
+    expect(commSection).toContain('Silent execution');
+    expect(commSection).toContain('Compact closing summary');
+    expect(commSection).toContain('Strict silence on quiet ticks');
+    expect(commSection).toContain('`fix_in_flight`');
+  });
+
+  it('tightens the main-agent triage boundary and prefers briefPath, failureDigest, plan_data, and watchActive with legacy fallbacks', () => {
+    const { body } = loadSkill();
+    const startSection = body.split('## Start')[1]?.split('## Round')[0] ?? '';
+    const roundSection =
+      body.split('## Round')[1]?.split('## In-place')[0] ?? '';
+    const resumeSection = body.split('## Resume')[1] ?? '';
+
+    // Main-agent triage boundary: classify from compact digests and delegate deep investigation.
+    expect(roundSection).toContain('**Main-agent triage boundary');
+    expect(roundSection).toContain('`ciLogs.*.failureDigest`');
+    expect(roundSection).toContain('`ciNoiseHints`');
+    expect(roundSection).toContain('`grep`, `sed`, `jq`');
+    expect(roundSection).toContain('delegate deep log investigation');
+
+    // Auto-generated briefPath preferred, with fallback to writing the brief template.
+    expect(roundSection).toContain('When `round-begin` returned `briefPath`');
+    expect(roundSection).toContain('pass that `briefPath` directly');
+    expect(roundSection).toContain('when `briefPath` is absent');
+
+    // Inline plan_data preferred through autofix_pr, with plan file path fallback.
+    expect(body).toContain('inline `plan_data` JSON object');
+    expect(roundSection).toContain('inline via `plan_data`');
+    expect(roundSection).toContain('older CLI without `plan_data`');
+
+    // watchActive fast path in Start step 8 and Resume step 6, with status fallback.
+    expect(roundSection).toContain('optional `watchActive` boolean');
+    expect(startSection).toContain('`watchActive: true`');
+    expect(startSection).toContain('`watchActive: false`');
+    expect(startSection).toContain(
+      'without an extra `autofix-pr status <n>` call',
+    );
+    expect(resumeSection).toContain('`watchActive: true`');
+    expect(resumeSection).toContain('`watchActive: false`');
   });
 });
