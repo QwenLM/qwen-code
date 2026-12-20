@@ -390,6 +390,7 @@ export function AutofixPrSettingsCard({
       setBaseline(serverDraft);
       setDraft(serverDraft);
       setNumericStrings(numericStringsFromDraft(serverDraft));
+      setEditorResetKey((key) => key + 1);
     } else {
       deferredServerDraftRef.current = serverDraft;
     }

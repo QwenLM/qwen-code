@@ -121,6 +121,41 @@ function findControlByLabel<T extends HTMLElement>(
   return control;
 }
 
+function seedFallbackNotice(
+  container: HTMLElement,
+  labelSubstring: string,
+): void {
+  const input = findControlByLabel<HTMLInputElement>(container, labelSubstring);
+  setTextInput(input, 'bad\u0007id');
+  act(() =>
+    input.parentElement!.querySelector<HTMLButtonElement>('button')!.click(),
+  );
+}
+
+function renderCardWithUpdater(
+  initialProps: AutofixPrSettingsCardProps,
+  language: WebShellLanguage = 'en',
+): {
+  container: HTMLElement;
+  update: (props: AutofixPrSettingsCardProps) => void;
+} {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  const update = (props: AutofixPrSettingsCardProps) => {
+    act(() => {
+      root.render(
+        <I18nProvider language={language}>
+          <AutofixPrSettingsCard {...props} />
+        </I18nProvider>,
+      );
+    });
+  };
+  update(initialProps);
+  return { container, update };
+}
+
 function setTextInput(
   el: HTMLInputElement | HTMLTextAreaElement,
   value: string,
@@ -306,6 +341,122 @@ describe('AutofixPrSettingsCard', () => {
       'Repair Failover Models',
     );
     expect(resetInput.value).toBe('');
+    expect(container.textContent).not.toContain('Skipped empty entries');
+  });
+
+  it('clears both fallback editors when a clean card receives a new server snapshot', () => {
+    const onSaveSetting = vi.fn();
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models'),
+      'pending-repair(p)',
+    );
+    seedFallbackNotice(container, 'Audit Failover Models');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('pending-repair(p)');
+    expect(container.textContent).toContain('Skipped empty entries');
+
+    // A clean card (no local edits) mirrors the new server snapshot.
+    update({
+      settings: makeSettings(
+        { repair: { fallbackModelServiceIds: ['server-model(p)'] } },
+        { maxPushes: 33 },
+      ),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    expect(container.textContent).toContain('server-model(p)');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Audit Failover Models')
+        .value,
+    ).toBe('');
+    expect(container.textContent).not.toContain('Skipped empty entries');
+  });
+
+  it('clears the audit fallback editor pending input and notice on discard', () => {
+    const container = renderCard(
+      {
+        settings: makeSettings(),
+        scope: 'user',
+        onSaveSetting: vi.fn(),
+      },
+      'en',
+    );
+
+    seedFallbackNotice(container, 'Audit Failover Models');
+    expect(container.textContent).toContain('Skipped empty entries');
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Audit Failover Models'),
+      'pending-audit(p)',
+    );
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '45',
+    );
+    const discardBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Discard'))!;
+    act(() => discardBtn.click());
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Audit Failover Models')
+        .value,
+    ).toBe('');
+
+    seedFallbackNotice(container, 'Audit Failover Models');
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '46',
+    );
+    expect(container.textContent).toContain('Skipped empty entries');
+    act(() => discardBtn.click());
+    expect(container.textContent).not.toContain('Skipped empty entries');
+  });
+
+  it('clears both fallback editors when the card switches to read-only workspace scope', () => {
+    const onSaveSetting = vi.fn();
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models'),
+      'pending-repair(p)',
+    );
+    seedFallbackNotice(container, 'Audit Failover Models');
+    expect(container.textContent).toContain('Skipped empty entries');
+
+    update({
+      settings: makeSettings(),
+      scope: 'workspace',
+      onSaveSetting,
+    });
+
+    expect(
+      container.querySelector('[data-testid="autofix-pr-scope-guard"]'),
+    ).toBeTruthy();
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Audit Failover Models')
+        .value,
+    ).toBe('');
     expect(container.textContent).not.toContain('Skipped empty entries');
   });
 

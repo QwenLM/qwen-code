@@ -361,49 +361,43 @@ describe('autofix-pr-settings-model', () => {
     expect(fallback.title).toBe(getAutofixPrSettingsMessages('en').title);
   });
 
-  it('translates the field tier for every locale whose settings-list keys are translated', () => {
+  it('translates every message key for every locale whose settings-list keys are translated', () => {
     const en = getAutofixPrSettingsMessages('en');
-    // Locales with translated autofixPr keys in client/settings/messages.ts must
-    // not render a localized header over English controls.
-    const fieldKeys = [
-      'centralDriverLabel',
-      'repairPrimaryModelLabel',
-      'repairFallbacksLabel',
-      'auditReasoningEffortLabel',
-      'effortNone',
-      'effortMax',
-      'fallbackAddButton',
-      'fallbackEmpty',
-      'fallbackInvalidNotice',
-      'defaultInstructionsLabel',
-      'maxPushesLabel',
-      'autoCompressBeforeRoundLabel',
-      'saveErrorPrefix',
-    ] as const;
-    const errorKeys = Object.keys(en.validationErrors) as Array<
-      keyof typeof en.validationErrors
-    >;
+    // Pure numeric formatters emit the same "${count} / ${max}" text in every
+    // locale; every other key must differ from the English fallback tier.
+    const localeIndependentFormatters = new Set([
+      'fallbackLimitHint',
+      'charCount',
+    ]);
 
     const untranslated: string[] = [];
     for (const locale of ['zh-CN', 'zh-TW', 'ru'] as const) {
-      const messages = getAutofixPrSettingsMessages(locale);
-      for (const key of fieldKeys) {
-        if (messages[key] === en[key]) untranslated.push(`${locale}.${key}`);
-      }
-      for (const key of errorKeys) {
-        if (messages.validationErrors[key] === en.validationErrors[key]) {
-          untranslated.push(`${locale}.validationErrors.${key}`);
+      const localized = getAutofixPrSettingsMessages(
+        locale,
+      ) as unknown as Record<string, unknown>;
+      for (const [key, enValue] of Object.entries(
+        en as unknown as Record<string, unknown>,
+      )) {
+        const localeValue = localized[key];
+        if (typeof enValue === 'string') {
+          if (localeValue === enValue) untranslated.push(`${locale}.${key}`);
+        } else if (typeof enValue === 'function') {
+          if (localeIndependentFormatters.has(key)) continue;
+          const format = enValue as (...args: unknown[]) => string;
+          const localizedFormat = localeValue as (...args: unknown[]) => string;
+          if (format('m(p)', 8) === localizedFormat('m(p)', 8)) {
+            untranslated.push(`${locale}.${key}`);
+          }
+        } else if (enValue && typeof enValue === 'object') {
+          const localizedNested = localeValue as Record<string, unknown>;
+          for (const [nestedKey, nestedValue] of Object.entries(
+            enValue as Record<string, unknown>,
+          )) {
+            if (localizedNested[nestedKey] === nestedValue) {
+              untranslated.push(`${locale}.${key}.${nestedKey}`);
+            }
+          }
         }
-      }
-      if (
-        messages.fallbackRemoveAria('m(p)') === en.fallbackRemoveAria('m(p)')
-      ) {
-        untranslated.push(`${locale}.fallbackRemoveAria`);
-      }
-      if (
-        messages.fallbackTruncatedNotice(8) === en.fallbackTruncatedNotice(8)
-      ) {
-        untranslated.push(`${locale}.fallbackTruncatedNotice`);
       }
     }
     expect(untranslated).toEqual([]);
