@@ -115,7 +115,7 @@ function stubFailingTerminate(failureAfterRelease?: Error) {
           const failure =
             failureAfterRelease ??
             new ProcessTreeExitTimeoutError(
-              'ACP child did not exit with its owned process groups (surviving pgids=[stub])',
+              'ACP child pid=1234 did not exit within 10000ms',
             );
           vi.spyOn(tracked, 'terminate').mockImplementation(async () => {
             if (failureAfterRelease) await exitWorker?.();
@@ -453,7 +453,7 @@ process.on('SIGTERM', () => process.exit(0));
     }
   });
 
-  it('recovers capacity and removes output after a timed-out worker exits', async () => {
+  it('recovers capacity and removes output after a late Windows exit', async () => {
     const exitWorker = stubFailingTerminate();
     const { activator } = await setup(1);
     const workspace = scope();
@@ -464,7 +464,7 @@ process.on('SIGTERM', () => process.exit(0));
     try {
       await expect(
         activator.reloadWorkspace(workspace.runtime),
-      ).rejects.toThrow('surviving pgids=[stub]');
+      ).rejects.toBeInstanceOf(ProcessTreeExitTimeoutError);
       activator.completeReload(workspace.runtime);
       expect(activator.workspaceActivity(workspace.runtime)).toBe(1);
       await expect(
@@ -475,7 +475,7 @@ process.on('SIGTERM', () => process.exit(0));
       await expect(readFile(output, 'utf8')).resolves.toBe('unfinished');
       await expect(
         activator.reloadWorkspace(workspace.runtime),
-      ).rejects.toThrow('surviving pgids=[stub]');
+      ).rejects.toBeInstanceOf(ProcessTreeExitTimeoutError);
       await exitWorker();
       expect(activator.workspaceActivity(workspace.runtime)).toBe(0);
       await activator.reloadWorkspace(workspace.runtime);

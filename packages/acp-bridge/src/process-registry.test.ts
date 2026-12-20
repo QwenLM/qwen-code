@@ -432,7 +432,7 @@ describe('ProcessRegistry', () => {
     const terminating = tracked.terminate().catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(10_000);
 
-    await expect(terminating).resolves.toBeInstanceOf(
+    await expect(terminating).resolves.not.toBeInstanceOf(
       ProcessTreeExitTimeoutError,
     );
     await expect(terminating).resolves.toMatchObject({
@@ -588,16 +588,19 @@ describe('ProcessRegistry', () => {
   );
 
   it.each([
-    ['discarded async refresh', undefined, false],
-    ['unavailable sync refresh', '', false],
-    ['truncated sync refresh', buildChain(33), false],
-    ['non-leader sync refresh', '1000 1 999 S 1', false],
-    ['zombie root at sync refresh', '1000 1 1000 Z 1\n1001 1 1001 S 1', false],
-    ['dead root at sync refresh', '1000 1 1000 X 1\n1001 1 1001 S 1', false],
-    ['complete sync refresh', buildChain(1), true],
+    ['discarded async refresh', undefined],
+    ['unavailable sync refresh', ''],
+    ['truncated sync refresh', buildChain(33)],
+    ['non-leader sync refresh', '1000 1 999 S 1'],
+    ['zombie root', '1000 1 1000 Z 1\n1001 1 1001 S 1'],
+    ['dead root', '1000 1 1000 X 1\n1001 1 1001 S 1'],
+    ['zombie root with multiple threads', '1000 1 1000 Z 2\n1001 1 1001 S 1'],
+    ['zombie parent', buildChain(1) + '\n1002 1000 1000 Z 1\n2000 1 2000 S 1'],
+    ['reparented descendant', buildChain(1) + '\n2000 1 2000 S 1'],
+    ['live tree at the last scan', buildChain(1)],
   ] as const)(
-    'classifies timeout recovery after a valid initial snapshot with %s',
-    async (_name, syncTable, recoverable) => {
+    'retains a POSIX timeout after known groups exit (%s)',
+    async (_name, syncTable) => {
       vi.useFakeTimers();
       setPlatform('linux');
       setAsyncProcessTable(buildChain(1));
@@ -607,7 +610,10 @@ describe('ProcessRegistry', () => {
         .reserve()
         .attach(child, { ownsProcessTree: true });
       const aliveGroups = new Set([1000, 1001]);
-      const kill = mockGroupKills(aliveGroups, () => {});
+      const kill = mockGroupKills(aliveGroups, (_group, signal) => {
+        // Even a live tree can fork a new group after ps sampled it.
+        if (signal === 'SIGKILL') aliveGroups.add(2000);
+      });
       const terminating = tracked.terminate().catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(kill).toHaveBeenCalledWith(-1001, 'SIGTERM');
@@ -617,7 +623,11 @@ describe('ProcessRegistry', () => {
         mockExecFile.mockImplementationOnce((...args: unknown[]) => {
           aliveGroups.delete(1000);
           child.emit('exit', 0, null);
-          (args[3] as StringExecCallback)(null, buildChain(2), '');
+          (args[3] as StringExecCallback)(
+            null,
+            '1000 1 1000 S 1\n2000 1000 2000 S 1',
+            '',
+          );
           return new EventEmitter();
         });
       } else {
@@ -628,18 +638,17 @@ describe('ProcessRegistry', () => {
       }
       await vi.advanceTimersByTimeAsync(9_000);
       const failure = await terminating;
-      if (syncTable === undefined) {
-        expect(kill).not.toHaveBeenCalledWith(-1002, 'SIGKILL');
-      }
+      expect(kill).not.toHaveBeenCalledWith(-2000, 'SIGKILL');
       expect(failure).toMatchObject({
         message: expect.stringContaining('surviving pgids=1001'),
       });
-      expect(failure instanceof ProcessTreeExitTimeoutError).toBe(recoverable);
+      expect(failure).not.toBeInstanceOf(ProcessTreeExitTimeoutError);
       expect(registry.activeProcessCount).toBe(1);
-      aliveGroups.clear();
+      aliveGroups.delete(1001);
       await vi.advanceTimersByTimeAsync(250);
       await tracked.registryReleased;
       expect(registry.activeProcessCount).toBe(0);
+      expect(aliveGroups).toEqual(new Set([2000]));
     },
   );
 

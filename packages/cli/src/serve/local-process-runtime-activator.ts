@@ -27,7 +27,7 @@ import {
 import { ManagedRuntimeProviderError } from './managed-runtime-provider-error.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 
-// Allow one final process-table query and polling interval after a timeout.
+// Bound the shared wait for late child exits after a successful Windows tree kill.
 const LATE_RELEASE_GRACE_MS = 2_500;
 
 export interface LocalProcessRuntimeActivatorOptions {

@@ -32,19 +32,12 @@ const STRING_EXEC_OPTIONS: ExecFileOptionsWithStringEncoding = {
 /** A proven exit with a nonzero code or signal, not a failure to prove cleanup. */
 export class ProcessExitError extends Error {}
 
-/** Only the exit deadline elapsed. A later registry release can free capacity. */
+/**
+ * Windows taskkill succeeded but the child exit event missed the deadline.
+ * POSIX timeouts stay ordinary errors because even a complete scan can miss
+ * a reparented descendant or a process group created after the scan.
+ */
 export class ProcessTreeExitTimeoutError extends Error {}
-
-function treeExitTimeout(
-  message: string,
-  cleanupError: Error | undefined,
-  canReclaim = true,
-): Error {
-  if (cleanupError) return new Error(`${message}; ${cleanupError.message}`);
-  return canReclaim
-    ? new ProcessTreeExitTimeoutError(message)
-    : new Error(message);
-}
 
 export interface ProcessAttachmentOptions {
   /**
@@ -82,7 +75,6 @@ interface ProcessTable {
 interface OwnershipSnapshot {
   groups: Set<number>;
   rootIsGroupLeader: boolean;
-  rootIsTerminal: boolean;
   rootSeen: boolean;
   truncated: boolean;
 }
@@ -185,7 +177,6 @@ class TrackedChild implements TrackedChildProcess {
   });
   readonly exited: Promise<AcpChannelExitInfo | undefined>;
   private readonly knownGroups = new Set<number>();
-  private hasEscalationSnapshot = false;
   private cleanupProofError: Error | undefined;
   private exitInfo: AcpChannelExitInfo | undefined;
   private exitedSettled = false;
@@ -272,10 +263,9 @@ class TrackedChild implements TrackedChildProcess {
       return;
     }
     if (firstForceKill && !this.rootHasExited) {
-      this.hasEscalationSnapshot = false;
       if (processTable === undefined) this.mergeSynchronousSnapshot();
       else if (processTable !== null) {
-        this.mergeSnapshot(collectOwnership(processTable, rootPid), true);
+        this.mergeSnapshot(collectOwnership(processTable, rootPid));
       }
     }
     const rootSignalled = this.signalKnownGroups('SIGKILL');
@@ -455,11 +445,12 @@ class TrackedChild implements TrackedChildProcess {
       }
       if (now >= exitDeadline) {
         const groups = survivingGroups.join(',') || 'none';
-        throw treeExitTimeout(
+        const proof = this.cleanupProofError
+          ? `; ${this.cleanupProofError.message}`
+          : '';
+        throw new Error(
           `ACP child pid=${rootPid} did not exit with its owned process groups ` +
-            `within ${EXIT_DEADLINE_MS}ms (surviving pgids=${groups})`,
-          this.cleanupProofError,
-          this.hasEscalationSnapshot,
+            `within ${EXIT_DEADLINE_MS}ms (surviving pgids=${groups})${proof}`,
         );
       }
       await delay(
@@ -488,10 +479,10 @@ class TrackedChild implements TrackedChildProcess {
     );
     const exitInfo = await waitForPromise(this.exited, remainingMs).catch(
       () => {
-        throw treeExitTimeout(
-          `ACP child pid=${rootPid} did not exit within ${EXIT_DEADLINE_MS}ms`,
-          treeKillError,
-        );
+        const message = `ACP child pid=${rootPid} did not exit within ${EXIT_DEADLINE_MS}ms`;
+        if (treeKillError)
+          throw new Error(`${message}; ${treeKillError.message}`);
+        throw new ProcessTreeExitTimeoutError(message);
       },
     );
     this.release();
@@ -518,7 +509,7 @@ class TrackedChild implements TrackedChildProcess {
         return;
       }
       const snapshot = collectOwnership(table, rootPid);
-      this.mergeSnapshot(snapshot, !initial && !this.forceKillRequested);
+      this.mergeSnapshot(snapshot);
       if (snapshot.truncated) {
         this.recordCleanupProofError(
           `ACP child pid=${rootPid} process-tree snapshot exceeded ` +
@@ -546,24 +537,13 @@ class TrackedChild implements TrackedChildProcess {
     if (!rootPid || process.platform === 'win32' || this.rootHasExited) return;
     try {
       const table = parseProcessTable(queryProcessTableSync());
-      this.mergeSnapshot(collectOwnership(table, rootPid), true);
+      this.mergeSnapshot(collectOwnership(table, rootPid));
     } catch {
       // The isolated root group remains a safe synchronous fallback.
     }
   }
 
-  private mergeSnapshot(
-    snapshot: OwnershipSnapshot,
-    atEscalation: boolean,
-  ): void {
-    // New groups can appear during grace. A terminal root can still lead
-    // its group in ps after its descendants have been reparented.
-    if (atEscalation) {
-      this.hasEscalationSnapshot =
-        snapshot.rootIsGroupLeader &&
-        !snapshot.rootIsTerminal &&
-        !snapshot.truncated;
-    }
+  private mergeSnapshot(snapshot: OwnershipSnapshot): void {
     if (!snapshot.rootIsGroupLeader) {
       const rootPid = this.rootPid;
       if (snapshot.rootSeen && rootPid) this.knownGroups.delete(rootPid);
@@ -758,7 +738,6 @@ function collectOwnership(
   return {
     groups,
     rootIsGroupLeader: root?.pgid === rootPid,
-    rootIsTerminal: root?.terminal ?? false,
     rootSeen: root !== undefined,
     truncated,
   };
