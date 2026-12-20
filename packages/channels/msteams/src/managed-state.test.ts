@@ -115,34 +115,20 @@ describe('validManagedTeamsState', () => {
     for (const value of [null, [], 'state', 42]) {
       expect(validManagedTeamsState(value)).toBe(false);
     }
-    expect(validManagedTeamsState({ ...validState(), version: 2 })).toBe(false);
-    expect(validManagedTeamsState({ ...validState(), generation: 0 })).toBe(
-      false,
-    );
-    expect(validManagedTeamsState({ ...validState(), generation: 1.5 })).toBe(
-      false,
-    );
-    expect(
-      validManagedTeamsState({ ...validState(), instanceRefusals: -1 }),
-    ).toBe(false);
-    expect(
-      validManagedTeamsState({ ...validState(), instanceRefusals: '1' }),
-    ).toBe(false);
-    expect(validManagedTeamsState({ ...validState(), extra: true })).toBe(
-      false,
-    );
-    expect(
-      validManagedTeamsState({ ...validState(), pending: {}, outbound: [] }),
-    ).toBe(false);
-    expect(
-      validManagedTeamsState({ ...validState(), outbound: {}, pending: [] }),
-    ).toBe(false);
-    expect(validManagedTeamsState({ ...validState(), recent: 'nope' })).toBe(
-      false,
-    );
-    expect(validManagedTeamsState({ ...validState(), recent: [1] })).toBe(
-      false,
-    );
+    for (const patch of [
+      { version: 2 },
+      { generation: 0 },
+      { generation: 1.5 },
+      { instanceRefusals: -1 },
+      { instanceRefusals: '1' },
+      { extra: true },
+      { pending: {}, outbound: [] },
+      { outbound: {}, pending: [] },
+      { recent: 'nope' },
+      { recent: [1] },
+    ]) {
+      expect(validManagedTeamsState({ ...validState(), ...patch })).toBe(false);
+    }
   });
 
   it('caps pending, outbound and recent collections', () => {
@@ -348,7 +334,7 @@ describe('Microsoft Teams managed protocol helpers', () => {
     ).toBe(false);
     expect(
       isValidTeamsReplyContext({
-        ...(context as Record<string, unknown>),
+        ...(context as unknown as Record<string, unknown>),
         extra: true,
       }),
     ).toBe(false);

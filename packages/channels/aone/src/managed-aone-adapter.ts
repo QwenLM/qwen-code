@@ -134,10 +134,6 @@ function parseAoneGroups(raw: unknown): Map<string, AoneGroupRule> {
         `Aone channel field "groups" contains an invalid repository path "${rawKey}".`,
       );
     }
-    if (value === undefined || value === null) {
-      rules.set(key, {});
-      continue;
-    }
     if (!isPlainObject(value)) {
       throw new Error(`Aone channel group "${rawKey}" must be an object.`);
     }
@@ -167,8 +163,19 @@ function parseAoneGroups(raw: unknown): Map<string, AoneGroupRule> {
             `Aone channel group "${rawKey}" allowedUsers must be an array of strings.`,
           );
         }
-        const lower = entry.trim().toLowerCase();
-        if (lower.length > 0 && !seen.has(lower)) {
+        if (entry.trim() !== entry) {
+          throw new Error(
+            `Aone channel group "${rawKey}" allowedUsers contains an entry with leading or trailing whitespace.`,
+          );
+        }
+        // eslint-disable-next-line no-control-regex
+        if (entry.length === 0 || /[\u0000-\u001f\u007f]/.test(entry)) {
+          throw new Error(
+            `Aone channel group "${rawKey}" allowedUsers entries must be non-empty strings without control characters.`,
+          );
+        }
+        const lower = entry.toLowerCase();
+        if (!seen.has(lower)) {
           seen.add(lower);
           allowedUsers.push(lower);
         }
@@ -440,6 +447,13 @@ export class ManagedAoneAdapter {
       }
     } catch (error) {
       this.stop();
+      if (
+        !this.ownershipLost &&
+        this.state &&
+        this.driver.registeredGeneration === this.state.generation
+      ) {
+        await this.controlPlane.disconnect().catch(() => undefined);
+      }
       await this.release();
       throw error;
     }
@@ -858,11 +872,16 @@ export class ManagedAoneAdapter {
         const rawRepo = context?.repo;
         const mrId = context?.mrId;
         const rawSender = context?.senderId;
-        if (typeof rawRepo !== 'string' || typeof rawSender !== 'string') {
+        if (
+          typeof rawRepo !== 'string' ||
+          typeof rawSender !== 'string' ||
+          rawRepo.trim() !== rawRepo ||
+          rawSender.trim() !== rawSender
+        ) {
           return { ok: false };
         }
-        const repo = rawRepo.trim().toLowerCase();
-        const senderId = rawSender.trim().toLowerCase();
+        const repo = rawRepo.toLowerCase();
+        const senderId = rawSender.toLowerCase();
         if (
           !REPO_PATH_RE.test(repo) ||
           !this.settings.repos.includes(repo) ||

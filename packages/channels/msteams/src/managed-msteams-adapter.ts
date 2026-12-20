@@ -224,6 +224,7 @@ export class ManagedTeamsAdapter {
   private readonly config: Readonly<Record<string, unknown>>;
   private readonly credentials: TeamsCredentials;
   private readonly groups: Record<string, TeamsGroupConfig | undefined>;
+  private readonly groupsMalformed: boolean;
   private readonly store: ManagedTeamsStateStore;
   private readonly controlPlane: ManagedChannelControlPlane;
   private readonly deps: ManagedTeamsAdapterDeps;
@@ -263,11 +264,17 @@ export class ManagedTeamsAdapter {
       appPassword: this.settings.appPassword,
       tenantId: this.settings.tenantId,
     };
-    const rawGroups = options.config['groups'] ?? options.rawConfig?.['groups'];
-    this.groups =
-      rawGroups && typeof rawGroups === 'object' && !Array.isArray(rawGroups)
-        ? (rawGroups as Record<string, TeamsGroupConfig | undefined>)
-        : {};
+    const rawGroups = options.rawConfig?.['groups'] ?? options.config['groups'];
+    if (rawGroups === undefined || rawGroups === null) {
+      this.groups = {};
+      this.groupsMalformed = false;
+    } else if (typeof rawGroups === 'object' && !Array.isArray(rawGroups)) {
+      this.groups = rawGroups as Record<string, TeamsGroupConfig | undefined>;
+      this.groupsMalformed = false;
+    } else {
+      this.groups = {};
+      this.groupsMalformed = true;
+    }
     this.store = new ManagedTeamsStateStore(
       options.name,
       options.cwd,
@@ -515,6 +522,9 @@ export class ManagedTeamsAdapter {
       if (this.settings.groupPolicy === 'disabled') {
         return 'group messages are disabled by groupPolicy';
       }
+      if (this.groupsMalformed) {
+        return 'the group configuration is malformed';
+      }
       if (
         this.settings.groupPolicy === 'allowlist' &&
         !Object.hasOwn(this.groups, chatId)
@@ -524,7 +534,9 @@ export class ManagedTeamsAdapter {
       const groupConfig = Object.hasOwn(this.groups, chatId)
         ? asTeamsGroupConfig(this.groups[chatId])
         : undefined;
-      const defaultConfig = asTeamsGroupConfig(this.groups['*']);
+      const defaultConfig = Object.hasOwn(this.groups, '*')
+        ? asTeamsGroupConfig(this.groups['*'])
+        : undefined;
       if (groupConfig === null || defaultConfig === null) {
         return 'the group configuration is malformed';
       }
@@ -534,12 +546,17 @@ export class ManagedTeamsAdapter {
           return 'the group sender policy is not supported';
         }
         const configured =
-          groupConfig?.allowedUsers ?? defaultConfig?.allowedUsers ?? [];
-        const allowed = Array.isArray(configured)
-          ? configured.filter(
-              (entry): entry is string => typeof entry === 'string',
-            )
-          : [];
+          groupConfig?.allowedUsers !== undefined
+            ? groupConfig.allowedUsers
+            : defaultConfig?.allowedUsers !== undefined
+              ? defaultConfig.allowedUsers
+              : [];
+        if (!Array.isArray(configured)) {
+          return 'the group configuration is malformed';
+        }
+        const allowed = configured.filter(
+          (entry): entry is string => typeof entry === 'string',
+        );
         if (!allowed.includes(senderId)) {
           return 'the sender is not in the group allowedUsers';
         }

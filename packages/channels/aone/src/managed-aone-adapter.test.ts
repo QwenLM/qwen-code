@@ -72,6 +72,17 @@ function rawConfig(
   };
 }
 
+const note = (
+  text: unknown,
+  id = 1,
+  type: 'MergeRequest' | 'Issue' = 'MergeRequest',
+) => ({ id, note: text, noteable_type: type });
+
+const acceptedReceipt = (deliveryId: string) => ({
+  deliveryId,
+  receipt: expect.objectContaining({ outcome: 'accepted' }),
+});
+
 function makeEvent(
   id: number,
   overrides: Readonly<Record<string, unknown>> = {},
@@ -419,67 +430,67 @@ describe('ManagedAoneAdapter', () => {
     });
 
     it('rejects pairing/disabled/missing/unknown groupPolicy and malformed groups fail-closed', () => {
-      policyError(
-        { groupPolicy: 'pairing' },
-        /does not support groupPolicy "pairing"/,
-      );
-      policyError(
-        { groupPolicy: 'disabled' },
-        /does not support groupPolicy "disabled"/,
-      );
-      policyError({ groupPolicy: 'weird' }, /must be one of/);
-      policyError({ groupPolicy: undefined }, /requires "groupPolicy"/);
-      policyError({ groups: [] }, /"groups" must be an object/);
-      policyError({ groups: { bad: {} } }, /invalid repository path/);
-      policyError({ groups: { 'test/repo': [] } }, /must be an object/);
-      policyError(
-        { groups: { 'test/repo': { senders: 'pairing' } } },
-        /"open" or "allowlist"/,
-      );
-      policyError(
-        { groups: { 'test/repo': { allowedUsers: 'alice' } } },
-        /allowedUsers must be an array/,
-      );
-      policyError(
-        { groups: { 'test/repo': { allowedUsers: [7] } } },
-        /allowedUsers must be an array/,
-      );
-      policyError(
-        {
-          groupPolicy: 'open',
-          groups: {
-            'test/repo': { senders: 'allowlist', allowedUsers: ['bob'] },
-            'Test/Repo': { senders: 'open' },
+      const rule = (group: unknown) => ({
+        groupPolicy: 'allowlist',
+        groups: { 'test/repo': group },
+      });
+      const allow = (allowedUsers: unknown) =>
+        rule({ senders: 'allowlist', allowedUsers });
+      const bob = { senders: 'allowlist', allowedUsers: ['bob'] };
+      const open = { senders: 'open' };
+      const cases: Array<[Record<string, unknown>, RegExp]> = [
+        [{ groupPolicy: 'pairing' }, /does not support groupPolicy "pairing"/],
+        [
+          { groupPolicy: 'disabled' },
+          /does not support groupPolicy "disabled"/,
+        ],
+        [{ groupPolicy: 'weird' }, /must be one of/],
+        [{ groupPolicy: undefined }, /requires "groupPolicy"/],
+        [{ groups: [] }, /"groups" must be an object/],
+        [{ groups: { bad: {} } }, /invalid repository path/],
+        [rule([]), /must be an object/],
+        [rule(null), /must be an object/],
+        [rule(undefined), /must be an object/],
+        [rule({ senders: 'pairing' }), /"open" or "allowlist"/],
+        [allow('alice'), /allowedUsers must be an array/],
+        [allow([7]), /allowedUsers must be an array/],
+        [allow(['alice ']), /leading or trailing whitespace/],
+        [allow(['']), /non-empty strings without control characters/],
+        [allow(['a\nb']), /non-empty strings without control characters/],
+        [
+          {
+            groupPolicy: 'open',
+            groups: { 'test/repo': bob, 'Test/Repo': open },
           },
-        },
-        /conflicting repository keys/,
-      );
-      policyError(
-        {
-          groupPolicy: 'open',
-          groups: {
-            'Test/Repo': { senders: 'open' },
-            'test/repo': { senders: 'allowlist', allowedUsers: ['bob'] },
+          /conflicting repository keys/,
+        ],
+        [
+          {
+            groupPolicy: 'open',
+            groups: { 'Test/Repo': open, 'test/repo': bob },
           },
-        },
-        /conflicting repository keys/,
-      );
-      for (const groups of [
-        {
-          'test/repo': { senders: 'allowlist', allowedUsers: ['bob'] },
-          'test/repo ': { senders: 'open' },
-        },
-        {
-          'test/repo ': { senders: 'open' },
-          'test/repo': { senders: 'allowlist', allowedUsers: ['bob'] },
-        },
-        { 'test/repo ': { senders: 'open' } },
-      ]) {
-        policyError(
-          { groupPolicy: 'allowlist', groups },
+          /conflicting repository keys/,
+        ],
+        [
+          {
+            groupPolicy: 'allowlist',
+            groups: { 'test/repo': bob, 'test/repo ': open },
+          },
           /leading or trailing whitespace/,
-        );
-      }
+        ],
+        [
+          {
+            groupPolicy: 'allowlist',
+            groups: { 'test/repo ': open, 'test/repo': bob },
+          },
+          /leading or trailing whitespace/,
+        ],
+        [
+          { groupPolicy: 'allowlist', groups: { 'test/repo ': open } },
+          /leading or trailing whitespace/,
+        ],
+      ];
+      for (const [override, pattern] of cases) policyError(override, pattern);
     });
 
     it('derives repository comment access only from groupPolicy and ignores private policy', async () => {
@@ -582,15 +593,9 @@ describe('ManagedAoneAdapter', () => {
       expect(harness.createCalls.map((c) => c.body)).toEqual(['ok', 'other']);
       expect(harness.plane.receipts).toEqual(
         expect.arrayContaining([
-          {
-            deliveryId: 'd-bob',
-            receipt: expect.objectContaining({ outcome: 'accepted' }),
-          },
+          acceptedReceipt('d-bob'),
           { deliveryId: 'd-mallory', receipt: { outcome: 'rejected' } },
-          {
-            deliveryId: 'd-other',
-            receipt: expect.objectContaining({ outcome: 'accepted' }),
-          },
+          acceptedReceipt('d-other'),
         ]),
       );
       await harness.adapter.disconnect();
@@ -663,35 +668,31 @@ describe('ManagedAoneAdapter', () => {
       expect(harness.createCalls.map((c) => c.body)).toEqual(['ok']);
       expect(harness.plane.receipts).toEqual(
         expect.arrayContaining([
-          {
-            deliveryId: 'd-alice',
-            receipt: expect.objectContaining({ outcome: 'accepted' }),
-          },
+          acceptedReceipt('d-alice'),
           { deliveryId: 'd-mallory', receipt: { outcome: 'rejected' } },
         ]),
       );
       await harness.adapter.disconnect();
     });
 
-    it('admits open-per-repo group senders with an empty top-level allowedUsers list', async () => {
-      const harness = createHarness({
-        raw: rawConfig({
-          groupPolicy: 'allowlist',
-          allowedUsers: [],
-          groups: { 'test/repo': { senders: 'open' } },
-        }),
-      });
-      await harness.adapter.connect();
-      queueDelivery(harness, 'd-open', 'ok');
-      await harness.adapter.tick();
-      expect(harness.createCalls.map((c) => c.body)).toEqual(['ok']);
-      expect(harness.plane.receipts).toEqual([
-        {
-          deliveryId: 'd-open',
-          receipt: expect.objectContaining({ outcome: 'accepted' }),
-        },
-      ]);
-      await harness.adapter.disconnect();
+    it('admits open-per-repo group senders with an empty top-level allowedUsers list and explicit {} rule', async () => {
+      for (const rule of [{ senders: 'open' }, {}]) {
+        const harness = createHarness({
+          raw: rawConfig({
+            groupPolicy: 'allowlist',
+            allowedUsers: [],
+            groups: { 'test/repo': rule },
+          }),
+        });
+        await harness.adapter.connect();
+        expect(harness.plane.registrations[0]).toMatchObject({
+          policy: { senderPolicy: 'open', allowedSenders: [] },
+        });
+        queueDelivery(harness, 'd-open', 'ok');
+        await harness.adapter.tick();
+        expect(harness.createCalls.map((c) => c.body)).toEqual(['ok']);
+        await harness.adapter.disconnect();
+      }
     });
 
     it('uses "*" sender fallback for a configured repo when the repo rule omits senders', async () => {
@@ -708,10 +709,7 @@ describe('ManagedAoneAdapter', () => {
       expect(harness.createCalls.map((c) => c.body)).toEqual(['yes']);
       expect(harness.plane.receipts).toEqual(
         expect.arrayContaining([
-          {
-            deliveryId: 'd-ok',
-            receipt: expect.objectContaining({ outcome: 'accepted' }),
-          },
+          acceptedReceipt('d-ok'),
           { deliveryId: 'd-bad', receipt: { outcome: 'rejected' } },
         ]),
       );
@@ -813,6 +811,18 @@ describe('ManagedAoneAdapter', () => {
     });
 
     it('refuses a second instance lock, invalid identity, and logs a rewritten pollInterval', async () => {
+      const aborted = createHarness();
+      const origRegister = aborted.plane.register.bind(aborted.plane);
+      aborted.plane.register = async (req) => {
+        await origRegister(req);
+        (aborted.adapter as unknown as { stop: () => void }).stop();
+      };
+      await expect(aborted.adapter.connect()).rejects.toThrow(
+        /stopped during connection/,
+      );
+      expect(aborted.plane.disconnected).toBe(1);
+      expect(aborted.lockReleased()).toBe(1);
+
       const locked = createHarness();
       locked.setFailLock(true);
       await expect(locked.adapter.connect()).rejects.toThrow(
@@ -910,30 +920,15 @@ describe('ManagedAoneAdapter', () => {
       harness.setNow(NOW_MS + 60_000);
       harness.setEvents(() =>
         [
-          makeEvent(500, {
-            note: { id: 1, note: 'qwen: x', noteable_type: 'Issue' },
-          }),
+          makeEvent(500, { note: note('qwen: x', 1, 'Issue') }),
           makeEvent(400, { author: 'StubBot' }),
-          makeEvent(300, {
-            note: { id: 2, note: 'no prefix', noteable_type: 'MergeRequest' },
-          }),
+          makeEvent(300, { note: note('no prefix', 2) }),
           makeEvent(250, { author: undefined, user: {} }),
-          makeEvent(200, {
-            author: 'alice',
-            note: {
-              id: 5001,
-              note: 'qwen: hello',
-              noteable_type: 'MergeRequest',
-            },
-          }),
+          makeEvent(200, { author: 'alice', note: note('qwen: hello', 5001) }),
           makeEvent(150, {
             author: 'Bob',
             user: { name: 'Bob', username: 'Bob' },
-            note: {
-              id: 5002,
-              note: 'QWEN: second',
-              noteable_type: 'MergeRequest',
-            },
+            note: note('QWEN: second', 5002),
             mergeRequest: { id: 99, iid: 7 },
           }),
           makeEvent(100),
@@ -1016,12 +1011,8 @@ describe('ManagedAoneAdapter', () => {
       harness.setEvents(() => []);
       await harness.adapter.tick(); // baseline 0
       harness.setEvents(() => [
-        makeEvent(60, {
-          note: { id: 1, note: 'qwen:', noteable_type: 'MergeRequest' },
-        }),
-        makeEvent(50, {
-          note: { id: 2, note: 42, noteable_type: 'MergeRequest' },
-        }),
+        makeEvent(60, { note: note('qwen:') }),
+        makeEvent(50, { note: note(42, 2) }),
         makeEvent(40, { mergeRequest: { id: undefined } }),
         makeEvent(30, {
           createdAt: new Date(NOW_MS - 10 * 24 * 3600 * 1000).toISOString(),
@@ -1049,14 +1040,10 @@ describe('ManagedAoneAdapter', () => {
       // Page 1: ids 150..51 (all triggers skipped: non-MR, 100 events full page);
       // page 2 repeats boundary id 51 and ends at cursor 50.
       const page1 = Array.from({ length: 100 }, (_, i) =>
-        makeEvent(150 - i, {
-          note: { id: i, note: 'x', noteable_type: 'Issue' },
-        }),
+        makeEvent(150 - i, { note: note('x', i, 'Issue') }),
       );
       const page2 = [
-        makeEvent(51, {
-          note: { id: 1, note: 'x', noteable_type: 'Issue' },
-        }),
+        makeEvent(51, { note: note('x', 1, 'Issue') }),
         makeEvent(50),
       ];
       harness.setEvents((_repo, page) => (page === 1 ? page1 : page2));
@@ -1068,9 +1055,7 @@ describe('ManagedAoneAdapter', () => {
 
       // Budget: 105 fresh skipped events drain only the oldest 100 per tick.
       const fresh = Array.from({ length: 105 }, (_, i) =>
-        makeEvent(200 + i, {
-          note: { id: i, note: 'x', noteable_type: 'Issue' },
-        }),
+        makeEvent(200 + i, { note: note('x', i, 'Issue') }),
       );
       const freshDesc = [...fresh].reverse();
       harness.setEvents((_repo, page) =>
@@ -1103,7 +1088,7 @@ describe('ManagedAoneAdapter', () => {
       harness.setEvents((_repo, page) =>
         Array.from({ length: 100 }, (_, i) =>
           makeEvent(10_000 - (page - 1) * 100 - i, {
-            note: { id: i, note: 'x', noteable_type: 'Issue' },
+            note: note('x', i, 'Issue'),
           }),
         ),
       );
@@ -1196,11 +1181,7 @@ describe('ManagedAoneAdapter', () => {
       await harness.adapter.connect();
       harness.setEvents(() => []);
       await harness.adapter.tick();
-      harness.setEvents(() => [
-        makeEvent(10, {
-          note: { id: 1, note: 'x', noteable_type: 'Issue' },
-        }),
-      ]);
+      harness.setEvents(() => [makeEvent(10, { note: note('x', 1, 'Issue') })]);
       const save = vi
         .spyOn(ManagedAoneStateStore.prototype, 'save')
         .mockImplementationOnce(() => {
@@ -1271,12 +1252,8 @@ describe('ManagedAoneAdapter', () => {
       await harness.adapter.connect();
       harness.plane.refuseSubmit = { status: 503 };
       harness.setEvents(() => [
-        makeEvent(20, {
-          note: { id: 1, note: 'qwen: x', noteable_type: 'MergeRequest' },
-        }),
-        makeEvent(10, {
-          note: { id: 2, note: 'qwen: x', noteable_type: 'MergeRequest' },
-        }),
+        makeEvent(20, { note: note('qwen: x', 1) }),
+        makeEvent(10, { note: note('qwen: x', 2) }),
       ]);
       await harness.adapter.tick();
       const state = harness.state();
@@ -1297,12 +1274,8 @@ describe('ManagedAoneAdapter', () => {
       harness.setEvents(() => []);
       await harness.adapter.tick(); // baseline 0
       harness.setEvents(() => [
-        makeEvent(30, {
-          note: { id: 3, note: 'qwen: b', noteable_type: 'MergeRequest' },
-        }),
-        makeEvent(20, {
-          note: { id: 2, note: 'qwen: a', noteable_type: 'MergeRequest' },
-        }),
+        makeEvent(30, { note: note('qwen: b', 3) }),
+        makeEvent(20, { note: note('qwen: a', 2) }),
       ]);
       await harness.adapter.tick();
       expect(harness.viewCalls).toHaveLength(1);
@@ -1316,11 +1289,7 @@ describe('ManagedAoneAdapter', () => {
       );
 
       // Next tick clears the view cache and fetches once more.
-      harness.setEvents(() => [
-        makeEvent(40, {
-          note: { id: 4, note: 'qwen: c', noteable_type: 'MergeRequest' },
-        }),
-      ]);
+      harness.setEvents(() => [makeEvent(40, { note: note('qwen: c', 4) })]);
       await harness.adapter.tick();
       expect(harness.viewCalls).toHaveLength(2);
 
@@ -1332,11 +1301,11 @@ describe('ManagedAoneAdapter', () => {
       harness.setEvents(() => [
         makeEvent(60, {
           mergeRequest: { id: 9, iid: 9 },
-          note: { id: 6, note: 'qwen: f', noteable_type: 'MergeRequest' },
+          note: note('qwen: f', 6),
         }),
         makeEvent(50, {
           mergeRequest: { id: 9, iid: 9 },
-          note: { id: 5, note: 'qwen: e', noteable_type: 'MergeRequest' },
+          note: note('qwen: e', 5),
         }),
       ]);
       const viewsBefore = harness.viewCalls.length;
@@ -1471,12 +1440,14 @@ describe('ManagedAoneAdapter', () => {
       queueDelivery(harness, 'd-blank', '   \n\t');
       queueDelivery(harness, 'd-bad-repo', 'x', { repo: 'other/repo' });
       queueDelivery(harness, 'd-bad-mr', 'x', { mrId: 0 });
+      queueDelivery(harness, 'd-bad-sender', 'x', { senderId: 'alice ' });
       await harness.adapter.tick();
       expect(harness.createCalls).toHaveLength(0);
       expect(harness.plane.receipts).toEqual([
         { deliveryId: 'd-blank', receipt: { outcome: 'rejected' } },
         { deliveryId: 'd-bad-repo', receipt: { outcome: 'rejected' } },
         { deliveryId: 'd-bad-mr', receipt: { outcome: 'rejected' } },
+        { deliveryId: 'd-bad-sender', receipt: { outcome: 'rejected' } },
       ]);
 
       const failures = [

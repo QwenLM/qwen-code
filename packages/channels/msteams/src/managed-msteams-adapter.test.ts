@@ -768,20 +768,51 @@ describe('ManagedTeamsAdapter inbound policy', () => {
   });
 
   it('fails closed on malformed group configuration', async () => {
-    const groupEvent = makeGroupEvent('group-malformed');
-    const { adapter, port, logs } = await startHarness({
-      events: [groupEvent],
-      config: {
-        groupPolicy: 'allowlist',
-        groups: { 'msteams:tenant-a:group-malformed': 'not-an-object' },
-      },
-      rawConfig: { groupPolicy: 'allowlist' },
-    });
-    expect((await post(port, { id: 'group-malformed' })).status).toBe(200);
-    expect(readState(adapter).pending).toEqual([]);
-    expect(
-      logs.some((line) => line.includes('group configuration is malformed')),
-    ).toBe(true);
+    const configs: Array<
+      [string, Record<string, unknown>, Record<string, unknown>]
+    > = [
+      [
+        'group-malformed-1',
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'msteams:tenant-a:group-malformed-1': 'not-an-object' },
+        },
+        { groupPolicy: 'allowlist' },
+      ],
+      [
+        'group-malformed-2',
+        { groupPolicy: 'open', groups: ['not-an-object'] },
+        { groupPolicy: 'open', groups: ['not-an-object'] },
+      ],
+      [
+        'group-malformed-3',
+        {
+          groupPolicy: 'allowlist',
+          groups: {
+            '*': { senders: 'allowlist', allowedUsers: [ALLOWED_SENDER] },
+            'msteams:tenant-a:group-malformed-3': {
+              senders: 'allowlist',
+              allowedUsers: null,
+            },
+          },
+        },
+        { groupPolicy: 'allowlist' },
+      ],
+    ];
+    for (const [id, config, rawConfig] of configs) {
+      const groupEvent = makeGroupEvent(id);
+      const { adapter, port, logs } = await startHarness({
+        events: [groupEvent],
+        config,
+        rawConfig,
+      });
+      expect((await post(port, { id })).status).toBe(200);
+      expect(readState(adapter).pending).toEqual([]);
+      expect(
+        logs.some((line) => line.includes('group configuration is malformed')),
+      ).toBe(true);
+      await adapter.disconnect();
+    }
   });
 
   it('applies groupPolicy instead of the private allowedUsers list to group messages', async () => {
@@ -859,7 +890,7 @@ describe('ManagedTeamsAdapter outbound delivery', () => {
 
   it('rejects forged or malformed reply target snapshots without sending', async () => {
     const event = makeEvent({ id: 'target-1' });
-    const valid = stagedReplyContext(event) as {
+    const valid = stagedReplyContext(event) as unknown as {
       eventId: string;
       senderId: string;
       isGroup: boolean;
