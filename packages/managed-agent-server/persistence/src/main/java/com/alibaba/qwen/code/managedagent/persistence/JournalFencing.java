@@ -185,7 +185,7 @@ final class JournalFencing {
                 WorkspaceMigrationAdmission.sessionStorage(jdbc, tenantId, sessionId, workspaceId));
     }
 
-    // Locks the Session root by primary key (a record lock, never a gap) as
+    // Locks the Session root by its unique key (a record lock once the row exists) as
     // the transaction's first statement, ahead of the head row — the order
     // Turn admission, Session commands and journal commits share. Outside a
     // transaction the lock would be released at once, so nothing is taken
@@ -304,27 +304,28 @@ final class JournalFencing {
     void requireWriter(JournalStoreRows.HeadRow head, String writerId,
             long writerGeneration, String writerToken, Timestamp now,
             boolean requireUnexpired) {
-        if (!"ACTIVE".equals(head.state())
-                || writerGeneration != head.writerGeneration()
-                || !writerId.equals(head.writerId())
-                || !secureEquals(tokenHash(writerToken),
-                        head.leaseTokenHash())
-                || requireUnexpired && (head.writerLeaseUntil() == null
-                        || !head.writerLeaseUntil().after(now))) {
-            throw writerConflict();
+        boolean owner = "ACTIVE".equals(head.state())
+                && writerGeneration == head.writerGeneration()
+                && writerId.equals(head.writerId())
+                && secureEquals(tokenHash(writerToken), head.leaseTokenHash());
+        if (!owner || requireUnexpired && !HeadLiveness.writerLive(head, now)) {
+            throw owner ? refusal(head, now) : writerConflict();
         }
     }
 
     void requireReadGrant(JournalStoreRows.HeadRow head, String writerToken) {
         ToolPublicationRetentionStore.requireLive(jdbc, head.tenantId(), head.sessionId());
         Timestamp now = storeRows.databaseNow();
-        if (!"ACTIVE".equals(head.state())
-                || !secureEquals(tokenHash(writerToken),
-                        head.leaseTokenHash())
-                || head.writerLeaseUntil() == null
-                || !head.writerLeaseUntil().after(now)) {
-            throw writerConflict();
+        boolean owner = "ACTIVE".equals(head.state())
+                && secureEquals(tokenHash(writerToken), head.leaseTokenHash());
+        if (!owner || !HeadLiveness.writerLive(head, now)) {
+            throw owner ? refusal(head, now) : writerConflict();
         }
+    }
+
+    /** A writer that still owns its head and stored lease but lost its boot is told to re-acquire. */
+    private static ManagedAgentException refusal(JournalStoreRows.HeadRow head, Timestamp now) {
+        return HeadLiveness.bootLapsed(head, now) ? writerBootLapsed() : writerConflict();
     }
 
     JournalStoreRows.HeadRow requireHeadAfterRootLock(String tenantId, String sessionId) {
@@ -379,5 +380,10 @@ final class JournalFencing {
     static ManagedAgentException writerConflict() {
         return JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_WRITER_CONFLICT,
                 "The Managed Session writer grant is stale or unavailable.");
+    }
+
+    static ManagedAgentException writerBootLapsed() {
+        return JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_WRITER_BOOT_LAPSED,
+                "The writer's boot lease has lapsed; acquire the writer again.");
     }
 }

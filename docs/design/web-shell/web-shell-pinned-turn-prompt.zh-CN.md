@@ -46,7 +46,7 @@
 
 点击跳转留作后续工作，尽管有了 `viewport.selectOrdinal`，点击本身的改动很小。浮层不在滚动容器内，可点击的浮层会截获本应滚动转录内容的滚轮和触摸输入。转发这些输入已经不算小改动。
 
-浮层是 `TranscriptViewport` 上需要显式开启的属性，由 `App.tsx` 中的主转录和 `ChatPane.tsx` 中的 Split View 面板设置。两个调用点都传入 `hideSessionTimeline`，因此该属性无法区分两者；单独靠 opt-in 属性启用浮层。
+浮层是 `TranscriptViewport` 上需要显式开启的属性，由 `LiveTranscriptSections.tsx` 中的主转录和 `ChatPane.tsx` 中的 Split View 面板设置。两个调用点都传入 `hideSessionTimeline`，因此该属性无法区分两者；单独靠 opt-in 属性启用浮层。
 
 ## 限制
 

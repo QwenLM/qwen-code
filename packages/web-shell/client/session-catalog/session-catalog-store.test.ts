@@ -11,6 +11,7 @@ import {
   getSessionCatalogQueryKey,
   loadSessionCatalogOnce,
   peekSessionCatalogDisplayName,
+  peekSessionCatalogSummary,
   type SessionCatalogQuery,
 } from './session-catalog-store';
 
@@ -463,6 +464,20 @@ describe('SessionCatalogStore', () => {
     expect(peekSessionCatalogDisplayName(client, 's1', '/work')).toBe('Named');
     expect(
       peekSessionCatalogDisplayName(client, undefined, '/work'),
+    ).toBeUndefined();
+    expect(peekSessionCatalogSummary(client, 's1', '/work')?.displayName).toBe(
+      'Named',
+    );
+    // Parent lookups peek across workspaces: when the preferred workspace does
+    // not hold the session, the cached row in another workspace is the answer.
+    expect(peekSessionCatalogSummary(client, 's1', '/other')?.displayName).toBe(
+      'Named',
+    );
+    expect(
+      peekSessionCatalogSummary(client, 'missing', '/work'),
+    ).toBeUndefined();
+    expect(
+      peekSessionCatalogSummary(client, undefined, '/work'),
     ).toBeUndefined();
   });
 

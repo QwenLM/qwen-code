@@ -7,6 +7,7 @@
 import {
   forwardRef,
   useCallback,
+  useContext,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -18,6 +19,10 @@ import { Button } from './ui/button';
 import { useMessageDeletion } from '../hooks/useMessageDeletion';
 import { MessageDeletionToolbar } from './MessageDeletionToolbar';
 import { GlobalTurnNavigation } from './GlobalTurnNavigation';
+import { TurnBookmarksProvider } from './MessageBookmarkButton';
+import { requestToast } from './ToastHost';
+import { createPortal } from 'react-dom';
+import { TurnOutlineSlot } from './TurnOutline';
 import styles from './TranscriptViewport.module.css';
 import { useTranscriptViewport } from '../hooks/useTranscriptViewport';
 import {
@@ -87,7 +92,10 @@ const turnOrdinalRebuilds = (previous: Message, next: Message): boolean =>
   !sameSourceBlockIds(previous, next);
 const userTextRebuilds = (previous: Message, next: Message): boolean => {
   const text = userText(next);
-  return text !== undefined && userText(previous) !== text;
+  return (
+    userText(previous) !== text ||
+    (text !== undefined && !sameSourceBlockIds(previous, next))
+  );
 };
 
 interface BlockMapCache<V> {
@@ -120,20 +128,24 @@ function useStableBlockMap<V>(
     }
     const previous = cache.current;
     let differing = -1;
+    let multipleChanges = false;
     for (let index = 0; index < messages.length; index += 1) {
       if (previous?.source[index] === messages[index]) continue;
-      if (differing !== -1) break;
+      if (differing !== -1) {
+        multipleChanges = true;
+        break;
+      }
       differing = index;
     }
     const reusable =
       previous !== undefined &&
       previous.key === key &&
-      previous.source.length > 0 &&
+      !multipleChanges &&
       previous.source.length === messages.length &&
       (differing === -1 ||
         !tailRebuilds(previous.source[differing], messages[differing]));
     const map = reusable ? previous.map : rebuild(messages);
-    cache.current = reusable ? previous : { key, source: messages, map };
+    cache.current = { key, source: messages, map };
     return map;
   }, [enabled, key, messages, rebuild, tailRebuilds]);
 }
@@ -315,6 +327,103 @@ const DaemonSessionTranscriptViewport = forwardRef<
     });
     return map;
   }, [globalNavigation, pinnedPrompt, turnNavigation, viewport.navigation]);
+  const turnBookmarkMaps = useMemo(() => {
+    const navigation = viewport.navigation;
+    if (!navigation.bookmarksSupported) return undefined;
+    const turnIdByBlockId = new Map<string, string>();
+    const turnIdByPromptId = new Map<string, string>();
+    const ordinalByTurnId = new Map<string, number>();
+    for (const [turnId, location] of navigation.locations) {
+      turnIdByBlockId.set(location.blockId, turnId);
+    }
+    for (const page of navigation.indexPages.values()) {
+      for (const entry of page.turns) {
+        ordinalByTurnId.set(entry.turnId, entry.ordinal);
+        if (entry.promptId) turnIdByPromptId.set(entry.promptId, entry.turnId);
+      }
+    }
+    const bookmarkedTurnIds = new Set(
+      navigation.bookmarks.map((bookmark) => bookmark.turnId),
+    );
+    return {
+      turnIdByBlockId,
+      turnIdByPromptId,
+      ordinalByTurnId,
+      bookmarkedTurnIds,
+    };
+  }, [viewport.navigation]);
+
+  const turnBookmarkMapsRef = useRef(turnBookmarkMaps);
+  turnBookmarkMapsRef.current = turnBookmarkMaps;
+
+  const toggleMessageBookmark = useCallback(
+    (turnId: string, message: Message, target?: HTMLElement | null) => {
+      const ordinal = turnBookmarkMapsRef.current?.ordinalByTurnId.get(turnId);
+      const label = message.role === 'user' ? message.content : undefined;
+      const timestamp =
+        message.timestamp !== undefined
+          ? new Date(message.timestamp).toISOString()
+          : undefined;
+      void viewport.store
+        .toggleBookmark(turnId, {
+          ...(ordinal !== undefined ? { ordinal } : {}),
+          ...(label ? { label } : {}),
+          ...(timestamp ? { timestamp } : {}),
+        })
+        .catch(() => {
+          requestToast(
+            'error',
+            t('timeline.bookmarkUpdateFailed'),
+            target ?? root.current,
+          );
+        });
+    },
+    [t, viewport.store],
+  );
+
+  const turnBookmarks = useMemo(() => {
+    if (!turnBookmarkMaps) return undefined;
+    return {
+      bookmarkedTurnIds: turnBookmarkMaps.bookmarkedTurnIds,
+      resolveTurnId(message: Message): string | undefined {
+        if (message.role !== 'user') return undefined;
+        for (const blockId of message.sourceBlockIds ?? []) {
+          const mapped = turnBookmarkMaps.turnIdByBlockId.get(blockId);
+          if (mapped) return mapped;
+        }
+        if (message.promptId) {
+          const mapped = turnBookmarkMaps.turnIdByPromptId.get(
+            message.promptId,
+          );
+          if (mapped) return mapped;
+        }
+        return message.sourceRecordIds?.[0];
+      },
+      onToggle: toggleMessageBookmark,
+    };
+  }, [turnBookmarkMaps, toggleMessageBookmark]);
+  const readFollow = useCallback(() => {
+    const scroll = scroller();
+    if (!scroll || !blockOrdinal) return undefined;
+    const rect = scroll.getBoundingClientRect();
+    return followRangeFromRows(
+      rows().map((row) => {
+        let ordinal: number | undefined;
+        for (const id of row.dataset.sourceBlockIds?.split(',') ?? []) {
+          const mapped = blockOrdinal.get(id);
+          if (
+            mapped !== undefined &&
+            (ordinal === undefined || mapped < ordinal)
+          )
+            ordinal = mapped;
+        }
+        const bounds = row.getBoundingClientRect();
+        return { top: bounds.top, bottom: bounds.bottom, ordinal };
+      }),
+      rect.top,
+      rect.bottom,
+    );
+  }, [scroller, rows, blockOrdinal]);
   // The prompt row of a long turn can leave the virtualizer's overscan, so the
   // mounted rows alone cannot say which turn they belong to.
   const rebuildTurnOrdinal = useCallback(
@@ -525,12 +634,23 @@ const DaemonSessionTranscriptViewport = forwardRef<
     },
     [viewKey],
   );
+  const getCurrentTurnOrdinalRef = useRef<() => number | undefined>(
+    () => undefined,
+  );
+  getCurrentTurnOrdinalRef.current = () =>
+    (navigationVisible ? follow?.current : undefined) ??
+    readFollow()?.current ??
+    viewport.navigation.selected?.ordinal;
+  const selectTurnRef = useRef<(ordinal: number) => void>(() => {});
   useImperativeHandle(
     ref,
     () => ({
       scrollToSearchHit: (hit, isCurrent) => selectSearchHit(hit, isCurrent),
-      scrollToMessage: (id, callId, searchMatch) => {
-        if (list.current?.scrollToMessage(id, callId, searchMatch)) return true;
+      scrollToTurnOrdinal: (ordinal) => selectTurnRef.current(ordinal),
+      getCurrentTurnOrdinal: () => getCurrentTurnOrdinalRef.current(),
+      scrollToMessage: (id, callId, searchMatch, records) => {
+        if (list.current?.scrollToMessage(id, callId, searchMatch, records))
+          return true;
         if (!historical && !loading) return false;
         const blockId = props.messages.find((message) => message.id === id)
           ?.sourceBlockIds?.[0];
@@ -725,33 +845,53 @@ const DaemonSessionTranscriptViewport = forwardRef<
       load(edge);
   };
 
+  const outlineSlot = useContext(TurnOutlineSlot);
+  const selectTurn = (ordinal: number) => {
+    handleScrollIntent();
+    anchor.current = undefined;
+    setFollow(undefined);
+    void viewport.selectOrdinal(ordinal);
+  };
+  selectTurnRef.current = selectTurn;
+  const hasNarrowOutlineAction =
+    globalNavigation && !navigationVisible && Boolean(props.timelineAction);
+  const narrowAction = hasNarrowOutlineAction ? (
+    <div className={styles.headerAction}>{props.timelineAction}</div>
+  ) : undefined;
+
   // Approval centers global navigation against the outer chat wrap instead.
   return (
     <div
       ref={root}
-      className={`${styles.root} ${globalNavigation && (approvalOverlayActive ?? props.pendingApproval) ? 'static' : 'relative'} flex min-h-0 flex-1`}
+      className={`${styles.root} ${globalNavigation && (approvalOverlayActive ?? props.pendingApproval) ? 'static' : 'relative'} flex min-h-0 flex-1 ${hasNarrowOutlineAction && !outlineSlot ? 'pt-9' : ''}`}
       data-history-viewport={historical ? 'historical' : 'live'}
     >
       {!props.hideSessionTimeline &&
         !navigationVisible &&
+        !globalNavigation &&
         props.timelineAction && (
           <div className={styles.searchAction}>{props.timelineAction}</div>
         )}
       {globalNavigation && (
-        <div className={styles.navigation} hidden={!navigationVisible}>
-          <GlobalTurnNavigation
-            action={navigationVisible ? props.timelineAction : undefined}
-            state={viewport.navigation}
-            store={viewport.store}
-            follow={navigationVisible ? follow : undefined}
-            onSelect={(ordinal) => {
-              handleScrollIntent();
-              anchor.current = undefined;
-              setFollow(undefined);
-              void viewport.selectOrdinal(ordinal);
-            }}
-          />
-        </div>
+        <>
+          {hasNarrowOutlineAction &&
+            (outlineSlot ? (
+              createPortal(narrowAction, outlineSlot)
+            ) : (
+              <div className="absolute start-1 top-1 z-4 rounded-md bg-background">
+                {narrowAction}
+              </div>
+            ))}
+          <div className={styles.navigation} hidden={!navigationVisible}>
+            <GlobalTurnNavigation
+              action={navigationVisible ? props.timelineAction : undefined}
+              state={viewport.navigation}
+              store={viewport.store}
+              follow={navigationVisible ? follow : undefined}
+              onSelect={selectTurn}
+            />
+          </div>
+        </>
       )}
       <div
         className="flex min-h-0 min-w-0 flex-1 flex-col"
@@ -809,64 +949,69 @@ const DaemonSessionTranscriptViewport = forwardRef<
             onOpen={openTurnCalls ? openViewportTurnCalls : undefined}
           >
             <ModRowsProvider messages={viewport.messages}>
-              <MessageList
-                {...props}
-                key={viewport.viewKey}
-                ref={list}
-                messages={viewport.messages}
-                hookStatisticsSessionId={props.sourceSessionId}
-                activeHookPromptBlockId={activeHookPromptBlockId}
-                deletion={historical ? undefined : deletion}
-                mcpAppSessionId={props.mcpAppSessionId ?? props.sourceSessionId}
-                timelineAction={
-                  globalNavigation || !navigationVisible
-                    ? undefined
-                    : props.timelineAction
-                }
-                hideSessionTimeline={
-                  historical || globalNavigation || props.hideSessionTimeline
-                }
-                {...(viewport.historical
-                  ? {
-                      frozenViewport: true,
-                      hasOlderHistory: false,
-                      onLoadOlderHistory: undefined,
-                      historyCapacityReached: false,
-                      historyPaginationError: false,
-                      loadingOlderHistory: false,
-                      onCanScrollToBottomChange: undefined,
-                      firstTurnMetrics: undefined,
-                      sessionKey: viewport.viewKey,
-                      pendingApproval: null,
-                      loadingTranscript: false,
-                      catchingUp: false,
-                      isResponding: false,
-                      transcriptActivity: undefined,
-                      onReloadTranscript: undefined,
-                      transcriptReloadPaused: true,
-                      onEditUserMessage: undefined,
-                      onSubmitUserMessageEdit: undefined,
-                      onShowContextDetail: undefined,
-                      onOpenMemoryFile: undefined,
-                      onBranchSession: undefined,
-                      onRetryClick: undefined,
-                      onRetryFailedPrompt: undefined,
-                      showRetryHint: false,
-                      failedPromptMessageId: undefined,
-                      failedPromptStatus: undefined,
-                      tailContent: undefined,
-                      welcomeHeader: undefined,
-                      activeTurnStartedAt: undefined,
-                      turnFileChanges: undefined,
-                      sourceEntries: undefined,
-                      sourceSessionId: undefined,
-                      onSourceOpen: undefined,
-                      turnArtifacts: undefined,
-                      turnScheduledTasks: undefined,
-                      generateContent: undefined,
-                    }
-                  : {})}
-              />
+              <TurnBookmarksProvider value={turnBookmarks}>
+                <MessageList
+                  {...props}
+                  key={viewport.viewKey}
+                  ref={list}
+                  messages={viewport.messages}
+                  hookStatisticsSessionId={props.sourceSessionId}
+                  activeHookPromptBlockId={activeHookPromptBlockId}
+                  deletion={historical ? undefined : deletion}
+                  mcpAppSessionId={
+                    props.mcpAppSessionId ?? props.sourceSessionId
+                  }
+                  timelineAction={
+                    globalNavigation || !navigationVisible
+                      ? undefined
+                      : props.timelineAction
+                  }
+                  hideSessionTimeline={
+                    historical || globalNavigation || props.hideSessionTimeline
+                  }
+                  {...(viewport.historical
+                    ? {
+                        frozenViewport: true,
+                        hasOlderHistory: false,
+                        onLoadOlderHistory: undefined,
+                        historyCapacityReached: false,
+                        historyPaginationError: false,
+                        loadingOlderHistory: false,
+                        onCanScrollToBottomChange: undefined,
+                        firstTurnMetrics: undefined,
+                        sessionKey: viewport.viewKey,
+                        pendingApproval: null,
+                        loadingTranscript: false,
+                        catchingUp: false,
+                        isResponding: false,
+                        transcriptActivity: undefined,
+                        onReloadTranscript: undefined,
+                        transcriptReloadPaused: true,
+                        onEditUserMessage: undefined,
+                        onSubmitUserMessageEdit: undefined,
+                        onShowContextDetail: undefined,
+                        onOpenMemoryFile: undefined,
+                        onBranchSession: undefined,
+                        onRetryClick: undefined,
+                        onRetryFailedPrompt: undefined,
+                        showRetryHint: false,
+                        failedPromptMessageId: undefined,
+                        failedPromptStatus: undefined,
+                        tailContent: undefined,
+                        welcomeHeader: undefined,
+                        activeTurnStartedAt: undefined,
+                        turnFileChanges: undefined,
+                        sourceEntries: undefined,
+                        sourceSessionId: undefined,
+                        onSourceOpen: undefined,
+                        userShellActions: undefined,
+                        turnArtifacts: undefined,
+                        turnScheduledTasks: undefined,
+                        generateContent: undefined,
+                      }
+                    : {})}
+                />
+              </TurnBookmarksProvider>
             </ModRowsProvider>
           </TurnCallsProvider>
           {pinnedLabel && (

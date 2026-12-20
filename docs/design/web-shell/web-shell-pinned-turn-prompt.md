@@ -46,7 +46,7 @@ The opening prompt of a turn can be superseded by a mid-turn user message. The o
 
 Click-to-jump is a follow-up, although `viewport.selectOrdinal` would make the click itself small. The overlay is not inside the scroller, so a clickable overlay would catch wheel and touch input that must scroll the transcript. Forwarding that input is more than a small addition.
 
-The overlay is an opt-in prop on `TranscriptViewport`. It is set by the main transcript in `App.tsx` and by the Split View panes in `ChatPane.tsx`. Both call sites pass `hideSessionTimeline`, so that prop cannot separate them; the opt-in prop alone enables the overlay.
+The overlay is an opt-in prop on `TranscriptViewport`. It is set by the main transcript in `LiveTranscriptSections.tsx` and by the Split View panes in `ChatPane.tsx`. Both call sites pass `hideSessionTimeline`, so that prop cannot separate them; the opt-in prop alone enables the overlay.
 
 ## Limits
 

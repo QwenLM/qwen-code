@@ -9,6 +9,7 @@ const observed = vi.hoisted(() => ({
   navigation: undefined as unknown,
   railVisible: false,
   railFollow: undefined as { current: number } | undefined,
+  error: false,
   loading: undefined as boolean | undefined,
   observers: [] as unknown[],
   viewKey: 'live',
@@ -50,6 +51,7 @@ vi.mock('../hooks/useTranscriptViewport', () => ({
     navigation: observed.navigation,
     messages,
     historical: false,
+    error: observed.error,
     loading: observed.loading ?? false,
     viewKey: observed.viewKey,
     toolSources: new Map(),
@@ -151,6 +153,7 @@ beforeEach(() => {
   observed.navigation = navigation();
   observed.railVisible = false;
   observed.railFollow = undefined;
+  observed.error = false;
   observed.loading = undefined;
   observed.observers = [];
   observed.viewKey = 'live';
@@ -456,11 +459,15 @@ describe('TranscriptViewport pinned prompt', () => {
     expect(pinnedText()).toBeUndefined();
   });
 
-  it('sits below the loading banner instead of under it', () => {
-    observed.loading = true;
+  it.each(['loading', 'error'] as const)('sits below the %s banner', (kind) => {
+    observed[kind] = true;
     observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
     renderViewport();
-    expect(container!.querySelector('[role="status"]')).not.toBeNull();
+    expect(
+      container!.querySelector(
+        kind === 'loading' ? '[role="status"]' : '[role="alert"]',
+      ),
+    ).not.toBeNull();
     expect(pinnedText()).toBe('Second prompt');
     expect(
       container!
@@ -517,6 +524,32 @@ describe('TranscriptViewport pinned prompt', () => {
     );
     expect(observed.observers.length).toBe(observers);
     expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('refreshes a later edited prompt when all rows are reprojected', () => {
+    observed.rows = [
+      { id: 'mid-1', top: -60, bottom: -20 },
+      { id: 'output-1a', top: -20, bottom: 300 },
+    ];
+    renderViewport();
+    expect(pinnedText()).toBe('mid-1 text');
+    const edited = messages.map((row) =>
+      row.sourceBlockIds?.[0] === 'mid-1'
+        ? { ...row, content: 'edited prompt' }
+        : { ...row },
+    );
+    act(() =>
+      root!.render(
+        <TranscriptViewport
+          messages={edited}
+          pendingApproval={null}
+          sessionViewportComponent={DaemonTranscriptViewport}
+          pinnedPrompt
+        />,
+      ),
+    );
+    settleFrames();
+    expect(pinnedText()).toBe('edited prompt');
   });
 
   it('keeps the pill across a transient empty remeasure', () => {

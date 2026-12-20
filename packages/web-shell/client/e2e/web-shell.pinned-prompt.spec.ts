@@ -11,7 +11,7 @@ const TURNS = 12;
 const OUTPUTS = 60;
 const PER_TURN = OUTPUTS + 1;
 
-function recordEvent(record: number) {
+function recordEvent(record: number, suffix: string) {
   const turn = Math.floor(record / PER_TURN);
   const output = record % PER_TURN;
   const kind =
@@ -22,7 +22,7 @@ function recordEvent(record: number) {
         : 'agent_message_chunk';
   const text =
     output === 0
-      ? `QUESTION ${turn} `
+      ? `QUESTION ${turn} ${suffix}`
       : `ANSWER ${turn}.${output} ` +
         'lorem ipsum dolor sit amet '.repeat(output === OUTPUTS ? 200 : 20);
   return {
@@ -42,9 +42,13 @@ function recordEvent(record: number) {
   };
 }
 
-async function openSession(page: Page, baseURL: string | undefined) {
+async function openSession(
+  page: Page,
+  baseURL: string | undefined,
+  suffix = '',
+) {
   const live = Array.from({ length: TURNS * PER_TURN }, (_, index) =>
-    recordEvent(index),
+    recordEvent(index, suffix),
   );
   const sessionId = 'pinned-prompt';
   const scenario = createWebShellDaemonScenario({ sessionId, events: live });
@@ -73,7 +77,7 @@ async function openSession(page: Page, baseURL: string | undefined) {
             ordinal: start + index,
             turnId: `record-${PER_TURN * (start + index)}`,
             kind: 'prompt',
-            label: `Prompt of turn ${start + index}`,
+            label: `Prompt of turn ${start + index}${suffix}`,
           }),
         ),
       },
@@ -269,8 +273,9 @@ test('agrees with the rail highlight when the rail is visible', async ({
 
 test('takes one line on a small viewport', async ({ page, baseURL }) => {
   await page.setViewportSize({ width: 900, height: 480 });
-  await openSession(page, baseURL);
+  await openSession(page, baseURL, 'a long question '.repeat(24));
   await scrollToRow(page, 'ANSWER 5.60 ', 20);
   await expect(pinned(page)).toBeVisible();
+  await expect(pinned(page)).toContainText('a long question');
   expect((await pinned(page).boundingBox())!.height).toBeLessThanOrEqual(30);
 });
