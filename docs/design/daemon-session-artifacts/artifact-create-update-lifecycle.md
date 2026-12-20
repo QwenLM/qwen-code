@@ -96,7 +96,7 @@ Goals:
 
 Non-goals:
 
-- No extension setting; the built-in set only gains the four extensions listed in 4.2. Source files outside the allowlist (such as `.ts`) never create artifacts when modified.
+- No extension setting; the built-in set only gains the four extensions listed in 4.2. Source files outside the allowlist (such as `.ts`) do not create artifacts by default.
 - No revision trail, content snapshots, or shell output detection (split into separate issues, see Section 6).
 - No coverage of files inside remote execution workers.
 
@@ -106,16 +106,17 @@ Non-goals:
 
 | Event                                                                | Store behavior                                                                          | status    | Event             |
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | --------- | ----------------- |
-| Agent writes an unrecorded file matching the policy                  | Create and set the baseline                                                             | available | created           |
+| Eligible unrecorded file, `record_as_artifact=true` (any extension)  | Create and set the baseline                                                             | available | created           |
+| Unrecorded file, flag omitted, built-in extension                    | Create and set the baseline                                                             | available | created           |
 | Agent writes a **recorded** file (any extension, any source)         | Update, sync the content baseline, advance `toolCallId` to this call                    | available | updated           |
-| Agent writes an unrecorded file outside the policy                   | Ignore (no stat, no hash)                                                               | –         | –                 |
+| Unrecorded file, flag omitted, other extension                       | Ignore (no stat, no hash)                                                               | –         | –                 |
 | Agent writes a path the **user deleted**                             | Treated as `updateOnly`, not resurrected; explicit `record_artifact` still recreates it | –         | –                 |
 | File changes again between write and registration                    | Absorbed into the baseline, as today (see 4.3)                                          | available | created / updated |
 | `write_file` rewrites identical content                              | Handled like any other write (no content comparison)                                    | available | created / updated |
 | True no-op edit / failed write                                       | No candidate                                                                            | –         | –                 |
 | User or other means modify the file (including agent shell commands) | Detected on lazy refresh                                                                | changed   | None (as today)   |
 | File deleted                                                         | Auto-recorded artifacts are forgotten; explicit ones become missing                     | missing   | removed / none    |
-| `write_file` with `record_as_artifact=false`                         | Blocks creation only; recorded artifacts still sync                                     | –         | –                 |
+| File tool write with `record_as_artifact=false`                      | Blocks creation only; recorded artifacts still sync                                     | –         | –                 |
 
 Semantics: `changed` only means "drifted from the content most recently written by an agent file tool".
 
@@ -124,10 +125,10 @@ Semantics: `changed` only means "drifted from the content most recently written 
 Extract the extension map, workspace path resolution, skipped directories, display-safety checks, and MIME/kind inference from `write-file.ts` into `packages/core/src/tools/artifact/workspace-auto-record.ts`. `write_file`, `edit` (including creation), and `notebook_edit` call it **after the write is committed**:
 
 - Returns `null`: artifacts disabled, outside the workspace, in a skipped directory, or an unsafe path or title.
-- Built-in extension match: returns a normal candidate.
-- No match, or `record_as_artifact=false`: returns a candidate with `updateOnly: true`.
+- Omitting `record_as_artifact` keeps the extension policy. Built-in types get a normal candidate and other files only refresh existing entries.
+- Explicit `true` requests registration of a deliverable of any type, falling back to `kind: file`. Explicit `false` only refreshes existing entries (`updateOnly: true`). Both respect path exclusions and user deletions.
 
-The built-in extension set gains `.sql`, `.py`, `.md`, and `.json`, all with kind `file`. They are the most common deliverables in data and analysis work; adding them to the defaults instead of a setting avoids a new settings surface. Existing skip rules (dot directories, `node_modules`, `dist`, and so on) still apply. `record_as_artifact=false` on `write_file`, `edit`, and `notebook_edit` skips creating an artifact; an artifact the session already has for the path is still refreshed. Artifact registration problems must not turn a successful file write into a failed tool call: building the candidate only resolves paths (a failed realpath falls back to the lexical path), and the store registers it after the tool result is returned. Only candidates for built-in extensions append a hint to `llmContent`; `updateOnly` candidates do not.
+The built-in extension set gains `.sql`, `.py`, `.md`, and `.json`, all with kind `file`. They are the most common deliverables in data and analysis work; adding them to the defaults instead of a setting avoids a new settings surface. Existing skip rules (dot directories, `node_modules`, `dist`, and so on) still apply. `record_as_artifact=false` on `write_file`, `edit`, and `notebook_edit` skips creating an artifact; an artifact the session already has for the path is still refreshed. Artifact registration problems must not turn a successful file write into a failed tool call: building the candidate only resolves paths (a failed realpath falls back to the lexical path), and the store registers it after the tool result is returned. Only candidates without `updateOnly` add a hint to `llmContent`. It indicates a registration request, not a confirmed store entry.
 
 ### 4.3 Ingestion field: `updateOnly`
 
@@ -165,8 +166,8 @@ Rejected alternatives: making `edit` / `notebook_edit` masquerade as `toolName: 
 
 ### 4.6 Uploaded files
 
-- Files uploaded into the workspace and then modified by the agent are created by 4.2 on the first modification when they match the built-in extensions (including the new `.sql`, `.py`, `.md`, `.json`); the host does not need to register them on upload.
-- Types outside the built-in set: agent modifications never create an artifact for them, and they sync through `updateOnly` only if they were already registered some other way.
+- Files uploaded into the workspace and then modified by the agent follow the default extension policy in 4.2. The host does not need to register them on upload.
+- Other types only refresh existing entries by default. Set `record_as_artifact=true` when editing a requested deliverable.
 - Files that are uploaded but never modified are inputs; qwen-code does not record them on its own.
 
 ### 4.7 Compatibility with existing artifacts
@@ -222,7 +223,7 @@ Extend the existing transcript-based reference grouping to completed `write_file
 
 ## 7. Risks
 
-- **Treating every write as a new artifact**: bounded by "everything outside the built-in policy is `updateOnly`", with tests.
+- **Treating every write as a new artifact**: outside the built-in policy only explicit `true` requests creation. Use `false` for intermediates and project code or config changes that are not deliverables.
 - **Noise in coding sessions and eviction**: the new `.md`, `.json`, and `.py` are common in ordinary coding (README, `package.json`, source files) and become artifacts once the agent modifies them. The 200-entry cap is the risk itself rather than a mitigation: past the cap the oldest non-`clientRetained` entries are evicted, and if every remaining entry is `clientRetained` the oldest of those is evicted too. Mitigation: skip-directory rules unchanged; `record_as_artifact=false` on `write_file`, `edit`, and `notebook_edit` opts out of creating one; no resurrection after deletion. This is the cost of widening defaults instead of adding a setting, and review should confirm it is acceptable.
 - **Credential-bearing files**: the new extensions also match files such as `certs/service-account.json` or `config/credentials.json`, including gitignored ones, that no skip rule excludes. Recording only lists the path, title, size, and fingerprints in the session; content is not copied or uploaded on this path, and previews and downloads go through the workspace file route the session can already read. No name-based skip is added; `record_as_artifact=false` opts out per call.
 - **Permission boundary**: content-only sync across ownership bypasses `denyCrossClientMutation`. It is limited to tool inputs from the producer set and to content fields, with tests pinning that title, retention, and ownership never change.

@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 import type { PromptLedgerSink } from './bridgeOptions.js';
 import type { PromptLedgerRecord } from './prompt-ledger.js';
+import type { BridgeEvent } from './eventBus.js';
 
 function recordingLedger(): {
   records: PromptLedgerRecord[];
@@ -144,38 +145,65 @@ describe('bridge prompt terminal ledger writes', () => {
     }
   });
 
-  it('persists the daemon_shutdown error terminal when shutdown flushes a pending prompt', async () => {
-    const handle = makeChannel({
-      promptImpl: () => new Promise(() => {}),
-    });
-    const ledger = recordingLedger();
-    const bridge = makeBridge({
-      channelFactory: async () => handle.channel,
-      promptLedger: ledger.sink,
-    });
-    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-    const running = bridge.sendPrompt(
-      session.sessionId,
-      {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'long work' }],
-      },
-      undefined,
-      { promptId: 'p-ledger-2' },
-    );
-    void running.catch(() => undefined);
-    await bridge.shutdown();
-    await running.catch(() => undefined);
-    expect(terminalRecords(ledger.records)).toEqual([
-      {
-        v: 1,
-        promptId: 'p-ledger-2',
-        terminal: 'error',
-        code: 'daemon_shutdown',
-        at: expect.any(Number),
-      },
-    ]);
-  });
+  it.each([
+    [undefined, 'daemon_shutdown', 'daemon shut down'],
+    ['workspace_removed', 'workspace_removed', 'workspace was removed'],
+    [
+      'trust_reconfigured',
+      'trust_reconfigured',
+      'workspace trust was reconfigured',
+    ],
+  ] as const)(
+    'uses shutdown reason %s for the prompt, session and ledger',
+    async (reason, code, message) => {
+      const handle = makeChannel({
+        promptImpl: () => new Promise(() => {}),
+      });
+      const ledger = recordingLedger();
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        promptLedger: ledger.sink,
+      });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const events: BridgeEvent[] = [];
+      const readEvents = (async () => {
+        for await (const event of bridge.subscribeEvents(session.sessionId)) {
+          if (event.type === 'turn_error' || event.type === 'session_died')
+            events.push(event);
+        }
+      })();
+      const running = bridge.sendPrompt(
+        session.sessionId,
+        {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text', text: 'long work' }],
+        },
+        undefined,
+        { promptId: 'p-ledger-2' },
+      );
+      void running.catch(() => undefined);
+      await bridge.shutdown(reason ? { reason } : undefined);
+      await running.catch(() => undefined);
+      await readEvents;
+      expect(events).toMatchObject([
+        {
+          type: 'turn_error',
+          promptId: 'p-ledger-2',
+          data: { code, message: expect.stringContaining(message) },
+        },
+        { type: 'session_died', data: { reason: code } },
+      ]);
+      expect(terminalRecords(ledger.records)).toEqual([
+        {
+          v: 1,
+          promptId: 'p-ledger-2',
+          terminal: 'error',
+          code,
+          at: expect.any(Number),
+        },
+      ]);
+    },
+  );
 
   it('records in_flight for queued admissions and flushes both on shutdown', async () => {
     const handle = makeChannel({
