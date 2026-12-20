@@ -1379,17 +1379,16 @@ export async function verifyCheckout(input) {
     ...mutationBuckets,
     ...executedBuckets.filter(({ bucket }) => bucket.prodFiles.size === 0),
   ];
-  const useProbeFallback =
-    mutationBuckets.length === 0 &&
-    (probes.length > 0 || builtPackages.length > 0);
+  // A build or probe stands in for the A/B comparison only once no candidate
+  // suite turns out to load a changed source. Deciding upfront would certify a
+  // related consumer without any base comparison just because no owner ran.
+  const probeFallbackAvailable = probes.length > 0 || builtPackages.length > 0;
+  let abInterceptedAny = false;
   let abSummary = '';
   if (changedProdFiles.length === 0) {
     abSummary = `Test-only diff (${baseInfo.baseSha.slice(0, 8)}..${headSha.slice(0, 8)}): no production files changed`;
-  } else if (useProbeFallback) {
-    abSummary = `No Vitest package paired with changed prod files; verified via ${probes.join(', ') || 'build'}`;
   } else {
     let abDiverged = false;
-    let abInterceptedAny = false;
     let abNonDivergentDesc = '';
     const substitutions = {};
     // Co-changed dependencies must all come from base, even across packages.
@@ -1484,9 +1483,12 @@ export async function verifyCheckout(input) {
           evidence: `A/B did not diverge: targeted tests also passed on base ${baseInfo.baseSha.slice(0, 8)} (${abNonDivergentDesc}).`,
         });
       }
-      return reply('inconclusive', {
-        evidence: `Targeted tests did not load any changed production file via Vite transform; refusing to certify ${headSha.slice(0, 10)} as passed.`,
-      });
+      if (mutationBuckets.length > 0 || !probeFallbackAvailable) {
+        return reply('inconclusive', {
+          evidence: `Targeted tests did not load any changed production file via Vite transform; refusing to certify ${headSha.slice(0, 10)} as passed.`,
+        });
+      }
+      abSummary = `No Vitest package paired with changed prod files; verified via ${probes.join(', ') || 'build'}`;
     }
   }
 
@@ -1494,7 +1496,11 @@ export async function verifyCheckout(input) {
   let mutationSummary = '';
   if (changedProdFiles.length === 0) {
     mutationSummary = 'Test-only diff: no changed production branch to mutate';
-  } else if (!useProbeFallback) {
+  } else if (mutationBuckets.length === 0) {
+    mutationSummary = abInterceptedAny
+      ? 'No production-owning suite ran; A/B divergence witnessed by a consumer suite'
+      : 'No Vitest overlay target for mutation; covered by build and isolated runtime probe';
+  } else {
     let attempted = 0;
     let probesRun = 0;
     let killed = 0;
@@ -1566,9 +1572,6 @@ export async function verifyCheckout(input) {
           'No executable guard/branch mutant intersected loaded Vitest modules; refusing to certify as passed.',
       });
     }
-  } else {
-    mutationSummary =
-      'No Vitest overlay target for mutation; covered by build and isolated runtime probe';
   }
 
   // Confirm zero tracked contamination after build/tests/probes/overlays;

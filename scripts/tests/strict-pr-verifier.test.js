@@ -409,6 +409,63 @@ describe('strict-pr-verifier', () => {
   );
 
   it.each([
+    ['witnesses the change', 'expect(flag).toBe(true);', 'passed'],
+    [
+      'passes unchanged on base',
+      'expect(typeof flag).toBe("boolean");',
+      'inconclusive',
+    ],
+  ])(
+    'still compares a related consumer when no owner suite ran and a build succeeded: %s',
+    async (_label, assertion, status) => {
+      const dir = makeTempRepo();
+      commitFiles(
+        dir,
+        {
+          '.gitignore': 'node_modules\n',
+          'packages/producer/package.json':
+            '{"type":"module","scripts":{"build":"node build.js"}}',
+          'packages/producer/build.js':
+            "import { flag } from './src/guard.js';\nif (typeof flag !== 'boolean') throw new Error('not a boolean');\n",
+          'packages/producer/src/guard.js': 'export const flag = false;\n',
+          'packages/consumer/package.json': '{"type":"module"}',
+          'packages/consumer/vitest.config.ts': 'export default {};\n',
+        },
+        'base',
+      );
+      git(dir, ['checkout', '-b', 'related-consumer']);
+      const head = commitFiles(
+        dir,
+        {
+          'packages/producer/src/guard.js': 'export const flag = true;\n',
+          'packages/consumer/src/guard.test.ts':
+            "import { expect, it } from 'vitest';\nimport { flag } from '../../producer/src/guard.js';\n" +
+            `it('checks flag', () => { ${assertion} });\n`,
+        },
+        'change the producer and assert it from the consumer',
+      );
+
+      const result = await verifyCheckout({
+        prKey: 'github.com/o/r#32',
+        headSha: head,
+        checkout: dir,
+        baseRefName: 'main',
+      });
+      expect(result.status, result.evidence).toBe(status);
+      if (status === 'passed') {
+        expect(result.ab).toContain('base FAIL vs head PASS');
+        expect(result.ab).toContain(
+          '1 prod files substituted in packages/consumer',
+        );
+        expect(result.mutation).toContain('witnessed by a consumer suite');
+      } else {
+        expect(result.evidence).toContain('A/B did not diverge');
+      }
+      expect(git(dir, ['status', '--porcelain'])).toBe('');
+    },
+  );
+
+  it.each([
     ['keeps co-changed package APIs on the same base revision', false],
     [
       'rotates mutation candidates across packages within the shared budget',
