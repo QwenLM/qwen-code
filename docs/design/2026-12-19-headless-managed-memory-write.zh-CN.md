@@ -14,7 +14,7 @@
 
 两个机制碰到了一起。
 
-1. `loadCliConfig`（`packages/cli/src/config/config.ts`）会拒绝那些需要提示、而此时没人能回答提示的工具：非交互、非 bare、非 ACP、文本输入的运行，在 `default`、`plan` 或 `auto` 模式下会把 `shell`、`monitor`、`edit` 和 `write_file` 放进拒绝列表（`auto-edit` 只有 `shell` 和 `monitor`），除非调用方显式允许了该工具。这些名字与用户自己的规则放在同一张列表上，并作为 `excludeTools` 交给核心的 `Config`。
+1. `loadCliConfig`（`packages/serve/src/support/config/config.ts`）会拒绝那些需要提示、而此时没人能回答提示的工具：非交互、非 bare、非 ACP、文本输入的运行，在 `default`、`plan` 或 `auto` 模式下会把 `shell`、`monitor`、`edit` 和 `write_file` 放进拒绝列表（`auto-edit` 只有 `shell` 和 `monitor`），除非调用方显式允许了该工具。这些名字与用户自己的规则放在同一张列表上，并作为 `excludeTools` 交给核心的 `Config`。
 2. 记忆代理（提取器、两个 dreamer 和 `remember` 工具）在 `createMemoryScopedAgentConfig`（`packages/core/src/memory/memory-scoped-agent-config.ts`）之下运行。它的权限管理器允许在记忆根目录内写入，然后把这个结果与会话的裁决合并，而会话的 deny 高于这个作用域内的 allow。
 
 从第一张列表到第二处检查的整条路径上，没有任何信息说明哪个 deny 来自用户、哪个来自一次性运行规则，所以这个作用域内的管理器无法区分“用户禁止写入”和“这里没人能批准写入”。对主对话而言第二句成立，对记忆代理则不然：在记忆根目录内写入是被直接允许的，从不触发提示。

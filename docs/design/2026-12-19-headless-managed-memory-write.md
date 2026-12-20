@@ -19,7 +19,7 @@ there.
 
 Two mechanisms meet.
 
-1. `loadCliConfig` (`packages/cli/src/config/config.ts`) denies the tools that
+1. `loadCliConfig` (`packages/serve/src/support/config/config.ts`) denies the tools that
    need a prompt when nobody can answer one: a non-interactive, non-bare,
    non-ACP run with text input in the `default`, `plan` or `auto` mode gets
    `shell`, `monitor`, `edit` and `write_file` on the deny list (`auto-edit`
