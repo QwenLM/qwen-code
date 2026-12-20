@@ -95,9 +95,7 @@ import {
   buildFileTools,
   type QQMediaKind,
 } from './file-tools.js';
-
-/** QQ Bot OPENID format: exactly 32 uppercase hex chars (bot and sender OPENIDs). */
-const QQ_OPENID_RE = /^[A-F0-9]{32}$/i;
+import { QQ_OPENID_RE } from './qq-protocol.js';
 
 /**
  * Marks a forwarded bot's message as machine-authored: `[bot] ` goes into the
