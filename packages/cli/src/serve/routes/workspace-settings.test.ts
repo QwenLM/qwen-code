@@ -1542,18 +1542,20 @@ describe('image model settings', () => {
   it.each(['user', 'workspace'])(
     'syncs the actual %s write scope after persistence',
     async (scope) => {
-      const { app, persistSetting, syncImageModel } = makeApp();
+      const { app, persistSetting, syncAuxModel } = makeApp();
       const value = 'openai:image-01\0https://images.example/v1';
       const response = await request(app)
         .post('/workspace/settings')
         .send({ scope, key: 'imageModel', value });
       expect(response.status).toBe(200);
       expect(response.body).toMatchObject({ value, requiresRestart: false });
-      expect(syncImageModel).toHaveBeenCalledWith(
+      expect(syncAuxModel).toHaveBeenCalledWith(
         scope === 'user' ? 'User' : 'Workspace',
+        'imageModel',
+        'POST /workspace/settings',
       );
       expect(persistSetting.mock.invocationCallOrder[0]).toBeLessThan(
-        syncImageModel.mock.invocationCallOrder[0]!,
+        syncAuxModel.mock.invocationCallOrder[0]!,
       );
     },
   );
@@ -1630,9 +1632,9 @@ describe('live-reload auxiliary models (fastModel, compactionModel, visionModel)
       expect(response.status).toBe(200);
       expect(response.body).toMatchObject({ value, requiresRestart: false });
       expect(syncAuxModel).toHaveBeenCalledWith(
-        key,
         scope === 'user' ? SettingScope.User : SettingScope.Workspace,
-        'set',
+        key,
+        'POST /workspace/settings',
       );
       expect(persistSetting.mock.invocationCallOrder[0]).toBeLessThan(
         syncAuxModel.mock.invocationCallOrder[0]!,
@@ -1734,9 +1736,9 @@ describe('live-reload auxiliary models (fastModel, compactionModel, visionModel)
       undefined,
     );
     expect(syncAuxModel).toHaveBeenCalledWith(
-      'fastModel',
       SettingScope.User,
-      'set',
+      'fastModel',
+      'POST /workspace/settings',
     );
   });
 });

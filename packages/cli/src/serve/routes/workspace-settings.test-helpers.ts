@@ -122,19 +122,9 @@ export function makeApp(
       }
     },
   );
-  const syncImageModel = vi
+  const syncAuxModel = vi
     .fn()
     .mockResolvedValue({ status: overrides.imageSyncStatus ?? 'applied' });
-  const syncAuxModel = vi.fn(
-    async (
-      key: 'imageModel' | 'fastModel' | 'compactionModel' | 'visionModel',
-      scope: SettingScope,
-      _mode?: 'set' | 'unset',
-    ) => {
-      if (key === 'imageModel') return syncImageModel(scope);
-      return { status: overrides.imageSyncStatus ?? 'applied' };
-    },
-  );
   const updateSessionWorkflow = vi.fn().mockResolvedValue(undefined);
   const broadcastSettingsChanged = vi.fn();
   const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
@@ -200,7 +190,6 @@ export function makeApp(
     persistSetting,
     persistSettings,
     syncAuxModel,
-    syncImageModel,
     updateSessionWorkflow,
     updateSiblingSessionWorkflows,
     broadcastSettingsChanged,
@@ -217,7 +206,6 @@ export function makeApp(
     persistSetting,
     persistSettings,
     syncAuxModel,
-    syncImageModel,
     updateSessionWorkflow,
     updateSiblingSessionWorkflows,
     broadcastSettingsChanged,

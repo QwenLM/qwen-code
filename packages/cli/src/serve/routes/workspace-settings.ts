@@ -71,9 +71,8 @@ import {
   type WorkspaceSettingsWrite,
 } from '../workspace-service/types.js';
 import {
-  isLiveReloadAuxModelKey,
+  LIVE_RELOAD_AUX_MODEL_KEYS,
   resolveAuxModelSettingWrites,
-  type LiveReloadAuxModelKey,
 } from '../aux-model-setting-write.js';
 import {
   AUTOFIX_PR_OPERATOR_SETTING_KEYS,
@@ -219,6 +218,39 @@ interface SettingsResponse {
 }
 
 const SECURITY_SENSITIVE_SETTINGS = new Set(['tools.approvalMode']);
+
+const REASONING_EFFORT_NONE_OPTION: SettingEnumOption = {
+  value: 'none',
+  label: 'Off',
+};
+
+function optionsForWebShellSetting(
+  key: string,
+  def: SettingDefinition,
+): readonly SettingEnumOption[] | undefined {
+  if (key === 'model.reasoningEffort' && def.options?.length) {
+    return def.options.some((option) => option.value === 'none')
+      ? def.options
+      : [REASONING_EFFORT_NONE_OPTION, ...def.options];
+  }
+  if (def.options?.length) return def.options;
+  if (key === 'general.outputLanguage') return OUTPUT_LANGUAGE_OPTIONS;
+  return undefined;
+}
+
+function validateWebShellSettingValue(
+  key: string,
+  def: SettingDefinition,
+  value: unknown,
+): string | undefined {
+  if (key === 'model.reasoningEffort' && def.options?.length) {
+    return validateSettingValue(
+      { ...def, options: optionsForWebShellSetting(key, def) },
+      value,
+    );
+  }
+  return validateSettingValue(def, value);
+}
 
 /** Both restriction lists, for the membership test the write guard needs. */
 const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
@@ -491,11 +523,7 @@ function buildSettingsResponse(
 
     // `general.outputLanguage` declares no schema options, but hosts render a
     // combobox, so it ships the supported language names as suggestions.
-    const options = def.options?.length
-      ? def.options
-      : key === 'general.outputLanguage'
-        ? OUTPUT_LANGUAGE_OPTIONS
-        : undefined;
+    const options = optionsForWebShellSetting(key, def);
 
     const scopePolicy: SettingDescriptor['scopePolicy'] =
       WORKSPACE_RESTRICTED_KEYS.has(key)
@@ -693,7 +721,7 @@ function settingUpdateResponse(params: {
     requiresRestart: boolean;
     restartCheckCoversAllWorkspaces?: boolean;
   };
-  auxSyncFailed: boolean;
+  auxModelSyncFailed: boolean;
 }): DaemonSettingUpdateResult {
   const {
     key,
@@ -702,7 +730,7 @@ function settingUpdateResponse(params: {
     publicValue,
     def,
     generatedUiReload,
-    auxSyncFailed,
+    auxModelSyncFailed,
   } = params;
   return {
     key,
@@ -710,7 +738,7 @@ function settingUpdateResponse(params: {
     ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
     requiresRestart:
       (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
-      auxSyncFailed,
+      auxModelSyncFailed,
     restartCheckCoversAllWorkspaces:
       generatedUiReload?.restartCheckCoversAllWorkspaces,
   };
@@ -908,12 +936,9 @@ export interface WorkspaceSettingsRouteDeps {
     assertGenerationOpen?: () => void,
   ) => Promise<void>;
   syncAuxModel?: (
-    key: LiveReloadAuxModelKey,
     scope: SettingScope,
-    mode?: 'set' | 'unset',
-  ) => Promise<{ status: 'applied' | 'deferred' | 'failed' }>;
-  syncImageModel?: (
-    scope: SettingScope,
+    key: string,
+    routeLabel: string,
   ) => Promise<{ status: 'applied' | 'deferred' | 'failed' }>;
   updateSessionWorkflow: (enabled: boolean) => Promise<unknown>;
   /**
@@ -1149,7 +1174,7 @@ export function registerWorkspaceSettingsRoutes(
             : 'Expected a list of distinct Web Shell approval modes'
           : isAutofixPrOperatorSettingKey(key)
             ? validateAutofixPrSettingValue(key, value)
-            : (validateSettingValue(def, value) ??
+            : (validateWebShellSettingValue(key, def, value) ??
               validateBrandSetting(key, value, deps.env));
       if (validationError) {
         res.status(400).json({
@@ -1402,18 +1427,16 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
-    let auxSyncFailed = false;
-    if (isLiveReloadAuxModelKey(key)) {
-      const syncFn = deps.syncAuxModel
-        ? () => deps.syncAuxModel!(key, settingScope, effectiveMode)
-        : key === 'imageModel' && deps.syncImageModel
-          ? () => deps.syncImageModel!(settingScope)
-          : undefined;
+    let auxModelSyncFailed = false;
+    if (LIVE_RELOAD_AUX_MODEL_KEYS.has(key)) {
       try {
-        auxSyncFailed = !syncFn || (await syncFn()).status === 'failed';
+        auxModelSyncFailed =
+          !deps.syncAuxModel ||
+          (await deps.syncAuxModel(settingScope, key, routeLabel)).status ===
+            'failed';
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
-        auxSyncFailed = true;
+        auxModelSyncFailed = true;
       }
       try {
         assertGenerationOpen();
@@ -1430,7 +1453,7 @@ export function registerWorkspaceSettingsRoutes(
         publicValue,
         def,
         generatedUiReload,
-        auxSyncFailed,
+        auxModelSyncFailed,
       }),
     );
   };
@@ -1596,7 +1619,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       return;
     }
     if (mode === 'set') {
-      const validationError = validateSettingValue(def, value);
+      const validationError = validateWebShellSettingValue(key, def, value);
       if (validationError) {
         res.status(400).json({
           error: validationError,
@@ -1809,10 +1832,10 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         }
       }
     }
-    let auxSyncFailed = false;
-    if (isLiveReloadAuxModelKey(key)) {
+    let auxModelSyncFailed = false;
+    if (LIVE_RELOAD_AUX_MODEL_KEYS.has(key)) {
       try {
-        auxSyncFailed =
+        auxModelSyncFailed =
           (
             await runtime.workspaceService.reloadModelProviders({
               route: `${routeLabel} ${key}`,
@@ -1821,7 +1844,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           ).status === 'failed';
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
-        auxSyncFailed = true;
+        auxModelSyncFailed = true;
       }
       try {
         assertGenerationOpen();
@@ -1838,7 +1861,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         publicValue,
         def,
         generatedUiReload,
-        auxSyncFailed,
+        auxModelSyncFailed,
       }),
     );
   };

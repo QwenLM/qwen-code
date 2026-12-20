@@ -24,21 +24,12 @@ import {
 } from '@qwen-code/settings/config/settings.js';
 import type { WorkspaceSettingsWrite } from './workspace-service/types.js';
 
-export const LIVE_RELOAD_AUX_MODEL_KEYS = new Set([
+export const LIVE_RELOAD_AUX_MODEL_KEYS: ReadonlySet<string> = new Set([
   'imageModel',
   'fastModel',
   'compactionModel',
   'visionModel',
-] as const);
-
-export type LiveReloadAuxModelKey =
-  typeof LIVE_RELOAD_AUX_MODEL_KEYS extends Set<infer K> ? K : never;
-
-export function isLiveReloadAuxModelKey(
-  key: string,
-): key is LiveReloadAuxModelKey {
-  return LIVE_RELOAD_AUX_MODEL_KEYS.has(key as LiveReloadAuxModelKey);
-}
+]);
 
 type AuxCommandModelKey = 'fastModel' | 'compactionModel';
 

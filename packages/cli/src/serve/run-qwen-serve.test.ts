@@ -15,7 +15,7 @@ import {
   makeRetainedSession,
   makeRetentionRepo,
 } from '../test-utils/worktree-session-retention-fixtures.js';
-import type { CliArgs } from '../config/config.js';
+import type { CliArgs } from '@qwen-code/serve/support/config/config.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import { createHash, X509Certificate } from 'node:crypto';
 import {
@@ -8566,7 +8566,9 @@ describe('runQwenServe deployment profiles', () => {
       // The hosted harness's in-process turns and export label read the
       // live marker; a co-resident independent daemon must not clear it.
       expect(process.env[QWEN_CODE_MANAGED_RUNTIME_ENV]).toBe('1');
-      const { loadCliConfig } = await import('../config/config.js');
+      const { loadCliConfig } = await import(
+        '@qwen-code/serve/support/config/config.js'
+      );
       const turnConfig = await loadCliConfig({}, {
         acp: true,
         sessionId: 'co-resident-turn',

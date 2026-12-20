@@ -11,6 +11,7 @@ import {
   rootWorkspaceVoice,
   qualifiedWorkspaceVoice,
   settingsSetValue,
+  settingsReload,
   qualifiedSetWorkspaceSetting,
   renderApp,
   flush,
@@ -847,26 +848,27 @@ describe('Settings model pickers honour the persist scope', () => {
     expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
   });
 
-  it('keeps Settings open and reloads both scopes after a User-tab fast pick on a secondary workspace', async () => {
+  it('saves a User-tab fast pick via REST, keeps Settings mounted, and reloads both scopes', async () => {
     twoWorkspaces();
     const { container } = renderApp();
     await openSettingsOnSecondary(container);
 
     secondarySettingsReload.mockClear();
-    settingsSetValue.mockClear();
+    settingsReload.mockClear();
     mockSessionActions.sendPrompt.mockClear();
     await click(container, 'open-fast-model-user');
     await click(container, 'model-select');
 
-    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(settingsSetValue).toHaveBeenCalledWith(
       'user',
       'fastModel',
       'fast-model-x',
     );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(
       container.querySelector('[data-testid="settings-message"]'),
     ).not.toBeNull();
-    expect(secondarySettingsReload).toHaveBeenCalled();
+    expect(secondarySettingsReload).toHaveBeenCalledOnce();
+    expect(settingsReload).toHaveBeenCalledOnce();
   });
 });

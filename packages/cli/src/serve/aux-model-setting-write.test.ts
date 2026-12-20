@@ -14,7 +14,7 @@ import {
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import {
-  isLiveReloadAuxModelKey,
+  LIVE_RELOAD_AUX_MODEL_KEYS,
   resolveAuxModelSettingWrites,
 } from './aux-model-setting-write.js';
 
@@ -62,12 +62,12 @@ describe('aux-model-setting-write', () => {
   });
 
   it('classifies live-reload auxiliary model keys', () => {
-    expect(isLiveReloadAuxModelKey('imageModel')).toBe(true);
-    expect(isLiveReloadAuxModelKey('fastModel')).toBe(true);
-    expect(isLiveReloadAuxModelKey('compactionModel')).toBe(true);
-    expect(isLiveReloadAuxModelKey('visionModel')).toBe(true);
-    expect(isLiveReloadAuxModelKey('advisorModel')).toBe(false);
-    expect(isLiveReloadAuxModelKey('voiceModel')).toBe(false);
+    expect(LIVE_RELOAD_AUX_MODEL_KEYS.has('imageModel')).toBe(true);
+    expect(LIVE_RELOAD_AUX_MODEL_KEYS.has('fastModel')).toBe(true);
+    expect(LIVE_RELOAD_AUX_MODEL_KEYS.has('compactionModel')).toBe(true);
+    expect(LIVE_RELOAD_AUX_MODEL_KEYS.has('visionModel')).toBe(true);
+    expect(LIVE_RELOAD_AUX_MODEL_KEYS.has('advisorModel')).toBe(false);
+    expect(LIVE_RELOAD_AUX_MODEL_KEYS.has('voiceModel')).toBe(false);
   });
 
   it('passes through non-aux keys, empty values, and plain non-subscription selectors', () => {
