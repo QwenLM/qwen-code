@@ -30,9 +30,8 @@ const safeBody = (req: Request): Record<string, unknown> =>
 async function startTestServer() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'prompt-links-route-'));
   tempDirs.push(dir);
-  const store = new PromptLinkStore({
-    storagePath: path.join(dir, 'prompt-links.json'),
-  });
+  const storagePath = path.join(dir, 'prompt-links.json');
+  const store = new PromptLinkStore({ storagePath });
   const app = express();
   app.use(express.json());
   // Test middleware mapping a synthetic header to an authenticated OAuth session.
@@ -59,7 +58,7 @@ async function startTestServer() {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : 0;
-  return { baseUrl: `http://127.0.0.1:${port}`, store };
+  return { baseUrl: `http://127.0.0.1:${port}`, store, storagePath };
 }
 
 afterEach(async () => {
@@ -313,5 +312,52 @@ describe('prompt-links routes', () => {
       headers: { 'x-test-oauth-user': 'newcomer' },
     });
     expect(await listRes.json()).toMatchObject({ links: [] });
+  });
+
+  it('serves 500 on a corrupted store and preserves the file bytes', async () => {
+    const { baseUrl, storagePath } = await startTestServer();
+    const createdIds: string[] = [];
+    for (const text of ['First link', 'Second link']) {
+      const res = await fetch(`${baseUrl}/prompt-links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-test-oauth-user': 'alice',
+        },
+        body: JSON.stringify({ text }),
+      });
+      expect(res.status).toBe(201);
+      createdIds.push(((await res.json()) as { link: { id: string } }).link.id);
+    }
+    const validRaw = await fs.readFile(storagePath, 'utf8');
+    const corruptedRaw = `${validRaw}X`;
+    await fs.writeFile(storagePath, corruptedRaw, 'utf8');
+
+    const createRes = await fetch(`${baseUrl}/prompt-links`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-test-oauth-user': 'alice',
+      },
+      body: JSON.stringify({ text: 'Overwrite attempt' }),
+    });
+    expect(createRes.status).toBe(500);
+    const listRes = await fetch(`${baseUrl}/prompt-links`, {
+      headers: { 'x-test-oauth-user': 'alice' },
+    });
+    expect(listRes.status).toBe(500);
+    expect(await fs.readFile(storagePath, 'utf8')).toBe(corruptedRaw);
+
+    await fs.writeFile(storagePath, validRaw, 'utf8');
+    const recovered = await fetch(`${baseUrl}/prompt-links`, {
+      headers: { 'x-test-oauth-user': 'alice' },
+    });
+    expect(recovered.status).toBe(200);
+    const body = (await recovered.json()) as {
+      links: Array<{ id: string }>;
+    };
+    expect(new Set(body.links.map((item) => item.id))).toEqual(
+      new Set(createdIds),
+    );
   });
 });

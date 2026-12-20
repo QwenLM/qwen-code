@@ -108,6 +108,15 @@ export class PromptLinkValidationError extends Error {
   }
 }
 
+export class PromptLinkStoreCorruptError extends Error {
+  readonly code = 'prompt_link_store_corrupt';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'PromptLinkStoreCorruptError';
+  }
+}
+
 interface StoredPromptLink {
   id: string;
   text: string;
@@ -428,24 +437,44 @@ export class PromptLinkStore {
     try {
       parsed = JSON.parse(raw);
     } catch (error) {
-      this.onWarn?.('ignoring malformed prompt-links store file', {
+      this.onWarn?.('malformed prompt-links store file', {
         storagePath: this.storagePath,
         error: error instanceof Error ? error.message : String(error),
       });
-      return entries;
+      throw new PromptLinkStoreCorruptError(
+        'Prompt links store file is not valid JSON; refusing to overwrite it',
+      );
     }
 
     if (
       typeof parsed !== 'object' ||
       parsed === null ||
-      Array.isArray(parsed) ||
-      (parsed as Record<string, unknown>)['schemaVersion'] !== SCHEMA_VERSION ||
-      !Array.isArray((parsed as Record<string, unknown>)['links'])
+      Array.isArray(parsed)
     ) {
-      this.onWarn?.('ignoring malformed prompt-links store file', {
+      this.onWarn?.('malformed prompt-links store file', {
         storagePath: this.storagePath,
       });
-      return entries;
+      throw new PromptLinkStoreCorruptError(
+        'Prompt links store file is malformed; refusing to overwrite it',
+      );
+    }
+    const file = parsed as Record<string, unknown>;
+    if (file['schemaVersion'] !== SCHEMA_VERSION) {
+      this.onWarn?.('unsupported prompt-links store schema version', {
+        storagePath: this.storagePath,
+        schemaVersion: file['schemaVersion'],
+      });
+      throw new PromptLinkStoreCorruptError(
+        `Unsupported prompt-links store schema version: ${String(file['schemaVersion'])}`,
+      );
+    }
+    if (!Array.isArray(file['links'])) {
+      this.onWarn?.('malformed prompt-links store file', {
+        storagePath: this.storagePath,
+      });
+      throw new PromptLinkStoreCorruptError(
+        'Prompt links store file is malformed; refusing to overwrite it',
+      );
     }
     for (const item of (parsed as StoredPromptLinksFile).links) {
       if (isStoredEntry(item)) {

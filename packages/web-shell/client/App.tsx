@@ -14758,9 +14758,7 @@ export function App({
                   opts?.onAdmissionStarted?.(detachedSessionId);
                 },
                 onAdmitted: (admission) => {
-                  promptLinkAttribution.clearIfMatches(
-                    opts?.promptLink?.promptLinkId,
-                  );
+                  promptLinkAttribution.clearIf(opts?.promptLink?.promptLinkId);
                   if (detachedWorkspaceCwd) {
                     sessionCatalogController.promptAdmitted(
                       detachedWorkspaceCwd,
@@ -14982,9 +14980,7 @@ export function App({
           },
           onAdmitted: (admission) => {
             admitted = true;
-            promptLinkAttribution.clearIfMatches(
-              opts?.promptLink?.promptLinkId,
-            );
+            promptLinkAttribution.clearIf(opts?.promptLink?.promptLinkId);
             if (preserveComposer && admissionOwnerIsCurrent()) {
               disarmSubmittedPromptRetry();
               setShowRetryHint(false);
@@ -15885,6 +15881,11 @@ export function App({
           prepared.extraBlocks && prepared.extraBlocks.length > 0
             ? [...prepared.extraBlocks]
             : undefined;
+        const link = promptLinkAttribution.resolve(prepared.prompt, {
+          sourceVersion: composerSourceVersionRef.current,
+          sessionId,
+          workspaceCwd,
+        });
         const result = rawEnqueuePrompt(
           prepared.prompt,
           images,
@@ -15894,8 +15895,10 @@ export function App({
           undefined,
           submittedPrompt,
           extraBlocks,
+          link,
         );
         if (result !== false) {
+          promptLinkAttribution.clearIf(link?.promptLinkId);
           clearFollowup();
           dismissAutoRecap();
           markPastedImagesSubmitted(images);
@@ -16022,6 +16025,7 @@ export function App({
       dismissAutoRecap,
       getComposerWorkspaceCwd,
       reportError,
+      promptLinkAttribution,
       rawEnqueuePrompt,
       sessionCatalogController,
       sessionOwnerGuard,
@@ -22590,6 +22594,7 @@ export function App({
     ) => {
       const submission = resolveComposerSubmission(submittedText, metadata);
       const { text, promptAnnotations } = submission;
+      if (/^[!/]/.test(text.trimStart())) promptLinkAttribution.clear();
       if (sessionWriteBlockedRef.current) return false;
       if (connectionRef.current.runtimeStopped) {
         pushToast('warning', t('capacityChoice.stopped'));
@@ -22733,10 +22738,7 @@ export function App({
         const clearOnPromptStart =
           clearComposerOnPromptStart && !earlyCommit.committed;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
-        const composerPromptLink = promptLinkAttribution.resolveForSubmit(
-          promptText,
-          admissionOwner,
-        );
+        const link = promptLinkAttribution.resolve(promptText, admissionOwner);
         const releaseUnusedImages = () =>
           discardSubmittedPastedImages(promptImages);
         const attempt = (
@@ -22753,7 +22755,7 @@ export function App({
               ...sendOptions,
               inputAnnotations: submittedInputAnnotations,
               idempotencyKey: submissionIdempotencyKey,
-              promptLink: composerPromptLink,
+              promptLink: link,
               clearComposerOnPromptStart: !recovering && clearOnPromptStart,
               onCancelledBeforeAdmission: earlyCommit.restoreIfCommitted,
               ...(recovering
@@ -22872,12 +22874,10 @@ export function App({
                 extraBlocks: submittedExtraBlocks,
                 inputAnnotations: submittedInputAnnotations,
                 idempotencyKey: submissionIdempotencyKey,
-                promptLink: composerPromptLink,
+                promptLink: link,
                 reason: admissionUncertain ? 'uncertain' : 'failed',
               });
-              promptLinkAttribution.clearIfMatches(
-                composerPromptLink?.promptLinkId,
-              );
+              promptLinkAttribution.clearIf(link?.promptLinkId);
             }
             if (admissionUncertain) {
               pushToast(
@@ -24201,7 +24201,7 @@ export function App({
         return !needsSession;
       } else {
         if (sessionActive) {
-          const queued = enqueuePrompt(
+          return enqueuePrompt(
             text,
             images,
             files,
@@ -24209,8 +24209,6 @@ export function App({
             commitComposerAccepted,
             metadata?.inputAnnotations,
           );
-          if (queued !== false) promptLinkAttribution.clear();
-          return queued;
         }
         return submitPromptFromEditor(
           text,
@@ -31183,6 +31181,7 @@ export function App({
                           collapsedVoice: collapsedComposerVoice.composerBridge,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
+                          onDraftReplaced: promptLinkAttribution.clear,
                           onSubmitBlockedChange: setComposerSubmitBlocked,
                           slashArgumentCompleter: sendArgumentCompleter,
                           onAttachmentsChange: handleComposerAttachmentsChange,

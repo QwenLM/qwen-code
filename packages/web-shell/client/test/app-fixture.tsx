@@ -362,6 +362,7 @@ function activeGoalSnapshot(
 
 type ChatEditorTestProps = {
   slashArgumentCompleter?: import('../completions/slashCompletion').SlashArgumentCompleter;
+  onDraftReplaced?: () => void;
   btwEnabled?: boolean;
   contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;

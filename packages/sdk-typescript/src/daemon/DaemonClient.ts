@@ -6168,6 +6168,8 @@ export class DaemonClient {
       clientId?: string;
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
     },
   ): Promise<DaemonMidTurnMessageResult> {
     // Route through `fetchWithTimeout` like every other method so a hung daemon
@@ -6190,6 +6192,10 @@ export class DaemonClient {
             : {}),
           ...(opts?.content && opts.content.length > 0
             ? { content: opts.content }
+            : {}),
+          ...(opts?.promptLinkId ? { promptLinkId: opts.promptLinkId } : {}),
+          ...(opts?.promptLinkEdited !== undefined
+            ? { promptLinkEdited: opts.promptLinkEdited }
             : {}),
         }),
         signal: opts?.signal,

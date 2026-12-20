@@ -47,6 +47,14 @@ describe('resolvePromptLinkAttribution', () => {
         cwd: '/repo/a',
       }),
     ).toBeUndefined();
+    for (const command of ['/theme', '!ls']) {
+      expect(
+        resolvePromptLinkAttribution(base, command, {
+          sourceVersion: 3,
+          cwd: '/repo/a',
+        }),
+      ).toBeUndefined();
+    }
     expect(
       resolvePromptLinkAttribution(base, 'Review PR #20955', {
         sourceVersion: 4,

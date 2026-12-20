@@ -630,4 +630,40 @@ describe('PromptLinkStore', () => {
       expect(allIds.has(added.id)).toBe(true);
     },
   );
+
+  it.each([
+    ['truncated JSON', (raw: string) => `${raw}X`],
+    [
+      'unsupported schema version',
+      (raw: string) => JSON.stringify({ ...JSON.parse(raw), schemaVersion: 2 }),
+    ],
+  ])(
+    'refuses writes and preserves file bytes for %s',
+    async (_label, corrupt) => {
+      const { storagePath, store } = await makeStore();
+      const first = await store.create({ text: 'First link' }, ALICE);
+      const second = await store.create({ text: 'Second link' }, ALICE);
+      const validRaw = await fs.readFile(storagePath, 'utf8');
+      const corruptedRaw = corrupt(validRaw);
+      await fs.writeFile(storagePath, corruptedRaw, 'utf8');
+
+      const fresh = new PromptLinkStore({ storagePath });
+      await expect(
+        fresh.create({ text: 'Overwrite attempt' }, BOB),
+      ).rejects.toMatchObject({ code: 'prompt_link_store_corrupt' });
+      await expect(fresh.list(ALICE)).rejects.toMatchObject({
+        code: 'prompt_link_store_corrupt',
+      });
+      await expect(fresh.revoke(first.id, ALICE)).rejects.toMatchObject({
+        code: 'prompt_link_store_corrupt',
+      });
+      expect(await fs.readFile(storagePath, 'utf8')).toBe(corruptedRaw);
+
+      await fs.writeFile(storagePath, validRaw, 'utf8');
+      const links = await fresh.list(ALICE);
+      expect(links.map((item) => item.id)).toEqual(
+        expect.arrayContaining([first.id, second.id]),
+      );
+    },
+  );
 });

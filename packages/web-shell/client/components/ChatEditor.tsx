@@ -288,6 +288,7 @@ interface ChatEditorProps {
     metadata?: ComposerSubmitMetadata,
   ) => boolean | void;
   onInputTextChange?: (text: string) => void;
+  onDraftReplaced?: () => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   btwEnabled?: boolean;
   onCycleMode?: () => void;
@@ -1871,6 +1872,7 @@ export const ChatEditor = memo(
     const {
       onSubmit,
       onInputTextChange,
+      onDraftReplaced,
       onAttachmentsChange,
       btwEnabled = false,
       onCycleMode,
@@ -2165,6 +2167,7 @@ export const ChatEditor = memo(
         ? () => prepareVoiceSubmitRef.current()
         : undefined,
       onInputTextChange,
+      onDraftReplaced,
       onCycleMode,
       cycleModeOnTab,
       onToggleShortcuts,

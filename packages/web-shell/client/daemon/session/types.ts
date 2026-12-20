@@ -935,6 +935,8 @@ export interface DaemonSessionActions {
       signal?: AbortSignal;
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
       onAdmissionStarted?: () => void;
     },
   ): Promise<DaemonMidTurnMessageResult>;

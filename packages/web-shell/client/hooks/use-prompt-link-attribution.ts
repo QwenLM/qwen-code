@@ -29,8 +29,8 @@ export interface PromptLinkSubmitTarget {
 export interface PromptLinkAttributionController {
   arm(attribution: PromptLinkDraftAttribution): void;
   clear(): void;
-  clearIfMatches(linkId: string | undefined): void;
-  resolveForSubmit(
+  clearIf(linkId: string | undefined): void;
+  resolve(
     submittedText: string,
     current: PromptLinkSubmitTarget,
   ): PromptLinkSubmissionMeta | undefined;
@@ -43,7 +43,7 @@ export function resolvePromptLinkAttribution(
 ): PromptLinkSubmissionMeta | undefined {
   if (!attribution) return undefined;
   const trimmed = submittedText.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed || /^[!/]/.test(trimmed)) return undefined;
   if (current.sourceVersion !== attribution.sourceVersion) return undefined;
   const currentCwd = current.cwd ?? current.workspaceCwd;
   if (currentCwd !== attribution.cwd) return undefined;
@@ -70,20 +70,27 @@ export function usePromptLinkAttribution(): PromptLinkAttributionController {
     ref.current = null;
   }, []);
 
-  const clearIfMatches = useCallback((linkId: string | undefined) => {
+  const clearIf = useCallback((linkId: string | undefined) => {
     if (linkId && ref.current?.linkId === linkId) {
       ref.current = null;
     }
   }, []);
 
-  const resolveForSubmit = useCallback(
-    (submittedText: string, current: PromptLinkSubmitTarget) =>
-      resolvePromptLinkAttribution(ref.current, submittedText, current),
+  const resolve = useCallback(
+    (submittedText: string, current: PromptLinkSubmitTarget) => {
+      const resolved = resolvePromptLinkAttribution(
+        ref.current,
+        submittedText,
+        current,
+      );
+      if (!resolved) ref.current = null;
+      return resolved;
+    },
     [],
   );
 
   return useMemo(
-    () => ({ arm, clear, clearIfMatches, resolveForSubmit }),
-    [arm, clear, clearIfMatches, resolveForSubmit],
+    () => ({ arm, clear, clearIf, resolve }),
+    [arm, clear, clearIf, resolve],
   );
 }

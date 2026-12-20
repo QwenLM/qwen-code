@@ -10452,6 +10452,16 @@ export function registerSessionRoutes(
         // originator for SSE echo routing. `null` = malformed id (already answered).
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
+        const recordPromptLinkSent = preparePromptLinkSentRecorder(
+          deps.promptLinkStore,
+          req,
+          res,
+          body,
+          sessionId,
+          runtime,
+          (msg, detail) => daemonLog?.warn(msg, detail),
+        );
+        if (recordPromptLinkSent === null) return;
         let alreadyRecordedMidTurn = false;
         if (typeof messageId === 'string') {
           const previous = runtime.bridge.getMidTurnMessages(
@@ -10476,6 +10486,7 @@ export function registerSessionRoutes(
             ...(mediaBlocks ? { content: mediaBlocks } : {}),
           },
         );
+        if (result.accepted) recordPromptLinkSent(result.messageId);
         if (trimmed.length > 0 && result.accepted && !alreadyRecordedMidTurn) {
           await runWithWorkspaceRuntimeStorage(runtime, () =>
             appendWorkspaceInputHistory(

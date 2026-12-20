@@ -1022,6 +1022,7 @@ export interface UseComposerCoreOptions {
    */
   prepareSubmit?: () => Promise<void>;
   onInputTextChange?: (text: string) => void;
+  onDraftReplaced?: () => void;
   onCycleMode?: () => void;
   cycleModeOnTab?: boolean;
   onToggleShortcuts?: () => void;
@@ -1542,6 +1543,7 @@ export function useComposerCore(
     onSubmit,
     prepareSubmit,
     onInputTextChange,
+    onDraftReplaced,
     onCycleMode,
     cycleModeOnTab = false,
     onToggleShortcuts,
@@ -1740,6 +1742,8 @@ export function useComposerCore(
   onSubmitRef.current = onSubmit;
   const onInputTextChangeRef = useRef(onInputTextChange);
   onInputTextChangeRef.current = onInputTextChange;
+  const onDraftReplacedRef = useRef(onDraftReplaced);
+  onDraftReplacedRef.current = onDraftReplaced;
   // Mirrors the CodeMirror updateListener contract: every draft change —
   // typing or programmatic (setText, clear, history restore, post-submit
   // clear) — notifies onInputTextChange, so parent trackers never go stale.
@@ -2946,6 +2950,7 @@ export function useComposerCore(
           : historyActionsRef.current;
       history.reset();
       historyDraftComposerTagsRef.current[kind] = null;
+      onDraftReplacedRef.current?.();
       if (!view) {
         if (isTouchComposer) {
           // Plain-text restore: inline tag chips are not recreated on the
@@ -4785,6 +4790,7 @@ export function useComposerCore(
             if (!isBrowsingHistory) restoreDeferredDraftReferences();
             rememberHistoryDraftTags();
             historyBrowseActiveRef.current = true;
+            onDraftReplacedRef.current?.();
             restoreHistoryEntry(view, prev);
             return true;
           }
@@ -4806,6 +4812,7 @@ export function useComposerCore(
           if (!isBrowsingHistory) restoreDeferredDraftReferences();
           rememberHistoryDraftTags();
           historyBrowseActiveRef.current = true;
+          onDraftReplacedRef.current?.();
           restoreHistoryEntry(view, prev);
           return true;
         },
@@ -4851,6 +4858,7 @@ export function useComposerCore(
             if (next === null) return true;
             const returningToShellDraft = !history.isNavigating();
             historyBrowseActiveRef.current = !returningToShellDraft;
+            onDraftReplacedRef.current?.();
             restoreHistoryEntry(view, next);
             if (returningToShellDraft) {
               restoreHistoryDraftTags();
@@ -4864,6 +4872,7 @@ export function useComposerCore(
           }
           const returningToPromptDraft = !history.isNavigating();
           historyBrowseActiveRef.current = !returningToPromptDraft;
+          onDraftReplacedRef.current?.();
           restoreHistoryEntry(view, next);
           if (returningToPromptDraft) {
             restoreHistoryDraftTags();
@@ -6144,6 +6153,7 @@ export function useComposerCore(
           verticalLayoutKeyRef.current = null;
           closeSlashMenu();
           clearRestoredComposerTags();
+          onDraftReplacedRef.current?.();
           setMobileText(nextText);
           const restoreCaret = () => {
             if (!el.isConnected) return;
@@ -6585,6 +6595,7 @@ export function useComposerCore(
           return;
         commitAccepted();
       };
+      onDraftReplacedRef.current?.();
       const accepted = onSubmitRef.current(text, undefined, undefined, commit);
       if (accepted !== false) commit();
       return committed;
@@ -6598,6 +6609,7 @@ export function useComposerCore(
       (e) => !e.startsWith('/') && !e.startsWith('!'),
     );
     if (!last) return;
+    onDraftReplacedRef.current?.();
     const accepted = onSubmitRef.current(last);
     if (accepted === false) return;
     for (const image of pastedImagesRef.current) discardPastedImage(image);

@@ -18,6 +18,7 @@ import insertIconUrl from '../assets/icons/insert.svg';
 import queueIconUrl from '../assets/icons/queue.svg';
 import sendNowIconUrl from '../assets/icons/send-now.svg';
 import type { getTranslator } from '../i18n';
+import type { PromptLinkSubmissionMeta } from '../hooks/use-prompt-link-attribution';
 import { isCommandPrompt } from '../utils/localCommandQueue';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
@@ -130,6 +131,7 @@ function truncateQueuedPromptParts(parts: readonly QueuedPromptPreviewPart[]): {
 
 export interface QueuedPrompt {
   submittedPrompt?: string;
+  promptLink?: PromptLinkSubmissionMeta;
   id: number;
   sessionId?: string;
   text: string;

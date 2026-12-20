@@ -42,6 +42,7 @@ import { IMAGE_ONLY_PROMPT_TEXT } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import { discardSubmittedPastedImages } from './pasted-image-uploads';
 import type { EditorHandle } from './useComposerCore';
+import type { PromptLinkSubmissionMeta } from './use-prompt-link-attribution';
 import { removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
@@ -282,6 +283,9 @@ function areQueuedPromptsEqual(
       prompt.isRemoving === other.isRemoving &&
       prompt.payloadCompleteness === other.payloadCompleteness &&
       prompt.submittedPrompt === other.submittedPrompt &&
+      prompt.promptLink?.promptLinkId === other.promptLink?.promptLinkId &&
+      prompt.promptLink?.promptLinkEdited ===
+        other.promptLink?.promptLinkEdited &&
       (prompt.images?.length ?? 0) === (other.images?.length ?? 0) &&
       (prompt.files?.length ?? 0) === (other.files?.length ?? 0) &&
       (prompt.extraBlocks?.length ?? 0) === (other.extraBlocks?.length ?? 0) &&
@@ -510,6 +514,7 @@ export interface UseQueuedPromptsResult {
     onAdmitted?: () => void,
     submittedPrompt?: string,
     extraBlocks?: readonly PromptContentBlock[],
+    promptLink?: PromptLinkSubmissionMeta,
   ) => boolean;
   removeQueuedPrompt: (id: number) => void;
   insertQueuedPrompt: (id: number) => Promise<void>;
@@ -2322,6 +2327,7 @@ export function useQueuedPrompts({
         return sessionActions
           .sendPrompt(prompt.text, {
             submittedPrompt: prompt.submittedPrompt,
+            ...(prompt.promptLink ?? {}),
             images: prompt.images,
             files: prompt.files,
             extraBlocks: prompt.extraBlocks,
@@ -2381,6 +2387,7 @@ export function useQueuedPrompts({
           ...(prompt.submittedPrompt !== undefined
             ? { submittedPrompt: prompt.submittedPrompt }
             : {}),
+          ...(prompt.promptLink ?? {}),
           images: prompt.images,
           files: prompt.files,
           extraBlocks: prompt.extraBlocks,
@@ -3163,6 +3170,7 @@ export function useQueuedPrompts({
       onAdmitted?: () => void,
       submittedPrompt?: string,
       extraBlocks?: readonly PromptContentBlock[],
+      promptLink?: PromptLinkSubmissionMeta,
     ) => {
       const trimmed = text.trim();
       if (
@@ -3227,6 +3235,7 @@ export function useQueuedPrompts({
           id: nextQueuedPromptIdRef.current++,
           sessionId: targetSessionId,
           text: annotated?.displayText ?? trimmed,
+          ...(promptLink ? { promptLink } : {}),
           ...(imageList.length > 0 ? { images: [...imageList] } : {}),
           ...(fileList.length > 0 || annotatedFileList.length > 0
             ? { files: [...fileList, ...annotatedFileList] }
@@ -3404,6 +3413,7 @@ export function useQueuedPrompts({
                 ...(uploadedAttachmentReferences.length > 0
                   ? { content: uploadedAttachmentReferences }
                   : {}),
+                ...(promptLink ?? {}),
               },
             );
           })
@@ -3590,6 +3600,7 @@ export function useQueuedPrompts({
 
       const prompt: QueuedPrompt = {
         ...(submittedPrompt !== undefined ? { submittedPrompt } : {}),
+        ...(promptLink ? { promptLink } : {}),
         id: nextQueuedPromptIdRef.current++,
         sessionId: targetSessionId,
         text: trimmed,
@@ -3640,6 +3651,7 @@ export function useQueuedPrompts({
       void sessionActions
         .enqueueMidTurnMessage(trimmed, {
           signal: abort.signal,
+          ...(promptLink ?? {}),
         })
         .then((result) => {
           if (!isCurrentOwnerTokenRef.current(ownerToken)) return;
@@ -4330,6 +4342,7 @@ export function useQueuedPrompts({
       try {
         result = await sessionActions.enqueueMidTurnMessage(prompt.text, {
           ...(messageId ? { messageId } : {}),
+          ...(prompt.promptLink ?? {}),
         });
       } catch (error) {
         if (!isCurrentInsertion()) return;

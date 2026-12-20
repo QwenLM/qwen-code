@@ -4173,6 +4173,8 @@ export function createDaemonSessionActions({
         signal?: AbortSignal;
         messageId?: string;
         content?: PromptContentBlock[];
+        promptLinkId?: string;
+        promptLinkEdited?: boolean;
         onAdmissionStarted?: () => void;
       },
     ): Promise<DaemonMidTurnMessageResult> {

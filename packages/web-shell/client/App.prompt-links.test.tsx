@@ -14,6 +14,7 @@ import {
   mockConnection,
   mockSessionActions,
   mockWorkspace,
+  rawEnqueuePrompt,
   testState,
 } from './test/app-fixture';
 import { App } from './App';
@@ -269,5 +270,66 @@ describe('App tracked prompt-link attribution', () => {
     expect(
       mockSessionActions.sendPrompt.mock.calls[3][1]?.promptLinkId,
     ).toBeUndefined();
+  });
+
+  it('clears armed composer attribution when a history recall replaces the draft', async () => {
+    mountAppWithTrackedLink();
+    await confirmTrackedPromptDialog();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onDraftReplaced?.();
+      testState.latestChatEditorProps?.onSubmit('another history prompt');
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(
+      mockSessionActions.sendPrompt.mock.calls[0][1]?.promptLinkId,
+    ).toBeUndefined();
+    expect(
+      mockSessionActions.sendPrompt.mock.calls[0][1]?.promptLinkEdited,
+    ).toBeUndefined();
+  });
+
+  it('does not reuse armed attribution after a command replaces the draft', async () => {
+    mountAppWithTrackedLink();
+    await confirmTrackedPromptDialog();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/theme');
+      await Promise.resolve();
+    });
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('unrelated after command');
+      await Promise.resolve();
+    });
+    const lastCall = mockSessionActions.sendPrompt.mock.calls.at(-1);
+    expect(lastCall?.[0]).toBe('unrelated after command');
+    expect(lastCall?.[1]?.promptLinkId).toBeUndefined();
+  });
+
+  it('carries composer attribution onto a queued prompt and clears it after enqueue', async () => {
+    rawEnqueuePrompt.mockClear();
+    rawEnqueuePrompt.mockReturnValue(true);
+    testState.streamingState = 'responding';
+    mountAppWithTrackedLink();
+    await confirmTrackedPromptDialog();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(linkedPrompt);
+      await Promise.resolve();
+    });
+    expect(rawEnqueuePrompt).toHaveBeenCalledTimes(1);
+    expect(rawEnqueuePrompt.mock.calls[0]?.[8]).toEqual({
+      promptLinkId: linkId,
+      promptLinkEdited: false,
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('later unrelated prompt');
+      await Promise.resolve();
+    });
+    expect(rawEnqueuePrompt).toHaveBeenCalledTimes(2);
+    expect(rawEnqueuePrompt.mock.calls[1]?.[8]).toBeUndefined();
   });
 });

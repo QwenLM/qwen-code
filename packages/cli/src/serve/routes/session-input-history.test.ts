@@ -21,6 +21,7 @@ import {
 } from '../workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import { PromptLinkStore } from '../prompt-link-store.js';
 import { registerWorkspaceInputHistoryRoutes } from './workspace-input-history.js';
 
 const historyGate = vi.hoisted(() => ({
@@ -138,6 +139,9 @@ function makeHarness() {
   const app = express();
   app.use(express.json());
   const workspaceRegistry = createWorkspaceRegistry([runtime]);
+  const promptLinkStore = new PromptLinkStore({
+    storagePath: path.join(tmpRoot, randomUUID(), 'prompt-links.json'),
+  });
   registerSessionRoutes(app, {
     boundWorkspace: workspaceDir,
     bridge,
@@ -153,6 +157,7 @@ function makeHarness() {
           err instanceof Error ? `${err.name}: ${err.message}` : String(err),
       });
     },
+    promptLinkStore,
     sessionShellCommandEnabled: true,
     languageCodes: ['en'],
     daemonLog,
@@ -167,7 +172,7 @@ function makeHarness() {
         : {},
   });
 
-  return { app, sessionId, warn };
+  return { app, sessionId, warn, promptLinkStore };
 }
 
 describe('session input-history write ordering', () => {
@@ -229,6 +234,36 @@ describe('session input-history write ordering', () => {
         error: 'simulated disk failure',
       }),
     );
+  });
+
+  it('records a prompt-link sent event when a mid-turn message is accepted', async () => {
+    const { app, sessionId, promptLinkStore } = makeHarness();
+    const link = await promptLinkStore.create(
+      { text: 'Mid-turn linked prompt' },
+      { kind: 'local' },
+    );
+
+    const res = await request(app)
+      .post(`/session/${sessionId}/mid-turn-message`)
+      .send({
+        message: 'mid-turn linked prompt',
+        messageId: 'msg-link-1',
+        promptLinkId: link.id,
+        promptLinkEdited: true,
+      });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ accepted: true, messageId: 'msg-link-1' });
+
+    await vi.waitFor(async () => {
+      const [record] = await promptLinkStore.list({ kind: 'local' });
+      expect(record?.sentCount).toBe(1);
+      expect(record?.events.at(-1)).toMatchObject({
+        kind: 'sent',
+        sessionId,
+        promptId: 'msg-link-1',
+        edited: true,
+      });
+    });
   });
 
   it('returns 202 from POST /session/:id/prompt without waiting for prompt history persistence', async () => {
