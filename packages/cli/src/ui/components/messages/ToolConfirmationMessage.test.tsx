@@ -39,7 +39,8 @@ import type {
   ToolCallConfirmationDetails,
   Config,
 } from '@qwen-code/qwen-code-core';
-import { IdeClient, ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   renderWithProviders,
   withProviders,
@@ -1251,6 +1252,89 @@ describe('ToolConfirmationMessage', () => {
       expect(resolveDiffFromCli).not.toHaveBeenCalled();
 
       skipped.unmount();
+      getInstanceSpy.mockRestore();
+    });
+
+    it('passes sandboxed IdeClient and skips IDE diff resolution for read-only or out-of-workspace sandbox edits', async () => {
+      const resolveDiffFromCli = vi.fn().mockResolvedValue(undefined);
+      const isDiffingEnabled = vi.fn().mockReturnValue(true);
+      const getInstanceSpy = vi
+        .spyOn(IdeClient, 'getInstance')
+        .mockResolvedValue({
+          isDiffingEnabled,
+          resolveDiffFromCli,
+        } as unknown as IdeClient);
+
+      const writableConfig = {
+        isTrustedFolder: () => true,
+        getIdeMode: () => true,
+        getShellExecutionSandbox: () => ({
+          workspace: '/workspace',
+          installation: '/install',
+          state: '/state',
+          filesystem: 'workspace-write',
+          network: 'closed',
+        }),
+      } as unknown as Config;
+
+      const inWorkspace = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            ...editConfirmationDetails,
+            filePath: '/workspace/file.txt',
+            onConfirm: vi.fn().mockResolvedValue(undefined),
+          }}
+          config={writableConfig}
+          availableTerminalHeight={30}
+          contentWidth={80}
+        />,
+      );
+      await vi.waitFor(() => expect(isDiffingEnabled).toHaveBeenCalled());
+      expect(getInstanceSpy).toHaveBeenCalledWith({ sandboxed: true });
+      inWorkspace.stdin.write('\r');
+      await vi.waitFor(() =>
+        expect(resolveDiffFromCli).toHaveBeenCalledWith(
+          '/workspace/file.txt',
+          'accepted',
+        ),
+      );
+      inWorkspace.unmount();
+
+      resolveDiffFromCli.mockClear();
+      isDiffingEnabled.mockClear();
+      const readOnlyOnConfirm = vi.fn().mockResolvedValue(undefined);
+      const readOnlyConfig = {
+        ...writableConfig,
+        getShellExecutionSandbox: () => ({
+          workspace: '/workspace',
+          installation: '/install',
+          state: '/state',
+          filesystem: 'read-only',
+          network: 'closed',
+        }),
+      } as unknown as Config;
+      const readOnly = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            ...editConfirmationDetails,
+            filePath: '/workspace/file.txt',
+            onConfirm: readOnlyOnConfirm,
+          }}
+          config={readOnlyConfig}
+          availableTerminalHeight={30}
+          contentWidth={80}
+        />,
+      );
+      await vi.waitFor(() => expect(isDiffingEnabled).toHaveBeenCalled());
+      readOnly.stdin.write('\r');
+      await vi.waitFor(() =>
+        expect(readOnlyOnConfirm).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.ProceedOnce,
+        ),
+      );
+      expect(resolveDiffFromCli).not.toHaveBeenCalled();
+
+      readOnly.unmount();
       getInstanceSpy.mockRestore();
     });
   });

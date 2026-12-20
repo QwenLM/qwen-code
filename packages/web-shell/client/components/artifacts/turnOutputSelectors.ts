@@ -1,11 +1,79 @@
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
+import type { WebShellSessionArtifact } from './session-artifact-contract';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { parseUnifiedDiff } from '../../utils/unifiedDiff';
 import type {
   TurnOutputFileChange,
   TurnOutputScheduledTask,
 } from './TurnOutputs';
-import { isSamePath, normalizePath, stripWorkspacePath } from './artifactUtils';
+import { scheduledTaskRuntimeKey } from '../dialogs/scheduledTasksSchedule';
+import {
+  isSamePath,
+  isWebPreviewSnapshotArtifact,
+  normalizePath,
+  stripWorkspacePath,
+} from './artifactUtils';
+
+function isTrustedWebPreviewSnapshot(
+  artifact: WebShellSessionArtifact,
+): boolean {
+  return (
+    artifact.storage === 'published' &&
+    (artifact.source === undefined || artifact.source === 'tool') &&
+    (artifact.kind === undefined || artifact.kind === 'html') &&
+    (artifact.toolName === undefined ||
+      artifact.toolName.toLowerCase() === 'artifact') &&
+    isWebPreviewSnapshotArtifact(artifact)
+  );
+}
+
+function getSnapshotPublishedUrl(
+  artifact: WebShellSessionArtifact,
+): string | undefined {
+  if (!isTrustedWebPreviewSnapshot(artifact)) return undefined;
+  const publishedUrl = artifact.metadata?.['publishedUrl'];
+  return typeof publishedUrl === 'string' && publishedUrl.trim().length > 0
+    ? publishedUrl
+    : undefined;
+}
+
+function getArtifactTimestampMs(artifact: WebShellSessionArtifact): number {
+  const updated = artifact.updatedAt
+    ? Date.parse(artifact.updatedAt)
+    : Number.NaN;
+  if (Number.isFinite(updated)) return updated;
+  return artifact.createdAt ? Date.parse(artifact.createdAt) : Number.NaN;
+}
+
+function isNewerSameTurnSnapshot(
+  candidate: WebShellSessionArtifact,
+  current: WebShellSessionArtifact,
+  toolCallOrder: ReadonlyMap<string, number>,
+): boolean {
+  const candidateTs = getArtifactTimestampMs(candidate);
+  const currentTs = getArtifactTimestampMs(current);
+  const candidateHasTs = Number.isFinite(candidateTs);
+  const currentHasTs = Number.isFinite(currentTs);
+  if (candidateHasTs && currentHasTs && candidateTs !== currentTs) {
+    return candidateTs > currentTs;
+  }
+  const candidateOrder = candidate.toolCallId
+    ? toolCallOrder.get(candidate.toolCallId)
+    : undefined;
+  const currentOrder = current.toolCallId
+    ? toolCallOrder.get(current.toolCallId)
+    : undefined;
+  if (
+    candidateOrder !== undefined &&
+    currentOrder !== undefined &&
+    candidateOrder !== currentOrder
+  ) {
+    return candidateOrder > currentOrder;
+  }
+  if (candidateHasTs !== currentHasTs) {
+    return candidateHasTs;
+  }
+  return true;
+}
 
 function getToolCallIds(tool: ACPToolCall): string[] {
   const ids = new Set<string>();
@@ -27,18 +95,34 @@ interface RecordArtifactReference {
 
 export function getArtifactsByTurn(
   messages: readonly Message[],
-  artifacts: readonly DaemonSessionArtifact[],
+  artifacts: readonly WebShellSessionArtifact[],
   workspaceCwd?: string,
-): ReadonlyMap<string, readonly DaemonSessionArtifact[]> {
+): ReadonlyMap<string, readonly WebShellSessionArtifact[]> {
   const toolCallTurn = new Map<string, string>();
+  const toolCallOrder = new Map<string, number>();
+  let nextToolCallOrder = 0;
+  const turnKeyByPromptId = new Map<string, string>();
+  const knownTurnKeys = new Set<string>();
   const recordArtifactReferences: RecordArtifactReference[] = [];
   let currentTurnId: string | null = null;
   for (const message of messages) {
     if (message.role === 'user' || message.role === 'user_shell') {
       currentTurnId = message.id;
+      knownTurnKeys.add(currentTurnId);
+      const promptId = message.promptId?.trim();
+      if (promptId) {
+        turnKeyByPromptId.set(promptId, currentTurnId);
+      }
       continue;
     }
-    if (!currentTurnId) currentTurnId = message.id;
+    if (!currentTurnId) {
+      currentTurnId = message.id;
+      knownTurnKeys.add(currentTurnId);
+    }
+    const promptId = message.promptId?.trim();
+    if (promptId && !turnKeyByPromptId.has(promptId)) {
+      turnKeyByPromptId.set(promptId, currentTurnId);
+    }
     if (message.role === 'assistant') {
       for (const artifact of message.reportedArtifacts ?? []) {
         recordArtifactReferences.push({
@@ -51,6 +135,7 @@ export function getArtifactsByTurn(
     for (const tool of message.tools) {
       for (const id of getToolCallIds(tool)) {
         toolCallTurn.set(id, currentTurnId);
+        if (!toolCallOrder.has(id)) toolCallOrder.set(id, nextToolCallOrder++);
       }
       collectRecordArtifactReferences(
         tool,
@@ -60,22 +145,55 @@ export function getArtifactsByTurn(
     }
   }
 
-  const byTurn = new Map<string, DaemonSessionArtifact[]>();
-  for (const artifact of artifacts) {
-    const turnIds = getRecordArtifactTurnIds(
-      recordArtifactReferences,
-      artifact,
-      workspaceCwd,
+  const resolveAuthoritativeTurnKey = (
+    serverTurnId: string | undefined,
+  ): string | undefined => {
+    const trimmed = serverTurnId?.trim();
+    if (!trimmed) return undefined;
+    return (
+      turnKeyByPromptId.get(trimmed) ??
+      (knownTurnKeys.has(trimmed) ? trimmed : undefined)
     );
-    // A workspace file's toolCallId follows its latest agent write, so it
-    // joins that turn as well as the turns that recorded it.
-    if (
-      artifact.toolCallId &&
-      (turnIds.size === 0 || artifact.storage === 'workspace')
-    ) {
-      const turnId = toolCallTurn.get(artifact.toolCallId);
-      if (turnId) turnIds.add(turnId);
+  };
+
+  const byTurn = new Map<string, WebShellSessionArtifact[]>();
+  for (const artifact of artifacts) {
+    const turnIds = new Set<string>();
+    const hasAuthoritativeAttributions =
+      Array.isArray(artifact.turnAttributions) &&
+      artifact.turnAttributions.length > 0;
+    const hasAuthoritativeTurnId =
+      typeof artifact.turnId === 'string' && artifact.turnId.trim().length > 0;
+
+    if (hasAuthoritativeAttributions) {
+      for (const entry of artifact.turnAttributions!) {
+        if (entry.action === 'removed') continue;
+        const turnKey = resolveAuthoritativeTurnKey(entry.turnId);
+        if (turnKey) turnIds.add(turnKey);
+      }
+    } else if (hasAuthoritativeTurnId) {
+      const turnKey = resolveAuthoritativeTurnKey(artifact.turnId);
+      if (turnKey) turnIds.add(turnKey);
+    } else {
+      // Legacy fallback for daemon artifacts without server turn attribution.
+      for (const id of getRecordArtifactTurnIds(
+        recordArtifactReferences,
+        artifact,
+        workspaceCwd,
+      )) {
+        turnIds.add(id);
+      }
+      // A workspace file's toolCallId follows its latest agent write, so it
+      // joins that turn as well as the turns that recorded it.
+      if (
+        artifact.toolCallId &&
+        (turnIds.size === 0 || artifact.storage === 'workspace')
+      ) {
+        const turnId = toolCallTurn.get(artifact.toolCallId);
+        if (turnId) turnIds.add(turnId);
+      }
     }
+
     for (const turnId of turnIds) {
       const list = byTurn.get(turnId);
       if (list) {
@@ -86,27 +204,45 @@ export function getArtifactsByTurn(
     }
   }
   for (const [turnId, list] of byTurn) {
-    const savedUrls = new Set(
-      list
-        .filter(
-          (artifact) =>
-            artifact.metadata?.['artifactType'] === 'web_preview_snapshot',
-        )
-        .map((artifact) => artifact.metadata?.['publishedUrl']),
-    );
+    const savedUrls = new Set<string>();
+    const latestSnapshotByPublishedUrl = new Map<
+      string,
+      WebShellSessionArtifact
+    >();
+    for (const artifact of list) {
+      const publishedUrl = getSnapshotPublishedUrl(artifact);
+      if (!publishedUrl) continue;
+      savedUrls.add(publishedUrl);
+      if (artifact.clientRetained) continue;
+      const current = latestSnapshotByPublishedUrl.get(publishedUrl);
+      if (
+        !current ||
+        isNewerSameTurnSnapshot(artifact, current, toolCallOrder)
+      ) {
+        latestSnapshotByPublishedUrl.set(publishedUrl, artifact);
+      }
+    }
     byTurn.set(
       turnId,
-      list.filter(
-        (artifact) =>
-          artifact.metadata?.['artifactType'] === 'web_preview_snapshot' ||
+      list.filter((artifact) => {
+        const publishedUrl = getSnapshotPublishedUrl(artifact);
+        if (publishedUrl) {
+          return (
+            artifact.clientRetained === true ||
+            latestSnapshotByPublishedUrl.get(publishedUrl)?.id === artifact.id
+          );
+        }
+        return (
+          isTrustedWebPreviewSnapshot(artifact) ||
           artifact.storage !== 'published' ||
           !artifact.url ||
           // Only a file:// publication is indistinguishable from its saved
           // twin: the preview cannot frame it either way. A browser-openable
           // live card opens the hosted page, so it is not a duplicate.
           /^https?:/i.test(artifact.url) ||
-          !savedUrls.has(artifact.url),
-      ),
+          !savedUrls.has(artifact.url)
+        );
+      }),
     );
   }
   return byTurn;
@@ -136,7 +272,7 @@ function collectRecordArtifactReferences(
 
 function getRecordArtifactTurnIds(
   references: readonly RecordArtifactReference[],
-  artifact: DaemonSessionArtifact,
+  artifact: WebShellSessionArtifact,
   workspaceCwd?: string,
 ) {
   const turnIds = new Set<string>();
@@ -177,7 +313,7 @@ function getRecordArtifactTurnIds(
 
 export function getFileChangesByTurn(
   messages: readonly Message[],
-  artifactsByTurn: ReadonlyMap<string, readonly DaemonSessionArtifact[]>,
+  artifactsByTurn: ReadonlyMap<string, readonly WebShellSessionArtifact[]>,
   workspaceCwd?: string,
 ): ReadonlyMap<string, readonly TurnOutputFileChange[]> {
   const byTurn = new Map<string, TurnOutputFileChange[]>();
@@ -205,6 +341,47 @@ export function getFileChangesByTurn(
     }
   }
   return byTurn;
+}
+
+export interface SessionScheduledTaskLiveSnapshots {
+  taskStatusById: ReadonlyMap<string, 'active' | 'paused'>;
+  hasLiveDurableSnapshot: boolean;
+  hasLiveSessionSnapshot: boolean;
+}
+
+export function enrichScheduledTasksByTurn(
+  byTurn: ReadonlyMap<string, readonly TurnOutputScheduledTask[]>,
+  live: SessionScheduledTaskLiveSnapshots,
+): ReadonlyMap<string, readonly TurnOutputScheduledTask[]> {
+  if (
+    byTurn.size === 0 ||
+    (!live.hasLiveDurableSnapshot && !live.hasLiveSessionSnapshot)
+  ) {
+    return byTurn;
+  }
+  const next = new Map<string, readonly TurnOutputScheduledTask[]>();
+  for (const [turnId, items] of byTurn) {
+    next.set(
+      turnId,
+      items.map((item) => {
+        const status = live.taskStatusById.get(
+          item.durable
+            ? item.id
+            : scheduledTaskRuntimeKey({
+                scope: 'session',
+                source: 'cron',
+                id: item.id,
+              }),
+        );
+        if (status) return { ...item, liveStatus: status };
+        // Absence is not a cancellation event: durable filtering, a consumed
+        // one-shot, an expired recurring job and task-owner changes all look
+        // identical in this list. Keep the historical creation snapshot.
+        return item;
+      }),
+    );
+  }
+  return next;
 }
 
 export function getScheduledTasksByTurn(
@@ -258,6 +435,8 @@ function getScheduledTask(tool: ACPToolCall): TurnOutputScheduledTask | null {
     getStringField(raw, 'llmContent') ??
     (typeof tool.rawOutput === 'string' ? tool.rawOutput : undefined);
   const display = outputText ? getFirstLine(outputText) : undefined;
+  const durable = getBooleanField(tool.args, 'durable') ?? false;
+  const sessionMode = getStringField(tool.args, 'sessionMode');
   return {
     id: outputText ? (getCronTaskId(outputText) ?? tool.callId) : tool.callId,
     toolCallId: tool.callId,
@@ -265,7 +444,8 @@ function getScheduledTask(tool: ACPToolCall): TurnOutputScheduledTask | null {
     cron,
     prompt,
     recurring: getBooleanField(tool.args, 'recurring') ?? true,
-    durable: getBooleanField(tool.args, 'durable') ?? false,
+    durable,
+    ...(durable && sessionMode !== 'current' ? { unboundCreation: true } : {}),
     ...(display ? { display } : {}),
   };
 }

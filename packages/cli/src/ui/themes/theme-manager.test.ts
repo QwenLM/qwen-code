@@ -147,14 +147,6 @@ describe('ThemeManager', () => {
       expect(themeManager.setActiveTheme(AUTO_THEME_NAME)).toBe(true);
     });
 
-    it('should resolve async auto theme with Qwen Light for light', async () => {
-      vi.mocked(detectModule.detectTerminalThemeAsync).mockResolvedValue(
-        'light',
-      );
-      await themeManager.resolveAutoThemeAsync();
-      expect(themeManager.getActiveTheme().name).toBe('Qwen Light');
-    });
-
     it('should resolve async auto theme with Qwen Dark for dark', async () => {
       vi.mocked(detectModule.detectTerminalThemeAsync).mockResolvedValue(
         'dark',

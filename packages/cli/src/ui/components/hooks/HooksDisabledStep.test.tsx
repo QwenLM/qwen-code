@@ -9,7 +9,7 @@ import { render } from 'ink-testing-library';
 import { HooksDisabledStep } from './HooksDisabledStep.js';
 
 // Mock i18n module
-vi.mock('../../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string, options?: { count?: string }) => {
     // Handle pluralization
     if (key === '{{count}} configured hook' && options?.count) {

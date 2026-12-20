@@ -1,0 +1,112 @@
+.group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.groupSidebar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 2px 2px 4px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.groupSidebar .pill {
+  flex: 1 1 0;
+  justify-content: center;
+  height: 22px;
+  padding: 0 5px;
+}
+
+.pill:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.pill:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .pill {
+    min-height: 32px;
+  }
+}
+
+.pillLabel {
+  opacity: 0.78;
+}
+
+.pillValue {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.levelElevated,
+.levelWarning {
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning-color);
+}
+
+.levelElevated:hover,
+.levelWarning:hover {
+  background: color-mix(in srgb, var(--warning-color) 16%, var(--warning-bg));
+  border-color: color-mix(
+    in srgb,
+    var(--warning-color) 55%,
+    var(--warning-border)
+  );
+  color: var(--warning-color);
+}
+
+.levelCritical {
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 45%,
+    var(--border)
+  );
+  background: var(--error-bg);
+  color: var(--error-color, var(--destructive));
+}
+
+.levelCritical:hover {
+  background: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 16%,
+    var(--error-bg)
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 65%,
+    var(--border)
+  );
+  color: var(--error-color, var(--destructive));
+}

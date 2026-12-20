@@ -13,7 +13,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createSettleTimeout } from '../test-utils/settle-timeout.js';
+import { createSettleTimeout } from '@qwen-code/serve/support/test-utils/settle-timeout.js';
 
 const api = pathToFileURL(
   createRequire(import.meta.url).resolve('tsx/esm/api'),

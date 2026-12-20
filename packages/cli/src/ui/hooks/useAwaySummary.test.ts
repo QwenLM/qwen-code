@@ -7,29 +7,24 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
-import * as core from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { generateSessionRecap } from '@qwen-code/qwen-code-core/services/sessionRecap.js';
 import { useAwaySummary } from './useAwaySummary.js';
 import type { HistoryItem } from '../types.js';
 import * as interactiveMods from '../../services/interactive-mod-session.js';
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actual = await vi.importActual<
-    typeof import('@qwen-code/qwen-code-core')
-  >('@qwen-code/qwen-code-core');
-  return {
-    ...actual,
-    generateSessionRecap: vi.fn(),
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/services/sessionRecap.js', () => ({
+  generateSessionRecap: vi.fn(),
+}));
 
-const generateSessionRecapMock = vi.mocked(core.generateSessionRecap);
+const generateSessionRecapMock = vi.mocked(generateSessionRecap);
 
 function makeConfig(recordSlashCommand = vi.fn()) {
   return {
     getChatRecordingService: vi.fn().mockReturnValue({
       recordSlashCommand,
     }),
-  } as unknown as core.Config;
+  } as unknown as Config;
 }
 
 function userMsg(text: string): HistoryItem {

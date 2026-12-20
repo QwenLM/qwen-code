@@ -5,7 +5,7 @@
  */
 
 import type { Application, Request, RequestHandler } from 'express';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { requestHasOperatorAuthority } from '../auth.js';
 import { isLoopbackAddress, isLoopbackBind } from '../loopback-binds.js';
 import { listenerIdentityOf } from '../local-control/listener-identity.js';

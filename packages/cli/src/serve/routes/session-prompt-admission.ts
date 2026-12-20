@@ -12,13 +12,14 @@ import {
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
+  DAEMON_USER_PROMPT_META_KEY,
   SUBMITTED_PROMPT_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
-} from '@qwen-code/channel-base';
-import type { parseChannelDelivery } from '../../runtime/channel-delivery.js';
+} from '@qwen-code/channel-base/channel-agent-bridge';
+import type { parseChannelDelivery } from '@qwen-code/serve/support/runtime/channel-delivery.js';
 import {
   InvalidClientIdError,
   PromptQueueFullError,
@@ -70,6 +71,24 @@ const promptIdempotencyBySession = new Map<
   string,
   Map<string, PromptReceipt>
 >();
+
+// A plain client can copy a worker key, but cannot claim its private receipt.
+export function promptReceiptScope({
+  runtime,
+  sessionId,
+  classification,
+  delivery,
+  idempotencyKey,
+}: Pick<
+  SessionPromptAdmissionInput,
+  'runtime' | 'sessionId' | 'classification' | 'delivery' | 'idempotencyKey'
+>): string {
+  return classification.channelPrompt &&
+    !delivery &&
+    /^pr-ci:[a-f0-9]{64}$/.test(idempotencyKey ?? '')
+    ? JSON.stringify([runtime.workspaceCwd, sessionId])
+    : sessionId;
+}
 
 export function findPromptReceipt(
   sessionId: string,
@@ -175,6 +194,7 @@ export function classifyPromptRequest(
   delete forwardedBody['deadlineMs'];
   delete forwardedBody['delivery'];
   delete forwardedBody['idempotencyKey'];
+  delete forwardedBody['suppressInputHistory'];
   const forwardedMeta =
     typeof forwardedBody['_meta'] === 'object' &&
     forwardedBody['_meta'] !== null &&
@@ -194,6 +214,7 @@ export function classifyPromptRequest(
     delete forwardedMeta[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY];
     delete forwardedMeta[SUBMITTED_PROMPT_META_KEY];
     delete forwardedMeta[DAEMON_SUBMITTED_PROMPT_META_KEY];
+    delete forwardedMeta[DAEMON_USER_PROMPT_META_KEY];
     delete forwardedMeta[CHANNEL_PROMPT_META_KEY];
     delete forwardedMeta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
     delete forwardedMeta[CHANNEL_BOUND_RELAY_META_KEY];
@@ -288,6 +309,7 @@ export interface SessionPromptAdmissionInput {
   skillPromptHash?: string;
   extensionGeneration?: number;
   onPromptAdmitted?: () => void;
+  onTurnFailed?: (outcome?: 'cancelled' | 'failed') => void;
 }
 
 export type SessionPromptAdmission = {
@@ -331,6 +353,7 @@ export function admitSessionPrompt(
   input: SessionPromptAdmissionInput,
 ): SessionPromptAdmission {
   const { runtime, sessionId, idempotencyKey, clientId, delivery } = input;
+  const receiptScope = promptReceiptScope(input);
   const { daemonLog } = deps;
   const ownerBridge = runtime.bridge;
   if (
@@ -344,7 +367,7 @@ export function admitSessionPrompt(
   }
   const promptId = crypto.randomUUID();
   if (idempotencyKey !== undefined) {
-    const receipt = findPromptReceipt(sessionId, idempotencyKey);
+    const receipt = findPromptReceipt(receiptScope, idempotencyKey);
     if (receipt !== undefined) {
       // A retry of an already-admitted event (lost acceptance mark or
       // lost 202 on the caller side): return the original admission
@@ -415,6 +438,7 @@ export function admitSessionPrompt(
       {
         ...(clientId !== undefined ? { clientId } : {}),
         promptId,
+        userPrompt: true,
         ...(input.turnSkillLease
           ? { turnSkillLease: input.turnSkillLease }
           : {}),
@@ -475,7 +499,7 @@ export function admitSessionPrompt(
     // slip past the check above (the whole check-admit-remember
     // sequence is synchronous). A deferred pre-admission rejection
     // forgets it again in the failure handler below.
-    rememberPromptIdempotencyKey(sessionId, idempotencyKey, {
+    rememberPromptIdempotencyKey(receiptScope, idempotencyKey, {
       promptId,
       skillDigest: input.skillDigest,
       sessionSkillEffectsChecked: input.sessionSkillEffectsChecked,
@@ -487,10 +511,10 @@ export function admitSessionPrompt(
     });
   }
 
-  // A `/review` or `/verify-pr` prompt binds the PR to this session as
-  // soon as the turn is admitted, instead of waiting for an on-demand
-  // backfill sweep. Off the prompt path: a failed bind never affects
-  // the turn.
+  // A `/review`, `/verify-pr`, or `/autofix-pr` prompt binds the PR to this
+  // session as soon as the turn is admitted, instead of waiting for an
+  // on-demand backfill sweep. Off the prompt path: a failed bind never
+  // affects the turn.
   if (
     runtime.trusted &&
     !classification.channelPrompt &&
@@ -545,9 +569,20 @@ export function admitSessionPrompt(
     }
   }
 
+  const failTurn = (outcome?: 'cancelled' | 'failed') => {
+    if (
+      idempotencyKey !== undefined &&
+      (!promptAdmitted || input.onTurnFailed)
+    ) {
+      forgetPromptIdempotencyKey(receiptScope, idempotencyKey, promptId);
+    }
+    input.onTurnFailed?.(outcome);
+  };
   const settled = promptPromise
     .then(
-      () => {
+      (result) => {
+        if (input.onTurnFailed && result?.stopReason === 'cancelled')
+          failTurn('cancelled');
         if (daemonLog) {
           daemonLog.info('prompt turn completed', {
             sessionId,
@@ -562,7 +597,8 @@ export function admitSessionPrompt(
         // it). The remembered key must be removed, or a retry would
         // dedupe into a phantom admission and silently lose the
         // event. Turn failures (the prompt WAS admitted) keep their
-        // key. Every reachable pre-admission check in the bridge now
+        // key unless a repair opts into retry via onTurnFailed.
+        // Every reachable pre-admission check in the bridge now
         // throws synchronously (the reserved standalone
         // working-directory check included), so the route answers
         // non-202 before the relay can consume a phantom acceptance;
@@ -570,9 +606,7 @@ export function admitSessionPrompt(
         // still rejects deferred, where the CURRENT delivery is
         // already consumed by the caller and only subsequent retries
         // can be protected.
-        if (idempotencyKey !== undefined && !promptAdmitted) {
-          forgetPromptIdempotencyKey(sessionId, idempotencyKey, promptId);
-        }
+        failTurn('failed');
         if (daemonLog) {
           daemonLog.warn(
             `prompt turn failed: ${describePromptTurnFailure(err)}`,

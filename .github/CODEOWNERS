@@ -23,3 +23,7 @@
 # --- CUA Driver & Mobile MCP ---
 /packages/cua-driver/  @LaZzyMan
 /packages/mobile-mcp/  @LaZzyMan
+
+# --- Harness and the Qwen Code CLI on it ---
+/packages/harness/     @sorrycc @luoxuanzao
+/packages/qwen/        @sorrycc @luoxuanzao

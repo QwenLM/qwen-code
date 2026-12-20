@@ -61,6 +61,12 @@ export type PromptCacheSharingParameters = GenerateContentParameters & {
    */
   promptCacheSharing?: boolean;
   /**
+   * Local control signal, never sent on the wire: mark only the system prompt
+   * for prompt caching. For a request whose conversation no later request
+   * resends, where a conversation marker would only pay for a cache write.
+   */
+  promptCacheSystemOnly?: boolean;
+  /**
    * Local control signal, never sent on the wire: true when a streaming send
    * is a transport-continuation attempt resuming an answer whose prefix was
    * already delivered (LlmChat's transportContinuationPrefix). The OpenAI
@@ -104,9 +110,8 @@ export type ContentGeneratorConfig = {
   // arrival: a drip-fed stream resets the idle watchdog forever while never
   // completing the message (issue #8597), so that shape needs a bound the
   // chunks cannot reset. `<= 0` disables it. Honored by the OpenAI-compatible
-  // pipeline and the Anthropic generator (shared `withStreamGuards`,
-  // issue #9005 finding 4); the Gemini generator does not implement it, so on
-  // that auth type the drip-fed shape stays unbounded.
+  // pipeline, the Anthropic generator, and the Gemini/Vertex generator via
+  // shared `withStreamGuards`.
   streamMaxLifetimeMs?: number;
   maxRetries?: number; // Maximum retries for rate-limit errors
   retryInitialDelayMs?: number; // Initial delay for stream rate-limit retries

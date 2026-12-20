@@ -182,6 +182,10 @@ class SessionMessageRelayStoreTest {
                 "{\"route\":\"to_parent\"}");
         command(sender, "cmd_finished", "consumed",
                 "{\"route\":\"to_parent\"}");
+        for (String state : List.of("accepted", "consumed", "cancelled", "rejected")) {
+            command(sender, "cmd_" + state, state, outbound("to_parent", "r"));
+            store.claim(TENANT, sender, "cmd_" + state, "owner-a", 31_000, 1_000);
+        }
         Map<String, String> page = new java.util.HashMap<>();
         for (PendingMessage entry : store.findPendingMessages("owner-a",
                 1_000, 50)) {
@@ -193,14 +197,15 @@ class SessionMessageRelayStoreTest {
         assertThat(page).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "msg_planned", "session_message",
                 "cmd_handover", "session_command",
-                "cmd_executing", "session_command"));
+                "cmd_executing", "session_command",
+                "cmd_accepted", "session_command", "cmd_consumed", "session_command",
+                "cmd_cancelled", "session_command", "cmd_rejected", "session_command"));
     }
 
     // One sender's commands pass strictly in order — but only across the
     // open window: an unclassified row over a planned/accepting record.
-    // A cancelled entry's leftover relaying row never gets another scan
-    // (HANDOVER_SQL no longer sees the record), so it must not hold the
-    // younger command behind it; a classified row never holds either.
+    // A cancelled command awaiting ledger classification does not hold
+    // a younger command behind it.
     @Test
     void ordersCommandsByTheirOpenWindowOnly() {
         String sender = UUID.randomUUID().toString();

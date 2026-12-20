@@ -75,17 +75,27 @@ class LocalProcessExecutorTest {
         Path marker = directory.resolve("spawned");
         Path script = directory.resolve("worker.mjs");
         Files.writeString(script, "import {writeFileSync} from 'node:fs';writeFileSync("
-                + JSON.toJSONString(marker.toString()) + ", 'spawned');await import("
+                + JSON.toJSONString(marker.toString()) + ", String(process.pid));await import("
                 + JSON.toJSONString(workerScript().toUri().toString()) + ");");
+        var request = request();
         try (var provider = new LocalProcessRuntimeProvisioner(List.of("node", script.toString()), directory,
                 new HttpRuntimeTransport())) {
             try (var blocked = new Saturation(pool(provider, "readers"), 64)) {
-                assertCapacityFailure(provider.provision(request()));
+                assertCapacityFailure(provider.provision(request));
                 assertFalse(Files.exists(marker));
             }
-            var lease = provider.provision(request()).toCompletableFuture().get(10, TimeUnit.SECONDS);
-            assertTrue(Files.exists(marker));
-            assertTrue(provider.isUsable(lease));
+            var lease = provider.provision(request).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            long pid = Long.parseLong(Files.readString(marker));
+            try {
+                assertTrue(provider.isUsable(lease));
+            } finally {
+                provider.release(request, lease).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                provider.close();
+                for (String name : List.of("executor", "readers", "stops")) {
+                    assertTrue(pool(provider, name).awaitTermination(5, TimeUnit.SECONDS));
+                }
+                assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+            }
         }
     }
 

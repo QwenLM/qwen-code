@@ -365,11 +365,12 @@ export function isOwnedManagedRuntimeRoute(
 ): boolean {
   return routes.some((route) => {
     if (method !== route.method || !url) return false;
-    if (url === route.path) return true;
-    if (!route.path.endsWith('/:digest')) return false;
-    const prefix = route.path.slice(0, -':digest'.length);
+    const index = route.path.indexOf(':digest');
+    if (index === -1) return url === route.path;
     return (
-      url.startsWith(prefix) && /^[0-9a-f]{64}$/u.test(url.slice(prefix.length))
+      url.startsWith(route.path.slice(0, index)) &&
+      /^[0-9a-f]{64}$/u.test(url.slice(index, index + 64)) &&
+      url.slice(index + 64) === route.path.slice(index + ':digest'.length)
     );
   });
 }

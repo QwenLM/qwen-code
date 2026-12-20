@@ -21,7 +21,7 @@ import { ManagedSessionCommitRejectedError } from '@qwen-code/qwen-code-core/man
 import type { Application, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { HostedClientFilesSession } from '../hosted-client-files-session.js';
 import { hostedChildExtensionApplyCommand } from '../hosted-extension-agent.js';
 import {
@@ -83,9 +83,10 @@ export function selectExtensionCatalog(
   packages: readonly HostedExtensionPackage[],
 ): void {
   session.baseSkills ??= session.skills ?? new HostedSkillCatalog([]);
-  session.skills = extensionSkillCatalog(session.baseSkills, packages);
+  session.skills = extensionSkillCatalog(session.baseSkills, packages, bundle);
   session.extensionBundle = bundle;
   session.extensionPackages = packages;
+  session.skillGrantAuthorization = undefined;
   session.extensionContext = packages
     .flatMap((entry) =>
       entry.contributions.context.map(
@@ -99,6 +100,7 @@ export function selectExtensionCatalog(
 function extensionSkillCatalog(
   base: HostedSkillCatalog | undefined,
   packages: readonly HostedExtensionPackage[],
+  bundle?: ManagedExtensionEffectiveBundle,
 ): HostedSkillCatalog {
   const agents = packages.flatMap((entry) =>
     entry.contributions.agents.map((agent) => agent.name),
@@ -108,11 +110,14 @@ function extensionSkillCatalog(
   return new HostedSkillCatalog(
     [
       ...(base?.entries() ?? []),
-      ...packages.flatMap((entry) =>
-        entry.contributions.skills.map((skill) =>
-          managedSkillCatalogEntry(skill, entry.extensionId),
-        ),
-      ),
+      ...packages.flatMap((entry) => {
+        const pin = bundle?.packages.find(
+          (member) => member.pin.extensionId === entry.extensionId,
+        )?.pin;
+        return entry.contributions.skills.map((skill) =>
+          managedSkillCatalogEntry(skill, entry.extensionId, pin),
+        );
+      }),
     ],
     packages.flatMap((entry) =>
       entry.contributions.commands.map((command) => ({
@@ -124,15 +129,29 @@ function extensionSkillCatalog(
 }
 
 export function extensionAgentsOf(session: HostedSession) {
+  if (session.externalPackageChildren && session.publicChildExtensionAgent)
+    return [];
   const bundleRef = session.extensions?.activeBundleRef;
   if (!bundleRef || !session.extensionBundle) return [];
   return (session.extensionPackages ?? []).flatMap((entry) => {
     const member = session.extensionBundle!.packages.find(
       (member) => member.pin.extensionId === entry.extensionId,
     )!;
+    const mcpServers = session.externalPackageChildren
+      ? Object.keys(entry.contributions.mcpServers).flatMap((serverName) => {
+          const server = session.extensionBundle!.mcpServers.find(
+            (pin) => pin.serverId === `${entry.extensionId}:${serverName}`,
+          );
+          return server
+            ? [{ serverName, definitionDigest: server.definitionDigest }]
+            : [];
+        })
+      : undefined;
     return entry.contributions.agents.map((agent) => ({
       name: agent.name,
+      mcpServers,
       ...(agent.model ? { model: agent.model } : {}),
+      ...(agent.approvalMode ? { approvalMode: agent.approvalMode } : {}),
       ...(agent.tools ? { tools: agent.tools } : {}),
       ...(agent.disallowedTools
         ? { disallowedTools: agent.disallowedTools }
@@ -208,6 +227,10 @@ export function createHostedExtensionsManager(
       session.managed,
       options,
       {
+        externalPackageChildren: session.externalPackageChildren,
+        externalChild: session.externalPackageChildren
+          ? session.publicChildExtensionAgent?.extensionAgent
+          : undefined,
         mcpRevision: legacy.at(-1)?.revision ?? 0,
         mcpServers:
           legacy.at(-1)?.servers ??
@@ -315,6 +338,10 @@ export function createHostedExtensionsManager(
               session.mcp?.broker,
               () => session.lifecycleProtocolVersion === 2,
               ownerId,
+              !!(
+                session.externalPackageChildren &&
+                session.publicChildExtensionAgent
+              ),
             );
           }
           if (
@@ -904,7 +931,9 @@ export function registerHostedConfigurationRoutes({
                 hostedChildExtensionApplyCommand(
                   session.managed.authority.sessionHeader.sessionKey.sessionId,
                   binding.effectiveConfigRef.digest,
-                  source.packages.map((entry) => entry.pin),
+                  session.externalPackageChildren
+                    ? [binding.extensionAgent.pin]
+                    : source.packages.map((entry) => entry.pin),
                 ),
               )
             )

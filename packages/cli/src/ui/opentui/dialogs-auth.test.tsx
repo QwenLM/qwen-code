@@ -128,6 +128,7 @@ vi.mock('../auth/use-subscription.js', async (importOriginal) => ({
 
 const core = vi.hoisted(() => ({
   applyProviderInstallPlan: vi.fn(),
+  discoverProviderModels: vi.fn(),
   logAuth: vi.fn(),
 }));
 
@@ -147,22 +148,30 @@ vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
 vi.mock('./theme.js', () => ({
   C: new Proxy({}, { get: () => '#ffffff' }),
 }));
-vi.mock('../../config/loadedSettingsAdapter.js', () => ({
+vi.mock('@qwen-code/serve/support/config/loadedSettingsAdapter.js', () => ({
   createLoadedSettingsAdapter: () => ({}),
   getRawModelProviders: () => ({}),
 }));
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    applyProviderInstallPlan: core.applyProviderInstallPlan,
+vi.mock('@qwen-code/qwen-code-core/providers/install.js', () => ({
+  applyProviderInstallPlan: core.applyProviderInstallPlan,
+}));
+vi.mock('@qwen-code/qwen-code-core/providers/model-discovery.js', () => ({
+  discoverProviderModels: core.discoverProviderModels,
+}));
+vi.mock(
+  '@qwen-code/qwen-code-core/telemetry/loggers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/telemetry/loggers.js')
+    >()),
     logAuth: core.logAuth,
-  };
-});
+  }),
+);
 
-import { AuthType } from '@qwen-code/qwen-code-core';
-import * as coreRuntime from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { codingPlanProvider } from '@qwen-code/qwen-code-core/providers/presets/alibaba-coding-plan.js';
+import { minimaxProvider } from '@qwen-code/qwen-code-core/providers/presets/minimax.js';
+import * as providerConfig from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import { ICON, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from '../constants.js';
 import { OpenTuiAuthDialog } from './dialogs-auth.js';
 import { setLanguageAsync } from '../../i18n/index.js';
@@ -326,8 +335,10 @@ function renderDialog(overrides?: {
   };
 }
 
-/** Drive main → Custom Provider → through the full seven-step wizard. */
-async function runCustomProviderFlow(): Promise<{
+async function runCustomProviderToModels(
+  protocol: AuthType = AuthType.USE_OPENAI,
+  responses = false,
+): Promise<{
   onClose: ReturnType<typeof vi.fn>;
   notify: ReturnType<typeof vi.fn>;
 }> {
@@ -337,8 +348,13 @@ async function runCustomProviderFlow(): Promise<{
   await press('down');
   await press('down');
   await press('return'); // main: CUSTOM_PROVIDER → provider-setup (protocol)
-  await press('return'); // protocol: OpenAI-compatible → API selection
-  await press('return'); // API: Chat Completions → baseUrl input
+  if (protocol !== AuthType.USE_OPENAI) await press('down');
+  if (protocol === AuthType.USE_GEMINI) await press('down');
+  await press('return');
+  if (protocol === AuthType.USE_OPENAI) {
+    if (responses) await press('down');
+    await press('return');
+  }
   await typeText('https://api.example.com/v1');
   await press('return'); // baseUrl → apiKey
   expect(
@@ -346,10 +362,16 @@ async function runCustomProviderFlow(): Promise<{
   ).not.toBeNull();
   await typeText('sk-test');
   await press('return'); // apiKey → models
+  return { onClose, notify };
+}
+
+/** Drive main → Custom Provider → through the full seven-step wizard. */
+async function runCustomProviderFlow() {
+  const result = await runCustomProviderToModels();
   await typeText('model-1, model-2');
   await press('return'); // models → advancedConfig
   await press('return'); // advancedConfig: skip → review
-  return { onClose, notify };
+  return result;
 }
 
 /**
@@ -376,8 +398,191 @@ describe('OpenTuiAuthDialog (#57 onboarding flow)', () => {
     mocks.state.pasteHandlers.length = 0;
     mocks.state.width = 100;
     core.applyProviderInstallPlan.mockReset().mockResolvedValue(undefined);
+    core.discoverProviderModels.mockReset().mockResolvedValue(null);
     core.logAuth.mockReset();
   });
+
+  it.each([
+    [AuthType.USE_OPENAI, false, 'openai'],
+    [AuthType.USE_OPENAI, true, 'openai-responses'],
+    [AuthType.USE_ANTHROPIC, false, 'anthropic'],
+  ] as const)(
+    'discovers custom %s (Responses: %s) and cancels stale results',
+    async (protocol, responses, expected) => {
+      let resolve!: (models: Array<{ id: string }>) => void;
+      core.discoverProviderModels.mockReturnValueOnce(
+        new Promise((done) => {
+          resolve = done;
+        }),
+      );
+      await runCustomProviderToModels(protocol, responses);
+      expect(screen.getByText('Loading models from provider…')).toBeTruthy();
+      expect(
+        screen.queryByText('Enter model IDs separated by commas.'),
+      ).toBeNull();
+      expect(core.discoverProviderModels).toHaveBeenCalledWith(
+        expect.objectContaining({
+          protocol: expected,
+          baseUrl: 'https://api.example.com/v1',
+          apiKey: 'sk-test',
+          maxRedirects: 0,
+          signal: expect.any(AbortSignal),
+        }),
+      );
+      const signal = core.discoverProviderModels.mock.calls[0][0]
+        .signal as AbortSignal;
+      await pressEsc();
+      expect(signal.aborted).toBe(true);
+      await act(async () => {
+        resolve([{ id: 'late-model' }]);
+      });
+      expect(screen.getByText(/API Key$/)).toBeTruthy();
+      expect(screen.queryByText(/late-model/)).toBeNull();
+      expect(core.applyProviderInstallPlan).not.toHaveBeenCalled();
+    },
+  );
+
+  it('searches discovered models, restores submitted selections and saves only confirmed IDs', async () => {
+    core.discoverProviderModels.mockResolvedValue([
+      { id: 'alpha' },
+      { id: 'beta' },
+    ]);
+    const build = vi.spyOn(providerConfig, 'buildInstallPlan');
+    await runCustomProviderToModels();
+    expect(
+      screen.getByText('Models · from the provider · 0 checked'),
+    ).toBeTruthy();
+    await typeText('manual-id');
+    await press('tab');
+    await typeText('beta');
+    expect(screen.queryByText(/^alpha(\s|$)/)).toBeNull();
+    await press('down');
+    await press('space');
+    expect(
+      screen.getByText('Models · from the provider · 1 checked'),
+    ).toBeTruthy();
+    expect(core.applyProviderInstallPlan).not.toHaveBeenCalled();
+    await press('return');
+    await pressEsc();
+    expect(core.discoverProviderModels).toHaveBeenCalledTimes(2);
+    expect(
+      screen.getByText('Models · from the provider · 1 checked'),
+    ).toBeTruthy();
+    await press('tab');
+    await press('tab');
+    await press('down');
+    await press('space');
+    expect(
+      screen.getByText('Models · from the provider · 0 checked'),
+    ).toBeTruthy();
+    await press('return');
+    await press('return');
+    expect(screen.getByText(/Review$/)).toBeTruthy();
+    expect(core.applyProviderInstallPlan).not.toHaveBeenCalled();
+    await press('return');
+    await vi.waitFor(() =>
+      expect(core.applyProviderInstallPlan).toHaveBeenCalledOnce(),
+    );
+    expect(build.mock.calls.at(-1)?.[1]?.modelIds).toEqual(['manual-id']);
+  });
+
+  it('discards unconfirmed discovery edits on back and keeps manual entry after failure', async () => {
+    core.discoverProviderModels
+      .mockResolvedValueOnce([{ id: 'discard-me' }])
+      .mockResolvedValueOnce(null);
+    const build = vi.spyOn(providerConfig, 'buildInstallPlan');
+    await runCustomProviderToModels();
+    await typeText('unsaved-id');
+    await press('tab');
+    await press('tab');
+    await press('space');
+    await pressEsc();
+    await press('return');
+    expect(screen.queryByText(/unsaved-id/)).toBeNull();
+    expect(screen.queryByText(/discard-me/)).toBeNull();
+    expect(
+      screen.getByText('Could not list models. Enter model IDs manually.'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Enter model IDs separated by commas.'),
+    ).toBeTruthy();
+    await typeText('fallback-model');
+    await press('return');
+    await press('return');
+    await press('return');
+    await vi.waitFor(() =>
+      expect(core.applyProviderInstallPlan).toHaveBeenCalledOnce(),
+    );
+    expect(build.mock.calls.at(-1)?.[1]?.modelIds).toEqual(['fallback-model']);
+  });
+
+  it('clears model validation on edit without committing the discovery draft', async () => {
+    core.discoverProviderModels.mockResolvedValue([{ id: 'alpha' }]);
+    await runCustomProviderToModels();
+    await press('return');
+    expect(screen.getByText('Model IDs cannot be empty.')).toBeTruthy();
+    await typeText('unsaved-id');
+    expect(screen.queryByText('Model IDs cannot be empty.')).toBeNull();
+    await pressEsc();
+    await press('return');
+    expect(screen.queryByText(/unsaved-id/)).toBeNull();
+    expect(
+      screen.getByText('Models · from the provider · 0 checked'),
+    ).toBeTruthy();
+    expect(core.applyProviderInstallPlan).not.toHaveBeenCalled();
+  });
+
+  it('keeps custom Gemini manual without discovery', async () => {
+    await runCustomProviderToModels(AuthType.USE_GEMINI);
+    expect(core.discoverProviderModels).not.toHaveBeenCalled();
+    expect(
+      screen.getByText('Enter model IDs separated by commas.'),
+    ).toBeTruthy();
+  });
+
+  it.each([true, false])(
+    'preserves built-in preset defaults (discovered: %s)',
+    async (discovered) => {
+      const preset = codingPlanProvider;
+      const known = preset.models![0]!;
+      core.discoverProviderModels.mockResolvedValue(
+        discovered ? [known, { id: 'new-remote' }] : null,
+      );
+      const build = vi.spyOn(providerConfig, 'buildInstallPlan');
+      renderDialog();
+      await press('down');
+      await press('down');
+      await press('return');
+      await press('return');
+      await press('return');
+      await typeText('sk-sp-test');
+      await press('return');
+      expect(core.discoverProviderModels).toHaveBeenCalledWith(
+        expect.objectContaining({
+          protocol: 'openai',
+          staticModels: preset.models,
+        }),
+      );
+      expect(core.discoverProviderModels.mock.calls[0][0]).not.toHaveProperty(
+        'maxRedirects',
+      );
+      expect(
+        screen.getByText(
+          discovered
+            ? 'Models · from the provider · 1 checked'
+            : /provider list unavailable, showing built-ins/,
+        ),
+      ).toBeTruthy();
+      expect(core.applyProviderInstallPlan).not.toHaveBeenCalled();
+      await press('return');
+      await vi.waitFor(() =>
+        expect(core.applyProviderInstallPlan).toHaveBeenCalledOnce(),
+      );
+      expect(build.mock.calls.at(-1)?.[1]?.modelIds).toEqual(
+        discovered ? [known.id] : preset.models!.map((model) => model.id),
+      );
+    },
+  );
 
   it('renders the main menu with the five top-level options', () => {
     renderDialog();
@@ -545,16 +750,13 @@ describe('OpenTuiAuthDialog (#57 onboarding flow)', () => {
   });
 
   it('keeps authentication open when only service models were saved', async () => {
-    const servicePlan = coreRuntime.buildInstallPlan(
-      coreRuntime.minimaxProvider,
-      {
-        baseUrl: coreRuntime.resolveBaseUrl(coreRuntime.minimaxProvider),
-        apiKey: 'test-image',
-        modelIds: ['image-01'],
-      },
-    );
+    const servicePlan = providerConfig.buildInstallPlan(minimaxProvider, {
+      baseUrl: providerConfig.resolveBaseUrl(minimaxProvider),
+      apiKey: 'test-image',
+      modelIds: ['image-01'],
+    });
     const build = vi
-      .spyOn(coreRuntime, 'buildInstallPlan')
+      .spyOn(providerConfig, 'buildInstallPlan')
       .mockReturnValue(servicePlan);
     try {
       const { onClose, notify } = await runCustomProviderFlow();
@@ -758,16 +960,13 @@ describe('OpenTuiAuthDialog (#57 onboarding flow)', () => {
     // The other path that keeps the dialog open on the step that submitted: the
     // install succeeded but saved only service models, so the wizard stays where
     // it was and the field has to take keys again just the same.
-    const servicePlan = coreRuntime.buildInstallPlan(
-      coreRuntime.minimaxProvider,
-      {
-        baseUrl: coreRuntime.resolveBaseUrl(coreRuntime.minimaxProvider),
-        apiKey: 'test-image',
-        modelIds: ['image-01'],
-      },
-    );
+    const servicePlan = providerConfig.buildInstallPlan(minimaxProvider, {
+      baseUrl: providerConfig.resolveBaseUrl(minimaxProvider),
+      apiKey: 'test-image',
+      modelIds: ['image-01'],
+    });
     const build = vi
-      .spyOn(coreRuntime, 'buildInstallPlan')
+      .spyOn(providerConfig, 'buildInstallPlan')
       .mockReturnValue(servicePlan);
     try {
       await runPresetFlowToTerminalModels();
@@ -913,7 +1112,7 @@ describe('bracketed-paste into dialog inputs (#57)', () => {
 
   it('ignores the keystrokes that trail the Enter of the same read', async () => {
     await runToApiKeyStep();
-    const build = vi.spyOn(coreRuntime, 'buildInstallPlan');
+    const build = vi.spyOn(providerConfig, 'buildInstallPlan');
     try {
       const handler = lastKeyboardHandler();
       await act(async () => {
@@ -946,7 +1145,7 @@ describe('bracketed-paste into dialog inputs (#57)', () => {
     await runToApiKeyStep();
     await typeText('sk-test');
     await press('return'); // apiKey → models (custom input focused)
-    const build = vi.spyOn(coreRuntime, 'buildInstallPlan');
+    const build = vi.spyOn(providerConfig, 'buildInstallPlan');
     try {
       const handler = lastKeyboardHandler();
       await act(async () => {
@@ -1640,7 +1839,7 @@ describe('recommended-model checkboxes out of one read (#113)', () => {
     expect(screen.getByText(/^deepseek-v4-pro(\s|$)/)).not.toBeNull();
     expect(screen.queryByText(/^deepseek-flash(\s|$)/)).toBeNull();
 
-    const build = vi.spyOn(coreRuntime, 'buildInstallPlan');
+    const build = vi.spyOn(providerConfig, 'buildInstallPlan');
     try {
       await pressBatched([DOWN, SPACE, ENTER]);
       await vi.waitFor(() => expect(build).toHaveBeenCalledTimes(1));
@@ -1684,7 +1883,7 @@ describe('recommended-model checkboxes out of one read (#113)', () => {
 
   it('submits the tick made in the same read as Enter', async () => {
     await runToRecommendedList();
-    const build = vi.spyOn(coreRuntime, 'buildInstallPlan');
+    const build = vi.spyOn(providerConfig, 'buildInstallPlan');
     try {
       await pressBatched([SPACE, ENTER]);
       await vi.waitFor(() => expect(build).toHaveBeenCalledTimes(1));

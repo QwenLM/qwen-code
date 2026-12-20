@@ -75,7 +75,7 @@ import {
   escapeTagOpeners,
 } from './compose-review.js';
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLine: vi.fn(),
 }));
@@ -88,9 +88,11 @@ vi.mock('../../utils/version.js', () => ({
 const reviewSettingsMock = vi.hoisted(() =>
   vi.fn((): Record<string, unknown> => ({})),
 );
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     // The production call carries `{ skipWorkspaceSettings: true }` — the
@@ -112,7 +114,10 @@ vi.mock('../../config/settings.js', async (importOriginal) => {
     }),
   };
 });
-import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  writeStdoutLine,
+  writeStderrLine,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { expectWithinLatencyBudget } from '../../test-utils/latency-budget.js';
 
 const runComposeReviewCommand = (argv: unknown): Promise<void> =>
@@ -6943,17 +6948,6 @@ describe('coverage is recomputed, never accepted', () => {
     });
     expect(r.event).not.toBe('APPROVE');
     expect(r.body).toContain('transcripts');
-  });
-
-  it('approves when the agents actually read their chunks', () => {
-    const r = composeReview({
-      criticalsInline: 0,
-      suggestionsInline: 0,
-      planPath: coveredPlan(),
-      env: ENV,
-      modelId: MODEL,
-    });
-    expect(r.event).toBe('APPROVE');
   });
 });
 

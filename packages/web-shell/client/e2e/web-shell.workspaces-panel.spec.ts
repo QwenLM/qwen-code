@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -170,9 +170,17 @@ test('offers the shared removal dialog on removable rows only', async ({
   const panel = page.getByTestId('workspaces-overview-panel');
   const primaryRow = panel.locator('tbody tr', { hasText: PRIMARY_CWD });
   const secondaryRow = panel.locator('tbody tr', { hasText: SECONDARY_CWD });
-  await expect(
-    primaryRow.getByRole('button', { name: 'Remove workspace' }),
-  ).toHaveCount(0);
+  // The primary row now keeps the control visible but disabled, with the reason
+  // in its accessible name, instead of hiding it.
+  const primaryRemove = primaryRow.getByRole('button', {
+    name: 'Remove workspace',
+  });
+  await expect(primaryRemove).toHaveCount(1);
+  await expect(primaryRemove).toBeDisabled();
+  await expect(primaryRemove).toHaveAttribute(
+    'aria-label',
+    /Primary workspace cannot be removed/,
+  );
 
   await secondaryRow.getByRole('button', { name: 'Remove workspace' }).click();
   const dialog = page.getByRole('dialog');

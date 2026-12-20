@@ -707,7 +707,7 @@ class DurableLocalProcessRuntimeProvisionerTest {
             assertTrue(receipt.matches(binding));
             assertTrue(registration(store, request, handle).processAbsent());
             assertEquals(LocalRuntimeStore.State.RETIRED, registration(store, request, handle).state());
-            assertFalse(worker.isAlive());
+            assertFalse(worker.onExit().get(5, TimeUnit.SECONDS).isAlive());
             assertTrue(await(provider.stopDrained(binding)).matches(binding));
             assertThrows(Exception.class, () -> await(provider.provision(request, SEED)));
         }
