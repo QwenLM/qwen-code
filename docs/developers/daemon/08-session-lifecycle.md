@@ -277,10 +277,12 @@ workspace ACP child becomes eligible for idle reclamation under the configured
 `channelIdleTimeoutMs` policy. In `qwen serve`, an otherwise-idle detached
 session (including after a trailing subscriber disconnects with no remaining
 registered client) is instead retained for up to
-`sessionPromptSettledCloseGraceMs` (90 seconds by default), with at most four
-such retained entries per workspace runtime. Reattaching clears the
+`sessionPromptSettledCloseGraceMs` (300 seconds / 5 minutes by default), capped
+by `maxDetachedRetainedSessions` (adaptively derived as
+`clamp(Math.floor(maxSessions / 4), 4, 16)` in `qwen serve`, yielding 16 at the
+default `maxSessions: 128` or `--max-sessions 64`). Reattaching clears the
 detached-retention mark so the next detach starts a fresh window. A full
-four-entry retention set, a condemned owning channel, or an at-capacity
+detached-retention set, a condemned owning channel, or an at-capacity
 `maxSessions` count preserves immediate close; new spawns, loads, or branches
 at `maxSessions` may also evict the oldest eligible detached-retained entry
 before returning `session_limit_exceeded`. Active or child-reported background

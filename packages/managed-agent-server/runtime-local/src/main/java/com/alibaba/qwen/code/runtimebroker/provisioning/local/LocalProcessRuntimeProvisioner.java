@@ -119,6 +119,7 @@ public final class LocalProcessRuntimeProvisioner
     private final ReentrantLock lifecycle = new ReentrantLock();
     private volatile boolean terminated;
     private final Thread exitHook;
+    private volatile LocalWarmWorkerPool warmPool;
 
     private static ExecutorService pool(String name, int maximum) {
         return new ThreadPoolExecutor(0, maximum, 60, TimeUnit.SECONDS,
@@ -210,6 +211,52 @@ public final class LocalProcessRuntimeProvisioner
         this.managedExtensionCacheDirectory = directory;
         this.managedExtensionCgroupRoot = cgroupRoot;
         transport.withManagedExtensionCacheDirectory(directory, cgroupRoot);
+        return this;
+    }
+
+    /**
+     * Enables a bounded pool of anonymous {@code --standby} workers for
+     * non-durable provisioning. Durable mode ({@code store != null}) always
+     * bypasses the pool because it requires per-resource stdout file
+     * redirection and optional pre-spawn Linux cgroup enrollment.
+     */
+    public LocalProcessRuntimeProvisioner withWarmPoolSize(int poolSize) {
+        if (poolSize < 0 || poolSize > LocalWarmWorkerPool.MAX_POOL_SIZE) {
+            throw new IllegalArgumentException("Warm worker pool size must be between 0 and "
+                    + LocalWarmWorkerPool.MAX_POOL_SIZE);
+        }
+        if (store != null) {
+            return this;
+        }
+        if (poolSize == 0) {
+            return installWarmPool(null);
+        }
+        return installWarmPool(new LocalWarmWorkerPool(this::workerProcess, poolSize));
+    }
+
+    int warmPoolReadyCount() {
+        LocalWarmWorkerPool pool = this.warmPool;
+        return pool == null ? 0 : pool.readyCount();
+    }
+
+    private LocalProcessRuntimeProvisioner installWarmPool(LocalWarmWorkerPool pool) {
+        LocalWarmWorkerPool previous;
+        lifecycle.lock();
+        try {
+            if (terminated) {
+                if (pool != null) {
+                    pool.close();
+                }
+                throw new IllegalStateException("Managed Runtime provisioner is closed.");
+            }
+            previous = this.warmPool;
+            this.warmPool = pool;
+        } finally {
+            lifecycle.unlock();
+        }
+        if (previous != null && previous != pool) {
+            previous.close();
+        }
         return this;
     }
 
@@ -627,6 +674,17 @@ public final class LocalProcessRuntimeProvisioner
         if (store == null) {
             terminateAll();
         }
+        LocalWarmWorkerPool pool;
+        lifecycle.lock();
+        try {
+            pool = this.warmPool;
+            this.warmPool = null;
+        } finally {
+            lifecycle.unlock();
+        }
+        if (pool != null) {
+            pool.close();
+        }
         owned.clear();
         reaped.clear();
         lifecycle.lock();
@@ -681,7 +739,11 @@ public final class LocalProcessRuntimeProvisioner
                             "Managed Runtime provisioner is closed.");
                     throw closedRefusal;
                 }
-                process = workerProcess().start();
+                LocalWarmWorkerPool pool = this.warmPool;
+                process = pool != null ? pool.acquire() : null;
+                if (process == null) {
+                    process = workerProcess().start();
+                }
                 ownedProcess = new OwnedProcess(process, null, seed);
                 starting.add(ownedProcess);
             } finally {
@@ -874,6 +936,9 @@ public final class LocalProcessRuntimeProvisioner
             LocalRuntimeStore.Registration registration = original;
             if (registration.state() == LocalRuntimeStore.State.INTENT) {
                 resource.save(registration.withState(LocalRuntimeStore.State.LAUNCHING));
+                // Durable launches intentionally bypass LocalWarmWorkerPool: stdout must
+                // point directly at the per-resource .ready file for crash-safe adoption
+                // and Broker-restart survival, and cgroup launches must enroll before exec.
                 Path output = resource.createReady();
                 var builder = workerProcess().redirectOutput(output.toFile());
                 var unit = RuntimeProviderKinds.isLocalProcessCgroup(original.handle())

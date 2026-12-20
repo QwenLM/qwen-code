@@ -119,7 +119,7 @@
           }
         },
         "oauth": {
-          "description": "Built-in third-party OAuth (GitHub and standard OIDC) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
+          "description": "Built-in third-party OAuth (GitHub, standard OIDC, and DingTalk) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
           "type": "object",
           "additionalProperties": true
         },
@@ -220,6 +220,46 @@
                   "type": "integer",
                   "default": 900000,
                   "minimum": 60000,
+                  "maximum": 3600000
+                }
+              }
+            },
+            "repair": {
+              "description": "Repair model pool with multi-channel failover, cooldowns, and automatic escalation after consecutive PR repair failures. Configured in user or system settings; repository workspace overrides are ignored for trust safety.",
+              "type": "object",
+              "properties": {
+                "modelServiceId": {
+                  "description": "Preferred ACP modelServiceId for PR repair rounds (for example \"<model>(<provider>)\" or a bare model ID). Leave empty to keep the session current model.",
+                  "type": "string",
+                  "default": ""
+                },
+                "fallbackModelServiceIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 256
+                  },
+                  "maxItems": 8,
+                  "default": [],
+                  "description": "Ordered fallback ACP modelServiceIds (up to 8) tried when a repair channel hits HTTP 403 quota exhaustion, HTTP 429 rate limiting, transient 5xx/overload errors, or is not registered."
+                },
+                "escalationModelServiceId": {
+                  "description": "Optional stronger ACP modelServiceId automatically prioritized after consecutive failed repair rounds for a pull request.",
+                  "type": "string",
+                  "default": ""
+                },
+                "escalateAfterConsecutiveFailures": {
+                  "description": "Number of consecutive failed repair rounds for a pull request before automatically escalating to escalationModelServiceId (integer 1-10, default 2).",
+                  "type": "integer",
+                  "default": 2,
+                  "minimum": 1,
+                  "maximum": 10
+                },
+                "cooldownMs": {
+                  "description": "Cooldown duration in milliseconds after a repair model channel hits a failover-eligible error (integer 5000-3600000, default 120000).",
+                  "type": "integer",
+                  "default": 120000,
+                  "minimum": 5000,
                   "maximum": 3600000
                 }
               }
@@ -5691,6 +5731,11 @@
           "default": 20,
           "minimum": 1,
           "maximum": 100
+        },
+        "autoCompressBeforeRound": {
+          "description": "Automatically compress session context before starting a new PR autofix round when the session is idle and context usage reaches autofixPr.autoCompressContextRatio (hot-reloaded without restarting the daemon).",
+          "type": "boolean",
+          "default": false
         },
         "autoCompressContextRatio": {
           "description": "Context usage ratio threshold at which round-begin recommends running /compress (default 0.65, bounded 0.2..0.95).",
