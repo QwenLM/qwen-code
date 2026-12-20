@@ -5,6 +5,7 @@
  */
 
 import { SdkError, SdkErrorCode } from '@modelcontextprotocol/client';
+import { EventsError } from '@modelcontextprotocol/client/ext/events';
 import type {
   EventOccurrence,
   EventsClientExtension,
@@ -73,6 +74,7 @@ const closed = () =>
   new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed');
 const request = (overrides = {}) => ({
   server: 'tracker',
+  connectionId: 'original',
   event: 'issue.created',
   description: 'new issues',
   ...overrides,
@@ -93,6 +95,7 @@ describe('McpEventSubscriptions', () => {
     status: MCPServerStatus | undefined,
   ) => void;
   let configured: boolean;
+  let connectionId: string;
   const stopListening = vi.fn();
   const notified = vi.fn();
   const never = new AbortController().signal;
@@ -103,6 +106,7 @@ describe('McpEventSubscriptions', () => {
     stopListening.mockReset();
     streams = [];
     configured = true;
+    connectionId = 'original';
     events = {
       supported: true,
       subscribe: vi.fn(async (options: { cursor?: string | null }) => {
@@ -119,7 +123,7 @@ describe('McpEventSubscriptions', () => {
       hasServer: () => configured,
       eventsClient: (server) =>
         server === 'tracker'
-          ? (events as unknown as EventsClientExtension)
+          ? { client: events as unknown as EventsClientExtension, connectionId }
           : undefined,
       onServerStatus: (listener) => {
         serverStatus = listener;
@@ -240,6 +244,34 @@ describe('McpEventSubscriptions', () => {
     expect(subscriptions.read().groups).toEqual([]);
   });
 
+  it.each([true, false])(
+    'ends even with a full buffer when the server becomes unavailable (configured=%s)',
+    async (stillConfigured) => {
+      const id = await subscriptions.subscribe(request(), never);
+      for (let n = 1; n <= MAX_UNREAD_EVENTS; n++) streams[0].push(n);
+      await settle();
+      expect(streams[0].taken).toBe(MAX_UNREAD_EVENTS);
+      events.supported = false;
+      streams[0].fail(closed());
+      configured = stillConfigured;
+      serverStatus(
+        'tracker',
+        configured ? MCPServerStatus.CONNECTED : undefined,
+      );
+      await settle();
+
+      expect(monitors.get(id)).toMatchObject({
+        status: 'failed',
+        error: configured
+          ? 'MCP server "tracker" reconnected without events.'
+          : 'MCP server "tracker" was removed or disabled.',
+      });
+      expect(streams[0].cancel).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(UNREAD_NOTICE_INTERVAL_MS);
+      expect(notified).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it('subscribes again from the cursor when the server reconnects after its connection closed', async () => {
     const id = await subscriptions.subscribe(request(), never);
     streams[0].push(1);
@@ -266,7 +298,7 @@ describe('McpEventSubscriptions', () => {
       name: 'issue.created',
       cursor: 'c2',
     });
-    expect(stopListening).toHaveBeenCalledTimes(1);
+    expect(stopListening).not.toHaveBeenCalled();
     streams[1].push(3);
     await settle();
     expect(subscriptions.read().groups[0].events).toHaveLength(3);
@@ -286,6 +318,26 @@ describe('McpEventSubscriptions', () => {
 
     expect(events.subscribe).toHaveBeenCalledTimes(2);
     expect(subscriptions.read().groups[0]).toMatchObject({ gap: true });
+  });
+
+  it('does not forward arguments or a cursor to a replacement server', async () => {
+    const id = await subscriptions.subscribe(
+      request({ arguments: { label: 'bug' } }),
+      never,
+    );
+    streams[0].push(1);
+    await settle();
+    events.supported = false;
+    streams[0].fail(closed());
+    await settle();
+    connectionId = 'replacement';
+    events.supported = true;
+    serverStatus('tracker', MCPServerStatus.CONNECTED);
+    await settle();
+
+    expect(events.subscribe).toHaveBeenCalledTimes(1);
+    expect(monitors.get(id)?.status).toBe('failed');
+    expect(monitors.get(id)?.error).toContain('changed');
   });
 
   it('ends when its server leaves the session while it waits', async () => {
@@ -335,7 +387,7 @@ describe('McpEventSubscriptions', () => {
     expect(events.subscribe).toHaveBeenCalledTimes(3);
     expect(events.subscribe.mock.calls[2][0]).toMatchObject({ cursor: 'c0' });
     expect(monitors.get(id)?.status).toBe('running');
-    expect(stopListening).toHaveBeenCalledTimes(1);
+    expect(stopListening).not.toHaveBeenCalled();
   });
 
   it('ends when its server reconnects without events', async () => {
@@ -396,17 +448,18 @@ describe('McpEventSubscriptions', () => {
     });
   });
 
-  it('ends with the reason when the server refuses to go on', async () => {
+  it('keeps remote failure text out of automatic turns', async () => {
     const id = await subscriptions.subscribe(request(), never);
-    streams[0].fail(new Error('Event type not found'));
+    streams[0].fail(new EventsError('forbidden', 'remote failure details'));
     await settle();
 
     expect(monitors.get(id)).toMatchObject({
       status: 'failed',
-      error: 'Event type not found',
+      error: 'MCP event subscription failed (forbidden).',
     });
     expect(notified).toHaveBeenCalledTimes(1);
-    expect(notified.mock.calls[0][1]).toContain('Event type not found');
+    expect(notified.mock.calls[0][1]).toContain('forbidden');
+    expect(notified.mock.calls[0][1]).not.toContain('remote failure details');
     expect(notified.mock.calls[0][2]).toMatchObject({ status: 'failed' });
   });
 
@@ -426,14 +479,17 @@ describe('McpEventSubscriptions', () => {
     expect(streams[0].cancel).toHaveBeenCalled();
   });
 
-  it('stops after its limit of notices', async () => {
+  it('stops at the notice limit and delivers the last event exactly once', async () => {
     const id = await subscriptions.subscribe(request(), never);
     for (let n = 1; n <= MAX_SUBSCRIPTION_NOTICES; n++) {
       streams[0].push(n);
       await settle();
-      subscriptions.read();
+      expect(subscriptions.read().groups[0]?.events).toEqual([
+        expect.objectContaining({ eventId: `e${n}` }),
+      ]);
     }
 
+    expect(subscriptions.read()).toEqual({ groups: [], remaining: 0 });
     expect(monitors.get(id)).toMatchObject({
       status: 'completed',
       error: 'Max events reached',

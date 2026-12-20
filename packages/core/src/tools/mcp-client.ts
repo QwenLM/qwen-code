@@ -38,6 +38,7 @@ import type { McpToolAnnotations } from './mcp-tool.js';
 import { McpToolsRefresh } from './mcp-tools-refresh.js';
 import { connectWithLegacyFallback } from './mcp-legacy-fallback.js';
 import { McpListenKeeper } from './mcp-listen-keeper.js';
+import { connectionIdOf } from './mcp-pool-key.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
 import {
   collectExpandedMcpSecretValues,
@@ -587,6 +588,11 @@ export enum MCPDiscoveryState {
 const DISCOVERY_EMPTY_SENTINEL =
   'No prompts, tools, or resources found on the server.';
 
+export interface McpEventsConnection {
+  client: EventsClientExtension;
+  connectionId: string;
+}
+
 /**
  * A client for a single MCP server.
  *
@@ -623,7 +629,7 @@ export class McpClient {
   /** Tells a connect attempt that a later `connect()` replaced it. */
   private connectAttempts = 0;
   /** The MCP Events client of this connection, when events are active. */
-  private readonly events?: EventsClientExtension;
+  private readonly events?: McpEventsConnection;
   /** How the last discovery listed tools, so that a refresh lists the same way. */
   private lastToolsListing?: {
     cliConfig: Config;
@@ -650,7 +656,10 @@ export class McpClient {
     // Agent-scoped registries get no Events: subscriptions belong to the
     // session's main agent.
     if (toolRegistry.mcpEvents && !toolRegistry.mcpStatusIsolated) {
-      this.events = new EventsClientExtension();
+      this.events = {
+        client: new EventsClientExtension(),
+        connectionId: connectionIdOf(serverName, serverConfig),
+      };
     }
     // The SDK only reports the notification: refreshing goes through this
     // module's discovery path, which applies the config filters, the
@@ -667,7 +676,7 @@ export class McpClient {
           onChanged: () => this.toolsListChanged(),
         },
       },
-      this.events,
+      this.events?.client,
     );
     this.client.setNotificationHandler?.(
       'notifications/tools/list_changed',
@@ -1200,7 +1209,7 @@ export class McpClient {
     return this.instructions;
   }
 
-  getEvents(): EventsClientExtension | undefined {
+  getEvents(): McpEventsConnection | undefined {
     return this.events;
   }
 

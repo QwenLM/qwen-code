@@ -116,7 +116,7 @@ class McpEventsInvocation extends BaseToolInvocation<
     const lines: string[] = [];
     let types = 0;
     for (const server of servers) {
-      const events = clients.get(server);
+      const events = clients.get(server)?.client;
       if (!events?.supported) {
         lines.push(
           `${server}: no events on its current connection. Events need the 2026-07-28 protocol; a stdio or httpUrl server may need "versionNegotiation": "auto" in its configuration.`,
@@ -237,7 +237,7 @@ class SubscribeMcpEventInvocation extends BaseToolInvocation<
   SubscribeMcpEventParams,
   ToolResult
 > {
-  private approved = false;
+  private approvedConnection?: string;
   private callId?: string;
 
   constructor(
@@ -279,6 +279,7 @@ class SubscribeMcpEventInvocation extends BaseToolInvocation<
       throw new StructuredToolError(blocker, ToolErrorType.EXECUTION_DENIED);
     }
     const { server, event, description } = this.params;
+    const connectionId = eventsClients(this.config).get(server)?.connectionId;
     return {
       type: 'info',
       title: 'Subscribe to MCP events?',
@@ -290,18 +291,17 @@ class SubscribeMcpEventInvocation extends BaseToolInvocation<
       renderPromptAsPlainText: true,
       hideAlwaysAllow: true,
       onConfirm: async (outcome: ToolConfirmationOutcome) => {
-        this.approved = outcome !== ToolConfirmationOutcome.Cancel;
+        this.approvedConnection =
+          outcome === ToolConfirmationOutcome.Cancel ? undefined : connectionId;
       },
     };
   }
 
   async execute(signal: AbortSignal): Promise<ToolResult> {
-    const denied =
-      this.blocker() ??
-      (this.approved
-        ? undefined
-        : 'The user did not approve the subscription.');
-    if (denied) {
+    const blocker = this.blocker();
+    if (blocker || !this.approvedConnection) {
+      const denied =
+        blocker ?? 'No subscription was approved for this connection.';
       return {
         llmContent: denied,
         returnDisplay: denied,
@@ -313,6 +313,7 @@ class SubscribeMcpEventInvocation extends BaseToolInvocation<
       const id = await getMcpEventSubscriptions(this.config).subscribe(
         {
           server,
+          connectionId: this.approvedConnection,
           event,
           arguments: this.params.arguments,
           description,

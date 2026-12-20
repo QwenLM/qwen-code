@@ -6,12 +6,16 @@
 
 import { randomUUID } from 'node:crypto';
 import { SdkError, SdkErrorCode } from '@modelcontextprotocol/client';
-import type {
-  EventOccurrence,
-  EventsClientExtension,
-  EventSubscription,
+import {
+  EventsError,
+  type EventOccurrence,
+  type EventSubscription,
 } from '@modelcontextprotocol/client/ext/events';
-import type { MonitorRegistry } from '../../services/monitorRegistry.js';
+import type {
+  MonitorRegistry,
+  MonitorTask,
+} from '../../services/monitorRegistry.js';
+import type { McpEventsConnection } from '../../tools/mcp-client.js';
 import { MCPServerStatus } from '../../tools/mcp-status.js';
 import { truncateNotificationLabel } from '../../utils/terminalSafe.js';
 
@@ -26,6 +30,7 @@ export const MAX_READ_BYTES = 32 * 1024;
 
 export interface SubscribeRequest {
   server: string;
+  connectionId: string;
   event: string;
   arguments?: Record<string, unknown>;
   description: string;
@@ -35,13 +40,16 @@ export interface SubscribeRequest {
 
 /** What the subscriptions need from the rest of the session. */
 export interface EventSubscriptionsHost {
-  monitors: Pick<MonitorRegistry, 'register' | 'emitNotice' | 'fail'>;
+  monitors: Pick<
+    MonitorRegistry,
+    'register' | 'emitNotice' | 'fail' | 'get' | 'getAll'
+  >;
   /** The path the task registry reserves for the task's output. */
   outputFile(id: string): string;
   /** False when the server was removed from the session or disabled. */
   hasServer(server: string): boolean;
   /** The Events client of the server's current connection. */
-  eventsClient(server: string): EventsClientExtension | undefined;
+  eventsClient(server: string): McpEventsConnection | undefined;
   /**
    * Calls `listener` when a server's status changes, with `undefined` when
    * the server left the session. Returns the function that stops it.
@@ -63,6 +71,8 @@ interface Subscription {
   gap: boolean;
   /** Continues the loop that a full buffer paused. */
   resume?: () => void;
+  changes: number;
+  wake?: () => void;
   noticeTimer?: ReturnType<typeof setInterval>;
   deadline?: ReturnType<typeof setTimeout>;
 }
@@ -79,6 +89,13 @@ export interface UnreadEvents {
 /** The MCP event subscriptions of one session. */
 export class McpEventSubscriptions {
   private readonly subscriptions = new Map<string, Subscription>();
+  private pending = new AbortController();
+  // A completed task owns its last batch until it is read or the registry
+  // drops the task (including on a session reset).
+  private readonly completed = new WeakMap<
+    MonitorTask,
+    Pick<Subscription, 'request' | 'unread' | 'gap'>
+  >();
 
   constructor(private readonly host: EventSubscriptionsHost) {}
 
@@ -97,11 +114,16 @@ export class McpEventSubscriptions {
       unread: [],
       unreadBytes: 0,
       gap: false,
+      changes: 0,
     };
+    const opening = AbortSignal.any([signal, this.pending.signal]);
     const subscription: Subscription = Object.assign(state, {
-      stream: await this.open(state, signal),
+      stream: await this.open(state, opening),
     });
     try {
+      opening.throwIfAborted();
+      const reason = this.stopReason(subscription);
+      if (reason) throw new Error(reason);
       // Calls that waited for the server at the same time all passed the
       // first check.
       this.checkLimit();
@@ -110,8 +132,10 @@ export class McpEventSubscriptions {
       throw error;
     }
     this.subscriptions.set(id, subscription);
-    subscription.abort.signal.addEventListener('abort', () =>
-      this.release(subscription),
+    subscription.abort.signal.addEventListener(
+      'abort',
+      () => this.release(subscription),
+      { once: true },
     );
     try {
       this.host.monitors.register({
@@ -163,14 +187,17 @@ export class McpEventSubscriptions {
     signal: AbortSignal,
   ): Promise<EventSubscription> {
     const { request } = subscription;
-    const events = this.host.eventsClient(request.server);
-    if (!events?.supported) {
+    const connection = this.host.eventsClient(request.server);
+    if (!connection?.client.supported) {
       throw new Error(
         `MCP server "${request.server}" does not offer events on its current connection.`,
       );
     }
+    if (connection.connectionId !== request.connectionId) {
+      throw new Error('The MCP server changed. A new approval is required.');
+    }
     signal.throwIfAborted();
-    const opening = events.subscribe({
+    const opening = connection.client.subscribe({
       name: request.event,
       arguments: request.arguments,
       cursor: subscription.cursor,
@@ -201,6 +228,15 @@ export class McpEventSubscriptions {
   /** Moves events from the SDK into the unread buffer until the task ends. */
   private async run(subscription: Subscription): Promise<void> {
     const { signal } = subscription.abort;
+    const { server } = subscription.request;
+    // The iterator cannot report a disconnect while the buffer is full.
+    const stop = this.host.onServerStatus((name, status) => {
+      if (name !== server) return;
+      subscription.changes++;
+      const reason = this.stopReason(subscription, status);
+      if (reason) this.end(subscription, reason);
+      else subscription.wake?.();
+    });
     try {
       for (;;) {
         try {
@@ -212,6 +248,7 @@ export class McpEventSubscriptions {
             );
             if (subscription.unread.length === 1) {
               this.startNotices(subscription);
+              if (signal.aborted) return;
             }
             if (
               subscription.unread.length >= MAX_UNREAD_EVENTS ||
@@ -227,7 +264,7 @@ export class McpEventSubscriptions {
             }
           }
           if (signal.aborted) return;
-          throw new Error('The server ended the subscription.');
+          return this.end(subscription, 'The server ended the subscription.');
         } catch (error) {
           if (signal.aborted) return;
           if (!isConnectionClosed(error)) throw error;
@@ -236,68 +273,72 @@ export class McpEventSubscriptions {
         // on the server's next connection, from where this one stopped.
         subscription.cursor = subscription.stream.cursor;
         if (subscription.cursor === null) subscription.gap = true;
-        subscription.stream = await this.reopen(subscription);
+        const stream = await this.reopen(subscription);
+        if (!stream) return;
+        if (signal.aborted) {
+          void stream.cancel().catch(() => {});
+          return;
+        }
+        subscription.stream = stream;
       }
     } catch (error) {
       if (signal.aborted) return;
-      this.end(
-        subscription,
-        error instanceof Error ? error.message : String(error),
-      );
+      // The SDK error message can contain server text. An automatic turn
+      // should receive only a local reason.
+      const kind = error instanceof EventsError ? ` (${error.kind})` : '';
+      this.end(subscription, `MCP event subscription failed${kind}.`);
+    } finally {
+      stop();
     }
   }
 
-  /**
-   * Subscribes again once the server offers events again. One status listener
-   * covers the whole wait, so a change that arrives while a subscribe request
-   * is pending is not lost.
-   */
-  private async reopen(subscription: Subscription): Promise<EventSubscription> {
+  private stopReason(
+    subscription: Subscription,
+    status?: MCPServerStatus,
+  ): string | undefined {
+    const { server, connectionId } = subscription.request;
+    if (!this.host.hasServer(server)) {
+      return `MCP server "${server}" was removed or disabled.`;
+    }
+    const connection = this.host.eventsClient(server);
+    if (connection && connection.connectionId !== connectionId) {
+      return 'The MCP server changed. A new approval is required.';
+    }
+    if (status === MCPServerStatus.CONNECTED && !connection?.client.supported) {
+      return `MCP server "${server}" reconnected without events.`;
+    }
+    return undefined;
+  }
+
+  private async reopen(
+    subscription: Subscription,
+  ): Promise<EventSubscription | undefined> {
     const { server } = subscription.request;
     const { signal } = subscription.abort;
-    const usable = () => this.host.eventsClient(server)?.supported === true;
-    let changes = 0;
-    let withoutEvents = false;
-    let wake: (() => void) | undefined;
-    const stop = this.host.onServerStatus((name, status) => {
-      if (name !== server) return;
-      changes++;
-      withoutEvents = status === MCPServerStatus.CONNECTED && !usable();
-      wake?.();
-    });
-    const onAbort = () => wake?.();
-    signal.addEventListener('abort', onAbort);
-    try {
-      for (;;) {
-        signal.throwIfAborted();
-        if (!this.host.hasServer(server)) {
-          throw new Error(`MCP server "${server}" was removed or disabled.`);
-        }
-        if (withoutEvents) {
-          throw new Error(`MCP server "${server}" reconnected without events.`);
-        }
-        const seen = changes;
-        if (usable()) {
-          try {
-            return await this.open(subscription, signal);
-          } catch (error) {
-            // A client that is between two connections can look connected
-            // for a moment: any failure while it offers no events means
-            // "not yet".
-            if (usable() && !isConnectionClosed(error)) throw error;
-          }
-        }
-        if (changes === seen) {
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-          });
-          wake = undefined;
+    const usable = () => this.host.eventsClient(server)?.client.supported;
+    while (!signal.aborted) {
+      const reason = this.stopReason(subscription);
+      if (reason) {
+        this.end(subscription, reason);
+        return undefined;
+      }
+      const seen = subscription.changes;
+      if (usable()) {
+        try {
+          return await this.open(subscription, signal);
+        } catch (error) {
+          if (usable() && !isConnectionClosed(error)) throw error;
         }
       }
-    } finally {
-      stop();
-      signal.removeEventListener('abort', onAbort);
+      // A new connection may already have arrived during the open.
+      if (subscription.changes === seen && !signal.aborted) {
+        await new Promise<void>((resolve) => {
+          subscription.wake = resolve;
+        });
+        subscription.wake = undefined;
+      }
     }
+    return undefined;
   }
 
   /**
@@ -322,20 +363,26 @@ export class McpEventSubscriptions {
     const groups: UnreadEvents[] = [];
     let count = 0;
     let bytes = 0;
-    for (const subscription of this.subscriptions.values()) {
+    let remaining = 0;
+    for (const task of this.host.monitors.getAll()) {
+      const id = task.monitorId;
+      const active = this.subscriptions.get(id);
+      const subscription = active ?? this.completed.get(task);
+      if (!subscription) continue;
       const events: EventOccurrence[] = [];
       while (subscription.unread.length > 0 && count < MAX_READ_EVENTS) {
         const size = Buffer.byteLength(JSON.stringify(subscription.unread[0]));
         if (count > 0 && bytes + size > MAX_READ_BYTES) break;
         events.push(subscription.unread.shift()!);
-        subscription.unreadBytes -= size;
+        if (active) active.unreadBytes -= size;
         count++;
         bytes += size;
       }
+      remaining += subscription.unread.length;
       if (events.length === 0 && !subscription.gap) continue;
       const { server, event, description } = subscription.request;
       groups.push({
-        id: subscription.id,
+        id,
         server,
         event,
         description,
@@ -344,19 +391,18 @@ export class McpEventSubscriptions {
       });
       subscription.gap = false;
       if (subscription.unread.length === 0) {
-        clearInterval(subscription.noticeTimer);
+        clearInterval(active?.noticeTimer);
+        this.completed.delete(task);
       }
-      subscription.resume?.();
-    }
-    let remaining = 0;
-    for (const subscription of this.subscriptions.values()) {
-      remaining += subscription.unread.length;
+      active?.resume?.();
     }
     return { groups, remaining };
   }
 
   /** Ends every subscription, for example when the session enters YOLO. */
   stopAll(reason: string): void {
+    this.pending.abort(new Error(reason));
+    this.pending = new AbortController();
     for (const subscription of [...this.subscriptions.values()]) {
       this.end(subscription, reason);
     }
@@ -371,9 +417,15 @@ export class McpEventSubscriptions {
   /** Frees what a finished subscription holds. Runs once, on abort. */
   private release(subscription: Subscription): void {
     this.subscriptions.delete(subscription.id);
+    const task = this.host.monitors.get(subscription.id);
+    if (task?.status === 'completed' && subscription.unread.length) {
+      const { request, unread, gap } = subscription;
+      this.completed.set(task, { request, unread, gap });
+    }
     clearInterval(subscription.noticeTimer);
     clearTimeout(subscription.deadline);
     subscription.resume?.();
+    subscription.wake?.();
     void subscription.stream?.cancel().catch(() => {});
   }
 }

@@ -180,7 +180,7 @@ describe('MCP Events with the SDK client', () => {
     await client.connect();
 
     expect(declaredEvents(server.received)).toEqual({});
-    expect(client.getEvents()?.supported).toBe(true);
+    expect(client.getEvents()?.client.supported).toBe(true);
 
     const monitors = new MonitorRegistry();
     const notified = vi.fn();
@@ -201,6 +201,7 @@ describe('MCP Events with the SDK client', () => {
     const id = await subscriptions.subscribe(
       {
         server: serverName,
+        connectionId: client.getEvents()!.connectionId,
         event: 'build.finished',
         arguments: { branch: 'main' },
         description: 'builds on main',

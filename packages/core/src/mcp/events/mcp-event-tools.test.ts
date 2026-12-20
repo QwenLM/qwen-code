@@ -16,6 +16,7 @@ import {
 import type { Config } from '../../config/config.js';
 import { ApprovalMode } from '../../config/approval-mode.js';
 import { MonitorRegistry } from '../../services/monitorRegistry.js';
+import type { McpEventsConnection } from '../../tools/mcp-client.js';
 import { ToolErrorType } from '../../tools/tool-error.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
 import {
@@ -83,7 +84,7 @@ function fakeEvents() {
   };
 }
 
-function fakeConfig(clients: Map<string, EventsClientExtension>) {
+function fakeConfig(clients: Map<string, McpEventsConnection>) {
   let mode = ApprovalMode.DEFAULT;
   const listeners: Array<(mode: ApprovalMode) => void> = [];
   const monitors = new MonitorRegistry();
@@ -127,7 +128,9 @@ describe('MCP event tools', () => {
 
   beforeEach(() => {
     tracker = fakeEvents();
-    session = fakeConfig(new Map([['tracker', tracker.client]]));
+    session = fakeConfig(
+      new Map([['tracker', { client: tracker.client, connectionId: 'a' }]]),
+    );
   });
 
   afterEach(() => {
@@ -265,6 +268,36 @@ describe('MCP event tools', () => {
           'Could not subscribe to tracker / issue.created: Invalid arguments',
       });
       expect(session.monitors.getAll()).toEqual([]);
+    });
+
+    it('binds confirmation to the connection shown when asking', async () => {
+      const invocation = await approved();
+      const clients = session.config
+        .getToolRegistry()
+        .getMcpClientManager()
+        .getEventsClients();
+      const replacement = fakeEvents();
+      clients.set('tracker', { client: replacement.client, connectionId: 'b' });
+
+      const result = await invocation.execute(never);
+      expect(result.error?.message).toContain('changed');
+      expect(replacement.events.subscribe).not.toHaveBeenCalled();
+    });
+
+    it('cancels a pending subscription when switching to YOLO', async () => {
+      session.setMode(ApprovalMode.AUTO);
+      let resolve!: (stream: EventSubscription) => void;
+      tracker.events.subscribe.mockImplementationOnce(
+        () => new Promise<EventSubscription>((done) => (resolve = done)),
+      );
+      const result = (await approved()).execute(never);
+      expect(tracker.events.subscribe).toHaveBeenCalledOnce();
+      session.setMode(ApprovalMode.YOLO);
+      resolve(tracker.stream as unknown as EventSubscription);
+
+      expect((await result).error?.message).toContain('YOLO');
+      expect(session.monitors.getAll()).toEqual([]);
+      expect(tracker.stream.cancel).toHaveBeenCalledOnce();
     });
 
     it('stops every subscription when the session switches to YOLO', async () => {
