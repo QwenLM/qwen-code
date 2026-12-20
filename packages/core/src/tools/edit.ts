@@ -98,6 +98,7 @@ import {
 import {
   buildWorkspaceArtifactCandidate,
   formatRecordArtifactReminder,
+  RECORD_AS_ARTIFACT_DESCRIPTION,
 } from './artifact/workspace-auto-record.js';
 import { backgroundFixHolding } from './autofix-pr-grants.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
@@ -172,10 +173,7 @@ export interface EditToolParams {
    */
   ai_proposed_content?: string;
 
-  /**
-   * When false, do not create a session artifact for this edit. An artifact
-   * the session already has for this path is still refreshed.
-   */
+  /** Override extension-based artifact creation. Existing entries still refresh. */
   record_as_artifact?: boolean;
 }
 
@@ -1208,7 +1206,7 @@ The user may modify \`new_string\`. The response reports any such change.`,
           },
           record_as_artifact: {
             type: 'boolean',
-            description: 'Refresh existing only.',
+            description: RECORD_AS_ARTIFACT_DESCRIPTION,
           },
         },
         required: ['file_path', 'old_string', 'new_string'],
