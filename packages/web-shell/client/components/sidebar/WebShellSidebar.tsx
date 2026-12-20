@@ -2572,8 +2572,8 @@ export function WebShellSidebar({
     };
   }, []);
   useEffect(() => {
-    if (!searchOpen) onSearchQueryChange?.('');
-  }, [onSearchQueryChange, searchOpen]);
+    if (!searchOpen || sectionView) onSearchQueryChange?.('');
+  }, [onSearchQueryChange, searchOpen, sectionView]);
   const [completedUnreadIds, setCompletedUnreadIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -9575,7 +9575,7 @@ export function WebShellSidebar({
             ) : undefined
           }
           onQueryChange={(query) => {
-            onSearchQueryChange?.(query);
+            onSearchQueryChange?.(sectionView ? '' : query);
           }}
           onClose={() => {
             setSearchOpen(false);
