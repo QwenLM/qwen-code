@@ -265,6 +265,11 @@ describe('WebShellSidebar background status readability', () => {
     expect(concurrentTag?.getAttribute('aria-label')).toBe(
       'Background tasks also running',
     );
+    expect(
+      concurrentRow
+        ?.querySelector('[data-web-shell-session-running]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Running');
 
     const approvalRow = findRow('Needs Approval BG');
     expect(

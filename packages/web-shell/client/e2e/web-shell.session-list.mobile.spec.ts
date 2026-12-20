@@ -96,6 +96,15 @@ test('Compact drawer truncates long worktree names beside the PR @smoke', async 
     path: '/tmp/wt',
     branch: 'feature/'.repeat(30),
   };
+  scenario.sessions.push({
+    sessionId: 'density-approval-child',
+    workspaceCwd: session.workspaceCwd,
+    createdAt: FIXED_CAPTURE_TIME.toISOString(),
+    updatedAt: FIXED_CAPTURE_TIME.toISOString(),
+    displayName: 'approval child',
+    parentSessionId: session.sessionId,
+    isWaitingForPermission: true,
+  });
   const daemon = await installScenario(
     page,
     scenario,
@@ -106,6 +115,12 @@ test('Compact drawer truncates long worktree names beside the PR @smoke', async 
   const meta = page.locator('[data-web-shell-session-secondary-meta]:visible');
   await expect(meta).toHaveCount(1);
   await expect(meta.locator('[data-web-shell-pr-badge]')).toBeVisible();
+  const ciPending = meta.locator('[data-pr-signal="ci_pending"]');
+  await expect(ciPending).toBeVisible();
+  await expect(ciPending).toContainText('6');
+  const threads = meta.locator('[data-pr-signal="unresolved_threads"]');
+  await expect(threads).toBeVisible();
+  await expect(threads).toContainText('3');
   const text = meta.locator('[data-web-shell-session-worktree] > span');
   await expect(text).toBeVisible();
   await expect(text).toHaveCSS('text-overflow', 'ellipsis');
@@ -116,6 +131,11 @@ test('Compact drawer truncates long worktree names beside the PR @smoke', async 
   expect(await meta.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
     true,
   );
+  const toggle = page.locator('[data-web-shell-session-tree-count]:visible');
+  await expect(toggle).toHaveAttribute('data-child-status', 'approval');
+  expect(
+    await toggle.evaluate((el) => getComputedStyle(el).backgroundColor),
+  ).not.toBe('rgba(0, 0, 0, 0)');
 });
 
 test('Detailed session rows keep PR actions and time on one metadata line @smoke', async ({

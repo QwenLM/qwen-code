@@ -7558,10 +7558,14 @@ export function WebShellSidebar({
       });
       const backgroundIconOnly =
         mobileOpen && bgTagVariant === 'background-only';
+      const trailingTag = backgroundIconOnly ? null : bgTagVariant;
+      // The trailing icon already names background work; repeating it in the
+      // leading spinner's name would announce the same state twice.
       const dotLabel = backgroundIconOnly
         ? t('bgStatus.sidebar.bgOnlyAria')
-        : statusLabel;
-      const trailingTag = backgroundIconOnly ? null : bgTagVariant;
+        : mobileOpen && trailingTag === 'concurrent' && !retryingBadge
+          ? t('sidebar.running')
+          : statusLabel;
       // Either the leading icon or the trailing tag already names background work.
       const rowSecondaryStatusBadge =
         bgTagVariant && secondaryStatusBadge?.kind === 'background'

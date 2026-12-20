@@ -1428,7 +1428,9 @@ button.livePendingSession:hover {
   color: var(--session-running-color, var(--agent-blue-500));
 }
 
-.sidebar.mobileOpen .sessionTreeToggle {
+/* Neutral counts only, so status-tinted toggles (approval/error/running/unread)
+   keep their fill and border on phones. */
+.sidebar.mobileOpen .sessionTreeToggle:not([data-child-status]) {
   border-color: transparent;
   background: transparent;
 }
