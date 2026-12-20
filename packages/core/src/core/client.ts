@@ -5387,6 +5387,16 @@ export class LlmClient {
       // so the final shape is: [systemReminders..., ideContext + user prompt].
       // Replay Parts carry snapshot metadata needed by history deduplication.
       let requestToSend = Array.isArray(request) ? [...request] : [request];
+      // Capture the caller's input before adding reminders, memory and hooks.
+      // Text supplied by a person must still interrupt a denied lookup streak.
+      const initialToolResults =
+        messageType === SendMessageType.ToolResult &&
+        !attachedSteerInput &&
+        requestToSend.every(
+          (part) => typeof part === 'object' && part.functionResponse,
+        )
+          ? requestToSend.length
+          : 0;
       if (appendedHookContext) {
         // The UserPromptSubmit receipt has to survive on the live request, so
         // that history carries the same provenance resume restores from the
@@ -5880,10 +5890,13 @@ export class LlmClient {
       pushInitiated = true;
       agentOutput.beginResponse();
       model = options?.modelOverride ?? this.config.getModel();
-      const resultStream = attachedSteerInput?.onAdmitted
-        ? turn.run(model, requestToSend, signal, undefined, {
-            onStreamReady: attachedSteerInput.onAdmitted,
-          })
+      const streamOptions = attachedSteerInput?.onAdmitted
+        ? { onStreamReady: attachedSteerInput.onAdmitted }
+        : initialToolResults && requestToSend.length > initialToolResults
+          ? { toolResultsOnly: true }
+          : undefined;
+      const resultStream = streamOptions
+        ? turn.run(model, requestToSend, signal, undefined, streamOptions)
         : turn.run(model, requestToSend, signal);
       let didUpdateIdeContextState = false;
       let steerInputSettled = false;

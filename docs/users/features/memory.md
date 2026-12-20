@@ -195,6 +195,14 @@ You can also set them in `~/.qwen/settings.json` (applies to all projects) or `.
 }
 ```
 
+### Slow prompt processing with llama.cpp or Ollama
+
+Some llama.cpp and Ollama setups running hybrid or recurrent models can only resume prompt processing from saved checkpoints. If the first changed token is earlier than every usable checkpoint, the server may reprocess the entire prompt instead of just the new tokens.
+
+In Qwen Code 0.25.1, the flat `MEMORY.md` catalog moved to the end of each main chat request, even between tool calls in the same turn. A large catalog could put the first changed token before the saved checkpoints, as seen in [#14203](https://github.com/QwenLM/qwen-code/issues/14203). Newer versions keep an unchanged catalog in place during normal tool continuations, so it no longer moves on every step. Other changes to the prompt, such as context compaction, can still limit cache reuse.
+
+If your server logs repeatedly report `forcing full prompt re-processing`, upgrade Qwen Code first. To check whether the catalog is contributing, set `memory.enableManagedAutoMemory` to `false` in `settings.json`, restart Qwen Code (or the `qwen serve` daemon), and compare the server logs for the same model and multi-step prompt in a fresh session. This disables automatic saving and omits the catalog from new requests without deleting saved notes or affecting `QWEN.md`. It does not guarantee cache reuse.
+
 ### Structured recall (opt-in)
 
 By default Qwen reads memory as a flat `MEMORY.md` index. The structured protocol replaces that with a hierarchical memory tree, injects only the subtree relevant to your current request, and gives Qwen a `search_memory` tool to pull full entries on demand — which costs fewer tokens once a memory collection grows past a handful of files.

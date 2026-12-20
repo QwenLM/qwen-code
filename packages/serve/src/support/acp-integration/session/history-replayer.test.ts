@@ -972,7 +972,10 @@ describe('HistoryReplayer', () => {
             getProjectRoot: () => projectDir,
             getCliVersion: () => '1.0.0',
             getResumedSessionData: () => undefined,
-            storage: { getProjectDir: () => projectDir },
+            storage: {
+              getProjectDir: () => projectDir,
+              getRuntimeBaseDir: () => projectDir,
+            },
           } as unknown as Config,
           undefined,
           false,

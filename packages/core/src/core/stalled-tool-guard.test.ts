@@ -156,6 +156,63 @@ it('escalates narrated denied transcript lookups until a result breaks it', () =
   expect(observe({ error: 'denied' })).toBe('warn');
 });
 
+it('counts denied transcript rounds across aliases, batches and runtime reminders', () => {
+  const guard = new StalledToolGuard();
+  const transcript = '/chat/current.jsonl';
+  const calls = [
+    {
+      id: 'r',
+      name: 'read_file',
+      args: { file_path: '/chat/./current.jsonl' },
+    },
+    {
+      id: 'g',
+      name: 'grep_search',
+      args: { path: '/chat/', glob: 'current.jsonl', pattern: 'a' },
+    },
+  ];
+  const last = {
+    role: 'model',
+    parts: calls.map((functionCall) => ({ functionCall })),
+  };
+  const denied = calls.flatMap(({ id, name }) =>
+    attachToolOutputProvenance(
+      [{ functionResponse: { id, name, response: { error: 'denied' } } }],
+      {
+        callId: id,
+        promptId: 'p',
+        toolName: name,
+        toolType: 'native',
+        approvalRequired: true,
+      },
+    ),
+  );
+  const reminder = {
+    text: '<system-reminder>unfinished todo</system-reminder>',
+  };
+  const round = (runtime = true, results = denied) => {
+    const pending = { role: 'user', parts: [...results, reminder] };
+    const action = guard.observe(last, pending, transcript, runtime)?.action;
+    expect(pending.parts).toContain(reminder);
+    return action;
+  };
+  expect(round()).toBe('warn');
+  // Identical text from the caller still interrupts the sequence.
+  expect(round(false)).toBeUndefined();
+  expect(round()).toBe('warn');
+  const success = {
+    functionResponse: {
+      id: 'g',
+      name: 'grep_search',
+      response: { output: 'found' },
+    },
+  };
+  expect(round(true, [denied[0], success])).toBeUndefined();
+  expect(round()).toBe('warn');
+  expect(round(true, [...denied].reverse())).toBeUndefined();
+  expect(round()).toBe('stop');
+});
+
 it('only counts growing limits for the same complete search', () => {
   const send = sequence();
   const match = 'Found 1 match for pattern "log" in /src:\n---\na.ts:4: log()';

@@ -5,7 +5,7 @@
  */
 
 import type { Content } from '@google/genai';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalToolName, ToolNames } from '../tools/tool-names.js';
 import { getToolOutputProvenance } from '../tools/tool-output-size.js';
@@ -22,6 +22,28 @@ const reasons = {
 };
 
 type Pattern = keyof typeof reasons;
+
+// Compare local targets without opening a file or broadening the search glob.
+// Never resolve a relative model path against the process working directory.
+function targetsTranscript(
+  name: string,
+  args: Record<string, unknown>,
+  transcript: string,
+): boolean {
+  const read = name === ToolNames.READ_FILE;
+  if (
+    !read &&
+    (name !== ToolNames.GREP || args['glob'] !== basename(transcript))
+  )
+    return false;
+  const path = read ? args['file_path'] : args['path'];
+  return (
+    typeof path === 'string' &&
+    isAbsolute(path) &&
+    resolve(path) === resolve(read ? transcript : dirname(transcript))
+  );
+}
+
 type Decision =
   | { action: 'warn' | 'stop'; reason: string }
   | {
@@ -109,9 +131,16 @@ export class StalledToolGuard {
     last: Content | undefined,
     pending: Content,
     transcriptPath?: string,
+    toolResultsOnly = false,
   ): Decision | undefined {
     const calls = last?.parts?.flatMap((p) => p.functionCall ?? []) ?? [];
-    const parts = pending.parts ?? [];
+    const allParts = pending.parts ?? [];
+    // Only exclude context the runtime added to a pure tool-result turn.
+    // Keep every part in the actual request, including the warning below.
+    const parts =
+      transcriptPath && toolResultsOnly
+        ? allParts.filter((part) => part.functionResponse)
+        : allParts;
     if (
       last?.role !== 'model' ||
       !calls.length ||
@@ -120,15 +149,41 @@ export class StalledToolGuard {
       this.reset();
       return;
     }
-    // Narration breaks the streak, but a narrated launch still identifies
-    // a running job whose polls must not count as ordinary file rereads.
-    const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
-    // Narrating a denied transcript lookup is neither progress nor a person's
-    // response, so that streak is the one thing the reset below must keep.
-    const narratedDenials =
-      hasText && this.pattern === 'transcript' ? this.rounds : undefined;
-    if (hasText) this.resetProgress();
     const byId = new Map(calls.map((call) => [call.id, call]));
+    // Classify the whole round before processing any single result. A mixed
+    // batch or an explicit refusal breaks the streak, in either result order.
+    if (transcriptPath) {
+      for (const part of parts) {
+        const result = part.functionResponse;
+        const call = byId.get(result?.id);
+        const source = getToolOutputProvenance(part);
+        if (
+          !result?.id ||
+          !call?.name ||
+          call.name !== result.name ||
+          result.parts?.length ||
+          result.response?.['error'] === undefined ||
+          !source?.approvalRequired ||
+          source.toolType !== 'native' ||
+          source.callId !== result.id ||
+          !targetsTranscript(
+            canonicalToolName(call.name),
+            call.args ?? {},
+            transcriptPath,
+          )
+        ) {
+          this.reset();
+          return;
+        }
+        byId.delete(result.id);
+      }
+      if (this.pattern !== 'transcript') this.reset();
+      return this.advance('transcript', pending);
+    }
+    // Narration breaks the ordinary streak, but a narrated launch still
+    // identifies a running job whose polls must not count as file rereads.
+    const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
+    if (hasText) this.resetProgress();
     const results: Array<Pattern | undefined> = [];
     for (const part of parts) {
       const result = part.functionResponse;
@@ -137,6 +192,7 @@ export class StalledToolGuard {
         !result?.id ||
         !call?.name ||
         call.name !== result.name ||
+        result.response?.['error'] !== undefined ||
         result.parts?.length
       ) {
         this.reset();
@@ -145,27 +201,6 @@ export class StalledToolGuard {
       byId.delete(result.id);
       const name = canonicalToolName(call.name);
       const args = call.args ?? {};
-      if (result.response?.['error'] !== undefined) {
-        if (
-          parts.length === 1 &&
-          transcriptPath &&
-          getToolOutputProvenance(part)?.approvalRequired &&
-          ((name === ToolNames.READ_FILE &&
-            args['file_path'] === transcriptPath) ||
-            (name === ToolNames.GREP &&
-              args['path'] === dirname(transcriptPath) &&
-              args['glob'] === basename(transcriptPath)))
-        ) {
-          if (narratedDenials !== undefined) {
-            this.pattern = 'transcript';
-            this.rounds = narratedDenials;
-          } else if (this.pattern !== 'transcript') this.reset();
-          results.push('transcript');
-          continue;
-        }
-        this.reset();
-        return;
-      }
       const output = result.response?.['output'];
       if (typeof output !== 'string' || !output || output.length > 256_000) {
         this.reset();
@@ -310,12 +345,16 @@ export class StalledToolGuard {
       this.pattern = undefined;
       return;
     }
+    return this.advance(pattern, pending);
+  }
+
+  private advance(pattern: Pattern, pending: Content): Decision | undefined {
     this.rounds = this.pattern === pattern ? this.rounds + 1 : 1;
     this.pattern = pattern;
     const reason = reasons[pattern];
     if (this.rounds === (pattern === 'transcript' ? 1 : WARNING_ROUNDS)) {
       pending.parts = [
-        ...parts,
+        ...(pending.parts ?? []),
         {
           text: `<system-reminder>Tool calls are making no progress. ${reason}</system-reminder>`,
         },

@@ -51,6 +51,7 @@ import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
   getCurrentAcpModelId,
+  getModelConfigurationPurpose,
   parseAcpBaseModelId,
   sanitizeProviderBaseUrl,
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
@@ -454,6 +455,7 @@ function buildWorkspaceProvidersStatus(
       );
       const providerModel: ServeWorkspaceProviderModel = {
         ...(configurationKey ? { configurationKey } : {}),
+        purpose: getModelConfigurationPurpose(model),
         ...(preferenceKey ? { preferenceKey } : {}),
         ...(registryRouteKey ? { registryRouteKey } : {}),
         ...(endpointHost ? { endpointHost } : {}),
