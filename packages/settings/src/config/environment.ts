@@ -30,13 +30,6 @@ import {
   MANAGED_LOCAL_ENV_EXCLUSIONS_ENV,
   readManagedLocalEnvExclusionsPredicate,
 } from './managed-env-exclusions.js';
-
-function isExcludedManagedEnvKey(
-  key: string,
-  isExcluded?: (name: string) => boolean,
-): boolean {
-  return key === MANAGED_LOCAL_ENV_EXCLUSIONS_ENV || isExcluded?.(key) === true;
-}
 import { isWithinRoot } from './path-comparison.js';
 import { publishPendingCompileCache } from './compile-cache.js';
 import { writeStderrLineSafe } from '../utils/stderr-line.js';
@@ -50,6 +43,13 @@ export {
   ENV_WAS_RECOVERED,
 } from './shared-env-keys.js';
 import type { Settings } from './settingsSchema.js';
+
+function isExcludedManagedEnvKey(
+  key: string,
+  isExcluded?: (name: string) => boolean,
+): boolean {
+  return key === MANAGED_LOCAL_ENV_EXCLUSIONS_ENV || isExcluded?.(key) === true;
+}
 
 export const SETTINGS_DIRECTORY_NAME = QWEN_DIR;
 

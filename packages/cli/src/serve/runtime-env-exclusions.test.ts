@@ -194,11 +194,11 @@ const snapshot = () => Object.fromEntries(keys.map((key) => [key, Object.hasOwn(
 const before = snapshot();
 const writeReport = () => {
   try {
-    fs.writeFileSync(reportPath, JSON.stringify({ before, after: snapshot() }));
+    fs.writeFileSync(reportPath, JSON.stringify({ before, after: snapshot(), updatedAt: Date.now() }));
   } catch {}
 };
 writeReport();
-setInterval(writeReport, 50).unref();
+setInterval(writeReport, 20).unref();
 `,
     );
     const baseEnv: NodeJS.ProcessEnv = {
@@ -260,21 +260,30 @@ setInterval(writeReport, 50).unref();
         );
       }
       expect(stdout).toContain('"agentInfo"');
-      await delay(75);
+      const responseAt = Date.now();
       let report:
         | {
             before: Record<string, boolean>;
             after: Record<string, boolean>;
+            updatedAt: number;
           }
         | undefined;
-      try {
-        report = JSON.parse(await readFile(reportPath, 'utf8'));
-      } catch {
-        report = undefined;
+      const reportDeadline = Date.now() + 5_000;
+      while (Date.now() < reportDeadline) {
+        try {
+          const candidate = JSON.parse(await readFile(reportPath, 'utf8'));
+          if (candidate.updatedAt >= responseAt) {
+            report = candidate;
+            break;
+          }
+        } catch {
+          // Probe report is still being rewritten.
+        }
+        await delay(20);
       }
       if (!report) {
         throw new Error(
-          `ACP child probe report missing\nstdout=${stdout.slice(0, 2000)}\nstderr=${stderr.slice(0, 2000)}`,
+          `ACP child probe report missing or stale\nstdout=${stdout.slice(0, 2000)}\nstderr=${stderr.slice(0, 2000)}`,
         );
       }
       const expected = {
