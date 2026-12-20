@@ -67,13 +67,13 @@ const AUTH_HEADER_UNQUOTED_RE =
   /\b((?:proxy-)?authorization\s*[:=]\s*)(?!\[REDACTED\]|(?:Bearer|Basic|Digest)\s+\[REDACTED\])(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s,;"'&}\]]+)/gi;
 // Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)
 // without crossing into subsequent space-separated log fields.
-const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=[^\\s,;"'&}\\]]*|${ESCAPED_QUOTED_VALUE}|[^\\s,;"'&}\\]]+)`;
+const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=[^\\s,;"'&}\\]]*|${ESCAPED_QUOTED_VALUE}|[^\\s,;"'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
 const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
   `((?<![A-Za-z0-9])(?:set-)?cookie\\s*:\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
   'gi',
 );
 const SENSITIVE_KEY_ALT =
-  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passphrase|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie|set-cookie|x-api-key|x-auth-token)';
+  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passphrase|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie(?!\\s*:)|set-cookie(?!\\s*:)|x-api-key|x-auth-token)';
 // Keys separate their words with spaces as well as `_` or `-` (`api key`,
 // `x api key`), so both passes accept the same spellings.
 const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
@@ -148,6 +148,42 @@ function closesEscapedValue(
   }
   const period = 2 * (open.unicode ? open.run : open.run + 1);
   return token.run % period === open.run;
+}
+
+// A deeper-run token in the closing residue class is ambiguous: it is either
+// the value's close after trailing literal backslashes (`abc\\\"`) or a literal
+// backslash immediately before an inner quote (`prefix\\\\\"tail`). The close
+// form is followed by a structural end; an inner quote is followed by more
+// value text. A comma alone does not decide — only a comma plus a same-depth
+// key and separator does, through closesBeforeSiblingField.
+function isStructuralValueEnd(line: string, end: number): boolean {
+  let cursor = end;
+  while (
+    cursor < line.length &&
+    (line[cursor] === ' ' || line[cursor] === '\t' || line[cursor] === '\r')
+  ) {
+    cursor += 1;
+  }
+  return cursor >= line.length || /[}\])"';]/.test(line[cursor]!);
+}
+
+function closesEscapedValueAt(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  index: number,
+  open: EscapedQuoteToken,
+): boolean {
+  const token = tokens[index]!;
+  if (!closesEscapedValue(open, token)) {
+    return false;
+  }
+  if (token.run === open.run) {
+    return true;
+  }
+  return (
+    isStructuralValueEnd(line, token.end) ||
+    closesBeforeSiblingField(line, tokens, index, open)
+  );
 }
 
 // Log writers that escape quotes without doubling backslashes spell a
@@ -240,10 +276,7 @@ function redactEscapedJsonPairs(line: string): string {
     // backslash-terminated key's close one level deeper; the separator right
     // after it proves it closes the key rather than being an inner quote.
     const closesKey =
-      closesEscapedValue(keyOpen, keyClose) ||
-      (keyClose.unicode === keyOpen.unicode &&
-        keyClose.char === keyOpen.char &&
-        keyClose.run > keyOpen.run);
+      closesEscapedValue(keyOpen, keyClose) || keyClose.run >= keyOpen.run;
     if (!closesKey) {
       index += 1;
       continue;
@@ -263,7 +296,7 @@ function redactEscapedJsonPairs(line: string): string {
       let closing = index + 3;
       while (
         closing < tokens.length &&
-        !closesEscapedValue(valueOpen, tokens[closing]!) &&
+        !closesEscapedValueAt(line, tokens, closing, valueOpen) &&
         !closesBeforeSiblingField(line, tokens, closing, valueOpen)
       ) {
         closing += 1;

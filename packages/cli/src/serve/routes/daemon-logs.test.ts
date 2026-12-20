@@ -886,6 +886,13 @@ describe('registerDaemonLogsRoutes', () => {
       `2026-12-19T00:01:13.000Z [WARN] [DAEMON] x api key=spaceHeaderSecret status=200`,
       String.raw`2026-12-19T00:01:14.000Z [WARN] [DAEMON] {\"password\":C:\dir\bsPathSecret}`,
       String.raw`2026-12-19T00:01:15.000Z [WARN] [DAEMON] {\"password\\\":\"keyBsSecret\"}`,
+      String.raw`2026-12-19T00:01:16.000Z [WARN] [DAEMON] {\u0022password\u0022:\u0022prefix\\\u0022bsF1UniTail\u0022,\u0022user\u0022:\u0022BENIGN_F1_UNI\u0022}`,
+      String.raw`2026-12-19T00:01:17.000Z [WARN] [DAEMON] {\"password\":\"prefix${'\\'.repeat(4)}\"bsF1RawTail\",\"user\":\"BENIGN_F1_RAW\"}`,
+      `2026-12-19T00:01:18.000Z [WARN] [DAEMON] payload=${JSON.stringify('{\\u0022password\\u0022:\\u0022prefix\\\\\\u0022bsF1UniDouble\\u0022,\\u0022user\\u0022:\\u0022BENIGN_F1_D\\u0022}')}`,
+      `2026-12-19T00:01:19.000Z [WARN] [DAEMON] Cookie: api key=bsF2CookieApiSecret; z=1`,
+      `2026-12-19T00:01:20.000Z [WARN] [DAEMON] Cookie: private key=bsF2CookiePrivateSecret`,
+      `2026-12-19T00:01:21.000Z [WARN] [DAEMON] Cookie: api key="bsF2CookieQuotedSecret"`,
+      String.raw`2026-12-19T00:01:22.000Z [WARN] [DAEMON] {\"password\\u0022:\"bsF3MixedSecret\"}`,
     ];
     await fs.writeFile(logPath, `${lines.join('\n')}\n`);
 
@@ -912,6 +919,13 @@ describe('registerDaemonLogsRoutes', () => {
       'spaceHeaderSecret',
       'bsPathSecret',
       'keyBsSecret',
+      'bsF1UniTail',
+      'bsF1RawTail',
+      'bsF1UniDouble',
+      'bsF2CookieApiSecret',
+      'bsF2CookiePrivateSecret',
+      'bsF2CookieQuotedSecret',
+      'bsF3MixedSecret',
     ]) {
       expect(combined).not.toContain(secret);
       const probeRes = await fetch(
@@ -934,6 +948,13 @@ describe('registerDaemonLogsRoutes', () => {
       String.raw`\"user\":\"BENIGN_BS_RAW\"`,
       String.raw`\"user\":\"BENIGN_BS_SIB\"`,
       String.raw`benign={\"token_type\":\"opaque\",\"tokens\":1500}`,
+      'BENIGN_F1_UNI',
+      'BENIGN_F1_RAW',
+      'BENIGN_F1_D',
+      'api key=[REDACTED]',
+      'private key=[REDACTED]',
+      'api key="[REDACTED]"',
+      'z=1',
     ]) {
       expect(combined).toContain(benign);
     }
