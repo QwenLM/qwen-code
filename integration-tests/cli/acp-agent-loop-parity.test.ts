@@ -171,34 +171,6 @@ async function readSettledDebugLog(runtimeDir: string): Promise<string> {
   return log;
 }
 
-// A Goal's id and the record ids it cites are random in each run.
-const RANDOM_ID =
-  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
-
-// A background task's id, its process and the run's own home directory.
-const BACKGROUND_TASK_ID = /bg_[0-9a-f]{8}/g;
-const PROCESS_ID = /(pid>|pid: |pid )\d+/g;
-const RUN_HOME = new RegExp(`${ACP_HOME_PREFIX}[A-Za-z0-9]+`, 'g');
-
-// Fields that differ between two runs of the same scenario.
-const VOLATILE_KEYS = new Set([
-  'sessionId',
-  'timestamp',
-  'durationMs',
-  'duration_ms',
-  'startedAt',
-  'endedAt',
-  'executionId',
-  'executionDurationMs',
-  'apiTimeMs',
-  'createdAt',
-  'updatedAt',
-  'activeTimeMs',
-  'setAt',
-  // Holds only the plan's random id.
-  'qwenTodoPlan',
-]);
-
 const toolResults = (messages: JsonObject[]) =>
   messages.filter((message) => message['role'] === 'tool').length;
 
@@ -209,74 +181,10 @@ const userTurns = (messages: JsonObject[]) =>
       !JSON.stringify(message['content']).includes('<system-reminder>'),
   ).length;
 
-/** Removes the date reminder the client adds when the date changed. */
-function withoutDateReminder(content: unknown): unknown {
-  return Array.isArray(content)
-    ? content.filter((part) => !isStandaloneDateReminder(part))
-    : content;
-}
-
-function normalize(value: unknown, dir: string, sessionId = ''): unknown {
-  let text = JSON.stringify(value ?? null)
-    .split(dir)
-    .join('<DIR>');
-  if (sessionId) text = text.split(sessionId).join('<SESSION>');
-  const replaced = JSON.parse(
-    text
-      .replace(RANDOM_ID, '<ID>')
-      .replace(BACKGROUND_TASK_ID, 'bg_<ID>')
-      .replace(PROCESS_ID, '$1<PID>')
-      .replace(RUN_HOME, '<HOME>')
-      // Each run has its own project temp dir, so the background-shell
-      // notification carries a per-run /tmp/<hash>/ path.
-      .replace(/\/tmp\/[0-9a-f]{64}\//g, '/tmp/<HASH>/'),
-  );
-  const strip = (node: unknown): unknown => {
-    if (Array.isArray(node)) return node.map(strip);
-    if (node && typeof node === 'object') {
-      return Object.fromEntries(
-        Object.entries(node as JsonObject)
-          .filter(([key]) => !VOLATILE_KEYS.has(key))
-          .map(([key, child]) => [key, strip(child)]),
-      );
-    }
-    return node;
-  };
-  return strip(replaced);
-}
-
 const streamingMessages = (server: FakeOpenAIServer) =>
   server.requests
     .filter((request) => request.body['stream'] === true)
     .map((request) => (request.body['messages'] ?? []) as JsonObject[]);
-
-function modelRequests(server: FakeOpenAIServer, dir: string): unknown[] {
-  return streamingMessages(server).map((messages) =>
-    messages
-      .filter((message) => message['role'] !== 'system')
-      .map(
-        (message): JsonObject => ({
-          ...message,
-          content: withoutDateReminder(message['content']),
-        }),
-      )
-      .filter(
-        (message) =>
-          !Array.isArray(message['content']) || message['content'].length > 0,
-      )
-      .map((message) =>
-        normalize(
-          {
-            role: message['role'],
-            content: message['content'],
-            tool_calls: message['tool_calls'],
-            tool_call_id: message['tool_call_id'],
-          },
-          dir,
-        ),
-      ),
-  );
-}
 
 /** Leaves out scheduled command updates and loop-specific Hook diagnostics. */
 const isPromptUpdate = (update: unknown) => {
@@ -585,7 +493,7 @@ const allowOnce = () => ({
         // avoids copying TestRig's seeded names, and a leak fails here.
         expect(readdirSync(join(dir, '.qwen-home')).sort()).toEqual(homeBefore);
         return {
-          requests: modelRequests(server, dir),
+          requests: streamingMessages(server),
           dateReminders: streamingMessages(server).filter((messages) =>
             messages.some(
               (message) =>
@@ -593,15 +501,9 @@ const allowOnce = () => ({
                 message['content'].some(isStandaloneDateReminder),
             ),
           ).length,
-          updates: updates
-            .filter(isPromptUpdate)
-            .map((update) => normalize(update, dir, sessionId)),
-          stopReasons: stopReasons.map((reason) =>
-            normalize(reason, dir, sessionId),
-          ),
-          permissions: permissions.map((call) =>
-            normalize(call, dir, sessionId),
-          ),
+          updates: updates.filter(isPromptUpdate),
+          stopReasons,
+          permissions,
           permissionsAt,
           goalTurnEnds,
           backgroundTurnEnds,
