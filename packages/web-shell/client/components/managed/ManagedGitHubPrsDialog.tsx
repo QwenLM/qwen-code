@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { KeyRoundIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { canonicalSessionPrUrl } from '../../utils/pr-command';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { DialogShell } from '../dialogs/DialogShell';
@@ -8,7 +9,10 @@ import {
   GitHubPrsContent,
   type GitHubPrsAdapter,
 } from '../dialogs/GitHubPrsDialogContent';
-import type { LinkedPrSession } from '../dialogs/github-prs-session-links';
+import {
+  appendUniqueSession,
+  type LinkedPrSession,
+} from '../dialogs/github-prs-session-links';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -97,34 +101,41 @@ export function ManagedGitHubPrsDialog({
       )
         continue;
       for (const pr of session.prs) {
-        const key = pr.url.toLowerCase();
-        const list = map.get(key) ?? [];
-        list.push({
+        if (!pr.url) continue;
+        appendUniqueSession(map, canonicalSessionPrUrl(pr.url), {
           sessionId: session.sessionId,
           label: session.title || session.sessionId,
         });
-        map.set(key, list);
       }
     }
     return map;
   }, [sessions, workspaceId]);
 
+  const listPullRequests = useCallback<GitHubPrsAdapter['listPullRequests']>(
+    (query) => githubPrs.listWorkspacePrs(workspaceId, query, cwdRelative),
+    [cwdRelative, githubPrs, workspaceId],
+  );
+  const listPullRequestFiles = useCallback<
+    GitHubPrsAdapter['listPullRequestFiles']
+  >(
+    (prNumber) =>
+      githubPrs.listWorkspacePrFiles(
+        workspaceId,
+        prNumber,
+        { clientId },
+        cwdRelative,
+      ),
+    [clientId, cwdRelative, githubPrs, workspaceId],
+  );
   const adapter = useMemo<GitHubPrsAdapter>(
     () => ({
-      listPullRequests: (query) =>
-        githubPrs.listWorkspacePrs(workspaceId, query, cwdRelative),
-      listPullRequestFiles: (prNumber) =>
-        githubPrs.listWorkspacePrFiles(
-          workspaceId,
-          prNumber,
-          { clientId },
-          cwdRelative,
-        ),
+      listPullRequests,
+      listPullRequestFiles,
       supportsRefresh: true,
       readOnly: true,
       linkedSessionsByPrUrl,
     }),
-    [clientId, cwdRelative, githubPrs, linkedSessionsByPrUrl, workspaceId],
+    [linkedSessionsByPrUrl, listPullRequestFiles, listPullRequests],
   );
 
   const handleSaveToken = async () => {

@@ -37,6 +37,12 @@ import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../ui/dropdown-menu';
+import {
   PR_LIST_DEFAULT_LIMIT,
   computePrQuickFilterCounts,
   filterAndSortPullRequests,
@@ -301,7 +307,7 @@ function PullRequestRow({
         >
           <ExternalLinkIcon size={14} aria-hidden="true" />
         </a>
-        {readOnly && linkedSessions.length > 0 && onOpenSession && (
+        {readOnly && linkedSessions.length === 1 && onOpenSession && (
           <button
             type="button"
             data-testid={`github-pr-linked-session-${pr.number}`}
@@ -317,14 +323,52 @@ function PullRequestRow({
                 label: linkedSessions[0]!.label,
               })}
             </span>
-            {linkedSessions.length > 1 && (
-              <span className={styles.linkedSessionExtra}>
-                {t('workspacePrsS2.linkedSessionExtra', {
-                  count: linkedSessions.length - 1,
-                })}
-              </span>
-            )}
           </button>
+        )}
+        {readOnly && linkedSessions.length > 1 && onOpenSession && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-testid={`github-pr-linked-session-${pr.number}`}
+                className={styles.linkedSessionBadge}
+                title={t('workspacePrsS2.linkedSessionTitle', {
+                  label: linkedSessions[0]!.label,
+                })}
+              >
+                <MessageSquareIcon size={11} />
+                <span className={styles.linkedSessionLabel}>
+                  {t('workspacePrsS2.linkedSessionBadge', {
+                    label: linkedSessions[0]!.label,
+                  })}
+                </span>
+                <span className={styles.linkedSessionExtra}>
+                  {t('workspacePrsS2.linkedSessionExtra', {
+                    count: linkedSessions.length - 1,
+                  })}
+                </span>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className={styles.moreMenu}>
+              {linkedSessions.map((linked) => (
+                <DropdownMenuItem
+                  key={linked.sessionId}
+                  className={styles.moreMenuItem}
+                  onSelect={() => onOpenSession(linked.sessionId)}
+                >
+                  <MessageSquareIcon
+                    size={13}
+                    className={styles.moreMenuIcon}
+                  />
+                  <span className={styles.moreMenuText}>
+                    {t('workspacePrsS2.action.jumpToSession', {
+                      label: linked.label,
+                    })}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
         {!readOnly && (
           <>

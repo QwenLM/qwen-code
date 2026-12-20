@@ -158,7 +158,6 @@ describe('Managed shared GitHub PR UI', () => {
           },
         ],
       }),
-      resolveWorkspacePr: vi.fn(),
       listWorkspacePrFiles: vi.fn().mockResolvedValue({
         v: 1,
         workspaceCwd: 'ws-1',
@@ -248,7 +247,6 @@ describe('Managed shared GitHub PR UI', () => {
           },
         ],
       }),
-      resolveWorkspacePr: vi.fn(),
       listWorkspacePrFiles: vi.fn().mockResolvedValue({
         v: 1,
         workspaceCwd: 'ws-1',
@@ -336,7 +334,6 @@ describe('Managed shared GitHub PR UI', () => {
           },
         ],
       }),
-      resolveWorkspacePr: vi.fn(),
       listWorkspacePrFiles: vi.fn(),
       getCredentialStatus: vi.fn().mockResolvedValue({
         workspaceId: 'ws-1',
@@ -391,6 +388,113 @@ describe('Managed shared GitHub PR UI', () => {
     });
     expect(onOpenSession).toHaveBeenCalledWith('session-linked-88', 'ws-1');
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('canonicalizes and deduplicates linked sessions and keeps list loading stable across session updates', async () => {
+    const onOpenSession = vi.fn();
+    const listWorkspacePrs = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: 'ws-1',
+      available: true,
+      truncated: false,
+      fetchedAt: Date.parse('2026-12-19T08:00:00Z'),
+      limit: 30,
+      pullRequests: [
+        {
+          number: 88,
+          title: 'Linked session PR',
+          url: 'https://github.com/org/repo/pull/88',
+          state: 'open',
+          headRefName: 'feat/linked',
+          baseRefName: 'main',
+          author: 'alice',
+          updatedAt: Math.floor(Date.parse('2026-12-19T08:00:00Z') / 1000),
+          reviewDecision: null,
+          checks: 'passing',
+        },
+      ],
+    });
+    const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
+      bindSessionPr: vi.fn(),
+      unbindSessionPr: vi.fn(),
+      refreshSessionPrs: vi.fn(),
+      listWorkspacePrs,
+      listWorkspacePrFiles: vi.fn(),
+      getCredentialStatus: vi.fn().mockResolvedValue({
+        workspaceId: 'ws-1',
+        configured: true,
+        source: 'workspace',
+        host: 'github.com',
+        localGhFallbackEnabled: false,
+      }),
+      setCredential: vi.fn(),
+    };
+    const linkedSessions = [
+      makeSession({
+        sessionId: 'session-linked-88',
+        title: 'Working on PR 88',
+        prs: [
+          {
+            number: 88,
+            url: 'https://github.com/org/repo/pull/88/',
+            state: 'open',
+          },
+          {
+            number: 88,
+            url: 'https://GitHub.com/org/repo/pull/88#issuecomment-1',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    const renderDialog = (sessions: ManagedAgentSessionSummary[]) =>
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={githubPrs}
+              workspaceId="ws-1"
+              workspaceLabel="Repo"
+              clientId="client-1"
+              sessions={sessions}
+              onOpenSession={onOpenSession}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+
+    await act(async () => {
+      renderDialog(linkedSessions);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const jumpBtn = portal.querySelector<HTMLButtonElement>(
+      '[data-testid="github-pr-linked-session-88"]',
+    );
+    expect(jumpBtn).not.toBeNull();
+    expect(jumpBtn!.textContent).not.toContain('+1');
+    await act(async () => {
+      jumpBtn!.click();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith('session-linked-88', 'ws-1');
+
+    const callsBefore = listWorkspacePrs.mock.calls.length;
+    expect(callsBefore).toBeGreaterThan(0);
+    await act(async () => {
+      renderDialog(
+        linkedSessions.map((session) => ({
+          ...session,
+          phase: 'running' as const,
+        })),
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(listWorkspacePrs).toHaveBeenCalledTimes(callsBefore);
   });
 
   it('uses session-scoped bindReference for #number while preserving offline URL bind', async () => {

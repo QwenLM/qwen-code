@@ -16,7 +16,6 @@ import type {
 import type {
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestList,
-  DaemonGitHubPullRequestResolution,
   DaemonGitHubPullRequestsQuery,
   DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon';
@@ -939,12 +938,6 @@ export interface ManagedAgentProvider {
       query?: DaemonGitHubPullRequestsQuery,
       cwdRelative?: string,
     ): Promise<DaemonGitHubPullRequestList>;
-    resolveWorkspacePr(
-      workspaceId: string,
-      ref: string,
-      options?: ManagedAgentRequestOptions,
-      cwdRelative?: string,
-    ): Promise<DaemonGitHubPullRequestResolution>;
     listWorkspacePrFiles(
       workspaceId: string,
       prNumber: number,

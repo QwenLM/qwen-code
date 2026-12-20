@@ -84,17 +84,6 @@ export interface ManagedWorkspaceGitHubPrListRaw {
   message?: string;
 }
 
-export interface ManagedWorkspaceGitHubPrResolveRaw {
-  protocolVersion?: number;
-  kind: string;
-  pr?: {
-    number: number;
-    url: string;
-    state: 'open' | 'merged' | 'closed';
-  };
-  reason?: string;
-}
-
 export interface ManagedWorkspaceGitHubPrFilesRaw {
   protocolVersion?: number;
   kind: string;
@@ -337,13 +326,6 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<ManagedWorkspaceGitHubPrListRaw> {
     return this.post('/workspaces/github/prs/list', request, signal);
-  }
-
-  resolveWorkspaceGitHubPr(
-    request: { workspaceId: string; cwdRelative?: string; ref: string },
-    signal?: AbortSignal,
-  ): Promise<ManagedWorkspaceGitHubPrResolveRaw> {
-    return this.post('/workspaces/github/prs/resolve', request, signal);
   }
 
   listWorkspaceGitHubPrFiles(

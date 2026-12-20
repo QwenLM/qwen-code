@@ -1150,31 +1150,6 @@ export function createJavaManagedAgentProvider(
         };
         throw error;
       },
-      async resolveWorkspacePr(workspaceId, ref, options, cwdRelative) {
-        const raw = await client.resolveWorkspaceGitHubPr(
-          {
-            workspaceId,
-            ...(cwdRelative ? { cwdRelative } : {}),
-            ref,
-          },
-          options?.signal,
-        );
-        if (raw.kind === 'ok' && raw.pr) {
-          return {
-            v: 1,
-            workspaceCwd: workspaceId,
-            status: 'pr',
-            number: raw.pr.number,
-            url: raw.pr.url,
-            state: raw.pr.state,
-          };
-        }
-        const reason =
-          raw.reason === 'unavailable' || raw.reason === 'timeout'
-            ? raw.reason
-            : 'failed';
-        return { v: 1, workspaceCwd: workspaceId, status: 'error', reason };
-      },
       async listWorkspacePrFiles(workspaceId, prNumber, options, cwdRelative) {
         const raw = await client.listWorkspaceGitHubPrFiles(
           {
