@@ -774,7 +774,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // interactive shell-queue and quick-history components remain outside the
 // document entry; third-party inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS
 // passes. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_515;
+// #14001 keeps the final assistant replies visible in collapsed turns.
+// Node 22.23.3 measured 2,178,949 bytes on a58a02c0cb and 2,182,139
+// with this change (+3,190). Component CSS and top third-party inputs
+// are unchanged. Keep the existing warning and ceiling margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_182_139;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

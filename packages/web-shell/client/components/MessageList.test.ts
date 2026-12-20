@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ACPToolCall, Message, TurnCollapseHead } from '../adapters/types';
+import { transcriptBlocksToDaemonMessages } from '../adapters/transcriptToMessages';
 import {
   attachTurnOutputs,
   applyBackgroundRoundCollapse,
@@ -201,6 +202,57 @@ function makeAssistantMessage(
   id: string,
 ): Extract<Message, { role: 'assistant' }> {
   return { id, role: 'assistant', content: 'response' };
+}
+
+function makeBackgroundTurnMarker(
+  id: string,
+  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' = 'shell',
+  taskStatus?: string,
+): Extract<Message, { role: 'system' }> {
+  return {
+    id,
+    role: 'system',
+    variant: 'info',
+    source: 'background_notification_turn_started',
+    content: kind,
+    backgroundTurn: {
+      turnId: 'auto-task',
+      taskId: 'task',
+      kind,
+      startedAt: 100,
+    },
+    ...(taskStatus !== undefined
+      ? {
+          data: {
+            backgroundTask: {
+              kind: 'shell',
+              taskId: 'task',
+              status: taskStatus,
+            },
+          },
+        }
+      : {}),
+  };
+}
+
+function makeBackgroundNotificationRow(
+  id: string,
+  content: string,
+): Extract<Message, { role: 'system' }> {
+  return {
+    id,
+    role: 'system',
+    variant: 'info',
+    source: 'background_notification',
+    content,
+  };
+}
+
+function makeAckMessage(id: string): Extract<Message, { role: 'assistant' }> {
+  return {
+    ...makeAssistantMessage(id),
+    source: 'background_notification_response',
+  };
 }
 
 function makeThoughtMessage(id: string): Message {
@@ -3087,11 +3139,855 @@ it('retains a complete main reply when a later background tool-only execution en
   const ordinary = collapseItems(
     groupParallelAgents(messages.filter((message) => message.id !== 'marker')),
   );
+  expect(rowIds(ordinary)).toContain('main-reply');
+  const previous = ordinary.find(
+    (item) => item.type === 'message' && item.message.id === 'main-reply',
+  );
+  expect(previous).not.toHaveProperty('turnCollapse');
+});
+
+it('retains the main reply when a background task ack follows the notification marker', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    {
+      id: 'marker',
+      role: 'system',
+      variant: 'info',
+      source: 'background_notification_turn_started',
+      content: 'shell',
+      backgroundTurn: {
+        turnId: 'auto-task',
+        taskId: 'task',
+        kind: 'shell',
+        startedAt: 100,
+      },
+    },
+    makeAckMessage('ack'),
+  ];
+  const rows = collapseItems(groupParallelAgents(messages));
   expect(
-    ordinary.some(
-      (item) => item.type === 'message' && item.message.id === 'main-reply',
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'report',
+    ),
+  ).toBe(true);
+  expect(
+    rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
+  ).toBe(true);
+});
+
+it('keeps the restored report and the tagged shell reply', () => {
+  // Restored transcript shape: the persisted record keeps the turn's
+  // `backgroundTurn` envelope but no `_meta.source` on the ack, so the
+  // adapter must re-derive the tag or the fold would lose the report.
+  const turn = {
+    turnId: 'auto-task',
+    taskId: 'task',
+    kind: 'shell' as const,
+    sourceTurnId: 'u1',
+    startedAt: 100,
+  };
+  const messages = transcriptBlocksToDaemonMessages([
+    {
+      id: 'u1',
+      kind: 'user',
+      text: 'run the check',
+      streaming: false,
+      clientReceivedAt: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: 'report',
+      kind: 'assistant',
+      text: 'All checks passed.',
+      streaming: false,
+      clientReceivedAt: 2,
+      createdAt: 2,
+      updatedAt: 2,
+    },
+    {
+      id: 'notification',
+      kind: 'user',
+      text: '<task-notification>done</task-notification>',
+      streaming: false,
+      clientReceivedAt: 3,
+      createdAt: 3,
+      updatedAt: 3,
+      meta: {
+        source: 'background_notification',
+        backgroundTask: { kind: 'shell', taskId: 'task', status: 'completed' },
+      },
+      backgroundTurn: turn,
+    },
+    {
+      id: 'ack',
+      kind: 'assistant',
+      text: 'Background task finished.',
+      streaming: false,
+      clientReceivedAt: 4,
+      createdAt: 4,
+      updatedAt: 4,
+      backgroundTurn: turn,
+    },
+  ]);
+  const rows = collapseItems(groupParallelAgents(messages));
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'report',
+    ),
+  ).toBe(true);
+  expect(
+    rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
+  ).toBe(true);
+});
+
+it('keeps the last ordinary reply final when no background marker is present', () => {
+  const rows = collapseItems(
+    groupParallelAgents([
+      makeUserMessage('u1'),
+      makeAssistantMessage('mid'),
+      makeAssistantMessage('last'),
+    ]),
+  );
+  expect(
+    rows.some((item) => item.type === 'message' && item.message.id === 'last'),
+  ).toBe(true);
+  expect(
+    rows.some((item) => item.type === 'message' && item.message.id === 'mid'),
+  ).toBe(true);
+});
+
+it('keeps the post-marker summary final for an agent completion', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeAssistantMessage('launch-ack'),
+    {
+      id: 'marker',
+      role: 'system',
+      variant: 'info',
+      source: 'background_notification_turn_started',
+      content: 'agent',
+      backgroundTurn: {
+        turnId: 'auto-task',
+        taskId: 'task',
+        kind: 'agent',
+        sourceTurnId: 'u1',
+        startedAt: 100,
+      },
+    },
+    makeThinkingMessage('bg-thinking'),
+    makeAssistantMessage('summary'),
+  ];
+  const rows = collapseItems(groupParallelAgents(messages));
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'summary',
+    ),
+  ).toBe(true);
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'launch-ack',
     ),
   ).toBe(false);
+});
+
+it('keeps the reply final when further work follows the shell marker', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    {
+      id: 'marker',
+      role: 'system',
+      variant: 'info',
+      source: 'background_notification_turn_started',
+      content: 'shell',
+      backgroundTurn: {
+        turnId: 'auto-task',
+        taskId: 'task',
+        kind: 'shell',
+        startedAt: 100,
+      },
+    },
+    makeAgentToolGroup('more-work'),
+    makeAssistantMessage('reply'),
+  ];
+  const rows = collapseItems(groupParallelAgents(messages));
+  expect(
+    rows.some((item) => item.type === 'message' && item.message.id === 'reply'),
+  ).toBe(true);
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'report',
+    ),
+  ).toBe(false);
+});
+
+it('keeps the reply final when the user steers after the shell marker', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    {
+      id: 'marker',
+      role: 'system',
+      variant: 'info',
+      source: 'background_notification_turn_started',
+      content: 'shell',
+      backgroundTurn: {
+        turnId: 'auto-task',
+        taskId: 'task',
+        kind: 'shell',
+        startedAt: 100,
+      },
+    },
+    {
+      id: 'steering',
+      role: 'system',
+      source: 'mid_turn_message_injected',
+      variant: 'info',
+      content: 'Verify',
+    },
+    makeAssistantMessage('reply'),
+  ];
+  const rows = collapseItems(groupParallelAgents(messages));
+  expect(
+    rows.some((item) => item.type === 'message' && item.message.id === 'reply'),
+  ).toBe(true);
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'report',
+    ),
+  ).toBe(false);
+});
+
+it('keeps the reply final when the shell task it answers failed', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeAssistantMessage('started'),
+    makeBackgroundTurnMarker('marker', 'shell', 'failed'),
+    makeThinkingMessage('bg-thinking'),
+    {
+      ...makeAckMessage('analysis'),
+      content:
+        'The build failed. 14 tests errored in packages/core; ' +
+        'the first failure is a missing fixture.',
+    },
+  ];
+  const rows = collapseItems(groupParallelAgents(messages));
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'analysis',
+    ),
+  ).toBe(true);
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'started',
+    ),
+  ).toBe(false);
+});
+
+it('keeps the main reply final when only the raw notification follows the marker', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    makeBackgroundTurnMarker('marker'),
+    makeBackgroundNotificationRow(
+      'notification',
+      '<task-notification>Background shell finished.</task-notification>',
+    ),
+  ];
+  // After the summary grace window the turn may collapse; the raw
+  // notification row must be demoted so the main reply stays final.
+  const rows = collapseItems(groupParallelAgents(messages), {
+    backgroundSummaryGraceActive: false,
+  });
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'report',
+    ),
+  ).toBe(true);
+});
+
+it('shows the tagged reply past a task-completed status row after the marker', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    makeBackgroundTurnMarker('marker'),
+    {
+      id: 'task-completed',
+      role: 'system',
+      variant: 'info',
+      source: 'background_task_completed',
+      content: 'Background shell bg_1234abcd finished',
+      data: {
+        kind: 'shell',
+        taskId: 'bg_1234abcd',
+        status: 'completed',
+      },
+    },
+    makeAckMessage('ack'),
+  ];
+  const rows = collapseItems(groupParallelAgents(messages));
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'report',
+    ),
+  ).toBe(true);
+  expect(
+    rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
+  ).toBe(true);
+});
+
+it('keeps the tagged ack final when the user steers after it', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    makeBackgroundTurnMarker('marker'),
+    makeAckMessage('ack'),
+    {
+      id: 'steering',
+      role: 'system',
+      source: 'mid_turn_message_injected',
+      variant: 'info',
+      content: 'Verify',
+    },
+  ];
+  const rows = collapseItems(groupParallelAgents(messages));
+  expect(
+    rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
+  ).toBe(true);
+});
+
+it.each(['agent', 'monitor', 'shell', 'workflow', 'peer'] as const)(
+  'retains the earlier report only for a shell marker (%s)',
+  (kind) => {
+    const messages: Message[] = [
+      makeUserMessage('u1'),
+      makeAssistantMessage('report'),
+      makeBackgroundTurnMarker('marker', kind),
+      makeAckMessage('ack'),
+    ];
+    const rows = collapseItems(groupParallelAgents(messages));
+    const has = (id: string) =>
+      rows.some((item) => item.type === 'message' && item.message.id === id);
+    if (kind === 'shell') {
+      expect(has('report')).toBe(true);
+      expect(has('ack')).toBe(true);
+    } else {
+      expect(has('ack')).toBe(true);
+      expect(has('report')).toBe(false);
+    }
+  },
+);
+
+it('shows the update after the second marker when the turn answered before it', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeBackgroundTurnMarker('marker-1'),
+    makeAssistantMessage('report'),
+    makeBackgroundTurnMarker('marker-2'),
+    makeAckMessage('ack'),
+  ];
+  const rows = collapseItems(groupParallelAgents(messages));
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'report',
+    ),
+  ).toBe(true);
+  expect(
+    rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
+  ).toBe(true);
+});
+
+it('keeps a tagged reply the model writes after a thinking block', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    makeBackgroundTurnMarker('marker'),
+    makeThinkingMessage('bg-thinking'),
+    makeAckMessage('ack'),
+  ];
+  const rows = collapseItems(groupParallelAgents(messages));
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'report',
+    ),
+  ).toBe(true);
+  expect(
+    rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
+  ).toBe(true);
+});
+
+it('keeps the tagged reply after the later shell marker, not the earlier agent one', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    makeBackgroundTurnMarker('marker-agent', 'agent'),
+    makeBackgroundTurnMarker('marker-shell', 'shell'),
+    makeAckMessage('ack'),
+  ];
+  const rows = collapseItems(groupParallelAgents(messages));
+  expect(
+    rows.some(
+      (item) => item.type === 'message' && item.message.id === 'report',
+    ),
+  ).toBe(true);
+  expect(
+    rows.some((item) => item.type === 'message' && item.message.id === 'ack'),
+  ).toBe(true);
+});
+
+it('shows the main reply, not the tagged ack, in the session timeline detail', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    {
+      ...makeAssistantMessage('report'),
+      content: 'The deliverable report.',
+    },
+    makeBackgroundTurnMarker('marker'),
+    {
+      ...makeAckMessage('ack'),
+      content: 'Done.',
+    },
+  ];
+  const entries = getSessionTimelineEntries(messages);
+  expect(entries).toHaveLength(1);
+  expect(entries[0].detail).toContain('The deliverable report.');
+  expect(entries[0].detail).not.toContain('Done.');
+});
+
+it('keeps the main reply final when a turn outputs card follows the ack', () => {
+  const changes: TurnOutputFileChange[] = [
+    {
+      path: 'src/app.ts',
+      status: 'modified',
+      toolCallId: 'call-a1',
+      isArtifact: false,
+      diffs: [{ oldText: 'one\n', newText: 'two\n' }],
+    },
+  ];
+  const items = attachTurnOutputs(
+    groupParallelAgents([
+      makeUserMessage('u1'),
+      makeAssistantMessage('report'),
+      makeBackgroundTurnMarker('marker'),
+      makeAckMessage('ack'),
+    ]),
+    false,
+    new Map([['u1', changes]]),
+  );
+  const rows = collapseItems(items);
+  expect(rowIds(rows)).toContain('report');
+  expect(rowIds(rows)).toContain('ack');
+});
+
+it('keeps the main reply final when a local recap trails the ack', () => {
+  const items = groupParallelAgents([
+    makeUserMessage('u1'),
+    {
+      ...makeAssistantMessage('report'),
+      content: '## RLS-26042 — shard-router v29\n' + 'x'.repeat(1200),
+    },
+    makeBackgroundTurnMarker('marker'),
+    makeAckMessage('ack'),
+    {
+      id: 'recap',
+      role: 'system',
+      variant: 'info',
+      source: 'recap',
+      content: 'You are shipping the shard-router v29 rollout.',
+    },
+  ]);
+  const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+  expect(rowIds(rows)).toContain('report');
+  expect(rowIds(rows)).toContain('ack');
+});
+
+it('collapses a completed shell turn when the tagged ack follows the raw notification', () => {
+  const items = groupParallelAgents([
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    makeBackgroundTurnMarker('marker'),
+    makeBackgroundNotificationRow(
+      'notification',
+      '<task-notification>Background shell finished.</task-notification>',
+    ),
+    makeAckMessage('ack'),
+  ]);
+  const rows = collapseItems(items);
+  // The tagged ack counts as the landed summary, so the head collapses
+  // with a frozen span, not a live one.
+  expect(collapseOf(rows, 'u1')).toMatchObject({ collapsed: true });
+  expect(collapseOf(rows, 'u1')?.liveStartedAt).toBeUndefined();
+  expect(rowIds(rows)).toContain('report');
+  expect(rowIds(rows)).toContain('ack');
+});
+
+it('keeps the main reply, not the raw notification, final when the ack follows it', () => {
+  const items = groupParallelAgents([
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    makeBackgroundTurnMarker('marker'),
+    makeBackgroundNotificationRow(
+      'notification',
+      '<task-notification>Background shell finished.</task-notification>',
+    ),
+    makeAckMessage('ack'),
+  ]);
+  const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+  expect(rowIds(rows)).toContain('report');
+  expect(rowIds(rows)).not.toContain('notification');
+  expect(rowIds(rows)).toContain('ack');
+});
+
+it('does not let the raw notification license the ack fold', () => {
+  const items = groupParallelAgents([
+    makeUserMessage('u1'),
+    makeBackgroundNotificationRow(
+      'notification',
+      '<task-notification>Background shell finished.</task-notification>',
+    ),
+    makeBackgroundTurnMarker('marker'),
+    makeAckMessage('ack'),
+  ]);
+  const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+  expect(rowIds(rows)).toContain('ack');
+  expect(rowIds(rows)).not.toContain('notification');
+});
+
+it('retains the report and only the latest of two shell updates', () => {
+  const taskCompleted = (id: string): Message => ({
+    id,
+    role: 'system',
+    variant: 'info',
+    source: 'background_task_completed',
+    content: 'Background shell finished',
+    data: { kind: 'shell', taskId: id, status: 'completed' },
+  });
+  const items = groupParallelAgents([
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    makeBackgroundTurnMarker('marker-1'),
+    taskCompleted('task-1'),
+    makeAckMessage('ack-1'),
+    makeBackgroundTurnMarker('marker-2'),
+    taskCompleted('task-2'),
+    makeAckMessage('ack-2'),
+  ]);
+  const rows = collapseItems(items);
+  expect(rowIds(rows)).toContain('report');
+  expect(rowIds(rows)).not.toContain('ack-1');
+  expect(rowIds(rows)).toContain('ack-2');
+});
+
+it('keeps the tagged ack final when the turn answered nothing before the marker', () => {
+  const items = groupParallelAgents([
+    makeUserMessage('u1'),
+    makeBackgroundTurnMarker('marker'),
+    makeAckMessage('ack'),
+  ]);
+  const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+  expect(rowIds(rows)).toContain('ack');
+});
+
+it('shows the tagged reply alongside the report for a completed task', () => {
+  const items = groupParallelAgents([
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    makeBackgroundTurnMarker('marker', 'shell', 'completed'),
+    makeAckMessage('ack'),
+  ]);
+  const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+  expect(rowIds(rows)).toContain('report');
+  expect(rowIds(rows)).toContain('ack');
+});
+
+it('keeps the tagged ack final when work follows the main answer', () => {
+  // Work between the main answer and the marker disqualifies the answer as
+  // the prior one, so the ack is not bookkeeping and stands as the final
+  // answer; the turn collapses onto it. Exact shape: if the work projection
+  // dies, the ack folds, no final answer remains and the turn stays open
+  // (report reappears).
+  const items = groupParallelAgents([
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    makeMultiToolGroup('work'),
+    makeBackgroundTurnMarker('marker'),
+    makeAckMessage('ack'),
+  ]);
+  const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+  expect(rowIds(rows)).toEqual(['u1', 'tc-u1', 'ack']);
+});
+
+it('keeps the tagged ack final when a parallel-agent group follows the main answer', () => {
+  // Same disqualification through the parallel_agents projection (the
+  // grouped item counts as execution work). If that projection dies, the
+  // ack folds, no final answer remains and the turn stays open, which
+  // re-exposes the report.
+  const items = groupParallelAgents([
+    makeUserMessage('u1'),
+    makeAssistantMessage('report'),
+    makeAgentToolGroup('a1'),
+    makeAgentToolGroup('a2'),
+    makeBackgroundTurnMarker('marker'),
+    makeAckMessage('ack'),
+  ]);
+  const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+  expect(rowIds(rows)).toContain('ack');
+  expect(rowIds(rows)).not.toContain('report');
+});
+
+it('shows the tagged ack, not the raw notification, in the timeline when no answer precedes the marker', () => {
+  const messages: Message[] = [
+    makeUserMessage('u1'),
+    makeBackgroundNotificationRow(
+      'notification',
+      '<task-notification>Background shell finished.</task-notification>',
+    ),
+    makeBackgroundTurnMarker('marker'),
+    { ...makeAckMessage('ack'), content: 'Done.' },
+  ];
+  const entries = getSessionTimelineEntries(messages);
+  expect(entries).toHaveLength(1);
+  expect(entries[0].detail).toContain('Done.');
+  expect(entries[0].detail).not.toContain('<task-notification>');
+});
+
+describe('collapsed final replies', () => {
+  it.each([12, 999, 1000, 1300])(
+    'keeps a %i-character correction after a shell completion',
+    (length) => {
+      const items = groupParallelAgents([
+        makeUserMessage('u1'),
+        makeAssistantMessage('progress'),
+        makeMultiToolGroup('work'),
+        { ...makeAssistantMessage('report'), content: 'r'.repeat(1200) },
+        makeBackgroundTurnMarker('marker'),
+        { ...makeAckMessage('correction'), content: 'c'.repeat(length) },
+      ]);
+      const rows = collapseItems(items, {
+        backgroundSummaryGraceActive: false,
+      });
+      expect(rowIds(rows)).toEqual(
+        length < 1000
+          ? ['u1', 'tc-u1', 'report', 'correction']
+          : ['u1', 'tc-u1', 'correction'],
+      );
+      expect(collapseOf(rows, 'u1')?.hiddenCount).toBe(length < 1000 ? 3 : 4);
+    },
+  );
+
+  it('does not expose the streaming tail of a manually collapsed active turn', () => {
+    const rows = collapseItems(
+      groupParallelAgents([
+        makeUserMessage('u1'),
+        makeMultiToolGroup('work'),
+        makeAssistantMessage('draft'),
+        makeAssistantMessage('streaming'),
+      ]),
+      { isResponding: true, overrides: new Map([['u1', false]]) },
+    );
+    expect(rowIds(rows)).toEqual(['u1', 'tc-u1']);
+  });
+
+  it('keeps the complete final run in order, without counting it as hidden steps', () => {
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      makeAssistantMessage('progress'),
+      makeMultiToolGroup('work'),
+      makeAssistantMessage('report'),
+      makeAssistantMessage('note'),
+      makeAssistantMessage('correction'),
+    ]);
+    const rows = collapseItems(items);
+    expect(rowIds(rows)).toEqual([
+      'u1',
+      'tc-u1',
+      'report',
+      'note',
+      'correction',
+    ]);
+    expect(collapseOf(rows, 'u1')?.hiddenCount).toBe(2);
+  });
+});
+
+describe('turn-collapse primary answer', () => {
+  const report = 'r'.repeat(1200);
+
+  it.each([999, 1000, 1300])(
+    'keeps adjacent replies even when the first is %i characters',
+    (length) => {
+      const rows = collapseItems(
+        groupParallelAgents([
+          makeUserMessage('u1'),
+          { ...makeAssistantMessage('report'), content: 'r'.repeat(length) },
+          makeAssistantMessage('closer'),
+        ]),
+      );
+      expect(rowIds(rows)).toEqual(['u1', 'report', 'closer']);
+    },
+  );
+
+  it('never treats an agent reply as the deliverable', () => {
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      makeThinkingMessage('thought'),
+      {
+        ...makeAssistantMessage('agent'),
+        content: report,
+        agentMessage: { kind: 'agent_message' },
+      },
+      makeAssistantMessage('closer'),
+    ]);
+    const rows = collapseItems(items);
+    expect(collapseOf(rows, 'u1')).toMatchObject({ collapsed: true });
+    expect(rowIds(rows)).toContain('agent');
+    expect(rowIds(rows)).toContain('closer');
+  });
+
+  it('does not promote a deliverable past a user steering row', () => {
+    // The back-scan must stop at user mid-turn steering: the reply after
+    // the steering is the answer to it, and the report before it was
+    // superseded by the steering itself.
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      { ...makeAssistantMessage('report'), content: report },
+      {
+        id: 'steer',
+        role: 'system',
+        variant: 'info',
+        source: 'mid_turn_message_injected',
+        content: 'Verify the fix',
+      },
+      makeAssistantMessage('reply'),
+    ]);
+    const rows = collapseItems(items);
+    expect(rowIds(rows)).toContain('reply');
+    expect(rowIds(rows)).not.toContain('report');
+  });
+
+  it('does not promote a deliverable past an execution work step', () => {
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      { ...makeAssistantMessage('report'), content: report },
+      makeMultiToolGroup('work'),
+      makeAssistantMessage('final'),
+    ]);
+    const rows = collapseItems(items);
+    expect(rowIds(rows)).toContain('final');
+    expect(rowIds(rows)).not.toContain('report');
+  });
+
+  it('keeps every segment of a completion-split answer visible', () => {
+    // A passive completion splits one streamed answer into segments
+    // around the completion row; the deliverable resolution re-pointing
+    // the answer to the first segment must not hide the ones that follow.
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      { ...makeAssistantMessage('seg1'), content: 's'.repeat(1200) },
+      {
+        id: 'completed',
+        role: 'system',
+        variant: 'info',
+        source: 'background_task_completed',
+        content: 'Background shell finished',
+        data: { kind: 'shell', taskId: 'task', status: 'completed' },
+      },
+      makeAssistantMessage('seg2'),
+    ]);
+    const rows = collapseItems(items);
+    expect(rowIds(rows)).toContain('seg1');
+    expect(rowIds(rows)).toContain('seg2');
+  });
+
+  it('keeps a report-length tagged reply as the final answer, not an ack', () => {
+    // The daemon stamps the tag on the model's whole response to a
+    // background notification: a substantive reply stays the turn's final
+    // answer even though it carries the ack tag.
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      makeAssistantMessage('interim'),
+      makeBackgroundTurnMarker('marker'),
+      { ...makeAckMessage('long-reply'), content: 'r'.repeat(1200) },
+    ]);
+    const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+    expect(rowIds(rows)).toContain('long-reply');
+    expect(rowIds(rows)).not.toContain('interim');
+  });
+
+  it('keeps the rescued report final when a headed plan precedes the marker', () => {
+    // The ack fold rescued the report as the turn's answer; the deliverable
+    // back-scan must stop at the marker instead of promoting the plan.
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      {
+        ...makeAssistantMessage('plan'),
+        content: '## Plan\n' + 'p'.repeat(1500),
+      },
+      { ...makeAssistantMessage('report'), content: 'r'.repeat(700) },
+      makeBackgroundTurnMarker('marker'),
+      makeAckMessage('ack'),
+    ]);
+    const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+    expect(rowIds(rows)).toContain('report');
+    expect(rowIds(rows)).not.toContain('plan');
+  });
+
+  it('keeps both ends of a series of shell replies without an earlier report', () => {
+    const taskCompleted = (id: string): Message => ({
+      id,
+      role: 'system',
+      variant: 'info',
+      source: 'background_task_completed',
+      content: 'Background shell finished',
+      data: { kind: 'shell', taskId: id, status: 'completed' },
+    });
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      makeBackgroundTurnMarker('marker-1'),
+      taskCompleted('tc-1'),
+      makeAckMessage('ack-1'),
+      makeBackgroundTurnMarker('marker-middle'),
+      makeAckMessage('middle'),
+      makeBackgroundTurnMarker('marker-2'),
+      taskCompleted('tc-2'),
+      makeAckMessage('ack-2'),
+    ]);
+    const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+    expect(rowIds(rows)).toContain('ack-2');
+    expect(rowIds(rows)).toContain('ack-1');
+    expect(rowIds(rows)).not.toContain('middle');
+  });
+
+  it('binds the turn footer to the tail segment of a completion-split answer', () => {
+    // The deliverable resolution re-points the answer to the first segment
+    // while the split walk keeps the tail visible; the footer and metrics
+    // must follow the end of the displayed range, not its start.
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      makeBackgroundTurnMarker('marker'),
+      makeMultiToolGroup('work'),
+      { ...makeAssistantMessage('head'), content: 'h'.repeat(1200) },
+      {
+        id: 'completed',
+        role: 'system',
+        variant: 'info',
+        source: 'background_task_completed',
+        content: 'Background shell finished',
+        data: { kind: 'shell', taskId: 'task', status: 'completed' },
+      },
+      makeAssistantMessage('tail'),
+    ]);
+    const rows = collapseItems(items);
+    const footed = rows.filter(
+      (item) =>
+        item.type === 'message' &&
+        item.message.role === 'assistant' &&
+        item.turnCollapse !== undefined,
+    );
+    expect(footed).toHaveLength(1);
+    expect(footed[0]!.message.id).toBe('tail');
+  });
 });
 
 describe('background completion markers', () => {
@@ -3196,6 +4092,10 @@ describe('background completion markers', () => {
       );
       expect(collapseOf(collapsed, 'u1')?.collapsed).toBe(true);
       expect(rowIds(collapsed)).not.toContain(markers[0]!.id);
+      // The untagged post-marker reply is the turn's deliverable; the
+      // pre-marker answer must stay hidden behind the fold.
+      expect(rowIds(collapsed)).toContain('summary');
+      expect(rowIds(collapsed)).not.toContain('other-answer');
     },
   );
 

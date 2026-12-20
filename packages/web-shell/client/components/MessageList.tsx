@@ -55,6 +55,13 @@ import {
 } from '../customization';
 import { useI18n } from '../i18n';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
+import {
+  BACKGROUND_NOTIFICATION_RESPONSE,
+  SUBSTANTIVE_REPLY_MIN_LENGTH as DELIVERABLE_MIN_LENGTH,
+  isShellCompletionAckRow,
+  shellAckRowFromMessage,
+  type ShellAckRow,
+} from '../utils/shellCompletionAck';
 import { formatDuration } from './messages/StatsMessage';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
@@ -613,20 +620,99 @@ function isFinalContentCandidate(
   );
 }
 
+function isBackgroundTurnMarker(item: DisplayItem): boolean {
+  return (
+    item.type === 'message' &&
+    item.message.role === 'system' &&
+    item.message.source === 'background_notification_turn_started'
+  );
+}
+
+/**
+ * The ack rule itself lives in utils/shellCompletionAck.ts so the /copy
+ * path applies the same classification. This wrapper projects the turn's
+ * display rows into the rule's row view: message rows keep their fields,
+ * parallel-agent groups count as execution work, and turn chrome
+ * (turn_outputs cards and turn_collapse rows) is transparent to the rule.
+ *
+ * A reply is folded away from the turn's final answer only on positive
+ * signals: it is the daemon-tagged reply to a background shell completion
+ * (or the raw result notification itself), the turn already produced a
+ * main answer before that specific marker, only thoughts, markers, daemon
+ * bookkeeping rows, and turn chrome sit between the marker and the reply,
+ * and nothing but thoughts, markers, task-completed bookkeeping, turn
+ * chrome, and a reply the rule itself folds follows it. A reply to a
+ * failed or cancelled task, an untagged reply, or one followed by work or
+ * user steering stays the turn's final answer.
+ */
+// Shared projections for non-message display rows: the rule reads only
+// isWorkStep (parallel-agent groups) and isTurnChrome (turn chrome) from
+// them, so three constants cover every non-message item type.
+const inertAckRow: ShellAckRow = {
+  role: 'inert',
+  hasContent: false,
+  contentLength: 0,
+  isWorkStep: false,
+  isAgentReply: false,
+  isCompletionRow: false,
+};
+const workAckRow: ShellAckRow = { ...inertAckRow, isWorkStep: true };
+const chromeAckRow: ShellAckRow = { ...inertAckRow, isTurnChrome: true };
+
+function isShellCompletionAckItem(
+  items: readonly DisplayItem[],
+  start: number,
+  end: number,
+  index: number,
+  purpose: 'primary' | 'collapse',
+): boolean {
+  const candidate = items[index]!;
+  if (
+    candidate.type !== 'message' ||
+    (candidate.message.role !== 'assistant' &&
+      candidate.message.role !== 'system') ||
+    (candidate.message.source !== BACKGROUND_NOTIFICATION_RESPONSE &&
+      candidate.message.source !== 'background_notification')
+  )
+    return false;
+  const rows: ShellAckRow[] = [];
+  for (let i = start + 1; i <= end; i++) {
+    const item = items[i]!;
+    rows.push(
+      item.type === 'message'
+        ? shellAckRowFromMessage(item.message)
+        : item.type === 'parallel_agents'
+          ? workAckRow
+          : item.type === 'turn_outputs' || item.type === 'turn_collapse'
+            ? chromeAckRow
+            : inertAckRow,
+    );
+  }
+  return isShellCompletionAckRow(
+    rows,
+    index - (start + 1),
+    -1,
+    rows.length - 1,
+    purpose,
+  );
+}
+
+/**
+ * Summary arrival and the visible tail include every reply. For a collapsed
+ * turn we can also retain an earlier tagged result without making that
+ * result the primary answer used by the footer, timeline or /copy.
+ */
 function findFinalAnswerIndex(
   items: readonly DisplayItem[],
   start: number,
   end: number,
   includeBackgroundNotifications = true,
+  shellReplies: 'primary' | 'collapse' | 'all' = 'primary',
 ): number {
   let hasLaterWork = false;
   for (let i = end; i > start; i--) {
     const item = items[i]!;
-    if (
-      item.type === 'message' &&
-      item.message.role === 'system' &&
-      item.message.source === 'background_notification_turn_started'
-    ) {
+    if (isBackgroundTurnMarker(item)) {
       hasLaterWork = false;
     } else if (isExecutionWorkStep(item)) {
       hasLaterWork = true;
@@ -634,10 +720,54 @@ function findFinalAnswerIndex(
       !hasLaterWork &&
       isFinalContentCandidate(item, includeBackgroundNotifications)
     ) {
+      if (
+        shellReplies !== 'all' &&
+        isShellCompletionAckItem(items, start, end, i, shellReplies)
+      ) {
+        continue;
+      }
       return i;
     }
   }
   return -1;
+}
+
+// Pick a primary report for turn actions and the timeline. A shorter
+// follow-up may still be a correction, so visibility is decided separately.
+function isDeliverableAnswer(item: DisplayItem): boolean {
+  if (item.type !== 'message' || item.message.role !== 'assistant') {
+    return false;
+  }
+  if (isAgentReply(item)) return false;
+  const content = item.message.content;
+  return (
+    typeof content === 'string' && content.length >= DELIVERABLE_MIN_LENGTH
+  );
+}
+
+function isDeliverableBackScanBoundary(item: DisplayItem): boolean {
+  return (
+    isExecutionWorkStep(item) ||
+    isBackgroundTurnMarker(item) ||
+    (item.type === 'message' &&
+      item.message.role === 'system' &&
+      item.message.source === 'mid_turn_message_injected')
+  );
+}
+
+function resolveDeliverableAnswerIdx(
+  items: readonly DisplayItem[],
+  start: number,
+  candidateIdx: number,
+): number {
+  if (candidateIdx < 0 || isDeliverableAnswer(items[candidateIdx]!)) {
+    return candidateIdx;
+  }
+  for (let i = candidateIdx - 1; i > start; i--) {
+    if (isDeliverableBackScanBoundary(items[i]!)) return candidateIdx;
+    if (isDeliverableAnswer(items[i]!)) return i;
+  }
+  return candidateIdx;
 }
 
 function collectFinalAssistantTurnIds(
@@ -680,7 +810,13 @@ function collectFinalAssistantTurnIds(
       continue;
     }
     const turnHead = items[start];
-    const answerIdx = findFinalAnswerIndex(items, start, end, false);
+    // The same resolution the collapsed view applies: the footer, the
+    // actions and the feedback bind to the row the turn actually shows.
+    const answerIdx = resolveDeliverableAnswerIdx(
+      items,
+      start,
+      findFinalAnswerIndex(items, start, end, false),
+    );
     if (answerIdx < 0) continue;
     const item = items[answerIdx];
     if (
@@ -1112,11 +1248,12 @@ export function getSessionTimelineEntries(
   const pushTurn = () => {
     if (!turnStart) return;
     const timelineItems = groupParallelAgents(turnItems);
-    const finalAssistantIndex = findFinalAnswerIndex(
+    // The same resolution the collapsed view applies: the timeline labels
+    // the turn with the row the turn actually shows.
+    const finalAssistantIndex = resolveDeliverableAnswerIdx(
       timelineItems,
       -1,
-      timelineItems.length - 1,
-      false,
+      findFinalAnswerIndex(timelineItems, -1, timelineItems.length - 1, false),
     );
     const finalAssistantItem =
       finalAssistantIndex >= 0 ? timelineItems[finalAssistantIndex] : null;
@@ -1887,9 +2024,12 @@ function turnAwaitsBackgroundSummary(
       return false;
     }
   }
+  // The gate counts the tagged ack as the landed summary, so the ack fold
+  // must not hide it here or a completed shell turn would never collapse.
   return (
     waitForOrderedNarration &&
-    findFinalAnswerIndex(items, start, end, false) < state.lastNotificationIndex
+    findFinalAnswerIndex(items, start, end, false, 'all') <
+      state.lastNotificationIndex
   );
 }
 
@@ -1971,8 +2111,46 @@ export function applyTurnCollapse(
       pendingApprovalCallId,
     );
 
-    const answerIdx = findFinalAnswerIndex(items, start, end);
-    const answerStartIdx = findAnswerStartIndex(items, start, answerIdx);
+    const rawAnswerIdx = findFinalAnswerIndex(items, start, end);
+    // The ack rule can rescue a sub-floor report: the unskipped walk lands
+    // past the candidate exactly when the ack skip moved it, and the
+    // deliverable back-scan must not run — it would demote the rescued
+    // report to any earlier long row.
+    const answerIdx =
+      rawAnswerIdx >= 0 &&
+      findFinalAnswerIndex(items, start, end, true, 'all') > rawAnswerIdx
+        ? rawAnswerIdx
+        : resolveDeliverableAnswerIdx(items, start, rawAnswerIdx);
+    const splitStart = findAnswerStartIndex(items, start, rawAnswerIdx);
+    const answerStartIdx = Math.min(answerIdx, splitStart);
+    const answerEndIdx = splitStart < rawAnswerIdx ? rawAnswerIdx : answerIdx;
+
+    // The final run can contain a correction even when the shell completion
+    // classifier picked an earlier report. Preserve it in addition to that
+    // report, without extending the range over intermediate steps.
+    // A trailing tool or notification does not erase the last text, but
+    // neither should it make that text the target of turn actions.
+    let tailEnd = -1;
+    let tailStart = -1;
+    if (!isActiveTurn) {
+      for (let i = end; i > start; i--) {
+        if (isFinalContentCandidate(items[i]!, false)) {
+          if (tailEnd < 0) tailEnd = i;
+          tailStart = i;
+        } else if (tailEnd >= 0) {
+          break;
+        }
+      }
+    }
+    const tail = items[tailEnd];
+    const firstShellReply =
+      tailEnd === answerIdx &&
+      tail?.type === 'message' &&
+      tail.message.role === 'assistant' &&
+      tail.message.source === BACKGROUND_NOTIFICATION_RESPONSE
+        ? findFinalAnswerIndex(items, start, end, false, 'collapse')
+        : -1;
+
     const exchangeAnswers: Array<[number, number]> = [];
     const keepExchangeAnswer = (from: number, to: number) => {
       const idx = findFinalAnswerIndex(items, from, to);
@@ -2003,7 +2181,9 @@ export function applyTurnCollapse(
       exchangeFromSession = nextFromSession;
     }
     const isAnswerAt = (i: number) =>
-      (i >= answerStartIdx && i <= answerIdx) ||
+      (i >= answerStartIdx && i <= answerEndIdx) ||
+      (i >= tailStart && i <= tailEnd) ||
+      i === firstShellReply ||
       exchangeAnswers.some(([from, to]) => i >= from && i <= to);
     let hiddenCount = 0;
     let terminalTs: number | undefined;
@@ -2171,9 +2351,11 @@ export function applyTurnCollapse(
     if (!collapsed) {
       for (let i = start + 1; i <= end; i++) {
         const item = items[i]!;
-        // Attach turnCollapse to final answer for metrics display
+        // Attach turnCollapse to the tail of the displayed answer for
+        // metrics display: with a completion-split answer the range runs
+        // to the raw segment, and the footer must follow its end.
         if (
-          i === answerIdx &&
+          i === answerEndIdx &&
           item.type === 'message' &&
           item.message.role === 'assistant'
         ) {
@@ -2194,9 +2376,9 @@ export function applyTurnCollapse(
     // virtualizer entries instead of one oversized turn wrapper.
     for (let i = start + 1; i <= end; i++) {
       const item = items[i];
-      if (i === answerIdx && isActiveTurn) continue;
+      if (i === answerEndIdx && isActiveTurn) continue;
       if (
-        i === answerIdx &&
+        i === answerEndIdx &&
         item.type === 'message' &&
         item.message.role === 'assistant'
       ) {
