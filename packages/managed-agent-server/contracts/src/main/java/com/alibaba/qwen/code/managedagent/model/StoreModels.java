@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class StoreModels {
     private StoreModels() {
@@ -399,6 +400,26 @@ public final class StoreModels {
 
     public record MessagePage(List<ItemRecord> items, List<EventRecord> events,
             boolean hasMore, String nextCursor, long coveredSequence, long throughSequence) {}
+
+    public record UnprojectedTail(boolean truncated, Set<String> eventTypes,
+            Set<String> turnIds) {
+        public static final UnprojectedTail EMPTY =
+                new UnprojectedTail(false, Set.of(), Set.of());
+
+        public UnprojectedTail {
+            eventTypes = eventTypes == null ? Set.of() : Set.copyOf(eventTypes);
+            turnIds = turnIds == null ? Set.of() : Set.copyOf(turnIds);
+        }
+    }
+
+    public record MessageHandoffPage(List<ItemRecord> items, boolean hasMore,
+            String nextCursor, long coveredSequence, long throughSequence,
+            long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail) {
+        public MessageHandoffPage {
+            items = items == null ? List.of() : List.copyOf(items);
+            unprojectedTail = unprojectedTail == null ? UnprojectedTail.EMPTY : unprojectedTail;
+        }
+    }
 
     public record MaterializationTarget(String tenantId, String sessionId) {
     }

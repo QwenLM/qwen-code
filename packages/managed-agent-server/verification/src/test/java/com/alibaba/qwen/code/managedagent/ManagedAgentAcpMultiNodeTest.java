@@ -5,7 +5,6 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicContentPart;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
@@ -14,10 +13,12 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChange
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.UnprojectedTail;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService.PublicItemHandoffPage;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -227,8 +228,9 @@ class ManagedAgentAcpMultiNodeTest {
         PublicItem history = new PublicItem("item-1", "item", SESSION, TURN_1, "message", "user", 1, "completed",
                 List.of(new PublicContentPart("part", "input_text", "Cross-node history", 1, 1)),
                 Map.of(), 1, 1, 1, 1);
-        when(sharedSessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(history), false, null, 2));
+        when(sharedSessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(new PublicItemHandoffPage(List.of(history), false, null, 2L, 2L, 2L,
+                        null, UnprojectedTail.EMPTY));
         PublicTurn activeTurn = mock(PublicTurn.class);
         when(activeTurn.turnId()).thenReturn(TURN_2);
         when(activeTurn.status()).thenAnswer(ignored -> turn2Status.get());

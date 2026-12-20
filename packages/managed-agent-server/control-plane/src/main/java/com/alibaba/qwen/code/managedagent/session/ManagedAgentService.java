@@ -63,6 +63,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.UnprojectedTail;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
@@ -1591,6 +1592,15 @@ public class ManagedAgentService implements UserMessagePolicy {
                 page.nextCursor(), page.throughSequence());
     }
 
+    public PublicItemHandoffPage listPublicItemsForHandoff(String tenantId, String actorId,
+            String sessionId, String cursor, int requestedLimit) {
+        requireReadableSession(tenantId, actorId, sessionId);
+        var page = store.findMessageHandoffPage(tenantId, sessionId, cursor, limit(requestedLimit));
+        return new PublicItemHandoffPage(page.items().stream().map(this::publicItem).toList(),
+                page.hasMore(), page.nextCursor(), page.coveredSequence(), page.throughSequence(),
+                page.lastSequence(), page.activeTurnId(), page.unprojectedTail());
+    }
+
     public WebShellExportPage exportPage(String tenantId, String actorId,
             String sessionId, String cursor, int requestedLimit) {
         return messageExportPage(tenantId, actorId, sessionId, cursor, requestedLimit, false);
@@ -2653,5 +2663,14 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     public record SessionMutationResult<T>(T body, boolean replayed) {
+    }
+
+    public record PublicItemHandoffPage(List<PublicItem> data, boolean hasMore,
+            String nextCursor, long coveredSequence, long throughSequence,
+            long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail) {
+        public PublicItemHandoffPage {
+            data = data == null ? List.of() : List.copyOf(data);
+            unprojectedTail = unprojectedTail == null ? UnprojectedTail.EMPTY : unprojectedTail;
+        }
     }
 }

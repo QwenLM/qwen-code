@@ -47,6 +47,9 @@ public interface EventProjectionStore {
     StoreModels.MessagePage findMessagePage(String tenantId, String sessionId,
             String cursor, int limit, boolean backward, long afterSequence);
 
+    StoreModels.MessageHandoffPage findMessageHandoffPage(String tenantId, String sessionId,
+            String cursor, int limit);
+
     /** The message projection coverage of each Session, in one read. */
     Map<String, Long> findMessageCoveredSequences(String tenantId,
             List<String> sessionIds);
