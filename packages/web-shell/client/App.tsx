@@ -15446,7 +15446,7 @@ export function App({
       setGitDialog({
         workspaceCwd,
         gitCwd:
-          workspaceCwd === activeWorkspaceCwd
+          connection.sessionId && workspaceCwd === connection.workspaceCwd
             ? sessionWorktree?.path
             : undefined,
         view: 'prs',
@@ -15456,7 +15456,8 @@ export function App({
       return true;
     },
     [
-      activeWorkspaceCwd,
+      connection.sessionId,
+      connection.workspaceCwd,
       gitDiffWorkspaceCwd,
       gitHubPrsSupported,
       sessionWorktree?.path,

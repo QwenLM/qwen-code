@@ -10,6 +10,7 @@ import { act } from 'react';
 import type { DaemonGitHubPullRequest } from '@qwen-code/sdk/daemon';
 import {
   mockConnection,
+  mockSessionActions,
   mockWorkspace,
   renderApp,
   flush,
@@ -365,5 +366,86 @@ describe('App PR console workspace session scope', () => {
     );
     expect(diffContent?.getAttribute('data-git-cwd')).toBe(worktreePath);
     expect(diffContent?.getAttribute('data-git-session-id')).toBe('session-a');
+  });
+
+  it('does not carry a connected worktree gitCwd into a pending workspace selection', async () => {
+    const worktreePath = '/workspace-a/.qwen/worktrees/feat-a';
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/workspace-a',
+      worktree: { slug: 'feat-a', path: worktreePath, branch: 'feat-a' },
+    });
+    mockSessionActions.clearSession.mockImplementation(
+      () => new Promise(() => {}),
+    );
+    const apis = configureTwoWorkspaces({
+      '/workspace-b': [
+        pr({
+          number: 400,
+          url: 'https://github.com/QwenLM/qwen-code/pull/400',
+          headRefName: 'feat/b',
+        }),
+      ],
+    });
+
+    renderApp();
+    await flush();
+    await flush();
+    await vi.waitFor(() => {
+      expect(testState.latestChatEditorProps?.gitCwd).toBe(worktreePath);
+    });
+
+    act(() => {
+      testState.latestChatEditorProps?.onSelectWorkspace?.('/workspace-b');
+    });
+    await flush();
+
+    act(() => {
+      expect(
+        testState.openPrConsole!({
+          number: 400,
+          url: 'https://github.com/QwenLM/qwen-code/pull/400',
+          workspaceCwd: '/workspace-b',
+        }),
+      ).toBe(true);
+    });
+    await flush();
+    await flush();
+
+    await vi.waitFor(() => {
+      expect(
+        document.body.querySelector('[data-testid="pr-detail-back"]'),
+      ).not.toBeNull();
+    });
+
+    const apiB = apis.get('/workspace-b')!;
+    const decisionCalls =
+      mockWorkspace.client.workspaceJsonRequest.mock.calls.filter(
+        (call) =>
+          typeof call[1] === 'string' &&
+          call[1].includes('/github/prs/400/decision'),
+      );
+    expect(decisionCalls.length).toBeGreaterThan(0);
+    for (const call of decisionCalls) {
+      expect(call[0]).toBe(encodeURIComponent('/workspace-b'));
+      expect(call[1]).not.toContain('cwd=');
+      expect(call[1]).not.toContain('sessionId=');
+    }
+    expect(apiB.workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
+      400,
+      undefined,
+      undefined,
+      'QwenLM/qwen-code',
+    );
+
+    act(() => {
+      document.getElementById('git-dialog-tab-diff')!.click();
+    });
+    await flush();
+
+    const diffContent = document.querySelector(
+      '[data-testid="git-diff-content"]',
+    );
+    expect(diffContent?.getAttribute('data-git-cwd')).toBe('');
+    expect(diffContent?.getAttribute('data-git-session-id')).toBe('');
   });
 });
