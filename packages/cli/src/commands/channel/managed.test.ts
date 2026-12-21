@@ -8,7 +8,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   loadChannelsConfig: vi.fn(() => ({})),
+  loadChannelsFromExtensions: vi.fn(async () => 0),
   parseConfiguredChannels: vi.fn(),
+  getPlugin: vi.fn(async (): Promise<unknown> => undefined),
   loadSettings: vi.fn(() => ({
     merged: { proxy: 'http://proxy.internal:8080' },
   })),
@@ -18,11 +20,25 @@ const mocks = vi.hoisted(() => ({
   feishuConnect: vi.fn(async () => undefined),
   feishuDisconnect: vi.fn(async () => undefined),
   createManagedFeishuDeps: vi.fn(() => ({})),
+  qqConnect: vi.fn(async () => undefined),
+  qqDisconnect: vi.fn(async () => undefined),
+  createManagedQqDeps: vi.fn(() => ({})),
+  qqSettings: vi.fn(() => ({
+    appId: '102000001',
+    appSecret: 'qq-secret-1',
+    sandbox: false,
+    pollInterval: 2000,
+  })),
+  managedQqAdapterCtor: vi.fn(),
 }));
 
 vi.mock('./runtime.js', () => ({
   loadChannelsConfig: mocks.loadChannelsConfig,
+  loadChannelsFromExtensions: mocks.loadChannelsFromExtensions,
   parseConfiguredChannels: mocks.parseConfiguredChannels,
+}));
+vi.mock('./channel-registry.js', () => ({
+  getPlugin: mocks.getPlugin,
 }));
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.loadSettings,
@@ -53,6 +69,15 @@ vi.mock('@qwen-code/channel-feishu', () => ({
     clientSecret: 'sec_a',
     pollInterval: 2000,
   })),
+}));
+vi.mock('@qwen-code/channel-qqbot', () => ({
+  ManagedQqAdapter: mocks.managedQqAdapterCtor.mockImplementation(() => ({
+    connect: mocks.qqConnect,
+    disconnect: mocks.qqDisconnect,
+    generation: 1,
+  })),
+  createManagedQqDeps: mocks.createManagedQqDeps,
+  qqSettings: mocks.qqSettings,
 }));
 
 import { managedChannelCommand } from './managed.js';
@@ -120,12 +145,111 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     expect(mocks.feishuDisconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('dispatches qq channels with pre-resolved settings passed once to deps and adapter', async () => {
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      {
+        name: 'qq-main',
+        config: {
+          type: 'qq',
+          appID: '102000001',
+          appSecret: 'qq-secret-1',
+          cwd: '/workspace',
+        },
+      },
+    ]);
+    const running = handler(argv('qq-main'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+    expect(mocks.qqSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.qqSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'qq', appID: '102000001' }),
+      'qq-main',
+    );
+    const resolved = mocks.qqSettings.mock.results[0]?.value;
+    expect(mocks.createManagedQqDeps).toHaveBeenCalledWith({
+      settings: resolved,
+    });
+    expect(mocks.managedQqAdapterCtor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'qq-main',
+        cwd: '/workspace',
+        settings: resolved,
+      }),
+    );
+    expect(mocks.qqConnect).toHaveBeenCalledTimes(1);
+    expect(mocks.qqDisconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects channel types that are not enabled on the managed path', async () => {
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
       { name: 'tg', config: { type: 'telegram', cwd: '/workspace' } },
     ]);
     await expect(handler(argv('tg'))).rejects.toThrow(
-      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu/,
+      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, qq/,
+    );
+  });
+
+  it('dispatches extension plugin channels through createManagedAdapter', async () => {
+    const extensionConnect = vi.fn(async () => undefined);
+    const extensionDisconnect = vi.fn(async () => undefined);
+    const createManagedAdapter = vi.fn(async () => ({
+      connect: extensionConnect,
+      disconnect: extensionDisconnect,
+      generation: 1,
+    }));
+    mocks.getPlugin.mockResolvedValueOnce({
+      channelType: 'demo-ext',
+      displayName: 'Demo Extension',
+      createManagedAdapter,
+    });
+    const parsed = {
+      name: 'ext-bot',
+      config: {
+        type: 'demo-ext',
+        cwd: '/workspace',
+        repos: ['team/repo'],
+      },
+      rawConfig: { type: 'demo-ext', repos: ['team/repo'] },
+    };
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([parsed]);
+
+    const running = handler(argv('ext-bot'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+
+    expect(mocks.loadChannelsFromExtensions).toHaveBeenCalledWith('/workspace');
+    expect(mocks.getPlugin).toHaveBeenCalledWith('demo-ext');
+    expect(mocks.loadSettings).toHaveBeenCalledWith('/workspace');
+    expect(mocks.resolveProxyUrl).toHaveBeenCalledWith(
+      undefined,
+      'http://proxy.internal:8080',
+    );
+    expect(createManagedAdapter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'ext-bot',
+        cwd: '/workspace',
+        config: parsed.config,
+        rawConfig: parsed.rawConfig,
+        proxy: 'http://proxy.internal:8080',
+        controlPlane: expect.anything(),
+      }),
+    );
+    expect(extensionConnect).toHaveBeenCalledTimes(1);
+    expect(extensionDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects extension plugins that do not provide a managed adapter', async () => {
+    mocks.getPlugin.mockResolvedValueOnce({
+      channelType: 'demo-ext',
+      displayName: 'Demo Extension',
+    });
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      { name: 'ext-bot', config: { type: 'demo-ext', cwd: '/workspace' } },
+    ]);
+    await expect(handler(argv('ext-bot'))).rejects.toThrow(
+      /not enabled on the managed path/,
     );
   });
 });
