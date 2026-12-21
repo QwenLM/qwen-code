@@ -1,0 +1,470 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { executeSshBootstrap } from '../managed-runtime-bootstrap.js';
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  }).trim();
+}
+
+async function setupRegisteredRepo(prefix: string) {
+  const base = await makeTempDir(prefix);
+  const stateDir = path.join(base, 'state');
+  const rootsDir = path.join(base, 'work');
+  const repoDir = path.join(rootsDir, 'repo');
+  await fs.mkdir(stateDir, { recursive: true });
+  await fs.mkdir(repoDir, { recursive: true });
+  git(repoDir, ['init', '-b', 'main']);
+  await fs.mkdir(path.join(repoDir, 'sub'), { recursive: true });
+  await fs.writeFile(path.join(repoDir, 'README.md'), 'hello\n', 'utf8');
+  await fs.writeFile(path.join(repoDir, '.gitignore'), 'ignored.log\n', 'utf8');
+  await fs.writeFile(path.join(repoDir, 'sub', 'file.txt'), 'sub\n', 'utf8');
+  git(repoDir, ['add', 'README.md', '.gitignore', 'sub/file.txt']);
+  git(repoDir, ['commit', '-m', 'initial']);
+  const headCommit = git(repoDir, ['rev-parse', 'HEAD']);
+
+  const probed = await executeSshBootstrap({
+    protocolVersion: 1,
+    operation: 'probe',
+    nodeId: 'build-01',
+    stateDirectory: stateDir,
+    root: repoDir,
+    allowedRoots: [rootsDir],
+    cwdRelative: '.',
+  });
+  const identity = probed['identity'] as Record<string, unknown>;
+  const marker = {
+    version: 2,
+    tenantId: 'tenant-1',
+    storageId: 'st-1',
+    registrationId: randomUUID(),
+    ...identity,
+  };
+  await executeSshBootstrap({
+    protocolVersion: 1,
+    operation: 'register-storage',
+    nodeId: 'build-01',
+    stateDirectory: stateDir,
+    root: repoDir,
+    allowedRoots: [rootsDir],
+    identity,
+    marker,
+  });
+  const baseRequest = {
+    protocolVersion: 1,
+    nodeId: 'build-01',
+    stateDirectory: stateDir,
+    root: repoDir,
+    allowedRoots: [rootsDir],
+    identity,
+    marker,
+  };
+  return { base, stateDir, rootsDir, repoDir, headCommit, baseRequest };
+}
+
+describe('managed-ssh-worktree', () => {
+  it('supports concurrent isolated SSH worktrees, sessionFileScope, cleanup blockers, and branch-preserving cleanup', async () => {
+    const { repoDir, headCommit, baseRequest } =
+      await setupRegisteredRepo('qwen-ssh-wt-');
+
+    // Current branch and source resolution
+    const cur = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-current-branch',
+      cwdRelative: '.',
+    });
+    expect(cur['branch']).toBe('main');
+
+    const source = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-source',
+      cwdRelative: '.',
+    });
+    expect(source['repositoryRelative']).toBe('.');
+    expect(source['offset']).toBe('.');
+    expect(source['commit']).toBe(headCommit);
+    expect(source['branches']).toContain('main');
+
+    // Private .qwen-managed-worktrees path is rejected as worktree source.
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-source',
+        cwdRelative: '.qwen-managed-worktrees/wt_nested',
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_source_private' });
+
+    // Prepare 3 concurrent isolated worktrees.
+    const plans = [1, 2, 3].map((i) => ({
+      worktreeId: `wt_parallel_000${i}`,
+      worktreeRoot: `.qwen-managed-worktrees/wt_parallel_000${i}`,
+      cwdRelative: `.qwen-managed-worktrees/wt_parallel_000${i}`,
+      repositoryRelative: source['repositoryRelative'],
+      sourceOffset: source['offset'],
+      commonDirectory: source['commonDirectory'],
+      commonIdentity: source['commonIdentity'],
+      baseCommit: headCommit,
+      branch: `worktree-managed-wt_parallel_000${i}`,
+    }));
+    const prepared = await Promise.all(
+      plans.map((plan) =>
+        executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-prepare',
+          plan,
+        }),
+      ),
+    );
+    expect(prepared).toHaveLength(3);
+
+    // Independent writes do not bleed across worktrees.
+    const targets = prepared.map(
+      (res) =>
+        res['target'] as {
+          canonicalPath: string;
+          device: string;
+          inode: string;
+        },
+    );
+    await fs.writeFile(
+      path.join(targets[0]!.canonicalPath, 'README.md'),
+      'edited-in-1\n',
+      'utf8',
+    );
+    expect(
+      await fs.readFile(
+        path.join(targets[1]!.canonicalPath, 'README.md'),
+        'utf8',
+      ),
+    ).toBe('hello\n');
+    expect(await fs.readFile(path.join(repoDir, 'README.md'), 'utf8')).toBe(
+      'hello\n',
+    );
+
+    // SSH probe with sessionFileScope reads inside worktree-1 and blocks escaping or mismatched identity.
+    const validScope = {
+      sessionId: 'sess-1',
+      contextDigest: `sha256:${'a'.repeat(64)}`,
+      worktreeId: plans[0]!.worktreeId,
+      worktreeRevision: 1,
+      cwdRelative: plans[0]!.cwdRelative,
+      worktreeRootIdentity: {
+        device: targets[0]!.device,
+        inode: targets[0]!.inode,
+      },
+    };
+    const fileRead = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'probe',
+      cwdRelative: plans[0]!.cwdRelative,
+      sessionFileScope: validScope,
+      files: { protocolVersion: 1, operation: 'read', path: 'README.md' },
+    });
+    expect((fileRead['files'] as { text: string }).text).toBe('edited-in-1\n');
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'probe',
+        cwdRelative: plans[0]!.cwdRelative,
+        sessionFileScope: validScope,
+        files: { protocolVersion: 1, operation: 'read', path: '../README.md' },
+      }),
+    ).rejects.toThrow();
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'probe',
+        cwdRelative: plans[0]!.cwdRelative,
+        sessionFileScope: {
+          ...validScope,
+          worktreeRootIdentity: {
+            device: targets[0]!.device,
+            inode: `${targets[0]!.inode}999`,
+          },
+        },
+        files: { protocolVersion: 1, operation: 'read', path: 'README.md' },
+      }),
+    ).rejects.toThrow();
+
+    // Tracked dirty change blocks cleanup.
+    const dirtyRes = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup-blocker',
+      plan: plans[0],
+      savedIdentity: prepared[0],
+    });
+    expect(dirtyRes['blocker']).toBe('worktree_dirty');
+    git(targets[0]!.canonicalPath, ['checkout', '--', 'README.md']);
+
+    // Ignored file also blocks cleanup (--ignored=matching).
+    await fs.writeFile(
+      path.join(targets[0]!.canonicalPath, 'ignored.log'),
+      'secret\n',
+      'utf8',
+    );
+    const ignoredRes = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup-blocker',
+      plan: plans[0],
+      savedIdentity: prepared[0],
+    });
+    expect(ignoredRes['blocker']).toBe('worktree_dirty');
+    await fs.rm(path.join(targets[0]!.canonicalPath, 'ignored.log'));
+
+    // Assume-unchanged / skip-worktree index flags block cleanup.
+    git(targets[0]!.canonicalPath, [
+      'update-index',
+      '--skip-worktree',
+      'README.md',
+    ]);
+    const indexFlagRes = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup-blocker',
+      plan: plans[0],
+      savedIdentity: prepared[0],
+    });
+    expect(indexFlagRes['blocker']).toBe('worktree_index_flags');
+    git(targets[0]!.canonicalPath, [
+      'update-index',
+      '--no-skip-worktree',
+      'README.md',
+    ]);
+
+    // Git busy lock sentinel blocks cleanup.
+    const gitdir0 = prepared[0]!['gitdir'] as string;
+    const lockFile = path.join(gitdir0, 'index.lock');
+    await fs.writeFile(lockFile, 'lock', 'utf8');
+    const busyRes = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup-blocker',
+      plan: plans[0],
+      savedIdentity: prepared[0],
+    });
+    expect(busyRes['blocker']).toBe('worktree_git_busy');
+    await fs.rm(lockFile);
+
+    // Nested .git directory blocks cleanup.
+    const nestedGit = path.join(targets[0]!.canonicalPath, 'nested', '.git');
+    await fs.mkdir(nestedGit, { recursive: true });
+    const nestedRes = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup-blocker',
+      plan: plans[0],
+      savedIdentity: prepared[0],
+    });
+    expect(nestedRes['blocker']).toBe('worktree_nested_repository');
+    await fs.rm(path.join(targets[0]!.canonicalPath, 'nested'), {
+      recursive: true,
+      force: true,
+    });
+
+    // Detached unretained commit blocks cleanup; committing on the worktree branch is retained and cleanable.
+    git(targets[0]!.canonicalPath, ['checkout', '--detach']);
+    await fs.writeFile(
+      path.join(targets[0]!.canonicalPath, 'README.md'),
+      'detached-work\n',
+      'utf8',
+    );
+    git(targets[0]!.canonicalPath, ['commit', '-am', 'detached']);
+    const unretainedRes = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup-blocker',
+      plan: plans[0],
+      savedIdentity: prepared[0],
+    });
+    expect(unretainedRes['blocker']).toBe('worktree_unretained_commit');
+
+    // Attach work to the managed branch: checkout is clean and retained, cleanup removes checkout and keeps branch.
+    git(targets[0]!.canonicalPath, ['checkout', '-B', plans[0]!.branch]);
+    const cleaned = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup',
+      plan: plans[0],
+      savedIdentity: prepared[0],
+    });
+    expect(cleaned['removed']).toBe(true);
+    const branchAfterCleanup = git(repoDir, [
+      'for-each-ref',
+      '--format=%(refname:short)',
+      `refs/heads/${plans[0]!.branch}`,
+    ]);
+    expect(branchAfterCleanup).toBe(plans[0]!.branch);
+
+    // Trying to prepare again with the same preserved branch fails with worktree_branch_conflict.
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-prepare',
+        plan: plans[0],
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_branch_conflict' });
+  });
+
+  it('validates raw baseRef bytes, rejects revision expressions, and preserves non-breaking spaces in branch names', async () => {
+    const { repoDir, baseRequest } = await setupRegisteredRepo('qwen-ssh-ref-');
+    const nbspBranch = 'release\u00a0';
+    git(repoDir, ['checkout', '-b', nbspBranch]);
+    await fs.writeFile(path.join(repoDir, 'README.md'), 'nbsp\n', 'utf8');
+    git(repoDir, ['commit', '-am', 'nbsp commit']);
+    const nbspCommit = git(repoDir, ['rev-parse', 'HEAD']);
+
+    const cur = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-current-branch',
+      cwdRelative: '.',
+    });
+    expect(cur['branch']).toBe(nbspBranch);
+
+    const sourceNbsp = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-source',
+      cwdRelative: '.',
+      baseRef: nbspBranch,
+    });
+    expect(sourceNbsp['commit']).toBe(nbspCommit);
+    expect(sourceNbsp['branches']).toContain(nbspBranch);
+
+    for (const invalidRef of [
+      'main\n',
+      '-main',
+      'main..HEAD',
+      'HEAD~1',
+      'HEAD^',
+    ]) {
+      await expect(
+        executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-source',
+          cwdRelative: '.',
+          baseRef: invalidRef,
+        }),
+      ).rejects.toMatchObject({ code: 'worktree_invalid_ref' });
+    }
+
+    // Missing subdirectory at older commit fails with worktree_directory_missing.
+    git(repoDir, ['checkout', 'main']);
+    const mainCommit = git(repoDir, ['rev-parse', 'HEAD']);
+    await fs.mkdir(path.join(repoDir, 'later-dir'), { recursive: true });
+    await fs.writeFile(path.join(repoDir, 'later-dir', 'a.txt'), 'a\n', 'utf8');
+    git(repoDir, ['add', 'later-dir/a.txt']);
+    git(repoDir, ['commit', '-m', 'add later-dir']);
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-source',
+        cwdRelative: 'later-dir',
+        baseRef: mainCommit,
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_directory_missing' });
+  });
+
+  it('streams large git indexes (>4 MiB ls-files output) without maxBuffer overflow', async () => {
+    const { repoDir, baseRequest } = await setupRegisteredRepo('qwen-ssh-big-');
+    const dirName =
+      'very-long-directory-segment-for-streaming-index-verification-1234567890';
+    const count = 12_002;
+    const bulkDir = path.join(repoDir, dirName);
+    await fs.mkdir(bulkDir, { recursive: true });
+    const blobSha = git(repoDir, ['hash-object', '-w', '--stdin']);
+    const entries: string[] = [];
+    for (let i = 0; i < count; i++) {
+      entries.push(
+        `100644 ${blobSha}\t${dirName}/file-${String(i).padStart(5, '0')}.txt`,
+      );
+    }
+    execFileSync('git', ['update-index', '--index-info'], {
+      cwd: repoDir,
+      input: entries.join('\n') + '\n',
+      maxBuffer: 16 * 1024 * 1024,
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+      },
+    });
+    git(repoDir, ['checkout', '--', dirName]);
+    git(repoDir, ['commit', '-m', 'large index']);
+    const headCommit = git(repoDir, ['rev-parse', 'HEAD']);
+
+    const source = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-source',
+      cwdRelative: '.',
+    });
+    const plan = {
+      worktreeId: 'wt_large_index_1',
+      worktreeRoot: '.qwen-managed-worktrees/wt_large_index_1',
+      cwdRelative: '.qwen-managed-worktrees/wt_large_index_1',
+      repositoryRelative: source['repositoryRelative'],
+      sourceOffset: source['offset'],
+      commonDirectory: source['commonDirectory'],
+      commonIdentity: source['commonIdentity'],
+      baseCommit: headCommit,
+      branch: 'worktree-managed-wt_large_index_1',
+    };
+    const prepared = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-prepare',
+      plan,
+    });
+    const cleanBlocker = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup-blocker',
+      plan,
+      savedIdentity: prepared,
+    });
+    expect(cleanBlocker['blocker']).toBeNull();
+
+    const targetPath = (prepared['target'] as { canonicalPath: string })
+      .canonicalPath;
+    git(targetPath, [
+      'update-index',
+      '--skip-worktree',
+      `${dirName}/file-${String(count - 1).padStart(5, '0')}.txt`,
+    ]);
+    const tailFlagBlocker = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup-blocker',
+      plan,
+      savedIdentity: prepared,
+    });
+    expect(tailFlagBlocker['blocker']).toBe('worktree_index_flags');
+  }, 60_000);
+});

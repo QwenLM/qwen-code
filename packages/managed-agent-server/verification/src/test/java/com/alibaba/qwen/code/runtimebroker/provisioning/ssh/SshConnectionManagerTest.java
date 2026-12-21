@@ -658,6 +658,25 @@ class SshConnectionManagerTest {
         }
     }
 
+    @Test
+    void propagatesWorktreeErrorCodesFromBootstrap() throws Exception {
+        URI endpoint = URI.create("http://127.0.0.1:8080");
+        try (var manager = manager(endpoint, (command, input, timeout) -> {
+            if (input.length == 0) {
+                return success();
+            }
+            return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of(
+                    "protocolVersion", 1,
+                    "ok", false,
+                    "error", Map.of("code", "worktree_index_flags", "retryable", false))));
+        })) {
+            RuntimeBrokerException error = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, Map.of("operation", "worktree-cleanup")));
+            assertEquals(409, error.getStatusCode());
+            assertEquals("worktree_index_flags", error.getCode());
+        }
+    }
+
     private static HostCommandRunner.Result success() {
         return new HostCommandRunner.Result(0, new byte[0]);
     }

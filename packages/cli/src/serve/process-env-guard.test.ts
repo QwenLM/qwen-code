@@ -458,6 +458,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/managed/ssh-worktree.ts',
+    {
+      reason:
+        'Remote SSH worktree git subprocesses inherit the remote node deployment environment with GIT_TERMINAL_PROMPT=0 and LC_ALL=C so git runs non-interactively using the host PATH and locale.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-runtime-ssh-worker.ts',
     {
       reason:
