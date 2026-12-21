@@ -76,8 +76,8 @@ function getExitCode(err: unknown): number | undefined {
 // Strip ANSI/OSC/CSI sequences, bare C0/C1 control bytes, and Unicode bidi
 // override/isolate characters so untrusted child stderr never injects terminal
 // control sequences into debug logs or downstream UI diagnostics.
-// eslint-disable-next-line no-control-regex
 const ANSI_OSC_AND_CSI_RE =
+  // eslint-disable-next-line no-control-regex
   /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f]/g;
