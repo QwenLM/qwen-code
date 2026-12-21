@@ -498,6 +498,36 @@ describe('createMemoryScopedAgentConfig', () => {
       );
     });
 
+    // `auto-edit`, an interactive session and every other mode: no one-shot
+    // deny covers the tool, so the allowlist does not reach the scope's
+    // tools there, as on `main`.
+    it('keeps a writer no one-shot deny covers, allowlist or not', async () => {
+      const base = {
+        ...basePm(false, [], 'default'),
+        isToolDisabledByCoreToolsAllowList: vi.fn().mockReturnValue(true),
+      };
+      const pm = scopedPm(undefined, base);
+      await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'allow');
+      await expect(pm.isToolEnabled(WRITE_FILE)).resolves.toBe(true);
+      await expect(pm.getToolRegistrationStatus(WRITE_FILE)).resolves.toBe(
+        'registered',
+      );
+    });
+
+    it('keeps a reader the allowlist leaves out under the one-shot deny', async () => {
+      const base = {
+        ...basePm(false, [hostDeny(WRITE_FILE)]),
+        isToolDisabledByCoreToolsAllowList: vi.fn().mockReturnValue(true),
+      };
+      // The reader has to be one of the scope's own tools for this to say
+      // anything.
+      const pm = scopedPm({ restrictReadsToMemoryPaths: true }, base);
+      await expect(pm.isToolEnabled(READ_FILE)).resolves.toBe(true);
+      await expect(pm.getToolRegistrationStatus(READ_FILE)).resolves.toBe(
+        'registered',
+      );
+    });
+
     it('does not widen the destination', async () => {
       const pm = overHostDeny(WRITE_FILE, {
         includeUserMemory: false,

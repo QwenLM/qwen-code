@@ -160,6 +160,15 @@ describe('memory worker writes over a real permission manager', () => {
     );
   });
 
+  it('keeps the writer when no host deny covers it, allowlist or not', async () => {
+    const scoped = worker(makePm({ coreTools: ['read_file'] }));
+    await expect(scoped.evaluate(memoryWrite())).resolves.toBe('allow');
+    await expect(scoped.isToolEnabled(WRITE_FILE)).resolves.toBe(true);
+    await expect(scoped.getToolRegistrationStatus(WRITE_FILE)).resolves.toBe(
+      'registered',
+    );
+  });
+
   it('stops writing once a deny is persisted during the run', async () => {
     const pm = makePm({ deny: ['write_file'] }, ['write_file']);
     const scoped = worker(pm);

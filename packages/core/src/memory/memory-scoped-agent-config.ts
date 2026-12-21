@@ -529,6 +529,14 @@ export function createMemoryScopedAgentConfig(
   const disabledByCoreToolsAllowList = (toolName: string): boolean =>
     typeof basePm?.isToolDisabledByCoreToolsAllowList === 'function' &&
     basePm.isToolDisabledByCoreToolsAllowList(toolName);
+  // Whether the one-shot deny this change lifts covers `toolName`: the
+  // host's is the only deny that matches a call. Only such a write is
+  // enabled here, so only there does the core tool allowlist apply to a
+  // scoped tool; everywhere else the scope keeps its tools as before.
+  const underHostDenyOnly = (toolName: string): boolean =>
+    basePm != null &&
+    (toolName === ToolNames.EDIT || toolName === ToolNames.WRITE_FILE) &&
+    deniedByHostRulesOnly(basePm, { toolName });
   const scopedPm: MemoryScopedPermissionManager = {
     hasRelevantRules(ctx: PermissionCheckContext): boolean {
       return (
@@ -619,7 +627,9 @@ export function createMemoryScopedAgentConfig(
         return opts.allowShell;
       }
       if (isScopedTool(toolName, opts)) {
-        return !disabledByCoreToolsAllowList(toolName);
+        return !(
+          underHostDenyOnly(toolName) && disabledByCoreToolsAllowList(toolName)
+        );
       }
       if (basePm) {
         return basePm.isToolEnabled(toolName, toolAliases, mcpIdentity);
@@ -635,7 +645,8 @@ export function createMemoryScopedAgentConfig(
         return opts.allowShell ? 'registered' : 'disabled';
       }
       if (isScopedTool(toolName, opts)) {
-        return disabledByCoreToolsAllowList(toolName)
+        return underHostDenyOnly(toolName) &&
+          disabledByCoreToolsAllowList(toolName)
           ? 'disabled'
           : 'registered';
       }

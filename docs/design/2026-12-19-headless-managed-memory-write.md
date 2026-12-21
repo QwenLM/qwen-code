@@ -47,8 +47,9 @@ write inside the memory roots is allowed outright and never raises a prompt.
   way the `auto-edit` run does.
 - Nothing the user configured loses force: a deny rule, `--exclude-tools`,
   `tools.exclude`, a rule that asks, a session rule a hook added and the core
-  tool allowlist all keep their effect on the memory agents, including a deny
-  persisted while the session runs.
+  tool allowlist all keep their effect on the memory agents in a one-shot run,
+  including a deny persisted while the session runs. In the other modes nothing
+  changes: the scope offers its tools as before, allowlist included.
 - The exemption changes only who may be denied. Where a memory agent may write
   is decided exactly as before.
 
@@ -80,9 +81,11 @@ is recorded for it.
 ### The config carries it
 
 `ConfigParameters.implicitExcludeTools` and `Config.getImplicitExcludeTools()`
-carry the list from the CLI to the core. The default is empty, which is what
-every other host gets: interactive sessions, ACP, stream-JSON input (where
-approvals can be sent as messages), and any run in `auto-edit` or `yolo`.
+carry the list from the CLI to the core. The default is empty, which is what an
+interactive session, ACP, stream-JSON input (where approvals can be sent as
+messages) and a `yolo` run get. An `auto-edit` run records `shell` and
+`monitor`, the tools it denies, and no file tool: nothing this change lifts is
+recorded there, so the mode is unchanged.
 
 ### The permission manager keeps the origin
 
@@ -113,8 +116,11 @@ then, because `main` denies it too in that run:
 Otherwise the scoped decision stands. In every other case the merge uses the
 session decision unchanged.
 
-The scoped manager also stops registering a scoped tool that the core tool
-allowlist leaves out. Before, that list did not reach the memory agents.
+The scope also withholds a writer that the one-shot deny covers and the core
+tool allowlist leaves out — only such a writer. In every other mode the scope
+offers its tools as before, whatever the allowlist says: an `auto-edit` worker
+saves with an allowlist that omits the writers, as it does on `main`. The
+scope's readers are not touched.
 
 ### What stays in force
 
@@ -127,7 +133,8 @@ allowlist leaves out. Before, that list did not reach the memory agents.
 | Same run, a user rule that asks for the tool                                                                               | deny (the worker cannot answer a prompt) |
 | Same run, a hook denied the tool for the session                                                                           | deny                                     |
 | Same run, any other tool (`shell`, `monitor`)                                                                              | unchanged                                |
-| Any session, the core tool allowlist leaves a scoped tool out                                                              | not registered, deny                     |
+| Same run, the core tool allowlist leaves the writer out                                                                    | not registered, deny                     |
+| `auto-edit` with a core tool allowlist that leaves the writer out                                                          | allow, as before                         |
 | `auto-edit`, `yolo`, interactive, ACP, stream-JSON, everything else                                                        | unchanged                                |
 
 ## Alternatives considered
@@ -177,14 +184,18 @@ allowlist leaves out. Before, that list did not reach the memory agents.
   the bypass the `remember` scope uses), a deny persisted later behind the
   host's, a hook's session deny, a writer the core tool allowlist leaves out and
   a path outside the roots all keep their decision; the exemption does not reach
-  `shell`.
+  `shell`. Two cases pin the reach of the allowlist check: a writer no one-shot
+  deny covers stays offered under it, and so does a scoped reader under the
+  one-shot deny.
 - Unit tests on a real `PermissionManager` pin the origin: the recorded rules
   and only they are marked; a deny persisted later, in a spelling that covers
   the tool, is not marked; the same words added again remove the mark; a mark
   survives a replacement only by identity; a session rule is never marked. The
   same file drives the scoped manager over that real manager: allow over the
   host deny alone, deny over a rule that asks, over a writer the allowlist
-  leaves out, and from the moment a deny is persisted during the run.
+  leaves out, and from the moment a deny is persisted during the run; and allow,
+  with the writer offered, under the same allowlist where no host deny covers
+  the writer.
 - A CLI configuration test pins what the host records for `-p`: in `default`, in
   `auto-edit` (which records `shell` and `monitor` and no file tool), with
   `--allowed-tools write_file`, with a user deny for `edit` (which leaves both
@@ -195,8 +206,11 @@ allowlist leaves out. Before, that list did not reach the memory agents.
   when the user's settings deny `write_file`, by that name or by its alias
   `WriteFile`; nor when a rule asks for `write_file` (the writer is offered and
   called, and the call is refused); nor when the core tool allowlist leaves the
-  writer out (the writer is not offered). The test is part of the no-key
-  integration lane, so it runs on every pull request.
+  writer out (the writer is not offered). In `auto-edit` the same allowlist does
+  not stop the run from saving. Each control counts the extractor's requests
+  first, by a fixed line of its instructions and not by its tools, before it
+  reads the tools in them. The test is part of the no-key integration lane, so
+  it runs on every pull request.
 - Before this revision, on the head the review examined, the two new integration
   cases failed: the file was saved although a rule asked, and the writer was
   offered although the allowlist left it out.

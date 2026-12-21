@@ -26,25 +26,27 @@ import {
 describe('Headless managed memory write', () => {
   let rig: TestRig;
   let fakeServer: FakeOpenAIServer;
-  // Whether a request of the extractor's shape carried the write tool.
+  // How many requests the extractor sent, and whether one offered the
+  // writer. The count does not depend on the tools: a request an allowlist
+  // emptied of them still counts.
+  let extractorRequests: number;
   let extractorOfferedWriter: boolean;
 
   // The CLI may reach the project through its real path.
   const memoryFile = (): string =>
     join(realpathSync(rig.testDir!), '.qwen', 'memory', 'project', 'pnpm.md');
 
-  // The extractor is the only conversation that is offered the write tools
-  // without the deferred-tool bridge the main session carries.
-  const isExtractorRequest = (body: Record<string, unknown>): boolean => {
-    const tools = (
-      body['tools'] as Array<{ function?: { name?: string } }> | undefined
-    )?.map((tool) => tool.function?.name);
-    return (
-      Array.isArray(tools) &&
-      tools.includes('write_file') &&
-      !tools.includes('tool_search')
+  // The extractor is told apart by a fixed line of its instructions, not
+  // by its tools.
+  const isExtractorRequest = (body: Record<string, unknown>): boolean =>
+    JSON.stringify(body['messages'] ?? []).includes(
+      'managed memory extraction subagent',
     );
-  };
+  const offersWriter = (body: Record<string, unknown>): boolean =>
+    (
+      (body['tools'] as Array<{ function?: { name?: string } }> | undefined) ??
+      []
+    ).some((tool) => tool.function?.name === 'write_file');
 
   const hasToolResult = (body: Record<string, unknown>): boolean =>
     ((body['messages'] ?? []) as Array<{ role?: string }>).some(
@@ -66,6 +68,7 @@ describe('Headless managed memory write', () => {
     await rig.setup('headless-managed-memory-write', {
       settings: { memory: { enableManagedAutoMemory: true } },
     });
+    extractorRequests = 0;
     extractorOfferedWriter = false;
     fakeServer = await startFakeOpenAIServer(({ body }) => {
       if (body['stream'] !== true) {
@@ -73,6 +76,10 @@ describe('Headless managed memory write', () => {
       }
       if (!isExtractorRequest(body)) {
         return { contentChunks: ['OK'] };
+      }
+      extractorRequests += 1;
+      if (!offersWriter(body)) {
+        return { contentChunks: ['Nothing to save.'] };
       }
       extractorOfferedWriter = true;
       if (hasToolResult(body)) {
@@ -164,24 +171,47 @@ describe('Headless managed memory write', () => {
 
     await runHeadless('default');
 
-    // The writer was offered and called; the call is what was refused.
+    // The worker ran, was offered the writer and called it; the call is
+    // what was refused.
+    expect(extractorRequests).toBeGreaterThan(0);
     expect(extractorOfferedWriter).toBe(true);
     expect(existsSync(memoryFile())).toBe(false);
   });
 
-  // The worker's writer stays subject to the core tool allowlist.
+  const coreToolsWithoutWriter = {
+    tools: { core: ['read_file', 'grep_search', 'list_directory'] },
+    memory: { enableManagedAutoMemory: true },
+  };
+
+  // The write the one-shot deny used to refuse stays subject to the core
+  // tool allowlist. The extractor's request is counted first: with no
+  // writer to offer, "it did not offer the writer" would also hold for a
+  // worker that never ran.
   it('does not offer the writer when the core tool allowlist leaves it out', async () => {
     await rig.cleanup();
     await rig.setup('headless-managed-memory-write-core-tools', {
-      settings: {
-        tools: { core: ['read_file', 'grep_search', 'list_directory'] },
-        memory: { enableManagedAutoMemory: true },
-      },
+      settings: coreToolsWithoutWriter,
     });
 
     await runHeadless('default');
 
+    expect(extractorRequests).toBeGreaterThan(0);
     expect(extractorOfferedWriter).toBe(false);
     expect(existsSync(memoryFile())).toBe(false);
+  });
+
+  // No one-shot deny is added in auto-edit, so the allowlist does not reach
+  // the worker's writer there; the run saves as it did before the change.
+  it('saves project memory in the auto-edit approval mode whatever the core tool allowlist', async () => {
+    await rig.cleanup();
+    await rig.setup('headless-managed-memory-write-core-tools-auto-edit', {
+      settings: coreToolsWithoutWriter,
+    });
+
+    await runHeadless('auto-edit');
+
+    expect(extractorRequests).toBeGreaterThan(0);
+    expect(extractorOfferedWriter).toBe(true);
+    expect(existsSync(memoryFile())).toBe(true);
   });
 });
