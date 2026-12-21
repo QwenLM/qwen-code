@@ -227,18 +227,17 @@ Without a tool, commit statements fell from 68 to 47 and COMMITs from 6 to 3.
 
 - Java:
   - `ManagedSessionStoreController`;
-  - `JournalCommit`, split into the admission and per-transaction steps (respecting `ClassSizeRatchetTest`), or a new batch class beside it;
-  - `JdbcManagedSessionStore` and `ManagedSessionStore`;
-  - `ManagedSessionStoreModels` (the batch request and the `WriterGrant` capability), and where grants are built;
-  - `SurfaceRegistry`, the captured `managed-surface.txt`, and the tests in §7 (`JournalCommitBatchTest`, `JournalCommitBatchMySqlIT`, `ManagedSessionStoreControllerTest`).
+  - `JournalCommit`, split into the admission and per-transaction steps (respecting `ClassSizeRatchetTest`);
+  - `JdbcManagedSessionStore`;
+  - `ManagedSessionStoreModels` (the batch request and the `WriterGrant` capability);
+  - `SurfaceRegistry`, the captured `managed-surface.txt`, and the tests in §7 (`JournalCommitBatchTest`, `JournalCommitBatchMySqlIT`, `ManagedSessionStoreControllerTest`, `SessionExternalMessageOssTest`, `ManagedSessionStoreCredentialTest`, `ManagedStoreDecompositionTest`).
 - TypeScript, core:
   - `managed-session-storage.ts` (the append option);
-  - `managed-session-authority.ts` (passing the flag);
-  - `http-managed-session-store.ts` and `http-managed-session-store-wire.ts` (holding, sending, flush points, settlement and the capability), with `http-managed-session-store.commit-batch.test.ts`;
-  - `managed-session-record-sink.ts` and `managed-hook-activation.ts` (the hold option).
+  - `managed-session-authority.ts` and `managed-session-message-projection.ts` (passing the flag);
+  - `http-managed-session-store.ts`, `http-managed-session-store-commit-batch.ts` and `http-managed-session-store-wire.ts` (holding, sending, flush points, settlement and the capability), with `http-managed-session-store.commit-batch.test.ts`;
+  - `managed-session-record-sink.ts` and `managed-hook-activation.ts` (the hold option, #0 and #4).
 - TypeScript, CLI:
-  - `hosted-harness-model.ts` (#0 and #4, #1, #2);
-  - `hosted-harness-session/turn.ts` (`commitAssistant`);
+  - `hosted-harness-session/turn.ts` (`commitAssistant` and the queued-message commit, #1 and #2);
   - `hosted-workspace-tool-turn.ts` (#5, #7) and `hosted-workspace-broker.ts` (the hook before each Broker request).
 
 ## 9. Acceptance criteria and open questions

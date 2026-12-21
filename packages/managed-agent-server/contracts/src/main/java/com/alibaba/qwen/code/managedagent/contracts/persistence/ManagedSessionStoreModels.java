@@ -500,7 +500,7 @@ public final class ManagedSessionStoreModels {
 
     /** Ordinary commits of one Session, applied in order in one database transaction. */
     public record CommitBatchRequest(
-            @NotNull @Size(min = 2, max = MAX_BATCH_TRANSACTIONS)
+            @NotNull @Size(min = 1, max = MAX_BATCH_TRANSACTIONS)
                     List<@NotNull @Valid CommitTransactionRequest> transactions) {
     }
 

@@ -227,18 +227,17 @@
 
 - Java：
   - `ManagedSessionStoreController`；
-  - `JournalCommit`，拆成准入步骤和逐事务步骤（遵守 `ClassSizeRatchetTest`），或在旁边新增一个批次类；
-  - `JdbcManagedSessionStore` 和 `ManagedSessionStore`；
-  - `ManagedSessionStoreModels`（批次请求和 `WriterGrant` 能力），以及构造 grant 的位置；
-  - `SurfaceRegistry`、采集生成的 `managed-surface.txt`，以及 §7 中的测试（`JournalCommitBatchTest`、`JournalCommitBatchMySqlIT`、`ManagedSessionStoreControllerTest`）。
+  - `JournalCommit`，拆成准入步骤和逐事务步骤（遵守 `ClassSizeRatchetTest`）；
+  - `JdbcManagedSessionStore`；
+  - `ManagedSessionStoreModels`（批次请求和 `WriterGrant` 能力）；
+  - `SurfaceRegistry`、采集生成的 `managed-surface.txt`，以及 §7 中的测试（`JournalCommitBatchTest`、`JournalCommitBatchMySqlIT`、`ManagedSessionStoreControllerTest`、`SessionExternalMessageOssTest`、`ManagedSessionStoreCredentialTest`、`ManagedStoreDecompositionTest`）。
 - TypeScript，core：
   - `managed-session-storage.ts`（append 选项）；
-  - `managed-session-authority.ts`（传递标记）；
-  - `http-managed-session-store.ts` 和 `http-managed-session-store-wire.ts`（暂存、发出、发出时机、结算和能力声明），以及 `http-managed-session-store.commit-batch.test.ts`；
-  - `managed-session-record-sink.ts` 和 `managed-hook-activation.ts`（暂存选项）。
+  - `managed-session-authority.ts` 和 `managed-session-message-projection.ts`（传递标记）；
+  - `http-managed-session-store.ts`、`http-managed-session-store-commit-batch.ts` 和 `http-managed-session-store-wire.ts`（暂存、发出、发出时机、结算和能力声明），以及 `http-managed-session-store.commit-batch.test.ts`；
+  - `managed-session-record-sink.ts` 和 `managed-hook-activation.ts`（暂存选项，#0 和 #4）。
 - TypeScript，CLI：
-  - `hosted-harness-model.ts`（#0 和 #4、#1、#2）；
-  - `hosted-harness-session/turn.ts`（`commitAssistant`）；
+  - `hosted-harness-session/turn.ts`（`commitAssistant` 和排队消息提交，#1 和 #2）；
   - `hosted-workspace-tool-turn.ts`（#5、#7）和 `hosted-workspace-broker.ts`（每次 Broker 请求前的钩子）。
 
 ## 9. 验收标准与未决问题
