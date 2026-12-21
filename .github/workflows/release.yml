@@ -671,227 +671,6 @@ jobs:
       APPLE_NOTARY_KEY_ID: '${{ secrets.APPLE_NOTARY_KEY_ID }}'
       APPLE_NOTARY_API_KEY_P8_BASE64: '${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}'
 
-  build_release:
-    name: 'Build Release Artifacts'
-    # Reserve release-labelled runner slots before enabling this lane. Runs in
-    # parallel with validation once audio prebuilds and macOS signed helpers are
-    # ready; publish still gates on all validation jobs before pushing or
-    # publishing anything.
-    runs-on: ['self-hosted', 'linux', 'ecs-qwen-release-host']
-    timeout-minutes: 90
-    needs: ['prepare', 'audio_capture_prebuilds', 'macos_native_helpers']
-    if: |-
-      ${{
-        always() &&
-        github.repository == 'QwenLM/qwen-code' &&
-        vars.ECS_RELEASE_HOST_RUNNER_ENABLED == 'true' &&
-        needs.prepare.result == 'success' &&
-        needs.macos_native_helpers.result == 'success' &&
-        (
-          needs.audio_capture_prebuilds.result == 'success' ||
-          (needs.audio_capture_prebuilds.result == 'skipped' && needs.prepare.outputs.audio_artifact_id != '')
-        )
-      }}
-    permissions:
-      contents: 'read'
-      actions: 'read'
-    outputs:
-      release_commit: '${{ steps.handoff.outputs.release_commit }}'
-      artifact_id: '${{ steps.upload.outputs.artifact-id }}'
-      renderer_id: '${{ steps.renderer.outputs.artifact-id }}'
-    steps:
-      - *restore_release_workspace
-      - name: 'Checkout'
-        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
-        with:
-          ref: '${{ needs.prepare.outputs.release_sha }}'
-          fetch-depth: 0
-          persist-credentials: false
-      - *release_disk_floor_gate
-      - name: 'Use pre-installed Node.js (self-hosted)'
-        uses: './.github/actions/self-hosted-node'
-      - name: 'Install Dependencies'
-        env:
-          NPM_CONFIG_PREFER_OFFLINE: 'true'
-        run: |-
-          corepack pnpm install --frozen-lockfile --ignore-scripts --prefer-offline --reporter=append-only
-          npm run postinstall
-      - *reset_release_workflow_scripts
-      - *checkout_release_workflow_scripts
-      - name: 'Prepare release branch'
-        env:
-          RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
-          RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
-        run: '.release-workflow/.github/scripts/run-release-step.sh prepare-release-branch'
-      - *reset_release_workflow_scripts
-      - *checkout_release_workflow_scripts
-      - name: 'Commit release version locally'
-        env:
-          RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
-        run: '.release-workflow/.github/scripts/run-release-step.sh commit-release-branch'
-
-      - *reset_release_workflow_scripts
-      - *checkout_release_workflow_scripts
-      - &verify_reused_audio
-        name: 'Verify reusable audio source'
-        if: "${{ needs.prepare.outputs.audio_artifact_id != '' }}"
-        uses: 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3' # v9.0.0
-        env:
-          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
-          AUDIO_ARTIFACT_ID: '${{ needs.prepare.outputs.audio_artifact_id }}'
-        with:
-          script: |-
-            const { audioPrebuildKey, verifyAudioArtifact } = await import(process.env.GITHUB_WORKSPACE + '/.release-workflow/.github/scripts/audio-prebuilds.mjs');
-            const key = audioPrebuildKey(process.env.GITHUB_WORKSPACE, process.env.RELEASE_SHA, process.env.GITHUB_WORKSPACE + '/.release-workflow');
-            const { data: artifact } = await github.rest.actions.getArtifact({ ...context.repo, artifact_id: Number(process.env.AUDIO_ARTIFACT_ID) });
-            await verifyAudioArtifact(github, context.repo, artifact, key);
-
-      - &download_reused_audio
-        name: 'Download reusable audio prebuilds'
-        if: "${{ needs.prepare.outputs.audio_artifact_id != '' }}"
-        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
-        with:
-          artifact-ids: '${{ needs.prepare.outputs.audio_artifact_id }}'
-          run-id: '${{ needs.prepare.outputs.audio_run_id }}'
-          github-token: '${{ github.token }}'
-          merge-multiple: true
-          path: 'packages/audio-capture/prebuilds'
-
-      - &download_fresh_audio
-        name: 'Download audio capture prebuilds'
-        if: |-
-          ${{ github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.audio_artifact_id == '' }}
-        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
-        with:
-          name: 'audio-capture-prebuilds'
-          path: 'packages/audio-capture/prebuilds'
-
-      - &validate_audio
-        name: 'Validate complete audio prebuilds'
-        if: "${{ github.repository == 'QwenLM/qwen-code' }}"
-        run: 'node .release-workflow/.github/scripts/audio-prebuilds.mjs validate packages/audio-capture/prebuilds'
-
-      - &download_macos_helpers
-        name: 'Download signed macOS native helpers'
-        if: "${{ github.repository == 'QwenLM/qwen-code' }}"
-        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
-        with:
-          name: 'macos-native-helpers'
-          path: '${{ runner.temp }}/macos-native-helpers'
-
-      - name: 'Apply and verify signed macOS native helpers'
-        if: "${{ github.repository == 'QwenLM/qwen-code' }}"
-        env:
-          QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
-        run: '.release-workflow/.github/scripts/run-release-step.sh apply-macos-helpers'
-
-      - *reset_release_workflow_scripts
-      - *checkout_release_workflow_scripts
-      - name: 'Build Bundle and Prepare Package'
-        env:
-          QWEN_REQUIRE_AUDIO_CAPTURE_PREBUILD: '1'
-          QWEN_REQUIRE_MACOS_NATIVE_SIGNING: '1'
-          QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
-        run: '.release-workflow/.github/scripts/run-release-step.sh build-package'
-      - *reset_release_workflow_scripts
-      - *checkout_release_workflow_scripts
-      - name: 'Build Standalone Archives'
-        env:
-          RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
-          QWEN_STANDALONE_REQUIRE_AUDIO_CAPTURE_PREBUILD: '1'
-          QWEN_STANDALONE_REQUIRE_NODE_PTY_PREBUILD: '1'
-          OPENTUI_PREVIEW_RELEASE_ENABLED: "${{ vars.OPENTUI_PREVIEW_RELEASE_ENABLED == 'true' }}"
-        run: '.release-workflow/.github/scripts/run-release-step.sh build-archives'
-      - *reset_release_workflow_scripts
-      - *checkout_release_workflow_scripts
-      - name: 'Verify Standalone Archives'
-        env:
-          OPENTUI_PREVIEW_RELEASE_ENABLED: "${{ vars.OPENTUI_PREVIEW_RELEASE_ENABLED == 'true' }}"
-          QWEN_REQUIRE_MACOS_NATIVE_SIGNING: '1'
-          QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
-        run: '.release-workflow/.github/scripts/run-release-step.sh verify-archives'
-      - *reset_release_workflow_scripts
-      - *checkout_release_workflow_scripts
-      - name: 'Pack release handoff'
-        id: 'handoff'
-        env:
-          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
-          BRANCH_NAME: "${{ format('release/{0}', needs.prepare.outputs.release_tag) }}"
-        run: '.release-workflow/.github/scripts/run-release-step.sh pack-release'
-      - name: 'Upload release handoff'
-        id: 'upload'
-        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
-        with:
-          name: 'release-publish-build'
-          path: '${{ runner.temp }}/release-publish-build/'
-          if-no-files-found: 'error'
-          overwrite: true
-          retention-days: 3
-
-      - name: 'Stage export renderer'
-        id: 'renderer'
-        if: "${{ needs.prepare.outputs.is_dry_run == 'false' && hashFiles('scripts/publish-export-renderer-oss.js') != '' }}"
-        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
-        with:
-          name: 'release-export-renderer'
-          path: 'packages/web-templates/src/export-html/dist/export-transcript-*'
-          if-no-files-found: 'error'
-          overwrite: true
-          retention-days: 3
-
-  publish_renderer:
-    name: 'Publish Export Renderer'
-    runs-on: ['self-hosted', 'linux', 'x64', 'ecs-qwen-release-host']
-    timeout-minutes: 30
-    needs:
-      - 'prepare'
-      - 'build_release'
-      - 'quality'
-      - 'integration_none'
-      - 'integration_docker'
-    if: |-
-      ${{
-        !cancelled() && github.repository == 'QwenLM/qwen-code' &&
-        vars.ECS_RELEASE_HOST_RUNNER_ENABLED == 'true' &&
-        needs.prepare.outputs.is_dry_run == 'false' &&
-        needs.build_release.result == 'success' && needs.build_release.outputs.renderer_id != '' &&
-        (github.event.inputs.force_skip_tests == 'true' ||
-          (needs.quality.result == 'success' && needs.integration_none.result == 'success' && needs.integration_docker.result == 'success'))
-      }}
-    environment:
-      name: 'production-release'
-    permissions:
-      contents: 'read'
-      actions: 'read'
-      id-token: 'write'
-    steps:
-      - *restore_release_workspace
-      - *checkout_release_workflow_scripts
-      - name: 'Download export renderer'
-        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
-        with:
-          artifact-ids: '${{ needs.build_release.outputs.renderer_id }}'
-          merge-multiple: true
-          path: 'packages/web-templates/src/export-html/dist'
-      - &renderer_auth
-        name: 'Authenticate to Aliyun via OIDC for export renderer'
-        if: &renderer_upload_if |-
-          ${{ github.job == 'publish_renderer' || (needs.prepare.outputs.is_dry_run == 'false' && needs.build_release.result == 'skipped' && hashFiles('scripts/publish-export-renderer-oss.js') != '') }}
-        uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0
-        with:
-          oidc-provider-arn: '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}'
-          role-to-assume: '${{ vars.ALIYUN_OSS_ROLE_ARN }}'
-          audience: 'sts.aliyuncs.com'
-          role-session-name: 'gh-release-renderer-${{ github.run_id }}'
-          role-session-expiration: '1800'
-      - &renderer_upload
-        name: 'Publish export renderer to Aliyun OSS'
-        if: *renderer_upload_if
-        env:
-          OSSUTIL_URL: "${{ vars.OSSUTIL_URL || 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip' }}"
-          OSSUTIL_SHA256: "${{ vars.OSSUTIL_SHA256 || 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343' }}"
-        run: '.release-workflow/.github/scripts/run-release-step.sh publish-export-renderer'
-
   publish:
     name: 'Publish Release'
     # npm trusted publishing and provenance require GitHub-hosted runners.
@@ -903,20 +682,10 @@ jobs:
       - 'integration_docker'
       - 'audio_capture_prebuilds'
       - 'macos_native_helpers'
-      - 'build_release'
-      - 'publish_renderer'
     if: |-
       ${{
         always() &&
         needs.prepare.result == 'success' &&
-        (
-          needs.publish_renderer.result == 'success' ||
-          (needs.publish_renderer.result == 'skipped' && needs.build_release.outputs.renderer_id == '')
-        ) &&
-        (
-          needs.build_release.result == 'success' ||
-          (needs.build_release.result == 'skipped' && (github.repository != 'QwenLM/qwen-code' || vars.ECS_RELEASE_HOST_RUNNER_ENABLED != 'true'))
-        ) &&
         (
           github.repository != 'QwenLM/qwen-code' ||
           needs.audio_capture_prebuilds.result == 'success' ||
@@ -967,25 +736,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: 'Checkout release workflow scripts'
-        if: "${{ needs.build_release.result == 'success' }}"
-        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
-        with: *checkout_release_workflow_scripts_with
-      - name: 'Download release handoff'
-        if: "${{ needs.build_release.result == 'success' }}"
-        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
-        with:
-          artifact-ids: '${{ needs.build_release.outputs.artifact_id }}'
-          merge-multiple: true
-          path: '${{ runner.temp }}/release-publish-build'
-      - name: 'Restore release commit and outputs'
-        if: "${{ needs.build_release.result == 'success' }}"
-        env:
-          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
-          RELEASE_COMMIT: '${{ needs.build_release.outputs.release_commit }}'
-          RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
-        run: '.release-workflow/.github/scripts/run-release-step.sh restore-release'
-
       - name: 'Setup Node.js (hosted)'
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
@@ -1008,7 +758,6 @@ jobs:
       - *checkout_release_workflow_scripts
 
       - name: 'Prepare release branch'
-        if: "${{ needs.build_release.result != 'success' }}"
         id: 'release_branch'
         env:
           RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
@@ -1033,23 +782,56 @@ jobs:
 
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
-      - *verify_reused_audio
-      - *download_reused_audio
-      - *download_fresh_audio
 
-      - *validate_audio
-      - *download_macos_helpers
+      - name: 'Verify reusable audio source'
+        if: "${{ needs.prepare.outputs.audio_artifact_id != '' }}"
+        uses: 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3' # v9.0.0
+        env:
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
+          AUDIO_ARTIFACT_ID: '${{ needs.prepare.outputs.audio_artifact_id }}'
+        with:
+          script: |-
+            const { audioPrebuildKey, verifyAudioArtifact } = await import(process.env.GITHUB_WORKSPACE + '/.release-workflow/.github/scripts/audio-prebuilds.mjs');
+            const key = audioPrebuildKey(process.env.GITHUB_WORKSPACE, process.env.RELEASE_SHA, process.env.GITHUB_WORKSPACE + '/.release-workflow');
+            const { data: artifact } = await github.rest.actions.getArtifact({ ...context.repo, artifact_id: Number(process.env.AUDIO_ARTIFACT_ID) });
+            await verifyAudioArtifact(github, context.repo, artifact, key);
+
+      - name: 'Download reusable audio prebuilds'
+        if: "${{ needs.prepare.outputs.audio_artifact_id != '' }}"
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          artifact-ids: '${{ needs.prepare.outputs.audio_artifact_id }}'
+          run-id: '${{ needs.prepare.outputs.audio_run_id }}'
+          github-token: '${{ github.token }}'
+          merge-multiple: true
+          path: 'packages/audio-capture/prebuilds'
+
+      - name: 'Download audio capture prebuilds'
+        if: |-
+          ${{ github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.audio_artifact_id == '' }}
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'audio-capture-prebuilds'
+          path: 'packages/audio-capture/prebuilds'
+
+      - name: 'Validate complete audio prebuilds'
+        if: "${{ github.repository == 'QwenLM/qwen-code' }}"
+        run: 'node .release-workflow/.github/scripts/audio-prebuilds.mjs validate packages/audio-capture/prebuilds'
+
+      - name: 'Download signed macOS native helpers'
+        if: "${{ github.repository == 'QwenLM/qwen-code' }}"
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'macos-native-helpers'
+          path: '${{ runner.temp }}/macos-native-helpers'
 
       - name: 'Apply and verify signed macOS native helpers'
-        if: "${{ github.repository == 'QwenLM/qwen-code' && (needs.build_release.result != 'success' || steps.push_release_branch.outputs.reused_commit == 'true') }}"
+        if: "${{ github.repository == 'QwenLM/qwen-code' }}"
         env:
           QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
         run: '.release-workflow/.github/scripts/run-release-step.sh apply-macos-helpers'
 
       - name: 'Build Bundle and Prepare Package'
-        # A resume rebuilds from the adopted commit through these two steps
-        # so the trusted reset/checkout pair also covers the retry path.
-        if: "${{ needs.build_release.result != 'success' || steps.push_release_branch.outputs.reused_commit == 'true' }}"
         env:
           QWEN_REQUIRE_AUDIO_CAPTURE_PREBUILD: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
           QWEN_REQUIRE_MACOS_NATIVE_SIGNING: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
@@ -1060,7 +842,6 @@ jobs:
       - *checkout_release_workflow_scripts
 
       - name: 'Build Standalone Archives'
-        if: "${{ needs.build_release.result != 'success' || steps.push_release_branch.outputs.reused_commit == 'true' }}"
         env:
           RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
           QWEN_STANDALONE_REQUIRE_AUDIO_CAPTURE_PREBUILD: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
@@ -1071,14 +852,23 @@ jobs:
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
 
-      # Hosted-only builds still upload here. Check the final manifest again
-      # after an ECS handoff because a resume may adopt a different commit.
-      - *renderer_auth
-      - *renderer_upload
-      - name: 'Verify export renderer before npm'
-        if: |-
-          ${{ needs.prepare.outputs.is_dry_run == 'false' && needs.build_release.result == 'success' && hashFiles('scripts/publish-export-renderer-oss.js') != '' }}
-        run: 'node .release-workflow/scripts/publish-export-renderer-oss.js --verify-only'
+      - name: 'Authenticate to Aliyun via OIDC for export renderer'
+        if: &renderer_upload_if |-
+          ${{ needs.prepare.outputs.is_dry_run == 'false' && hashFiles('scripts/publish-export-renderer-oss.js') != '' }}
+        uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0
+        with:
+          oidc-provider-arn: '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}'
+          role-to-assume: '${{ vars.ALIYUN_OSS_ROLE_ARN }}'
+          audience: 'sts.aliyuncs.com'
+          role-session-name: 'gh-release-renderer-${{ github.run_id }}'
+          role-session-expiration: '1800'
+
+      - name: 'Publish export renderer to Aliyun OSS'
+        if: *renderer_upload_if
+        env:
+          OSSUTIL_URL: "${{ vars.OSSUTIL_URL || 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip' }}"
+          OSSUTIL_SHA256: "${{ vars.OSSUTIL_SHA256 || 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343' }}"
+        run: '.release-workflow/.github/scripts/run-release-step.sh publish-export-renderer'
 
       - name: 'Publish npm packages'
         env:
@@ -1150,8 +940,6 @@ jobs:
       - 'integration_docker'
       - 'audio_capture_prebuilds'
       - 'macos_native_helpers'
-      - 'build_release'
-      - 'publish_renderer'
       - 'publish'
     if: |-
       ${{
@@ -1164,8 +952,6 @@ jobs:
           needs.prepare.result == 'failure' ||
           needs.audio_capture_prebuilds.result == 'failure' ||
           needs.macos_native_helpers.result == 'failure' ||
-          needs.build_release.result == 'failure' ||
-          needs.publish_renderer.result == 'failure' ||
           needs.quality.result == 'failure' ||
           needs.integration_none.result == 'failure' ||
           needs.integration_docker.result == 'failure' ||
@@ -1208,8 +994,6 @@ jobs:
           INTEGRATION_DOCKER_RESULT: '${{ needs.integration_docker.result }}'
           AUDIO_PREBUILDS_RESULT: '${{ needs.audio_capture_prebuilds.result }}'
           MACOS_NATIVE_HELPERS_RESULT: '${{ needs.macos_native_helpers.result }}'
-          BUILD_RELEASE_RESULT: '${{ needs.build_release.result }}'
-          PUBLISH_RENDERER_RESULT: '${{ needs.publish_renderer.result }}'
           PUBLISH_RESULT: '${{ needs.publish.result }}'
         run: '.release-workflow/.github/scripts/run-release-step.sh notify-failure'
 
@@ -1246,8 +1030,6 @@ jobs:
       - 'integration_docker'
       - 'audio_capture_prebuilds'
       - 'macos_native_helpers'
-      - 'build_release'
-      - 'publish_renderer'
       - 'publish'
     if: |-
       ${{
@@ -1260,8 +1042,6 @@ jobs:
         needs.prepare.result != 'failure' &&
         needs.audio_capture_prebuilds.result != 'failure' &&
         needs.macos_native_helpers.result != 'failure' &&
-        needs.build_release.result != 'failure' &&
-        needs.publish_renderer.result != 'failure' &&
         needs.quality.result != 'failure' &&
         needs.integration_none.result != 'failure' &&
         needs.integration_docker.result != 'failure'
