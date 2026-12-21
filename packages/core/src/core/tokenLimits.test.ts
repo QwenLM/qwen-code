@@ -580,6 +580,18 @@ describe('tokenLimit with output type', () => {
       expect(tokenLimit('gemini-3-flash-preview', 'output')).toBe(65536);
     });
 
+    it('should leave Gemini 3.x and 4.x image models to the catalog', () => {
+      for (const id of [
+        'gemini-3-pro-image-preview',
+        'gemini-3.1-flash-lite-image',
+        'gemini-4-flash-image',
+      ]) {
+        expect(hasExplicitOutputLimit(id)).toBe(false);
+      }
+      expect(tokenLimit('gemini-3.1-flash-live', 'output')).toBe(65536);
+      expect(tokenLimit('gemini-2.5-flash-image', 'output')).toBe(8192);
+    });
+
     it('should return 64K output for Gemini 2.5', () => {
       expect(tokenLimit('gemini-2.5-pro', 'output')).toBe(65536);
       expect(tokenLimit('gemini-2.5-flash', 'output')).toBe(65536);
