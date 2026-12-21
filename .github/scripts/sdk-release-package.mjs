@@ -79,9 +79,21 @@ export const REQUIRED_SDK_NATIVE_BINARIES = [
     unix: true,
   },
   {
+    packageName: '@qwen-code/native-darwin-x64',
+    tool: 'session-scan',
+    path: 'dist/cli/vendor/session-scan/x64-darwin/qwen-session-scan',
+    unix: true,
+  },
+  {
     packageName: '@qwen-code/native-win32-x64',
     tool: 'ripgrep',
     path: 'dist/cli/vendor/ripgrep/x64-win32/rg.exe',
+    unix: false,
+  },
+  {
+    packageName: '@qwen-code/native-win32-x64',
+    tool: 'session-scan',
+    path: 'dist/cli/vendor/session-scan/x64-win32/qwen-session-scan.exe',
     unix: false,
   },
 ];
@@ -97,6 +109,36 @@ const CORE_SPLIT_NATIVE_PACKAGES = new Set(
 );
 
 const REQUIRED_BINARIES_SIDECAR = 'required-native-binaries.json';
+
+// Inline mirror of nativeToolShipsAtVersion in scripts/release-packages.mjs
+// (pinned by the alignment test): session-scan reaches the Intel Mac and
+// Windows targets in 0.30.10, so published CLI packages before that ship
+// ripgrep only on those two platforms. Bump this floor alongside the original
+// if another stable release ships first.
+const SESSION_SCAN_LATE_VENDOR_DIRS = new Set(['x64-darwin', 'x64-win32']);
+const SESSION_SCAN_LATE_MIN_CORE = [0, 30, 10];
+
+function nativeToolShipsAtVersion(tool, vendorDir, cliVersion) {
+  if (
+    tool !== 'session-scan' ||
+    !SESSION_SCAN_LATE_VENDOR_DIRS.has(vendorDir)
+  ) {
+    return true;
+  }
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(cliVersion ?? '').trim());
+  if (!match) return false;
+  const core = [Number(match[1]), Number(match[2]), Number(match[3])];
+  for (let i = 0; i < SESSION_SCAN_LATE_MIN_CORE.length; i += 1) {
+    if (core[i] !== SESSION_SCAN_LATE_MIN_CORE[i]) {
+      return core[i] > SESSION_SCAN_LATE_MIN_CORE[i];
+    }
+  }
+  return true;
+}
+
+// Paths are pinned to dist/cli/vendor/<tool>/<vendorDir>/<leaf> by the
+// alignment test against scripts/release-packages.mjs.
+const vendorDirOf = (entry) => entry.path.split('/')[4];
 
 function collectSplitManifestBinaries(manifestPath, { strict = true } = {}) {
   if (!existsSync(manifestPath)) return null;
@@ -133,8 +175,13 @@ function collectSplitManifestBinaries(manifestPath, { strict = true } = {}) {
   }
   return REQUIRED_SDK_NATIVE_BINARIES.filter(
     (entry) =>
-      CORE_SPLIT_NATIVE_PACKAGES.has(entry.packageName) ||
-      declared.has(entry.packageName),
+      (CORE_SPLIT_NATIVE_PACKAGES.has(entry.packageName) ||
+        declared.has(entry.packageName)) &&
+      nativeToolShipsAtVersion(
+        entry.tool,
+        vendorDirOf(entry),
+        manifest.version,
+      ),
   ).map(({ path, unix }) => ({ path, unix }));
 }
 
@@ -175,7 +222,8 @@ function inferRequiredBinariesFromVersion(cliVersion) {
   return REQUIRED_SDK_NATIVE_BINARIES.filter(
     (entry) =>
       CORE_SPLIT_NATIVE_PACKAGES.has(entry.packageName) &&
-      tools.has(entry.tool),
+      tools.has(entry.tool) &&
+      nativeToolShipsAtVersion(entry.tool, vendorDirOf(entry), cliVersion),
   ).map(({ path, unix }) => ({ path, unix }));
 }
 

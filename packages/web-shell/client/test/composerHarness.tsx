@@ -72,6 +72,7 @@ export type ComposerHarnessProps = {
   atWorkspaceCwd?: string;
   expanded?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   fileReferenceActions?: UseComposerCoreOptions['fileReferenceActions'];
   persistFileReferences?: boolean;
   attachmentsEnabled?: boolean;
@@ -107,6 +108,7 @@ export function ComposerHarness({
   atWorkspaceCwd,
   expanded = false,
   shellModeEnabled,
+  oneShotShellMode,
   fileReferenceActions,
   persistFileReferences,
   attachmentsEnabled,
@@ -130,6 +132,7 @@ export function ComposerHarness({
     sessionId,
     atWorkspaceCwd,
     shellModeEnabled,
+    oneShotShellMode,
     fileReferenceActions,
     persistFileReferences,
     attachmentsEnabled,
@@ -147,6 +150,8 @@ export function ComposerHarness({
           ref={composer.mobileComposer.textareaRef}
           value={composer.mobileComposer.value}
           onChange={composer.mobileComposer.onChange}
+          onCompositionStart={() => composer.setComposing(true)}
+          onCompositionEnd={() => composer.setComposing(false)}
           onFocus={() => composer.mobileComposer?.onFocus?.()}
           onBlur={(event) => {
             onBlurObserved?.(event.currentTarget.value);
@@ -175,6 +180,8 @@ export function ComposerHarness({
           ref={composer.mobileComposer.expandedTextareaRef}
           value={composer.mobileComposer.value}
           onChange={composer.mobileComposer.onChange}
+          onCompositionStart={() => composer.setComposing(true)}
+          onCompositionEnd={() => composer.setComposing(false)}
           onFocus={() => composer.mobileComposer?.onFocus?.()}
           onBlur={(event) => {
             onBlurObserved?.(event.currentTarget.value);
@@ -182,6 +189,7 @@ export function ComposerHarness({
           }}
           onSelect={() => composer.resetVerticalColumn()}
           onPasteCapture={composer.imageTransferHandlers.onPasteCapture}
+          onKeyDown={composer.mobileComposer.onKeyDown}
           readOnly={composer.disabled}
           aria-disabled={composer.disabled || undefined}
           data-expanded

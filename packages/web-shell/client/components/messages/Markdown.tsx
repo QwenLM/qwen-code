@@ -808,8 +808,37 @@ const IsStreamingContext = createContext(false);
 
 function PlainMarkdownTable({ children }: { children?: ReactNode }) {
   const isStreaming = useContext(IsStreamingContext);
+  const interactive = useTranscriptRenderMode() === 'interactive';
+  const wrapper = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = wrapper.current;
+    if (
+      !el ||
+      isStreaming ||
+      !interactive ||
+      typeof ResizeObserver === 'undefined' ||
+      !window.CSS?.supports('content-visibility', 'auto')
+    ) {
+      return;
+    }
+    // A guessed placeholder would move the transcript when history loads.
+    // Wait for the first real size before skipping offscreen table cells.
+    const observer = new ResizeObserver(([entry]) => {
+      const height = entry.contentRect.height;
+      if (!height) return;
+      observer.disconnect();
+      el.style.containIntrinsicBlockSize = `auto ${height}px`;
+      el.style.contentVisibility = 'auto';
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      el.style.removeProperty('contain-intrinsic-block-size');
+      el.style.removeProperty('content-visibility');
+    };
+  }, [interactive, isStreaming]);
   return (
-    <div className={styles.tableWrapper}>
+    <div ref={wrapper} className={styles.tableWrapper}>
       <table
         className={
           isStreaming

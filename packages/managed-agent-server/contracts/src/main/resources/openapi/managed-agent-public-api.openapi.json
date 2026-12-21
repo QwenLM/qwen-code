@@ -23261,6 +23261,24 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "totalTimedGenerationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Present on statistics.version = 2. Sum of generationMs across calls that recorded both ttftMs and generationMs."
+              },
+              "totalOutputSpeedTokens": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Present on statistics.version = 2. Sum of billable output tokens across calls contributing to effective output speed."
+              },
+              "totalOutputSpeedDurationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Present on statistics.version = 2. Sum of (ttftMs + generationMs) across calls contributing to effective output speed."
               }
             }
           },
@@ -23317,7 +23335,7 @@
         "properties": {
           "version": {
             "type": "integer",
-            "const": 1
+            "enum": [1, 2]
           },
           "snapshotRevision": {
             "type": "integer",
@@ -23952,6 +23970,12 @@
           },
           "rollup": {
             "$ref": "#/components/schemas/ManagedDiagnosticStatsRollup"
+          },
+          "promptCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Authoritative user turn count recorded for this Session in ma_turn."
           },
           "statistics": {
             "anyOf": [
