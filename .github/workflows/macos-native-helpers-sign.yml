@@ -42,6 +42,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: |-
             /packages/core/vendor
+            /scripts/release-packages.mjs
+            /scripts/workspaces.js
+            /package.json
           sparse-checkout-cone-mode: false
 
       - name: 'Checkout release workflow scripts'
@@ -74,6 +77,7 @@ jobs:
           APPLE_NOTARY_API_KEY_P8_BASE64: '${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}'
           VENDOR_DIR: 'packages/core/vendor'
           OUT_DIR: '${{ runner.temp }}/macos-native-helpers'
+          QWEN_RELEASE_ROOT: '${{ github.workspace }}'
         run: '.release-workflow/.github/scripts/sign-macos-native-helpers.sh'
 
       - name: 'Upload signed macOS native helpers'

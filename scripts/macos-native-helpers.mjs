@@ -29,7 +29,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   NATIVE_PLATFORM_SPECS,
   NATIVE_VENDOR_TOOLS,
@@ -37,6 +37,27 @@ import {
 
 export const SUMS_FILENAME = 'SHA256SUMS';
 const SHA256_RE = /^[0-9a-f]{64}$/;
+
+// Signing and release verification run workflow-pinned scripts against the
+// vendor tree of the selected release commit, which may predate newer helpers.
+// Read that checkout's own matrix when it carries one; isolated fixtures
+// without the module (or one that fails to load) keep this checkout's table.
+export async function loadReleasePlatformSpecs(releaseRoot) {
+  const matrixPath = join(
+    resolve(releaseRoot),
+    'scripts',
+    'release-packages.mjs',
+  );
+  if (!existsSync(matrixPath)) return NATIVE_PLATFORM_SPECS;
+  try {
+    const loaded = await import(pathToFileURL(matrixPath).href);
+    return Array.isArray(loaded.NATIVE_PLATFORM_SPECS)
+      ? loaded.NATIVE_PLATFORM_SPECS
+      : NATIVE_PLATFORM_SPECS;
+  } catch {
+    return NATIVE_PLATFORM_SPECS;
+  }
+}
 
 export function sha256Buffer(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
@@ -58,11 +79,14 @@ export function extractTarEntryBuffer(tarball, entryName) {
  * Lists relative paths (under packages/core/vendor) of every shipped macOS
  * helper declared in NATIVE_PLATFORM_SPECS + NATIVE_VENDOR_TOOLS.
  */
-export function listMacosNativeHelperPaths(vendorDir) {
+export function listMacosNativeHelperPaths(
+  vendorDir,
+  platformSpecs = NATIVE_PLATFORM_SPECS,
+) {
   const root = resolve(vendorDir);
   const paths = [];
   const missing = [];
-  for (const spec of NATIVE_PLATFORM_SPECS) {
+  for (const spec of platformSpecs) {
     if (spec.os !== 'darwin') continue;
     for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
       const rel = `${tool}/${spec.vendorDir}/${binaryName(spec.os)}`;
@@ -84,9 +108,12 @@ export function listMacosNativeHelperPaths(vendorDir) {
   return paths.sort();
 }
 
-export function writeHelperChecksums(signedDir) {
+export function writeHelperChecksums(
+  signedDir,
+  platformSpecs = NATIVE_PLATFORM_SPECS,
+) {
   const root = resolve(signedDir);
-  const relPaths = listMacosNativeHelperPaths(root);
+  const relPaths = listMacosNativeHelperPaths(root, platformSpecs);
   const lines = relPaths.map(
     (rel) => `${sha256Buffer(readFileSync(join(root, rel)))}  ${rel}`,
   );
@@ -134,11 +161,18 @@ export function assertHelperChecksum(buffer, relPath, expectedSums, label) {
   return actual;
 }
 
-export function applySignedMacosHelpers({ signedDir, vendorDir }) {
+export function applySignedMacosHelpers({
+  signedDir,
+  vendorDir,
+  platformSpecs = NATIVE_PLATFORM_SPECS,
+}) {
   const resolvedSigned = resolve(signedDir);
   const resolvedVendor = resolve(vendorDir);
   const expectedSums = readHelperChecksums(resolvedSigned);
-  const requiredPaths = listMacosNativeHelperPaths(resolvedVendor);
+  const requiredPaths = listMacosNativeHelperPaths(
+    resolvedVendor,
+    platformSpecs,
+  );
 
   for (const rel of requiredPaths) {
     const src = join(resolvedSigned, rel);
@@ -156,15 +190,17 @@ export function applySignedMacosHelpers({ signedDir, vendorDir }) {
   return requiredPaths;
 }
 
-export function verifyStandaloneDarwinArchives({ standaloneDir, signedDir }) {
+export function verifyStandaloneDarwinArchives({
+  standaloneDir,
+  signedDir,
+  platformSpecs = NATIVE_PLATFORM_SPECS,
+}) {
   const resolvedDir = resolve(standaloneDir);
   if (!existsSync(resolvedDir)) {
     throw new Error(`standalone archive directory missing: ${resolvedDir}`);
   }
   const expectedSums = readHelperChecksums(signedDir);
-  const darwinSpecs = NATIVE_PLATFORM_SPECS.filter(
-    (spec) => spec.os === 'darwin',
-  );
+  const darwinSpecs = platformSpecs.filter((spec) => spec.os === 'darwin');
   const archives = readdirSync(resolvedDir)
     .filter((name) => /-darwin-(?:arm64|x64)(?:-[^.]+)?\.tar\.gz$/.test(name))
     .sort();
@@ -258,12 +294,17 @@ function parseFlag(args, flag, defaultValue = '') {
   return value;
 }
 
-function main(argv) {
+async function main(argv) {
   const [command, ...rest] = argv.slice(2);
   try {
+    const releaseRoot =
+      parseFlag(rest, '--release-root') || process.env.QWEN_RELEASE_ROOT || '';
+    const platformSpecs = releaseRoot
+      ? await loadReleasePlatformSpecs(releaseRoot)
+      : NATIVE_PLATFORM_SPECS;
     if (command === 'list') {
       const vendorDir = parseFlag(rest, '--vendor-dir', 'packages/core/vendor');
-      for (const rel of listMacosNativeHelperPaths(vendorDir)) {
+      for (const rel of listMacosNativeHelperPaths(vendorDir, platformSpecs)) {
         process.stdout.write(`${rel}\n`);
       }
       return;
@@ -271,7 +312,7 @@ function main(argv) {
     if (command === 'write-sums') {
       const signedDir = parseFlag(rest, '--signed-dir');
       if (!signedDir) throw new Error('write-sums requires --signed-dir');
-      const written = writeHelperChecksums(signedDir);
+      const written = writeHelperChecksums(signedDir, platformSpecs);
       process.stdout.write(
         `ok: wrote ${SUMS_FILENAME} for ${written.length} signed macOS helpers\n`,
       );
@@ -281,7 +322,11 @@ function main(argv) {
       const signedDir = parseFlag(rest, '--signed-dir');
       const vendorDir = parseFlag(rest, '--vendor-dir', 'packages/core/vendor');
       if (!signedDir) throw new Error('apply requires --signed-dir');
-      const applied = applySignedMacosHelpers({ signedDir, vendorDir });
+      const applied = applySignedMacosHelpers({
+        signedDir,
+        vendorDir,
+        platformSpecs,
+      });
       process.stdout.write(
         `ok: applied ${applied.length} verified macOS helpers into ${vendorDir}\n`,
       );
@@ -300,6 +345,7 @@ function main(argv) {
       const verified = verifyStandaloneDarwinArchives({
         standaloneDir,
         signedDir,
+        platformSpecs,
       });
       process.stdout.write(
         `ok: verified ${verified.length} signed macOS helper binaries across standalone archives\n`,

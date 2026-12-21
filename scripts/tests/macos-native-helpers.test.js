@@ -16,14 +16,25 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { checkReleaseTarballExecBits } from '../check-release-tarball-exec-bits.mjs';
 import {
   applySignedMacosHelpers,
+  listMacosNativeHelperPaths,
+  loadReleasePlatformSpecs,
   verifyStandaloneDarwinArchives,
   writeHelperChecksums,
 } from '../macos-native-helpers.mjs';
+import { NATIVE_PLATFORM_SPECS } from '../release-packages.mjs';
+
+const macosHelperScript = fileURLToPath(
+  new URL('../macos-native-helpers.mjs', import.meta.url),
+);
+const execBitsScript = fileURLToPath(
+  new URL('../check-release-tarball-exec-bits.mjs', import.meta.url),
+);
 
 const tempDirs = [];
 
@@ -45,6 +56,41 @@ const DARWIN_HELPERS = [
   'session-scan/arm64-darwin/qwen-session-scan',
   'session-scan/x64-darwin/qwen-session-scan',
 ];
+
+const OLD_DARWIN_HELPERS = [
+  'ripgrep/arm64-darwin/rg',
+  'ripgrep/x64-darwin/rg',
+  'session-scan/arm64-darwin/qwen-session-scan',
+];
+
+// A release checkout from before Intel Mac / Windows shipped session-scan:
+// its own matrix declares ripgrep only on those two targets.
+const OLD_RELEASE_MATRIX_SOURCE = `export const NATIVE_PLATFORM_SPECS = [
+  { id: 'linux-x64', packageName: '@qwen-code/native-linux-x64', os: 'linux', cpu: 'x64', vendorDir: 'x64-linux', requiredTools: ['ripgrep', 'session-scan', 'landlock-run'] },
+  { id: 'linux-arm64', packageName: '@qwen-code/native-linux-arm64', os: 'linux', cpu: 'arm64', vendorDir: 'arm64-linux', requiredTools: ['ripgrep', 'session-scan', 'landlock-run'] },
+  { id: 'darwin-arm64', packageName: '@qwen-code/native-darwin-arm64', os: 'darwin', cpu: 'arm64', vendorDir: 'arm64-darwin', requiredTools: ['ripgrep', 'session-scan'] },
+  { id: 'darwin-x64', packageName: '@qwen-code/native-darwin-x64', os: 'darwin', cpu: 'x64', vendorDir: 'x64-darwin', requiredTools: ['ripgrep'] },
+  { id: 'win32-x64', packageName: '@qwen-code/native-win32-x64', os: 'win32', cpu: 'x64', vendorDir: 'x64-win32', requiredTools: ['ripgrep'] },
+];
+`;
+
+function seedOldReleaseRoot() {
+  const root = makeTempDir('old-release-root-');
+  mkdirSync(join(root, 'scripts'), { recursive: true });
+  writeFileSync(
+    join(root, 'scripts', 'release-packages.mjs'),
+    OLD_RELEASE_MATRIX_SOURCE,
+  );
+  return root;
+}
+
+function seedHelpers(dir, helpers, prefix) {
+  for (const rel of helpers) {
+    const full = join(dir, rel);
+    mkdirSync(join(full, '..'), { recursive: true });
+    writeFileSync(full, `${prefix}:${rel}\n`);
+  }
+}
 
 function seedSignedDir(tag = 'signed') {
   const signedDir = makeTempDir('macos-signed-');
@@ -302,6 +348,251 @@ describe('macos-native-helpers', () => {
       expect(() =>
         checkReleaseTarballExecBits(distDir, { requireMacosSigning: false }),
       ).not.toThrow();
+    },
+  );
+
+  it('signs an older release checkout against its own tool declaration', async () => {
+    const oldRoot = seedOldReleaseRoot();
+    const oldVendor = makeTempDir('old-vendor-');
+    const signedDir = makeTempDir('old-signed-');
+    seedHelpers(oldVendor, OLD_DARWIN_HELPERS, 'unsigned');
+    seedHelpers(signedDir, OLD_DARWIN_HELPERS, 'signed');
+
+    // Without the release root a newer script still demands the new helper.
+    expect(() => listMacosNativeHelperPaths(oldVendor)).toThrow(
+      /session-scan\/x64-darwin\/qwen-session-scan/,
+    );
+
+    const listed = spawnSync(
+      process.execPath,
+      [
+        macosHelperScript,
+        'list',
+        '--vendor-dir',
+        oldVendor,
+        '--release-root',
+        oldRoot,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(listed.stdout.trim().split('\n')).toEqual(OLD_DARWIN_HELPERS);
+
+    const listedViaEnv = spawnSync(
+      process.execPath,
+      [macosHelperScript, 'list', '--vendor-dir', oldVendor],
+      { encoding: 'utf8', env: { ...process.env, QWEN_RELEASE_ROOT: oldRoot } },
+    );
+    expect(listedViaEnv.status, listedViaEnv.stderr).toBe(0);
+    expect(listedViaEnv.stdout.trim().split('\n')).toEqual(OLD_DARWIN_HELPERS);
+
+    const sums = spawnSync(
+      process.execPath,
+      [
+        macosHelperScript,
+        'write-sums',
+        '--signed-dir',
+        signedDir,
+        '--release-root',
+        oldRoot,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(sums.status, sums.stderr).toBe(0);
+    const sumsBody = readFileSync(join(signedDir, 'SHA256SUMS'), 'utf8');
+    expect(sumsBody).toContain('session-scan/arm64-darwin/qwen-session-scan');
+    expect(sumsBody).not.toContain('x64-darwin/qwen-session-scan');
+
+    const applied = spawnSync(
+      process.execPath,
+      [
+        macosHelperScript,
+        'apply',
+        '--signed-dir',
+        signedDir,
+        '--vendor-dir',
+        oldVendor,
+        '--release-root',
+        oldRoot,
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(applied.status, applied.stderr).toBe(0);
+    expect(readFileSync(join(oldVendor, OLD_DARWIN_HELPERS[2]), 'utf8')).toBe(
+      `signed:${OLD_DARWIN_HELPERS[2]}\n`,
+    );
+
+    // Roots without a readable matrix keep this checkout's strict table.
+    const emptyRoot = makeTempDir('empty-root-');
+    expect(await loadReleasePlatformSpecs(emptyRoot)).toEqual(
+      NATIVE_PLATFORM_SPECS,
+    );
+    const brokenRoot = makeTempDir('broken-root-');
+    mkdirSync(join(brokenRoot, 'scripts'), { recursive: true });
+    writeFileSync(
+      join(brokenRoot, 'scripts', 'release-packages.mjs'),
+      "throw new Error('broken release matrix');\n",
+    );
+    expect(await loadReleasePlatformSpecs(brokenRoot)).toEqual(
+      NATIVE_PLATFORM_SPECS,
+    );
+    expect(await loadReleasePlatformSpecs(oldRoot)).toHaveLength(5);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'verifies older standalone archives against the selected release checkout',
+    async () => {
+      const oldRoot = seedOldReleaseRoot();
+      const platformSpecs = await loadReleasePlatformSpecs(oldRoot);
+      const signedDir = makeTempDir('old-standalone-signed-');
+      seedHelpers(signedDir, OLD_DARWIN_HELPERS, 'signed');
+      writeHelperChecksums(signedDir, platformSpecs);
+
+      const root = makeTempDir('old-standalone-');
+      const stageDir = join(root, 'stage');
+      const outDir = join(root, 'out');
+      mkdirSync(outDir, { recursive: true });
+      const packArchive = (archiveName, entries) => {
+        const base = archiveName.replace(/\.tar\.gz$/, '');
+        const pkgRoot = join(stageDir, base);
+        for (const [rel, content] of entries) {
+          const full = join(pkgRoot, rel);
+          mkdirSync(join(full, '..'), { recursive: true });
+          writeFileSync(full, content);
+          chmodSync(full, 0o755);
+        }
+        const res = spawnSync(
+          'tar',
+          ['-czf', join(outDir, archiveName), '-C', stageDir, base],
+          { encoding: 'utf8' },
+        );
+        expect(res.status, res.stderr).toBe(0);
+      };
+      packArchive('qwen-code-0.30.9-darwin-arm64.tar.gz', [
+        [
+          'lib/vendor/ripgrep/arm64-darwin/rg',
+          'signed:ripgrep/arm64-darwin/rg\n',
+        ],
+        [
+          'lib/vendor/session-scan/arm64-darwin/qwen-session-scan',
+          'signed:session-scan/arm64-darwin/qwen-session-scan\n',
+        ],
+      ]);
+      packArchive('qwen-code-0.30.9-darwin-x64.tar.gz', [
+        ['lib/vendor/ripgrep/x64-darwin/rg', 'signed:ripgrep/x64-darwin/rg\n'],
+      ]);
+
+      expect(
+        verifyStandaloneDarwinArchives({
+          standaloneDir: outDir,
+          signedDir,
+          platformSpecs,
+        }),
+      ).toHaveLength(3);
+      expect(() =>
+        verifyStandaloneDarwinArchives({ standaloneDir: outDir, signedDir }),
+      ).toThrow(
+        /missing required helper lib\/vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'checks older split native packages against the selected release checkout',
+    async () => {
+      const oldRoot = seedOldReleaseRoot();
+      const platformSpecs = await loadReleasePlatformSpecs(oldRoot);
+      const root = makeTempDir('old-split-');
+      const distDir = join(root, 'dist');
+      const nativeDir = join(root, 'dist-native');
+      mkdirSync(distDir, { recursive: true });
+      const version = '1.0.0';
+      const specs = [
+        [
+          'linux-x64',
+          'linux',
+          'x64',
+          [
+            ['vendor/ripgrep/x64-linux/rg', 0o755],
+            ['vendor/session-scan/x64-linux/qwen-session-scan', 0o755],
+            ['vendor/landlock-run/x64-linux/qwen-landlock-run', 0o755],
+          ],
+        ],
+        [
+          'linux-arm64',
+          'linux',
+          'arm64',
+          [
+            ['vendor/ripgrep/arm64-linux/rg', 0o755],
+            ['vendor/session-scan/arm64-linux/qwen-session-scan', 0o755],
+            ['vendor/landlock-run/arm64-linux/qwen-landlock-run', 0o755],
+          ],
+        ],
+        [
+          'darwin-arm64',
+          'darwin',
+          'arm64',
+          [
+            ['vendor/ripgrep/arm64-darwin/rg', 0o755],
+            ['vendor/session-scan/arm64-darwin/qwen-session-scan', 0o755],
+          ],
+        ],
+        [
+          'darwin-x64',
+          'darwin',
+          'x64',
+          [['vendor/ripgrep/x64-darwin/rg', 0o755]],
+        ],
+        [
+          'win32-x64',
+          'win32',
+          'x64',
+          [['vendor/ripgrep/x64-win32/rg.exe', 0o644]],
+        ],
+      ];
+      writeFileSync(
+        join(distDir, 'package.json'),
+        JSON.stringify({
+          name: '@qwen-code/qwen-code',
+          version,
+          optionalDependencies: Object.fromEntries(
+            specs.map(([id]) => [`@qwen-code/native-${id}`, version]),
+          ),
+        }),
+      );
+      for (const [id, os, cpu, files] of specs) {
+        const dir = join(nativeDir, id);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(
+          join(dir, 'package.json'),
+          JSON.stringify({
+            name: `@qwen-code/native-${id}`,
+            version,
+            os: [os],
+            cpu: [cpu],
+          }),
+        );
+        for (const [rel, mode] of files) {
+          const full = join(dir, rel);
+          mkdirSync(join(full, '..'), { recursive: true });
+          writeFileSync(full, '#!/bin/sh\n');
+          chmodSync(full, mode);
+        }
+      }
+
+      expect(() =>
+        checkReleaseTarballExecBits(distDir, { platformSpecs }),
+      ).not.toThrow();
+      expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+        /missing from the packed tarball/,
+      );
+
+      const viaFlag = spawnSync(
+        process.execPath,
+        [execBitsScript, distDir, '--release-root', oldRoot],
+        { encoding: 'utf8' },
+      );
+      expect(viaFlag.status, viaFlag.stderr).toBe(0);
     },
   );
 
