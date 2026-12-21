@@ -6,6 +6,7 @@
 
 import path from 'node:path';
 import { defineConfig } from 'vitest/config';
+import { linuxUnitSequence } from '../../scripts/ci/linux-unit-sequencer.js';
 
 export default defineConfig({
   resolve: {
@@ -197,11 +198,36 @@ export default defineConfig({
     ],
   },
   test: {
+    // The test options of packages/cli/vitest.config.ts (see the reasons
+    // there): the daemon's tests run under them today and move here with
+    // block M of #19476.
+    sequence: linuxUnitSequence,
+    testTimeout:
+      process.env['RUNNER_NAME']?.startsWith('ecs-qwen-') ||
+      process.env['RUNNER_OS'] === 'macOS'
+        ? 60_000
+        : 15_000,
+    hookTimeout:
+      process.env['RUNNER_NAME']?.startsWith('ecs-qwen-') ||
+      process.env['RUNNER_OS'] === 'macOS'
+        ? 60_000
+        : undefined,
+    maxWorkers: process.env['RUNNER_NAME']?.startsWith('ecs-qwen-')
+      ? '25%'
+      : undefined,
     include: ['src/**/*.test.ts'],
+    environment: 'node',
+    globals: true,
     reporters: ['default', 'junit'],
+    silent: true,
     outputFile: {
       junit: 'junit.xml',
     },
+    setupFiles: ['./test-setup.ts'],
+    globalSetup: [
+      path.resolve(__dirname, '../../scripts/vitest-global-setup.js'),
+      path.resolve(__dirname, '../../scripts/vitest-qwen-home-pin.ts'),
+    ],
     coverage: {
       enabled: !process.env['CI'] || process.env['QWEN_CI_COVERAGE'] === '1',
       provider: 'v8',
@@ -290,8 +316,10 @@ export default defineConfig({
     },
     // RPC-timeout exemption; see scripts/tests/unit-vitest-configs.test.ts.
     dangerouslyIgnoreUnhandledErrors: process.platform !== 'linux',
-    testTimeout: process.env['RUNNER_NAME']?.startsWith('ecs-qwen-')
-      ? 60_000
-      : undefined,
+    server: {
+      deps: {
+        inline: [/@qwen-code\/qwen-code-core/],
+      },
+    },
   },
 });
