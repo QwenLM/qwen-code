@@ -737,6 +737,13 @@ describe('convertLlmToolsToOpenAI tool schema reuse', () => {
 
   it('produces byte-for-byte identical wire payloads to uncached conversion across all modes', async () => {
     const tools = buildDiverseTools();
+    const reversedTools: Tool[] = [
+      {
+        functionDeclarations: [
+          ...(tools[0]?.functionDeclarations ?? []),
+        ].reverse(),
+      },
+    ];
     const modes: Array<[SchemaComplianceMode, boolean]> = [
       ['auto', false],
       ['auto', true],
@@ -744,8 +751,9 @@ describe('convertLlmToolsToOpenAI tool schema reuse', () => {
       ['openapi_30', true],
     ];
 
-    // Capture fresh uncached reference bytes for every mode
+    // Capture fresh uncached reference bytes for every mode (original and reversed declaration order)
     const expectedByMode = new Map<string, string>();
+    const expectedReversedByMode = new Map<string, string>();
     for (const [compliance, openUndeclared] of modes) {
       resetToolSchemaCacheForTesting();
       const uncached = await convertLlmToolsToOpenAI(
@@ -756,6 +764,17 @@ describe('convertLlmToolsToOpenAI tool schema reuse', () => {
       expectedByMode.set(
         `${compliance}:${openUndeclared}`,
         JSON.stringify(uncached),
+      );
+
+      resetToolSchemaCacheForTesting();
+      const uncachedReversed = await convertLlmToolsToOpenAI(
+        structuredClone(reversedTools),
+        compliance,
+        openUndeclared,
+      );
+      expectedReversedByMode.set(
+        `${compliance}:${openUndeclared}`,
+        JSON.stringify(uncachedReversed),
       );
     }
 
@@ -774,5 +793,22 @@ describe('convertLlmToolsToOpenAI tool schema reuse', () => {
         );
       }
     }
+
+    // Permuting declaration order on a warm cache must follow input order with zero recomputation
+    const relaxCallsBeforeReverse = vi.mocked(relaxSchemaForFunctionCalling)
+      .mock.calls.length;
+    for (const [compliance, openUndeclared] of modes) {
+      const cachedReversed = await convertLlmToolsToOpenAI(
+        reversedTools,
+        compliance,
+        openUndeclared,
+      );
+      expect(JSON.stringify(cachedReversed)).toBe(
+        expectedReversedByMode.get(`${compliance}:${openUndeclared}`),
+      );
+    }
+    expect(vi.mocked(relaxSchemaForFunctionCalling).mock.calls.length).toBe(
+      relaxCallsBeforeReverse,
+    );
   });
 });
