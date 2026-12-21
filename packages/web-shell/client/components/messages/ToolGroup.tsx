@@ -2639,7 +2639,9 @@ export const ToolGroup = memo(function ToolGroup({
             className={
               showGroupContent
                 ? styles.chatChevronDown
-                : styles.chatChevronRight
+                : commands && !streamingThought
+                  ? `${styles.chatChevronRight} ${styles.chatChevronRightLive}`
+                  : styles.chatChevronRight
             }
             aria-hidden="true"
           />

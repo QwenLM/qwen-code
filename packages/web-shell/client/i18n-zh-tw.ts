@@ -25,6 +25,7 @@ import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_ZH_TW } from './components/turn-bookmarks-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
+import { SHELL_MODE_MESSAGES_ZH_TW } from './components/composer/shell-mode-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
@@ -232,6 +233,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'footnotes.citations': (v) => `${v?.count ?? 0} 個引用`,
   'daemon.connection.paused':
     '無法連線服務，自動重新整理已暫停，正在嘗試恢復。',
+  'daemon.connection.offline': '目前網路已離線，恢復連線後將自動重連。',
   'daemon.connection.authRequired':
     '服務認證失敗，請檢查憑證；自動重新整理已暫停。',
   'daemon.connection.unavailable': '無法連線服務。',
@@ -7711,6 +7713,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...SPREADSHEET_MESSAGES_ZH_TW,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
+  ...SHELL_MODE_MESSAGES_ZH_TW,
   ...READ_ALOUD_MESSAGES_ZH_TW,
   ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...CHANNELS_HUB_MESSAGES_ZH_TW,

@@ -749,9 +749,9 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // PR-watch health labels and unified autofix-pr round flow measures 2,174,349
 // injected JS bytes on Node 26.12.1 (component CSS 2,016,787, separate).
 // Re-track with the same 713 / 1,713 margins.
-// Merging main 96308df2d3e6 (through #21058) with this PR's localized
-// PR-watch health labels and unified autofix-pr round flow measures 2,174,220
-// injected JS bytes on Node 26.12.1 (component CSS 2,016,849, separate).
+// Merging main 5c7c700e9e30 (through #21299) measures 2,175,971 injected JS
+// bytes on Node 22.23.4 (component CSS 2,017,159, separate); this PR's shell
+// composer copy is interactive-only and absent from the transcript metafile.
 // Re-track with the same 713 / 1,713 margins.
 // Merging main bc54c81867f8 (through #21359, including #20950 model route
 // health, #20983 workspace-scoped settings models, #19900 daemon startup
@@ -943,7 +943,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,022,719), +716 over the 2,181,182 row above. Third-party inputs are
 // unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_181_898;
+// Merging main b54f1def0d9b (including #21734 desktop turn headers and #21239
+// live shell group hints; main alone measures 2,181,167 injected JS bytes,
+// component CSS 2,024,776) with PR #21756's virtual-scroll transition and
+// offscreen row/table measurement hooks measures 2,183,547 injected JS bytes
+// on Node 22.23.4 (+2,380 over main; third-party inputs unchanged). Re-track
+// with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_183_547;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

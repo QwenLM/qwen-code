@@ -6683,7 +6683,7 @@ describe('ChatEditor mobile composer actions', () => {
     ).not.toBeNull();
     const shellButton = () =>
       container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Shell mode"]',
+        'button[aria-label="Run command"]',
       );
     expect(shellButton()).toBeNull();
     rerenderChatEditor(container, { visibleToolbarActions: [] });
@@ -6698,7 +6698,7 @@ describe('ChatEditor mobile composer actions', () => {
     renderChatEditor({ visibleToolbarActions: ['addMenu'] });
     await clickButton('Add to message');
     composerCoreState.focus.mockClear();
-    await clickButton('Shell mode');
+    await clickButton('Run command');
     expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
     expect(composerCoreState.focus).toHaveBeenCalledOnce();
     expect(
@@ -7003,7 +7003,7 @@ describe('ChatEditor mobile composer actions', () => {
       'button[aria-label="Input history"]',
     )!;
     const shellButton = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Shell mode"]',
+      'button[aria-label="Run command"]',
     )!;
     expect(
       historyButton.closest('[data-web-shell-mobile-editing-actions]'),
@@ -7058,7 +7058,7 @@ describe('ChatEditor mobile composer actions', () => {
       mobileComposer();
       renderChatEditor({ visibleToolbarActions: actions });
       await clickButton('Input history');
-      await clickButton('Shell mode');
+      await clickButton('Run command');
       expect(composerCoreState.openHistorySearch).toHaveBeenCalledOnce();
       expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
       expect(
@@ -7096,7 +7096,7 @@ describe('ChatEditor mobile composer actions', () => {
         '[data-web-shell-composer-submit]',
       )!.disabled,
     ).toBe(true);
-    await clickButton('Exit Shell');
+    await clickButton('Exit shell mode');
     expect(composerCoreState.toggleShellMode).not.toHaveBeenCalled();
   });
 
@@ -7700,7 +7700,14 @@ describe('ChatEditor mobile composer actions', () => {
     composerCoreState.shellMode = true;
     const onCancel = vi.fn();
     renderChatEditor({ isRunning: true, onCancel });
-    await clickButton('Exit Shell');
+    const toggle = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Exit shell mode"]:not([data-web-shell-shell-mode-exit])',
+    );
+    expect(toggle).not.toBeNull();
+    await act(async () => {
+      toggle!.click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
     expect(onCancel).not.toHaveBeenCalled();
   });

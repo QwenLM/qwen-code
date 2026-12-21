@@ -243,6 +243,7 @@ import {
   deleteDaemonSessions,
   logSessionArchiveWarning,
   moveDaemonSession,
+  sessionMoveIds,
   type SessionArchiveCoordinator,
   unarchiveDaemonSessions,
 } from '../server/session-archive.js';
@@ -1404,14 +1405,25 @@ export function registerSessionRoutes(
       return undefined;
     }
 
+    if (!matchesLiveOwner(runtime, sessionId, res, route)) return undefined;
+    if (refuseStaleWorkspaceGeneration(body, runtime, res)) return undefined;
+    return { runtime, workspaceCwd: runtime.workspaceCwd };
+  };
+
+  const matchesLiveOwner = (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    res: Response,
+    route: string,
+  ): boolean => {
     const liveOwner = workspaceRegistry.resolveLiveSessionOwner(sessionId);
     if (liveOwner.kind === 'unavailable') {
       sendWorkspaceRuntimeUnavailable(res);
-      return undefined;
+      return false;
     }
     if (liveOwner.kind === 'ambiguous') {
       sendAmbiguousSessionOwner(res, route, sessionId, liveOwner.runtimes);
-      return undefined;
+      return false;
     }
     if (
       liveOwner.kind === 'found' &&
@@ -1424,10 +1436,9 @@ export function registerSessionRoutes(
         runtime,
         liveOwner.runtime,
       );
-      return undefined;
+      return false;
     }
-    if (refuseStaleWorkspaceGeneration(body, runtime, res)) return undefined;
-    return { runtime, workspaceCwd: runtime.workspaceCwd };
+    return true;
   };
 
   const resolveLiveSessionRuntime = (
@@ -4006,15 +4017,22 @@ export function registerSessionRoutes(
         assertSourceOpen?.();
         assertTargetOpen?.();
       };
+      const service = createWorkspaceRuntimeSessionService(source, {
+        onWarning: logSessionArchiveWarning,
+      });
+      const sessionIds = await runWithWorkspaceRuntimeStorage(source, () =>
+        sessionMoveIds(sessionId, service, source.bridge),
+      );
+      if (rejectActiveLiveSessionMutation(res, sessionIds)) return;
+      if (!sessionIds.every((id) => matchesLiveOwner(source, id, res, route)))
+        return;
       await runWithSessionListInvalidation(target, ['active'], () =>
         runWithSessionListInvalidation(source, ['active'], () =>
-          archiveCoordinator.runExclusiveMany([sessionId], () =>
+          archiveCoordinator.runExclusiveMany(sessionIds, () =>
             runWithWorkspaceRuntimeStorage(source, () =>
               moveDaemonSession({
-                sessionId,
-                source: createWorkspaceRuntimeSessionService(source, {
-                  onWarning: logSessionArchiveWarning,
-                }),
+                sessionIds,
+                source: service,
                 target: createWorkspaceRuntimeSessionService(target),
                 bridge: source.bridge,
                 assertCanMutate,
@@ -4023,8 +4041,12 @@ export function registerSessionRoutes(
           ),
         ),
       );
-      clearBranchSessionEntry(sessionId);
-      res.status(200).json({ sessionId, workspaceCwd: target.workspaceCwd });
+      for (const id of sessionIds) clearBranchSessionEntry(id);
+      res.status(200).json({
+        sessionId,
+        workspaceCwd: target.workspaceCwd,
+        ...(sessionIds.length > 1 && { movedSessionIds: sessionIds }),
+      });
     } catch (err) {
       if (!res.headersSent) {
         sendBridgeError(res, err, { route, sessionId });
