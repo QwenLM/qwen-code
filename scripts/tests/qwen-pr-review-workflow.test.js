@@ -3277,6 +3277,9 @@ describe('docs-only gate and relay, executed', () => {
       const stdout = execFileSync('bash', ['-c', script], {
         encoding: 'utf8',
         cwd: dir,
+        // These rows price the self-hosted `ecs-review` lane; without the pin
+        // the workflow's hosted cap rewrites them on a GitHub-hosted runner.
+        env: { ...process.env, RUNNER_ENVIRONMENT: 'self-hosted' },
       });
       return { stdout, output: readFileSync(gho, 'utf8').trim() };
     } finally {

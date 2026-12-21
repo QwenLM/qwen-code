@@ -2089,7 +2089,7 @@ jobs:
             halve_budget_floor
             echo "PR #${PR_NUMBER} is a micro diff (${PR_SIZE_LINES} changed lines); the automatic review keeps --effort high and inline posting, with a tightened ${EFFECTIVE_TIMEOUT_MINUTES}-minute budget."
           fi
-          if [ "$UNTRUSTED_PR" = 'true' ] \
+          if [ "${UNTRUSTED_PR:-false}" = 'true' ] \
             && [ "$EFFECTIVE_TIMEOUT_MINUTES" -gt 105 ]; then
             EFFECTIVE_TIMEOUT_MINUTES=105
             echo "Capping ephemeral fork review budget to ${EFFECTIVE_TIMEOUT_MINUTES} minutes."
