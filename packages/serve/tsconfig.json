@@ -85,6 +85,8 @@
     { "path": "../channels/wecom" },
     { "path": "../channels/feishu" },
     { "path": "../channels/generic-webhook" },
+    { "path": "../channels/qqbot" },
+    { "path": "../channels/github" },
     { "path": "../channels/gitlab" }
   ]
 }
