@@ -403,13 +403,14 @@ describe('App tracked prompt-link attribution', () => {
     mountAppWithTrackedLink();
     testState.prompt = 'Original draft before apply';
     await confirmTrackedPromptDialog();
+    const fillToken = testState.lastChatEditorSetTextOptions?.fillToken;
+    expect(fillToken).toBeTruthy();
 
     await act(async () => {
       testState.prompt = 'Original draft before apply';
-      testState.latestChatEditorProps?.onInputTextChange?.(
-        'Original draft before apply',
-        { previousText: linkedPrompt, historyEvent: 'undo' },
-      );
+      testState.latestChatEditorProps?.onPromptLinkFillMarkers?.([
+        { token: fillToken!, active: false },
+      ]);
       testState.latestChatEditorProps?.onSubmit('Original draft before apply');
       await Promise.resolve();
     });
@@ -426,14 +427,9 @@ describe('App tracked prompt-link attribution', () => {
 
     await act(async () => {
       testState.prompt = deleted;
-      testState.latestChatEditorProps?.onInputTextChange?.(deleted, {
-        previousText: linkedPrompt,
-      });
+      testState.latestChatEditorProps?.onInputTextChange?.(deleted);
       testState.prompt = linkedPrompt;
-      testState.latestChatEditorProps?.onInputTextChange?.(linkedPrompt, {
-        previousText: deleted,
-        historyEvent: 'undo',
-      });
+      testState.latestChatEditorProps?.onInputTextChange?.(linkedPrompt);
       testState.latestChatEditorProps?.onSubmit(linkedPrompt);
       await Promise.resolve();
     });
@@ -454,14 +450,9 @@ describe('App tracked prompt-link attribution', () => {
 
     await act(async () => {
       testState.prompt = editedLinked;
-      testState.latestChatEditorProps?.onInputTextChange?.(editedLinked, {
-        previousText: linkedPrompt,
-      });
+      testState.latestChatEditorProps?.onInputTextChange?.(editedLinked);
       testState.prompt = linkedPrompt;
-      testState.latestChatEditorProps?.onInputTextChange?.(linkedPrompt, {
-        previousText: editedLinked,
-        historyEvent: 'undo',
-      });
+      testState.latestChatEditorProps?.onInputTextChange?.(linkedPrompt);
       testState.latestChatEditorProps?.onSubmit(linkedPrompt);
       await Promise.resolve();
     });

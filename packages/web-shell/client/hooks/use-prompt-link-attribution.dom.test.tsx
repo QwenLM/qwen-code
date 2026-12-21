@@ -33,8 +33,8 @@ function makeAttribution(
 ): PromptLinkDraftAttribution {
   return {
     linkId: 'trackedLinkId123456',
-    appliedText: 'Linked prompt text',
-    previousDraft: 'Original draft text',
+    appliedText: 'Explain this message',
+    fillToken: 'fill-token-1',
     sourceVersion: 3,
     sessionId: 'session-1',
     cwd: '/repo/a',
@@ -56,152 +56,74 @@ afterEach(() => {
 });
 
 describe('usePromptLinkAttribution controller', () => {
-  it('keeps attribution across local-edit undo and releases it on fill undo', () => {
-    const c = controller!;
-    const base = makeAttribution();
-
-    act(() => c.arm(base));
-    act(() =>
-      c.reconcileDraftText(`${base.appliedText} edited`, {
-        previousText: base.appliedText,
-      }),
-    );
-    act(() =>
-      c.reconcileDraftText(base.appliedText, {
-        previousText: `${base.appliedText} edited`,
-        historyEvent: 'undo',
-      }),
-    );
-    expect(c.resolve(base.appliedText, baseTarget)).toEqual({
-      promptLinkId: base.linkId,
-      promptLinkEdited: false,
-    });
-
-    act(() => c.arm(base));
-    act(() =>
-      c.reconcileDraftText(base.previousDraft!, {
-        previousText: base.appliedText,
-        historyEvent: 'undo',
-      }),
-    );
-    expect(c.resolve(base.previousDraft!, baseTarget)).toBeUndefined();
-
-    act(() => c.arm(base));
-    act(() => c.reconcileDraftText('', { previousText: base.appliedText }));
-    expect(c.resolve('typed replacement', baseTarget)).toEqual({
-      promptLinkId: base.linkId,
-      promptLinkEdited: true,
-    });
-  });
-
-  it('releases attribution when a local deletion transiently restores the old draft and is then undone', () => {
-    const c = controller!;
-    const attribution = makeAttribution({
-      linkId: 'trackedLinkId123456',
-      appliedText: 'Audit auth boundary carefully',
-      previousDraft: 'Audit auth boundary',
-    });
-    act(() => c.arm(attribution));
-    act(() =>
-      c.reconcileDraftText('Audit auth boundary', {
-        previousText: attribution.appliedText,
-      }),
-    );
-    act(() =>
-      c.reconcileDraftText(attribution.appliedText, {
-        previousText: 'Audit auth boundary',
-        historyEvent: 'undo',
-      }),
-    );
-    expect(c.resolve(attribution.appliedText, baseTarget)).toEqual({
-      promptLinkId: attribution.linkId,
-      promptLinkEdited: false,
-    });
-  });
-
-  it('stacks sequential fills and restores the previous link on undo', () => {
+  it('switches attribution by fill markers without relying on text transitions', () => {
     const c = controller!;
     const first = makeAttribution({
       linkId: 'firstLinkId123456789',
-      appliedText: 'First linked text',
-      previousDraft: 'Draft',
+      fillToken: 'fill-a',
     });
     const second = makeAttribution({
       linkId: 'secondLinkId12345678',
-      appliedText: 'Second linked text',
-      previousDraft: 'First linked text',
+      fillToken: 'fill-b',
     });
+
     act(() => c.arm(first));
     act(() => c.arm(second));
-    act(() =>
-      c.reconcileDraftText('First linked text', {
-        previousText: 'Second linked text',
-        historyEvent: 'undo',
-      }),
-    );
-    expect(c.resolve('First linked text', baseTarget)).toEqual({
+    expect(c.resolve(first.appliedText, baseTarget)).toEqual({
+      promptLinkId: second.linkId,
+      promptLinkEdited: false,
+    });
+
+    act(() => c.arm(first));
+    act(() => c.arm(second));
+    act(() => c.reconcileFillMarkers([{ token: 'fill-b', active: false }]));
+    expect(c.resolve(first.appliedText, baseTarget)).toEqual({
       promptLinkId: first.linkId,
       promptLinkEdited: false,
     });
 
     act(() => c.arm(first));
     act(() => c.arm(second));
-    act(() =>
-      c.reconcileDraftText('First linked text', {
-        previousText: 'Second linked text',
-        historyEvent: 'undo',
-      }),
-    );
-    act(() =>
-      c.reconcileDraftText('Draft', {
-        previousText: 'First linked text',
-        historyEvent: 'undo',
-      }),
-    );
-    expect(c.resolve('Draft', baseTarget)).toBeUndefined();
-  });
+    act(() => c.reconcileFillMarkers([{ token: 'fill-b', active: false }]));
+    act(() => c.reconcileFillMarkers([{ token: 'fill-a', active: false }]));
+    expect(c.resolve(first.appliedText, baseTarget)).toBeUndefined();
 
-  it('pops chained same-text different-link fills back to the original draft', () => {
-    const c = controller!;
-    const first = makeAttribution({
-      linkId: 'firstSameText12345678',
-      appliedText: 'Same linked text',
-      previousDraft: 'Draft',
-    });
-    const second = makeAttribution({
-      linkId: 'secondSameText1234567',
-      appliedText: 'Same linked text',
-      previousDraft: 'Same linked text',
-    });
     act(() => c.arm(first));
     act(() => c.arm(second));
-    act(() =>
-      c.reconcileDraftText('Draft', {
-        previousText: 'Same linked text',
-        historyEvent: 'undo',
-      }),
-    );
-    expect(c.resolve('Draft', baseTarget)).toBeUndefined();
+    act(() => c.reconcileFillMarkers([{ token: 'fill-b', active: false }]));
+    act(() => c.reconcileFillMarkers([{ token: 'fill-a', active: false }]));
+    act(() => c.reconcileFillMarkers([{ token: 'fill-a', active: true }]));
+    expect(c.resolve(first.appliedText, baseTarget)).toEqual({
+      promptLinkId: first.linkId,
+      promptLinkEdited: false,
+    });
+
+    act(() => c.arm(first));
+    act(() => c.arm(second));
+    act(() => c.reconcileFillMarkers([{ token: 'fill-b', active: false }]));
+    act(() => c.reconcileFillMarkers([{ token: 'fill-b', active: true }]));
+    expect(c.resolve(first.appliedText, baseTarget)).toEqual({
+      promptLinkId: second.linkId,
+      promptLinkEdited: false,
+    });
   });
 
-  it('restores attribution when the fill is redone', () => {
+  it('keeps attribution across ordinary edits because they carry no fill markers', () => {
     const c = controller!;
-    const base = makeAttribution();
-    act(() => c.arm(base));
+    const attribution = makeAttribution();
+    act(() => c.arm(attribution));
+    act(() => c.reconcileFillMarkers([]));
     act(() =>
-      c.reconcileDraftText(base.previousDraft!, {
-        previousText: base.appliedText,
-        historyEvent: 'undo',
-      }),
+      c.reconcileFillMarkers([{ token: 'unrelated-fill', active: false }]),
     );
-    act(() =>
-      c.reconcileDraftText(base.appliedText, {
-        previousText: base.previousDraft!,
-        historyEvent: 'redo',
-      }),
-    );
-    expect(c.resolve(base.appliedText, baseTarget)).toEqual({
-      promptLinkId: base.linkId,
+    expect(c.resolve('Explain this message edited', baseTarget)).toEqual({
+      promptLinkId: attribution.linkId,
+      promptLinkEdited: true,
+    });
+
+    act(() => c.arm(attribution));
+    expect(c.resolve(attribution.appliedText, baseTarget)).toEqual({
+      promptLinkId: attribution.linkId,
       promptLinkEdited: false,
     });
   });
@@ -210,16 +132,16 @@ describe('usePromptLinkAttribution controller', () => {
     const c = controller!;
     const base = makeAttribution();
     act(() => c.arm(base));
-    expect(c.resolve('Linked prompt text expanded', baseTarget)).toEqual({
+    expect(c.resolve('Explain this message expanded', baseTarget)).toEqual({
       promptLinkId: base.linkId,
       promptLinkEdited: true,
     });
     expect(
-      c.resolve('Linked prompt text expanded', baseTarget),
+      c.resolve('Explain this message expanded', baseTarget),
     ).toBeUndefined();
 
     act(() => c.restoreResolved(base.linkId));
-    expect(c.resolve('Linked prompt text expanded', baseTarget)).toEqual({
+    expect(c.resolve('Explain this message expanded', baseTarget)).toEqual({
       promptLinkId: base.linkId,
       promptLinkEdited: true,
     });

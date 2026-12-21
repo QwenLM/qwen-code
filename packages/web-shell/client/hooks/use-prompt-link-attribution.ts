@@ -5,11 +5,12 @@
  */
 
 import { useCallback, useMemo, useRef } from 'react';
+import type { PromptLinkFillMarker } from '../utils/prompt-link-fill';
 
 export interface PromptLinkDraftAttribution {
   readonly linkId: string;
   readonly appliedText: string;
-  readonly previousDraft?: string;
+  readonly fillToken: string;
   readonly sourceVersion: number;
   readonly sessionId?: string;
   readonly cwd: string;
@@ -27,15 +28,10 @@ export interface PromptLinkSubmitTarget {
   readonly workspaceCwd?: string;
 }
 
-export interface PromptLinkDraftChange {
-  readonly previousText?: string;
-  readonly historyEvent?: 'undo' | 'redo';
-}
-
 export interface PromptLinkAttributionController {
   arm(attribution: PromptLinkDraftAttribution): void;
   clear(): void;
-  reconcileDraftText(text: string, change?: PromptLinkDraftChange): void;
+  reconcileFillMarkers(markers: readonly PromptLinkFillMarker[]): void;
   resolve(
     submittedText: string,
     current: PromptLinkSubmitTarget,
@@ -66,81 +62,72 @@ export function resolvePromptLinkAttribution(
   };
 }
 
+interface PromptLinkAttributionEntry {
+  attribution: PromptLinkDraftAttribution;
+  token: string;
+  active: boolean;
+}
+
 export function usePromptLinkAttribution(): PromptLinkAttributionController {
-  const stackRef = useRef<PromptLinkDraftAttribution[]>([]);
-  const redoGroupsRef = useRef<PromptLinkDraftAttribution[][]>([]);
+  const entriesRef = useRef<PromptLinkAttributionEntry[]>([]);
   const lastResolvedRef = useRef<{
-    stack: PromptLinkDraftAttribution[];
+    entries: PromptLinkAttributionEntry[];
     linkId: string;
   } | null>(null);
 
   const arm = useCallback((attribution: PromptLinkDraftAttribution) => {
-    stackRef.current.push(attribution);
-    redoGroupsRef.current = [];
+    entriesRef.current.push({
+      attribution,
+      token: attribution.fillToken,
+      active: true,
+    });
   }, []);
 
   const clear = useCallback(() => {
-    stackRef.current = [];
-    redoGroupsRef.current = [];
+    entriesRef.current = [];
     lastResolvedRef.current = null;
   }, []);
 
-  const reconcileDraftText = useCallback(
-    (text: string, change?: PromptLinkDraftChange) => {
-      const previousText = change?.previousText;
-      if (change?.historyEvent === 'undo' && previousText !== undefined) {
-        const stack = stackRef.current;
-        for (let i = stack.length - 1; i >= 0; i -= 1) {
-          const entry = stack[i]!;
-          const before = entry.previousDraft ?? '';
-          if (
-            entry.appliedText === previousText &&
-            before === text &&
-            before !== entry.appliedText
-          ) {
-            const popped = stack.splice(i);
-            if (popped.length > 0) redoGroupsRef.current.push(popped);
-            return;
+  const reconcileFillMarkers = useCallback(
+    (markers: readonly PromptLinkFillMarker[]) => {
+      for (const marker of markers) {
+        for (let i = entriesRef.current.length - 1; i >= 0; i -= 1) {
+          const entry = entriesRef.current[i]!;
+          if (entry.token === marker.token) {
+            entry.active = marker.active;
+            break;
           }
         }
-        return;
       }
-      if (change?.historyEvent === 'redo' && previousText !== undefined) {
-        const groups = redoGroupsRef.current;
-        const group = groups[groups.length - 1];
-        if (!group || group.length === 0) return;
-        const first = group[0]!;
-        const last = group[group.length - 1]!;
-        if (
-          (first.previousDraft ?? '') === previousText &&
-          last.appliedText === text
-        ) {
-          groups.pop();
-          stackRef.current.push(...group);
-        }
-        return;
-      }
-      redoGroupsRef.current = [];
     },
     [],
   );
 
   const resolve = useCallback(
     (submittedText: string, current: PromptLinkSubmitTarget) => {
-      const stack = stackRef.current;
-      const active = stack[stack.length - 1] ?? null;
+      const entries = entriesRef.current;
+      let active: PromptLinkDraftAttribution | null = null;
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        const entry = entries[i]!;
+        if (entry.active) {
+          active = entry.attribution;
+          break;
+        }
+      }
       const resolved = resolvePromptLinkAttribution(
         active,
         submittedText,
         current,
       );
-      if (active) {
+      if (entries.length > 0) {
         lastResolvedRef.current = resolved
-          ? { stack: [...stack], linkId: resolved.promptLinkId }
+          ? {
+              entries: entries.map((entry) => ({ ...entry })),
+              linkId: resolved.promptLinkId,
+            }
           : null;
       }
-      stackRef.current = [];
-      redoGroupsRef.current = [];
+      entriesRef.current = [];
       return resolved;
     },
     [],
@@ -149,17 +136,24 @@ export function usePromptLinkAttribution(): PromptLinkAttributionController {
   const restoreResolved = useCallback((linkId: string | undefined) => {
     if (
       linkId &&
-      stackRef.current.length === 0 &&
+      entriesRef.current.length === 0 &&
       lastResolvedRef.current?.linkId === linkId
     ) {
-      stackRef.current = [...lastResolvedRef.current.stack];
-      redoGroupsRef.current = [];
+      entriesRef.current = lastResolvedRef.current.entries.map((entry) => ({
+        ...entry,
+      }));
       lastResolvedRef.current = null;
     }
   }, []);
 
   return useMemo(
-    () => ({ arm, clear, reconcileDraftText, resolve, restoreResolved }),
-    [arm, clear, reconcileDraftText, resolve, restoreResolved],
+    () => ({
+      arm,
+      clear,
+      reconcileFillMarkers,
+      resolve,
+      restoreResolved,
+    }),
+    [arm, clear, reconcileFillMarkers, resolve, restoreResolved],
   );
 }

@@ -83,7 +83,6 @@ import {
 } from '../customization';
 import {
   useComposerCore,
-  type ComposerInputMeta,
   type ComposerSubmitMetadata,
   type ContinuationDraft,
   type EditorHandle,
@@ -127,6 +126,7 @@ import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
 import type { ComposerModelHint } from '../utils/composerModels';
+import type { PromptLinkFillMarker } from '../utils/prompt-link-fill';
 import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
 import { ContextUsagePopover } from './ContextUsagePopover';
@@ -293,7 +293,8 @@ interface ChatEditorProps {
     commitAccepted?: import('../hooks/useComposerCore').ComposerSubmitCommit,
     metadata?: ComposerSubmitMetadata,
   ) => boolean | void;
-  onInputTextChange?: (text: string, meta?: ComposerInputMeta) => void;
+  onInputTextChange?: (text: string) => void;
+  onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
   onDraftReplaced?: () => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   btwEnabled?: boolean;
@@ -1881,6 +1882,7 @@ export const ChatEditor = memo(
     const {
       onSubmit,
       onInputTextChange,
+      onPromptLinkFillMarkers,
       onDraftReplaced,
       onAttachmentsChange,
       btwEnabled = false,
@@ -2179,6 +2181,7 @@ export const ChatEditor = memo(
         ? () => prepareVoiceSubmitRef.current()
         : undefined,
       onInputTextChange,
+      onPromptLinkFillMarkers,
       onDraftReplaced,
       onCycleMode,
       cycleModeOnTab,

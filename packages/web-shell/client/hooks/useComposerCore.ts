@@ -22,7 +22,6 @@ import {
   placeholder,
   tooltips,
   type DecorationSet,
-  type ViewUpdate,
 } from '@codemirror/view';
 import {
   EditorState,
@@ -87,6 +86,13 @@ import {
   DEFAULT_COMMAND_CATEGORY_ORDER,
   type CommandDisplayCategoryOrder,
 } from '../utils/commandDisplay';
+import {
+  collectPromptLinkFillMarkers,
+  promptLinkFillInvertedEffects,
+  withPromptLinkFillEffect,
+  type ComposerTextReplacementOptions,
+  type PromptLinkFillMarker,
+} from '../utils/prompt-link-fill';
 import {
   getPromptHistoryStorageKey,
   getShellHistoryStorageKey,
@@ -1038,22 +1044,6 @@ export function resolveComposerSubmission(
   };
 }
 
-export interface ComposerInputMeta {
-  historyEvent?: 'undo' | 'redo';
-  previousText?: string;
-}
-
-function inputHistoryMeta(update: ViewUpdate): ComposerInputMeta | undefined {
-  const tr = update.transactions.find(
-    (t) => t.isUserEvent('undo') || t.isUserEvent('redo'),
-  );
-  if (!tr) return undefined;
-  return {
-    historyEvent: tr.isUserEvent('undo') ? 'undo' : 'redo',
-    previousText: update.startState.doc.toString(),
-  };
-}
-
 export interface UseComposerCoreOptions {
   onSubmit: (
     text: string,
@@ -1071,7 +1061,8 @@ export interface UseComposerCoreOptions {
    * finalizer cancels the submit.
    */
   prepareSubmit?: () => Promise<void>;
-  onInputTextChange?: (text: string, meta?: ComposerInputMeta) => void;
+  onInputTextChange?: (text: string) => void;
+  onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
   onDraftReplaced?: () => void;
   onCycleMode?: () => void;
   cycleModeOnTab?: boolean;
@@ -1552,7 +1543,7 @@ export interface UseComposerCoreReturn {
   pressEditingKey: (key: 'up' | 'down' | 'right' | 'slash' | 'at') => void;
   resetVerticalColumn: () => void;
   setComposing: (active: boolean) => void;
-  setText: (text: string, options?: { isolateHistory?: boolean }) => void;
+  setText: (text: string, options?: ComposerTextReplacementOptions) => void;
   submit: (input?: WebShellComposerInput) => void;
   /**
    * Submit a follow-up chip's text through the host, with no attachments.
@@ -1598,6 +1589,7 @@ export function useComposerCore(
     onSubmit,
     prepareSubmit,
     onInputTextChange,
+    onPromptLinkFillMarkers,
     onDraftReplaced,
     onCycleMode,
     cycleModeOnTab = false,
@@ -1797,6 +1789,8 @@ export function useComposerCore(
   onSubmitRef.current = onSubmit;
   const onInputTextChangeRef = useRef(onInputTextChange);
   onInputTextChangeRef.current = onInputTextChange;
+  const onPromptLinkFillMarkersRef = useRef(onPromptLinkFillMarkers);
+  onPromptLinkFillMarkersRef.current = onPromptLinkFillMarkers;
   const onDraftReplacedRef = useRef(onDraftReplaced);
   onDraftReplacedRef.current = onDraftReplaced;
   // Mirrors the CodeMirror updateListener contract: every draft change —
@@ -5143,6 +5137,7 @@ export function useComposerCore(
         Prec.highest(submitKeymap),
         minimalSetup,
         history(),
+        promptLinkFillInvertedEffects,
         keymap.of([...defaultKeymap, ...historyKeymap]),
         autocompletion({
           override: [],
@@ -5202,6 +5197,10 @@ export function useComposerCore(
         triggerCleanupListener,
         // Update hasContent state when document changes
         EditorView.updateListener.of((update) => {
+          const fillMarkers = collectPromptLinkFillMarkers(update.transactions);
+          if (fillMarkers.length > 0) {
+            onPromptLinkFillMarkersRef.current?.(fillMarkers);
+          }
           const inlineTagsChanged =
             update.docChanged ||
             update.transactions.some((transaction) =>
@@ -5256,7 +5255,7 @@ export function useComposerCore(
             ) {
               scheduleDraftSaveRef.current();
             }
-            onInputTextChangeRef.current?.(text, inputHistoryMeta(update));
+            onInputTextChangeRef.current?.(text);
             updateHasContent(
               text.trim().length > 0 ||
                 composerTagsRef.current.length > 0 ||
@@ -6440,7 +6439,7 @@ export function useComposerCore(
   }, [saveDraftToHistory]);
 
   const setText = useCallback(
-    (text: string, options?: { isolateHistory?: boolean }) => {
+    (text: string, options?: ComposerTextReplacementOptions) => {
       if (isTouchComposer) {
         // Unlike the CodeMirror path, no focus: on touch devices a
         // programmatic focus would pop the virtual keyboard unexpectedly.
@@ -6469,7 +6468,7 @@ export function useComposerCore(
       }
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: text },
-        effects: clearInlineTagsEffect.of(),
+        effects: withPromptLinkFillEffect(clearInlineTagsEffect.of(), options),
         selection: { anchor: text.length },
         scrollIntoView: true,
         annotations: options?.isolateHistory ? [isolateHistory.of('full')] : [],

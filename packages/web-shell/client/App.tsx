@@ -333,7 +333,6 @@ import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
   resolveComposerSubmission,
-  type ComposerInputMeta,
   type ContinuationDraft,
   type ComposerSubmitCommit,
   type ComposerSubmitMetadata,
@@ -19508,11 +19507,7 @@ export function App({
   });
 
   const handleComposerTextChange = useCallback(
-    (text: string, meta?: ComposerInputMeta) => {
-      promptLinkAttribution.reconcileDraftText(text, {
-        previousText: meta?.previousText ?? composerTextRef.current,
-        historyEvent: meta?.historyEvent,
-      });
+    (text: string) => {
       if (text !== composerTextRef.current) dismissAutoRecap();
       composerTextRef.current = text;
       followupListSyncRef.current(text);
@@ -19524,7 +19519,6 @@ export function App({
     },
     [
       dismissAutoRecap,
-      promptLinkAttribution,
       trackSendCompletionTarget,
       updateNewSessionSuggestionInput,
     ],
@@ -31421,6 +31415,8 @@ export function App({
                           collapsedVoice: collapsedComposerVoice.composerBridge,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
+                          onPromptLinkFillMarkers:
+                            promptLinkAttribution.reconcileFillMarkers,
                           onDraftReplaced: promptLinkAttribution.clear,
                           onSubmitBlockedChange: setComposerSubmitBlocked,
                           slashArgumentCompleter: sendArgumentCompleter,

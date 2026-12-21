@@ -399,12 +399,9 @@ type ChatEditorTestProps = {
     mimeType?: string;
     text?: string;
   }) => void;
-  onInputTextChange?: (
-    text: string,
-    meta?: {
-      historyEvent?: 'undo' | 'redo';
-      previousText?: string;
-    },
+  onInputTextChange?: (text: string) => void;
+  onPromptLinkFillMarkers?: (
+    markers: readonly { token: string; active: boolean }[],
   ) => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   onCollapseComposer?: () => void;
@@ -514,7 +511,10 @@ type MockComposerHandle = {
   insertText: (text: string) => void;
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
-  setText: (text: string) => void;
+  setText: (
+    text: string,
+    options?: { isolateHistory?: boolean; fillToken?: string },
+  ) => void;
   isShellMode: () => boolean;
   editShellCommand: (command: string) => void;
   saveCurrentDraftToHistory: () => void;
@@ -1124,6 +1124,9 @@ const {
       queuedPromptSessionHasActivePrompt: false,
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
+      lastChatEditorSetTextOptions: undefined as
+        | { isolateHistory?: boolean; fillToken?: string }
+        | undefined,
       latestModelPicker: undefined as WebShellModelPickerOptions | undefined,
       latestArtifactCustomization: undefined as
         | WebShellArtifactCustomization
@@ -2072,8 +2075,14 @@ vi.mock('../components/ChatEditor', async () => {
               return true;
             },
             getText: () => testState.prompt,
-            setText: (text) => {
+            setText: (text, options) => {
               testState.prompt = text;
+              testState.lastChatEditorSetTextOptions = options;
+              if (options?.fillToken) {
+                latestPropsRef.current.onPromptLinkFillMarkers?.([
+                  { token: options.fillToken, active: true },
+                ]);
+              }
             },
             isShellMode: () => testState.chatEditorShellMode,
             editShellCommand: (command) => {

@@ -13,6 +13,7 @@ import {
   sanitizePromptLinkText,
   type ParsedPromptLink,
 } from '../utils/prompt-link';
+import { createPromptLinkFillToken } from '../utils/prompt-link-fill';
 import {
   formatPromptLinkActor,
   type DaemonPromptLinkActor,
@@ -452,8 +453,14 @@ export function PromptLinkDialog({
                 if (previousDraft.trim()) {
                   handle.saveCurrentDraftToHistory();
                 }
-                handle.setText(resolvedText, { isolateHistory: true });
-                if (link.linkId) {
+                const fillToken = link.linkId
+                  ? createPromptLinkFillToken()
+                  : undefined;
+                handle.setText(resolvedText, {
+                  isolateHistory: true,
+                  ...(fillToken ? { fillToken } : {}),
+                });
+                if (link.linkId && fillToken) {
                   void transport
                     ?.recordEvent(link.linkId, {
                       kind: 'applied',
@@ -466,7 +473,7 @@ export function PromptLinkDialog({
                   onAppliedTrackedLink?.({
                     linkId: link.linkId,
                     appliedText: resolvedText,
-                    previousDraft,
+                    fillToken,
                     sourceVersion: target.version,
                     sessionId,
                     cwd: target.cwd,

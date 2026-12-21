@@ -11,6 +11,7 @@ describe('resolvePromptLinkAttribution', () => {
   const base = {
     linkId: 'trackedLinkId123456',
     appliedText: 'Review PR #20955',
+    fillToken: 'fill-token-test',
     sourceVersion: 3,
     sessionId: undefined as string | undefined,
     cwd: '/repo/a',
@@ -74,43 +75,5 @@ describe('resolvePromptLinkAttribution', () => {
         { sourceVersion: 3, sessionId: 'sess-2', cwd: '/repo/a' },
       ),
     ).toBeUndefined();
-  });
-
-  it('keeps local edits including the pre-apply draft text attributable until the fill is undone', () => {
-    const withPrevious = {
-      ...base,
-      previousDraft: 'Original draft before apply',
-    };
-    expect(
-      resolvePromptLinkAttribution(
-        withPrevious,
-        'Original draft before apply',
-        {
-          sourceVersion: 3,
-          cwd: '/repo/a',
-        },
-      ),
-    ).toEqual({
-      promptLinkId: 'trackedLinkId123456',
-      promptLinkEdited: true,
-    });
-    expect(
-      resolvePromptLinkAttribution(withPrevious, 'Review PR #20955', {
-        sourceVersion: 3,
-        cwd: '/repo/a',
-      }),
-    ).toEqual({
-      promptLinkId: 'trackedLinkId123456',
-      promptLinkEdited: false,
-    });
-    expect(
-      resolvePromptLinkAttribution(withPrevious, 'Review PR #20955 edited', {
-        sourceVersion: 3,
-        cwd: '/repo/a',
-      }),
-    ).toEqual({
-      promptLinkId: 'trackedLinkId123456',
-      promptLinkEdited: true,
-    });
   });
 });

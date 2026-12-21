@@ -326,9 +326,13 @@ it('fetches tracked link, sanitizes hidden chars, records opened/applied, and ar
   });
 
   click('用作草稿');
-  expect(setText).toHaveBeenCalledWith('Review PR now', {
-    isolateHistory: true,
-  });
+  expect(setText).toHaveBeenCalledWith(
+    'Review PR now',
+    expect.objectContaining({
+      isolateHistory: true,
+      fillToken: expect.any(String),
+    }),
+  );
   expect(recordEvent).toHaveBeenCalledWith('trackedLinkId123456', {
     kind: 'applied',
     workspaceId: 'ws-1',
@@ -336,7 +340,7 @@ it('fetches tracked link, sanitizes hidden chars, records opened/applied, and ar
   expect(onAppliedTrackedLink).toHaveBeenCalledWith({
     linkId: 'trackedLinkId123456',
     appliedText: 'Review PR now',
-    previousDraft: '',
+    fillToken: expect.any(String),
     sourceVersion: 1,
     sessionId: undefined,
     cwd: '/one',
@@ -385,7 +389,7 @@ it('captures the existing draft before applying a tracked link', async () => {
   expect(onAppliedTrackedLink).toHaveBeenCalledWith(
     expect.objectContaining({
       appliedText: 'Link replaces draft',
-      previousDraft: 'Existing draft to replace',
+      fillToken: expect.any(String),
     }),
   );
 });

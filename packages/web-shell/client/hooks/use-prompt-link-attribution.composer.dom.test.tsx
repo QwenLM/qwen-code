@@ -21,7 +21,6 @@ let root: Root;
 let container: HTMLDivElement;
 let composer: UseComposerCoreReturn | null = null;
 let controller: PromptLinkAttributionController | null = null;
-let previousText = '';
 
 const target = {
   sourceVersion: 1,
@@ -37,12 +36,8 @@ function Harness() {
     editorTheme: {},
     atWorkspaceCwd: '/workspace',
     sessionId: 'session-undo',
-    onInputTextChange: (text, meta) => {
-      controller!.reconcileDraftText(text, {
-        previousText: meta?.previousText ?? previousText,
-        historyEvent: meta?.historyEvent,
-      });
-      previousText = text;
+    onPromptLinkFillMarkers: (markers) => {
+      controller!.reconcileFillMarkers(markers);
     },
   });
   return <div ref={composer.containerRef} />;
@@ -54,7 +49,7 @@ function makeAttribution(
   return {
     linkId: 'firstLinkId123456789',
     appliedText: 'Linked body text',
-    previousDraft: 'Original draft text',
+    fillToken: 'fill-token-1',
     sourceVersion: 1,
     sessionId: 'session-undo',
     cwd: '/workspace',
@@ -65,13 +60,18 @@ function makeAttribution(
 function pressKey(
   key: string,
   code: string,
-  options: { ctrlKey?: boolean; shiftKey?: boolean } = {},
+  options: {
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    shiftKey?: boolean;
+  } = {},
 ) {
   const targetEl = container.querySelector('.cm-content')!;
   const event = new KeyboardEvent('keydown', {
     key,
     code,
     ctrlKey: options.ctrlKey ?? false,
+    metaKey: options.metaKey ?? false,
     shiftKey: options.shiftKey ?? false,
     bubbles: true,
     cancelable: true,
@@ -81,9 +81,21 @@ function pressKey(
   });
 }
 
-function setFilledText(text: string, attribution: PromptLinkDraftAttribution) {
+function pressRedo() {
+  const targetEl = container.querySelector('.cm-content')!;
+  const event = new Event('beforeinput', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'inputType', { value: 'historyRedo' });
   act(() => {
-    composer!.setText(text, { isolateHistory: true });
+    targetEl.dispatchEvent(event);
+  });
+}
+
+function applyFill(text: string, attribution: PromptLinkDraftAttribution) {
+  act(() => {
+    composer!.setText(text, {
+      isolateHistory: true,
+      fillToken: attribution.fillToken,
+    });
     controller!.arm(attribution);
   });
 }
@@ -96,7 +108,6 @@ beforeEach(async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   composer = null;
   controller = null;
-  previousText = '';
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -119,93 +130,100 @@ afterEach(() => {
   container.remove();
 });
 
-describe('composer prompt-link fill undo integration', () => {
-  it('keeps separate undo steps for sequential different-text links and restores the previous link on first undo', () => {
+describe('composer prompt-link fill undo markers', () => {
+  it('restores the previous link when undoing one same-text different-ID fill', () => {
     const first = makeAttribution({
       linkId: 'firstLinkId123456789',
-      appliedText: 'First linked text',
-      previousDraft: 'Original draft text',
+      appliedText: 'Same linked text',
+      fillToken: 'fill-a',
     });
     const second = makeAttribution({
       linkId: 'secondLinkId12345678',
-      appliedText: 'Second linked text',
-      previousDraft: 'First linked text',
+      appliedText: 'Same linked text',
+      fillToken: 'fill-b',
     });
-
-    setFilledText('First linked text', first);
-    setFilledText('Second linked text', second);
-    expect(currentText()).toBe('Second linked text');
+    applyFill('Same linked text', first);
+    applyFill('Same linked text', second);
 
     pressKey('z', 'KeyZ', { ctrlKey: true });
-    expect(currentText()).toBe('First linked text');
-    expect(controller!.resolve('First linked text', target)).toEqual({
+    expect(currentText()).toBe('Same linked text');
+    expect(controller!.resolve('Same linked text', target)).toEqual({
       promptLinkId: first.linkId,
       promptLinkEdited: false,
     });
   });
 
-  it('releases attribution after undoing both isolated link fills back to the original draft', () => {
+  it('keeps attribution on the redone link after undo-all then one redo for chained same-text fills', () => {
+    const first = makeAttribution({
+      linkId: 'firstLinkId123456789',
+      appliedText: 'Same linked text',
+      fillToken: 'fill-a',
+    });
+    const second = makeAttribution({
+      linkId: 'secondLinkId12345678',
+      appliedText: 'Same linked text',
+      fillToken: 'fill-b',
+    });
+    applyFill('Same linked text', first);
+    applyFill('Same linked text', second);
+
+    pressKey('z', 'KeyZ', { ctrlKey: true });
+    pressKey('z', 'KeyZ', { ctrlKey: true });
+    expect(currentText()).toBe('Original draft text');
+    pressRedo();
+    expect(currentText()).toBe('Same linked text');
+    expect(controller!.resolve('Same linked text', target)).toEqual({
+      promptLinkId: first.linkId,
+      promptLinkEdited: false,
+    });
+  });
+
+  it('keeps attribution after undoing a local edit whose text matches the fill difference', async () => {
+    await act(async () => {
+      composer!.setText('Explain this messag');
+    });
+    const attribution = makeAttribution({
+      linkId: 'fillLinkId123456789',
+      appliedText: 'Explain this message',
+      fillToken: 'fill-case-2',
+    });
+    applyFill('Explain this message', attribution);
+
+    await act(async () => {
+      composer!.setText('Explain this messag');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await act(async () => {
+      composer!.insertText('e');
+    });
+    expect(currentText()).toBe('Explain this message');
+
+    pressKey('z', 'KeyZ', { ctrlKey: true });
+    expect(currentText()).toBe('Explain this messag');
+    expect(controller!.resolve('Explain this messag', target)).toEqual({
+      promptLinkId: attribution.linkId,
+      promptLinkEdited: true,
+    });
+  });
+
+  it('keeps separate undo steps for sequential different-text links', () => {
     const first = makeAttribution({
       linkId: 'firstLinkId123456789',
       appliedText: 'First linked text',
-      previousDraft: 'Original draft text',
+      fillToken: 'fill-first',
     });
     const second = makeAttribution({
       linkId: 'secondLinkId12345678',
       appliedText: 'Second linked text',
-      previousDraft: 'First linked text',
+      fillToken: 'fill-second',
     });
+    applyFill('First linked text', first);
+    applyFill('Second linked text', second);
 
-    setFilledText('First linked text', first);
-    setFilledText('Second linked text', second);
     pressKey('z', 'KeyZ', { ctrlKey: true });
     expect(currentText()).toBe('First linked text');
     pressKey('z', 'KeyZ', { ctrlKey: true });
     expect(currentText()).toBe('Original draft text');
     expect(controller!.resolve('Original draft text', target)).toBeUndefined();
-  });
-
-  it('pops chained same-text different-link fills back to the original draft without misattributing it', () => {
-    const first = makeAttribution({
-      linkId: 'firstSameText12345678',
-      appliedText: 'Same linked text',
-      previousDraft: 'Original draft text',
-    });
-    const second = makeAttribution({
-      linkId: 'secondSameText1234567',
-      appliedText: 'Same linked text',
-      previousDraft: 'Same linked text',
-    });
-
-    setFilledText('Same linked text', first);
-    setFilledText('Same linked text', second);
-    pressKey('z', 'KeyZ', { ctrlKey: true });
-    pressKey('z', 'KeyZ', { ctrlKey: true });
-    expect(currentText()).toBe('Original draft text');
-    expect(controller!.resolve('Original draft text', target)).toBeUndefined();
-  });
-
-  it('keeps attribution when a local deletion reaches the pre-apply draft and is undone', () => {
-    const attribution = makeAttribution({
-      linkId: 'trackedLinkId123456',
-      appliedText: 'Audit auth boundary carefully',
-      previousDraft: 'Audit auth boundary',
-    });
-    act(() => {
-      composer!.setText('Audit auth boundary');
-    });
-    previousText = 'Audit auth boundary';
-    setFilledText(attribution.appliedText, attribution);
-
-    act(() => {
-      composer!.setText('Audit auth boundary');
-    });
-    expect(currentText()).toBe('Audit auth boundary');
-    pressKey('z', 'KeyZ', { ctrlKey: true });
-    expect(currentText()).toBe(attribution.appliedText);
-    expect(controller!.resolve(attribution.appliedText, target)).toEqual({
-      promptLinkId: attribution.linkId,
-      promptLinkEdited: false,
-    });
   });
 });
