@@ -86,6 +86,7 @@ describe('GitHubActionsCiProvider', () => {
       .mockResolvedValueOnce(
         '{"id":77,"name":"CI","head_sha":"abcd1234","head_branch":"main","event":"push","status":"completed","conclusion":"failure","run_attempt":1,"html_url":"https://x/77","created_at":"2026-12-19T00:00:00Z","updated_at":"2026-12-19T00:01:00Z"}',
       )
+      .mockResolvedValueOnce('alice_corp\n')
       .mockResolvedValueOnce('');
 
     const provider = new GitHubActionsCiProvider(execGh);
@@ -99,6 +100,9 @@ describe('GitHubActionsCiProvider', () => {
 
     const run = await provider.getWorkflowRun({ ...BASE, runId: 77 });
     expect(run?.name).toBe('CI');
+    expect(await provider.getAuthenticatedUser({ host: 'github.com' })).toBe(
+      'alice_corp',
+    );
 
     await provider.rerunFailedJobs({ ...BASE, runId: 77 });
     expect(execGh).toHaveBeenLastCalledWith(

@@ -295,35 +295,18 @@ describe('autofix-ci probe funnel', () => {
     const actionable = await probe(failingProvider());
     expect(actionable).toMatchObject({ action: 'fix', actionable: true });
     const sig12 = actionable.failure!.sig12;
-
-    expect(
-      await probe(
-        failingProvider([
-          openPr(77, {
-            headRefName: `autofix-ci/main-${sig12.slice(0, 8)}-6666666`,
-            body: formatAutofixCiMarker({ branch: 'main', sig12, runId: 50 }),
-          }),
-        ]),
-      ),
-    ).toMatchObject({
+    const mkPr = (num: number, sig: string, runId: number) =>
+      openPr(num, {
+        headRefName: `autofix-ci/main-${sig.slice(0, 8)}-6666666`,
+        body: formatAutofixCiMarker({ branch: 'main', sig12: sig, runId }),
+      });
+    expect(await probe(failingProvider([mkPr(77, sig12, 50)]))).toMatchObject({
       action: 'deduped_remote_pr',
       actionable: false,
       existingPr: { number: 77 },
     });
-
     expect(
-      await probe(
-        failingProvider([
-          openPr(88, {
-            headRefName: 'autofix-ci/main-00000000-6666666',
-            body: formatAutofixCiMarker({
-              branch: 'main',
-              sig12: '000000000000',
-              runId: 49,
-            }),
-          }),
-        ]),
-      ),
+      await probe(failingProvider([mkPr(88, '000000000000', 49)])),
     ).toMatchObject({ action: 'deduped_max_open_prs', actionable: false });
   });
 
@@ -358,19 +341,7 @@ describe('autofix-ci probe funnel', () => {
     const provider: CiGuardProvider = {
       ...makeProvider({ tipSha, runs }),
       listRunJobs: async ({ runId }) => [
-        ciJob({
-          id: runId * 10,
-          name: runId === 601 ? 'eslint' : 'vitest',
-          htmlUrl: `https://github.com/acme/demo/actions/runs/${runId}/job/${runId * 10}`,
-          steps: [
-            {
-              name: runId === 601 ? 'lint' : 'test',
-              status: 'completed',
-              conclusion: 'failure',
-              number: 1,
-            },
-          ],
-        }),
+        ciJob({ id: runId * 10, name: runId === 601 ? 'eslint' : 'vitest' }),
       ],
       fetchJobLog: async ({ jobId }) =>
         jobId === 6010
@@ -381,7 +352,6 @@ describe('autofix-ci probe funnel', () => {
     const lintProbe = await probe(provider);
     expect(lintProbe.failure?.workflowName).toBe('Lint');
     const lintSig = lintProbe.failure!.sig12;
-
     setCiGuardSettings(repoDir, { enabled: true, maxOpenFixPrs: 2 });
     const nextProbe = await probe({
       ...provider,
@@ -389,7 +359,6 @@ describe('autofix-ci probe funnel', () => {
         openPr(99, {
           title: 'fix(ci): lint',
           headRefName: `autofix-ci/main-${lintSig.slice(0, 8)}-7777777`,
-          headRefOid: 'aaa',
           body: formatAutofixCiMarker({
             branch: 'main',
             sig12: lintSig,
@@ -398,23 +367,23 @@ describe('autofix-ci probe funnel', () => {
         }),
       ],
     });
-    expect(nextProbe.action).toBe('fix');
-    expect(nextProbe.actionable).toBe(true);
-    expect(nextProbe.failure?.workflowName).toBe('Unit');
+    expect(nextProbe).toMatchObject({
+      action: 'fix',
+      actionable: true,
+      failure: { workflowName: 'Unit' },
+    });
   });
 
   it('skips remediation when ciGuard.enabled is false without network or locks', async () => {
     const getBranchTipSha = vi.fn(async () => '111111111111111111111111');
     const getDefaultBranch = vi.fn(async () => 'main');
-    const provider: CiGuardProvider = {
-      ...makeProvider(),
-      getBranchTipSha,
-      getDefaultBranch,
-    };
     setCiGuardSettings(repoDir, { enabled: false });
-    const res = await runProbe({ cwd: repoDir, repo: 'acme/demo', provider });
-    expect(res.action).toBe('waiting');
-    expect(res.actionable).toBe(false);
+    const res = await runProbe({
+      cwd: repoDir,
+      repo: 'acme/demo',
+      provider: { ...makeProvider(), getBranchTipSha, getDefaultBranch },
+    });
+    expect(res).toMatchObject({ action: 'waiting', actionable: false });
     expect(res.reason).toContain('disabled');
     expect(getBranchTipSha).not.toHaveBeenCalled();
     expect(getDefaultBranch).not.toHaveBeenCalled();
@@ -556,10 +525,10 @@ describe('autofix-ci probe funnel', () => {
       actionable: false,
       reason: expect.stringContaining('pollIntervalMinutes'),
     });
-    expect((await probe(provider)).action).toBe('healthy');
-    expect(
+    expect([
+      (await probe(provider)).action,
       (await probe(provider, { respectPollInterval: true, force: true }))
         .action,
-    ).toBe('healthy');
+    ]).toEqual(['healthy', 'healthy']);
   });
 });

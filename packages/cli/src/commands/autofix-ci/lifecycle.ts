@@ -46,6 +46,7 @@ import {
   analyzeFailedRun,
   evaluateDraftRecovery,
   findNewestTipRunForWorkflow,
+  isSettledFailedRun,
   isSettledGreenRun,
   matchesWorkflowFilter,
   resolveMissingDraftWorkflowNames,
@@ -283,15 +284,10 @@ export async function runPrepare(options: {
     ).filter((r) =>
       matchesWorkflowFilter(r.name, config.workflows, config.ignoreWorkflows),
     );
-    const isFailedRun = (r: { status: string; conclusion: string | null }) =>
-      r.status === 'completed' &&
-      (r.conclusion === 'failure' ||
-        r.conclusion === 'timed_out' ||
-        r.conclusion === 'startup_failure');
     const targetRunId = options.runId ?? state.lastProbe?.failure?.runId;
     let run = targetRunId
-      ? runs.find((r) => r.id === targetRunId && isFailedRun(r))
-      : runs.find(isFailedRun);
+      ? runs.find((r) => r.id === targetRunId && isSettledFailedRun(r))
+      : runs.find(isSettledFailedRun);
     if (!run && targetRunId && provider.getWorkflowRun) {
       const fetched = await provider.getWorkflowRun({
         host: repoInfo.host,
@@ -303,7 +299,7 @@ export async function runPrepare(options: {
         fetched &&
         fetched.headBranch === branch &&
         fetched.event === 'push' &&
-        isFailedRun(fetched) &&
+        isSettledFailedRun(fetched) &&
         matchesWorkflowFilter(
           fetched.name,
           config.workflows,
@@ -511,12 +507,12 @@ function parseRemoteRepo(
   return url ? parseGitHubRemoteUrl(url.split('\n')[0] ?? '') : null;
 }
 
-function resolvePushRemote(
+async function resolvePushRemote(
   root: string,
-  stateRemote: string,
   configured: string,
   canonical: { host: string; owner: string; repo: string },
-): { remoteName: string; forkOwner: string | null } {
+  provider?: Pick<CiGuardProvider, 'getAuthenticatedUser'>,
+): Promise<{ remoteName: string; forkOwner: string | null }> {
   const remotes = listGitRemotes(root);
   const requireRemote = (name: string): string => {
     const safe = assertValidRemoteName(name);
@@ -529,9 +525,6 @@ function resolvePushRemote(
     return safe;
   };
   if (configured === 'auto') {
-    // Prefer a remote on the canonical host that points at the same repo under
-    // a different owner (the contributor's fork); a same-named repo on another
-    // host or a canonical same-owner remote is never a PR head source.
     const ordered = [
       ...remotes.filter((name) => name === 'origin'),
       ...remotes.filter((name) => name === 'fork'),
@@ -540,63 +533,74 @@ function resolvePushRemote(
     const canonicalHost = canonical.host.toLowerCase();
     const canonicalOwner = canonical.owner.toLowerCase();
     const canonicalRepo = canonical.repo.toLowerCase();
-    const forkCandidates: Array<{
+    const allForkCandidates: Array<{
       name: string;
       parsed: { host: string; owner: string; repo: string };
     }> = [];
-    const forkDestinations = new Map<
-      string,
-      { name: string; parsed: { host: string; owner: string; repo: string } }
-    >();
+    let canonicalRemote: string | undefined;
     for (const name of ordered) {
       const parsed = parseRemoteRepo(root, name);
       if (!parsed) continue;
       if (parsed.host.toLowerCase() !== canonicalHost) continue;
       if (parsed.repo.toLowerCase() !== canonicalRepo) continue;
-      if (parsed.owner.toLowerCase() === canonicalOwner) continue;
-      forkCandidates.push({ name, parsed });
-      const destinationKey = `${parsed.host.toLowerCase()}/${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}`;
-      if (!forkDestinations.has(destinationKey)) {
-        forkDestinations.set(destinationKey, { name, parsed });
+      if (parsed.owner.toLowerCase() === canonicalOwner) {
+        if (!canonicalRemote) canonicalRemote = name;
+        continue;
+      }
+      allForkCandidates.push({ name, parsed });
+    }
+    if (allForkCandidates.length > 0) {
+      const authenticatedUser = provider?.getAuthenticatedUser
+        ? await provider
+            .getAuthenticatedUser({ host: canonical.host })
+            .catch(() => null)
+        : null;
+      const confirmedForks = authenticatedUser
+        ? allForkCandidates.filter(
+            (entry) =>
+              entry.parsed.owner.toLowerCase() ===
+              authenticatedUser.toLowerCase(),
+          )
+        : allForkCandidates.filter(
+            (entry) => entry.name === 'origin' || entry.name === 'fork',
+          );
+      const forkDestinations = new Map<
+        string,
+        { name: string; parsed: { host: string; owner: string; repo: string } }
+      >();
+      for (const entry of confirmedForks) {
+        const destinationKey = `${entry.parsed.host.toLowerCase()}/${entry.parsed.owner.toLowerCase()}/${entry.parsed.repo.toLowerCase()}`;
+        if (!forkDestinations.has(destinationKey)) {
+          forkDestinations.set(destinationKey, entry);
+        }
+      }
+      if (forkDestinations.size > 1) {
+        const described = [...forkDestinations.values()]
+          .map(
+            (entry) =>
+              `${entry.name} (${entry.parsed.host}/${entry.parsed.owner}/${entry.parsed.repo})`,
+          )
+          .join(', ');
+        throw new AutofixCiRefusal(
+          'push_failed',
+          `Multiple git remotes point at distinct GitHub fork destinations (${described}); set ciGuard.pushRemote explicitly to choose the fork to push to.`,
+        );
+      }
+      if (confirmedForks.length > 0) {
+        const chosen = confirmedForks[0]!;
+        return { remoteName: chosen.name, forkOwner: chosen.parsed.owner };
       }
     }
-    if (forkDestinations.size > 1) {
-      const described = [...forkDestinations.values()]
-        .map(
-          (entry) =>
-            `${entry.name} (${entry.parsed.host}/${entry.parsed.owner}/${entry.parsed.repo})`,
-        )
-        .join(', ');
-      throw new AutofixCiRefusal(
-        'push_failed',
-        `Multiple git remotes point at distinct GitHub fork destinations (${described}); set ciGuard.pushRemote explicitly to choose the fork to push to.`,
-      );
+    if (canonicalRemote) {
+      return {
+        remoteName: canonicalRemote,
+        forkOwner: canonical.owner,
+      };
     }
-    if (forkCandidates.length > 0) {
-      const chosen = forkCandidates[0]!;
-      return { remoteName: chosen.name, forkOwner: chosen.parsed.owner };
-    }
-    const canonicalRemote = ordered.find((name) => {
-      const parsed = parseRemoteRepo(root, name);
-      return (
-        parsed &&
-        parsed.host.toLowerCase() === canonicalHost &&
-        parsed.owner.toLowerCase() === canonicalOwner &&
-        parsed.repo.toLowerCase() === canonicalRepo
-      );
-    });
-    const fallback =
-      canonicalRemote ??
-      (remotes.includes('origin')
-        ? 'origin'
-        : remotes.includes('upstream')
-          ? 'upstream'
-          : stateRemote);
-    const chosen = requireRemote(fallback);
-    return {
-      remoteName: chosen,
-      forkOwner: parseRemoteRepo(root, chosen)?.owner ?? null,
-    };
+    throw new AutofixCiRefusal(
+      'push_failed',
+      `No confirmed git remote matches "${canonical.host}/${canonical.owner}/${canonical.repo}" (or a confirmed fork on "${canonical.host}"); set ciGuard.pushRemote explicitly before publishing.`,
+    );
   }
   if (configured === 'fork') {
     if (!remotes.includes('fork')) {
@@ -709,32 +713,6 @@ function describeCommandOutcome(outcome: CommandRunOutcome): string {
     return `was terminated by signal ${outcome.signal}`;
   }
   return `exited with status ${outcome.status ?? 'unknown'}`;
-}
-
-function blobIdAt(
-  worktreePath: string,
-  rev: string,
-  filePath: string,
-): string | null {
-  return gitOpt(
-    '-C',
-    worktreePath,
-    'rev-parse',
-    '--verify',
-    '--quiet',
-    `${rev}:${filePath}`,
-  );
-}
-
-function fileModeAt(
-  worktreePath: string,
-  rev: string,
-  filePath: string,
-): string | null {
-  const out = gitOpt('-C', worktreePath, 'ls-tree', '-z', rev, '--', filePath);
-  const record = out?.split('\0')[0] ?? '';
-  const [mode, type] = record.split(' ');
-  return mode && type ? mode : null;
 }
 
 function changedPathsBetween(
@@ -877,13 +855,12 @@ function validateRevertCandidate(
     };
   }
   const revertedParent = revertedTokens[1]!;
-  const candidatePaths = changedPathsBetween(worktreePath, baseSha, 'HEAD');
   const revertedPaths = changedPathsBetween(
     worktreePath,
     revertedParent,
     revertedSha,
   );
-  if (candidatePaths === null || revertedPaths === null) {
+  if (revertedPaths === null) {
     return {
       ok: false,
       reason: 'unable to enumerate changed paths for revert validation',
@@ -895,42 +872,57 @@ function validateRevertCandidate(
       reason: 'reverted commit has no changed files',
     };
   }
-  if (
-    candidatePaths.length !== revertedPaths.length ||
-    candidatePaths.some((path, index) => path !== revertedPaths[index])
-  ) {
+  // Compute the exact tree produced by applying the inverse of revertedSha
+  // onto baseSha in isolation (3-way merge with merge-base=revertedSha,
+  // ours=baseSha, theirs=revertedParent) so later unrelated edits survive
+  // while any extra edits, mode drift, or conflict edits are rejected.
+  const expectedTreeRaw = gitOpt(
+    '-C',
+    worktreePath,
+    'merge-tree',
+    '--write-tree',
+    `--merge-base=${revertedSha}`,
+    baseSha,
+    revertedParent,
+  );
+  const expectedTree =
+    expectedTreeRaw?.split('\n')[0]?.trim().toLowerCase() ?? '';
+  if (!/^[0-9a-f]{40,64}$/i.test(expectedTree)) {
     return {
       ok: false,
-      reason: 'candidate changed path set does not match the reverted commit',
+      reason: `reverted commit ${revertedSha.slice(0, 12)} does not apply cleanly onto base ${baseSha.slice(0, 12)}`,
     };
   }
-  for (const path of candidatePaths) {
-    const headBlob = blobIdAt(worktreePath, 'HEAD', path);
-    const preRevertBlob = blobIdAt(worktreePath, revertedParent, path);
-    if (headBlob !== preRevertBlob) {
-      return {
-        ok: false,
-        reason: `reverted file ${path} does not match the pre-revert tree`,
-      };
-    }
-    const baseBlob = blobIdAt(worktreePath, baseSha, path);
-    const revertedBlob = blobIdAt(worktreePath, revertedSha, path);
-    if (baseBlob !== revertedBlob) {
-      return {
-        ok: false,
-        reason: `file ${path} in the prepared base does not match the reverted commit`,
-      };
-    }
-    const headMode = fileModeAt(worktreePath, 'HEAD', path);
-    const preRevertMode = fileModeAt(worktreePath, revertedParent, path);
-    const baseMode = fileModeAt(worktreePath, baseSha, path);
-    const revertedMode = fileModeAt(worktreePath, revertedSha, path);
-    if (headMode !== preRevertMode || baseMode !== revertedMode) {
-      return {
-        ok: false,
-        reason: `reverted file ${path} mode does not match the pre-revert tree`,
-      };
-    }
+  const baseTree = gitOpt(
+    '-C',
+    worktreePath,
+    'rev-parse',
+    `${baseSha}^{tree}`,
+  )?.toLowerCase();
+  const candidateTree = gitOpt(
+    '-C',
+    worktreePath,
+    'rev-parse',
+    'HEAD^{tree}',
+  )?.toLowerCase();
+  if (!baseTree || !candidateTree) {
+    return {
+      ok: false,
+      reason: 'unable to resolve tree objects for revert validation',
+    };
+  }
+  if (expectedTree === baseTree) {
+    return {
+      ok: false,
+      reason: 'revert produces no tree changes relative to the prepared base',
+    };
+  }
+  if (candidateTree !== expectedTree) {
+    return {
+      ok: false,
+      reason:
+        'candidate tree does not match a clean single-commit revert of the target commit on the prepared base',
+    };
   }
   return { ok: true, revertedSha };
 }
@@ -1233,10 +1225,24 @@ export async function runPublish(options: {
           'retry',
         );
       }
-      if (tipWorkflowRun && tipWorkflowRun.status !== 'completed') {
+      if (!tipWorkflowRun) {
+        throw new AutofixCiRefusal(
+          'superseded',
+          `No "${active.workflowName}" workflow run found on ${branch} tip ${tipSha.slice(0, 12)}; waiting for a settled failure before publishing.`,
+          'retry',
+        );
+      }
+      if (tipWorkflowRun.status !== 'completed') {
         throw new AutofixCiRefusal(
           'superseded',
           `Workflow "${active.workflowName}" is still ${tipWorkflowRun.status} on ${branch} tip ${tipSha.slice(0, 12)}; waiting for a settled failure before publishing.`,
+          'retry',
+        );
+      }
+      if (!isSettledFailedRun(tipWorkflowRun)) {
+        throw new AutofixCiRefusal(
+          'superseded',
+          `Latest "${active.workflowName}" run on ${branch} tip ${tipSha.slice(0, 12)} concluded with "${tipWorkflowRun.conclusion ?? 'unknown'}" rather than a settled failure; refusing to publish.`,
           'retry',
         );
       }
@@ -1264,6 +1270,51 @@ export async function runPublish(options: {
           `${managedOpenPrs.length} open autofix-ci PR(s) already exist for ${branch} (limit ${config.maxOpenFixPrs}).`,
         );
       }
+    };
+    const assertCandidateClean = (phase: string): void => {
+      const postProblem = untrustedGitfile(safeWorktreePath, root);
+      if (postProblem) {
+        throw new AutofixCiRefusal('worktree_untrusted', postProblem);
+      }
+      const headAfter = gitOpt('-C', safeWorktreePath, 'rev-parse', 'HEAD');
+      if (headAfter !== candidateHead) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          `Candidate HEAD changed during ${phase}; refusing to publish stale evidence.`,
+          'triage_only',
+        );
+      }
+      const statusAfter = gitOpt(
+        '-C',
+        safeWorktreePath,
+        'status',
+        '--porcelain',
+      );
+      if (statusAfter === null || statusAfter.trim().length > 0) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          `Candidate worktree is not clean after ${phase}; commit or clean generated files before publishing.`,
+          'triage_only',
+        );
+      }
+    };
+    const recordVerificationRefusal = (err: unknown): never => {
+      if (
+        err instanceof AutofixCiRefusal &&
+        err.code === 'verification_failed'
+      ) {
+        recordOrUpdateAttempt(state, {
+          sig12: active.sig12,
+          signatureKey: active.signatureKey,
+          headSha: active.baseSha,
+          runId: active.runId,
+          status: 'refused',
+          at: new Date(now()).toISOString(),
+          reason: err.message,
+        });
+        writeCiState(paths.statePath, state);
+      }
+      throw err;
     };
     await assertPublishRace();
     const headBeforeVerification = gitOpt(
@@ -1338,33 +1389,6 @@ export async function runPublish(options: {
           'triage_only',
         );
       }
-      const assertCandidateClean = (phase: string): void => {
-        const postProblem = untrustedGitfile(safeWorktreePath, root);
-        if (postProblem) {
-          throw new AutofixCiRefusal('worktree_untrusted', postProblem);
-        }
-        const headAfter = gitOpt('-C', safeWorktreePath, 'rev-parse', 'HEAD');
-        if (headAfter !== candidateHead) {
-          throw new AutofixCiRefusal(
-            'verification_failed',
-            `Candidate HEAD changed during ${phase}; refusing to publish stale evidence.`,
-            'triage_only',
-          );
-        }
-        const statusAfter = gitOpt(
-          '-C',
-          safeWorktreePath,
-          'status',
-          '--porcelain',
-        );
-        if (statusAfter === null || statusAfter.trim().length > 0) {
-          throw new AutofixCiRefusal(
-            'verification_failed',
-            `Candidate worktree is not clean after ${phase}; commit or clean generated files before publishing.`,
-            'triage_only',
-          );
-        }
-      };
       if (options.reproCommand.trim() !== options.verifyCommand.trim()) {
         const reproAfter = await executeVerificationCommand(
           options.reproCommand,
@@ -1402,26 +1426,22 @@ export async function runPublish(options: {
       }
       assertCandidateClean('verification commands');
     } catch (err) {
-      if (
-        err instanceof AutofixCiRefusal &&
-        err.code === 'verification_failed'
-      ) {
-        recordOrUpdateAttempt(state, {
-          sig12: active.sig12,
-          signatureKey: active.signatureKey,
-          headSha: active.baseSha,
-          runId: active.runId,
-          status: 'refused',
-          at: new Date(now()).toISOString(),
-          reason: err.message,
-        });
-        writeCiState(paths.statePath, state);
-      }
-      throw err;
+      recordVerificationRefusal(err);
     } finally {
       removeWorktreeSafely(root, verificationWorktreePath);
     }
     await assertPublishRace();
+    const { remoteName, forkOwner } = await resolvePushRemote(
+      root,
+      config.pushRemote,
+      repoInfo,
+      provider,
+    );
+    try {
+      assertCandidateClean('remote race recheck');
+    } catch (err) {
+      recordVerificationRefusal(err);
+    }
     const verification = {
       baseSha: active.baseSha,
       headSha: candidateHead,
@@ -1431,13 +1451,6 @@ export async function runPublish(options: {
     };
     active.verification = verification;
     writeCiState(paths.statePath, state);
-
-    const { remoteName, forkOwner } = resolvePushRemote(
-      root,
-      state.remote,
-      config.pushRemote,
-      repoInfo,
-    );
     const branchName = `${AUTOFIX_CI_BRANCH_PREFIX}${paths.slug}-${active.sig12.slice(0, 8)}-${active.baseSha.slice(0, 7)}`;
 
     try {
@@ -1618,6 +1631,26 @@ export async function runReconcile(options: {
       repo: repoInfo.repo,
     });
 
+    const tipByWorkflow = new Map<string, (typeof runs)[number]>();
+    for (const run of runs) {
+      if (run.headSha !== tipSha) continue;
+      if (!tipByWorkflow.has(run.name)) tipByWorkflow.set(run.name, run);
+    }
+    const tipEntries = [...tipByWorkflow.values()];
+    const tipAllGreen =
+      tipEntries.length > 0 && tipEntries.every(isSettledGreenRun);
+    const nonGreenReason = !tipAllGreen
+      ? tipEntries.length === 0
+        ? `no watched workflow runs found on ${branch} tip ${tipSha.slice(0, 12)}`
+        : `watched workflow(s) on ${branch} tip ${tipSha.slice(0, 12)} are not settled green: ${tipEntries
+            .filter((r) => !isSettledGreenRun(r))
+            .map(
+              (r) =>
+                `${r.name} (${r.status === 'completed' ? (r.conclusion ?? 'unknown') : r.status})`,
+            )
+            .join(', ')}`
+      : null;
+
     const blockedDrafts: string[] = [];
     for (const pr of candidatePrs) {
       if (!pr.isDraft) {
@@ -1633,6 +1666,15 @@ export async function runReconcile(options: {
           number: pr.number,
           url: pr.url,
           reason: 'closeStaleDraftOnGreen is disabled',
+        });
+        continue;
+      }
+      if (nonGreenReason) {
+        blockedDrafts.push(`#${pr.number} (${nonGreenReason})`);
+        skippedPrs.push({
+          number: pr.number,
+          url: pr.url,
+          reason: nonGreenReason,
         });
         continue;
       }
@@ -1690,14 +1732,6 @@ export async function runReconcile(options: {
       let stateChanged = nextOpenFixPrs.length !== state.openFixPrs.length;
       state.openFixPrs = nextOpenFixPrs;
 
-      const tipByWorkflow = new Map<string, (typeof runs)[number]>();
-      for (const run of runs) {
-        if (run.headSha !== tipSha) continue;
-        if (!tipByWorkflow.has(run.name)) tipByWorkflow.set(run.name, run);
-      }
-      const tipEntries = [...tipByWorkflow.values()];
-      const tipAllGreen =
-        tipEntries.length > 0 && tipEntries.every(isSettledGreenRun);
       const priorFailureWorkflow = state.lastProbe?.failure?.workflowName;
       const priorFailureRecovered =
         !priorFailureWorkflow ||
@@ -1871,24 +1905,27 @@ export async function runCleanup(options: {
     if (state?.activeWorktree?.path) {
       candidatePaths.add(state.activeWorktree.path);
     }
-    // Remove every managed worktree for this branch slug, not just the last
-    // active one, so earlier signatures' checkouts do not accumulate.
-    const prefix = `autofix-ci-${paths.slug}-`;
-    try {
-      for (const entry of readdirSync(paths.tmpDir, { withFileTypes: true })) {
-        const name = entry.name;
-        if (!name.startsWith(prefix)) continue;
-        if (
-          name.endsWith('.md') ||
-          name.endsWith('.log') ||
-          name.endsWith('.json')
-        ) {
-          continue;
+    if (options.all) {
+      // Explicit --all discard sweeps every managed worktree for this branch.
+      const prefix = `autofix-ci-${paths.slug}-`;
+      try {
+        for (const entry of readdirSync(paths.tmpDir, {
+          withFileTypes: true,
+        })) {
+          const name = entry.name;
+          if (!name.startsWith(prefix)) continue;
+          if (
+            name.endsWith('.md') ||
+            name.endsWith('.log') ||
+            name.endsWith('.json')
+          ) {
+            continue;
+          }
+          candidatePaths.add(join(paths.tmpDir, name));
         }
-        candidatePaths.add(join(paths.tmpDir, name));
+      } catch {
+        // tmpDir may not exist yet; nothing to sweep.
       }
-    } catch {
-      // tmpDir may not exist yet; nothing to sweep.
     }
     for (const candidate of candidatePaths) {
       const safePath = assertManagedWorktreePath(root, candidate);

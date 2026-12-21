@@ -59,6 +59,7 @@ describe('bundled autofix-ci skill', () => {
     expect(config.body).toContain(
       'carry the `branch` returned by `prepare` through success, triage, and refusal cleanup',
     );
+    expect(config.body).toContain('unless `next` is `report`');
     expect(config.body).toContain(
       'autofix-ci probe --gate --apply-rerun --branch <resolved-branch>',
     );

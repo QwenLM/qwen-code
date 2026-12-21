@@ -48,6 +48,8 @@ describe('autofix-ci refusal reporting', () => {
     for (const code of CI_REFUSAL_CODES) {
       expect(ciNextStep(code).length).toBeGreaterThan(0);
     }
+    expect(ciNextStep('worktree_dirty')).toBe('report');
+    expect(ciNextStep('worktree_untrusted')).toBe('cleanup');
     expect(
       ciRefusalLine(
         new AutofixCiRefusal('invalid_config', 'triage', 'triage_only'),

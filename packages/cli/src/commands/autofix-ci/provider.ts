@@ -15,6 +15,7 @@ import { tailJob } from '../autofix-pr/ci-log.js';
 import type { CiOpenPr, CiRunJob, CiWorkflowRun } from './types.js';
 
 export interface CiGuardProvider {
+  getAuthenticatedUser?(repo: { host: string }): Promise<string | null>;
   getDefaultBranch(repo: {
     host: string;
     owner: string;
@@ -219,6 +220,21 @@ function parseWorkflowRun(r: Record<string, unknown>): CiWorkflowRun {
 
 export class GitHubActionsCiProvider implements CiGuardProvider {
   constructor(private readonly execGh: GhExecRunner = defaultGhRunner) {}
+
+  async getAuthenticatedUser(repo: { host: string }): Promise<string | null> {
+    try {
+      const out = await this.execGh(['api', 'user', '--jq', '.login'], {
+        host: repo.host,
+        retry: true,
+      });
+      const login = out.trim();
+      return login && /^[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?$/i.test(login)
+        ? login
+        : null;
+    } catch {
+      return null;
+    }
+  }
 
   async getDefaultBranch(repo: {
     host: string;

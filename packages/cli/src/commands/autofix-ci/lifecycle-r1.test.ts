@@ -58,13 +58,9 @@ function setupRepo(): Repo {
   const cloneDir = join(root, 'work');
   execFileSync('git', ['init', '--bare', bareDir], { stdio: 'ignore' });
   execFileSync('git', ['clone', bareDir, cloneDir], { stdio: 'ignore' });
-  for (const [key, value] of [
-    ['core.hooksPath', '/dev/null'],
-    ['user.email', 'dev@example.com'],
-    ['user.name', 'Dev'],
-  ] as const) {
-    gitIn(cloneDir, 'config', key, value);
-  }
+  gitIn(cloneDir, 'config', 'core.hooksPath', '/dev/null');
+  gitIn(cloneDir, 'config', 'user.email', 'dev@example.com');
+  gitIn(cloneDir, 'config', 'user.name', 'Dev');
   gitIn(cloneDir, 'checkout', '-b', 'main');
   mkdirSync(join(cloneDir, '.qwen'), { recursive: true });
   writeFileSync(
@@ -74,6 +70,8 @@ function setupRepo(): Repo {
   const greenSha = writeCalc(cloneDir, ADD, 'initial green');
   const brokenSha = writeCalc(cloneDir, SUB, 'break add');
   gitIn(cloneDir, 'push', '-u', 'origin', 'main');
+  gitIn(cloneDir, 'remote', 'set-url', 'origin', GITHUB_URL);
+  gitIn(cloneDir, 'config', `url.${bareDir}.insteadOf`, GITHUB_URL);
   return { root, cloneDir, bareDir, greenSha, brokenSha };
 }
 
@@ -81,6 +79,12 @@ function makeProvider(
   brokenSha: string,
   overrides: Partial<CiGuardProvider> = {},
 ): CiGuardProvider {
+  const step = {
+    name: 'Run tests',
+    status: 'completed',
+    conclusion: 'failure',
+    number: 1,
+  };
   return {
     getDefaultBranch: async () => 'main',
     getBranchTipSha: async () => brokenSha,
@@ -94,14 +98,7 @@ function makeProvider(
         status: 'completed',
         conclusion: 'failure',
         htmlUrl: 'https://x/5011',
-        steps: [
-          {
-            name: 'Run tests',
-            status: 'completed',
-            conclusion: 'failure',
-            number: 1,
-          },
-        ],
+        steps: [step],
       },
     ],
     fetchJobLog: async () => 'unit\tFAIL src/calc.test.ts > adds',
@@ -278,6 +275,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     gitIn(repo.cloneDir, 'remote', 'rename', 'upstream', 'origin');
     const mirrorBare = initBare(repo, 'mirror.git');
     const otherBare = initBare(repo, 'other-host.git');
+    const reviewerBare = initBare(repo, 'reviewer.git');
     addRemote(repo, 'backup', 'https://github.com/acme/mirror.git', mirrorBare);
     addRemote(
       repo,
@@ -285,22 +283,39 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       'https://git.example.org/bob/demo.git',
       otherBare,
     );
+    addRemote(
+      repo,
+      'reviewer',
+      'https://github.com/bob/demo.git',
+      reviewerBare,
+    );
     const r2 = draftSetup(91);
     const p2 = await r2.publish();
     expect(p2.pushRemote).toBe('origin');
     expect(r2.createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(p2.branchName);
     expectNoRefs(mirrorBare);
     expectNoRefs(otherBare);
+    expectNoRefs(reviewerBare);
 
     const forkOne = initBare(repo, 'fork-one.git');
     const forkTwo = initBare(repo, 'fork-two.git');
-    addRemote(repo, 'fork-one', 'https://github.com/bob/demo.git', forkOne);
-    addRemote(repo, 'fork-two', 'https://github.com/carol/demo.git', forkTwo);
+    gitIn(repo.cloneDir, 'remote', 'rename', 'origin', 'upstream');
+    addRemote(repo, 'origin', 'https://github.com/bob/demo.git', forkOne);
+    addRemote(repo, 'fork', 'https://github.com/carol/demo.git', forkTwo);
     const r3 = draftSetup(93);
     await expect(r3.publish()).rejects.toMatchObject({ code: 'push_failed' });
     expect(r3.createDraftPr).not.toHaveBeenCalled();
     expectNoRefs(forkOne);
     expectNoRefs(forkTwo);
+
+    for (const rem of ['origin', 'fork', 'upstream', 'reviewer', 'backup']) {
+      gitIn(repo.cloneDir, 'remote', 'remove', rem);
+    }
+    gitIn(repo.cloneDir, 'remote', 'rename', 'review', 'origin');
+    await expect(draftSetup(930).publish()).rejects.toMatchObject({
+      code: 'push_failed',
+    });
+    expectNoRefs(otherBare);
   });
 
   it('refuses publish on duplicate remote PR or max_open_prs_reached', async () => {
@@ -363,7 +378,17 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       code: 'worktree_dirty',
       next: 'report',
     });
-
+    await expect(publishFix(repo, provider)).rejects.toMatchObject({
+      code: 'worktree_dirty',
+      next: 'report',
+    });
+    const lintProvider = makeProvider(repo.brokenSha, {
+      listBranchRuns: async () => [{ ...oldFailure(), id: 602, name: 'Lint' }],
+      fetchJobLog: async () => 'lint\tFAIL src/other.ts > unused',
+    });
+    const second = await prepare(repo, lintProvider);
+    await runCleanup({ cwd: repo.cloneDir, branch: 'main' });
+    expect(existsSync(second.worktreePath)).toBe(false);
     expect(readFileSync(join(first.worktreePath, 'calc.js'), 'utf8')).toContain(
       '// in-progress edit',
     );
@@ -440,10 +465,27 @@ describe('autofix-ci R1 lifecycle regressions', () => {
   });
 
   it('accepts a genuine single-commit git revert under strategy revert', async () => {
-    const prepared = await prepare(repo, makeProvider(repo.brokenSha));
-    gitIn(prepared.worktreePath, 'revert', '--no-edit', repo.brokenSha);
-    const { createDraftPr, publish } = draftSetup(98);
-    const published = await publish({ strategy: 'revert' });
+    const tail = '\n// line 2\n// line 3\n// line 4\n';
+    writeCalc(repo.cloneDir, `${ADD}${tail}`, 'multiline base');
+    const badSha = writeCalc(repo.cloneDir, `${SUB}${tail}`, 'break add');
+    const withFooter = writeCalc(
+      repo.cloneDir,
+      `${SUB}${tail}// unrelated footer\n`,
+      'append unrelated footer',
+    );
+    gitIn(repo.cloneDir, 'push', 'origin', 'main');
+    const provider = makeProvider(withFooter);
+    const prepared = await prepare(repo, provider);
+    gitIn(prepared.worktreePath, 'revert', '--no-edit', badSha);
+    expect(
+      readFileSync(join(prepared.worktreePath, 'calc.js'), 'utf8'),
+    ).toContain('// unrelated footer');
+    const createDraftPr = draftPr(98);
+    const published = await publishFix(
+      repo,
+      makeProvider(withFooter, { createDraftPr }),
+      { strategy: 'revert' },
+    );
     expect(published.published).toBe(true);
     expect(published.strategy).toBe('revert');
     expect(createDraftPr).toHaveBeenCalledTimes(1);
@@ -488,6 +530,21 @@ describe('autofix-ci R1 lifecycle regressions', () => {
             ciRun(504, repo.brokenSha, 'queued', null),
           ],
         },
+        { code: 'superseded', next: 'retry' },
+      ],
+      [
+        1021,
+        {
+          listBranchRuns: async () => [
+            oldFailure(),
+            ciRun(505, repo.brokenSha, 'completed', 'cancelled'),
+          ],
+        },
+        { code: 'superseded', next: 'retry' },
+      ],
+      [
+        1022,
+        { listBranchRuns: async () => [] },
         { code: 'superseded', next: 'retry' },
       ],
     ] as const) {
@@ -549,8 +606,8 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     });
   });
 
-  it('rechecks the branch tip after verification before pushing', async () => {
-    await prepareFix(repo, makeProvider(repo.brokenSha));
+  it('rechecks the branch tip and candidate HEAD after verification before pushing', async () => {
+    const prepared = await prepareFix(repo, makeProvider(repo.brokenSha));
     const marker = join(repo.root, 'verified-flag');
     const newTip = 'abcdef1234567890abcdef1234567890abcdef12';
     const { publish } = draftSetup(103, {
@@ -562,6 +619,22 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       code: 'superseded',
       next: 'retry',
     });
+
+    let prLookups = 0;
+    const race = draftSetup(1031, {
+      listOpenPrs: async () => {
+        if (++prLookups === 2) {
+          writeCalc(prepared.worktreePath, SUB, 'sneak broken head');
+        }
+        return [];
+      },
+    });
+    await expect(race.publish()).rejects.toMatchObject({
+      code: 'verification_failed',
+      next: 'triage_only',
+    });
+    expect(race.createDraftPr).not.toHaveBeenCalled();
+    expectNoAutofixBranches(repo);
   });
 
   it('rejects a revert candidate that leaves a file mode change in place', async () => {

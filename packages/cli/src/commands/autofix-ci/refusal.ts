@@ -60,9 +60,10 @@ export function ciNextStep(code: CiRefusalCode): CiRefusalNext {
       return 'triage_only';
     case 'already_green':
       return 'reconcile';
-    case 'worktree_dirty':
     case 'worktree_untrusted':
       return 'cleanup';
+    case 'worktree_dirty':
+      return 'report';
     default:
       return 'report';
   }

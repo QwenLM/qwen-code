@@ -91,6 +91,15 @@ export function isSettledGreenRun(run: CiWorkflowRun | undefined): boolean {
   );
 }
 
+export function isSettledFailedRun(run: CiWorkflowRun | undefined): boolean {
+  return (
+    run !== undefined &&
+    run.status === 'completed' &&
+    run.conclusion !== null &&
+    FAILED_CONCLUSIONS.has(run.conclusion)
+  );
+}
+
 export function findNewestTipRunForWorkflow(
   runs: readonly CiWorkflowRun[],
   tipSha: string,
@@ -159,13 +168,17 @@ export async function resolveMissingDraftWorkflowNames(input: {
     }
   }
   for (const runId of missingIds) {
-    const run = await input.provider.getWorkflowRun({
-      host: input.host,
-      owner: input.owner,
-      repo: input.repo,
-      runId,
-    });
-    if (run?.name) names.set(runId, run.name);
+    try {
+      const run = await input.provider.getWorkflowRun({
+        host: input.host,
+        owner: input.owner,
+        repo: input.repo,
+        runId,
+      });
+      if (run?.name) names.set(runId, run.name);
+    } catch {
+      // Leave unresolved so caller skips closing unverified drafts.
+    }
   }
   return names;
 }
