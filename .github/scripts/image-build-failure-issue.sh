@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # REPO/EVENT_NAME/TAG_NAME/INPUT_VERSION/DEDUP_LABEL/RUN_URL are injected by the invoking step's env block in build-and-publish-image.yml; RUNNER_TEMP is runner-provided.
 # File (or update) one issue per version when the sandbox image build job
 # fails. The job gate is the WHOLE build job — checkout, version processing,
 # QEMU/buildx setup, metadata extraction, registry login, or either build

@@ -3820,6 +3820,7 @@ describe('session rotation', () => {
     expect(retired).toHaveBeenCalledWith(
       first,
       expect.objectContaining({ threadId: 'thread-a' }),
+      { maxTurns: 2 },
     );
     expect(discardSession).toHaveBeenCalledWith(first);
   });
@@ -4028,11 +4029,16 @@ describe('session rotation', () => {
     try {
       const router = new SessionRouter(bridge, '/tmp', 'thread');
       router.setChannelRotation('ch', { maxAgeHours: 1 });
+      const retired = vi.fn();
+      router.setRotationListener('ch', retired);
       const first = await router.resolve('ch', 'alice', 'chat', 'thread');
       vi.advanceTimersByTime(60 * 60 * 1000);
       expect(await router.resolve('ch', 'alice', 'chat', 'thread')).not.toBe(
         first,
       );
+      expect(retired).toHaveBeenCalledWith(first, expect.anything(), {
+        maxAgeHours: 1,
+      });
     } finally {
       vi.useRealTimers();
     }

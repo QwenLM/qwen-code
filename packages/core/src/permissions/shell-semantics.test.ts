@@ -914,8 +914,8 @@ describe('extractShellOperationsAcrossCommand', () => {
       [uncertainWrite('/repo/settings.json')],
     ],
     [
-      'marks a nested brace group with a range in the outer group',
-      'cd {x{1},y} && echo x > settings.json',
+      'marks a range nested inside a brace group',
+      'cd {x{1..3}} && echo x > settings.json',
       [uncertainWrite('/repo/settings.json')],
     ],
     [
@@ -1154,16 +1154,13 @@ describe('extractShellOperationsAcrossCommand', () => {
   });
 
   it('still resolves a brace-free cd after the length bail', () => {
-    // The length bail answers "expands" without looking for a `{`, so a
-    // brace-free target that reaches it must not keep that answer: an
-    // absolute, statically resolvable `cd` has to hold its own directory, or a
-    // deny rule for a protected path degrades to an approvable ask.
+    // A long literal path without braces remains statically resolvable.
     expect(
       across(
         `cd ${'./'.repeat(2100)}sub && cd /repo/.qwen && echo x > settings.json`,
       ),
     ).toEqual([write('/repo/.qwen/settings.json')]);
-    // The same target with no absolute cd after it still stays uncertain.
+    // The same target resolves relative to the original directory on its own.
     expect(
       across(`cd ${'./'.repeat(2100)}sub && echo x > settings.json`),
     ).toEqual([write('/repo/sub/settings.json')]);

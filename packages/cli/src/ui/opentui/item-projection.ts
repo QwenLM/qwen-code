@@ -18,15 +18,15 @@
  * supplies it when projecting.
  */
 
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
+import { getExtensionDisplayName } from '@qwen-code/qwen-code-core/extension/i18n.js';
+import { findProviderByCredentials } from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { resolveMetadataKey } from '@qwen-code/qwen-code-core/providers/provider-config.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import {
-  CompressionStatus,
-  findProviderByCredentials,
-  getExtensionDisplayName,
   getMCPServerStatus,
   MCPServerStatus,
-  resolveMetadataKey,
-  uiTelemetryService,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import type {
   Config,
   SessionMetrics,
@@ -43,6 +43,7 @@ import {
   toolResultEvent,
 } from './event-adapter.js';
 import { flattenModelsBySource } from '../utils/modelsBySource.js';
+import { formatMemorySavedText } from '../utils/memory-advisory.js';
 import {
   billableOutputTokens,
   calculateCost,
@@ -855,9 +856,9 @@ export function projectExtensionsList(
 /** Parity of messages/MemorySavedMessage. */
 export function projectMemorySaved(
   writtenCount: number,
-  verb?: string,
+  verb?: string | null,
 ): string {
-  return `${verb ?? 'Saved'} ${writtenCount} ${writtenCount === 1 ? 'memory' : 'memories'}`;
+  return formatMemorySavedText(writtenCount, verb);
 }
 
 /** Parity of messages/CompressionMessage. */
@@ -868,6 +869,7 @@ export function projectCompression(compression: {
   compressionStatus?: CompressionStatus | null;
   originalTokenCountIsEstimated?: boolean;
   newTokenCountIsEstimated?: boolean;
+  apiErrorDetail?: string;
 }): string {
   if (compression.isPending) {
     return 'Compressing chat history';
@@ -895,6 +897,12 @@ export function projectCompression(compression: {
         : 'Chat history compression did not reduce size. This may indicate issues with the compression prompt.';
     case CompressionStatus.COMPRESSION_FAILED_TOKEN_COUNT_ERROR:
       return 'Could not compress chat history due to a token counting error.';
+    case CompressionStatus.COMPRESSION_FAILED_API_ERROR:
+      return compression.apiErrorDetail
+        ? `Could not compress chat history due to an API error: ${compression.apiErrorDetail}.`
+        : 'Could not compress chat history due to an API error.';
+    case CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE:
+      return 'Could not compress chat history because it is too large for the context window.';
     case CompressionStatus.NOOP:
       return 'Nothing to compress.';
     default:

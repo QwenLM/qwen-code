@@ -25,6 +25,7 @@ public final class LoadHarnessSession {
     private List<Map<String, Object>> mcpServers;
     private Map<String, Object> hookCatalog;
     private int publicChildAgentsVersion;
+    private boolean externalPackageChildren;
     private Map<String, Object> publicChildModelRoute;
     private Map<String, Object> publicChildExtensionAgent;
     private boolean stopMessages;
@@ -83,6 +84,11 @@ public final class LoadHarnessSession {
             throw new IllegalArgumentException("Invalid public child agents version");
         }
         this.publicChildAgentsVersion = value;
+        return this;
+    }
+
+    public LoadHarnessSession withExternalPackageChildren(boolean value) {
+        this.externalPackageChildren = value;
         return this;
     }
 
@@ -163,6 +169,7 @@ public final class LoadHarnessSession {
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -190,6 +197,7 @@ public final class LoadHarnessSession {
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -229,6 +237,7 @@ public final class LoadHarnessSession {
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -257,6 +266,7 @@ public final class LoadHarnessSession {
         copy.recoveryCleanupPromptId = recoveryCleanupPromptId;
         copy.cancellationPromptId = cancellationPromptId;
         copy.publicChildAgentsVersion = publicChildAgentsVersion;
+        copy.externalPackageChildren = externalPackageChildren;
         copy.publicChildModelRoute = publicChildModelRoute;
         copy.publicChildExtensionAgent = publicChildExtensionAgent;
         return copy;
@@ -357,6 +367,9 @@ public final class LoadHarnessSession {
         }
         if (publicChildAgentsVersion != 0) {
             result.put("publicChildAgentsVersion", publicChildAgentsVersion);
+        }
+        if (externalPackageChildren) {
+            result.put("externalPackageChildren", true);
         }
         if (suppressChildAgents) {
             result.put("suppressChildAgents", true);

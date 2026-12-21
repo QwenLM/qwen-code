@@ -5,7 +5,7 @@
  */
 
 import type { WebSocket } from 'ws';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { isServeDebugMode } from '../debug-mode.js';
 
 /**

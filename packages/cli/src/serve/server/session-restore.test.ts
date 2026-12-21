@@ -4,12 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  sessionFollowupSidecarPathForTranscript,
+  writeSessionFollowupSidecar,
+} from '@qwen-code/qwen-code-core/services/session-followup-sidecar.js';
 import type { SessionArchiveCoordinator } from './session-archive.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js';
-import { restoreSessionCore } from './session-restore.js';
+import {
+  createSubSessionWorktreeRestorerFactory,
+  restoreSessionCore,
+  restoreSessionForFollowUp,
+} from './session-restore.js';
 
 // These cases drive the core directly rather than through supertest. The
 // route-level suite records why: an HTTP disconnect assertion depends on
@@ -23,10 +34,12 @@ const mocks = vi.hoisted(() => ({
   assertSessionRestorable: vi.fn(),
   readLoadableLiveConversationMetadata: vi.fn(),
   reconcileDanglingPromptTerminals: vi.fn(),
+  readDanglingPromptReconciliationTarget: vi.fn(),
   readRecentPromptTerminals: vi.fn(),
   sessionService: {
     getWorktreeSessionPath: vi.fn((id: string) => `/store/${id}.worktree.json`),
     readCreationMetadata: vi.fn(),
+    getSessionTranscriptPath: vi.fn((id: string) => `/store/${id}.jsonl`),
   },
 }));
 
@@ -51,16 +64,21 @@ vi.mock('../workspace-runtime-storage.js', () => ({
   ) => fn(),
   createWorkspaceRuntimeSessionService: () => mocks.sessionService,
 }));
-vi.mock('../../runtime/live-session-source.js', async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import('../../runtime/live-session-source.js')
-  >()),
-  readLoadableLiveConversationMetadata:
-    mocks.readLoadableLiveConversationMetadata,
-}));
+vi.mock(
+  '@qwen-code/serve/support/runtime/live-session-source.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/runtime/live-session-source.js')
+    >()),
+    readLoadableLiveConversationMetadata:
+      mocks.readLoadableLiveConversationMetadata,
+  }),
+);
 vi.mock('../prompt-terminal-ledger.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../prompt-terminal-ledger.js')>()),
   reconcileDanglingPromptTerminals: mocks.reconcileDanglingPromptTerminals,
+  readDanglingPromptReconciliationTarget:
+    mocks.readDanglingPromptReconciliationTarget,
   readRecentPromptTerminals: mocks.readRecentPromptTerminals,
 }));
 
@@ -172,7 +190,8 @@ beforeEach(() => {
   mocks.assertSessionRestorable.mockResolvedValue(undefined);
   mocks.readLoadableLiveConversationMetadata.mockResolvedValue({});
   mocks.reconcileDanglingPromptTerminals.mockResolvedValue(undefined);
-  mocks.readRecentPromptTerminals.mockReturnValue([]);
+  mocks.readDanglingPromptReconciliationTarget.mockResolvedValue(undefined);
+  mocks.readRecentPromptTerminals.mockResolvedValue([]);
   mocks.sessionService.readCreationMetadata.mockResolvedValue({});
   mocks.sessionService.getWorktreeSessionPath.mockImplementation(
     (id: string) => `/store/${id}.worktree.json`,
@@ -180,6 +199,150 @@ beforeEach(() => {
 });
 
 describe('restoreSessionCore', () => {
+  it('forwards the pre-read promptReconciliationTarget into bridge.loadSession', async () => {
+    const target = {
+      v: 1 as const,
+      promptId: 'dangling-target',
+      at: 42,
+      tailUuid: 'u-tail',
+      latestOtherTerminalAt: 10,
+      wedgedOtherTerminal: false,
+    };
+    mocks.readDanglingPromptReconciliationTarget.mockResolvedValueOnce(target);
+    const loadSession = vi.fn(async () => restoredSession());
+    const bridge = fakeBridge({ loadSession });
+
+    const { options } = coreOptions(fakeRuntime(bridge));
+    await restoreSessionCore(options);
+
+    expect(loadSession).toHaveBeenCalledWith(
+      expect.objectContaining({ promptReconciliationTarget: target }),
+    );
+  });
+
+  it('forwards the cold verdict through the genuine deferred reconciliation arm', async () => {
+    const verdict = {
+      v: 1 as const,
+      promptId: 'dangling',
+      at: 1,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+      outcome: 'completed' as const,
+    };
+    const fireDeferred = vi.fn(() => false);
+    const loadSession = vi.fn(async () =>
+      Object.defineProperty(restoredSession(), 'promptTerminalReconciliation', {
+        value: verdict,
+        enumerable: false,
+      }),
+    );
+    const bridge = fakeBridge({
+      loadSession,
+      fireDeferredRestoreAskUserQuestionPrompt: fireDeferred,
+      discardDeferredRestoreAskUserQuestionPrompt: vi.fn(() => {}),
+    });
+
+    const { options } = coreOptions(fakeRuntime(bridge), {
+      restoreSource: { sourceType: 'channel', sourceId: 'channel-1' },
+    });
+    await restoreSessionCore(options);
+
+    expect(loadSession).toHaveBeenCalledWith(
+      expect.objectContaining({ suppressWorktreeContextRestore: true }),
+    );
+    expect(fireDeferred).toHaveBeenCalledTimes(1);
+    expect(mocks.reconcileDanglingPromptTerminals).toHaveBeenCalledTimes(1);
+    expect(fireDeferred.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.reconcileDanglingPromptTerminals.mock.invocationCallOrder[0]!,
+    );
+    expect(
+      mocks.reconcileDanglingPromptTerminals.mock.calls.map((call) =>
+        call.slice(1),
+      ),
+    ).toEqual([[SESSION_ID, verdict]]);
+  });
+
+  const strictSidecar = () =>
+    ({
+      state: 'valid',
+      session: {
+        workspaceCwd: WORKSPACE_CWD,
+        originalCwd: WORKSPACE_CWD,
+        worktreePath: `${WORKSPACE_CWD}/.qwen/worktrees/task`,
+        worktreeBranch: 'worktree-task',
+        slug: 'task',
+      },
+    }) as const;
+  const legacySidecar = () =>
+    ({
+      state: 'valid',
+      session: {
+        originalCwd: WORKSPACE_CWD,
+        worktreePath: `${WORKSPACE_CWD}/.qwen/worktrees/task`,
+        worktreeBranch: 'worktree-task',
+        slug: 'task',
+      },
+    }) as const;
+
+  it.each(['missing', 'legacy'] as const)(
+    'discards a cold restore when its strict worktree sidecar becomes %s',
+    async (state) => {
+      // Pre-read, then the read under the ownership lock: both strict.
+      mocks.readWorktreeSessionStrict
+        .mockResolvedValueOnce(strictSidecar())
+        .mockResolvedValueOnce(strictSidecar())
+        .mockResolvedValue(
+          state === 'missing' ? { state: 'missing' } : legacySidecar(),
+        );
+      const bridge = fakeBridge({
+        fireDeferredRestoreAskUserQuestionPrompt: vi.fn(),
+        discardDeferredRestoreAskUserQuestionPrompt: vi.fn(),
+      });
+      const { options, release } = coreOptions(fakeRuntime(bridge));
+
+      await expect(restoreSessionCore(options)).rejects.toThrow(
+        /Worktree sidecar .* during restore/,
+      );
+      expect(bridge.loadSession).toHaveBeenCalledWith(
+        expect.objectContaining({ deferAutomaticWorkUntilCwdRestore: true }),
+      );
+      expect(bridge.killSession).toHaveBeenCalledWith(SESSION_ID, {
+        requireZeroAttaches: true,
+      });
+      expect(bridge.changeSessionCwd).not.toHaveBeenCalled();
+      expect(
+        bridge.fireDeferredRestoreAskUserQuestionPrompt,
+      ).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('keeps the lock-free legacy path when the locked read is already legacy', async () => {
+    // A reset or transfer can replace a strict sidecar while the restore
+    // waits for the ownership lock. The locked read is authoritative: a
+    // legacy record there never earned the automatic-work hold, so the
+    // restore must not disarm it with a failure the older path tolerated.
+    mocks.readWorktreeSessionStrict
+      .mockResolvedValueOnce(strictSidecar())
+      .mockResolvedValueOnce(legacySidecar())
+      .mockResolvedValue(legacySidecar());
+    const bridge = fakeBridge({
+      fireDeferredRestoreAskUserQuestionPrompt: vi.fn(),
+      discardDeferredRestoreAskUserQuestionPrompt: vi.fn(),
+    });
+    const { options, release } = coreOptions(fakeRuntime(bridge));
+
+    const result = await restoreSessionCore(options);
+
+    expect(result.kind).toBe('restored');
+    expect(bridge.loadSession).toHaveBeenCalledWith(
+      expect.not.objectContaining({ deferAutomaticWorkUntilCwdRestore: true }),
+    );
+    expect(bridge.killSession).not.toHaveBeenCalled();
+    expect(bridge.changeSessionCwd).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
   it('returns the restored session and releases the reservation', async () => {
     const bridge = fakeBridge();
     const { options, release } = coreOptions(fakeRuntime(bridge));
@@ -189,6 +352,101 @@ describe('restoreSessionCore', () => {
     expect(result.kind).toBe('restored');
     expect(bridge.loadSession).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  describe('restored follow-up suggestion', () => {
+    const STORAGE_ID = '11111111-2222-4333-8444-55555555555A';
+    let dir: string;
+
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-restore-followup-'));
+      const transcriptPath = path.join(dir, `${STORAGE_ID}.jsonl`);
+      fs.writeFileSync(
+        transcriptPath,
+        `${JSON.stringify({
+          type: 'system',
+          subtype: 'turn_result',
+          systemPayload: {
+            promptId: 'dp-1',
+            state: 'completed',
+            stopReason: 'end_turn',
+          },
+        })}\n`,
+      );
+      writeSessionFollowupSidecar(
+        sessionFollowupSidecarPathForTranscript(transcriptPath),
+        {
+          sessionId: STORAGE_ID,
+          promptId: `${STORAGE_ID}########1`,
+          daemonPromptId: 'dp-1',
+          suggestion: 'Run the tests',
+          suggestions: [],
+          updatedAt: Date.now(),
+        },
+      );
+      mocks.resolveSessionIdForRestore.mockResolvedValue(STORAGE_ID);
+      mocks.sessionService.getSessionTranscriptPath.mockImplementation(
+        (id: string) => path.join(dir, `${id}.jsonl`),
+      );
+    });
+
+    afterEach(() => {
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    function restoredSessionOf(
+      result: Awaited<ReturnType<typeof restoreSessionCore>>,
+    ): Record<string, unknown> {
+      if (result.kind !== 'restored') throw new Error(`got ${result.kind}`);
+      return result.session as unknown as Record<string, unknown>;
+    }
+
+    it('attaches the suggestion keyed to the transport id on an idle load with a different storage id', async () => {
+      const { options } = coreOptions(fakeRuntime(fakeBridge()));
+
+      const result = await restoreSessionCore(options);
+
+      expect(result.kind).toBe('restored');
+      expect(restoredSessionOf(result)['followupSuggestion']).toEqual({
+        sessionId: SESSION_ID,
+        promptId: `${STORAGE_ID}########1`,
+        daemonPromptId: 'dp-1',
+        suggestion: 'Run the tests',
+      });
+      expect(
+        mocks.sessionService.getSessionTranscriptPath,
+      ).toHaveBeenCalledWith(STORAGE_ID);
+    });
+
+    it('omits the suggestion when the restored session has an active prompt', async () => {
+      const bridge = fakeBridge({
+        loadSession: vi.fn(async () => ({
+          ...restoredSession(),
+          hasActivePrompt: true,
+        })),
+      });
+      const { options } = coreOptions(fakeRuntime(bridge));
+
+      const result = await restoreSessionCore(options);
+
+      expect(result.kind).toBe('restored');
+      expect(restoredSessionOf(result)).not.toHaveProperty(
+        'followupSuggestion',
+      );
+    });
+
+    it('omits the suggestion on resume', async () => {
+      const { options } = coreOptions(fakeRuntime(fakeBridge()), {
+        action: 'resume',
+      });
+
+      const result = await restoreSessionCore(options);
+
+      expect(result.kind).toBe('restored');
+      expect(restoredSessionOf(result)).not.toHaveProperty(
+        'followupSuggestion',
+      );
+    });
   });
 
   it('cancels before the worktree reconcile without awaiting the cleanup', async () => {
@@ -266,6 +524,45 @@ describe('restoreSessionCore', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['cancellation', 'bridge failure'] as const)(
+    'releases inherited worktree ownership on %s',
+    async (outcome) => {
+      mocks.readWorktreeSessionStrict.mockResolvedValue(strictSidecar());
+      const handoffRelease = vi.fn();
+      const bridge = fakeBridge({
+        ...(outcome === 'bridge failure'
+          ? {
+              loadSession: vi.fn(async () => {
+                throw new Error('bridge exploded');
+              }),
+            }
+          : {}),
+      });
+      const { options, release } = coreOptions(fakeRuntime(bridge), {
+        isCancelled: () => outcome === 'cancellation',
+        worktreeRestoreHandoff: {
+          worktreeKey: strictSidecar().session.worktreePath,
+          release: handoffRelease,
+        },
+      });
+
+      if (outcome === 'cancellation') {
+        await expect(restoreSessionCore(options)).resolves.toEqual({
+          kind: 'cancelled',
+        });
+        expect(bridge.killSession).toHaveBeenCalledWith(SESSION_ID, {
+          requireZeroAttaches: true,
+        });
+      } else {
+        await expect(restoreSessionCore(options)).rejects.toThrow(
+          'bridge exploded',
+        );
+      }
+      expect(handoffRelease).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('publishes the resolved workspace once for an internal runtime', async () => {
     const bridge = fakeBridge();
     const onWorkspaceResolved = vi.fn();
@@ -295,6 +592,78 @@ describe('restoreSessionCore', () => {
       'bridge exploded',
     );
 
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores a follow-up through resume with child worktree context suppressed', async () => {
+    const bridge = fakeBridge({
+      fireDeferredRestoreAskUserQuestionPrompt: vi.fn(() => false),
+      discardDeferredRestoreAskUserQuestionPrompt: vi.fn(() => {}),
+    });
+    const { admission, release } = fakeAdmission();
+    const session = await restoreSessionForFollowUp({
+      runtime: fakeRuntime(bridge),
+      workspaceCwd: WORKSPACE_CWD,
+      sessionId: SESSION_ID,
+      archiveCoordinator,
+      requestedSessionIdAdmission: admission,
+      assertRuntimeGenerationOpen: undefined,
+      daemonLog: undefined,
+      materializeLiveConversationDirectory: undefined,
+    });
+
+    expect(session).toMatchObject({ sessionId: SESSION_ID });
+    expect(bridge.loadSession).not.toHaveBeenCalled();
+    expect(bridge.resumeSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        workspaceCwd: WORKSPACE_CWD,
+        suppressWorktreeContextRestore: true,
+      }),
+    );
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds daemon app locals and runtime in createSubSessionWorktreeRestorerFactory', async () => {
+    const bridge = fakeBridge({
+      fireDeferredRestoreAskUserQuestionPrompt: vi.fn(() => false),
+      discardDeferredRestoreAskUserQuestionPrompt: vi.fn(() => {}),
+    });
+    const { admission, release } = fakeAdmission();
+    let app: { locals?: Record<string, unknown> } | undefined = undefined;
+    let runtime: WorkspaceRuntime | undefined = undefined;
+    const factory = createSubSessionWorktreeRestorerFactory({
+      getApp: () => app,
+      daemonLog: undefined,
+    });
+    const restore = factory.createRestorer(() => runtime);
+
+    expect(factory.getArchiveCoordinator()).toBeUndefined();
+    await expect(
+      restore({ sessionId: SESSION_ID, workspaceCwd: WORKSPACE_CWD }),
+    ).rejects.toThrow(/starting/i);
+
+    app = {
+      locals: {
+        sessionArchiveCoordinator: archiveCoordinator,
+        requestedSessionIdAdmission: admission,
+      },
+    };
+    runtime = fakeRuntime(bridge);
+    expect(factory.getArchiveCoordinator()).toBe(archiveCoordinator);
+
+    const session = await restore({
+      sessionId: SESSION_ID,
+      workspaceCwd: WORKSPACE_CWD,
+    });
+    expect(session).toMatchObject({ sessionId: SESSION_ID });
+    expect(bridge.resumeSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        workspaceCwd: WORKSPACE_CWD,
+        suppressWorktreeContextRestore: true,
+      }),
+    );
     expect(release).toHaveBeenCalledTimes(1);
   });
 });

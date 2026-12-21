@@ -8,9 +8,11 @@ import { getHeapStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import {
   computeDaemonMemoryPressure,
+  computeDaemonTreeMemoryPressure,
   CRITICAL_PRESSURE_RATIO,
   HARD_PRESSURE_RATIO,
   SOFT_PRESSURE_RATIO,
+  summarizeManagedChildMemory,
 } from './daemon-memory-pressure.js';
 
 const GB = 1024 * 1024 * 1024;
@@ -181,5 +183,187 @@ describe('computeDaemonMemoryPressure', () => {
       heapRatio: 0.25,
       heapLimitBytes: 4 * GB,
     });
+  });
+});
+
+function treePressure(input: {
+  rootRssBytes: number;
+  childrenRssBytes: number;
+  childrenSampled?: number;
+  activeAcpChildren?: number;
+  availableBytes?: number;
+  availableMemorySource?: 'constrained' | 'host';
+}) {
+  return computeDaemonTreeMemoryPressure({
+    rootRssBytes: input.rootRssBytes,
+    childrenRssBytes: input.childrenRssBytes,
+    childrenSampled: input.childrenSampled ?? 1,
+    activeAcpChildren: input.activeAcpChildren ?? 1,
+    heapUsedBytes: 0,
+    availableBytes: input.availableBytes ?? AVAILABLE,
+    availableMemorySource: input.availableMemorySource ?? 'constrained',
+    heapLimitBytes: 4 * GB,
+  });
+}
+
+describe('computeDaemonTreeMemoryPressure', () => {
+  it('adds sampled child RSS to root RSS and classifies the tree ratio', () => {
+    const result = treePressure({
+      rootRssBytes: 1 * GB,
+      childrenRssBytes: 6 * GB,
+    });
+    expect(result).toMatchObject({
+      rootRssBytes: 1 * GB,
+      childrenRssBytes: 6 * GB,
+      treeRssBytes: 7 * GB,
+      treeRssRatio: 0.875,
+      ratio: 0.875,
+      source: 'rss',
+      level: 'critical',
+      availableMemorySource: 'constrained',
+      coverageComplete: true,
+    });
+  });
+
+  it('keeps the denominator source and reports incomplete coverage', () => {
+    const host = treePressure({
+      rootRssBytes: 1 * GB,
+      childrenRssBytes: 3 * GB,
+      childrenSampled: 2,
+      activeAcpChildren: 5,
+      availableMemorySource: 'host',
+    });
+    expect(host).toMatchObject({
+      level: 'soft',
+      source: 'rss',
+      availableMemorySource: 'host',
+      childrenSampled: 2,
+      activeAcpChildren: 5,
+      coverageComplete: false,
+    });
+  });
+
+  it('still lets the root heap ratio win when tree RSS is small', () => {
+    const result = computeDaemonTreeMemoryPressure({
+      rootRssBytes: 1 * GB,
+      childrenRssBytes: 1 * GB,
+      childrenSampled: 1,
+      activeAcpChildren: 1,
+      heapUsedBytes: 3.6 * GB,
+      availableBytes: 32 * GB,
+      availableMemorySource: 'constrained',
+      heapLimitBytes: 4 * GB,
+    });
+    expect(result).toMatchObject({ source: 'heap', level: 'critical' });
+    expect(result.ratio).toBeCloseTo(0.9, 5);
+  });
+
+  it('reports unknown when neither denominator is usable', () => {
+    const result = computeDaemonTreeMemoryPressure({
+      rootRssBytes: 1 * GB,
+      childrenRssBytes: 1 * GB,
+      childrenSampled: 1,
+      activeAcpChildren: 1,
+      heapUsedBytes: 1 * GB,
+      availableBytes: 0,
+      availableMemorySource: 'constrained',
+      heapLimitBytes: 0,
+    });
+    expect(result).toMatchObject({
+      ratio: 0,
+      level: 'normal',
+      source: 'unknown',
+      treeRssBytes: 2 * GB,
+      treeRssRatio: 0,
+    });
+  });
+
+  it('retires the RSS side when the child sum is unusable', () => {
+    const result = computeDaemonTreeMemoryPressure({
+      rootRssBytes: 1 * GB,
+      childrenRssBytes: Number.NaN,
+      childrenSampled: 1,
+      activeAcpChildren: 1,
+      heapUsedBytes: 1 * GB,
+      availableBytes: 8 * GB,
+      availableMemorySource: 'constrained',
+      heapLimitBytes: 4 * GB,
+    });
+    expect(result).toMatchObject({
+      source: 'heap',
+      treeRssBytes: 0,
+      treeRssRatio: 0,
+      level: 'normal',
+    });
+  });
+});
+
+describe('summarizeManagedChildMemory', () => {
+  it('deduplicates bridges, gates on live children, and caps sampled', () => {
+    const shared = {
+      liveChannelCount: 3,
+      getChildResourceSnapshot: () => ({ rssBytes: 300, children: 2 }),
+    };
+    const dormant = {
+      liveChannelCount: 0,
+      getChildResourceSnapshot: () => ({ rssBytes: 999 }),
+    };
+    const invalid = {
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({ rssBytes: Number.NaN }),
+    };
+    expect(
+      summarizeManagedChildMemory([
+        { bridge: shared },
+        { bridge: shared },
+        { bridge: dormant },
+        { bridge: invalid },
+      ]),
+    ).toEqual({ rssBytes: 300, sampled: 2, activeAcpChildren: 4 });
+  });
+
+  it('caps sampled contributors by live channels as well as reported children', () => {
+    expect(
+      summarizeManagedChildMemory([
+        {
+          bridge: {
+            liveChannelCount: 1,
+            getChildResourceSnapshot: () => ({ rssBytes: 10, children: 3 }),
+          },
+        },
+      ]),
+    ).toEqual({ rssBytes: 10, sampled: 1, activeAcpChildren: 1 });
+    expect(
+      summarizeManagedChildMemory([
+        {
+          bridge: {
+            liveChannelCount: 3,
+            getChildResourceSnapshot: () => ({ rssBytes: 10, children: 2 }),
+          },
+        },
+      ]),
+    ).toEqual({ rssBytes: 10, sampled: 2, activeAcpChildren: 3 });
+  });
+
+  it('treats a snapshot without children as one contributor', () => {
+    expect(
+      summarizeManagedChildMemory([
+        {
+          bridge: {
+            getChildResourceSnapshot: () => ({ rssBytes: 512 }),
+          },
+        },
+      ]),
+    ).toEqual({ rssBytes: 512, sampled: 1, activeAcpChildren: 1 });
+    expect(
+      summarizeManagedChildMemory([
+        {
+          bridge: {
+            liveChannelCount: 2,
+            getChildResourceSnapshot: () => undefined,
+          },
+        },
+      ]),
+    ).toEqual({ rssBytes: 0, sampled: 0, activeAcpChildren: 2 });
   });
 });

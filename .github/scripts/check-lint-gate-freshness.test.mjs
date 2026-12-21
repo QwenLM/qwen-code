@@ -59,6 +59,7 @@ test('pins the gate file list', () => {
     'scripts/lint.js',
     'scripts/lint-scope.js',
     'eslint.config.js',
+    '.oxlintrc.json',
     'eslint.legacy-filenames.mjs',
     'eslint.legacy-core-barrel-imports.mjs',
     '.prettierrc.json',
@@ -1165,6 +1166,80 @@ test('a contained eslint verdict pays no content fetch', async () => {
   assert.deepEqual(calls, []);
 });
 
+test('a squash must preserve the exact gate blob to pass', async () => {
+  const ciDifferentSlice = realCi.replace(
+    'npm run check:desktop-isolation',
+    'npm run check:desktop-isolation -- --changed',
+  );
+  for (const file of GATE_FILES) {
+    const mode = file === 'scripts/lint.js' ? '100755' : '100644';
+    const base = { path: file, mode, sha: blob(`gate:${file}`) };
+    const check = (head) =>
+      findStaleGateFiles({
+        ...BASE_OPTS,
+        gateFiles: [file],
+        fetchJson: async (path) => {
+          if (
+            path === `/repos/QwenLM/qwen-code/git/trees/${GATE_SHA}?recursive=1`
+          )
+            return { tree: [base] };
+          if (
+            path === `/repos/QwenLM/qwen-code/git/trees/${HEAD_SHA}?recursive=1`
+          )
+            return { tree: [head] };
+          if (
+            path === `/repos/QwenLM/qwen-code/git/trees/${BASE_REF}?recursive=1`
+          )
+            return {
+              tree: [
+                { path: '.gitignore', type: 'blob', sha: blob('base-gi') },
+              ],
+            };
+          if (
+            path === `/repos/QwenLM/qwen-code/compare/${GATE_SHA}...${HEAD_SHA}`
+          )
+            return {
+              status: 'diverged',
+              merge_base_commit: { sha: MERGE_BASE_SHA },
+            };
+          return divergedJson()(path);
+        },
+        fetchText: async (path) => {
+          if (file === 'eslint.config.js') return configWith(['!negated']);
+          if (file === '.github/workflows/ci.yml')
+            return path.endsWith(MERGE_BASE_SHA) ? ciDifferentSlice : realCi;
+          throw new Error(`unexpected content fetch: ${path}`);
+        },
+      });
+    assert.deepEqual(
+      await check(base),
+      [],
+      `identical blob should pass for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, sha: blob('changed') })).length,
+      1,
+      `different blob must stay stale for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, mode: '120000' })).length,
+      1,
+      `non-regular mode must stay stale for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, mode: mode === '100755' ? '100644' : '100755' }))
+        .length,
+      1,
+      `mode change must stay stale for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, path: 'other' })).length,
+      1,
+      `missing entry must stay stale for ${file}`,
+    );
+  }
+});
+
 test('other gate files never reach the content fetch', async () => {
   const calls = [];
   const stale = await findStaleGateFiles({
@@ -1497,10 +1572,10 @@ test('a base-side edit inside a non-gate job does not stale the branch', async (
   const { start, end } = jobSpan(realCi, 'test_build');
   const job = realCi.slice(start, end);
   const patched = job.replace(
-    'echo "key=$(node scripts/ci-build-cache.mjs key)"',
-    'echo "key=$(node scripts/ci-build-cache.mjs --key)"',
+    'node scripts/ci-build-cache.mjs build .qwen-build-cache',
+    'node scripts/ci-build-cache.mjs build .other-build-cache',
   );
-  assert.notEqual(patched, job, 'build-key anchor not found in test_build');
+  assert.notEqual(patched, job, 'build command not found in test_build');
   const stale = await findStaleGateFiles({
     ...CI_OPTS,
     ...ciFetch(realCi.slice(0, start) + patched + realCi.slice(end), realCi),

@@ -162,6 +162,8 @@ qwen daemon stop
 
 By default, the daemon listens on loopback without bearer authentication; any local process that can reach it can use the full API, including code execution. On shared or untrusted hosts, set `QWEN_SERVER_TOKEN` and use `--require-auth`. See the [Daemon guide](./docs/users/qwen-serve.md) for workspaces, authentication, remote access, and the API.
 
+[Use Qwen Code on a phone or tablet](./docs/users/qwen-serve-mobile.md) to pair over Wi-Fi and add the Web Shell to your home screen.
+
 ## Capabilities
 
 Qwen Code ships with a complete agent harness — multi-agent orchestration, persistent memory, and deep extensibility, all built in.
@@ -180,6 +182,12 @@ Qwen Code ships with a complete agent harness — multi-agent orchestration, per
 - **[Auto-Memory](https://qwenlm.github.io/qwen-code-docs/en/users/features/memory/)** — the agent writes its own notes and recalls them across sessions; your `QWEN.md` and `AGENTS.md` briefings load automatically.
 - **[Skills & Auto-Skills](https://qwenlm.github.io/qwen-code-docs/en/users/features/skills/)** — built-in skills (`/review`, `/batch`, `/bugfix`…) work out of the box; `/learn` distills docs or code into new skills, the agent can generate skills on its own _(opt-in)_, and `/curator` maintains the library.
 - **[Session management](https://qwenlm.github.io/qwen-code-docs/en/users/features/session-overview/)** — resume past conversations with [`/resume`](https://qwenlm.github.io/qwen-code-docs/en/users/features/commands/), and browse, rename, or archive sessions.
+
+### Multimodal
+
+- **[Voice input](https://qwenlm.github.io/qwen-code-docs/en/users/features/voice-input/)** — dictate prompts in the terminal or Web Shell with a configurable ASR model; the Web Shell inserts the transcript for review before sending.
+- **[Qwen Live](https://qwenlm.github.io/qwen-code-docs/en/users/features/qwen-live/)** _(experimental)_ — realtime speech-to-speech conversations in the Web Shell that answer directly or hand tasks to the agent, with optional screen sharing.
+- **[Image generation](https://qwenlm.github.io/qwen-code-docs/en/users/features/image-generation/)** — the built-in `image_gen` tool turns prompts into PNG artifacts using your configured image model.
 
 ### Extensibility and control
 

@@ -222,7 +222,8 @@ export const bootRetryScenarios: BootRetryScenario[] = [
         timeout: BOOT_VISIBLE_TIMEOUT_MS,
       });
       await page.evaluate(() => {
-        void import('/pending-import.js').catch(() => {});
+        const pendingUrl = '/pending-import.js';
+        void import(/* @vite-ignore */ pendingUrl).catch(() => {});
       });
 
       const documents = trackDocuments(page);

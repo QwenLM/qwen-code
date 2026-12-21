@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -80,10 +82,33 @@ class ManagedAgentStoreWiringTest {
                     .isSameAs(context.getBean(ExtensionPackages.class));
             assertThat(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "modelConfigs"))
                     .isSameAs(context.getBean(ManagedSessionModelConfigs.class));
-            for (String name : List.of("lifecycle", "definitions", "sessionWorktrees", "journalEventTransport")) {
+            for (String name : List.of("lifecycle", "definitions", "sessionWorktrees")) {
                 assertThat(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, name)).as(name).isNull();
             }
             assertThat(AopUtils.isAopProxy(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "configRecords"))).isTrue();
+        });
+    }
+
+    @Test
+    void autowiredConstructorHandsTheTracerToTheSharedRows() {
+        runner("").withBean(ManagedTracer.class, () -> mock(ManagedTracer.class)).run(context -> {
+            Object target = AopTestUtils.getUltimateTargetObject(context.getBean(ManagedAgentStore.class));
+            Object rows = com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "storeRows");
+            assertThat(ReflectionTestUtils.getField(rows, "tracer")).isSameAs(context.getBean(ManagedTracer.class));
+        });
+    }
+
+    @Test
+    void optionalActionParkingMetricsReachesProxiedManagedAgentStore() {
+        ActionParkingMetrics sink = new ActionParkingMetrics() {};
+        runner("").withBean(ActionParkingMetrics.class, () -> sink).run(context -> {
+            ManagedAgentStore store = context.getBean(ManagedAgentStore.class);
+            assertThat(store).isInstanceOf(ManagedAgentReadEntries.class);
+            assertThat(store.actionParkingMetrics()).isSameAs(sink);
+        });
+        runner("").run(context -> {
+            ManagedAgentStore store = context.getBean(ManagedAgentStore.class);
+            assertThat(store.actionParkingMetrics()).isSameAs(ActionParkingMetrics.NOOP);
         });
     }
 
@@ -125,15 +150,22 @@ class ManagedAgentStoreWiringTest {
                 Clock.systemUTC(), events -> {}, mock(JdbcManagedWorkspaceRegistry.class),
                 new ManagedAgentProperties(), mock(HarnessRules.class));
         for (String name : List.of("worktreeFiles", "creationSkills", "extensionPackages", "lifecycle",
-                "definitions", "sessionWorktrees", "journalEventTransport", "configRecords", "modelConfigs")) {
+                "definitions", "sessionWorktrees", "configRecords", "modelConfigs")) {
             for (Object owner : com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreOwners(store, name)) {
                 var field = owner.getClass().getDeclaredField(name);
                 assertThat(Modifier.isFinal(field.getModifiers())).as(name).isTrue();
                 assertThat(field.isAnnotationPresent(Autowired.class)).as(name).isFalse();
             }
         }
-        assertThat(Arrays.stream(ManagedAgentStore.class.getDeclaredMethods())
-                .filter(method -> method.isAnnotationPresent(Autowired.class))).isEmpty();
+        var autowiredMethods = new java.util.ArrayList<String>();
+        for (Class<?> type = ManagedAgentStore.class; type != Object.class; type = type.getSuperclass()) {
+            for (var method : type.getDeclaredMethods()) {
+                if (!method.isSynthetic() && method.isAnnotationPresent(Autowired.class)) {
+                    autowiredMethods.add(method.getName());
+                }
+            }
+        }
+        assertThat(autowiredMethods).isEmpty();
         assertThat(Arrays.stream(ManagedAgentStore.class.getDeclaredMethods()).map(java.lang.reflect.Method::getName))
                 .doesNotContain("configureWorktreeFiles", "setWorkspaceLifecycleStore", "setManagedAgentDefinitionStore",
                         "setSessionWorktrees", "setExtensionPackages", "setManagedSessionSkills", "setJournalEventTransport");

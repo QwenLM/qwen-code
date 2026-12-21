@@ -27,7 +27,7 @@ vi.mock('./commandUtils.js', () => ({
   copyToClipboard: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (key: string, params?: Record<string, string>) =>
     Object.entries(params ?? {}).reduce(
       (text, [name, value]) => text.replace(`{{${name}}}`, value),

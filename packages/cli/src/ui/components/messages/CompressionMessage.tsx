@@ -30,6 +30,7 @@ export function CompressionMessage({
     compressionStatus,
     originalTokenCountIsEstimated,
     newTokenCountIsEstimated,
+    apiErrorDetail,
   } = compression;
 
   const text = getCompressionStatusText({
@@ -39,6 +40,7 @@ export function CompressionMessage({
     compressionStatus,
     originalTokenCountIsEstimated,
     newTokenCountIsEstimated,
+    apiErrorDetail,
   });
 
   return (

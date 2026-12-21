@@ -557,6 +557,39 @@ describe('model catalog', () => {
     });
   });
 
+  it('serves the base entry to quantized builds of a catalog model', () => {
+    // A quantized build is named after its base model plus the method. With
+    // the suffix kept it missed this entry and took the 262,144 `/^qwen/`
+    // family row, twice the real window.
+    for (const id of [
+      'Qwen/Qwen2.5-72B-Instruct-AWQ',
+      'Qwen/Qwen2.5-72B-Instruct-GPTQ-Int4',
+      'Qwen/Qwen2.5-72B-Instruct-FP8',
+    ]) {
+      expect(tokenLimit(id)).toBe(131_072);
+    }
+    expect(tokenLimit('zai-org/GLM-4.5-Air-FP8')).toBe(131_072);
+    expect(tokenLimit('zai-org/GLM-4.5-Air-FP8', 'output')).toBe(98_304);
+  });
+
+  it.each([
+    ['deepseek-v3.1'],
+    ['deepseek-ai/DeepSeek-V3.1'],
+    ['deepseek-v3.2'],
+    ['deepseek-v3.2-exp'],
+    ['deepseek-v3-1'],
+    ['deepseek-v3-2'],
+  ])('uses the dashed DeepSeek catalog entry for %s', (model) => {
+    // The suffix normalizer collapses terminal dotted versions to `deepseek`.
+    // Retry the original id's spelling alias so those ids retain the catalog
+    // limits of their dashed versions without changing normalization itself.
+    expect(tokenLimit(model, 'output')).toBe(65_536);
+  });
+
+  it('keeps bare DeepSeek V3 separate from dotted version aliases', () => {
+    expect(tokenLimit('deepseek-v3', 'output')).toBe(32_000);
+  });
+
   it('adjusts both spellings of a version, not just the one it names', () => {
     // The projection commits one entry per model under each spelling of its
     // version, but the context corrections and the DashScope pdf carve-out are

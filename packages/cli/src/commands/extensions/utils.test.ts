@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { getExtensionManager, extensionToOutputString } from './utils.js';
+import { initializeI18n } from '../../i18n/index.js';
 import type { Extension, ExtensionManager } from '@qwen-code/qwen-code-core';
 
 const mockRefreshCache = vi.fn();
@@ -14,18 +15,23 @@ const mockExtensionManagerInstance = {
 };
 const mockLoadSettings = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    ExtensionManager: vi
-      .fn()
-      .mockImplementation(() => mockExtensionManagerInstance),
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/extension/extensionManager.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/extension/extensionManager.js')
+      >();
+    return {
+      ...actual,
+      ExtensionManager: vi
+        .fn()
+        .mockImplementation(() => mockExtensionManagerInstance),
+    };
+  },
+);
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   SettingScope: {
     User: 'User',
     Workspace: 'Workspace',
@@ -33,10 +39,6 @@ vi.mock('../../config/settings.js', () => ({
     SystemDefaults: 'SystemDefaults',
   },
   loadSettings: mockLoadSettings,
-}));
-
-vi.mock('../../config/trustedFolders.js', () => ({
-  isWorkspaceTrusted: vi.fn().mockReturnValue({ isTrusted: true }),
 }));
 
 vi.mock('./consent.js', () => ({
@@ -48,8 +50,13 @@ vi.mock('./consent.js', () => ({
 describe('getExtensionManager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('QWEN_CODE_LANG', 'en');
     mockRefreshCache.mockResolvedValue(undefined);
-    mockLoadSettings.mockReturnValue({ merged: {} });
+    mockLoadSettings.mockReturnValue({ merged: {}, isTrusted: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it('should return an ExtensionManager instance', async () => {
@@ -65,6 +72,26 @@ describe('getExtensionManager', () => {
     expect(mockRefreshCache).toHaveBeenCalled();
   });
 
+  it('initializes i18n from the language setting before building the manager', async () => {
+    const { ExtensionManager } = await import('@qwen-code/qwen-code-core');
+    mockLoadSettings.mockReturnValue({
+      merged: { general: { language: 'zh' } },
+    });
+    // Empty so the setting, not the environment, decides the locale.
+    vi.stubEnv('QWEN_CODE_LANG', '');
+    try {
+      await getExtensionManager();
+
+      // The manager captures the locale at construction, so standalone
+      // extension subcommands only localize if i18n is initialized first.
+      expect(ExtensionManager).toHaveBeenCalledWith(
+        expect.objectContaining({ locale: 'zh' }),
+      );
+    } finally {
+      await initializeI18n('en');
+    }
+  });
+
   it('should use current working directory as workspace', async () => {
     const { ExtensionManager } = await import('@qwen-code/qwen-code-core');
 
@@ -73,6 +100,19 @@ describe('getExtensionManager', () => {
     expect(ExtensionManager).toHaveBeenCalledWith(
       expect.objectContaining({
         workspaceDir: process.cwd(),
+      }),
+    );
+  });
+
+  it('uses an explicit workspace directory when provided', async () => {
+    const { ExtensionManager } = await import('@qwen-code/qwen-code-core');
+
+    await getExtensionManager('/workspace');
+
+    expect(mockLoadSettings).toHaveBeenCalledWith('/workspace');
+    expect(ExtensionManager).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceDir: '/workspace',
       }),
     );
   });
@@ -155,6 +195,31 @@ describe('getExtensionManager', () => {
         else process.env[key] = value;
       }
     }
+  });
+
+  it('uses the requested workspace trust rather than the launch directory trust', async () => {
+    const { ExtensionManager } = await import('@qwen-code/qwen-code-core');
+    mockLoadSettings.mockImplementation((dir: string) => ({
+      merged: {},
+      isTrusted: dir === '/trusted',
+    }));
+
+    await getExtensionManager('/untrusted');
+    expect(ExtensionManager).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workspaceDir: '/untrusted',
+        isWorkspaceTrusted: false,
+      }),
+    );
+    await getExtensionManager('/trusted');
+    expect(ExtensionManager).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workspaceDir: '/trusted',
+        isWorkspaceTrusted: true,
+      }),
+    );
+    expect(mockLoadSettings).toHaveBeenNthCalledWith(1, '/untrusted');
+    expect(mockLoadSettings).toHaveBeenNthCalledWith(2, '/trusted');
   });
 });
 
@@ -326,5 +391,27 @@ describe('extensionToOutputString', () => {
     );
 
     expect(result).toContain('Origin: AgentPlugins');
+  });
+
+  it('renders the version slot tag, user enablement, and bound workspaces for versioned installs', () => {
+    const extension = createMockExtension({
+      version: '2.0.0',
+      versionSlot: '2.0.0-a1b2c3d4',
+      isActive: true,
+      config: { name: 'test-extension', version: '2.0.0' },
+    });
+
+    const result = extensionToOutputString(
+      extension,
+      mockExtensionManager,
+      '/workspace/a',
+      false,
+      ['/workspace/a', '/workspace/b'],
+    );
+
+    expect(result).toContain('test-extension (2.0.0) [slot: 2.0.0-a1b2c3d4]');
+    expect(result).toContain('Enabled (User): false');
+    expect(result).toContain('Enabled (Workspace): true');
+    expect(result).toContain('Workspaces: /workspace/a, /workspace/b');
   });
 });

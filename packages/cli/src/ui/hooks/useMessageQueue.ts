@@ -12,6 +12,7 @@ import type {
   GoalTurnPermit,
 } from '@qwen-code/qwen-code-core';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
+import type { UserPromptSubmitDecision } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
 import { restorePasteDraft } from '../utils/paste-placeholders.js';
 import { isSlashCommand } from '../utils/commandUtils.js';
 import type { PeerQueuedDelivery } from '../../peerMessaging/peer-messaging.js';
@@ -32,6 +33,7 @@ export interface QueuedUserSubmission {
   humanInput?: HumanPromptInput;
   hasUnknownInput?: boolean;
   pasteExpansions?: ReadonlyMap<string, string>;
+  promptHook?: UserPromptSubmitDecision;
   turnKey: string;
   /**
    * Shell intent recorded when the message was submitted. The drain routes
@@ -104,7 +106,7 @@ export interface UseMessageQueueReturn {
     onRemoved?: (turnKeys: string[]) => void,
   ) => QueuedUserSubmission | null;
   restoreMessages: (
-    messages: string[],
+    messages: Array<string | QueuedMessage>,
     submittedPrompt?: string,
     deferUntilIdle?: boolean,
     shellMode?: boolean,
@@ -113,6 +115,7 @@ export interface UseMessageQueueReturn {
       humanInput?: HumanPromptInput;
       hasUnknownInput?: boolean;
       pasteExpansions?: ReadonlyMap<string, string>;
+      promptHook?: UserPromptSubmitDecision;
     },
   ) => void;
   restorePeerMessage: (
@@ -121,10 +124,13 @@ export interface UseMessageQueueReturn {
     displayed?: boolean,
     delivery?: PeerQueuedDelivery,
   ) => void;
-  drainQueue: (includeDeferred?: boolean, goalTurnActive?: boolean) => string[];
+  drainQueue: (
+    includeDeferred?: boolean,
+    goalTurnActive?: boolean,
+  ) => QueuedMessage[];
 }
 
-interface QueuedMessage {
+export interface QueuedMessage {
   key: string;
   text: string;
   submittedPrompt?: string;
@@ -132,6 +138,7 @@ interface QueuedMessage {
   humanInput?: HumanPromptInput;
   hasUnknownInput?: boolean;
   pasteExpansions?: ReadonlyMap<string, string>;
+  promptHook?: UserPromptSubmitDecision;
   deferUntilIdle: boolean;
   /**
    * Shell intent recorded at submit time (see QueuedUserSubmission).
@@ -157,13 +164,11 @@ function aggregateUserMessages(
   messages: readonly QueuedMessage[],
 ): QueuedUserSubmission {
   const text = messages.map((message) => message.text).join('\n\n');
-  // Every member contributes a projection — its own when it has one, its
-  // model text otherwise — so a single projection-less member cannot drop
-  // a peer message's one-liner and surface the raw envelope as the
-  // user's prompt instead.
-  const submittedPrompt = messages
-    .map((message) => message.submittedPrompt ?? message.text)
-    .join('\n\n');
+  const submittedPrompt = messages.every(
+    (message) => message.submittedPrompt !== undefined,
+  )
+    ? messages.map((message) => message.submittedPrompt!).join('\n\n')
+    : undefined;
   let pasteExpansions = new Map<string, string>();
   const displayTexts = messages.map((message) => {
     const display =
@@ -177,6 +182,14 @@ function aggregateUserMessages(
     pasteExpansions = restored.pasteExpansions;
     return restored.text;
   });
+  const hasDisplayText =
+    messages.some(({ displayText }) => displayText !== undefined) ||
+    (submittedPrompt === undefined &&
+      messages.some(
+        (message) =>
+          message.submittedPrompt !== undefined &&
+          message.submittedPrompt !== message.text,
+      ));
   const humanTexts = messages.flatMap(({ humanInput }) =>
     humanInput === undefined ? [] : [humanInput.text],
   );
@@ -184,10 +197,11 @@ function aggregateUserMessages(
     kind: 'user',
     modelText: text,
     turnKey: messages[0].key,
-    submittedPrompt,
-    ...(messages.some(({ displayText }) => displayText !== undefined)
-      ? { displayText: displayTexts.join('\n\n') }
+    ...(submittedPrompt === undefined ? {} : { submittedPrompt }),
+    ...(messages.length === 1 && messages[0].promptHook
+      ? { promptHook: messages[0].promptHook }
       : {}),
+    ...(hasDisplayText ? { displayText: displayTexts.join('\n\n') } : {}),
     ...(pasteExpansions.size > 0 ? { pasteExpansions } : {}),
     ...(humanTexts.length > 0
       ? {
@@ -256,9 +270,7 @@ export function useMessageQueue(): UseMessageQueueReturn {
           key: nextMessageKey(),
           text,
           // Deferred exactly like the typed-input-deferred path: the
-          // mid-turn steer drain returns raw text only, and a drained
-          // envelope would be steered into the active turn with its
-          // projection lost.
+          // mid-turn steer drain would send a peer envelope as user input.
           deferUntilIdle: true,
           submittedPrompt: displayText,
           peer: true,
@@ -391,7 +403,9 @@ export function useMessageQueue(): UseMessageQueueReturn {
         const batch: QueuedMessage[] = [];
         for (const message of plainMessages) {
           if (message.shellMode !== headIntent) break;
+          if (batch.length > 0 && message.promptHook) break;
           batch.push(message);
+          if (message.promptHook) break;
         }
         const batchKeys = new Set(batch.map(({ key }) => key));
         queueRef.current = queueRef.current.filter(
@@ -446,7 +460,7 @@ export function useMessageQueue(): UseMessageQueueReturn {
 
   const restoreMessages = useCallback(
     (
-      messages: string[],
+      messages: Array<string | QueuedMessage>,
       submittedPrompt?: string,
       deferUntilIdle = false,
       shellMode?: boolean,
@@ -455,21 +469,26 @@ export function useMessageQueue(): UseMessageQueueReturn {
         humanInput?: HumanPromptInput;
         hasUnknownInput?: boolean;
         pasteExpansions?: ReadonlyMap<string, string>;
+        promptHook?: UserPromptSubmitDecision;
       },
     ) => {
-      const restored = messages
-        .map((text) => text.trim())
-        .filter(Boolean)
-        .map((text) => ({
-          key: nextMessageKey(),
-          text,
-          ...(messages.length === 1 && submittedPrompt !== undefined
-            ? { submittedPrompt }
-            : {}),
-          deferUntilIdle,
-          ...(messages.length === 1 ? metadata : {}),
-          ...(shellMode === undefined ? {} : { shellMode }),
-        }));
+      const restored = messages.flatMap((message): QueuedMessage[] => {
+        if (typeof message !== 'string') return [message];
+        const text = message.trim();
+        if (!text) return [];
+        return [
+          {
+            key: nextMessageKey(),
+            text,
+            ...(messages.length === 1 && submittedPrompt !== undefined
+              ? { submittedPrompt }
+              : {}),
+            deferUntilIdle,
+            ...(messages.length === 1 ? metadata : {}),
+            ...(shellMode === undefined ? {} : { shellMode }),
+          },
+        ];
+      });
       if (restored.length === 0) return;
       queueRef.current = [...restored, ...queueRef.current];
       setQueuedMessages(queueRef.current);
@@ -504,7 +523,7 @@ export function useMessageQueue(): UseMessageQueueReturn {
   );
 
   const drainQueue = useCallback(
-    (includeDeferred = false, goalTurnActive = false): string[] => {
+    (includeDeferred = false, goalTurnActive = false): QueuedMessage[] => {
       const current = queueRef.current;
       if (current.length === 0) return [];
       const shouldDrain = (message: QueuedMessage) =>
@@ -517,7 +536,7 @@ export function useMessageQueue(): UseMessageQueueReturn {
       const rest = current.filter((message) => !shouldDrain(message));
       queueRef.current = rest;
       setQueuedMessages(rest);
-      return drained.map(({ text }) => text);
+      return drained;
     },
     [],
   );

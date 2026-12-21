@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from './tool-call-source.js';
+import type { ToolResult } from '../tools/tools.js';
 import fs from 'node:fs';
 
 const LARGE_OUTPUT_THRESHOLD = 10000;
@@ -80,7 +82,7 @@ export interface NotebookContent {
   nbformat_minor?: number;
 }
 
-export interface NotebookReadResult {
+export interface NotebookReadResult extends Pick<ToolResult, 'codeModeData'> {
   content: string;
   isTruncated: boolean;
 }
@@ -406,7 +408,11 @@ export function formatNotebookWithMetadata(raw: string): NotebookReadResult {
   const language = getNotebookLanguage(notebook);
 
   if (!notebook.cells || notebook.cells.length === 0) {
-    return { content: '(empty notebook)', isTruncated: false };
+    return {
+      content: '(empty notebook)',
+      isTruncated: false,
+      ...codeModeFields(() => ({ cells: [], truncated: false })),
+    };
   }
 
   const header = `Jupyter Notebook (${language}, ${notebook.cells.length} cells)`;
@@ -430,6 +436,17 @@ export function formatNotebookWithMetadata(raw: string): NotebookReadResult {
   return {
     content: `${header}\n\n${cellTexts.join('\n\n')}`,
     isTruncated,
+    ...codeModeFields(() => ({
+      cells: notebook.cells
+        .slice(0, isTruncated ? cellTexts.length - 1 : cellTexts.length)
+        .map((cell, index) => ({
+          id: getCellDisplayId(cell, index),
+          type: ['code', 'markdown', 'raw'].includes(cell.cell_type)
+            ? cell.cell_type
+            : 'unknown',
+        })),
+      truncated: isTruncated,
+    })),
   };
 }
 
