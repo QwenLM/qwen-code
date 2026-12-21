@@ -37,6 +37,7 @@ import {
 } from './execution-worker.js';
 import { wrapExecutionTool } from '../tools/execution-tool.js';
 import { ShellTool } from '../tools/shell.js';
+import { SHELL_OUTPUT_UNTRUSTED_FRAMING } from '../tools/shell-output-framing.js';
 import type { ToolResult } from '../tools/tools.js';
 import {
   isShellResultDisplay,
@@ -124,10 +125,21 @@ describe('container execution boundary', () => {
           );
           expect(result.llmContent).toContain('Exit Code: 0');
           expect(result.llmContent).not.toContain('worker-original');
-          expect(String(result.llmContent).split('\n')[0]).toEqual(
-            rewritten
-              ? `Executed Command: ${JSON.stringify(command)}`
-              : expect.stringMatching(/^Directory:/),
+          // A rewritten command is echoed ahead of everything; a direct one is
+          // not, so the untrusted-output framing opens the result (#17318).
+          // Either way the framing stands between that and the block.
+          const lines = String(result.llmContent).split('\n');
+          const block = rewritten ? 1 : 0;
+          if (rewritten) {
+            expect(lines[0]).toEqual(
+              `Executed Command: ${JSON.stringify(command)}`,
+            );
+          }
+          expect(
+            lines.slice(block, block + SHELL_OUTPUT_UNTRUSTED_FRAMING.length),
+          ).toEqual(SHELL_OUTPUT_UNTRUSTED_FRAMING);
+          expect(lines[block + SHELL_OUTPUT_UNTRUSTED_FRAMING.length]).toMatch(
+            /^Directory:/,
           );
         } finally {
           input.end();
