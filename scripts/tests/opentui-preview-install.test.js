@@ -75,7 +75,8 @@ function put(file, content, executable = false) {
 function checked(command, args, options) {
   const result = spawnSync(command, args, {
     encoding: 'utf8',
-    timeout: 15000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: windows ? 60000 : 15000,
     ...options,
   });
   assert.equal(result.error, undefined, String(result.error));
@@ -93,6 +94,10 @@ function fixture() {
   put(path.join(protectedRoot, '.profile'), 'ORIGINAL_PATH_CONFIG\n');
   put(path.join(root, 'home', '.profile'), 'OWNED_HOME_PROFILE\n');
   mkdirSync(path.join(root, 'tmp'));
+  if (windows) {
+    mkdirSync(path.join(root, 'appdata', 'Roaming'), { recursive: true });
+    mkdirSync(path.join(root, 'appdata', 'Local'), { recursive: true });
+  }
   const env = {
     PATH: process.env.PATH,
     HOME: path.join(root, 'home'),
@@ -102,8 +107,24 @@ function fixture() {
     TEMP: path.join(root, 'tmp'),
     ...(windows
       ? {
-          SystemRoot: process.env.SystemRoot,
-          ComSpec: process.env.ComSpec,
+          ...(process.env.SystemDrive
+            ? { SystemDrive: process.env.SystemDrive }
+            : {}),
+          ...(process.env.SystemRoot
+            ? { SystemRoot: process.env.SystemRoot }
+            : {}),
+          ...(process.env.WINDIR ? { WINDIR: process.env.WINDIR } : {}),
+          ...(process.env.ComSpec ? { ComSpec: process.env.ComSpec } : {}),
+          ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
+          ...(process.env.ProgramFiles
+            ? { ProgramFiles: process.env.ProgramFiles }
+            : {}),
+          ...(process.env.ProgramW6432
+            ? { ProgramW6432: process.env.ProgramW6432 }
+            : {}),
+          ...(process.env.ProgramData
+            ? { ProgramData: process.env.ProgramData }
+            : {}),
           // PowerShell writes its own startup cache under these. Keep it out of
           // the home tree whose contents the assertions attribute to installers.
           APPDATA: path.join(root, 'appdata', 'Roaming'),
@@ -143,6 +164,8 @@ function fixture() {
       ? [
           '-NoProfile',
           '-NonInteractive',
+          '-InputFormat',
+          'None',
           '-ExecutionPolicy',
           'Bypass',
           '-File',
@@ -208,6 +231,8 @@ function fixture() {
           [
             '-NoProfile',
             '-NonInteractive',
+            '-InputFormat',
+            'None',
             '-Command',
             `Compress-Archive -LiteralPath @(${members.map((member) => psQuote(path.join(payload, member))).join(',')}) -DestinationPath ${psQuote(file)}`,
           ],

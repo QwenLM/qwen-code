@@ -1050,6 +1050,7 @@ describe('extension management v2 REST versioned installs', () => {
     const qwenHome = path.join(h.scratch, 'qwen-home');
     await fsp.mkdir(qwenHome, { recursive: true });
     vi.stubEnv('QWEN_HOME', qwenHome);
+    vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
     try {
       const makeLocalSource = async (
         dirName: string,

@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { followupRecapMessages } from './followup-recap-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW } from './components/remote-access-approval-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH_TW } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
@@ -3163,6 +3164,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrMergeCommitTitlePlaceholder': '留空則使用 GitHub 預設標題',
   'sidebar.sessionPrMergeCommitMessageLabel': '提交說明（選填）',
   'sidebar.sessionPrMergeCommitMessagePlaceholder': '選填的詳細提交說明…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    '預覽已在 4,000 字元處截斷；保持未修改將使用 GitHub 完整預設說明。',
   'sidebar.sessionPrMergeNow': '立即合併',
   'sidebar.sessionPrMerging': '正在合併…',
   'sidebar.sessionPrMergeSucceeded': 'PR 已合併。',
@@ -7757,6 +7760,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH_TW,
   ...OAUTH_SESSION_MESSAGES_ZH_TW,
+  ...REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S1_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
