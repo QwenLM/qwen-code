@@ -92,7 +92,14 @@ vi.mock('proper-lockfile', async (importOriginal) => {
 });
 
 import { createServer } from 'node:net';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { openManagedLocalState } from './managed-local-state.js';
 import {
   archiveAndResetManagedLocalDatabase,
@@ -217,7 +224,15 @@ describe.skipIf(process.platform === 'win32')(
         await readFile(path.join(directory, 'storage-meta.json'), 'utf8'),
       ).toBe(liveMetaBefore);
 
-      // 3. Failure writing storage-meta.json during archive-and-reset must restore live database/ and meta.
+      // 3. Failure writing storage-meta.json during archive-and-reset must restore live database/, workspaces/, and meta without leaving orphan archives.
+      const rollbackWsDir = path.join(directory, 'workspaces', 'ws-rollback');
+      await mkdir(rollbackWsDir, { recursive: true, mode: 0o700 });
+      await writeFile(
+        path.join(rollbackWsDir, '.qwen-managed-storage.json'),
+        '{"ws":"rollback"}',
+        { mode: 0o600 },
+      );
+      const backupsBefore = await readdir(path.join(directory, 'backups'));
       faultState.failRenameToBasename = 'storage-meta.json';
       await expect(
         archiveAndResetManagedLocalDatabase(directory, {
@@ -228,8 +243,17 @@ describe.skipIf(process.platform === 'win32')(
         await readFile(path.join(directory, 'database', 'managed.mv.db')),
       ).toEqual(liveDb);
       expect(
+        await readFile(
+          path.join(rollbackWsDir, '.qwen-managed-storage.json'),
+          'utf8',
+        ),
+      ).toBe('{"ws":"rollback"}');
+      expect(
         await readFile(path.join(directory, 'storage-meta.json'), 'utf8'),
       ).toBe(liveMetaBefore);
+      expect(await readdir(path.join(directory, 'backups'))).toEqual(
+        backupsBefore,
+      );
 
       // 4. Launcher lock compromise during commit rolls back database/state/meta.
       faultState.failRenameToBasename = undefined;

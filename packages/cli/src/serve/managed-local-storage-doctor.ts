@@ -73,6 +73,7 @@ export interface ManagedLocalBackupManifest {
   previousRuntimeFingerprint?: string;
   targetRuntimeFingerprint?: string;
   note?: string;
+  archivedWorkspaces?: boolean;
   files: ManagedLocalBackupFileEntry[];
 }
 
@@ -147,6 +148,7 @@ export interface ArchiveAndResetManagedLocalDatabaseResult {
   archivePath?: string;
   archivedFiles: string[];
   databaseReset: boolean;
+  workspacesReset: boolean;
 }
 
 interface BackupSnapshotParams {
@@ -158,6 +160,7 @@ interface BackupSnapshotParams {
   previousRuntimeFingerprint?: string;
   targetRuntimeFingerprint?: string;
   note?: string;
+  archivedWorkspaces?: boolean;
   now: Date;
 }
 
@@ -623,6 +626,7 @@ async function createAtomicSnapshot(params: BackupSnapshotParams): Promise<{
         ? { targetRuntimeFingerprint: params.targetRuntimeFingerprint }
         : {}),
       ...(params.note ? { note: params.note } : {}),
+      ...(params.archivedWorkspaces ? { archivedWorkspaces: true } : {}),
       files,
     };
 
@@ -694,6 +698,7 @@ function parseBackupManifest(raw: unknown): ManagedLocalBackupManifest | null {
       ? { targetRuntimeFingerprint: raw['targetRuntimeFingerprint'] }
       : {}),
     ...(typeof raw['note'] === 'string' ? { note: raw['note'] } : {}),
+    ...(raw['archivedWorkspaces'] === true ? { archivedWorkspaces: true } : {}),
     files: parsedFiles,
   };
 }
@@ -1444,7 +1449,7 @@ function buildRecoverySteps(
     );
   }
   steps.push(
-    `To start fresh without losing historical data: stop 'qwen serve --managed', move ${databasePath} and ${path.join(dataDirectory, 'workspaces')} (stale workspace storage markers block a fresh start) into ${path.join(dataDirectory, 'backups')} (for example archived-reset-<timestamp>/), then restart; state.json keeps your installation identity and ports.`,
+    `To start fresh without losing historical data: stop 'qwen serve --managed' and run 'qwen serve --managed --reset-local-storage' (add '--managed-data-dir ${dataDirectory}' if using a custom data directory), or manually move ${databasePath} and ${path.join(dataDirectory, 'workspaces')} (stale workspace storage markers block a fresh start) into ${path.join(dataDirectory, 'backups')} (for example archived-reset-<timestamp>/), then restart; state.json keeps your installation identity and ports.`,
   );
   return steps;
 }
@@ -1660,19 +1665,24 @@ async function assertNoLiveDatabaseUser(canonicalDir: string): Promise<void> {
   if (!isObjectRecord(parsed)) {
     return;
   }
-  const port = parsed['javaPort'];
-  if (
-    typeof port !== 'number' ||
-    !Number.isInteger(port) ||
-    port <= 0 ||
-    port > 65535
-  ) {
-    return;
-  }
-  if (await probeTcpPort(port)) {
-    throw new Error(
-      `Managed local control plane appears to be running on 127.0.0.1:${port}; stop qwen serve --managed before restoring or resetting the database.`,
-    );
+  for (const [portKey, label] of [
+    ['javaPort', 'control plane'],
+    ['harnessPort', 'hosted harness'],
+  ] as const) {
+    const port = parsed[portKey];
+    if (
+      typeof port !== 'number' ||
+      !Number.isInteger(port) ||
+      port <= 0 ||
+      port > 65535
+    ) {
+      continue;
+    }
+    if (await probeTcpPort(port)) {
+      throw new Error(
+        `Managed local ${label} appears to be running on 127.0.0.1:${port}; stop qwen serve --managed before restoring or resetting the database.`,
+      );
+    }
   }
 }
 
@@ -1911,33 +1921,86 @@ export async function archiveAndResetManagedLocalDatabase(
   const canonical = await resolveSafeDataDirectory(dataDirectory);
   const lock = await acquireExclusiveLauncherLock(canonical);
   const emptyDbDir = path.join(canonical, `.tmp-empty-db-${randomUUID()}`);
+  const emptyWorkspacesDir = path.join(
+    canonical,
+    `.tmp-empty-workspaces-${randomUUID()}`,
+  );
+  const workspacesDir = path.join(canonical, 'workspaces');
+  let archivePath: string | undefined;
+  let workspacesMovedToArchive = false;
+  let workspacesReplacedWithEmpty = false;
+
+  const rollbackWorkspaces = async (): Promise<boolean> => {
+    if (!workspacesMovedToArchive || !archivePath) {
+      return true;
+    }
+    const archivedWorkspacesPath = path.join(archivePath, 'workspaces');
+    try {
+      if (workspacesReplacedWithEmpty) {
+        await rm(workspacesDir, { recursive: true, force: true });
+        workspacesReplacedWithEmpty = false;
+      }
+      await rename(archivedWorkspacesPath, workspacesDir);
+      workspacesMovedToArchive = false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   try {
     await assertNoLiveDatabaseUser(canonical);
+    const { meta: existingMeta, corrupt: metaCorrupt } =
+      await readManagedLocalStorageMeta(canonical);
+    if (existingMeta?.databaseEngine === 'mysql') {
+      throw new Error(
+        `Cannot reset local storage: data directory ${canonical} is bound to an external MySQL database. --reset-local-storage only applies to the embedded local H2 database.`,
+      );
+    }
+
     const dbFiles = await listDatabaseRegularFiles(canonical);
-    let archivePath: string | undefined;
+    const hasWorkspacesDir = await assertNotSymlinkIfExists(workspacesDir);
+    let hasWorkspacesContent = false;
+    if (hasWorkspacesDir) {
+      const workspacesInfo = await lstat(workspacesDir);
+      if (!workspacesInfo.isDirectory()) {
+        throw new Error(
+          `Managed local workspaces path is not a directory: ${workspacesDir}`,
+        );
+      }
+      hasWorkspacesContent = (await readdir(workspacesDir)).length > 0;
+    }
+
+    if (dbFiles.length === 0 && !hasWorkspacesContent && !metaCorrupt) {
+      return {
+        archivePath: undefined,
+        archivedFiles: [],
+        databaseReset: false,
+        workspacesReset: false,
+      };
+    }
+
     let archivedFiles: string[] = [];
     let archiveHasMeta = false;
     let previousMetaRaw: Buffer | undefined;
     const now = (options?.now ?? (() => new Date()))();
-    if (dbFiles.length > 0) {
-      const snapshot = await createAtomicSnapshot({
-        dataDirectory: canonical,
-        kind: 'archived-reset',
-        reason: 'manual-reset',
-        note:
-          options?.reasonNote ??
-          'Explicit non-destructive database archive and reset',
-        now,
-      });
-      await verifyBackupDirectoryIntegrity(snapshot.path);
-      archivePath = snapshot.path;
-      archivedFiles = snapshot.manifest.files.map(
-        (entry) => entry.relativePath,
-      );
-      archiveHasMeta = snapshot.manifest.files.some(
-        (entry) => entry.relativePath === STORAGE_META_FILE,
-      );
-    } else {
+    const snapshot = await createAtomicSnapshot({
+      dataDirectory: canonical,
+      kind: 'archived-reset',
+      reason: 'manual-reset',
+      note:
+        options?.reasonNote ??
+        'Explicit non-destructive local storage archive and reset',
+      archivedWorkspaces: hasWorkspacesContent,
+      now,
+    });
+    await verifyBackupDirectoryIntegrity(snapshot.path);
+    archivePath = snapshot.path;
+    archivedFiles = snapshot.manifest.files.map((entry) => entry.relativePath);
+    archiveHasMeta = snapshot.manifest.files.some(
+      (entry) => entry.relativePath === STORAGE_META_FILE,
+    );
+    if (!archiveHasMeta) {
       const metaPath = path.join(canonical, STORAGE_META_FILE);
       if (await assertNotSymlinkIfExists(metaPath)) {
         const info = await lstat(metaPath);
@@ -1950,16 +2013,22 @@ export async function archiveAndResetManagedLocalDatabase(
     lock.assertHeld();
     await mkdir(emptyDbDir, { mode: OWNER_DIRECTORY });
     await chmod(emptyDbDir, OWNER_DIRECTORY);
+    if (hasWorkspacesContent) {
+      await mkdir(emptyWorkspacesDir, { mode: OWNER_DIRECTORY });
+      await chmod(emptyWorkspacesDir, OWNER_DIRECTORY);
+      await rename(workspacesDir, path.join(archivePath, 'workspaces'));
+      workspacesMovedToArchive = true;
+      await rename(emptyWorkspacesDir, workspacesDir);
+      workspacesReplacedWithEmpty = true;
+      await chmod(workspacesDir, OWNER_DIRECTORY);
+    }
+
     const updatedMeta: ManagedLocalStorageMeta = {
       schemaVersion: 1,
-      ...(archivePath
-        ? {
-            lastArchiveResetPath: archivePath,
-            lastBackupPath: archivePath,
-            lastBackupAt: now.toISOString(),
-            lastBackupReason: 'manual-reset',
-          }
-        : {}),
+      lastArchiveResetPath: archivePath,
+      lastBackupPath: archivePath,
+      lastBackupAt: now.toISOString(),
+      lastBackupReason: 'manual-reset',
     };
     const liveMetaPath = path.join(canonical, STORAGE_META_FILE);
     await replaceDatabaseDirectoryWithRollback(
@@ -1970,26 +2039,42 @@ export async function archiveAndResetManagedLocalDatabase(
         lock.assertHeld();
       },
       async () => {
-        if (archivePath && archiveHasMeta) {
-          await copyFileAtomically(
-            path.join(archivePath, STORAGE_META_FILE),
-            liveMetaPath,
-          );
-        } else if (previousMetaRaw) {
-          await writeRawFileAtomically(liveMetaPath, previousMetaRaw);
-        } else {
-          await rm(liveMetaPath, { force: true }).catch(() => {});
+        try {
+          if (archivePath && archiveHasMeta) {
+            await copyFileAtomically(
+              path.join(archivePath, STORAGE_META_FILE),
+              liveMetaPath,
+            );
+          } else if (previousMetaRaw) {
+            await writeRawFileAtomically(liveMetaPath, previousMetaRaw);
+          } else {
+            await rm(liveMetaPath, { force: true }).catch(() => {});
+          }
+        } catch {
+          // Proceed to restore workspaces even if metadata rollback fails.
         }
+        await rollbackWorkspaces();
       },
     );
 
     return {
       archivePath,
-      archivedFiles,
-      databaseReset: true,
+      archivedFiles: [
+        ...archivedFiles,
+        ...(hasWorkspacesContent ? ['workspaces/'] : []),
+      ],
+      databaseReset: dbFiles.length > 0,
+      workspacesReset: hasWorkspacesContent,
     };
   } catch (error) {
+    const workspacesSafelyRestored = await rollbackWorkspaces();
+    if (workspacesSafelyRestored && archivePath) {
+      await rm(archivePath, { recursive: true, force: true }).catch(() => {});
+    }
     await rm(emptyDbDir, { recursive: true, force: true }).catch(() => {});
+    await rm(emptyWorkspacesDir, { recursive: true, force: true }).catch(
+      () => {},
+    );
     throw error;
   } finally {
     await lock.release();

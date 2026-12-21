@@ -7,6 +7,34 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const DEFAULT_PROTOCOL_VERSION = 1;
+const BUNDLED_RUNTIME_MANIFEST_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../packages/cli/src/serve/managed-runtime-manifest.json',
+);
+
+function readDefaultProtocolVersion() {
+  if (!fs.existsSync(BUNDLED_RUNTIME_MANIFEST_PATH)) {
+    return DEFAULT_PROTOCOL_VERSION;
+  }
+  const parsed = JSON.parse(
+    fs.readFileSync(BUNDLED_RUNTIME_MANIFEST_PATH, 'utf8'),
+  );
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    typeof parsed.protocolVersion !== 'number' ||
+    !Number.isInteger(parsed.protocolVersion) ||
+    parsed.protocolVersion < 1
+  ) {
+    throw new Error(
+      `Invalid protocolVersion in ${BUNDLED_RUNTIME_MANIFEST_PATH}.`,
+    );
+  }
+  return parsed.protocolVersion;
+}
 
 const TARGETS = new Map([
   ['darwin-arm64', ['Darwin', 'aarch64']],
@@ -20,6 +48,8 @@ export function copyManagedLocalRuntime({
   serverJar,
   jreHome,
   version,
+  runtimeVersion = version,
+  protocolVersion = readDefaultProtocolVersion(),
   target,
   runtime,
 }) {
@@ -27,6 +57,11 @@ export function copyManagedLocalRuntime({
   if (!expected || runtime !== 'node') {
     throw new Error(
       'Managed local packages require native Linux/macOS and the Node runtime.',
+    );
+  }
+  if (!Number.isInteger(protocolVersion) || protocolVersion < 1) {
+    throw new Error(
+      'Managed local packages require a positive integer protocolVersion.',
     );
   }
   let javaVersion;
@@ -72,6 +107,8 @@ export function copyManagedLocalRuntime({
   const manifest = {
     schemaVersion: 1,
     cliVersion: version,
+    runtimeVersion,
+    protocolVersion,
     target,
     javaMajor: 21,
     javaSource: jreHome ? 'bundled' : 'system',

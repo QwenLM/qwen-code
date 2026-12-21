@@ -1,0 +1,412 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { createServer } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import yargs from 'yargs';
+import { resetServeHost, setServeHost } from '@qwen-code/serve/host.js';
+import { serveCommand } from '../commands/serve.js';
+import {
+  buildManagedLocalServeOptionsFromArgv,
+  validateManagedLocalFlags,
+} from './managed-local-frontdoor-options.js';
+import {
+  openManagedLocalState,
+  resetManagedLocalStorageBeforeStartup,
+} from './managed-local-state.js';
+import {
+  archiveAndResetManagedLocalDatabase,
+  diagnoseManagedLocalStartupFailure,
+  listManagedLocalBackups,
+  prepareManagedLocalStorageForStartup,
+  recordManagedLocalStorageReady,
+} from './managed-local-storage-doctor.js';
+import type { ServeArgs } from './types.js';
+
+let temporary: string | undefined;
+
+afterEach(async () => {
+  resetServeHost();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  if (temporary) {
+    await rm(temporary, { recursive: true, force: true });
+    temporary = undefined;
+  }
+});
+
+describe.skipIf(process.platform === 'win32')(
+  'Managed local --reset-local-storage safe archive and reset',
+  () => {
+    it('archives both database and workspaces together while preserving state.json, then allows clean re-open', async () => {
+      setServeHost({ getVersion: async () => '0.30.9' });
+      temporary = await mkdtemp(path.join(os.tmpdir(), 'managed-reset-test-'));
+      const dataDir = path.join(temporary, 'managed-local');
+
+      const opened = await openManagedLocalState(dataDir, {
+        cliVersion: '0.30.9',
+      });
+      const originalState = opened.state;
+      await opened.release();
+
+      const stateBefore = await readFile(
+        path.join(dataDir, 'state.json'),
+        'utf8',
+      );
+      const dbBytes = Buffer.from('H2-CORRUPT-OR-MISMATCHED-DB');
+      await writeFile(
+        path.join(dataDir, 'database', 'managed.mv.db'),
+        dbBytes,
+        {
+          mode: 0o600,
+        },
+      );
+      const wsDir = path.join(dataDir, 'workspaces', 'ws-default-1');
+      await mkdir(wsDir, { recursive: true, mode: 0o700 });
+      const markerContent = JSON.stringify({
+        workspaceId: 'ws-default-1',
+        storageId: 'stale-storage-id',
+      });
+      await writeFile(
+        path.join(wsDir, '.qwen-managed-storage.json'),
+        markerContent,
+        { mode: 0o600 },
+      );
+      await writeFile(path.join(wsDir, 'notes.txt'), 'keep my notes', {
+        mode: 0o600,
+      });
+      await recordManagedLocalStorageReady(dataDir, {
+        cliVersion: '0.30.9',
+        now: () => new Date('2026-12-21T01:00:00.000Z'),
+      });
+
+      const reset = await resetManagedLocalStorageBeforeStartup(dataDir, {
+        now: () => new Date('2026-12-21T02:00:00.000Z'),
+      });
+      expect(reset.databaseReset).toBe(true);
+      expect(reset.workspacesReset).toBe(true);
+      expect(reset.archivePath).toBeDefined();
+      expect(path.basename(reset.archivePath!)).toMatch(
+        /^archived-reset-20261221T020000Z-/u,
+      );
+
+      // Both database and workspaces moved into archive, live directories emptied.
+      expect(
+        await readFile(
+          path.join(reset.archivePath!, 'database', 'managed.mv.db'),
+        ),
+      ).toEqual(dbBytes);
+      expect(
+        await readFile(
+          path.join(
+            reset.archivePath!,
+            'workspaces',
+            'ws-default-1',
+            '.qwen-managed-storage.json',
+          ),
+          'utf8',
+        ),
+      ).toBe(markerContent);
+      expect(
+        await readFile(
+          path.join(
+            reset.archivePath!,
+            'workspaces',
+            'ws-default-1',
+            'notes.txt',
+          ),
+          'utf8',
+        ),
+      ).toBe('keep my notes');
+      expect(await readdir(path.join(dataDir, 'database'))).toEqual([]);
+      expect(await readdir(path.join(dataDir, 'workspaces'))).toEqual([]);
+
+      // state.json is preserved byte-for-byte.
+      expect(await readFile(path.join(dataDir, 'state.json'), 'utf8')).toBe(
+        stateBefore,
+      );
+
+      // Manifest records archivedWorkspaces and is discoverable via listManagedLocalBackups.
+      const backups = await listManagedLocalBackups(dataDir);
+      const resetBackup = backups.find((b) => b.path === reset.archivePath);
+      expect(resetBackup?.manifest.kind).toBe('archived-reset');
+      expect(resetBackup?.manifest.archivedWorkspaces).toBe(true);
+
+      // Re-opening after reset preserves installation identity & ports without redundant backup.
+      const reopened = await openManagedLocalState(dataDir, {
+        cliVersion: '0.30.9',
+      });
+      expect(reopened.state).toEqual(originalState);
+      expect(reopened.storageBackup.backupCreated).toBe(false);
+      await reopened.release();
+    });
+
+    it('archives orphaned workspaces markers even when database/ is already empty', async () => {
+      setServeHost({ getVersion: async () => '0.30.9' });
+      temporary = await mkdtemp(path.join(os.tmpdir(), 'managed-reset-ws-'));
+      const dataDir = path.join(temporary, 'managed-local');
+      const opened = await openManagedLocalState(dataDir, {
+        cliVersion: '0.30.9',
+      });
+      await opened.release();
+
+      const wsDir = path.join(dataDir, 'workspaces', 'orphan-ws');
+      await mkdir(wsDir, { recursive: true, mode: 0o700 });
+      await writeFile(
+        path.join(wsDir, '.qwen-managed-storage.json'),
+        '{"orphan":true}',
+        { mode: 0o600 },
+      );
+
+      const reset = await resetManagedLocalStorageBeforeStartup(dataDir);
+      expect(reset.databaseReset).toBe(false);
+      expect(reset.workspacesReset).toBe(true);
+      expect(reset.archivePath).toBeDefined();
+      expect(await readdir(path.join(dataDir, 'workspaces'))).toEqual([]);
+      expect(
+        await readFile(
+          path.join(
+            reset.archivePath!,
+            'workspaces',
+            'orphan-ws',
+            '.qwen-managed-storage.json',
+          ),
+          'utf8',
+        ),
+      ).toBe('{"orphan":true}');
+    });
+
+    it('returns a safe no-op when data directory does not exist yet or has no database/workspaces', async () => {
+      temporary = await mkdtemp(path.join(os.tmpdir(), 'managed-reset-noop-'));
+      const missingDir = path.join(temporary, 'not-created-yet');
+      const missingResult =
+        await resetManagedLocalStorageBeforeStartup(missingDir);
+      expect(missingResult.archivePath).toBeUndefined();
+      expect(missingResult.databaseReset).toBe(false);
+      expect(missingResult.workspacesReset).toBe(false);
+
+      setServeHost({ getVersion: async () => '0.30.9' });
+      const freshDir = path.join(temporary, 'fresh');
+      const opened = await openManagedLocalState(freshDir, {
+        cliVersion: '0.30.9',
+      });
+      await opened.release();
+      const emptyResult = await resetManagedLocalStorageBeforeStartup(freshDir);
+      expect(emptyResult.archivePath).toBeUndefined();
+      expect(emptyResult.databaseReset).toBe(false);
+      expect(emptyResult.workspacesReset).toBe(false);
+
+      // Corrupt storage-meta.json on an otherwise empty data dir is archived and repaired so reopen succeeds.
+      await writeFile(
+        path.join(freshDir, 'storage-meta.json'),
+        '{corrupt-json',
+        { mode: 0o600 },
+      );
+      const repaired = await resetManagedLocalStorageBeforeStartup(freshDir);
+      expect(repaired.archivePath).toBeDefined();
+      expect(repaired.databaseReset).toBe(false);
+      expect(repaired.workspacesReset).toBe(false);
+      const reopenedAfterRepair = await openManagedLocalState(freshDir, {
+        cliVersion: '0.30.9',
+      });
+      await reopenedAfterRepair.release();
+    });
+
+    it('fails closed on MySQL-bound directory, symlinked workspaces, active harnessPort, or missing state.json', async () => {
+      setServeHost({ getVersion: async () => '0.30.9' });
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-reset-guards-'),
+      );
+
+      // 1. MySQL-bound directory refused.
+      const mysqlDir = path.join(temporary, 'mysql-data');
+      await mkdir(mysqlDir, { mode: 0o700 });
+      await prepareManagedLocalStorageForStartup(mysqlDir, {
+        cliVersion: '0.30.9',
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed',
+      });
+      await expect(
+        archiveAndResetManagedLocalDatabase(mysqlDir),
+      ).rejects.toThrow(/bound to an external MySQL database/u);
+
+      // 2. Non-empty directory missing state.json refused.
+      const noStateDir = path.join(temporary, 'no-state');
+      await mkdir(path.join(noStateDir, 'database'), {
+        recursive: true,
+        mode: 0o700,
+      });
+      await writeFile(
+        path.join(noStateDir, 'database', 'managed.mv.db'),
+        'data',
+        { mode: 0o600 },
+      );
+      await expect(
+        resetManagedLocalStorageBeforeStartup(noStateDir),
+      ).rejects.toThrow(/Managed data has no state\.json/u);
+
+      // 3. Symlinked workspaces refused.
+      const symlinkDir = path.join(temporary, 'symlink-ws');
+      const opened = await openManagedLocalState(symlinkDir, {
+        cliVersion: '0.30.9',
+      });
+      await opened.release();
+      await rm(path.join(symlinkDir, 'workspaces'), {
+        recursive: true,
+        force: true,
+      });
+      const outside = path.join(temporary, 'outside-ws');
+      await mkdir(outside, { mode: 0o700 });
+      await symlink(outside, path.join(symlinkDir, 'workspaces'));
+      await expect(
+        archiveAndResetManagedLocalDatabase(symlinkDir),
+      ).rejects.toThrow(/symbolic link/i);
+
+      // 4. Live listening harnessPort refused.
+      const livePortDir = path.join(temporary, 'live-harness-port');
+      const openedLive = await openManagedLocalState(livePortDir, {
+        cliVersion: '0.30.9',
+      });
+      await openedLive.release();
+      await writeFile(
+        path.join(livePortDir, 'database', 'managed.mv.db'),
+        'live-db',
+        { mode: 0o600 },
+      );
+      const server = createServer();
+      await new Promise<void>((resolve) =>
+        server.listen(0, '127.0.0.1', resolve),
+      );
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        server.close();
+        throw new Error('Failed to bind test port');
+      }
+      try {
+        const stateObj = JSON.parse(
+          await readFile(path.join(livePortDir, 'state.json'), 'utf8'),
+        ) as Record<string, unknown>;
+        stateObj['harnessPort'] = addr.port;
+        await writeFile(
+          path.join(livePortDir, 'state.json'),
+          `${JSON.stringify(stateObj, null, 2)}\n`,
+          { mode: 0o600 },
+        );
+        await expect(
+          archiveAndResetManagedLocalDatabase(livePortDir),
+        ).rejects.toThrow(/hosted harness appears to be running/i);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    it('recommends --reset-local-storage in H2 startup failure diagnosis guidance', async () => {
+      temporary = await mkdtemp(path.join(os.tmpdir(), 'managed-reset-diag-'));
+      const dataDir = path.join(temporary, 'managed-local');
+      await mkdir(path.join(dataDir, 'logs'), { recursive: true, mode: 0o700 });
+      const logPath = path.join(dataDir, 'logs', 'server.log');
+      await writeFile(
+        logPath,
+        'Migration checksum mismatch for migration version 1\n',
+        { mode: 0o600 },
+      );
+      const diagnosis = await diagnoseManagedLocalStartupFailure({
+        dataDirectory: dataDir,
+        logPath,
+      });
+      expect(diagnosis?.kind).toBe('flyway-checksum-mismatch');
+      expect(diagnosis?.formattedMessage).toContain(
+        'qwen serve --managed --reset-local-storage',
+      );
+      expect(diagnosis?.formattedMessage).toContain(
+        `--managed-data-dir ${dataDir}`,
+      );
+    });
+
+    it('validates and forwards --reset-local-storage through CLI flags and rejects without --managed', () => {
+      const parser = serveCommand.builder as (
+        y: ReturnType<typeof yargs>,
+      ) => ReturnType<typeof yargs>;
+      const build = () => parser(yargs().exitProcess(false));
+
+      expect(
+        build().parseSync('--managed --reset-local-storage'),
+      ).toMatchObject({
+        managed: true,
+        'reset-local-storage': true,
+      });
+      expect(build().parseSync('--managed')['reset-local-storage']).toBe(false);
+
+      expect(() =>
+        validateManagedLocalFlags([
+          '--managed',
+          '--reset-local-storage',
+          '--port=0',
+        ]),
+      ).not.toThrow();
+      expect(() =>
+        validateManagedLocalFlags([
+          '--managed',
+          '--managed-only',
+          '--reset-local-storage',
+          '--port=0',
+        ]),
+      ).not.toThrow();
+
+      const parsedDefault = build().parseSync(
+        '--managed --reset-local-storage --port 0',
+      ) as unknown as ServeArgs;
+      expect(
+        buildManagedLocalServeOptionsFromArgv(parsedDefault).resetLocalStorage,
+      ).toBe(true);
+
+      const parsedManagedOnly = build().parseSync(
+        '--managed --managed-only --reset-local-storage --port 0',
+      ) as unknown as ServeArgs;
+      expect(
+        buildManagedLocalServeOptionsFromArgv(parsedManagedOnly)
+          .resetLocalStorage,
+      ).toBe(true);
+    });
+
+    it('exits non-zero when --reset-local-storage is passed to serve handler without --managed', async () => {
+      vi.spyOn(process, 'exit').mockImplementation((code) => {
+        throw new Error(`process.exit(${code}) called`);
+      });
+      const stderrWrites: string[] = [];
+      vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        stderrWrites.push(String(chunk));
+        return true;
+      });
+      const parser = serveCommand.builder as (
+        y: ReturnType<typeof yargs>,
+      ) => ReturnType<typeof yargs>;
+      const argv = parser(yargs().exitProcess(false)).parseSync(
+        '--reset-local-storage',
+      );
+      const handler = serveCommand.handler;
+      if (!handler) throw new Error('serve handler missing');
+
+      await expect(
+        handler(argv as Parameters<typeof handler>[0]),
+      ).rejects.toThrow('process.exit(1) called');
+      expect(stderrWrites.join('')).toContain(
+        'qwen serve: --reset-local-storage requires --managed.',
+      );
+    });
+  },
+);

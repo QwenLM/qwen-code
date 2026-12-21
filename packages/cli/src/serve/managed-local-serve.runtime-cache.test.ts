@@ -55,6 +55,7 @@ vi.mock('./managed-local-runtime-cache.js', async (importOriginal) => {
 });
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
+  resetManagedLocalStorageBeforeStartup: vi.fn(),
 }));
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: mocks.signedManagedHeaders,
