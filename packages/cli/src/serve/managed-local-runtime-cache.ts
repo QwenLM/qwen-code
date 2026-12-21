@@ -84,6 +84,7 @@ export interface StartManagedLocalCdsTrainingOptions {
   plan: ManagedLocalJavaLaunchPlan;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  aotEnabled?: boolean;
 }
 
 export function isManagedLocalRuntimeCacheEnabled(
@@ -879,6 +880,7 @@ export function startManagedLocalCdsTraining(
         [
           `-XX:ArchiveClassesAtExit=${tmpJsaPath}`,
           '-Dspring.context.exit=onRefresh',
+          ...(options.aotEnabled ? ['-Dspring.aot.enabled=true'] : []),
           '-jar',
           plan.extractedJar!,
         ],

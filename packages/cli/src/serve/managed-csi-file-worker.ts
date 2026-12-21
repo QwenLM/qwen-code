@@ -939,9 +939,12 @@ export async function startManagedCsiFileWorker(
     ]),
   );
   server.maxHeadersCount = 32;
+  // On Node >= 22, headersTimeout/requestTimeout govern active requests only
+  // (with headersTimeout <= requestTimeout), while keepAliveTimeout governs
+  // idle sockets between turns so cross-turn pauses reuse connections.
   server.headersTimeout = 5_000;
   server.requestTimeout = 5_000;
-  server.keepAliveTimeout = 1_000;
+  server.keepAliveTimeout = 60_000;
   let closing: Promise<void> | undefined;
   const close = () => {
     closed = true;
