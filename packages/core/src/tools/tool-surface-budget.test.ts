@@ -8,6 +8,10 @@ import { describe, expect, it } from 'vitest';
 import type { Config } from '../config/config.js';
 import type { AnyDeclarativeTool } from './tools.js';
 import { ToolNames } from './tool-names.js';
+import {
+  McpEventsTool,
+  SubscribeMcpEventTool,
+} from '../mcp/events/mcp-event-tools.js';
 import { AdvisorTool } from './advisor.js';
 import { ArtifactTool } from './artifact/artifact-tool.js';
 import type { ArtifactPublisher } from './artifact/publisher.js';
@@ -165,11 +169,13 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
   ],
   ['tool_search', (c) => new ToolSearchTool(c), 1_600],
   ['enter_plan_mode', (c) => new EnterPlanModeTool(c), 1_400],
+  ['subscribe_mcp_event', (c) => new SubscribeMcpEventTool(c), 1_300],
   ['task_update', (c) => new TaskUpdateTool(c), 1_250],
   ['grep_search (ripgrep)', (c) => new RipGrepTool(c), 1_200],
   ['list_directory', (c) => new LSTool(c), 1_100],
   ['grep_search (fallback)', (c) => new GrepTool(c), 1_050],
   ['glob', (c) => new GlobTool(c), 800],
+  ['mcp_events', (c) => new McpEventsTool(c), 750],
   ['task_create', (c) => new TaskCreateTool(c), 650],
   ['tool_call', () => new ToolCallTool(), 650],
   ['team_plan_approval', (c) => new TeamPlanApprovalTool(c), 600],

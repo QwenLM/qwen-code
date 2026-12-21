@@ -264,6 +264,8 @@ export {
   type DaemonBranchInfo,
   type DaemonSessionClientOptions,
   type DaemonSessionContextStatus,
+  type DaemonWorkspaceSessionContext,
+  type DaemonArtifactLibrarySessionEnvelope,
   type DaemonLspServerStatus,
   type DaemonSessionLspStatus,
   type DaemonSessionResourcesStatus,

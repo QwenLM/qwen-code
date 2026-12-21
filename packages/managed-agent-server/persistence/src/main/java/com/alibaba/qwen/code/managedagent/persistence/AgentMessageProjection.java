@@ -110,34 +110,12 @@ final class AgentMessageProjection {
         boolean numericBoundary = afterSequence > 0 && StringUtils.isBlank(cursor);
         List<MessageSize> candidates = MessagePageCandidates.find(jdbc, tenantId, sessionId,
                 position, numericBoundary, afterSequence, limit);
-        long bytes = 0;
-        List<MessageSize> selected = new ArrayList<>();
-        for (MessageSize candidate : candidates) {
-            if (selected.size() == limit || bytes + candidate.bytes() > MESSAGE_PAGE_BYTES) {
-                if (selected.isEmpty()) {
-                    throw messagePageTooLarge();
-                }
-                break;
-            }
-            if (candidate.bytes() < 0) {
-                throw new IllegalStateException("Message byte length is invalid.");
-            }
-            bytes += candidate.bytes();
-            selected.add(candidate);
-        }
+        List<MessageSize> selected = MessagePageCandidates.select(candidates, limit);
         if (selected.isEmpty()) {
             return new StoreModels.MessagePage(List.of(), List.of(), false, null, covered, position.through());
         }
-        List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId));
-        selected.forEach(item -> arguments.add(item.id()));
-        // Bodies are fetched only after the metadata-only lookahead has selected a bounded page.
-        List<ItemRecord> rows = List.copyOf(jdbc.query(
-                "SELECT " + ManagedSchemaProjection.MESSAGE.columns() + " FROM ma_message WHERE tenant_id = ?"
-                        + " AND session_id = ? AND item_id IN (" + AgentStoreRows.placeholders(selected.size())
-                        + ") ORDER BY first_sequence ASC, item_id ASC", itemMapper, arguments.toArray()));
-        if (rows.size() != selected.size() || rows.stream().anyMatch(item -> item.lastSequence() > covered)) {
-            throw new IllegalStateException("Message projection differs from its progress.");
-        }
+        List<ItemRecord> rows = MessagePageCandidates.rows(jdbc, itemMapper, tenantId, sessionId, selected, covered);
+        long bytes = selected.stream().mapToLong(MessageSize::bytes).sum();
         List<EventRecord> events = backward ? messageTurnEvents(tenantId, sessionId, rows, covered, bytes) : List.of();
         boolean more = selected.size() < candidates.size();
         MessageSize last = selected.getLast();
