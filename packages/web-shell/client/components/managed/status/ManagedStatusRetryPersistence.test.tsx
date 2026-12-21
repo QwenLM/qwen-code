@@ -12,6 +12,7 @@ import type {
   ManagedStatusUsageResponse,
 } from './managed-status-types';
 import { ManagedStatusDialog } from './ManagedStatusDialog';
+import { ManagedStatusEmbeddedEntry } from './ManagedStatusLauncher';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -490,6 +491,115 @@ describe('ManagedStatus retry idempotency across unmounts', () => {
       status.retryChannelDeliveries.mock.calls[1]![1].idempotencyKey,
     ).not.toBe(firstOptions.idempotencyKey);
   });
+
+  for (const staleMode of ['healed', 'removed'] as const) {
+    it(`keeps the pending key when stale sidebar cache is ${staleMode} while all-scope refresh is pending`, async () => {
+      const { provider, status } = createProvider();
+      const baseStale = makeSummary();
+      let staleSummary: ManagedStatusSummary;
+      if (staleMode === 'healed') {
+        staleSummary = {
+          ...baseStale,
+          channels: baseStale.channels.map((channel) =>
+            channel.channelId === 'ch-gh'
+              ? {
+                  ...channel,
+                  failedDeliveries: 0,
+                  failedDeliveryIds: [],
+                  state: 'connected' as const,
+                }
+              : channel,
+          ),
+        };
+      } else {
+        const channels = baseStale.channels.filter(
+          (channel) => channel.channelId !== 'ch-gh',
+        );
+        staleSummary = {
+          ...baseStale,
+          channels,
+          attentionCounts: {
+            ...baseStale.attentionCounts,
+            failedDeliveries: channels.reduce(
+              (total, channel) => total + channel.failedDeliveries,
+              0,
+            ),
+          },
+        };
+      }
+
+      let sidebarServed = false;
+      let delayNextAll = false;
+      let resolveDelayedAll: ((value: ManagedStatusSummary) => void) | null =
+        null;
+      status.getSummary.mockImplementation(
+        async (query?: { workspaceId?: string }) => {
+          const workspaceId = query?.workspaceId;
+          if (workspaceId) return summaryForWorkspace(workspaceId);
+          if (!sidebarServed) {
+            sidebarServed = true;
+            return staleSummary;
+          }
+          if (delayNextAll) {
+            delayNextAll = false;
+            return new Promise<ManagedStatusSummary>((resolve) => {
+              resolveDelayedAll = resolve;
+            });
+          }
+          return summaryForWorkspace(undefined);
+        },
+      );
+      status.retryChannelDeliveries.mockRejectedValueOnce(
+        new Error('request timed out'),
+      );
+
+      await mount(
+        <ManagedStatusEmbeddedEntry
+          provider={provider}
+          clientId={`client-embedded-${staleMode}`}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const trigger = host!.querySelector(
+        '[data-managed-status-trigger]',
+      ) as HTMLButtonElement;
+      expect(trigger).not.toBeNull();
+      await act(async () => {
+        trigger.click();
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await clickRetry();
+      const firstOptions = status.retryChannelDeliveries.mock.calls[0]![1];
+      await selectWorkspace('ws-other');
+      delayNextAll = true;
+      await selectWorkspace('');
+      expect(resolveDelayedAll).not.toBeNull();
+      await act(async () => {
+        resolveDelayedAll!(summaryForWorkspace(undefined));
+        resolveDelayedAll = null;
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await clickRetry();
+
+      expect(status.retryChannelDeliveries).toHaveBeenCalledTimes(2);
+      expect(status.retryChannelDeliveries.mock.calls[1]![0]).toEqual(
+        status.retryChannelDeliveries.mock.calls[0]![0],
+      );
+      expect(
+        status.retryChannelDeliveries.mock.calls[1]![1].idempotencyKey,
+      ).toBe(firstOptions.idempotencyKey);
+    });
+  }
 
   it('keeps the same pending key and payload after closing and reopening the dialog', async () => {
     const { provider, status } = createProvider();

@@ -220,14 +220,12 @@ public class ManagedOpsAuditStore implements ManagedOpsAuditPort {
         if (tenantId == null || tenantId.isBlank()) {
             return Optional.empty();
         }
-        long now = databaseNow();
         List<Integer> rows = jdbc.queryForList(
                 "SELECT max_active_turns FROM ma_ops_tenant_throttle"
                         + " WHERE tenant_id = ? AND max_active_turns IS NOT NULL"
-                        + " AND (expires_at IS NULL OR expires_at > ?)",
+                        + " AND (expires_at IS NULL OR expires_at > " + NOW + ")",
                 Integer.class,
-                tenantId,
-                now);
+                tenantId);
         if (rows.isEmpty() || rows.getFirst() == null) {
             return Optional.empty();
         }

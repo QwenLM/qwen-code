@@ -41,6 +41,7 @@ interface ManagedStatusOverviewTabProps {
   summary: ManagedStatusSummary | undefined;
   pendingRetries: ManagedStatusRetryStore;
   scopeComplete: boolean;
+  summaryIsAuthoritative: boolean;
   loading: boolean;
   error: Error | null;
   onRefresh: () => void;
@@ -67,6 +68,7 @@ export function ManagedStatusOverviewTab({
   summary,
   pendingRetries,
   scopeComplete,
+  summaryIsAuthoritative,
   loading,
   error,
   onRefresh,
@@ -89,14 +91,20 @@ export function ManagedStatusOverviewTab({
   );
 
   useEffect(() => {
-    if (!summary) return;
+    if (!summary || !summaryIsAuthoritative) return;
     pruneManagedStatusRetries(
       pendingRetries,
       retryScopePrefix,
       summary.channels,
       scopeComplete,
     );
-  }, [pendingRetries, retryScopePrefix, scopeComplete, summary]);
+  }, [
+    pendingRetries,
+    retryScopePrefix,
+    scopeComplete,
+    summary,
+    summaryIsAuthoritative,
+  ]);
 
   if (!summary && loading) {
     return <div className={styles.stateText}>{msg.loading}</div>;
