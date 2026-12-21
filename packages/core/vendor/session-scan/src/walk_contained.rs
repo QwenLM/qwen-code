@@ -874,7 +874,7 @@ fn process_dir_item<W: Write>(
         };
         let ft = meta.file_type();
 
-        if ft.is_dir() && !ft.is_symlink() {
+        if ft.is_dir() && !ft.is_symlink() && !is_reparse_point(&meta) {
             if !can_descend {
                 continue;
             }
@@ -1662,6 +1662,29 @@ mod tests {
             tail_inward.contains("\"kind\":\"unsupported\"")
                 && tail_inward.contains("dir_symlink"),
             "expected dir_symlink unsupported for inward dir symlink, got {tail_inward}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn zz_temp_diag_junction_metadata() {
+        let outside = TestDir::new("diag-outside");
+        let ws = TestDir::new("diag-ws");
+        let link = ws.join("peek");
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside.0)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let meta = fs::symlink_metadata(&link).unwrap();
+        use std::os::windows::fs::MetadataExt;
+        panic!(
+            "DIAG is_dir={} is_symlink={} attrs={:#x}",
+            meta.is_dir(),
+            meta.file_type().is_symlink(),
+            meta.file_attributes()
         );
     }
 
