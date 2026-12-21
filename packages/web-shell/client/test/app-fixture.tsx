@@ -2605,12 +2605,13 @@ vi.mock('../components/dialogs/GitDiffDialog', async () => {
   return {
     GitDiffDialog: () =>
       React.createElement(DialogShell, null, 'changes dialog'),
-    GitDiffContent: (props: { gitCwd?: string }) =>
+    GitDiffContent: (props: { gitCwd?: string; gitSessionId?: string }) =>
       React.createElement(
         'div',
         {
           'data-testid': 'git-diff-content',
           'data-git-cwd': props.gitCwd ?? '',
+          'data-git-session-id': props.gitSessionId ?? '',
         },
         'changes dialog',
       ),
