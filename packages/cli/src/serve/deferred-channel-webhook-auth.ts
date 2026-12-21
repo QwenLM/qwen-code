@@ -12,7 +12,7 @@ import type { DaemonLogger } from './daemon-logger.js';
 import type { ChannelWebhookConfigSource } from './types.js';
 
 export type ChannelWebhookConfigRuntime = {
-  loadChannelsConfig: typeof import('../commands/channel/runtime.js').loadChannelsConfig;
+  loadChannelsConfig: typeof import('@qwen-code/serve/support/commands/channel/runtime.js').loadChannelsConfig;
   parseChannelWebhookConfig: typeof import('@qwen-code/serve/support/commands/channel/config-utils.js').parseChannelWebhookConfig;
 };
 
@@ -27,7 +27,7 @@ let channelWebhookConfigRuntimePromise:
 
 export function loadChannelWebhookConfigRuntime(): Promise<ChannelWebhookConfigRuntime> {
   channelWebhookConfigRuntimePromise ??= Promise.all([
-    import('../commands/channel/runtime.js'),
+    import('@qwen-code/serve/support/commands/channel/runtime.js'),
     import('@qwen-code/serve/support/commands/channel/config-utils.js'),
   ])
     .then(([channelRuntime, configUtils]) => ({
