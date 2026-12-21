@@ -224,6 +224,9 @@ export class WorkspaceActivations {
           }
         }
         this.sessions.set(sessionId, active);
+        if (!active) {
+          executor.releaseSessionRegistrations(sessionId);
+        }
         res.json({
           ...request,
           runtimeInstanceId: boot.runtimeInstanceId,

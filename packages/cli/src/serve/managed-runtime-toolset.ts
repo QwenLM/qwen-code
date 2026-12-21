@@ -480,6 +480,7 @@ export function createManagedToolSet(
   registerSessionProjectDir(sessionId, config.storage.getProjectDir());
   return {
     sessionId,
+    sessionRegistrationKeys: [sessionId],
     directory,
     workspaceRoot,
     admitsDirectory: (candidate) =>

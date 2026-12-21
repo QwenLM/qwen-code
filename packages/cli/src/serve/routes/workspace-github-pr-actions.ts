@@ -461,14 +461,15 @@ function parseMergeBodyFromObject(
       sendInvalidAction(res, '`commitMessage` must be a string');
       return null;
     }
-    if (rawMessage.trim().length > 0) {
-      if (method === 'rebase') {
+    if (method === 'rebase') {
+      if (rawMessage.trim().length > 0) {
         sendInvalidAction(
           res,
           'Custom `commitMessage` is not supported for rebase merges',
         );
         return null;
       }
+    } else {
       const normalized = normalizeMergeCommitMessage(rawMessage);
       if (normalized === undefined) {
         sendInvalidAction(

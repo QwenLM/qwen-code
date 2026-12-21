@@ -472,6 +472,10 @@ describe('lazy MCP and Hook runtime proxies', () => {
         {},
       );
       const workspace = makeTempDir(`mcp-exec-count-${count}-`);
+      let entered = 0;
+      let notifyEntered!: () => void;
+      const allEntered = new Promise<void>((r) => (notifyEntered = r));
+      const origInvoke = mcp.invokeTool.bind(mcp);
       const executor = new ManagedToolExecutor(
         async () => ({
           sessionId: 's1',
@@ -481,26 +485,28 @@ describe('lazy MCP and Hook runtime proxies', () => {
           tools: new Map(),
         }),
         undefined,
-        mcp,
+        {
+          ...mcp,
+          invokeTool: (sid: string, inp: unknown) => {
+            const p = origInvoke(sid, inp);
+            if (++entered === count) notifyEntered();
+            return p;
+          },
+        },
       );
       const execPromises = Array.from({ length: count }, (_, idx) => {
         const input = makeInvokeInput(idx + 1);
+        const ref = {
+          sessionId: 's1',
+          promptId: 'p1',
+          callId: input.operationId,
+          argsDigest: `exec-digest-${idx + 1}`,
+        };
         return executor
-          .execute(
-            {
-              sessionId: 's1',
-              promptId: 'p1',
-              callId: input.operationId,
-              argsDigest: `exec-digest-${idx + 1}`,
-            },
-            MANAGED_MCP_TOOL,
-            input,
-          )
+          .execute(ref, MANAGED_MCP_TOOL, input)
           .catch(() => undefined);
       });
-      // Let toolsFor() resolve so execute() synchronously enters mcp.invokeTool()
-      // while the lazy dynamic import is in flight.
-      await Promise.resolve();
+      await allEntered;
       const rid = '22222222-3333-4444-5555-666666666666';
       executor.sealAdmission(rid);
       const obs = executor.getDrainObservation(rid);

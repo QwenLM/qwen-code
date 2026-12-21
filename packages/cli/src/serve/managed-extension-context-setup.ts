@@ -58,7 +58,8 @@ export type ManagedExtensionToolSetBuilder = (
     readonly toolName: string;
     readonly input: Record<string, unknown>;
   },
-  original: ManagedToolSet,
+  baseActive: () => boolean,
+  createBaseToolSet: () => Promise<ManagedToolSet>,
 ) => Promise<ManagedToolSet>;
 
 export interface ManagedExtensionSetupParams {
@@ -479,7 +480,8 @@ export function setupManagedExtensionContext(
   const extensionToolSet: ManagedExtensionToolSetBuilder = async (
     reference,
     invocation,
-    original,
+    baseActive,
+    createBaseToolSet,
   ) => {
     const value = invocation.input['managedExtension'];
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -509,8 +511,7 @@ export function setupManagedExtensionContext(
       Number(context['configRevision']),
       parseManagedExtensionPin(context['pin']),
     );
-    const active = () =>
-      original.isActive?.() !== false && !runtime.isChanging(logicalId);
+    const active = () => baseActive() && !runtime.isChanging(logicalId);
     if (invocation.toolName === 'read_file' || invocation.toolName === 'glob') {
       const { createManagedToolSet } = await import(
         './managed-runtime-toolset.js'
@@ -538,6 +539,7 @@ export function setupManagedExtensionContext(
     }
     if (invocation.toolName !== 'run_shell_command')
       throw new Error('Extension assets are read-only.');
+    const original = await createBaseToolSet();
     return {
       ...original,
       isActive: active,

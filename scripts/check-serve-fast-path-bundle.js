@@ -97,10 +97,10 @@ const FORBIDDEN_SOURCE_INPUTS = [
     suffixes: [
       'packages/acp-bridge/src/bridge.ts',
       'packages/acp-bridge/dist/bridge.js',
-      'packages/acp-bridge/src/session-control-plane.ts',
-      'packages/acp-bridge/dist/session-control-plane.js',
-      'packages/acp-bridge/src/channel-harness.ts',
-      'packages/acp-bridge/dist/channel-harness.js',
+      'packages/acp-bridge/src/session/session-control-plane.ts',
+      'packages/acp-bridge/dist/session/session-control-plane.js',
+      'packages/acp-bridge/src/channel/channel-harness.ts',
+      'packages/acp-bridge/dist/channel/channel-harness.js',
     ],
   },
   {
@@ -113,22 +113,22 @@ const FORBIDDEN_SOURCE_INPUTS = [
   {
     label: 'ACP spawnChannel runtime',
     suffixes: [
-      'packages/acp-bridge/src/spawnChannel.ts',
-      'packages/acp-bridge/dist/spawnChannel.js',
+      'packages/acp-bridge/src/channel/spawnChannel.ts',
+      'packages/acp-bridge/dist/channel/spawnChannel.js',
     ],
   },
   {
     label: 'ACP permission mediator runtime',
     suffixes: [
-      'packages/acp-bridge/src/permissionMediator.ts',
-      'packages/acp-bridge/dist/permissionMediator.js',
+      'packages/acp-bridge/src/permission/permissionMediator.ts',
+      'packages/acp-bridge/dist/permission/permissionMediator.js',
     ],
   },
   {
     label: 'ACP compaction engine runtime',
     suffixes: [
-      'packages/acp-bridge/src/compactionEngine.ts',
-      'packages/acp-bridge/dist/compactionEngine.js',
+      'packages/acp-bridge/src/replay/compactionEngine.ts',
+      'packages/acp-bridge/dist/replay/compactionEngine.js',
     ],
   },
   {

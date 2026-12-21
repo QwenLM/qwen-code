@@ -40,6 +40,12 @@ import {
 } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import {
+  hasAny,
+  hasPendingSession,
+  ManagedSessionRegistrationTracker,
+  ManagedToolEntryIndex,
+} from './managed-runtime-tool-index.js';
+import {
   CLOSE_SWEEP_TIMEOUT_MS,
   GROUP_EXIT_EVIDENCE_TIMEOUT_MS,
   type ManagedRuntimeLedger,
@@ -211,6 +217,7 @@ export interface ManagedToolSet {
    * QWEN_CODE_SESSION_ID, with that session's project directory.
    */
   readonly sessionId: string;
+  readonly sessionRegistrationKeys?: readonly string[];
   readonly directory?: string;
   /**
    * The mount root the Workspace-wide reads are confined to (the Session
@@ -293,7 +300,8 @@ interface JournalEntry {
   readonly measure?: true;
   v3Result?: ToolResultEnvelope;
   readonly v3Capture?: LocalShellCaptureRequest['capture'];
-  readonly captureSink?: ManagedShellCaptureSink;
+  captureSink?: ManagedShellCaptureSink;
+  captureIdentity?: ManagedShellCaptureSink['identity'];
   readonly capturePublisher?: ManagedShellCapturePublisher;
   acknowledgement?: ToolResultAcknowledgement;
   readonly controller: AbortController;
@@ -350,6 +358,8 @@ export interface ManagedShellCapturePublisher {
   ): Promise<void>;
   /** Releases a prepared run that never started, so no terminal will retire it. */
   discardWorkerRun?(executionCallId: string): void | Promise<void>;
+  /** Releases retained capture payloads once the execution outcome is confirmed. */
+  releaseExecution?(executionCallId: string): void;
   /**
    * Whether this lane's retirement is proven by the publisher itself rather
    * than by an acknowledgement naming the worker's own manifest. The external
@@ -370,6 +380,9 @@ export interface ManagedShellCapturePublisher {
  */
 export class ManagedToolExecutor {
   private readonly entries = new Map<string, JournalEntry>();
+  private readonly entryIndex = new ManagedToolEntryIndex<JournalEntry>();
+  private readonly sessionRegistrations =
+    new ManagedSessionRegistrationTracker();
   private readonly backgroundRegistry: ManagedBackgroundShellRegistry;
   private readonly monitorRegistry: ManagedMonitorRegistry;
   private monitorWatcher: ManagedMonitorWatcher | undefined;
@@ -635,6 +648,7 @@ export class ManagedToolExecutor {
         throw new ManagedToolUnavailableError(
           'Original CSI executor did not close.',
         );
+      this.sessionRegistrations.releaseAll();
     })();
     return this.csiClosing;
   }
@@ -682,10 +696,7 @@ export class ManagedToolExecutor {
       this.hasActiveToolSession(sessionId, true) ||
       (operation.action === 'rewind' &&
         this.hooks?.hasHolds(sessionId) === true) ||
-      [...this.entries.values()].some(
-        (entry) =>
-          entry.reference.sessionId === sessionId && entry.state === 'unknown',
-      )
+      this.entryIndex.hasUnknown(sessionId)
     )
       throw new ManagedToolConflictError(
         'File history requires an idle Runtime Session.',
@@ -694,7 +705,7 @@ export class ManagedToolExecutor {
     this.mcp?.setFileHistoryActive(sessionId, true);
     let mutationStarted = false;
     try {
-      const tools = await this.toolsFor({
+      const tools = await this.resolveTools({
         sessionId,
         promptId: sessionId,
         callId: 'history',
@@ -810,7 +821,7 @@ export class ManagedToolExecutor {
     }
     const sessionDir = this.options.directoryForSession
       ? await this.options.directoryForSession(sessionId)
-      : await this.toolsFor({
+      : await this.resolveTools({
           sessionId,
           promptId: sessionId,
           callId: 'deliverable-file-chunk',
@@ -1029,7 +1040,7 @@ export class ManagedToolExecutor {
      */
     private readonly ownsAnotherSessionDir?: (
       sessionId: string,
-      realPath: string,
+      realPath: string | readonly string[],
       ownDirectory: string,
     ) => Promise<boolean>,
     private readonly backgroundSupervisor?: ManagedChildRunSupervisor,
@@ -1073,17 +1084,22 @@ export class ManagedToolExecutor {
       workspaceCwd,
     ]);
     let toolsPromise: Promise<ManagedToolSet> | undefined;
-    return new ManagedToolExecutor(
+    const executor = new ManagedToolExecutor(
       () => {
         if (!toolsPromise) {
           toolsPromise = import('./managed-runtime-toolset.js').then(
-            (mod) =>
-              mod.createManagedToolSet(
+            (mod) => {
+              const tools = mod.createManagedToolSet(
                 workspaceCwd,
                 runtimeInstanceId,
                 workspaceCwd,
                 workspaceContext,
-              ),
+              );
+              executor.sessionRegistrations.addExecutorKeys(
+                tools.sessionRegistrationKeys,
+              );
+              return tools;
+            },
             (error) => {
               toolsPromise = undefined;
               throw error;
@@ -1100,6 +1116,66 @@ export class ManagedToolExecutor {
       undefined,
       undefined,
       options,
+    );
+    return executor;
+  }
+
+  private registerEntry(callId: string, entry: JournalEntry): void {
+    this.entries.set(callId, entry);
+    this.entryIndex.register(entry);
+  }
+
+  private transitionEntryState(
+    entry: JournalEntry,
+    nextState: ManagedToolExecutionState,
+  ): void {
+    this.entryIndex.transition(entry, nextState, (settled) => {
+      if (settled.captureSink) {
+        settled.captureIdentity = settled.captureSink.identity;
+        settled.captureSink = undefined;
+      }
+      const sid = settled.reference.sessionId;
+      if (this.sessionRegistrations.hasPendingRelease(sid))
+        this.releaseSessionRegistrations(sid);
+    });
+  }
+
+  releaseSessionRegistrations(sessionId: string): void {
+    this.tryReleaseRegistrations(sessionId, true);
+  }
+
+  private tryReleaseRegistrations(sessionId: string, defer: boolean): void {
+    this.sessionRegistrations.releaseOrDefer(
+      sessionId,
+      this.hasActiveSession(sessionId) ||
+        hasPendingSession(this.pendingStarts, sessionId),
+      defer,
+    );
+  }
+
+  private shouldReleaseRegistrations(sessionId: string): boolean {
+    return (
+      this.closing ||
+      this.closedSessions.has(sessionId) ||
+      this.sessionRegistrations.hasPendingRelease(sessionId)
+    );
+  }
+
+  private resolveTools(
+    reference: ManagedToolReference,
+    invocation?: Parameters<ManagedToolExecutor['toolsFor']>[1],
+  ): Promise<ManagedToolSet | undefined> {
+    return this.sessionRegistrations.trackResolve(
+      reference.sessionId,
+      () =>
+        invocation
+          ? this.toolsFor(reference, invocation)
+          : this.toolsFor(reference),
+      (inactive) => {
+        const defer = this.shouldReleaseRegistrations(reference.sessionId);
+        if (defer || inactive)
+          this.tryReleaseRegistrations(reference.sessionId, defer);
+      },
     );
   }
 
@@ -1125,12 +1201,7 @@ export class ManagedToolExecutor {
       this.historyControls.has(sessionId) ||
       this.fileHistories.has(sessionId) ||
       this.closedSessions.has(sessionId) ||
-      [...this.entries.values()].some(
-        (entry) => entry.reference.sessionId === sessionId,
-      ) ||
-      [...this.mcpCalls.values()].some(
-        (entry) => entry.reference.sessionId === sessionId,
-      )
+      this.entryIndex.hasAnyEntryOrMcpSession(sessionId)
     ) {
       throw new ManagedToolConflictError('Managed Runtime Session conflicts.');
     }
@@ -1148,15 +1219,11 @@ export class ManagedToolExecutor {
 
   closeConfinedSessionAdmission(sessionId: string): boolean {
     this.closedSessions.add(sessionId);
-    return (
-      !Array.from(this.pendingStarts.values()).includes(sessionId) &&
-      ![...this.entries.values()].some(
-        (entry) =>
-          entry.reference.sessionId === sessionId &&
-          entry.state !== 'settled' &&
-          entry.state !== 'acknowledged',
-      )
-    );
+    const idle =
+      !hasPendingSession(this.pendingStarts, sessionId) &&
+      this.entryIndex.isSessionSettled(sessionId);
+    if (idle) this.releaseSessionRegistrations(sessionId);
+    return idle;
   }
 
   closeSessionAdmission(sessionId: string): void {
@@ -1171,6 +1238,7 @@ export class ManagedToolExecutor {
     }
     this.closedSessions.add(sessionId);
     if (this.retirementId === undefined) this.fileHistories.delete(sessionId);
+    this.releaseSessionRegistrations(sessionId);
   }
 
   private assertLegacySession(sessionId: string): void {
@@ -1232,8 +1300,8 @@ export class ManagedToolExecutor {
         this.assertAdmissionOpen();
         const tools =
           input['managedExtension'] === undefined
-            ? await this.toolsFor(reference)
-            : await this.toolsFor(reference, { toolName, input });
+            ? await this.resolveTools(reference)
+            : await this.resolveTools(reference, { toolName, input });
         this.assertLegacySession(reference.sessionId);
         if (!this.isAdmissionOpen || !tools || tools.isActive?.() === false)
           throw new ManagedToolUnavailableError(
@@ -1255,6 +1323,7 @@ export class ManagedToolExecutor {
           input: structuredClone(input),
           inputJson,
         });
+        this.entryIndex.recordMcpSession(reference.sessionId);
       }
       let result: ManagedMcpOperationView;
       try {
@@ -1309,8 +1378,8 @@ export class ManagedToolExecutor {
     this.assertAdmissionOpen();
     const tools =
       input['managedExtension'] === undefined
-        ? await this.toolsFor(reference)
-        : await this.toolsFor(reference, { toolName, input });
+        ? await this.resolveTools(reference)
+        : await this.resolveTools(reference, { toolName, input });
     this.assertLegacySession(reference.sessionId);
     // A concurrent execute of the same call may have journaled it meanwhile.
     const joined = this.entries.get(reference.callId);
@@ -1366,7 +1435,7 @@ export class ManagedToolExecutor {
       lastSequence: 0,
       controller: new AbortController(),
     };
-    this.entries.set(reference.callId, entry);
+    this.registerEntry(reference.callId, entry);
     entry.promise = this.options.confinedShell
       ? this.runConfinedShell(
           entry,
@@ -1382,7 +1451,7 @@ export class ManagedToolExecutor {
     directory: string,
     launch: NonNullable<ManagedToolExecutor['options']['confinedShell']>,
   ): Promise<void> {
-    entry.state = 'executing';
+    this.transitionEntryState(entry, 'executing');
     entry.lastSequence++;
     try {
       const result = await launch(
@@ -1395,7 +1464,7 @@ export class ManagedToolExecutor {
       );
       if (result) entry.result = result;
     } finally {
-      entry.state = entry.result ? 'settled' : 'unknown';
+      this.transitionEntryState(entry, entry.result ? 'settled' : 'unknown');
       entry.lastSequence++;
     }
   }
@@ -1480,8 +1549,8 @@ export class ManagedToolExecutor {
     }
     const tools =
       input['managedExtension'] === undefined
-        ? await this.toolsFor(reference)
-        : await this.toolsFor(reference, { toolName, input });
+        ? await this.resolveTools(reference)
+        : await this.resolveTools(reference, { toolName, input });
     this.assertLegacySession(reference.sessionId);
     const joined = this.entries.get(reference.callId);
     if (joined) return this.executeV3(request);
@@ -1558,12 +1627,13 @@ export class ManagedToolExecutor {
       inputJson,
       v3Capture: capture,
       captureSink: prepared.sink,
+      captureIdentity: prepared.sink.identity,
       capturePublisher: prepared.publisher ?? this.capturePublisher,
       state: 'prepared',
       lastSequence: 0,
       controller: new AbortController(),
     };
-    this.entries.set(reference.callId, entry);
+    this.registerEntry(reference.callId, entry);
     entry.promise = this.run(entry, tool, tools);
     if (!entry.capturePublisher?.finish) await entry.promise;
     return v3View(entry);
@@ -1601,7 +1671,7 @@ export class ManagedToolExecutor {
       lastSequence: 0,
       controller: new AbortController(),
     };
-    this.entries.set(reference.callId, entry);
+    this.registerEntry(reference.callId, entry);
     let executionDurationMs: number | null = null;
     const settle = (result: ToolResultEnvelope): ManagedToolV3View => {
       if (entry.measure)
@@ -1612,9 +1682,8 @@ export class ManagedToolExecutor {
           file: null,
         };
       entry.v3Result = result;
-      entry.state = 'settled';
+      this.transitionEntryState(entry, 'settled');
       entry.lastSequence = 1;
-      this.entries.set(reference.callId, entry);
       return v3View(entry);
     };
     if (!this.backgroundSupervisor) {
@@ -1871,7 +1940,7 @@ export class ManagedToolExecutor {
       lastSequence: 0,
       controller: new AbortController(),
     };
-    this.entries.set(reference.callId, entry);
+    this.registerEntry(reference.callId, entry);
     let executionDurationMs: number | null = null;
     const settle = (result: ToolResultEnvelope): ManagedToolV3View => {
       if (entry.measure)
@@ -1882,9 +1951,8 @@ export class ManagedToolExecutor {
           file: null,
         };
       entry.v3Result = result;
-      entry.state = 'settled';
+      this.transitionEntryState(entry, 'settled');
       entry.lastSequence = 1;
-      this.entries.set(reference.callId, entry);
       return v3View(entry);
     };
     if (this.backgroundSupervisor === undefined) {
@@ -2177,10 +2245,10 @@ export class ManagedToolExecutor {
         responseParts: [],
         capture: null,
       };
-      entry.state = 'settled';
+      this.transitionEntryState(entry, 'settled');
       entry.lastSequence++;
     } else if (entry.state === 'executing') {
-      entry.state = 'cancel_requested';
+      this.transitionEntryState(entry, 'cancel_requested');
       entry.lastSequence++;
       entry.controller.abort();
     }
@@ -2255,8 +2323,12 @@ export class ManagedToolExecutor {
     entry.input = undefined;
     entry.inputJson = undefined;
     entry.measurements = undefined;
+    entry.captureSink = undefined;
+    entry.promise = undefined;
+    entry.capturePublisher?.releaseExecution?.(entry.v3Capture.executionCallId);
     entry.v3Result = {
       ...entry.v3Result,
+      responseParts: [],
       capture:
         actual === null
           ? null
@@ -2278,6 +2350,8 @@ export class ManagedToolExecutor {
   ): { response: ManagedCsiAckResponse; json: string } {
     const parsed = parseManagedCsiAckRequest(request, boot, pod);
     const entry = this.entries.get(parsed.reference.callId);
+    const captureIdentity =
+      entry?.captureIdentity ?? entry?.captureSink?.identity;
     if (
       this.retirementId !== parsed.retirementId ||
       !entry ||
@@ -2291,13 +2365,11 @@ export class ManagedToolExecutor {
       entry.v3Result.capture?.captureStatus !== 'complete' ||
       entry.v3Result.capture.deliveryStatus === 'blocked' ||
       !entry.v3Capture ||
-      !entry.captureSink
+      captureIdentity === undefined
     )
       throw new ManagedCsiAckRequestError(409);
     try {
-      const identity = parseManagedCsiCaptureIdentity(
-        entry.captureSink.identity,
-      );
+      const identity = parseManagedCsiCaptureIdentity(captureIdentity);
       if (
         identity.tenantId !== boot.context.tenantId ||
         identity.tenantId !== entry.v3Capture.tenantId ||
@@ -2360,11 +2432,7 @@ export class ManagedToolExecutor {
       this.provider?.hasActiveSession(sessionId) !== true &&
       !this.backgroundRegistry.hasHolds(sessionId) &&
       !this.monitorRegistry.hasHolds(sessionId) &&
-      ![...this.entries.values()].some(
-        (entry) =>
-          entry.reference.sessionId === sessionId &&
-          !['settled', 'acknowledged'].includes(entry.state),
-      )
+      this.entryIndex.isSessionSettled(sessionId)
     );
   }
 
@@ -2387,13 +2455,7 @@ export class ManagedToolExecutor {
       this.provider?.hasActiveSession(sessionId) === true ||
       this.backgroundRegistry.hasHolds(sessionId) ||
       this.monitorRegistry.hasHolds(sessionId) ||
-      [...this.entries.values()].some(
-        (entry) =>
-          entry.reference.sessionId === sessionId &&
-          entry.state !== 'settled' &&
-          entry.state !== 'acknowledged' &&
-          entry.state !== 'unknown',
-      )
+      this.entryIndex.hasInFlight(sessionId)
     );
   }
 
@@ -2438,12 +2500,12 @@ export class ManagedToolExecutor {
         executionStatus: 'cancelled',
         responseParts: [],
       };
-      entry.state = 'settled';
+      this.transitionEntryState(entry, 'settled');
       entry.lastSequence += 1;
       return view(entry);
     }
     if (entry.state === 'executing') {
-      entry.state = 'cancel_requested';
+      this.transitionEntryState(entry, 'cancel_requested');
       entry.lastSequence += 1;
       entry.controller.abort();
     }
@@ -2478,7 +2540,8 @@ export class ManagedToolExecutor {
     entry.inputJson = undefined;
     entry.result = undefined;
     entry.measurements = undefined;
-    entry.state = 'acknowledged';
+    entry.promise = undefined;
+    this.transitionEntryState(entry, 'acknowledged');
     entry.lastSequence += 1;
     return view(entry);
   }
@@ -2486,20 +2549,20 @@ export class ManagedToolExecutor {
   async close(): Promise<void> {
     this.closing = true;
     await Promise.all([this.mcp?.close(), this.hooks?.close()]);
-    for (const entry of this.entries.values()) {
-      if (entry.state === 'executing' || entry.state === 'cancel_requested') {
+    const inFlightPromises: Array<Promise<unknown>> = [];
+    for (const entry of this.entryIndex.activeEntries) {
+      if (entry.state === 'executing' || entry.state === 'cancel_requested')
         entry.controller.abort();
-      }
+      if (entry.promise) inFlightPromises.push(entry.promise);
     }
     await Promise.allSettled([
       ...this.pendingStarts.keys(),
-      ...[...this.entries.values()].flatMap((entry) =>
-        entry.promise ? [entry.promise] : [],
-      ),
+      ...inFlightPromises,
       this.provider?.close(),
       this.backgroundRegistry.stopAll(5_000),
       this.monitorRegistry.stopAll(5_000),
     ]);
+    this.sessionRegistrations.releaseAll();
     if (this.options.ledger) {
       // Leave nothing behind: what a call's own cancellation did not stop,
       // SIGKILL does, and only a proven-empty ledger is deleted. An unproven
@@ -2552,7 +2615,7 @@ export class ManagedToolExecutor {
       (this.extensionLifecycle &&
         (this.mcp?.hasUnsettledExtensionOperations() ||
           this.hooks?.hasUnsettledExtensionOperations())) ||
-      [...this.entries.values()].some((entry) =>
+      hasAny(this.entries.values(), (entry) =>
         entry.version === 3
           ? entry.state !== 'settled' ||
             (!entry.capturePublisher?.retiresOnDrainProof &&
@@ -2583,6 +2646,7 @@ export class ManagedToolExecutor {
         'Original Shell process groups are not proven stopped.',
       );
     this.closing = true;
+    this.sessionRegistrations.releaseAll();
   }
 
   /**
@@ -2609,12 +2673,15 @@ export class ManagedToolExecutor {
     }
     const pending = action();
     this.pendingStarts.set(pending, sessionId);
+    const done = (failed: boolean) => {
+      if (failed) this.startFailureObserved = true;
+      this.pendingStarts.delete(pending);
+      if (this.shouldReleaseRegistrations(sessionId))
+        this.releaseSessionRegistrations(sessionId);
+    };
     void pending.then(
-      () => this.pendingStarts.delete(pending),
-      () => {
-        this.startFailureObserved = true;
-        this.pendingStarts.delete(pending);
-      },
+      () => done(false),
+      () => done(true),
     );
     return pending;
   }
@@ -2641,7 +2708,7 @@ export class ManagedToolExecutor {
     const { sessionId } = tools;
     const promptId = entry.reference.promptId;
     const toolCallId = entry.reference.callId;
-    entry.state = 'executing';
+    this.transitionEntryState(entry, 'executing');
     entry.lastSequence += 1;
     let payload: ManagedToolResultPayload;
     /** The Shell's process-group leader, when this call is one with a ledger. */
@@ -2675,7 +2742,7 @@ export class ManagedToolExecutor {
         if (
           escapesSession(path.relative(realDirectory, realTarget)) ||
           (await this.ownsAnotherSessionDir?.(
-            tools.sessionId,
+            entry.reference.sessionId,
             realTarget,
             realDirectory,
           ))
@@ -2762,7 +2829,7 @@ export class ManagedToolExecutor {
         }
         outOfBoundary ||= Boolean(
           await this.ownsAnotherSessionDir?.(
-            tools.sessionId,
+            entry.reference.sessionId,
             realTarget,
             realDirectory,
           ),
@@ -2839,7 +2906,7 @@ export class ManagedToolExecutor {
         if (
           escapesSession(path.relative(realRoot, realResolved)) ||
           (await this.ownsAnotherSessionDir?.(
-            tools.sessionId,
+            entry.reference.sessionId,
             realResolved,
             realRoot,
           ))
@@ -2976,7 +3043,7 @@ export class ManagedToolExecutor {
         } catch (error) {
           if (!invoked) throw error;
           // A post-execution history failure cannot prove the file outcome.
-          entry.state = 'unknown';
+          this.transitionEntryState(entry, 'unknown');
           entry.lastSequence++;
           return;
         }
@@ -3078,28 +3145,36 @@ export class ManagedToolExecutor {
           (result as { resultFilePaths?: unknown }).resultFilePaths;
         if (Array.isArray(resultPaths)) {
           const realRoot = await realpathDeepestExisting(root);
+          const dirRealpaths = new Map<string, string>();
+          const effectivePaths: string[] = [];
           for (const hit of resultPaths) {
             if (typeof hit !== 'string') continue;
-            const effective = path.join(
-              await realpathDeepestExisting(path.dirname(hit)),
-              path.basename(hit),
-            );
-            const relative = path.relative(realRoot, effective);
-            if (
-              escapesSession(relative) ||
-              (await this.ownsAnotherSessionDir?.(
-                tools.sessionId,
-                effective,
-                realRoot,
-              ))
-            ) {
-              // The sibling-ownership arm carries the same message: it names
-              // no hit, and a root-bound caller's effective boundary excludes
-              // sibling estates even though they sit inside its own root.
+            const parentDir = path.dirname(hit);
+            const realParent =
+              dirRealpaths.get(parentDir) ??
+              (await realpathDeepestExisting(parentDir));
+            dirRealpaths.set(parentDir, realParent);
+            const effective = path.join(realParent, path.basename(hit));
+            if (escapesSession(path.relative(realRoot, effective)))
               throw new Error(
                 'Glob results must stay within the Session working directory.',
               );
-            }
+            effectivePaths.push(effective);
+          }
+          if (
+            effectivePaths.length > 0 &&
+            (await this.ownsAnotherSessionDir?.(
+              entry.reference.sessionId,
+              effectivePaths,
+              realRoot,
+            ))
+          ) {
+            // The sibling-ownership arm carries the same message: it names
+            // no hit, and a root-bound caller's effective boundary excludes
+            // sibling estates even though they sit inside its own root.
+            throw new Error(
+              'Glob results must stay within the Session working directory.',
+            );
           }
         }
         result = relativizeGlobResult(result, root);
@@ -3114,25 +3189,30 @@ export class ManagedToolExecutor {
       if (entry.toolName === RecordArtifactTool.Name && directory) {
         const realRoot = await realpathDeepestExisting(directory);
         if (Array.isArray(result.artifacts) && result.artifacts.length > 0) {
+          const resolvedArtifacts: string[] = [];
           for (const artifact of result.artifacts) {
             if (artifact.storage === 'workspace' && artifact.workspacePath) {
               const resolvedArtifact = await realpathDeepestExisting(
                 path.resolve(directory, artifact.workspacePath),
               );
-              if (
-                escapesSession(path.relative(realRoot, resolvedArtifact)) ||
-                (await this.ownsAnotherSessionDir?.(
-                  tools.sessionId,
-                  resolvedArtifact,
-                  realRoot,
-                ))
-              ) {
+              if (escapesSession(path.relative(realRoot, resolvedArtifact)))
                 throw new Error(
                   'Recorded artifact path must stay within the Session working directory.',
                 );
-              }
+              resolvedArtifacts.push(resolvedArtifact);
             }
           }
+          if (
+            resolvedArtifacts.length > 0 &&
+            (await this.ownsAnotherSessionDir?.(
+              entry.reference.sessionId,
+              resolvedArtifacts,
+              realRoot,
+            ))
+          )
+            throw new Error(
+              'Recorded artifact path must stay within the Session working directory.',
+            );
         }
         result = relativizeGlobResult(
           relativizeGlobResult(result, realRoot),
@@ -3170,7 +3250,7 @@ export class ManagedToolExecutor {
       payload = toPayload(result, ManagedToolExecutor.isCancelRequested(entry));
     } catch (error) {
       if (error instanceof ManagedExtensionExecutionUnknownError) {
-        entry.state = 'unknown';
+        this.transitionEntryState(entry, 'unknown');
         entry.lastSequence++;
         return;
       }
@@ -3248,7 +3328,7 @@ export class ManagedToolExecutor {
             this.ledgerIntegrityFailed))
       ) {
         if (this.options.sshForegroundOnly) this.ledgerIntegrityFailed = true;
-        entry.state = 'unknown';
+        this.transitionEntryState(entry, 'unknown');
         entry.lastSequence++;
         return;
       }
@@ -3308,16 +3388,16 @@ export class ManagedToolExecutor {
           );
         }
       } catch {
-        entry.state = 'unknown';
+        this.transitionEntryState(entry, 'unknown');
         entry.lastSequence++;
         return;
       }
-      entry.state = 'settled';
+      this.transitionEntryState(entry, 'settled');
       entry.lastSequence++;
       return;
     }
     entry.result = payload;
-    entry.state = 'settled';
+    this.transitionEntryState(entry, 'settled');
     entry.lastSequence += 1;
     // Status is the largest envelope because it also carries the sequence.
     if (
