@@ -12,4 +12,6 @@ In the human-readable listing, show a state such as `disabled (hooks.disabled in
 
 ## Boundaries and verification
 
-As discussed in [#21575](https://github.com/QwenLM/qwen-code/issues/21575#issuecomment-7881215889), only the human-readable output of `qwen hooks list` changes. Global disable and workspace trust take precedence. Hook execution, settings writes, JSON, `hooks doctor` and interactive views remain unchanged. A workspace entry must never disable a user hook. Verify key and name matches, overlapping scopes, and unchanged output for unaffected rows in `list.test.ts` and isolated CLI runs.
+The [original request](https://github.com/QwenLM/qwen-code/issues/21575#issuecomment-7881215889) covers the human-readable output of `qwen hooks list`. Following [review feedback](https://github.com/QwenLM/qwen-code/pull/21595#discussion_r4996605192), `qwen hooks enable` uses the same labels when reporting which settings still disable a hook. If both system files apply, the notice shows `system, systemDefaults` instead of `system, system`.
+
+Global disable and workspace trust take precedence. Hook execution, settings writes, JSON, `hooks doctor` and interactive views remain unchanged. A workspace entry must never disable a user hook. Verify key and name matches, overlapping scopes and the remaining scopes after enabling a hook in `list.test.ts`, `toggle.test.ts` and isolated CLI runs.

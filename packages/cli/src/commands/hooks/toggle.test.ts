@@ -428,6 +428,21 @@ describe('qwen hooks disable/enable', () => {
     expect(out).toContain('workspace');
   });
 
+  it('distinguishes system and systemDefaults when both still disable a hook', () => {
+    const key = keyOf('echo healthy');
+    fixture.writeSystem({ hooks: { disabled: [key] } });
+    fixture.writeSystemDefaults({ hooks: { disabled: ['healthy'] } });
+    handleDisable({ target: key });
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+
+    handleEnable({ target: key });
+
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(state.out).toContain(
+      'Still disabled by hooks.disabled in: system, systemDefaults.',
+    );
+  });
+
   it('reports when a hook remains disabled by per-hook enabled: false', () => {
     const offHook = { ...commandHook('echo off'), enabled: false };
     const offKey = keyOf('echo off');

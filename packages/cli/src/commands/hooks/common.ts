@@ -54,6 +54,12 @@ export function scopeLabel(scope: SettingScope): string {
   }
 }
 
+export function disabledScopeLabel(scope: SettingScope): string {
+  return scope === SettingScope.SystemDefaults
+    ? 'systemDefaults'
+    : scopeLabel(scope);
+}
+
 // Cc covers C0, DEL and C1; Cf covers the invisible format controls (bidi
 // marks such as U+061C, zero-width joiners, language tags) that can reorder or
 // hide a pasted key. U+2028/U+2029 are Zl/Zp, so they are listed explicitly.
@@ -216,11 +222,7 @@ export function stateLabel(
   }
   if (hook.disabledByList) {
     if (!settings) return 'disabled (hooks.disabled)';
-    const scopes = scopesStillDisabling(settings, hook).map((scope) =>
-      scope === SettingScope.SystemDefaults
-        ? 'systemDefaults'
-        : scopeLabel(scope),
-    );
+    const scopes = scopesStillDisabling(settings, hook).map(disabledScopeLabel);
     return `disabled (hooks.disabled in ${scopes.join(', ')})`;
   }
   if (hook.disabledByConfig) return 'disabled (enabled: false)';
