@@ -273,8 +273,15 @@
   width: calc(100% - 22px);
 }
 
+.groupWrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .chatSummary {
   width: 100%;
+  max-width: 100%;
+  overflow: hidden;
   margin: 0;
   border: none;
   border-radius: 0;
@@ -384,6 +391,16 @@
   margin-top: calc(var(--web-shell-text-sm, 13px) * 0.75 - 7px);
 }
 
+.chatSummaryTextFailed {
+  color: var(--error-color);
+}
+
+.chatSummary:not([aria-disabled='true']):hover .chatSummaryTextFailed,
+.chatSummary:focus-visible .chatSummaryTextFailed,
+.chatSummary[aria-expanded='true'] .chatSummaryTextFailed {
+  color: var(--error-color);
+}
+
 .chatSummaryInline {
   display: inline-flex;
   align-items: center;
@@ -392,6 +409,10 @@
   max-width: 100%;
   color: inherit;
   vertical-align: bottom;
+}
+
+.chatSummaryInline .lineArg {
+  flex: 0 1 auto;
 }
 
 .chatSummaryTextActive {
@@ -427,7 +448,7 @@
   height: 14px;
   position: relative;
   flex-shrink: 0;
-  opacity: 0;
+  opacity: 0.55;
   transition: opacity 120ms ease;
 }
 
@@ -515,6 +536,15 @@
   font-weight: 400;
 }
 
+.lineMainFailed {
+  color: var(--error-color);
+}
+
+.lineExpandable.lineMainFailed:not([aria-disabled='true']):hover,
+.lineExpandable.lineMainFailed:focus-visible {
+  color: var(--error-color);
+}
+
 .icon {
   flex-shrink: 0;
   white-space: nowrap;
@@ -592,7 +622,7 @@
   height: 12px;
   display: inline-block;
   flex-shrink: 0;
-  opacity: 0;
+  opacity: 0.55;
   transition: opacity 120ms ease;
 }
 
