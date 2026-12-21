@@ -448,4 +448,110 @@ describe('refreshWorkspaceSessionPrStates approvedBy projection', () => {
       expect(cleared?.approvedByTotal).toBeUndefined();
     },
   );
+
+  it('projects, preserves across older/unobserved comment reads, and clears changesRequestedBy and unresolvedReviewThreadAuthors', async () => {
+    const { runtime, watchDir, prPath } = await seedSweepTarget(
+      'ws-sweep-review-attr',
+    );
+    githubMocks.fetchGitHubPullRequestIssues.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: new Map(),
+    });
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          PR_NUMBER,
+          {
+            url: PR_URL,
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-21T02:00:00.000Z',
+              commentsObservedAt: '2026-12-21T02:00:00.000Z',
+              headSha: 'a'.repeat(40),
+              checks: 'passing',
+              reviewDecision: 'changes_requested',
+              changesRequestedBy: ['qwen-code-review-bot'],
+              unresolvedReviewThreads: 13,
+              unresolvedReviewThreadAuthors: [
+                { author: 'qwen-code-review-bot', count: 13 },
+              ],
+            },
+          },
+        ],
+      ]),
+    );
+
+    const sweep = (now: string) =>
+      refreshWorkspaceSessionPrStates(
+        runtime,
+        async () => ({
+          kind: 'ok',
+          pullRequests: [
+            {
+              number: PR_NUMBER,
+              title: 'PR with review attribution',
+              url: PR_URL,
+              author: 'octocat',
+              headRefName: 'fix/review-attribution',
+              state: 'open',
+              reviewDecision: null,
+              checks: 'passing',
+              updatedAt: 1_800_000_000,
+            },
+          ],
+        }),
+        {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts: new Set(['github.com']),
+          },
+          now: () => Date.parse(now),
+        },
+      );
+
+    // Older comment observation must preserve the sidecar's fresher attribution slice.
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-21T02:05:00.000Z',
+      detailObservedAt: '2026-12-21T02:05:00.000Z',
+      commentsObservedAt: '2026-12-21T01:50:00.000Z',
+      headSha: 'b'.repeat(40),
+      checks: 'passing',
+      reviewDecision: 'changes_requested',
+      changesRequestedBy: ['stale-reviewer'],
+      unresolvedReviewThreads: 1,
+      unresolvedReviewThreadAuthors: [{ author: 'stale-author', count: 1 }],
+    });
+    expect((await sweep('2026-12-21T02:06:00.000Z')).updated).toBe(1);
+    const preserved = (await readSessionPrs(prPath))?.[0]?.activity;
+    expect(preserved?.headSha).toBe('b'.repeat(40));
+    expect(preserved?.commentsObservedAt).toBe('2026-12-21T02:00:00.000Z');
+    expect(preserved?.changesRequestedBy).toEqual(['qwen-code-review-bot']);
+    expect(preserved?.unresolvedReviewThreads).toBe(13);
+    expect(preserved?.unresolvedReviewThreadAuthors).toEqual([
+      { author: 'qwen-code-review-bot', count: 13 },
+    ]);
+
+    // Strictly newer comment observation clears both when blockers & threads are resolved.
+    await writePrWatchState(watchDir, WATCH_IDENTITY, {
+      pr: WATCH_IDENTITY,
+      state: 'open',
+      observedAt: '2026-12-21T02:15:00.000Z',
+      detailObservedAt: '2026-12-21T02:15:00.000Z',
+      commentsObservedAt: '2026-12-21T02:15:00.000Z',
+      headSha: 'c'.repeat(40),
+      checks: 'passing',
+      reviewDecision: 'approved',
+      approvedBy: ['alice'],
+      changesRequestedBy: [],
+    });
+    expect((await sweep('2026-12-21T02:16:00.000Z')).updated).toBe(1);
+    const cleared = (await readSessionPrs(prPath))?.[0]?.activity;
+    expect(cleared?.changesRequestedBy).toEqual([]);
+    expect(cleared?.unresolvedReviewThreads).toBeUndefined();
+    expect(cleared?.unresolvedReviewThreadAuthors).toBeUndefined();
+  });
 });

@@ -34,11 +34,14 @@ import {
 import {
   SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
   SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
+  SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+  SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT,
   type SessionPrCommentActivity,
   type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
+  type SessionPrUnresolvedReviewThreadAuthor,
   type SessionPrVerification,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
@@ -176,6 +179,8 @@ export interface PrWatchObservation {
   reviewDecision?: SessionPrReviewDecision | null;
   /** Undefined means the review query did not run or omitted approvers; [] clears stored approvers. */
   approvedBy?: string[];
+  /** Undefined means the review query did not run or omitted changes-requested reviewers; [] clears stored reviewers. */
+  changesRequestedBy?: string[];
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
   recentComments?: readonly SessionPrCommentActivity[];
@@ -187,6 +192,8 @@ export interface PrWatchObservation {
   unresolvedReviewThreads?: number;
   /** True when unresolvedReviewThreads > 0 and earlier threads were outside the query window. */
   unresolvedReviewThreadsTruncated?: boolean;
+  /** Unresolved inline review threads grouped by initiating author (count descending, then login). */
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthor[];
   /** Untrusted failing rollup names, in rollup order. */
   failingChecks?: string[];
   /** Total distinct failing entries when greater than the capped list. */
@@ -845,22 +852,6 @@ export function detectPrTransitions(
     }
     return out;
   };
-  const sanitizeApproverLogins = (logins: readonly string[]): string[] => {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const raw of logins) {
-      const cleaned = sanitizeBoundedText(
-        raw,
-        SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
-      );
-      if (cleaned.length === 0) continue;
-      const key = cleaned.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(cleaned);
-    }
-    return out;
-  };
   const isFailing = observation.checks === 'failing';
   const persistedFailingChecks = isFailing
     ? observation.failingChecks !== undefined
@@ -929,9 +920,9 @@ export function detectPrTransitions(
 
   const hasApprovedByObservation = observation.approvedBy !== undefined;
   const cleanApprovedBy = hasApprovedByObservation
-    ? sanitizeApproverLogins(observation.approvedBy!)
+    ? sanitizeReviewerLogins(observation.approvedBy!)
     : previous?.approvedBy !== undefined
-      ? sanitizeApproverLogins(previous.approvedBy)
+      ? sanitizeReviewerLogins(previous.approvedBy)
       : undefined;
   // An observed-empty list persists as `[]`, so a later projection can tell
   // "nobody approved" from "never learned": only the latter may keep an older
@@ -953,6 +944,33 @@ export function detectPrTransitions(
       ? Math.min(rawApprovedTotal, 10_000)
       : undefined;
 
+  const hasChangesRequestedByObservation =
+    observation.changesRequestedBy !== undefined;
+  const cleanChangesRequestedBy = hasChangesRequestedByObservation
+    ? sanitizeReviewerLogins(observation.changesRequestedBy!)
+    : previous?.changesRequestedBy !== undefined
+      ? sanitizeReviewerLogins(previous.changesRequestedBy)
+      : undefined;
+  const persistedChangesRequestedBy =
+    cleanChangesRequestedBy !== undefined
+      ? cleanChangesRequestedBy.slice(
+          0,
+          SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT,
+        )
+      : undefined;
+  const rawChangesRequestedTotal =
+    persistedChangesRequestedBy !== undefined
+      ? hasChangesRequestedByObservation
+        ? cleanChangesRequestedBy!.length
+        : (previous?.changesRequestedByTotal ?? cleanChangesRequestedBy!.length)
+      : undefined;
+  const persistedChangesRequestedTotal =
+    rawChangesRequestedTotal !== undefined &&
+    persistedChangesRequestedBy !== undefined &&
+    rawChangesRequestedTotal > persistedChangesRequestedBy.length
+      ? Math.min(rawChangesRequestedTotal, 10_000)
+      : undefined;
+
   const persistedUnresolvedThreads =
     normalizedUnresolvedThreads !== undefined
       ? normalizedUnresolvedThreads > 0
@@ -966,6 +984,41 @@ export function detectPrTransitions(
           ? true
           : undefined
         : previous?.unresolvedReviewThreadsTruncated
+      : undefined;
+  const cleanUnresolvedThreadAuthors =
+    persistedUnresolvedThreads !== undefined
+      ? normalizedUnresolvedThreads !== undefined
+        ? observation.unresolvedReviewThreadAuthors !== undefined
+          ? sanitizeUnresolvedReviewThreadAuthors(
+              observation.unresolvedReviewThreadAuthors,
+            )
+          : undefined
+        : previous?.unresolvedReviewThreadAuthors !== undefined
+          ? sanitizeUnresolvedReviewThreadAuthors(
+              previous.unresolvedReviewThreadAuthors,
+            )
+          : undefined
+      : undefined;
+  const persistedUnresolvedThreadAuthors =
+    cleanUnresolvedThreadAuthors !== undefined &&
+    cleanUnresolvedThreadAuthors.length > 0
+      ? cleanUnresolvedThreadAuthors.slice(
+          0,
+          SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT,
+        )
+      : undefined;
+  const rawUnresolvedThreadAuthorsTotal =
+    persistedUnresolvedThreadAuthors !== undefined
+      ? normalizedUnresolvedThreads !== undefined
+        ? cleanUnresolvedThreadAuthors!.length
+        : (previous?.unresolvedReviewThreadAuthorsTotal ??
+          cleanUnresolvedThreadAuthors!.length)
+      : undefined;
+  const persistedUnresolvedThreadAuthorsTotal =
+    rawUnresolvedThreadAuthorsTotal !== undefined &&
+    persistedUnresolvedThreadAuthors !== undefined &&
+    rawUnresolvedThreadAuthorsTotal > persistedUnresolvedThreadAuthors.length
+      ? Math.min(rawUnresolvedThreadAuthorsTotal, 10_000)
       : undefined;
 
   const state: PrWatchState = {
@@ -1038,6 +1091,12 @@ export function detectPrTransitions(
     ...(persistedApprovedTotal !== undefined
       ? { approvedByTotal: persistedApprovedTotal }
       : {}),
+    ...(persistedChangesRequestedBy !== undefined
+      ? { changesRequestedBy: persistedChangesRequestedBy }
+      : {}),
+    ...(persistedChangesRequestedTotal !== undefined
+      ? { changesRequestedByTotal: persistedChangesRequestedTotal }
+      : {}),
     ...(mergeable !== undefined ? { mergeable } : {}),
     ...((observation.mergeableObserved ?? previous?.mergeableObserved) !==
     undefined
@@ -1072,6 +1131,15 @@ export function detectPrTransitions(
       : {}),
     ...(persistedUnresolvedThreadsTruncated === true
       ? { unresolvedReviewThreadsTruncated: true }
+      : {}),
+    ...(persistedUnresolvedThreadAuthors !== undefined
+      ? { unresolvedReviewThreadAuthors: persistedUnresolvedThreadAuthors }
+      : {}),
+    ...(persistedUnresolvedThreadAuthorsTotal !== undefined
+      ? {
+          unresolvedReviewThreadAuthorsTotal:
+            persistedUnresolvedThreadAuthorsTotal,
+        }
       : {}),
     ...(evalReport !== undefined
       ? { evalState: evalReport.next }
@@ -1327,6 +1395,60 @@ interface ViewTarget {
   events?: ReadonlySet<PrTransitionType>;
 }
 
+function sanitizeReviewerLogins(logins: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of logins) {
+    const cleaned = sanitizeBoundedText(
+      raw,
+      SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
+    );
+    if (cleaned.length === 0) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+function sanitizeUnresolvedReviewThreadAuthors(
+  authors: readonly SessionPrUnresolvedReviewThreadAuthor[],
+): SessionPrUnresolvedReviewThreadAuthor[] {
+  const byKey = new Map<string, SessionPrUnresolvedReviewThreadAuthor>();
+  for (const entry of authors) {
+    if (
+      typeof entry?.author !== 'string' ||
+      typeof entry?.count !== 'number' ||
+      !Number.isFinite(entry.count) ||
+      entry.count < 1
+    ) {
+      continue;
+    }
+    const cleaned = sanitizeBoundedText(
+      entry.author,
+      SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
+    );
+    if (cleaned.length === 0) continue;
+    const count = Math.min(Math.floor(entry.count), 10_000);
+    const key = cleaned.toLowerCase();
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.count = Math.min(existing.count + count, 10_000);
+    } else {
+      byKey.set(key, { author: cleaned, count });
+    }
+  }
+  return [...byKey.entries()]
+    .sort(([leftKey, left], [rightKey, right]) => {
+      if (left.count !== right.count) {
+        return right.count - left.count;
+      }
+      return leftKey.localeCompare(rightKey);
+    })
+    .map(([, entry]) => entry);
+}
+
 interface ObservedCommentActivity {
   latestComment: SessionPrCommentActivity | null;
   recentComments?: SessionPrCommentActivity[];
@@ -1335,7 +1457,9 @@ interface ObservedCommentActivity {
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: boolean;
   reviewThreadsHasPreviousPage?: boolean;
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthor[];
   approvedBy?: string[];
+  changesRequestedBy?: string[];
 }
 
 export function targetEndpointHost(url: string): string | undefined {
@@ -1386,8 +1510,17 @@ function observationFromView(
           ...(commentActivity.unresolvedReviewThreadsTruncated
             ? { unresolvedReviewThreadsTruncated: true }
             : {}),
+          ...(commentActivity.unresolvedReviewThreadAuthors !== undefined
+            ? {
+                unresolvedReviewThreadAuthors:
+                  commentActivity.unresolvedReviewThreadAuthors,
+              }
+            : {}),
           ...(commentActivity.approvedBy !== undefined
             ? { approvedBy: commentActivity.approvedBy }
+            : {}),
+          ...(commentActivity.changesRequestedBy !== undefined
+            ? { changesRequestedBy: commentActivity.changesRequestedBy }
             : {}),
         }
       : {}),
@@ -1695,8 +1828,17 @@ export async function observeWorkspacePrBindings(
         ...(commentResult.reviewThreadsHasPreviousPage
           ? { reviewThreadsHasPreviousPage: true }
           : {}),
+        ...(commentResult.unresolvedReviewThreadAuthors !== undefined
+          ? {
+              unresolvedReviewThreadAuthors:
+                commentResult.unresolvedReviewThreadAuthors,
+            }
+          : {}),
         ...(commentResult.approvedBy !== undefined
           ? { approvedBy: commentResult.approvedBy }
+          : {}),
+        ...(commentResult.changesRequestedBy !== undefined
+          ? { changesRequestedBy: commentResult.changesRequestedBy }
           : {}),
       };
     }
@@ -2231,19 +2373,7 @@ export async function observeWorkspacePrBindings(
         let nextApprovedBy = previous.approvedBy;
         let nextApprovedTotal = previous.approvedByTotal;
         if (commentActivity.approvedBy !== undefined) {
-          const clean: string[] = [];
-          const seen = new Set<string>();
-          for (const raw of commentActivity.approvedBy) {
-            const cleaned = sanitizeBoundedText(
-              raw,
-              SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
-            );
-            if (!cleaned) continue;
-            const key = cleaned.toLowerCase();
-            if (seen.has(key)) continue;
-            seen.add(key);
-            clean.push(cleaned);
-          }
+          const clean = sanitizeReviewerLogins(commentActivity.approvedBy);
           nextApprovedBy = clean.slice(
             0,
             SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
@@ -2252,6 +2382,52 @@ export async function observeWorkspacePrBindings(
             clean.length > nextApprovedBy.length
               ? Math.min(clean.length, 10_000)
               : undefined;
+        }
+        let nextChangesRequestedBy = previous.changesRequestedBy;
+        let nextChangesRequestedTotal = previous.changesRequestedByTotal;
+        if (commentActivity.changesRequestedBy !== undefined) {
+          const clean = sanitizeReviewerLogins(
+            commentActivity.changesRequestedBy,
+          );
+          nextChangesRequestedBy = clean.slice(
+            0,
+            SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT,
+          );
+          nextChangesRequestedTotal =
+            clean.length > nextChangesRequestedBy.length
+              ? Math.min(clean.length, 10_000)
+              : undefined;
+        }
+        let nextUnresolvedThreadAuthors =
+          previous.unresolvedReviewThreadAuthors?.map((entry) => ({
+            ...entry,
+          }));
+        let nextUnresolvedThreadAuthorsTotal =
+          previous.unresolvedReviewThreadAuthorsTotal;
+        if (normalizedThreads !== undefined) {
+          if (
+            nextUnresolved !== undefined &&
+            commentActivity.unresolvedReviewThreadAuthors !== undefined
+          ) {
+            const clean = sanitizeUnresolvedReviewThreadAuthors(
+              commentActivity.unresolvedReviewThreadAuthors,
+            );
+            nextUnresolvedThreadAuthors =
+              clean.length > 0
+                ? clean.slice(
+                    0,
+                    SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT,
+                  )
+                : undefined;
+            nextUnresolvedThreadAuthorsTotal =
+              nextUnresolvedThreadAuthors !== undefined &&
+              clean.length > nextUnresolvedThreadAuthors.length
+                ? Math.min(clean.length, 10_000)
+                : undefined;
+          } else {
+            nextUnresolvedThreadAuthors = undefined;
+            nextUnresolvedThreadAuthorsTotal = undefined;
+          }
         }
         const commentsStable =
           !!previous.commentsObservedAt &&
@@ -2361,6 +2537,17 @@ export async function observeWorkspacePrBindings(
         } else {
           delete nextState.unresolvedReviewThreadsTruncated;
         }
+        if (nextUnresolvedThreadAuthors !== undefined) {
+          nextState.unresolvedReviewThreadAuthors = nextUnresolvedThreadAuthors;
+        } else {
+          delete nextState.unresolvedReviewThreadAuthors;
+        }
+        if (nextUnresolvedThreadAuthorsTotal !== undefined) {
+          nextState.unresolvedReviewThreadAuthorsTotal =
+            nextUnresolvedThreadAuthorsTotal;
+        } else {
+          delete nextState.unresolvedReviewThreadAuthorsTotal;
+        }
         if (nextApprovedBy !== undefined) {
           nextState.approvedBy = nextApprovedBy;
         }
@@ -2368,6 +2555,14 @@ export async function observeWorkspacePrBindings(
           nextState.approvedByTotal = nextApprovedTotal;
         } else {
           delete nextState.approvedByTotal;
+        }
+        if (nextChangesRequestedBy !== undefined) {
+          nextState.changesRequestedBy = nextChangesRequestedBy;
+        }
+        if (nextChangesRequestedTotal !== undefined) {
+          nextState.changesRequestedByTotal = nextChangesRequestedTotal;
+        } else {
+          delete nextState.changesRequestedByTotal;
         }
 
         await writePrWatchState(deps.watchDir, target.identity, nextState);

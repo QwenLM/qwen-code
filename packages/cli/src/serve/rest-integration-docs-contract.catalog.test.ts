@@ -211,10 +211,14 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       reviewDecision: true,
       approvedBy: true,
       approvedByTotal: true,
+      changesRequestedBy: true,
+      changesRequestedByTotal: true,
       latestComment: true,
       verification: true,
       unresolvedReviewThreads: true,
       unresolvedReviewThreadsTruncated: true,
+      unresolvedReviewThreadAuthors: true,
+      unresolvedReviewThreadAuthorsTotal: true,
     };
     const fullComment: SessionPrCommentActivity = {
       id: 'IC_1',
@@ -247,10 +251,14 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       reviewDecision: 'approved',
       approvedBy: ['reviewer'],
       approvedByTotal: 1,
+      changesRequestedBy: ['blocker'],
+      changesRequestedByTotal: 1,
       latestComment: fullComment,
       verification: fullVerification,
       unresolvedReviewThreads: 1,
       unresolvedReviewThreadsTruncated: true,
+      unresolvedReviewThreadAuthors: [{ author: 'reviewer', count: 1 }],
+      unresolvedReviewThreadAuthorsTotal: 1,
     };
     const prInput: Omit<SessionPr, 'createdAt' | 'issuesDropped'> = {
       number: 19993,

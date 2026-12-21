@@ -25,6 +25,7 @@ import type {
   SessionPrCommentActivity,
   SessionPrMergeStateStatus,
   SessionPrState,
+  SessionPrUnresolvedReviewThreadAuthor,
   SessionPrVerification,
 } from '../services/session-pr-service.js';
 import {
@@ -4010,7 +4011,10 @@ const GH_PR_COMMENT_ACTIVITY_FIELDS = `      reviewDecision
         nodes {
           isResolved
           comments(first: 1) {
-            nodes { pullRequestReview { state } }
+            nodes {
+              author { login }
+              pullRequestReview { state }
+            }
           }
         }
       }`;
@@ -4046,8 +4050,12 @@ export interface GitHubPullRequestCommentActivity {
   unresolvedReviewThreadsTruncated?: true;
   /** True whenever earlier review threads exist outside the last-100 window, even if all visible threads are resolved. */
   reviewThreadsHasPreviousPage?: true;
+  /** Unresolved submitted inline review threads grouped by initiating author (count descending, then login). */
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthor[];
   /** Active approving reviewer logins from `latestOpinionatedReviews(last: 20)`, newest first; empty when none. */
   approvedBy?: string[];
+  /** Active changes-requested reviewer logins from `latestOpinionatedReviews(last: 20)`, newest first; empty when none. */
+  changesRequestedBy?: string[];
 }
 
 export type FetchGitHubPullRequestCommentActivityResult =
@@ -4169,6 +4177,9 @@ function parseGhPrCommentActivityRecord(
   let unresolvedReviewThreads: number | undefined;
   let unresolvedReviewThreadsTruncated: true | undefined;
   let reviewThreadsHasPreviousPage: true | undefined;
+  let unresolvedReviewThreadAuthors:
+    | SessionPrUnresolvedReviewThreadAuthor[]
+    | undefined;
   if (
     threadsContainer !== null &&
     typeof threadsContainer === 'object' &&
@@ -4177,15 +4188,18 @@ function parseGhPrCommentActivityRecord(
     const rawThreads = (threadsContainer as Record<string, unknown>)['nodes'];
     if (Array.isArray(rawThreads)) {
       let count = 0;
+      const authorCounts = new Map<
+        string,
+        SessionPrUnresolvedReviewThreadAuthor
+      >();
       for (const thread of rawThreads) {
         if (thread === null || typeof thread !== 'object') continue;
         const threadRecord = thread as Record<string, unknown>;
         if (threadRecord['isResolved'] !== false) continue;
         const firstComment = commentNodes(threadRecord['comments'])[0];
         if (firstComment !== null && typeof firstComment === 'object') {
-          const reviewNode = (firstComment as Record<string, unknown>)[
-            'pullRequestReview'
-          ];
+          const commentRecord = firstComment as Record<string, unknown>;
+          const reviewNode = commentRecord['pullRequestReview'];
           if (
             reviewNode !== null &&
             typeof reviewNode === 'object' &&
@@ -4193,10 +4207,38 @@ function parseGhPrCommentActivityRecord(
           ) {
             continue;
           }
+          const authorNode = commentRecord['author'];
+          const rawLogin =
+            authorNode !== null && typeof authorNode === 'object'
+              ? (authorNode as Record<string, unknown>)['login']
+              : undefined;
+          if (typeof rawLogin === 'string' && !hasControlChar(rawLogin)) {
+            const login = sanitizeBoundedText(rawLogin, 100);
+            if (login.length > 0) {
+              const loginKey = login.toLowerCase();
+              const existing = authorCounts.get(loginKey);
+              if (existing) {
+                existing.author = login;
+                existing.count += 1;
+              } else {
+                authorCounts.set(loginKey, { author: login, count: 1 });
+              }
+            }
+          }
         }
         count += 1;
       }
       unresolvedReviewThreads = count;
+      if (count > 0 && authorCounts.size > 0) {
+        unresolvedReviewThreadAuthors = [...authorCounts.entries()]
+          .sort(([leftKey, left], [rightKey, right]) => {
+            if (left.count !== right.count) {
+              return right.count - left.count;
+            }
+            return leftKey.localeCompare(rightKey);
+          })
+          .map(([, entry]) => entry);
+      }
       const pageInfo = (threadsContainer as Record<string, unknown>)[
         'pageInfo'
       ];
@@ -4215,6 +4257,7 @@ function parseGhPrCommentActivityRecord(
 
   const latestOpinionatedContainer = record['latestOpinionatedReviews'];
   let approvedBy: string[] | undefined;
+  let changesRequestedBy: string[] | undefined;
   if (
     latestOpinionatedContainer !== null &&
     typeof latestOpinionatedContainer === 'object' &&
@@ -4224,48 +4267,54 @@ function parseGhPrCommentActivityRecord(
       latestOpinionatedContainer as Record<string, unknown>
     )['nodes'];
     if (Array.isArray(rawOpinionated)) {
-      const byLoginKey = new Map<
-        string,
-        { login: string; submittedAtMs: number }
-      >();
-      for (const review of rawOpinionated) {
-        if (review === null || typeof review !== 'object') continue;
-        const reviewRecord = review as Record<string, unknown>;
-        if (reviewRecord['state'] !== 'APPROVED') continue;
-        const authorNode = reviewRecord['author'];
-        const rawLogin =
-          authorNode !== null && typeof authorNode === 'object'
-            ? (authorNode as Record<string, unknown>)['login']
-            : undefined;
-        if (typeof rawLogin !== 'string' || hasControlChar(rawLogin)) {
-          continue;
-        }
-        const login = sanitizeBoundedText(rawLogin, 100);
-        if (login.length === 0) {
-          continue;
-        }
-        const loginKey = login.toLowerCase();
-        const rawSubmittedAt = reviewRecord['submittedAt'];
-        const parsedMs =
-          typeof rawSubmittedAt === 'string' && rawSubmittedAt.length <= 64
-            ? Date.parse(rawSubmittedAt)
-            : Number.NaN;
-        const submittedAtMs = Number.isFinite(parsedMs)
-          ? parsedMs
-          : Number.NEGATIVE_INFINITY;
-        const existing = byLoginKey.get(loginKey);
-        if (!existing || submittedAtMs >= existing.submittedAtMs) {
-          byLoginKey.set(loginKey, { login, submittedAtMs });
-        }
-      }
-      approvedBy = [...byLoginKey.entries()]
-        .sort(([leftKey, left], [rightKey, right]) => {
-          if (left.submittedAtMs !== right.submittedAtMs) {
-            return right.submittedAtMs > left.submittedAtMs ? 1 : -1;
+      const extractOpinionatedLogins = (
+        targetState: 'APPROVED' | 'CHANGES_REQUESTED',
+      ): string[] => {
+        const byLoginKey = new Map<
+          string,
+          { login: string; submittedAtMs: number }
+        >();
+        for (const review of rawOpinionated) {
+          if (review === null || typeof review !== 'object') continue;
+          const reviewRecord = review as Record<string, unknown>;
+          if (reviewRecord['state'] !== targetState) continue;
+          const authorNode = reviewRecord['author'];
+          const rawLogin =
+            authorNode !== null && typeof authorNode === 'object'
+              ? (authorNode as Record<string, unknown>)['login']
+              : undefined;
+          if (typeof rawLogin !== 'string' || hasControlChar(rawLogin)) {
+            continue;
           }
-          return leftKey.localeCompare(rightKey);
-        })
-        .map(([, entry]) => entry.login);
+          const login = sanitizeBoundedText(rawLogin, 100);
+          if (login.length === 0) {
+            continue;
+          }
+          const loginKey = login.toLowerCase();
+          const rawSubmittedAt = reviewRecord['submittedAt'];
+          const parsedMs =
+            typeof rawSubmittedAt === 'string' && rawSubmittedAt.length <= 64
+              ? Date.parse(rawSubmittedAt)
+              : Number.NaN;
+          const submittedAtMs = Number.isFinite(parsedMs)
+            ? parsedMs
+            : Number.NEGATIVE_INFINITY;
+          const existing = byLoginKey.get(loginKey);
+          if (!existing || submittedAtMs >= existing.submittedAtMs) {
+            byLoginKey.set(loginKey, { login, submittedAtMs });
+          }
+        }
+        return [...byLoginKey.entries()]
+          .sort(([leftKey, left], [rightKey, right]) => {
+            if (left.submittedAtMs !== right.submittedAtMs) {
+              return right.submittedAtMs > left.submittedAtMs ? 1 : -1;
+            }
+            return leftKey.localeCompare(rightKey);
+          })
+          .map(([, entry]) => entry.login);
+      };
+      approvedBy = extractOpinionatedLogins('APPROVED');
+      changesRequestedBy = extractOpinionatedLogins('CHANGES_REQUESTED');
     }
   }
 
@@ -4291,7 +4340,11 @@ function parseGhPrCommentActivityRecord(
     ...(reviewThreadsHasPreviousPage
       ? { reviewThreadsHasPreviousPage: true }
       : {}),
+    ...(unresolvedReviewThreadAuthors !== undefined
+      ? { unresolvedReviewThreadAuthors }
+      : {}),
     ...(approvedBy !== undefined ? { approvedBy } : {}),
+    ...(changesRequestedBy !== undefined ? { changesRequestedBy } : {}),
   };
 }
 
