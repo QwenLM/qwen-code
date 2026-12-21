@@ -14,6 +14,8 @@ import {
 } from './managed-runtime-tool-executor.js';
 import type { ManagedExtensionToolSetBuilder } from './managed-extension-context-setup.js';
 import type { ManagedExtensionRuntime } from './managed-extension-runtime.js';
+import { readCurrentProcessGroupId } from './managed-process-group.js';
+import type { ManagedToolSetCache } from './managed-tool-set-cache.js';
 
 import {
   constants,
@@ -21,9 +23,7 @@ import {
   mkdirSync,
   type BigIntStats,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import type express from 'express';
 import type { Application, Response } from 'express';
 import {
@@ -95,23 +95,23 @@ import {
 } from './managed-private-root.js';
 export { CONFINED_CONTEXT_WORKER_ROUTES, MANAGED_CONTEXT_WORKER_ROUTES };
 
-type ToolsetModule = typeof import('./managed-runtime-toolset.js');
+type ToolSetCacheModule = typeof import('./managed-tool-set-cache.js');
 type ExtensionSetupModule =
   typeof import('./managed-extension-context-setup.js');
 type McpRuntimeModule = typeof import('./managed-mcp-runtime.js');
 type HookRuntimeModule = typeof import('./managed-hook-runtime.js');
 
-let toolsetModulePromise: Promise<ToolsetModule> | undefined;
-function loadManagedToolsetModule(): Promise<ToolsetModule> {
-  if (!toolsetModulePromise) {
-    toolsetModulePromise = import('./managed-runtime-toolset.js').catch(
+let toolSetCacheModulePromise: Promise<ToolSetCacheModule> | undefined;
+function loadManagedToolSetCacheModule(): Promise<ToolSetCacheModule> {
+  if (!toolSetCacheModulePromise) {
+    toolSetCacheModulePromise = import('./managed-tool-set-cache.js').catch(
       (error) => {
-        toolsetModulePromise = undefined;
+        toolSetCacheModulePromise = undefined;
         throw error;
       },
     );
   }
-  return toolsetModulePromise;
+  return toolSetCacheModulePromise;
 }
 
 export interface ManagedContextPreloadedDependencies {
@@ -476,11 +476,7 @@ export function registerManagedContextRoutes(
     : undefined;
   if (extensionConfiguration && !ledger && processDirectory) {
     mkdirSync(processDirectory, { recursive: true, mode: 0o700 });
-    const pgid = Number(
-      execFileSync('/bin/ps', ['-o', 'pgid=', '-p', String(process.pid)], {
-        encoding: 'utf8',
-      }).trim(),
-    );
+    const pgid = readCurrentProcessGroupId();
     if (!Number.isSafeInteger(pgid) || pgid < 2)
       throw new Error('Worker process group is unavailable.');
     ledger = ManagedRuntimeLedger.create({
@@ -513,7 +509,44 @@ export function registerManagedContextRoutes(
   }
   const foregroundOnly = transport !== undefined && !extensionConfiguration;
   const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
-  const activations = new WorkspaceActivations();
+  const extensionAssetKeysBySession = new Map<string, Set<string>>();
+  let toolSetCache: ManagedToolSetCache | undefined;
+  let toolSetCacheClosed = false;
+  // The cache module statically reaches the admitted tool classes, so it stays
+  // out of the worker's first-frame closure and loads on the first tool call.
+  const ensureToolSetCache = async (): Promise<
+    ManagedToolSetCache | undefined
+  > => {
+    const { ManagedToolSetCache: Cache } =
+      await loadManagedToolSetCacheModule();
+    if (toolSetCacheClosed) return undefined;
+    toolSetCache ??= new Cache({
+      onEvict: (evictedKey) => {
+        for (const [sid, keys] of extensionAssetKeysBySession) {
+          if (keys.delete(evictedKey) && keys.size === 0) {
+            extensionAssetKeysBySession.delete(sid);
+          }
+        }
+      },
+    });
+    return toolSetCache;
+  };
+  const activations = new WorkspaceActivations({
+    onRelease: (sessionId) => {
+      toolSetCache?.evict(runtimeSessionKey(boot.runtimeInstanceId, sessionId));
+      const assetKeys = extensionAssetKeysBySession.get(sessionId);
+      if (!assetKeys) return;
+      extensionAssetKeysBySession.delete(sessionId);
+      for (const assetKey of assetKeys) {
+        const stillReferenced = [...extensionAssetKeysBySession.values()].some(
+          (keys) => keys.has(assetKey),
+        );
+        if (!stillReferenced) {
+          toolSetCache?.evict(assetKey);
+        }
+      }
+    },
+  });
   const publisherMode = resolveManagedShellPublisherMode({
     capabilityDigest: boot.capabilityDigest,
     managedExtensions: extensionConfiguration !== undefined,
@@ -736,7 +769,7 @@ export function registerManagedContextRoutes(
     }
     const binding = installations.installed(sessionId);
     const directory = binding && (await mount.resolve(binding.cwdRelative));
-    if (directory === undefined) {
+    if (directory === undefined || !isActive()) {
       return undefined;
     }
     return { directory, isActive };
@@ -754,19 +787,21 @@ export function registerManagedContextRoutes(
         boot.runtimeInstanceId,
         reference.sessionId,
       );
-      const createBaseToolSet = async (): Promise<ManagedToolSet> => {
-        const { createManagedToolSet } = await loadManagedToolsetModule();
-        return {
-          ...sessionIdContext.run(sessionId, () =>
-            createManagedToolSet(
-              directory,
-              sessionId,
-              requiresActivation ? boot.mountRoot : directory,
-            ),
-          ),
-          isActive,
-        };
-      };
+      const cache = await ensureToolSetCache();
+      // Dynamic import yields to the event loop; re-check liveness before
+      // building so a close() during module load cannot resurrect the cache.
+      if (!cache || !isActive()) {
+        return undefined;
+      }
+      const createBaseToolSet = async (): Promise<ManagedToolSet> => ({
+        ...cache.getOrCreate({
+          sessionId,
+          directory,
+          workspaceRoot: requiresActivation ? boot.mountRoot : directory,
+          resident,
+        }),
+        isActive,
+      });
       let toolSet: ManagedToolSet;
       if (invocation) {
         if (!extensionToolSet)
@@ -777,18 +812,19 @@ export function registerManagedContextRoutes(
           isActive,
           createBaseToolSet,
         );
+        if (resident) {
+          const { restrictManagedToolMapToResident } =
+            await loadManagedToolSetCacheModule();
+          toolSet = {
+            ...toolSet,
+            tools: restrictManagedToolMapToResident(toolSet.tools),
+          };
+        }
       } else {
         toolSet = await createBaseToolSet();
       }
       return {
         ...toolSet,
-        tools: resident
-          ? new Map(
-              [...toolSet.tools].filter(([name]) =>
-                ['read_file', 'write_file', 'edit'].includes(name),
-              ),
-            )
-          : toolSet.tools,
         isActive: toolSet.isActive ?? isActive,
       };
     },
@@ -898,6 +934,11 @@ export function registerManagedContextRoutes(
       ledger,
       sshForegroundOnly: shellForegroundOnly,
       directoryForSession: resolveSessionDirectory,
+      onClose: () => {
+        toolSetCacheClosed = true;
+        extensionAssetKeysBySession.clear();
+        toolSetCache?.clear();
+      },
     },
   );
   if (!shellForegroundOnly) {
@@ -991,6 +1032,15 @@ export function registerManagedContextRoutes(
         admissionOpen,
         runtimeSessionKey,
         getHostEnv: () => process.env,
+        acquireToolSetCache: ensureToolSetCache,
+        trackExtensionAssetKey: (sessionId, assetKey) => {
+          let trackedKeys = extensionAssetKeysBySession.get(sessionId);
+          if (!trackedKeys) {
+            trackedKeys = new Set();
+            extensionAssetKeysBySession.set(sessionId, trackedKeys);
+          }
+          trackedKeys.add(assetKey);
+        },
       });
     extensionRuntime = extensionSetup.extensionRuntime;
     extensionToolSet = extensionSetup.extensionToolSet;

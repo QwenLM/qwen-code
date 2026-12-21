@@ -38,7 +38,12 @@ import {
   promptIdContext,
   toolCallIdContext,
 } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
-import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
+import {
+  registerSessionModel,
+  registerSessionProjectDir,
+  sessionIdContext,
+  sessionProjectDirContext,
+} from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import {
   hasAny,
   hasPendingSession,
@@ -225,6 +230,8 @@ export interface ManagedToolSet {
    * comparing it with a resolved file path.
    */
   readonly workspaceRoot?: string;
+  /** Session project dir carried per-call so LRU eviction never drops it mid-flight. */
+  readonly projectDir?: string;
   readonly tools: ReadonlyMap<string, AnyDeclarativeTool>;
   /**
    * Whether a shell `directory` lies inside the tools' workspace. Calls run
@@ -1063,6 +1070,7 @@ export class ManagedToolExecutor {
         | null
         | undefined
       >;
+      readonly onClose?: () => void;
     } = {},
   ) {
     this.backgroundRegistry =
@@ -1083,6 +1091,16 @@ export class ManagedToolExecutor {
     const workspaceContext = new WorkspaceContext(path.resolve(workspaceCwd), [
       workspaceCwd,
     ]);
+    const projectDir = new Storage(
+      path.resolve(workspaceCwd),
+      Storage.getRuntimeBaseDir(),
+    ).getProjectDir();
+    registerSessionModel(
+      runtimeInstanceId,
+      'managed-runtime-worker',
+      'managed-runtime-worker',
+    );
+    registerSessionProjectDir(runtimeInstanceId, projectDir);
     let toolsPromise: Promise<ManagedToolSet> | undefined;
     const executor = new ManagedToolExecutor(
       () => {
@@ -1117,6 +1135,7 @@ export class ManagedToolExecutor {
       undefined,
       options,
     );
+    executor.sessionRegistrations.addExecutorKeys([runtimeInstanceId]);
     return executor;
   }
 
@@ -1567,6 +1586,7 @@ export class ManagedToolExecutor {
         reference.promptId,
         reference.callId,
         () => this.executeV3Monitor(request, tools, structuredClone(input)),
+        tools.projectDir,
       );
     }
     const normalized = structuredClone(input);
@@ -1589,6 +1609,7 @@ export class ManagedToolExecutor {
         reference.promptId,
         reference.callId,
         () => this.executeV3Background(request, tools, normalized),
+        tools.projectDir,
       );
     }
     if (normalized['is_monitor'] === true) {
@@ -1597,6 +1618,7 @@ export class ManagedToolExecutor {
         reference.promptId,
         reference.callId,
         () => this.executeV3Monitor(request, tools, normalized),
+        tools.projectDir,
       );
     }
     const tool = tools.tools.get(toolName);
@@ -1783,7 +1805,12 @@ export class ManagedToolExecutor {
     const unitName = `qwen-bg-${reference.callId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
     const [{ getShellConfiguration }, resolvedEnv] = await Promise.all([
       import('@qwen-code/qwen-code-core/utils/shell-utils.js'),
-      backgroundEnv(tools.sessionId, reference.promptId, reference.callId),
+      backgroundEnv(
+        tools.sessionId,
+        reference.promptId,
+        reference.callId,
+        tools.projectDir,
+      ),
     ]);
     // Dynamic imports yield to the event loop; re-check liveness right before
     // spawning so a close() or session deactivation during module load cannot
@@ -2590,6 +2617,7 @@ export class ManagedToolExecutor {
         );
       }
     }
+    this.options.onClose?.();
   }
 
   async retireSsh(retirementId: string): Promise<void> {
@@ -2785,6 +2813,7 @@ export class ManagedToolExecutor {
             promptId,
             toolCallId,
             () => tool.build(params),
+            tools.projectDir,
           );
         } catch (error) {
           buildError = error;
@@ -2883,6 +2912,7 @@ export class ManagedToolExecutor {
             promptId,
             toolCallId,
             () => tool.build(params),
+            tools.projectDir,
           );
         } catch (error) {
           globBuildError = error;
@@ -2996,6 +3026,7 @@ export class ManagedToolExecutor {
               }
               return invocation.execute(entry.controller.signal);
             },
+            tools.projectDir,
           );
         } finally {
           if (executionStartedAt !== undefined)
@@ -3420,23 +3451,31 @@ function runWithManagedToolContext<T>(
   promptId: string,
   toolCallId: string,
   action: () => T,
+  projectDir?: string,
 ): T {
   // Keep `tools.sessionId` as `QWEN_CODE_SESSION_ID` so project-dir lookup
   // (`registerSessionProjectDir`) stays aligned with the Worker's tool set.
+  // Also bind `projectDir` in ALS when available so LRU eviction of the cached
+  // session registration during an in-flight call (e.g. awaiting capture
+  // prepare) cannot cause a shell subprocess to fall back to the process-global
+  // `QWEN_CODE_PROJECT_DIR` slot.
   // Always bind `reference.promptId` (`ma_turn.prompt_id`, which Runtime Broker
   // also enforces equal to `capture.turnId`) so foreground/background shells
   // and monitor watches observe the exact same turn/prompt identifier.
-  return sessionIdContext.run(sessionId, () =>
-    promptIdContext.run(promptId, () =>
-      toolCallIdContext.run(toolCallId, action),
-    ),
-  );
+  const run = () =>
+    sessionIdContext.run(sessionId, () =>
+      promptIdContext.run(promptId, () =>
+        toolCallIdContext.run(toolCallId, action),
+      ),
+    );
+  return projectDir ? sessionProjectDirContext.run(projectDir, run) : run();
 }
 
 async function backgroundEnv(
   sessionId: string,
   promptId: string,
   toolCallId: string,
+  projectDir?: string,
 ): Promise<NodeJS.ProcessEnv> {
   const { getShellContextEnvVars } = await import(
     '@qwen-code/qwen-code-core/services/shellContextEnv.js'
@@ -3451,6 +3490,7 @@ async function backgroundEnv(
       promptId,
       toolCallId,
       getShellContextEnvVars,
+      projectDir,
     ),
   };
   for (const key of [

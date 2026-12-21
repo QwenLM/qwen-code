@@ -43,6 +43,7 @@ import type {
   ManagedToolReference,
   ManagedToolSet,
 } from './managed-runtime-tool-executor.js';
+import type { ManagedToolSetCache } from './managed-tool-set-cache.js';
 import type { ManagedHookRuntime } from './managed-hook-runtime.js';
 import type { ManagedMcpRuntime } from './managed-mcp-runtime.js';
 import type { ManagedRuntimeLedger } from './managed-runtime-ledger.js';
@@ -87,6 +88,11 @@ export interface ManagedExtensionSetupParams {
     sessionId: string,
   ) => string;
   readonly getHostEnv: () => NodeJS.ProcessEnv;
+  readonly acquireToolSetCache: () => Promise<ManagedToolSetCache | undefined>;
+  readonly trackExtensionAssetKey: (
+    sessionId: string,
+    assetKey: string,
+  ) => void;
 }
 
 export function createManagedExtensionProcessOwners(
@@ -122,6 +128,8 @@ export function setupManagedExtensionContext(
     admissionOpen,
     runtimeSessionKey,
     getHostEnv,
+    acquireToolSetCache,
+    trackExtensionAssetKey,
   } = params;
 
   const configurationDirectory = path.join(
@@ -512,28 +520,38 @@ export function setupManagedExtensionContext(
       parseManagedExtensionPin(context['pin']),
     );
     const active = () => baseActive() && !runtime.isChanging(logicalId);
+    const refused = (): ManagedToolSet => ({
+      sessionId: runtimeSessionKey(boot.runtimeInstanceId, reference.sessionId),
+      admitsDirectory: () => false,
+      tools: new Map(),
+      isActive: active,
+    });
+    if (!active()) {
+      return refused();
+    }
     if (invocation.toolName === 'read_file' || invocation.toolName === 'glob') {
-      const { createManagedToolSet } = await import(
-        './managed-runtime-toolset.js'
+      const assetKey = runtimeSessionKey(
+        boot.runtimeInstanceId,
+        logicalId + '/' + parseManagedExtensionPin(context['pin']).extensionId,
       );
-      const assetTools = createManagedToolSet(
-        selected.assetRoot,
-        runtimeSessionKey(
-          boot.runtimeInstanceId,
-          logicalId +
-            '/' +
-            parseManagedExtensionPin(context['pin']).extensionId,
-        ),
-        selected.assetRoot,
+      const cache = await acquireToolSetCache();
+      if (!cache || !active()) {
+        return refused();
+      }
+      const assetTools = cache.getOrCreate({
+        sessionId: assetKey,
+        directory: selected.assetRoot,
+        workspaceRoot: selected.assetRoot,
+        resident: false,
+      });
+      trackExtensionAssetKey(reference.sessionId, assetKey);
+      const { pickManagedToolMap } = await import(
+        './managed-tool-set-cache.js'
       );
       return {
         ...assetTools,
         extensionAssets: true,
-        tools: new Map(
-          [...assetTools.tools].filter(
-            ([name]) => name === invocation.toolName,
-          ),
-        ),
+        tools: pickManagedToolMap(assetTools.tools, invocation.toolName),
         isActive: active,
       };
     }

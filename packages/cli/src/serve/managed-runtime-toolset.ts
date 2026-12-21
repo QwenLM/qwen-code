@@ -477,12 +477,14 @@ export function createManagedToolSet(
     workspaceRoot,
     workspaceContext,
   ) as unknown as Config;
-  registerSessionProjectDir(sessionId, config.storage.getProjectDir());
+  const projectDir = config.storage.getProjectDir();
+  registerSessionProjectDir(sessionId, projectDir);
   return {
     sessionId,
     sessionRegistrationKeys: [sessionId],
     directory,
     workspaceRoot,
+    projectDir,
     admitsDirectory: (candidate) =>
       config.getWorkspaceContext().isPathWithinWorkspace(candidate),
     tools: new Map(
