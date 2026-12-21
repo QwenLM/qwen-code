@@ -33,6 +33,7 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
             Map.entry("MonitorTool", "monitor"),
             Map.entry("edit", "edit"),
             Map.entry("Edit", "edit"),
+            Map.entry("EditFile", "edit"),
             Map.entry("EditTool", "edit"),
             Map.entry("replace", "edit"),
             Map.entry("notebook_edit", "notebook_edit"),
