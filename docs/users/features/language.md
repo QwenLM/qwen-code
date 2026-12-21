@@ -108,7 +108,7 @@ Any language name works. The LLM will be instructed to respond in that language.
 
 ## Display Translation
 
-Display translation leaves the model's language alone and translates what you read. With `general.displayLanguage` set to `zh-CN` (Simplified Chinese), `en` (English) or `ru` (Russian), completed replies and the thoughts you open are shown in that language. This works in the Ink and OpenTUI terminals and in the Web Shell.
+Display translation leaves the model's language alone and translates what you read. With `general.displayLanguage` set to `zh-CN` (Simplified Chinese), `en` (English), `ru` (Russian) or `ko` (Korean), completed replies and the thoughts you open are shown in that language. This works in the Ink and OpenTUI terminals and in the Web Shell.
 
 ```json
 {
@@ -119,7 +119,7 @@ Display translation leaves the model's language alone and translates what you re
 You can also set **Language: Display Translation** on the **User** tab in `/settings` or in the Web Shell's settings. User and system settings can enable it for new sessions, including sessions in an untrusted workspace.
 
 - **Only the display changes.** The model still works in its own language. The stored conversation, what the model reads in later turns, `/copy` and the Web Shell's copy buttons keep the original.
-- **Some blocks are left as they are.** A block that is already in the target language, or that is only code, is not translated. With English as the target, a block written mostly in Latin script counts as English, so French or German replies are not translated. With Russian as the target, a block written mostly in Cyrillic script counts as Russian, so Ukrainian or Bulgarian replies are not translated.
+- **Some blocks are left as they are.** A block that is already in the target language, or that is only code, is not translated. With English as the target, a block written mostly in Latin script counts as English, so French or German replies are not translated. With Russian as the target, a block written mostly in Cyrillic script counts as Russian, so Ukrainian or Bulgarian replies are not translated. With Korean as the target, a block written mostly in Hangul counts as Korean.
 - **Translation waits for a block to finish.** A reply block shows its original text while it streams and switches to the translation once it is complete. A thought is translated when you open it, so a thought that stays collapsed costs nothing.
 - **Each translation is a model call.** Every translated block and opened thought costs one call to the [fast model](../configuration/settings.md#fastmodel), or to the session's model when none is set. A fast model without thinking keeps each translation inside the 30 seconds a row may take. A block whose call runs out of time, fails or returns an incomplete translation keeps its original text. A reload or a second Web Shell tab reuses the translations, but a resumed session translates the rows it shows again.
 - **The text goes to the fast model's provider.** Each translated block is sent to the fast model's endpoint. If your fast model uses a different provider than your session model, that provider receives the text.

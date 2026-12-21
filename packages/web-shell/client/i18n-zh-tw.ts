@@ -6998,6 +6998,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.option.general.displayLanguage.zh-CN': '簡體中文',
   'settings.option.general.displayLanguage.en': 'English',
   'settings.option.general.displayLanguage.ru': '俄語',
+  'settings.option.general.displayLanguage.ko': '韓語',
   'settings.label.general.preventSystemSleep': '執行時防止系統睡眠',
   'settings.description.general.preventSystemSleep':
     '當 Qwen Code 正在流式生成模型回覆或執行工具時防止系統睡眠。空閒輸入狀態和權限確認狀態不會阻止睡眠。',

@@ -30,7 +30,7 @@ const settings = (general: unknown, experimental: unknown = {}) =>
   ({ merged: { general, experimental } }) as unknown as LoadedSettings;
 
 describe('display translation settings', () => {
-  it('reads the three targets and nothing else', () => {
+  it('reads the four targets and nothing else', () => {
     expect(
       displayTranslationTarget(settings({ displayLanguage: 'zh-CN' })),
     ).toBe('zh-CN');
@@ -40,7 +40,17 @@ describe('display translation settings', () => {
     expect(displayTranslationTarget(settings({ displayLanguage: 'ru' }))).toBe(
       'ru',
     );
-    for (const displayLanguage of ['off', 'fr', 'zh', 'ru-RU', undefined]) {
+    expect(displayTranslationTarget(settings({ displayLanguage: 'ko' }))).toBe(
+      'ko',
+    );
+    for (const displayLanguage of [
+      'off',
+      'fr',
+      'zh',
+      'ru-RU',
+      'ko-KR',
+      undefined,
+    ]) {
       expect(
         displayTranslationTarget(settings({ displayLanguage })),
       ).toBeUndefined();
@@ -321,6 +331,29 @@ describe('translateDisplayText', () => {
     ).resolves.toBe('Запустите тесты.');
     expect(complete).toHaveBeenCalledTimes(2);
     expect(complete.mock.calls[0][0].system).toContain('into Russian');
+  });
+
+  it('translates English into Korean and leaves Korean alone', async () => {
+    const complete = answer('테스트를 실행하세요.');
+    await expect(
+      translateDisplayText('Run the tests.', 'ko', complete, signal),
+    ).resolves.toBe('테스트를 실행하세요.');
+    await expect(
+      translateDisplayText('테스트를 실행하세요.', 'ko', complete, signal),
+    ).resolves.toBeUndefined();
+    await expect(
+      translateDisplayText('先看看这个文件。', 'ko', complete, signal),
+    ).resolves.toBe('테스트를 실행하세요.');
+    await expect(
+      translateDisplayText(
+        '```ts\nconst answer = 42;\n```\n`npm test`',
+        'ko',
+        complete,
+        signal,
+      ),
+    ).resolves.toBeUndefined();
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(complete.mock.calls[0][0].system).toContain('into Korean');
   });
 
   it.each([
