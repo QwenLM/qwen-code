@@ -26,10 +26,12 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getServeHost } from '@qwen-code/serve/host.js';
 import type { ManagedLocalDatabaseConfig } from './managed-local-database.js';
 import {
+  archiveAndResetManagedLocalDatabase,
   computeRuntimeFileFingerprint,
   diagnoseManagedLocalStartupFailure,
   prepareManagedLocalStorageForStartup,
   recordManagedLocalStorageReady,
+  type ArchiveAndResetManagedLocalDatabaseResult,
   type ManagedLocalStartupStorageResult,
   type ManagedLocalStorageDiagnosis,
   type ManagedLocalStorageMeta,
@@ -840,6 +842,94 @@ async function ensureManagedLocalGitignore(canonical: string): Promise<void> {
   }
 }
 
+async function readValidatedManagedLocalStateFile(
+  canonical: string,
+): Promise<ManagedLocalState> {
+  const file = path.join(canonical, 'state.json');
+  const metadata = await lstat(file);
+  if (
+    !metadata.isFile() ||
+    metadata.isSymbolicLink() ||
+    metadata.size > 16 * 1024 ||
+    (metadata.mode & 0o077) !== 0
+  ) {
+    throw new Error(
+      'Managed state.json must be a private regular file (mode 0600).',
+    );
+  }
+  return validateManagedLocalState(JSON.parse(await readFile(file, 'utf8')));
+}
+
+export interface ResetManagedLocalStorageResult
+  extends ArchiveAndResetManagedLocalDatabaseResult {
+  directory: string;
+}
+
+export async function resetManagedLocalStorageBeforeStartup(
+  directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+  options?: { reasonNote?: string; now?: () => Date },
+): Promise<ResetManagedLocalStorageResult> {
+  const requested = resolveManagedLocalDataDirectory(directory);
+  const preCreateCanonical = await canonicalizeBeforeCreate(requested);
+  await validateGitAncestors(preCreateCanonical);
+  let requestedStats;
+  try {
+    requestedStats = await lstat(requested);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {
+        directory: preCreateCanonical,
+        archivePath: undefined,
+        archivedFiles: [],
+        databaseReset: false,
+        workspacesReset: false,
+      };
+    }
+    throw error;
+  }
+  if (requestedStats.isSymbolicLink()) {
+    throw new Error('Managed data directory cannot be a symbolic link.');
+  }
+  if (!requestedStats.isDirectory()) {
+    throw new Error('Managed data directory must be a private directory.');
+  }
+  const canonical = await realpath(requested);
+  if (canonical !== preCreateCanonical) {
+    await validateGitAncestors(canonical);
+  }
+  const existing = await readdir(canonical);
+  if (existing.length === 0) {
+    return {
+      directory: canonical,
+      archivePath: undefined,
+      archivedFiles: [],
+      databaseReset: false,
+      workspacesReset: false,
+    };
+  }
+  const hasStateFile = existing.includes('state.json');
+  const hasNonLockEntries = existing.some(
+    (entry) => entry !== '.launcher.lock',
+  );
+  if (hasNonLockEntries && !hasStateFile) {
+    throw new Error(
+      'Managed data has no state.json; restore the original state and database together.',
+    );
+  }
+  const result = await archiveAndResetManagedLocalDatabase(canonical, {
+    reasonNote:
+      options?.reasonNote ?? 'Explicit --reset-local-storage archive and reset',
+    now: options?.now,
+    ...(hasStateFile
+      ? { validateStateBeforeReset: readValidatedManagedLocalStateFile }
+      : {}),
+  });
+  return {
+    directory: canonical,
+    ...result,
+  };
+}
+
 export async function openManagedLocalState(
   directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
   options?: OpenManagedLocalStateOptions,
@@ -882,20 +972,7 @@ export async function openManagedLocalState(
     let state: ManagedLocalState;
     const entries = await readdir(canonical);
     if (entries.includes('state.json')) {
-      const metadata = await lstat(file);
-      if (
-        !metadata.isFile() ||
-        metadata.isSymbolicLink() ||
-        metadata.size > 16 * 1024 ||
-        (metadata.mode & 0o077) !== 0
-      ) {
-        throw new Error(
-          'Managed state.json must be a private regular file (mode 0600).',
-        );
-      }
-      state = validateManagedLocalState(
-        JSON.parse(await readFile(file, 'utf8')),
-      );
+      state = await readValidatedManagedLocalStateFile(canonical);
     } else {
       if (entries.some((name) => name !== '.launcher.lock')) {
         throw new Error(
