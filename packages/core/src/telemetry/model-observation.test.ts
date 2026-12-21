@@ -6,10 +6,6 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  getGenAiUsageProvenance,
-  setGenAiUsageProvenance,
-} from './gen-ai-usage.js';
-import {
   startModelInvocationObservation,
   withModelObservationScope,
   withModelObservationSource,
@@ -62,7 +58,6 @@ describe('model invocation observer', () => {
         thoughtsTokenCount: NaN,
       },
       'resolved-model',
-      { ttftMs: 40, generationMs: 120, firstVisibleOffsetMs: 55 },
     );
     tracker.finish('success');
     tracker.finish('error', new Error('business parse error'));
@@ -70,11 +65,7 @@ describe('model invocation observer', () => {
     expect(observe.mock.calls[0][0]).toMatchObject({
       source: 'compression',
       model: 'resolved-model',
-      startedAt: 0,
       outcome: 'success',
-      ttftMs: 40,
-      generationMs: 120,
-      firstVisibleOffsetMs: 55,
       backoffRetryOrdinal: 2,
       usage: { promptTokenCount: 10, candidatesTokenCount: 3 },
     });
@@ -120,29 +111,5 @@ describe('model invocation observer', () => {
     )!;
     expect(() => tracker.finish('success')).not.toThrow();
     expect(failed).toHaveBeenCalledOnce();
-  });
-
-  it('preserves usage provenance across update copies', () => {
-    const observe = vi.fn();
-    const tracker = withModelObservationScope(
-      {
-        sessionId: input.sessionId,
-        source: 'main',
-        observe,
-        observationFailed: vi.fn(),
-      },
-      () => startModelInvocationObservation(input),
-    )!;
-    const rawUsage = {
-      promptTokenCount: 100,
-      candidatesTokenCount: 20,
-      cachedContentTokenCount: 0,
-    };
-    setGenAiUsageProvenance(rawUsage, { cachedInputTokensReported: false });
-    tracker.update(rawUsage);
-    tracker.finish('success');
-    expect(getGenAiUsageProvenance(observe.mock.calls[0][0].usage)).toEqual({
-      cachedInputTokensReported: false,
-    });
   });
 });

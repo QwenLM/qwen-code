@@ -194,10 +194,7 @@ class LocalManagedHookModelScope {
     const activation = this.session.activation;
     const budget = sessionBudgets.get(authority)?.snapshot ?? null;
     const diagnostics = getManagedSessionDiagnostics(authority);
-    if (kind === 'hosted') {
-      diagnostics?.setMainContext(context);
-      diagnostics?.setActiveAttemptId(attemptId);
-    }
+    if (kind === 'hosted') diagnostics?.setMainContext(context);
     const routeRef = await this.session.resources.publish(
       `managed-${kind}-model-route`,
       Buffer.from(
@@ -262,7 +259,6 @@ class LocalManagedHookModelScope {
       usage: unknown,
       finalChatRecord?: ChatRecord,
     ) => {
-      if (kind === 'hosted') diagnostics?.setActiveAttemptId(null);
       if (finalChatRecord && (!success || kind !== 'hosted'))
         throw new ManagedSessionConflictError(
           'Only successful main output can carry a final message.',
@@ -473,7 +469,6 @@ class LocalManagedHookModelScope {
         result = await (getManagedSessionDiagnostics(authority)?.run(
           'hook',
           run,
-          { turnId: this.turnId ?? operation.originTurnId, attemptId },
         ) ?? run());
         return result;
       } finally {
@@ -489,9 +484,6 @@ class LocalManagedHookModelScope {
 
   async close(): Promise<void> {
     await this.queue;
-    getManagedSessionDiagnostics(this.session.authority)?.setActiveAttemptId(
-      null,
-    );
     this.open = false;
   }
 
@@ -581,7 +573,6 @@ export class ManagedHookActivationController {
       return await (getManagedSessionDiagnostics(this.session.authority)?.run(
         operation ? 'hook' : 'main',
         execute,
-        { turnId },
       ) ?? execute());
     } finally {
       await scope.close();

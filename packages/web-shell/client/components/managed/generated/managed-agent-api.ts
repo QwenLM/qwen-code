@@ -1380,25 +1380,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Set includeHistory=true to also aggregate recentSamples, recentFailures, failuresByKind and usageHistory when per-request model attempt persistence is enabled. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access. */
+        /** @description Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access. */
         post: operations["querySessionDiagnosticModelStatistics"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agent/web-shell/v1/session-model-attempts/query": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Paginated durable per-request model invocation telemetry projected for this Session (self scope). Supports optional turnId and source filters. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access. */
-        post: operations["querySessionDiagnosticModelAttempts"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2230,8 +2213,6 @@ export interface components {
             clientFiles?: boolean;
             /** @description Present and true only when process-local session component timing diagnostics are enabled on this deployment and the Session is visible with task diagnostics. Omitted when disabled. */
             componentTimings?: boolean;
-            /** @description Present and true only when durable per-request model attempt persistence is enabled on this deployment, the Session is visible, and it is bound to a Workspace. Omitted when disabled. */
-            modelAttempts?: boolean;
         };
         WebShellComponentTimingPhase: {
             key: string;
@@ -3786,8 +3767,11 @@ export interface components {
                 generationCount: number;
                 totalGenerationMs: number;
                 throughputOutputTokens: number;
+                /** @description Present on statistics.version = 2. Sum of generationMs across calls that recorded both ttftMs and generationMs. */
                 totalTimedGenerationMs?: number;
+                /** @description Present on statistics.version = 2. Sum of billable output tokens across calls contributing to effective output speed. */
                 totalOutputSpeedTokens?: number;
+                /** @description Present on statistics.version = 2. Sum of (ttftMs + generationMs) across calls contributing to effective output speed. */
                 totalOutputSpeedDurationMs?: number;
             };
             failures: {
@@ -3834,15 +3818,6 @@ export interface components {
                 failureKind: ("http" | "transport" | "timeout" | "other") | null;
                 statusCode: number | null;
                 backoffRetryOrdinal: number;
-                startedAt?: number;
-                model?: string | null;
-                turnId?: string | null;
-                attemptId?: string | null;
-                firstVisibleOffsetMs?: number | null;
-                inputTokens?: number | null;
-                cachedTokens?: number | null;
-                thoughtsTokens?: number | null;
-                totalTokens?: number | null;
             }[];
             /** @description True when the model-name breakdown is incomplete. In a persisted self snapshot this means every model name was folded into overflow (models is empty). In a subtree rollup it also covers names dropped by the 16-key merge limit or by a descendant's own omission, even when named models survive; see the model_breakdown_truncated coverage reason. Totals remain exact either way. */
             modelBreakdownOmitted: boolean;
@@ -3940,97 +3915,9 @@ export interface components {
             coverageReasons: string[];
             sourceSequence: string | null;
             rollup?: components["schemas"]["ManagedDiagnosticStatsRollup"];
+            /** @description Authoritative user turn count recorded for this Session in ma_turn. */
             promptCount?: number;
-            recentSamples?: components["schemas"]["ManagedDiagnosticModelAttempt"][];
-            recentSamplesTruncated?: boolean;
-            recentFailures?: components["schemas"]["ManagedDiagnosticFailureEvent"][];
-            failuresByKind?: {
-                [key: string]: number;
-            };
-            usageHistory?: components["schemas"]["ManagedDiagnosticUsageHistory"];
             statistics: components["schemas"]["ManagedModelStatisticsSnapshot"] | null;
-        };
-        ManagedDiagnosticModelAttempt: {
-            executionId: string;
-            /** @enum {string} */
-            source: "main" | "hook" | "compression";
-            modelKey: string;
-            startedAt: number;
-            at: number;
-            /** @enum {string} */
-            outcome: "success" | "error" | "cancelled" | "interrupted";
-            durationMs: number;
-            ttftMs: number | null;
-            generationMs: number | null;
-            firstVisibleOffsetMs: number | null;
-            model: string | null;
-            turnId: string | null;
-            attemptId: string | null;
-            inputTokens: number | null;
-            outputTokens: number | null;
-            cachedTokens: number | null;
-            thoughtsTokens: number | null;
-            totalTokens: number | null;
-            failureKind: ("http" | "transport" | "timeout" | "other") | null;
-            statusCode: number | null;
-            backoffRetryOrdinal: number;
-        };
-        ManagedDiagnosticModelAttemptsPage: {
-            /** @constant */
-            schemaVersion: 1;
-            sessionId: string;
-            /** @constant */
-            scope: "self";
-            readRevision: string | null;
-            /** @description Upper journal sequence fence covered by this page (pinned to the cursor's snapshot upper bound on continuation pages, while readRevision reports the current read revision). */
-            coveredThroughSequence: string | null;
-            /** @enum {string} */
-            availability: "available" | "partial" | "not_recorded" | "unsupported";
-            coverageReasons: string[];
-            items: components["schemas"]["ManagedDiagnosticModelAttempt"][];
-            hasMore: boolean;
-            nextCursor: string | null;
-        };
-        ManagedDiagnosticFailureEvent: {
-            executionId: string;
-            at: number;
-            /** @enum {string} */
-            source: "main" | "hook" | "compression";
-            model: string | null;
-            modelKey: string;
-            turnId: string | null;
-            /** @enum {string} */
-            outcome: "error" | "cancelled" | "interrupted";
-            failureKind: ("http" | "transport" | "timeout" | "other") | null;
-            statusCode: number | null;
-            kind: string;
-        };
-        ManagedDiagnosticUsageMinute: {
-            startMs: number;
-            requests: number;
-            errors: number;
-            durationMs: number;
-            cacheInput: number;
-            cached: number;
-            contextTokens: number | null;
-            retry: boolean;
-            compression: boolean;
-            modelChange: boolean;
-            retryCount?: number;
-            compressionCount?: number;
-            modelChangeCount?: number;
-        };
-        ManagedDiagnosticUsageTurn: {
-            turnId: string;
-            startMs: number;
-            requests: number;
-            errors: number;
-            slowestMs: number;
-        };
-        ManagedDiagnosticUsageHistory: {
-            truncated: boolean;
-            minutes: components["schemas"]["ManagedDiagnosticUsageMinute"][];
-            turns: components["schemas"]["ManagedDiagnosticUsageTurn"][];
         };
         ManagedDiagnosticSkill: {
             name: string;
@@ -4157,28 +4044,6 @@ export interface components {
              * @default false
              */
             includeChildren?: boolean | null;
-        };
-        WebShellModelStatsRequest: {
-            /** Format: uuid */
-            sessionId: string;
-            /**
-             * @description Only true requests a subtree rollup. Null and omission select self only.
-             * @default false
-             */
-            includeChildren?: boolean | null;
-            /**
-             * @description Only true requests recentSamples, recentFailures, failuresByKind and usageHistory aggregated from persisted model attempts (when attempt persistence is enabled). Null and omission return only the lightweight statistics snapshot and promptCount.
-             * @default false
-             */
-            includeHistory?: boolean | null;
-        };
-        WebShellModelAttemptsQueryRequest: {
-            /** Format: uuid */
-            sessionId: string;
-            turnId?: string | null;
-            source?: ("main" | "hook" | "compression") | null;
-            cursor?: string | null;
-            limit?: number | null;
         };
         WebShellDiagnosticTraceRequest: {
             /** Format: uuid */
@@ -7617,7 +7482,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["WebShellModelStatsRequest"];
+                "application/json": components["schemas"]["WebShellDiagnosticStatsRequest"];
             };
         };
         responses: {
@@ -7630,37 +7495,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ManagedDiagnosticStats"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-        };
-    };
-    querySessionDiagnosticModelAttempts: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["WebShellModelAttemptsQueryRequest"];
-            };
-        };
-        responses: {
-            /** @description Bounded page of persisted per-request model invocation observations with explicit coverage. */
-            200: {
-                headers: {
-                    /** @description private, no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ManagedDiagnosticModelAttemptsPage"];
                 };
             };
             400: components["responses"]["BadRequest"];

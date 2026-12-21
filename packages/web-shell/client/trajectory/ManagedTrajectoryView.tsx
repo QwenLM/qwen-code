@@ -87,12 +87,9 @@ export function ManagedTrajectoryView({
     setStatsSummary(managedStatsSummarySupplement(undefined));
   }, [provider, sessionId]);
   const handleStatsRead = useCallback(
-    (
-      stats: ManagedDiagnosticStats | undefined,
-      meta?: { hasPersistedAttempts?: boolean },
-    ) => {
+    (stats: ManagedDiagnosticStats | undefined) => {
       if (stats && stats.sessionId !== currentSessionIdRef.current) return;
-      setStatsSummary(managedStatsSummarySupplement(stats, meta));
+      setStatsSummary(managedStatsSummarySupplement(stats));
     },
     [],
   );
@@ -109,7 +106,6 @@ export function ManagedTrajectoryView({
         {
           toolTiming: capabilities.toolTiming,
           modelStats: capabilities.modelStats,
-          modelAttempts: capabilities.modelAttempts,
           turnTimings: turnTimingsEnabled,
           onStatsRead: handleStatsRead,
         },
@@ -119,7 +115,6 @@ export function ManagedTrajectoryView({
       clientId,
       capabilities.toolTiming,
       capabilities.modelStats,
-      capabilities.modelAttempts,
       turnTimingsEnabled,
       handleStatsRead,
     ],
@@ -135,8 +130,6 @@ export function ManagedTrajectoryView({
   toolTimingRef.current = capabilities.toolTiming;
   const modelStatsRef = useRef(capabilities.modelStats);
   modelStatsRef.current = capabilities.modelStats;
-  const modelAttemptsRef = useRef(capabilities.modelAttempts);
-  modelAttemptsRef.current = capabilities.modelAttempts;
   const turnTimingsRef = useRef(turnTimingsEnabled);
   turnTimingsRef.current = turnTimingsEnabled;
   const [prevActive, setPrevActive] = useState(active);
@@ -192,7 +185,6 @@ export function ManagedTrajectoryView({
           {
             toolTiming: toolTimingRef.current,
             modelStats: modelStatsRef.current,
-            modelAttempts: modelAttemptsRef.current,
             turnTimings: turnTimingsRef.current,
             onStatsRead: handleStatsRead,
           },

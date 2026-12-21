@@ -132,10 +132,6 @@ export type ManagedDiagnosticActivityStats =
   components['schemas']['ManagedDiagnosticActivityStats'];
 export type ManagedDiagnosticStats =
   components['schemas']['ManagedDiagnosticStats'];
-export type ManagedDiagnosticModelAttempt =
-  components['schemas']['ManagedDiagnosticModelAttempt'];
-export type ManagedDiagnosticModelAttemptsPage =
-  components['schemas']['ManagedDiagnosticModelAttemptsPage'];
 export type ManagedDiagnosticResources =
   components['schemas']['ManagedDiagnosticResources'];
 export type ManagedDiagnosticAgentTrace =
@@ -176,15 +172,6 @@ export interface ManagedDiagnosticsProvider {
       limit?: number;
     },
   ): Promise<components['schemas']['ManagedDiagnosticActivityPage']>;
-  listModelAttempts?(
-    sessionId: string,
-    options: ManagedAgentRequestOptions & {
-      turnId?: string;
-      source?: 'main' | 'hook' | 'compression';
-      cursor?: string;
-      limit?: number;
-    },
-  ): Promise<ManagedDiagnosticModelAttemptsPage>;
   listTurnTimings?(
     sessionId: string,
     options?: ManagedDiagnosticTurnTimingsQuery,
@@ -195,10 +182,7 @@ export interface ManagedDiagnosticsProvider {
   ): Promise<ManagedDiagnosticContextUsage>;
   getStatistics(
     sessionId: string,
-    options: ManagedAgentRequestOptions & {
-      includeChildren?: boolean;
-      includeHistory?: boolean;
-    },
+    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
   ): Promise<ManagedDiagnosticStats>;
   getResources(
     sessionId: string,
@@ -333,7 +317,6 @@ export interface ManagedAgentSessionSummary {
     tasks?: boolean;
     diagnostics?: boolean;
     componentTimings?: boolean;
-    modelAttempts?: boolean;
     artifacts?: boolean;
     /** The caller may submit later Turns to this Workspace-bound Session. */
     workspaceTurns?: boolean;

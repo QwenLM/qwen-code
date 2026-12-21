@@ -68,7 +68,6 @@ class ManagedLocalConfigurationTest {
                     assertThat(managed.getRuntimeBroker().getWorkspaceId()).isEqualTo(workspaceId);
                     assertThat(managed.getSessionStore().getWorkspaceId()).isEqualTo(workspaceId);
                     assertThat(managed.getHarness().getApprovalMode()).isEqualTo("default");
-                    assertThat(managed.getDiagnostics().isPersistModelAttempts()).isTrue();
                     assertThat(context.getEnvironment().getProperty("spring.h2.console.enabled")).isEqualTo("false");
                     assertThat(context.getEnvironment().getProperty("management.endpoint.health.probes.enabled"))
                             .isEqualTo("true");
@@ -89,13 +88,11 @@ class ManagedLocalConfigurationTest {
                 .withPropertyValues("spring.profiles.active=managed-local",
                         "QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY=" + directory,
                         "QWEN_MANAGED_AGENT_WORKSPACE_ID=" + workspaceId);
-        base.withPropertyValues("QWEN_MANAGED_AGENT_APPROVAL_MODE=auto-edit",
-                        "QWEN_MANAGED_AGENT_DIAGNOSTICS_PERSIST_MODEL_ATTEMPTS=false")
+        base.withPropertyValues("QWEN_MANAGED_AGENT_APPROVAL_MODE=auto-edit")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     var managed = context.getBean(ManagedAgentProperties.class);
                     assertThat(managed.getHarness().getApprovalMode()).isEqualTo("auto-edit");
-                    assertThat(managed.getDiagnostics().isPersistModelAttempts()).isFalse();
                     managed.validateWorkspaceFiles();
                 });
         base.withPropertyValues("QWEN_MANAGED_AGENT_APPROVAL_MODE=yolo")

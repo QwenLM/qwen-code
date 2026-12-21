@@ -41,7 +41,6 @@ export function ManagedUsageTab({
   running = false,
   revision,
   componentTimingsEnabled = false,
-  modelAttemptsEnabled = false,
 }: {
   diagnostics: ManagedDiagnosticsProvider;
   sessionId: string;
@@ -55,8 +54,6 @@ export function ManagedUsageTab({
   revision?: string;
   /** True only when the server advertises capabilities.componentTimings === true. */
   componentTimingsEnabled?: boolean;
-  /** True only when the server advertises capabilities.modelAttempts === true. */
-  modelAttemptsEnabled?: boolean;
 }) {
   const { t } = useI18n();
   const runningRef = useRef(running);
@@ -119,17 +116,14 @@ export function ManagedUsageTab({
 
     return {
       async getStats() {
-        const activityRequest = { clientId, includeChildren: true };
-        const statsRequest = modelAttemptsEnabled
-          ? { clientId, includeChildren: true, includeHistory: true }
-          : activityRequest;
+        const request = { clientId, includeChildren: true };
         const currentRevision = revisionRef.current ?? null;
-        const statsPromise = diagnostics.getStatistics(sessionId, statsRequest);
+        const statsPromise = diagnostics.getStatistics(sessionId, request);
         let activityPromise: Promise<ManagedDiagnosticActivityStats | null>;
         if (typeof diagnostics.getActivityStatistics === 'function') {
           try {
             activityPromise = Promise.resolve(
-              diagnostics.getActivityStatistics(sessionId, activityRequest),
+              diagnostics.getActivityStatistics(sessionId, request),
             )
               .then((value) => value ?? null)
               .catch(() => null);
@@ -234,7 +228,7 @@ export function ManagedUsageTab({
         });
       },
     };
-  }, [diagnostics, sessionId, clientId, t, modelAttemptsEnabled]);
+  }, [diagnostics, sessionId, clientId, t]);
   const componentTimingsFooter =
     componentTimingsEnabled === true &&
     typeof diagnostics.getComponentTimings === 'function' ? (

@@ -10,7 +10,6 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ModelDiagnostics;
-import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.lang3.StringUtils;
@@ -21,7 +20,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.stream.StreamSupport;
 
@@ -36,25 +34,10 @@ final class ManagedModelDiagnosticProjection {
     private static final String MODEL_USAGE_KIND = "managed-hosted-model-usage";
     private final JdbcTemplate jdbc;
     private final JdbcManagedExtensionRecordStore store;
-    private final ManagedModelAttemptProjection attemptProjection;
-    private BooleanSupplier persistModelAttempts = () -> false;
 
     ManagedModelDiagnosticProjection(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore store) {
         this.jdbc = jdbc;
         this.store = store;
-        this.attemptProjection = new ManagedModelAttemptProjection(jdbc, store);
-    }
-
-    void configureSettings(ManagedAgentSettings settings) {
-        this.persistModelAttempts = settings == null
-                ? () -> false
-                : () -> settings.getDiagnostics() != null
-                        && settings.getDiagnostics().isPersistModelAttempts();
-    }
-
-    void configureModelAttempts(boolean enabled, int maxPerSession) {
-        this.persistModelAttempts = () -> enabled;
-        this.attemptProjection.setMaxAttemptsPerSession(maxPerSession);
     }
 
     static boolean hasActivityDiagnostics(List<JsonNode> records,
@@ -209,7 +192,7 @@ final class ManagedModelDiagnosticProjection {
                 return;
             }
             require(statistics.get("version").intValue() >= previous.get("version").intValue(),
-                    "Statistics version cannot downgrade.");
+                    "Statistics version cannot decrease.");
             for (String field : List.of("totals", "sources", "overflow", "rawOutputTokensTotal")) {
                 requireMonotonicStatistics(previous.get(field), statistics.get(field));
             }
@@ -233,9 +216,13 @@ final class ManagedModelDiagnosticProjection {
                 + " AND owner_ref = ?", tenantId, sessionId, ManagedSchemaKeys.identity(ownerRef));
         JdbcManagedExtensionRecordStore.referenceProjectionResource(jdbc, ownerRef, sequence, tenantId, workspaceId,
                 sessionId, resource.resourceId());
-        if (persistModelAttempts.getAsBoolean()) {
-            attemptProjection.project(tenantId, workspaceId, sessionId, statistics, sequence);
-        }
+    }
+
+    long countSessionTurns(String tenantId, String sessionId) {
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                Long.class, tenantId, sessionId);
+        return count == null ? 0L : count;
     }
 
     private static void requireMonotonicStatistics(JsonNode before, JsonNode after) {

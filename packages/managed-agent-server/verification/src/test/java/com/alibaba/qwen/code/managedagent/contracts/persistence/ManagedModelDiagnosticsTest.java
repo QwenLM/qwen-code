@@ -34,17 +34,6 @@ class ManagedModelDiagnosticsTest {
     }
 
     @Test
-    void validatesPerAttemptRecordsStrictly() throws Exception {
-        var fixtures = json.readTree(VerificationFixtures.moduleRoot()
-                .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile());
-        ObjectNode attempt = fixtures.get("valid").get(0).get("body").at("/statistics/recent/0").deepCopy();
-        assertDoesNotThrow(() -> ManagedModelDiagnostics.requireAttemptRecord(attempt));
-        attempt.remove("inputTokens");
-        assertThatThrownBy(() -> ManagedModelDiagnostics.requireAttemptRecord(attempt))
-                .isInstanceOf(ManagedExtensionRecords.InvalidRecordException.class);
-    }
-
-    @Test
     void rejectsUnboundedCollectionsAndUnknownFields() throws Exception {
         var fixtures = json.readTree(VerificationFixtures.moduleRoot()
                 .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v1.fixtures.json").toFile());

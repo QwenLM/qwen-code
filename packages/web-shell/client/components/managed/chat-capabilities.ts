@@ -26,7 +26,6 @@ export const MANAGED_CHAT_CAPABILITY_MAP: Record<
   tasks: ['tasks'],
   diagnostics: ['diagnostics'],
   componentTimings: [],
-  modelAttempts: [],
   artifacts: ['artifacts'],
   workspaceTurns: [],
   modelChange: ['modelSelection'],

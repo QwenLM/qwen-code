@@ -170,40 +170,6 @@ export function applyTrajectorySummarySupplement(
   const useAggregateRequests =
     supplement.requestCount !== undefined &&
     supplement.requestCount > base.requestCount;
-  let tokens = base.tokens;
-  if (supplement.tokens !== undefined) {
-    if (base.tokens === undefined) {
-      tokens = supplement.tokens;
-    } else {
-      const useSupInput =
-        supplement.tokens.inputReports > base.tokens.inputReports;
-      const useSupOutput =
-        supplement.tokens.outputReports > base.tokens.outputReports;
-      const useSupCached =
-        supplement.tokens.cached !== undefined &&
-        (base.tokens.cached === undefined ||
-          (useSupInput && supplement.tokens.cached >= base.tokens.cached));
-      const cached = useSupCached
-        ? supplement.tokens.cached
-        : base.tokens.cached;
-      tokens = {
-        input: useSupInput ? supplement.tokens.input : base.tokens.input,
-        output: useSupOutput ? supplement.tokens.output : base.tokens.output,
-        ...(cached !== undefined ? { cached } : {}),
-        reports: Math.max(base.tokens.reports, supplement.tokens.reports),
-        inputReports: useSupInput
-          ? supplement.tokens.inputReports
-          : base.tokens.inputReports,
-        outputReports: useSupOutput
-          ? supplement.tokens.outputReports
-          : base.tokens.outputReports,
-        complete:
-          useSupInput || useSupOutput
-            ? Math.max(base.tokens.complete, supplement.tokens.complete)
-            : base.tokens.complete,
-      };
-    }
-  }
   return {
     ...base,
     ...(useAggregateRequests
@@ -217,6 +183,8 @@ export function applyTrajectorySummarySupplement(
             : {}),
         }
       : {}),
-    ...(tokens !== undefined ? { tokens } : {}),
+    ...(base.tokens === undefined && supplement.tokens !== undefined
+      ? { tokens: supplement.tokens }
+      : {}),
   };
 }

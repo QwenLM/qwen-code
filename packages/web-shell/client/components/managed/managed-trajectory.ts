@@ -12,13 +12,11 @@
  * the existing trajectory projection pipeline already consumes, so S3 can
  * reuse `createTrajectoryPageLoader` and `trajectory-live-store` unchanged.
  *
- * Every carried value is recorded data: tool timing frames come only from
- * executor-measured activity diagnostics, per-request timing/usage frames come
- * from persisted `session-model-attempts/query` records (falling back to
- * `session-stats/query`), and absent measurements stay absent — this layer
- * never synthesizes them. See
- * `docs/design/2026-12-12-managed-trajectory-data-layer.md` and
- * `docs/design/2026-12-18-managed-per-request-telemetry-parity.md`.
+ * Every carried value is recorded data: timing frames come only from
+ * executor-measured activity diagnostics, and absent measurements stay
+ * absent. Per-request history timing and per-round tokens are not exposed by
+ * the Managed read surface; this layer never synthesizes them. See
+ * `docs/design/2026-12-12-managed-trajectory-data-layer.md`.
  */
 
 import {
@@ -39,13 +37,11 @@ import type {
   ManagedAgentSessionEvent,
   ManagedAgentSessionSummary,
   ManagedAgentSessionTranscript,
-  ManagedDiagnosticModelAttempt,
   ManagedDiagnosticStats,
   ManagedDiagnosticTurnTimingItem,
 } from './managed-agent-provider';
 import {
   planManagedRequestTimingInsertions,
-  readManagedTrajectoryAttemptsResult,
   readManagedTrajectoryStats,
 } from './managed-trajectory-stats';
 import {
@@ -71,8 +67,6 @@ export interface ManagedTrajectoryCapabilities {
   toolTiming: boolean;
   /** Session model statistics may be joined from `session-stats/query`. */
   modelStats: boolean;
-  /** Paginated per-request attempts may be joined from `session-model-attempts/query`. */
-  modelAttempts: boolean;
 }
 
 /**
@@ -85,20 +79,13 @@ export function managedTrajectoryCapabilities(
   session: Pick<ManagedAgentSessionSummary, 'capabilities'>,
 ): ManagedTrajectoryCapabilities {
   const diagnostics = session.capabilities.diagnostics === true;
-  const modelAttempts =
-    diagnostics &&
-    session.capabilities.modelAttempts === true &&
-    typeof provider.diagnostics?.listModelAttempts === 'function';
   return {
     history: typeof provider.getTranscript === 'function',
     live: typeof provider.subscribeEvents === 'function',
     toolTiming:
       diagnostics && typeof provider.diagnostics?.listActivity === 'function',
     modelStats:
-      diagnostics &&
-      (typeof provider.diagnostics?.getStatistics === 'function' ||
-        modelAttempts),
-    modelAttempts,
+      diagnostics && typeof provider.diagnostics?.getStatistics === 'function',
   };
 }
 
@@ -116,12 +103,6 @@ export interface ManagedTrajectoryOptions {
    */
   modelStats?: boolean;
   /**
-   * Walk paginated per-request observations from `diagnostics.listModelAttempts`.
-   * Defaults to true when `modelStats` is enabled and `listModelAttempts` is
-   * exposed; set to false when the server does not advertise `modelAttempts`.
-   */
-  modelAttempts?: boolean;
-  /**
    * Join sanitized backend Turn phase timings and optional `traceId` from
    * `diagnostics.listTurnTimings`. Defaults to true when exposed (unless
    * `toolTiming` is explicitly disabled and `turnTimings` is omitted); any
@@ -129,10 +110,7 @@ export interface ManagedTrajectoryOptions {
    */
   turnTimings?: boolean;
   /** Invoked with the latest stats envelope read alongside a transcript page. */
-  onStatsRead?: (
-    stats: ManagedDiagnosticStats | undefined,
-    meta?: { hasPersistedAttempts?: boolean },
-  ) => void;
+  onStatsRead?: (stats: ManagedDiagnosticStats | undefined) => void;
 }
 
 export interface ManagedTrajectoryBootstrap {
@@ -609,13 +587,6 @@ async function readManagedTrajectoryPage(
   pageBounds?: {
     newerPageMinAt?: number;
     onOlderPageCursor?: (cursor: string, pageMinAt: number) => void;
-    attemptsCache?: Map<
-      string,
-      {
-        revision: string;
-        attempts: readonly ManagedDiagnosticModelAttempt[] | undefined;
-      }
-    >;
   },
 ): Promise<ManagedTrajectoryBootstrap> {
   const limit = Math.max(
@@ -652,13 +623,7 @@ async function readManagedTrajectoryPage(
     typeof provider.diagnostics?.listActivity === 'function';
   const modelStats =
     options.modelStats ??
-    (typeof provider.diagnostics?.getStatistics === 'function' ||
-      (options.modelAttempts !== false &&
-        typeof provider.diagnostics?.listModelAttempts === 'function'));
-  const modelAttemptsEnabled =
-    options.modelAttempts ??
-    (modelStats &&
-      typeof provider.diagnostics?.listModelAttempts === 'function');
+    typeof provider.diagnostics?.getStatistics === 'function';
   const turnTimingsEnabled =
     options.turnTimings ??
     (options.toolTiming !== false &&
@@ -689,36 +654,7 @@ async function readManagedTrajectoryPage(
       : Promise.resolve(new Map<string, ManagedDiagnosticTurnTimingItem>()),
   ]);
   const { timings, extras: toolPhaseExtras } = toolResult;
-  // The attempts walk is independent of the transcript cursor: it always
-  // starts at the newest row. Reuse it across page reads while the committed
-  // statistics revision is unchanged.
-  let attempts: readonly ManagedDiagnosticModelAttempt[] | undefined;
-  if (modelStats) {
-    if (modelAttemptsEnabled) {
-      const revision =
-        typeof stats?.readRevision === 'string' ? stats.readRevision : null;
-      const cached =
-        revision !== null
-          ? pageBounds?.attemptsCache?.get(sessionId)
-          : undefined;
-      if (cached !== undefined && cached.revision === revision) {
-        attempts = cached.attempts;
-      } else {
-        const read = await readManagedTrajectoryAttemptsResult(
-          provider,
-          sessionId,
-          request,
-        );
-        attempts = read.attempts;
-        if (revision !== null && read.complete && attempts !== undefined) {
-          pageBounds?.attemptsCache?.set(sessionId, { revision, attempts });
-        }
-      }
-    }
-    options.onStatsRead?.(stats, {
-      hasPersistedAttempts: attempts !== undefined && attempts.length > 0,
-    });
-  }
+  if (modelStats) options.onStatsRead?.(stats);
 
   const resolvedToolNames = new Map<string, string>();
   for (const [callId, timing] of timings) {
@@ -856,7 +792,6 @@ async function readManagedTrajectoryPage(
       ...(pageBounds?.newerPageMinAt !== undefined
         ? { newerPageMinAt: pageBounds.newerPageMinAt }
         : {}),
-      ...(attempts !== undefined ? { attempts } : {}),
     },
   );
   for (const insertion of requestInsertions) {
@@ -930,13 +865,6 @@ export function createManagedTrajectoryTranscriptClient(
   options: ManagedTrajectoryOptions = {},
 ): TrajectoryTranscriptClient {
   const newerMinBySession = new Map<string, Map<string, number>>();
-  const attemptsBySession = new Map<
-    string,
-    {
-      revision: string;
-      attempts: readonly ManagedDiagnosticModelAttempt[] | undefined;
-    }
-  >();
   return {
     async getSessionTranscriptPage(sessionId, opts) {
       const newerPageMinAt =
@@ -959,7 +887,6 @@ export function createManagedTrajectoryTranscriptClient(
             }
             bounds.set(cursor, pageMinAt);
           },
-          attemptsCache: attemptsBySession,
         },
       );
       return page;

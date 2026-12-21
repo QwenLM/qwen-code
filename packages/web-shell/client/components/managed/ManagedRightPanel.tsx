@@ -347,9 +347,6 @@ export function ManagedRightPanel({
                     componentTimingsEnabled={
                       panelHost.capabilities?.componentTimings === true
                     }
-                    modelAttemptsEnabled={
-                      panelHost.capabilities?.modelAttempts === true
-                    }
                   />
                 ) : null,
             },

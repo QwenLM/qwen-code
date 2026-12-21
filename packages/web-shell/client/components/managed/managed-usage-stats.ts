@@ -5,7 +5,6 @@
  */
 
 import type {
-  SessionUsageHistory,
   SessionUsageModelMetrics,
   SessionUsagePanelSnapshot,
   SessionUsageSource,
@@ -25,53 +24,6 @@ type ManagedModelBucket = NonNullable<
 type ManagedRecentCall = NonNullable<
   ManagedDiagnosticStats['statistics']
 >['recent'][number];
-type ManagedFailureEvent = NonNullable<
-  ManagedDiagnosticStats['recentFailures']
->[number];
-
-interface ManagedSampleLike {
-  readonly source: 'main' | 'hook' | 'compression';
-  readonly modelKey: string;
-  readonly at: number;
-  readonly outcome: 'success' | 'error' | 'cancelled' | 'interrupted';
-  readonly ttftMs: number | null;
-  readonly generationMs: number | null;
-  readonly outputTokens: number | null;
-  readonly failureKind: 'http' | 'transport' | 'timeout' | 'other' | null;
-  readonly statusCode: number | null;
-}
-
-function resolvePromptCount(stats: ManagedDiagnosticStats): number {
-  const count = stats.promptCount;
-  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
-    ? count
-    : 0;
-}
-
-function normalizeFailureKindLabel(kind: string): string {
-  const httpMatch = /^http_(\d{3})$/.exec(kind);
-  return httpMatch ? httpMatch[1]! : kind;
-}
-
-function resolveRecentSampleWindow(
-  stats: ManagedDiagnosticStats,
-  statistics: NonNullable<ManagedDiagnosticStats['statistics']>,
-): {
-  samples: readonly ManagedSampleLike[];
-  truncated: boolean;
-} {
-  if (Array.isArray(stats.recentSamples) && stats.recentSamples.length > 0) {
-    return {
-      samples: stats.recentSamples,
-      truncated: stats.recentSamplesTruncated ?? statistics.samplesTruncated,
-    };
-  }
-  return {
-    samples: statistics.recent,
-    truncated: statistics.samplesTruncated,
-  };
-}
-
 type ManagedActivityMetrics = NonNullable<
   ManagedDiagnosticActivityStats['statistics']
 >['tools'];
@@ -171,15 +123,11 @@ function hasIncompleteCacheCoverage(
 
 function bucketOutputSpeedWindow(
   bucket: ManagedModelBucket,
-  recent: readonly ManagedSampleLike[],
+  recent: readonly ManagedRecentCall[],
   matches: (modelKey: string) => boolean,
   samplesTruncated: boolean,
 ):
-  | {
-      totalTimedGenerationDurationMs?: number;
-      totalOutputSpeedTokens: number;
-      totalOutputSpeedDurationMs: number;
-    }
+  | { totalOutputSpeedTokens: number; totalOutputSpeedDurationMs: number }
   | undefined {
   const { timing } = bucket;
   if (
@@ -187,9 +135,6 @@ function bucketOutputSpeedWindow(
     typeof timing.totalOutputSpeedDurationMs === 'number'
   ) {
     return {
-      ...(typeof timing.totalTimedGenerationMs === 'number'
-        ? { totalTimedGenerationDurationMs: timing.totalTimedGenerationMs }
-        : {}),
       totalOutputSpeedTokens: timing.totalOutputSpeedTokens,
       totalOutputSpeedDurationMs: timing.totalOutputSpeedDurationMs,
     };
@@ -264,7 +209,7 @@ export function managedBucketOutputSpeed(
 
 function bucketGenerationMetrics(
   bucket: ManagedModelBucket,
-  recent: readonly ManagedSampleLike[],
+  recent: readonly ManagedRecentCall[],
   matches: (modelKey: string) => boolean,
   samplesTruncated: boolean,
 ): NonNullable<SessionUsageModelMetrics['generation']> {
@@ -280,8 +225,19 @@ function bucketGenerationMetrics(
     totalTtftMs: bucket.timing.totalTtftMs,
     totalGenerationDurationMs: bucket.timing.totalGenerationMs,
     totalThroughputOutputTokens: bucket.timing.throughputOutputTokens,
+    ...(typeof bucket.timing.totalTimedGenerationMs === 'number'
+      ? { totalTimedGenerationDurationMs: bucket.timing.totalTimedGenerationMs }
+      : {}),
     ...(effective ?? {}),
   };
+}
+
+function resolvePromptCount(stats: ManagedDiagnosticStats): number {
+  return typeof stats.promptCount === 'number' &&
+    Number.isSafeInteger(stats.promptCount) &&
+    stats.promptCount >= 0
+    ? stats.promptCount
+    : 0;
 }
 
 /**
@@ -290,10 +246,10 @@ function bucketGenerationMetrics(
  *
  * Fails closed when statistics are unsupported, unrecorded, or carry no known
  * token counts. Uses `statistics.totals` so truncated or omitted per-model
- * breakdowns still report complete session totals, carries authoritative
- * `promptCount` when recorded, and marks `cacheHitUnknown` when cache counts
- * are absent or only cover part of the session's input tokens (matching
- * {@link TokenUsagePanel}).
+ * breakdowns still report complete session totals, exposes the server's
+ * authoritative `promptCount` when present, and marks `cacheHitUnknown` when
+ * cache counts are absent or only cover part of the session's input tokens
+ * (matching {@link TokenUsagePanel}).
  */
 export function managedDiagnosticStatsToUsageSnapshot(
   stats: ManagedDiagnosticStats,
@@ -301,7 +257,7 @@ export function managedDiagnosticStatsToUsageSnapshot(
   const promptCount = resolvePromptCount(stats);
   const empty: SessionUsageStatsSnapshot = {
     sessionId: stats.sessionId,
-    promptCount: 0,
+    promptCount,
     models: {},
   };
   if (
@@ -318,25 +274,16 @@ export function managedDiagnosticStatsToUsageSnapshot(
     totals.usageKnown.prompt > 0 ||
     totals.usageKnown.candidates > 0;
   if (totals.requests.total <= 0 || !hasKnownTokens) {
-    return { ...empty, promptCount };
+    return empty;
   }
   const cacheHitUnknown = hasIncompleteCacheCoverage(statistics);
-  const sampleWindow = resolveRecentSampleWindow(stats, statistics);
-  const models = projectModelBuckets(
-    statistics,
-    sampleWindow,
-    undefined,
-    stats.recentFailures,
-    stats.failuresByKind,
-  );
+  const models = projectModelBuckets(statistics);
   if (Object.keys(models).length === 0) {
     models.totals = bucketMetrics(
       totals,
-      sampleWindow.samples,
+      statistics.recent,
       () => true,
-      sampleWindow.truncated,
-      stats.recentFailures,
-      stats.failuresByKind,
+      statistics.samplesTruncated,
     );
   }
   return {
@@ -371,7 +318,7 @@ function bucketTokens(bucket: ManagedModelBucket): SessionUsageTokens {
 }
 
 function timedSamples(
-  recent: readonly ManagedSampleLike[],
+  recent: ManagedRecentCall[],
   matches: (modelKey: string) => boolean,
 ): SessionUsageTimingSample[] {
   return recent
@@ -395,79 +342,23 @@ function timedSamples(
 
 function bucketFailures(
   bucket: ManagedModelBucket,
-  recent: readonly ManagedSampleLike[],
+  recent: ManagedRecentCall[],
   matches: (modelKey: string) => boolean,
-  persistedFailures?: readonly ManagedFailureEvent[],
-  sessionFailuresByKind?: Readonly<Record<string, number>>,
 ): SessionUsageModelMetrics['failures'] {
   const byKind: Record<string, number> = {};
   for (const [kind, count] of Object.entries(bucket.failures)) {
     if (count > 0) byKind[kind] = count;
   }
-  const hasPersistedFailures =
-    Array.isArray(persistedFailures) && persistedFailures.length > 0;
-  const recentFailures = hasPersistedFailures
-    ? persistedFailures
-        .filter((item) => matches(item.modelKey))
-        .map((item) => ({
-          at: item.at,
-          kind: normalizeFailureKindLabel(item.kind),
-          ...(item.source !== 'main' ? { source: item.source } : {}),
-        }))
-        .sort((a, b) => a.at - b.at)
-    : recent
-        .filter((call) => call.outcome === 'error' && matches(call.modelKey))
-        .map((call) => ({
-          at: call.at,
-          kind:
-            call.statusCode !== null
-              ? String(call.statusCode)
-              : (call.failureKind ?? 'unknown'),
-        }))
-        .sort((a, b) => a.at - b.at);
-
-  // Refine the coarse `http` bucket with exact status codes when every recorded
-  // HTTP failure for this bucket is accounted for in the fine-grained window.
-  if (sessionFailuresByKind && Object.keys(sessionFailuresByKind).length > 0) {
-    let fineHttpTotal = 0;
-    const fineHttp: Record<string, number> = {};
-    for (const [rawKind, count] of Object.entries(sessionFailuresByKind)) {
-      if (count <= 0) continue;
-      const httpMatch = /^http_(\d{3})$/.exec(rawKind);
-      if (httpMatch) {
-        fineHttp[httpMatch[1]!] = (fineHttp[httpMatch[1]!] ?? 0) + count;
-        fineHttpTotal += count;
-      }
-    }
-    if (
-      byKind.http !== undefined &&
-      fineHttpTotal > 0 &&
-      fineHttpTotal === byKind.http
-    ) {
-      delete byKind.http;
-      for (const [code, count] of Object.entries(fineHttp)) {
-        byKind[code] = (byKind[code] ?? 0) + count;
-      }
-    }
-  } else if (hasPersistedFailures && byKind.http !== undefined) {
-    let fineHttpTotal = 0;
-    const fineHttp: Record<string, number> = {};
-    for (const item of persistedFailures) {
-      if (!matches(item.modelKey)) continue;
-      if (item.outcome === 'error' && item.statusCode !== null) {
-        const code = String(item.statusCode);
-        fineHttp[code] = (fineHttp[code] ?? 0) + 1;
-        fineHttpTotal += 1;
-      }
-    }
-    if (fineHttpTotal > 0 && fineHttpTotal === byKind.http) {
-      delete byKind.http;
-      for (const [code, count] of Object.entries(fineHttp)) {
-        byKind[code] = (byKind[code] ?? 0) + count;
-      }
-    }
-  }
-
+  const recentFailures = recent
+    .filter((call) => call.outcome === 'error' && matches(call.modelKey))
+    .map((call) => ({
+      at: call.at,
+      kind:
+        call.statusCode !== null
+          ? String(call.statusCode)
+          : (call.failureKind ?? 'unknown'),
+    }))
+    .sort((a, b) => a.at - b.at);
   if (Object.keys(byKind).length === 0 && recentFailures.length === 0) {
     return undefined;
   }
@@ -476,20 +367,12 @@ function bucketFailures(
 
 function bucketMetrics(
   bucket: ManagedModelBucket,
-  recent: readonly ManagedSampleLike[],
+  recent: ManagedRecentCall[],
   matches: (modelKey: string) => boolean,
   samplesTruncated: boolean,
-  persistedFailures?: readonly ManagedFailureEvent[],
-  sessionFailuresByKind?: Readonly<Record<string, number>>,
 ): SessionUsageModelMetrics {
   const samples = timedSamples(recent, matches);
-  const failures = bucketFailures(
-    bucket,
-    recent,
-    matches,
-    persistedFailures,
-    sessionFailuresByKind,
-  );
+  const failures = bucketFailures(bucket, recent, matches);
   return {
     api: {
       totalRequests: bucket.requests.total,
@@ -514,31 +397,19 @@ function bucketMetrics(
 
 function projectModelBuckets(
   statistics: NonNullable<ManagedDiagnosticStats['statistics']>,
-  sampleWindow: {
-    samples: readonly ManagedSampleLike[];
-    truncated: boolean;
-  },
   labels?: ManagedUsagePanelLabels,
-  persistedFailures?: readonly ManagedFailureEvent[],
-  sessionFailuresByKind?: Readonly<Record<string, number>>,
 ): Record<string, SessionUsageModelMetrics> {
   const models: Record<string, SessionUsageModelMetrics> = {};
   if (statistics.models.length === 0) return models;
-  const activeModels = statistics.models.filter(
-    (model) => model.metrics.requests.total > 0,
-  );
-  const singleActiveModel =
-    activeModels.length === 1 && statistics.overflow.requests.total <= 0;
   const keys = new Set(statistics.models.map((model) => model.key));
-  for (const model of activeModels) {
+  for (const model of statistics.models) {
+    if (model.metrics.requests.total <= 0) continue;
     models[model.key] = {
       ...bucketMetrics(
         model.metrics,
-        sampleWindow.samples,
+        statistics.recent,
         (key) => key === model.key,
-        sampleWindow.truncated,
-        persistedFailures,
-        singleActiveModel ? sessionFailuresByKind : undefined,
+        statistics.samplesTruncated,
       ),
       label: model.name
         ? model.nameTruncated
@@ -551,63 +422,14 @@ function projectModelBuckets(
     models.overflow = {
       ...bucketMetrics(
         statistics.overflow,
-        sampleWindow.samples,
+        statistics.recent,
         (key) => !keys.has(key),
-        sampleWindow.truncated,
-        persistedFailures,
-        undefined,
+        statistics.samplesTruncated,
       ),
       ...(labels?.overflow ? { label: labels.overflow } : {}),
     };
   }
   return models;
-}
-
-function projectUsageHistory(
-  raw: ManagedDiagnosticStats['usageHistory'],
-): SessionUsageHistory | undefined {
-  if (!raw || (raw.minutes.length === 0 && raw.turns.length === 0)) {
-    return undefined;
-  }
-  return {
-    truncated: raw.truncated,
-    minutes: raw.minutes.map((minute) => ({
-      startMs: minute.startMs,
-      requests: minute.requests,
-      errors: minute.errors,
-      durationMs: minute.durationMs,
-      cacheInput: minute.cacheInput,
-      cached: minute.cached,
-      ...(minute.contextTokens !== null
-        ? { contextTokens: minute.contextTokens }
-        : {}),
-      retry:
-        typeof minute.retryCount === 'number'
-          ? minute.retryCount
-          : minute.retry
-            ? 1
-            : 0,
-      compression:
-        typeof minute.compressionCount === 'number'
-          ? minute.compressionCount
-          : minute.compression
-            ? 1
-            : 0,
-      modelChange:
-        typeof minute.modelChangeCount === 'number'
-          ? minute.modelChangeCount
-          : minute.modelChange
-            ? 1
-            : 0,
-    })),
-    turns: raw.turns.map((turn) => ({
-      turnId: turn.turnId,
-      startMs: turn.startMs,
-      requests: turn.requests,
-      errors: turn.errors,
-      slowestMs: turn.slowestMs,
-    })),
-  };
 }
 
 interface CandidateToolEntry {
@@ -1043,8 +865,7 @@ function projectRollupSources(
  * Projects a Managed session's diagnostic statistics onto the full panel
  * snapshot consumed by {@link TokenUsagePanel}: per-model rows when the
  * breakdown is present, an aggregate row otherwise, real trend samples and
- * failure kinds from the persisted attempt window (or the recent window),
- * minute/turn usage history when recorded, plus optional execution-only tool
+ * failure kinds from the recent window, plus optional execution-only tool
  * timing and subtree rollup data when available. Absent, failed, foreign, or
  * unmeasured activity stats fail closed to `tools: undefined` so the panel
  * renders tool time as unavailable instead of fabricating zeros.
@@ -1057,7 +878,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
   const promptCount = resolvePromptCount(stats);
   const empty: SessionUsagePanelSnapshot = {
     sessionId: stats.sessionId,
-    promptCount: 0,
+    promptCount,
     models: {},
   };
   const includeChildren = options?.includeChildren === true;
@@ -1078,44 +899,20 @@ export function managedDiagnosticStatsToPanelSnapshot(
   }
   const totals = statistics.totals;
   if (totals.requests.total <= 0) {
-    return { ...empty, promptCount };
+    return empty;
   }
-  // Only when the subtree rollup actually folded in child sessions does its
-  // request population diverge from the self-only attempt window, failure tail
-  // and usage history; zero-child sessions still return a subtree rollup.
-  const rollupHasChildren =
-    usableModelRollup !== undefined &&
-    usableModelRollup.childSessionsIncluded > 0;
-  const sampleWindow = rollupHasChildren
-    ? { samples: statistics.recent, truncated: statistics.samplesTruncated }
-    : resolveRecentSampleWindow(stats, statistics);
-  const persistedFailures = rollupHasChildren
-    ? undefined
-    : stats.recentFailures;
-  const failuresByKind = rollupHasChildren ? undefined : stats.failuresByKind;
-  const models = projectModelBuckets(
-    statistics,
-    sampleWindow,
-    labels,
-    persistedFailures,
-    failuresByKind,
-  );
+  const models = projectModelBuckets(statistics, labels);
   if (statistics.models.length === 0) {
     models.totals = {
       ...bucketMetrics(
         totals,
-        sampleWindow.samples,
+        statistics.recent,
         () => true,
-        sampleWindow.truncated,
-        persistedFailures,
-        failuresByKind,
+        statistics.samplesTruncated,
       ),
       ...(labels?.aggregate ? { label: labels.aggregate } : {}),
     };
   }
-  const usageHistory = rollupHasChildren
-    ? undefined
-    : projectUsageHistory(stats.usageHistory);
   const sources = usableModelRollup
     ? projectRollupSources(usableModelRollup)
     : undefined;
@@ -1146,13 +943,12 @@ export function managedDiagnosticStatsToPanelSnapshot(
     cacheHitUnknown: totals.usageKnown.cached <= 0,
     trendUsesSampleCount: true,
     models,
-    ...(usageHistory ? { usageHistory } : {}),
     ...(sources ? { sources } : {}),
     ...(toolTiming ?? {}),
-    ...(sampleWindow.truncated
+    ...(statistics.samplesTruncated
       ? {
           timingSamplesTruncated: true,
-          timingWindowSize: sampleWindow.samples.length,
+          timingWindowSize: statistics.recent.length,
         }
       : {}),
   };

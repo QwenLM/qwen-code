@@ -179,22 +179,6 @@ async function routeP1ManagedTrajectoryApi(
     if (path.endsWith('/session-stats/query')) {
       return route.fulfill({ json: TRAJECTORY_STATS });
     }
-    if (path.endsWith('/session-model-attempts/query')) {
-      return route.fulfill({
-        json: {
-          schemaVersion: 1,
-          sessionId: 's1',
-          scope: 'self',
-          readRevision: '5',
-          coveredThroughSequence: '5',
-          availability: 'not_recorded',
-          coverageReasons: ['not_recorded'],
-          items: [],
-          hasMore: false,
-          nextCursor: null,
-        },
-      });
-    }
     if (path.endsWith('/tool-details/get')) {
       return route.fulfill({
         json: {

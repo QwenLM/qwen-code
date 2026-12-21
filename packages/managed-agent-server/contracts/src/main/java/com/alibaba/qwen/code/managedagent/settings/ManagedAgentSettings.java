@@ -57,10 +57,6 @@ public interface ManagedAgentSettings {
 
     public interface Diagnostics {
         boolean isExposeTraceId();
-
-        default boolean isPersistModelAttempts() {
-            return false;
-        }
     }
     public SessionStore getSessionStore();
     public ClientFiles getClientFiles();

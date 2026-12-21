@@ -555,27 +555,13 @@ export class JavaManagedAgentClient {
   getDiagnosticStatistics(
     sessionId: string,
     signal?: AbortSignal,
-    options?: { includeChildren?: boolean; includeHistory?: boolean },
+    options?: { includeChildren?: boolean },
   ) {
-    const body: Schemas['WebShellModelStatsRequest'] = {
-      sessionId,
-      ...(options?.includeChildren === true ? { includeChildren: true } : {}),
-      ...(options?.includeHistory === true ? { includeHistory: true } : {}),
-    };
     return this.post<Schemas['ManagedDiagnosticStats']>(
       '/session-stats/query',
-      body,
-      signal,
-    );
-  }
-
-  listDiagnosticModelAttempts(
-    request: Schemas['WebShellModelAttemptsQueryRequest'],
-    signal?: AbortSignal,
-  ) {
-    return this.post<Schemas['ManagedDiagnosticModelAttemptsPage']>(
-      '/session-model-attempts/query',
-      request,
+      options?.includeChildren === true
+        ? { sessionId, includeChildren: true }
+        : { sessionId },
       signal,
     );
   }

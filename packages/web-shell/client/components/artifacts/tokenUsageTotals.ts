@@ -135,7 +135,7 @@ export interface SessionUsageHistory {
     readonly startMs: number;
     readonly requests: number;
     readonly errors: number;
-    readonly tools?: number;
+    readonly tools: number;
     readonly slowestMs: number;
   }>;
 }

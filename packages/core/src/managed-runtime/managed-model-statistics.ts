@@ -11,10 +11,7 @@ import type {
   ModelObservationOutcome,
   ModelObservationSource,
 } from '../telemetry/model-observation.js';
-import {
-  getGenAiUsageProvenance,
-  outputTokenCount,
-} from '../telemetry/gen-ai-usage.js';
+import { outputTokenCount } from '../telemetry/gen-ai-usage.js';
 import { ManagedSessionRecordError } from './managed-session-records.js';
 
 export const MANAGED_MODEL_STATISTICS_KINDS = Object.freeze({
@@ -67,32 +64,6 @@ const TIMING_KEYS_V2 = [
   'totalOutputSpeedTokens',
   'totalOutputSpeedDurationMs',
 ] as const;
-const SAMPLE_KEYS_V1 = [
-  'executionId',
-  'source',
-  'modelKey',
-  'at',
-  'outcome',
-  'durationMs',
-  'ttftMs',
-  'generationMs',
-  'outputTokens',
-  'failureKind',
-  'statusCode',
-  'backoffRetryOrdinal',
-] as const;
-const SAMPLE_KEYS_V2 = [
-  ...SAMPLE_KEYS_V1,
-  'startedAt',
-  'model',
-  'turnId',
-  'attemptId',
-  'firstVisibleOffsetMs',
-  'inputTokens',
-  'cachedTokens',
-  'thoughtsTokens',
-  'totalTokens',
-] as const;
 export const MANAGED_CONTEXT_CATEGORIES = [
   'systemPrompt',
   'builtinTools',
@@ -139,20 +110,6 @@ export interface ManagedModelStatisticsSample {
   failureKind: ModelObservationFailure | null;
   statusCode: number | null;
   backoffRetryOrdinal: number;
-  startedAt?: number;
-  model?: string | null;
-  turnId?: string | null;
-  attemptId?: string | null;
-  firstVisibleOffsetMs?: number | null;
-  inputTokens?: number | null;
-  cachedTokens?: number | null;
-  thoughtsTokens?: number | null;
-  totalTokens?: number | null;
-}
-
-export interface ManagedModelObservationContext {
-  turnId?: string | null;
-  attemptId?: string | null;
 }
 
 export interface ManagedModelStatistics {
@@ -406,7 +363,20 @@ function validateStatistics(value: unknown): void {
   for (const item of recent) {
     const sample = closed(
       item,
-      version === 2 ? SAMPLE_KEYS_V2 : SAMPLE_KEYS_V1,
+      [
+        'executionId',
+        'source',
+        'modelKey',
+        'at',
+        'outcome',
+        'durationMs',
+        'ttftMs',
+        'generationMs',
+        'outputTokens',
+        'failureKind',
+        'statusCode',
+        'backoffRetryOrdinal',
+      ],
       'sample',
     );
     if (
@@ -431,21 +401,6 @@ function validateStatistics(value: unknown): void {
       count(sample['statusCode'], 'statusCode');
       if (sample['statusCode'] < 100 || sample['statusCode'] > 599)
         fail('statusCode');
-    }
-    if (version === 2) {
-      count(sample['startedAt'], 'startedAt');
-      if (sample['model'] !== null) text(sample['model'], 'sample model');
-      if (sample['turnId'] !== null) text(sample['turnId'], 'turnId', 512);
-      if (sample['attemptId'] !== null)
-        text(sample['attemptId'], 'attemptId', 512);
-      for (const key of [
-        'firstVisibleOffsetMs',
-        'inputTokens',
-        'cachedTokens',
-        'thoughtsTokens',
-        'totalTokens',
-      ])
-        if (sample[key] !== null) count(sample[key], key);
     }
   }
   flag(s['modelBreakdownOmitted'], 'modelBreakdownOmitted');
@@ -696,38 +651,13 @@ export function upgradeManagedModelStatisticsToV2(
       statistics.sources[source],
       samples.filter((sample) => sample.source === source),
     );
-  const modelNames = new Map<string, string | null>();
   for (const model of statistics.models) {
     upgradeBucketToV2(
       model.metrics,
       samples.filter((sample) => sample.modelKey === model.key),
     );
-    modelNames.set(model.key, model.name);
   }
-  statistics.recent = statistics.recent.map((sample) => ({
-    ...sample,
-    startedAt: sample.startedAt ?? Math.max(0, sample.at - sample.durationMs),
-    model: sample.model ?? modelNames.get(sample.modelKey) ?? null,
-    turnId: sample.turnId ?? null,
-    attemptId: sample.attemptId ?? null,
-    firstVisibleOffsetMs: sample.firstVisibleOffsetMs ?? null,
-    inputTokens: sample.inputTokens ?? null,
-    cachedTokens: sample.cachedTokens ?? null,
-    thoughtsTokens: sample.thoughtsTokens ?? null,
-    totalTokens: sample.totalTokens ?? null,
-  }));
   return statistics;
-}
-
-function boundedOptionalId(value: string | null | undefined): string | null {
-  if (typeof value !== 'string') return null;
-  if (
-    value.trim().length === 0 ||
-    Buffer.byteLength(value) > 512 ||
-    Array.from(value).some(isControlCharacter)
-  )
-    return null;
-  return value;
 }
 
 export function addModelStatisticsGap(
@@ -768,35 +698,31 @@ export function boundedModelName(value: string): string {
 export function recordManagedModelObservation(
   statistics: ManagedModelStatistics,
   event: ModelInvocationObservation,
-  context?: ManagedModelObservationContext,
 ): void {
   upgradeManagedModelStatisticsToV2(statistics);
   const key = createHash('sha256').update(event.model).digest('hex');
-  const modelName = boundedModelName(event.model);
   let model = statistics.models.find((entry) => entry.key === key);
   if (
     !model &&
     !statistics.modelBreakdownOmitted &&
     statistics.models.length < MANAGED_MODEL_STATISTICS_LIMITS.models
   ) {
+    const name = boundedModelName(event.model);
     model = {
       key,
-      name: modelName,
-      nameTruncated: modelName !== event.model,
+      name,
+      nameTruncated: name !== event.model,
       metrics: createManagedModelMetricBucket(),
     };
     statistics.models.push(model);
   }
   const usage = event.usage;
-  const cachedReported =
-    getGenAiUsageProvenance(usage)?.cachedInputTokensReported !== false;
-  const cached = cachedReported ? usage?.cachedContentTokenCount : undefined;
   const input =
     usage?.promptTokenCount === undefined
       ? undefined
       : usage.promptTokenCount > 0
         ? usage.promptTokenCount
-        : (cached ?? usage.promptTokenCount);
+        : (usage.cachedContentTokenCount ?? usage.promptTokenCount);
   const rawOutput = usage?.candidatesTokenCount;
   const thoughts = usage?.thoughtsTokenCount;
   const output =
@@ -825,7 +751,7 @@ export function recordManagedModelObservation(
     prompt: input,
     candidates: output,
     total,
-    cached,
+    cached: usage?.cachedContentTokenCount,
     thoughts,
   };
   if (TOKEN_KEYS.some((name) => tokens[name] === undefined))
@@ -908,12 +834,6 @@ export function recordManagedModelObservation(
     }
   }
   statistics.observedAt = Math.max(statistics.observedAt, event.at);
-  const startedAt =
-    event.startedAt !== undefined &&
-    Number.isSafeInteger(event.startedAt) &&
-    event.startedAt >= 0
-      ? event.startedAt
-      : Math.max(0, event.at - event.durationMs);
   statistics.recent.push({
     executionId: event.executionId,
     source: event.source,
@@ -927,15 +847,6 @@ export function recordManagedModelObservation(
     failureKind: event.failureKind,
     statusCode: event.statusCode,
     backoffRetryOrdinal: event.backoffRetryOrdinal,
-    startedAt,
-    model: modelName,
-    turnId: boundedOptionalId(context?.turnId),
-    attemptId: boundedOptionalId(context?.attemptId),
-    firstVisibleOffsetMs: event.firstVisibleOffsetMs ?? null,
-    inputTokens: input ?? null,
-    cachedTokens: cached ?? null,
-    thoughtsTokens: thoughts ?? null,
-    totalTokens: total ?? null,
   });
   if (statistics.recent.length > MANAGED_MODEL_STATISTICS_LIMITS.recent) {
     statistics.recent.shift();

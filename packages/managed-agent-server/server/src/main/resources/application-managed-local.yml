@@ -23,8 +23,6 @@ qwen:
   managed-agent:
     auth:
       mode: 'signed'
-    diagnostics:
-      persist-model-attempts: '${QWEN_MANAGED_AGENT_DIAGNOSTICS_PERSIST_MODEL_ATTEMPTS:true}'
     harness:
       enabled: true
       workspace-files-enabled: true

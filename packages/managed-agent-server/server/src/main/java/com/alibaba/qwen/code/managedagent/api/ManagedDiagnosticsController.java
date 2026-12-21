@@ -4,8 +4,6 @@ import com.alibaba.qwen.code.managedagent.catalog.ManagedSessionResourcesService
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellActivityQueryRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellDiagnosticStatsRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellDiagnosticTraceRequest;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelAttemptsQueryRequest;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelStatsRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurnTimingsQueryRequest;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
@@ -58,34 +56,14 @@ public class ManagedDiagnosticsController {
 
     @GetMapping("/v1/agents/sessions/{sessionId}/stats")
     public ResponseEntity<JsonNode> statistics(TenantContext tenant, @PathVariable String sessionId,
-            @RequestParam(name = "include_children", defaultValue = "false") boolean includeChildren,
-            @RequestParam(name = "include_history", defaultValue = "false") boolean includeHistory) {
-        return noStore(diagnostics.statistics(
-                tenant.tenantId(), tenant.requireActorId(), sessionId, includeChildren, includeHistory));
+            @RequestParam(name = "include_children", defaultValue = "false") boolean includeChildren) {
+        return noStore(diagnostics.statistics(tenant.tenantId(), tenant.requireActorId(), sessionId, includeChildren));
     }
 
     @PostMapping("/api/agent/web-shell/v1/session-stats/query")
     public ResponseEntity<JsonNode> queryStatistics(TenantContext tenant,
-            @Valid @RequestBody WebShellModelStatsRequest request) {
-        return statistics(tenant, request.sessionId(),
-                Boolean.TRUE.equals(request.includeChildren()), Boolean.TRUE.equals(request.includeHistory()));
-    }
-
-    @GetMapping("/v1/agents/sessions/{sessionId}/model-attempts")
-    public ResponseEntity<JsonNode> modelAttempts(TenantContext tenant, @PathVariable String sessionId,
-            @RequestParam(name = "turn_id", required = false) String turnId,
-            @RequestParam(required = false) String source,
-            @RequestParam(required = false) String cursor,
-            @RequestParam(defaultValue = "50") int limit) {
-        return noStore(diagnostics.modelAttempts(tenant.tenantId(), tenant.requireActorId(),
-                sessionId, turnId, source, cursor, limit));
-    }
-
-    @PostMapping("/api/agent/web-shell/v1/session-model-attempts/query")
-    public ResponseEntity<JsonNode> queryModelAttempts(TenantContext tenant,
-            @Valid @RequestBody WebShellModelAttemptsQueryRequest request) {
-        return modelAttempts(tenant, request.sessionId(), request.turnId(), request.source(),
-                request.cursor(), request.limit() == null ? 50 : request.limit());
+            @Valid @RequestBody WebShellDiagnosticStatsRequest request) {
+        return statistics(tenant, request.sessionId(), Boolean.TRUE.equals(request.includeChildren()));
     }
 
     @GetMapping("/v1/agents/sessions/{sessionId}/resources")

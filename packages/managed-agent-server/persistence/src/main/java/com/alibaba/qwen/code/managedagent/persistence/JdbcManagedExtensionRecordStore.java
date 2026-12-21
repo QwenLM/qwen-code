@@ -19,7 +19,6 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
-import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -137,18 +136,17 @@ public class JdbcManagedExtensionRecordStore
     private final ManagedSkillActivationProjection skillActivationProjection;
     private JdbcJournalPacks packs;
     private ToolPublicationObjectStore objects;
+
     @Autowired(required = false)
     void setJournalPacks(JdbcJournalPacks packs) { this.packs = packs; }
-    @Autowired(required = false)
-    void setSettings(ManagedAgentSettings settings) { modelDiagnostics.configureSettings(settings); }
-    public void configureModelAttempts(boolean enabled, int maxPerSession) {
-        modelDiagnostics.configureModelAttempts(enabled, maxPerSession);
-    }
+
     @Autowired(required = false)
     void setObjectStore(ObjectProvider<ToolPublicationObjectStore> objects) {
         this.objects = objects == null ? null : objects.getIfAvailable();
     }
+
     void setObjectStore(ToolPublicationObjectStore objects) { this.objects = objects; }
+
     JdbcJournalPacks journalPacks() { return packs; }
 
     @Autowired
@@ -164,10 +162,13 @@ public class JdbcManagedExtensionRecordStore
     }
 
     /** A store beside no public Session table, which announces nothing. */
-    public JdbcManagedExtensionRecordStore(JdbcTemplate jdbc) { this(jdbc, (AgentStateStore) null); }
+    public JdbcManagedExtensionRecordStore(JdbcTemplate jdbc) {
+        this(jdbc, (AgentStateStore) null);
+    }
 
     /** A store that journals its own task events beside the table. */
-    public JdbcManagedExtensionRecordStore(JdbcTemplate jdbc, AgentStateStore sessions) {
+    public JdbcManagedExtensionRecordStore(JdbcTemplate jdbc,
+            AgentStateStore sessions) {
         this(jdbc, sessions, new JdbcManagedTaskEventStore(jdbc));
     }
 
@@ -216,15 +217,16 @@ public class JdbcManagedExtensionRecordStore
         return ManagedExtensionAgentLaunch.readContributions(this, tenantId, sessionId, ref);
     }
 
-    public Map<String, WebShellModelContext> findModelContexts(
-            String tenantId, List<String> sessionIds) {
+    public Map<String, WebShellModelContext> findModelContexts(String tenantId, List<String> sessionIds) {
         return findModelContexts(jdbc, tenantId, sessionIds);
     }
-
     public ModelDiagnostics findModelDiagnostics(String tenantId, String sessionId) {
         return modelDiagnostics.findModelDiagnostics(tenantId, sessionId);
     }
-
+    @Override
+    public Long countSessionTurns(String tenantId, String sessionId) {
+        return modelDiagnostics.countSessionTurns(tenantId, sessionId);
+    }
     public JsonNode findActivityStatistics(String tenantId, String sessionId) {
         return activityDiagnostics.find(tenantId, sessionId,
                 ManagedActivityDiagnostics.STATS, "latest");

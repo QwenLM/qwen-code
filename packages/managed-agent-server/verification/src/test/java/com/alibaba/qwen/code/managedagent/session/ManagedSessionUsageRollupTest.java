@@ -598,17 +598,16 @@ class ManagedSessionUsageRollupTest {
 
         JsonNode pureV2 = service.statistics("t", "a", "root", true);
         assertThat(pureV2.at("/rollup/statistics/version").asInt()).isEqualTo(2);
+        assertThat(pureV2.at("/rollup/statistics/totals/timing/totalTimedGenerationMs").asLong()).isEqualTo(4060L);
         assertThat(pureV2.at("/rollup/statistics/totals/timing/totalOutputSpeedDurationMs").asLong()).isEqualTo(4900L);
         assertThat(pureV2.at("/rollup/statistics/totals/timing/totalOutputSpeedTokens").asLong()).isEqualTo(1224L);
-        // Per-Session turn and attempt identities are meaningless at the parent's scope.
-        assertThat(pureV2.at("/rollup/statistics/recent/0/turnId").isNull()).isTrue();
-        assertThat(pureV2.at("/rollup/statistics/recent/0/attemptId").isNull()).isTrue();
 
         // Now mix v2 parent with v1 child: rollup must drop v2-only timing keys and emit version 1.
         session("child", 50L);
         JsonNode mixed = service.statistics("t", "a", "root", true);
         assertThat(mixed.at("/rollup/statistics/version").asInt()).isEqualTo(1);
+        assertThat(mixed.at("/rollup/statistics/totals/timing").has("totalTimedGenerationMs")).isFalse();
+        assertThat(mixed.at("/rollup/statistics/totals/timing").has("totalOutputSpeedTokens")).isFalse();
         assertThat(mixed.at("/rollup/statistics/totals/timing").has("totalOutputSpeedDurationMs")).isFalse();
-        assertThat(mixed.at("/rollup/statistics/recent/0").has("inputTokens")).isFalse();
     }
 }

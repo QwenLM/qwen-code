@@ -20,7 +20,6 @@ import {
   validateManagedStatisticsEnvelope,
 } from './managed-model-statistics.js';
 import type { ModelInvocationObservation } from '../telemetry/model-observation.js';
-import { setGenAiUsageProvenance } from '../telemetry/gen-ai-usage.js';
 
 const fixtures = JSON.parse(
   readFileSync(
@@ -292,17 +291,15 @@ describe('bounded Managed model statistics', () => {
     );
   });
 
-  it('accumulates v2 full-window output speed and enriched per-request sample fields', () => {
+  it('accumulates v2 full-window output speed sums alongside v1 timing counters', () => {
     const statistics = createManagedModelStatistics();
     recordManagedModelObservation(
       statistics,
       observation({
-        startedAt: 1000,
         at: 3450,
         durationMs: 2450,
         ttftMs: 420,
         generationMs: 2030,
-        firstVisibleOffsetMs: 460,
         usage: {
           promptTokenCount: 18420,
           candidatesTokenCount: 612,
@@ -311,7 +308,6 @@ describe('bounded Managed model statistics', () => {
           thoughtsTokenCount: 180,
         },
       }),
-      { turnId: 'turn-42', attemptId: 'attempt-9' },
     );
     expect(statistics.version).toBe(2);
     expect(statistics.totals.timing).toEqual({
@@ -324,19 +320,15 @@ describe('bounded Managed model statistics', () => {
       totalOutputSpeedTokens: 612,
       totalOutputSpeedDurationMs: 2450,
     });
-    expect(statistics.recent[0]).toMatchObject({
-      startedAt: 1000,
-      at: 3450,
-      model: 'qwen-test',
-      turnId: 'turn-42',
-      attemptId: 'attempt-9',
-      firstVisibleOffsetMs: 460,
-      inputTokens: 18420,
-      cachedTokens: 14200,
-      thoughtsTokens: 180,
-      totalTokens: 19032,
-      outputTokens: 612,
-    });
+    expect(Object.keys(statistics.recent[0]!)).toHaveLength(12);
+    expect(() =>
+      parseManagedStatisticsEnvelope(MANAGED_MODEL_STATISTICS_KINDS.snapshot, {
+        version: 1,
+        budget: null,
+        statistics,
+        context: null,
+      }),
+    ).not.toThrow();
   });
 
   it('upgrades restored v1 statistics cleanly to v2', () => {
@@ -353,68 +345,6 @@ describe('bounded Managed model statistics', () => {
     ).not.toThrow();
   });
 
-  it('backfills v1 recent samples with startedAt, resolved model name, and nullable v2 keys', () => {
-    const statistics = createManagedModelStatistics();
-    recordManagedModelObservation(
-      statistics,
-      observation({
-        model: 'qwen-v1',
-        startedAt: 100,
-        at: 350,
-        durationMs: 250,
-        usage: { promptTokenCount: 20, candidatesTokenCount: 10 },
-      }),
-    );
-    const knownKey = statistics.models[0]!.key;
-    const unknownKey = 'f'.repeat(64);
-    const v1Sample = (modelKey: string, at: number, durationMs: number) => ({
-      executionId: randomUUID(),
-      source: 'main' as const,
-      modelKey,
-      at,
-      outcome: 'success' as const,
-      durationMs,
-      ttftMs: 50,
-      generationMs: 200,
-      outputTokens: 10,
-      failureKind: null,
-      statusCode: null,
-      backoffRetryOrdinal: 0,
-    });
-    statistics.version = 1;
-    statistics.recent = [
-      v1Sample(knownKey, 350, 250),
-      v1Sample(unknownKey, 100, 250),
-    ] as unknown as typeof statistics.recent;
-
-    upgradeManagedModelStatisticsToV2(statistics);
-
-    expect(statistics.recent[0]).toMatchObject({
-      startedAt: 100,
-      model: 'qwen-v1',
-      turnId: null,
-      attemptId: null,
-      firstVisibleOffsetMs: null,
-      inputTokens: null,
-      cachedTokens: null,
-      thoughtsTokens: null,
-      totalTokens: null,
-    });
-    expect(statistics.recent[1]).toMatchObject({
-      startedAt: 0,
-      model: null,
-      turnId: null,
-    });
-    expect(() =>
-      parseManagedStatisticsEnvelope(MANAGED_MODEL_STATISTICS_KINDS.snapshot, {
-        version: 1,
-        budget: null,
-        statistics,
-        context: null,
-      }),
-    ).not.toThrow();
-  });
-
   describe('v1 output-speed history on upgrade', () => {
     type Timing = ManagedModelStatistics['totals']['timing'];
     const SPEED_FIELDS = [
@@ -422,24 +352,13 @@ describe('bounded Managed model statistics', () => {
       'totalOutputSpeedTokens',
       'totalOutputSpeedDurationMs',
     ] as const;
-    const V2_SAMPLE_FIELDS = [
-      'startedAt',
-      'model',
-      'turnId',
-      'attemptId',
-      'firstVisibleOffsetMs',
-      'inputTokens',
-      'cachedTokens',
-      'thoughtsTokens',
-      'totalTokens',
-    ];
     const speedSums = (timing: Timing) => ({
       totalTimedGenerationMs: timing.totalTimedGenerationMs,
       totalOutputSpeedTokens: timing.totalOutputSpeedTokens,
       totalOutputSpeedDurationMs: timing.totalOutputSpeedDurationMs,
     });
     // Records a history with the current recorder, then reduces it to what a v1
-    // snapshot held: no v2 sums and no v2 sample fields.
+    // snapshot held: version 1 without the three v2 speed accumulators.
     const legacy = (
       calls: Array<Partial<ModelInvocationObservation>>,
       recentLimit = Infinity,
@@ -457,13 +376,7 @@ describe('bounded Managed model statistics', () => {
       for (const { timing } of buckets)
         for (const field of SPEED_FIELDS) delete timing[field];
       statistics.version = 1;
-      statistics.recent = statistics.recent
-        .slice(-recentLimit)
-        .map((sample) => {
-          const v1Sample: Record<string, unknown> = { ...sample };
-          for (const key of V2_SAMPLE_FIELDS) delete v1Sample[key];
-          return v1Sample as unknown as typeof sample;
-        });
+      statistics.recent = statistics.recent.slice(-recentLimit);
       return { statistics, recorded };
     };
     const call = (
@@ -594,41 +507,5 @@ describe('bounded Managed model statistics', () => {
         totalOutputSpeedDurationMs: 0,
       });
     });
-  });
-
-  it('stores null cachedTokens when provenance marks cache input unreported while preserving explicit zeros', () => {
-    const statistics = createManagedModelStatistics();
-    const unreported = {
-      promptTokenCount: 100,
-      candidatesTokenCount: 20,
-      cachedContentTokenCount: 0,
-    };
-    setGenAiUsageProvenance(unreported, { cachedInputTokensReported: false });
-    const explicitZero = {
-      promptTokenCount: 100,
-      candidatesTokenCount: 20,
-      cachedContentTokenCount: 0,
-    };
-    setGenAiUsageProvenance(explicitZero, { cachedInputTokensReported: true });
-    const hit = {
-      promptTokenCount: 100,
-      candidatesTokenCount: 20,
-      cachedContentTokenCount: 80,
-    };
-    setGenAiUsageProvenance(hit, { cachedInputTokensReported: true });
-
-    recordManagedModelObservation(
-      statistics,
-      observation({ usage: unreported }),
-    );
-    recordManagedModelObservation(
-      statistics,
-      observation({ usage: explicitZero }),
-    );
-    recordManagedModelObservation(statistics, observation({ usage: hit }));
-
-    expect(statistics.recent.map((s) => s.cachedTokens)).toEqual([null, 0, 80]);
-    expect(statistics.totals.tokens.cached).toBe(80);
-    expect(statistics.totals.usageKnown.cached).toBe(2);
   });
 });

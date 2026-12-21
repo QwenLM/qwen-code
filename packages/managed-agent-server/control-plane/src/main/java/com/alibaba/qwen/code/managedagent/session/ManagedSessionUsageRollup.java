@@ -273,11 +273,9 @@ final class ManagedSessionUsageRollup {
             result.set("sources", sources);
             result.set("overflow", overflow);
             models.values().forEach(result.putArray("models")::add);
-            ArrayNode recentArray = result.putArray("recent");
             recent.values().stream().sorted(Comparator.comparingLong((JsonNode sample) -> sample.path("at").asLong())
                     .thenComparing(sample -> sample.path("executionId").asText()))
-                    .skip(Math.max(0, recent.size() - 20))
-                    .forEach(sample -> recentArray.add(allV2 ? scrubTurnIdentity(sample) : stripV2Sample(sample)));
+                    .skip(Math.max(0, recent.size() - 20)).forEach(result.putArray("recent")::add);
             return result;
         }
     }
@@ -286,23 +284,6 @@ final class ManagedSessionUsageRollup {
         if (bucket.path("timing") instanceof ObjectNode timing) {
             timing.remove(List.of("totalTimedGenerationMs", "totalOutputSpeedTokens", "totalOutputSpeedDurationMs"));
         }
-    }
-
-    /**
-     * Samples of a subtree come from different Sessions, and their turn and attempt identities are only meaningful
-     * inside their own Session; the parent rollup must not present them as its own.
-     */
-    private static ObjectNode scrubTurnIdentity(JsonNode sample) {
-        ObjectNode copy = (ObjectNode) sample.deepCopy();
-        copy.putNull("turnId").putNull("attemptId");
-        return copy;
-    }
-
-    private static ObjectNode stripV2Sample(JsonNode sample) {
-        ObjectNode copy = (ObjectNode) sample.deepCopy();
-        copy.remove(List.of("startedAt", "model", "turnId", "attemptId", "firstVisibleOffsetMs",
-                "inputTokens", "cachedTokens", "thoughtsTokens", "totalTokens"));
-        return copy;
     }
 
     private static String wrapper(TaskRow task) {

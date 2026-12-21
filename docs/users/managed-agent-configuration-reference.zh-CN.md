@@ -145,7 +145,6 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | 布尔 | `true` | 只读 Turn、Tool 与组件耗时诊断响应是否暴露从持久化 `traceparent` 元数据中提取并校验过的 32 位小写十六进制 W3C `traceId`（以及据此渲染的 `traceUrl`）。设为 false 时 `traceId` 与 `traceUrl` 一律返回 `null`；`tracestate` 与 `spanId` 永远不会暴露。 |
-| `persist-model-attempts` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_PERSIST_MODEL_ATTEMPTS` | 布尔 | `false` | 是否在 Session 提交时将逐请求模型调用观测投影到持久化 `hosted_model_attempts` 记录（单会话滚动保留最新 1,000 条），并通过会话能力 `modelAttempts`、`session-model-attempts/query` 与 `session-stats/query`（`includeHistory=true`）暴露逐请求历史。设为 false 时仍保留 O(1) 覆盖单行的 `statistics.version = 2` 聚合快照，并跳过逐请求写库与历史回溯查询。标准服务端部署默认 false，`managed-local` 默认开启。 |
 
 ## `qwen.managed-agent.dispatch`
 

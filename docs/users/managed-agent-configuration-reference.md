@@ -145,7 +145,6 @@ Read-only Session diagnostics controls, including whether persisted W3C trace ID
 | Property | Variable | Type | Default | Description |
 | --- | --- | --- | --- | --- |
 | `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | boolean | `true` | Whether read-only Turn, Tool, and component-timing diagnostics responses expose the validated 32-character lowercase hexadecimal W3C `traceId` extracted from persisted `traceparent` metadata (and any `traceUrl` rendered from it). When false, `traceId` and `traceUrl` are always returned as `null`. `tracestate` and `spanId` are never exposed. |
-| `persist-model-attempts` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_PERSIST_MODEL_ATTEMPTS` | boolean | `false` | Whether Session commits project per-request model invocation observations into durable `hosted_model_attempts` records (bounded to the latest 1,000 attempts per Session) and expose per-request history via `modelAttempts` session capability, `session-model-attempts/query`, and `session-stats/query` (`includeHistory=true`). When false, commits still persist the O(1) `statistics.version = 2` aggregate snapshot while skipping per-request row writes and history scans. Defaults to false for standard server deployments and is turned on by default for `managed-local`. |
 
 ## `qwen.managed-agent.dispatch`
 

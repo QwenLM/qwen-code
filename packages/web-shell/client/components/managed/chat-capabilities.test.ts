@@ -41,7 +41,6 @@ describe('managed chat capability map', () => {
       tasks: true,
       diagnostics: true,
       componentTimings: true,
-      modelAttempts: true,
       artifacts: true,
       workspaceTurns: true,
       modelChange: true,

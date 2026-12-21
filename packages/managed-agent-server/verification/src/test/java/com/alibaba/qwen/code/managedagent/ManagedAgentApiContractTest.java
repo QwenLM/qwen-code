@@ -404,12 +404,8 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellTaskQueryRequest")),
                     entry(ApiModels.WebShellDiagnosticStatsRequest.class,
                             List.of("WebShellDiagnosticStatsRequest")),
-                    entry(ApiModels.WebShellModelStatsRequest.class,
-                            List.of("WebShellModelStatsRequest")),
                     entry(ApiModels.WebShellDiagnosticTraceRequest.class,
                             List.of("WebShellDiagnosticTraceRequest")),
-                    entry(ApiModels.WebShellModelAttemptsQueryRequest.class,
-                            List.of("WebShellModelAttemptsQueryRequest")),
                     entry(ApiModels.WebShellTurnTimingsQueryRequest.class,
                             List.of("WebShellTurnTimingsQueryRequest")),
                     entry(ApiModels.WebShellComponentTimingPhase.class,
@@ -2177,28 +2173,6 @@ class ManagedAgentApiContractTest {
                         "{\"sessionId\":\"" + session + "\",\"turnIds\":[\"\"]}");
             }
         }
-        String attemptsPath = "/v1/agents/sessions/{id}/model-attempts";
-        JsonNode attemptsPage = json(exchange(drift, "getSessionDiagnosticModelAttempts", 200,
-                get(attemptsPath, session).header(TENANT, tenant).principal(principal), null));
-        assertThat(attemptsPage.path("items")).isEmpty();
-        exchange(drift, "getSessionDiagnosticModelAttempts", 401, get(attemptsPath, session).header(TENANT, tenant), null);
-        exchange(drift, "getSessionDiagnosticModelAttempts", 404,
-                get(attemptsPath, session).header(TENANT, otherTenant).principal(actor(otherTenant)), null);
-        exchange(drift, "getSessionDiagnosticModelAttempts", 400,
-                get(attemptsPath, session).header(TENANT, tenant).principal(principal).param("source", "invalid"), null);
-        String attemptsWeb = WEB_SHELL + "/session-model-attempts/query";
-        String attemptsBody = "{\"sessionId\":\"" + session + "\"}";
-        exchange(drift, "querySessionDiagnosticModelAttempts", 200,
-                post(attemptsWeb).header(TENANT, tenant).principal(principal), attemptsBody);
-        exchange(drift, "querySessionDiagnosticModelAttempts", 401,
-                post(attemptsWeb).header(TENANT, tenant), attemptsBody);
-        exchange(drift, "querySessionDiagnosticModelAttempts", 400,
-                post(attemptsWeb).header(TENANT, tenant).principal(principal), "{}");
-        for (String extra : List.of("\"unexpected\":true", "\"limit\":0", "\"limit\":201")) {
-            exchange(drift, "querySessionDiagnosticModelAttempts", 400,
-                    post(attemptsWeb).header(TENANT, tenant).principal(principal),
-                    attemptsBody.substring(0, attemptsBody.length() - 1) + "," + extra + "}");
-        }
         JsonNode timingsPublic = json(exchange(drift, "getSessionComponentTimings", 200,
                 get("/v1/agents/sessions/{id}/component-timings", session)
                         .header(TENANT, tenant).principal(principal), null));
@@ -2301,28 +2275,11 @@ class ManagedAgentApiContractTest {
                             .param("includeChildren", "true"), null));
             assertThat(camel.has("rollup")).isFalse();
             // The published additionalProperties:false contract is enforced by
-            // WebShellModelStatsRequest / WebShellDiagnosticStatsRequest.rejectUnknown on both POST routes.
+            // WebShellDiagnosticStatsRequest.rejectUnknown on both POST routes.
             exchange(drift, "query" + operation, 400,
                     post(web).header(TENANT, tenant).principal(principal),
                     "{\"sessionId\":\"" + session + "\",\"unexpected\":1}");
         }
-        // includeHistory is valid on model stats only (ignored/false by default), and rejected on activity-stats.
-        for (String historyPayload : List.of(
-                "{\"sessionId\":\"" + session + "\",\"includeHistory\":true}",
-                "{\"sessionId\":\"" + session + "\",\"includeHistory\":false}",
-                "{\"sessionId\":\"" + session + "\",\"includeHistory\":null}")) {
-            JsonNode statsWithHistory = json(exchange(drift, "querySessionDiagnosticModelStatistics", 200,
-                    post(WEB_SHELL + "/session-stats/query").header(TENANT, tenant).principal(principal),
-                    historyPayload));
-            assertThat(statsWithHistory.has("recentSamples")).isFalse();
-        }
-        JsonNode getHistory = json(exchange(drift, "getSessionDiagnosticModelStatistics", 200,
-                get("/v1/agents/sessions/{id}/stats", session).header(TENANT, tenant).principal(principal)
-                        .param("include_history", "true"), null));
-        assertThat(getHistory.has("recentSamples")).isFalse();
-        exchange(drift, "querySessionActivityStatistics", 400,
-                post(WEB_SHELL + "/session-activity-stats/query").header(TENANT, tenant).principal(principal),
-                "{\"sessionId\":\"" + session + "\",\"includeHistory\":true}");
     }
 
     private void exchangeWorkspaceRegistration(Map<String, String> drift, String tenant) throws Exception {
