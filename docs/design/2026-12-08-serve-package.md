@@ -199,6 +199,11 @@ cut along that line:
   interface supplies the version and the default container image, the CLI
   installs its host at its entry points, and the bundle defines both values at
   build time for serve's default host.
+  The managed npm update module stays in the CLI, because it is built on the
+  CLI's installation and npm runtime modules: the daemon takes the lease on its
+  running version and prunes old versions through the host's self-update
+  interface, and a host without self-update has no managed versions to hold or
+  prune.
   `i18n/index.ts` finds its built-in locales beside itself and moves unchanged
   with them: the package build copies them beside serve's compiled module, and
   the bundle and the npm package take them from the new path.

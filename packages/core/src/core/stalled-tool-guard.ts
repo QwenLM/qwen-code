@@ -50,6 +50,14 @@ const READ_WINDOW =
 const PARTIAL_SEARCH =
   /\n---\n ?\[(?:\d+ lines? truncated\] \.\.\.|Search did not complete:[^\]]*\])$/;
 
+function isUnchangedReadPlaceholder(output: string): boolean {
+  return (
+    !output.includes('\n') &&
+    output.startsWith('Wasted call — file ') &&
+    output.includes(' unchanged since it was last read in this conversation.')
+  );
+}
+
 type SleepLaunch = {
   id: string;
   path: string;
@@ -345,10 +353,7 @@ export class StalledToolGuard {
           } else if (!source?.truncated) {
             next =
               this.status?.pattern === 'completed' &&
-              output.startsWith('Wasted call — file ') &&
-              output.includes(
-                'unchanged since it was last read in this conversation.',
-              )
+              isUnchangedReadPlaceholder(output)
                 ? this.status
                 : sleepStatus(sleep, output, quick);
           }
@@ -372,8 +377,10 @@ export class StalledToolGuard {
         this.lastStatusAt = next ? now : undefined;
         this.status = next;
       } else if (file && !args['pages']) {
+        const source = getToolOutputProvenance(part);
         results.push(
-          this.read(file, Number(args['offset'] ?? 0), output)
+          (!source?.truncated && isUnchangedReadPlaceholder(output)) ||
+            this.read(file, Number(args['offset'] ?? 0), output)
             ? 'read'
             : undefined,
         );
@@ -492,7 +499,7 @@ export class StalledToolGuard {
 
   private read(path: string, offset: number, output: string): boolean {
     const header = READ_WINDOW.exec(output);
-    if (!header && (offset !== 0 || output.startsWith('Wasted call')))
+    if (!header && (offset !== 0 || isUnchangedReadPlaceholder(output)))
       return false;
     const lines = output.slice(header?.[0].length ?? 0).split('\n');
     if (
