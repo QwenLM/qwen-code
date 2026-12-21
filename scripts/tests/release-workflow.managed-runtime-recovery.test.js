@@ -660,7 +660,7 @@ exit 1
       mkdirSync(bin);
       mkdirSync(ossStore);
 
-      // 1. Prove commit-release-branch preserves HEAD's exact %cI committer timestamp.
+      // 1. Prove push-release-branch's version commit preserves HEAD's exact %cI committer timestamp.
       expect(spawnSync('git', ['init', '-q'], { cwd: dir }).status).toBe(0);
       spawnSync('git', ['config', 'user.name', 'test'], { cwd: dir });
       spawnSync('git', ['config', 'user.email', 'test@example.com'], {
@@ -704,11 +704,16 @@ exit 1
       writeFileSync(join(dir, 'package.json'), '{"version":"1.2.3"}\n');
       const commitRes = spawnSync(
         'bash',
-        [releaseStepScriptPath, 'commit-release-branch'],
+        [releaseStepScriptPath, 'push-release-branch'],
         {
           cwd: dir,
           encoding: 'utf8',
-          env: { ...process.env, RELEASE_TAG: 'v1.2.3' },
+          env: {
+            ...process.env,
+            RELEASE_TAG: 'v1.2.3',
+            BRANCH_NAME: 'release/v1.2.3',
+            IS_DRY_RUN: 'true',
+          },
         },
       );
       expect(commitRes.status, commitRes.stderr + commitRes.stdout).toBe(0);

@@ -320,17 +320,12 @@ describe('macos-native-helpers', () => {
         '${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}',
     });
 
-    for (const jobId of [
-      'build_release',
-      'publish',
-      'notify_failure',
-      'reconcile_failure',
-    ]) {
+    for (const jobId of ['publish', 'notify_failure', 'reconcile_failure']) {
       expect(releaseYaml.jobs[jobId].needs).toContain('macos_native_helpers');
     }
 
-    // Neither build_release nor publish needs Apple signing secrets; both
-    // verify exact SHA-256 identity against the macos-15 signed artifact.
+    // publish does not need Apple signing secrets; it verifies exact SHA-256
+    // identity against the macos-15 signed artifact.
     const gatedSteps = releaseYaml.jobs.publish.steps.filter((step) =>
       ['build-package', 'publish-packages', 'verify-archives'].some((cmd) =>
         String(step.run ?? '').endsWith(cmd),

@@ -602,45 +602,6 @@ case "${step}" in
     npm run release:version "${RELEASE_VERSION}"
     ;;
 
-  commit-release-branch)
-    commit_release_version
-    ;;
-
-  pack-release)
-    handoff="${RUNNER_TEMP:?}/release-publish-build"
-    rm -rf -- "$handoff"
-    mkdir -p "$handoff"
-    "$0" pack-build
-    mv "${RUNNER_TEMP}/release-build.tgz" "$handoff/"
-    tar -czf "$handoff/audio-prebuilds.tgz" packages/audio-capture/prebuilds
-    release_commit="$(git rev-parse HEAD)"
-    if [[ "$release_commit" != "${RELEASE_SHA:?}" ]]; then
-      git bundle create "$handoff/version.bundle" "${RELEASE_SHA}..refs/heads/${BRANCH_NAME:?}"
-    fi
-    echo "release_commit=$release_commit" >> "${GITHUB_OUTPUT:?}"
-    ;;
-
-  restore-release)
-    handoff="${RUNNER_TEMP:?}/release-publish-build"
-    [[ "${RELEASE_COMMIT:?}" =~ ^[0-9a-f]{40}$ ]] || exit 1
-    [[ "${RELEASE_SHA:?}" =~ ^[0-9a-f]{40}$ ]] || exit 1
-    branch="release/${RELEASE_TAG:?}"
-    git check-ref-format "refs/heads/$branch"
-    if [[ "$RELEASE_COMMIT" == "$RELEASE_SHA" ]]; then
-      git switch -c "$branch" "$RELEASE_SHA"
-    else
-      git bundle verify "$handoff/version.bundle"
-      git fetch "$handoff/version.bundle" "refs/heads/$branch:refs/heads/$branch"
-      [[ "$(git rev-parse "$branch")" == "$RELEASE_COMMIT" ]] || exit 1
-      [[ "$(git rev-list --parents -n 1 "$RELEASE_COMMIT")" == "$RELEASE_COMMIT $RELEASE_SHA" ]] || exit 1
-      git switch "$branch"
-    fi
-    tar -xzf "$handoff/release-build.tgz"
-    tar -xzf "$handoff/audio-prebuilds.tgz"
-    test -s dist/cli.js
-    test -s dist/review-sources.sha256
-    ;;
-
   push-release-branch)
     release_branch_name="${BRANCH_NAME:?}"
     commit_release_version
@@ -676,8 +637,8 @@ case "${step}" in
           echo "::error::Cannot confirm GitHub Release ${RELEASE_TAG} state: ${release_state}"
           exit 1
         fi
-        # Same parentage restore-release enforces: the source itself (no
-        # bump needed) or a single-parent bump commit on it; merges fail.
+        # Only accept the source itself (no bump needed) or a single-parent
+        # bump commit on it; merges fail.
         if [[ "${release_commit}" != "${RELEASE_SHA}" ]] &&
           [[ "$(git rev-list --parents -n 1 "${release_commit}")" != "${release_commit} ${RELEASE_SHA}" ]]; then
           echo "::error::${release_branch_name} tip ${release_commit} is not the release source ${RELEASE_SHA} or its direct single-parent version commit. Refusing to resume."
@@ -1144,8 +1105,6 @@ case "${step}" in
         "audio_capture_prebuilds:${AUDIO_PREBUILDS_RESULT}" \
         "macos_native_helpers:${MACOS_NATIVE_HELPERS_RESULT}" \
         "build_managed_runtime:${BUILD_MANAGED_RUNTIME_RESULT}" \
-        "build_release:${BUILD_RELEASE_RESULT}" \
-        "publish_renderer:${PUBLISH_RENDERER_RESULT}" \
         "publish:${PUBLISH_RESULT}"; do
         name="${job%%:*}"
         result="${job#*:}"

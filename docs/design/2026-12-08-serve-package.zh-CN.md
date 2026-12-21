@@ -6,8 +6,8 @@
 （`scripts/check-serve-boundary.mjs`）和它针对已搬模块的规则（#19509）；把参数解析器从
 `packages/cli/src/config/config.ts` 拆出（#19477）；建包并搬入第一个模块（#19498）；
 `runtime/` 的 9 个模块（#19537）；切断配置层对终端 UI 的引用（#19774）；块 T：配置层按先
-叶子的顺序整体搬进独立的包（#19822），默认值和文件字节由测试固定（#19932）。进行中：块 L，
-分批搬叶子模块；块 U。其余为提议。
+叶子的顺序整体搬进独立的包（#19822），默认值和文件字节由测试固定（#19932）；块 L：不依赖
+配置层的模块；块 U：建在配置层之上的模块。进行中：块 H。块 M（搬迁）在 #19476 里公告。
 
 ## 问题
 
@@ -136,6 +136,8 @@ settings：serve 的 `tsconfig.json` 照抄 CLI 的 settings 条目，serve 的�
 | H   | 角色分发收成 serve 导出的一个函数；版本和品牌、自更新由宿主提供；33 个前端文件移到 serve；serve 包里的测试宿主不 import `packages/cli` 就能启动 daemon。                                                                    | U    |
 | M   | 用脚本执行搬迁（`git mv`、import 和 mock 路径、写在其他文件里的路径）；先在分支上演练，再在公告的日子在 main 上运行。文档里的路径单独一个 PR。                                                                              | H    |
 
+块 M 只依赖块 H 的白名单条目；H 的角色分发、前端和测试宿主几项可以在搬迁之后做。
+
 ### 进行期间的规则
 
 - 搬走的模块在旧路径留一个 re-export，引用它的文件不用改。新代码引用新路径。旧路径上只有
@@ -197,7 +199,7 @@ settings：serve 的 `tsconfig.json` 照抄 CLI 的 settings 条目，serve 的�
 ## 风险
 
 - **和未合 PR 冲突。** 2026-12-08 有 83 个未合 PR 动了 serve。在搬迁之前，re-export 让
-  引用方不用改；搬迁当天用脚本生成，并提前七天公告。
+  引用方不用改；搬迁当天用脚本生成，并提前一天公告。
 - **悄悄失效的 mock。** serve 之外有 175 个测试文件、serve 之内有 52 个测试文件 mock 了
   serve 牵连范围里的模块。上面的规则和块 L 的试搬负责度量和控制它。
 - **不会让 CI 变红的失败。** 单测分片带 `--passWithNoTests`，4 个 workflow 按
@@ -240,8 +242,6 @@ settings：serve 的 `tsconfig.json` 照抄 CLI 的 settings 条目，serve 的�
 
 ## 待定问题
 
-- 搬迁日期：白名单接近清空时在 #19476 里定，提前七天公告。
-- 块 M 的负责人。
 - 当 `packages/cli` 之外的宿主运行 daemon 时，由哪个进程承载 Managed 引擎的 ACP 子进程。
   现在是正在运行 daemon 的那个 CLI，带 `--acp-execution-engine managed` 启动；本工作
   保持这一点。

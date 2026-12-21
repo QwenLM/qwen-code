@@ -39,8 +39,7 @@ prepare (checks Managed Agent gate on main for official non-dry-run releases)
   ├── quality_* -> quality
   ├── integration_none / integration_docker
   ├── audio_capture_prebuilds / macos_native_helpers
-  ├── build_release (ECS, optional) ──► publish_renderer (ECS, optional)
-  └── build_managed_runtime (ubuntu-latest, contents: read, timeout 45m)
+  ├── build_managed_runtime (ubuntu-latest, contents: read, timeout 45m)
         │  Builds same-source qwencode-sdk + server-local slim JAR
         │  Runs -Pcentral-release Javadoc/Checkstyle/SpotBugs +
         │  ManagedSurfaceCaptureTest + ManagedAgentPackagingIT + JarLauncher check
@@ -50,7 +49,7 @@ publish (ubuntu-latest, environment: production-release, concurrency per channel
   1. Restore/prepare release branch + push-release-branch (version & resume guard)
   2. Build bundle / standalone archives + verify-archives (BEFORE external writes)
   3. Download `managed-runtime` by exact `artifact_id` + verify local SHA-256 & JarLauncher
-  4. Export renderer OSS publish (hosted fallback)
+  4. Export renderer OSS publish (inline in publish; the renderer script verifies public bytes itself)
   5. OIDC -> publish-managed-runtime-oss (preflight --check-oss, upload missing, verify public HTTPS)
      [immediately scrubs all 9 Aliyun STS env vars from GITHUB_ENV & process env]
   6. Auto-label internal CI PRs + stage-github-release-draft (verifies no foreign draft
@@ -58,13 +57,12 @@ publish (ubuntu-latest, environment: production-release, concurrency per channel
      creates --draft with ALL assets: cli.js, standalone/*, SHA256SUMS, managed runtime
      .jar & .sha256; verifies exact asset name set, state, size, and SHA-256 digest via
      GitHub digest field or Asset API fallback; writes pinned manifest + manifest SHA-256)
-  7. Verify export renderer before npm (--verify-only)
-  8. Publish npm packages (npm publish --provenance + pnpm -r publish)
-  9. Re-pin .release-workflow + Create GitHub Release and Tag (re-verifies draft ownership,
+  7. Publish npm packages (npm publish --provenance + pnpm -r publish)
+  8. Re-pin .release-workflow + Create GitHub Release and Tag (re-verifies draft ownership,
      complete asset set, asset IDs, sizes, and digests against the pre-npm pinned manifest,
      then CI_BOT_PAT atomically sends PATCH draft=false)
- 10. verify-managed-runtime-channels (public HTTPS byte check on BOTH OSS & GitHub Releases)
- 11. Trigger ECS runner qwen update (latest only)
+  9. verify-managed-runtime-channels (public HTTPS byte check on BOTH OSS & GitHub Releases)
+ 10. Trigger ECS runner qwen update (latest only)
 ```
 
 ### 2. Fast vs. Slow Verification Separation

@@ -224,10 +224,10 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
     const verifyArchives = idx('Verify Standalone Archives');
     const downloadRuntime = idx('Download Managed runtime artifact');
     const verifyRuntime = idx('Verify Managed runtime artifact');
+    const rendererPublish = idx('Publish export renderer to Aliyun OSS');
     const ossAuth = idx('Authenticate to Aliyun via OIDC for Managed runtime');
     const ossUpload = idx('Publish Managed runtime to Aliyun OSS');
     const stageDraft = idx('Stage Draft GitHub Release');
-    const verifyRenderer = idx('Verify export renderer before npm');
     const npmPublish = idx('Publish npm packages');
     const ghPublish = idx('Create GitHub Release and Tag');
     const verifyChannels = idx(
@@ -238,11 +238,11 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
     expect(verifyArchives).toBeGreaterThan(-1);
     expect(downloadRuntime).toBeGreaterThan(verifyArchives);
     expect(verifyRuntime).toBe(downloadRuntime + 1);
-    expect(ossAuth).toBeGreaterThan(verifyRuntime);
+    expect(rendererPublish).toBeGreaterThan(verifyRuntime);
+    expect(ossAuth).toBeGreaterThan(rendererPublish);
     expect(ossUpload).toBe(ossAuth + 1);
     expect(stageDraft).toBeGreaterThan(ossUpload);
-    expect(verifyRenderer).toBeGreaterThan(stageDraft);
-    expect(npmPublish).toBe(verifyRenderer + 1);
+    expect(npmPublish).toBe(stageDraft + 1);
     expect(ghPublish).toBeGreaterThan(npmPublish);
     expect(verifyChannels).toBe(ghPublish + 1);
     expect(dispatchUpdate).toBe(verifyChannels + 1);

@@ -45,6 +45,7 @@
 65666 main-ci-failure-issue.yml
 18044 main-ci-failure-resolve.yml
 1343 mobile-shell.yml
+1558 nightly-platform-health.yml
 4716 pnpm-store.yml
 7060 pnpm-worktree-smoke.yml
 7299 pr-force-push-reminder.yml
@@ -68,7 +69,7 @@
 22345 release-sdk-python.yml
 34114 release-sdk.yml
 20642 release-vscode-companion.yml
-65159 release.yml
+54954 release.yml
 7017 renew-desktop-rpm-root.yml
 44285 repo-hygiene.yml
 1079 scorecard-monthly.yml

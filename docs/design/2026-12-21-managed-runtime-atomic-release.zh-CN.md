@@ -39,8 +39,7 @@ prepare（对正式非 dry-run 发布执行 main 上 Managed Agent gate 前置�
   ├── quality_* -> quality
   ├── integration_none / integration_docker
   ├── audio_capture_prebuilds / macos_native_helpers
-  ├── build_release（ECS，可选）──► publish_renderer（ECS，可选）
-  └── build_managed_runtime（ubuntu-latest，contents: read，timeout 45m）
+  ├── build_managed_runtime（ubuntu-latest，contents: read，timeout 45m）
         │  构建同源 qwencode-sdk 与 server-local 精简可执行 JAR
         │  执行 -Pcentral-release Javadoc/Checkstyle/SpotBugs +
         │  ManagedSurfaceCaptureTest + ManagedAgentPackagingIT + JarLauncher 校验
@@ -50,7 +49,7 @@ publish（ubuntu-latest，environment: production-release，按渠道并发串�
   1. 恢复/准备 release 分支 + push-release-branch（版本未发布与续跑守卫）
   2. 构建 bundle / 独立归档 + verify-archives（外写前完成校验）
   3. 按精确 `artifact_id` 下载 `managed-runtime` + 校验本地 SHA-256 与 JarLauncher
-  4. 导出渲染器 OSS 发布（hosted 回退路径）
+  4. 导出渲染器 OSS 发布（内联于 publish；渲染器脚本自行校验公网字节）
   5. OIDC -> publish-managed-runtime-oss（--check-oss 预检、仅传缺失文件、公网 HTTPS 校验）
      [立即从 GITHUB_ENV 与进程环境擦除全部 9 个 Aliyun STS 变量]
   6. 自动标注内部 CI PR + stage-github-release-draft（确认同 tag 下无非本工作流归属的草稿，
@@ -58,12 +57,11 @@ publish（ubuntu-latest，environment: production-release，按渠道并发串�
      cli.js、standalone/*、SHA256SUMS、managed runtime .jar 与 .sha256；校验完整资产名集合、
      状态、大小及 SHA-256 摘要（优先读取 GitHub digest 字段，缺失时流式下载核验），并落盘
      钉死 SHA-256 的资产清单）
-  7. npm 发布前再次校验导出渲染器（--verify-only）
-  8. Publish npm packages（npm publish --provenance + pnpm -r publish）
-  9. 重新钉死 .release-workflow + Create GitHub Release and Tag（复核草稿归属标记、完整资产集、
+  7. Publish npm packages（npm publish --provenance + pnpm -r publish）
+  8. 重新钉死 .release-workflow + Create GitHub Release and Tag（复核草稿归属标记、完整资产集、
      每个资产的 ID/大小/摘要与 npm 前钉死清单一致后，以 CI_BOT_PAT 原子执行 PATCH draft=false）
- 10. verify-managed-runtime-channels（对 OSS 与 GitHub Releases 双公网 HTTPS 通道做逐字节校验）
- 11. 触发 ECS runner qwen 更新（仅 latest）
+  9. verify-managed-runtime-channels（对 OSS 与 GitHub Releases 双公网 HTTPS 通道做逐字节校验）
+ 10. 触发 ECS runner qwen 更新（仅 latest）
 ```
 
 ### 2. 快慢验证分离

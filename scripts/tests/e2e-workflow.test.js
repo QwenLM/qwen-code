@@ -2235,6 +2235,7 @@ describe('e2e workflow', () => {
         "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}",
       );
       expect(macosJob().strategy.matrix.shard).toEqual(['1/2', '2/2']);
+      expect(yml.on.schedule).toEqual([{ cron: '23 18 * * *' }]);
     });
 
     it('keeps the macOS variant on macos-latest with the same shard plumbing', () => {
@@ -2259,30 +2260,23 @@ describe('e2e workflow', () => {
     // on the same file. The workspace heal only chowns $GITHUB_WORKSPACE;
     // the lock directory lives outside it, so the heal must reach it too.
     const steps = yml.jobs['e2e-test-linux'].steps;
-    const heal = steps.find(
-      (step) => step.name === 'Restore workspace ownership',
-    );
-
-    it('chowns the host-side docker lock directory back to the runner', () => {
-      expect(heal).toBeDefined();
-      expect(heal.run).toContain('[ -d "${HOME}/.cache/qwen-code-ci" ]');
-      // The whole fallback chain as one contiguous pin: each half alone
-      // contains the short pin, so dropping `-R` from the unprivileged
-      // attempt or dropping the `sudo -n` fallback leaves a substring pin
-      // green while the heal dies on the pool.
-      expect(heal.run).toContain(
-        'chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci"',
+    it('repairs the cache before tests and only prunes after a successful repair', () => {
+      const heal = steps.find((step) => step.id === 'ci_lock_cache');
+      const checkout = steps.find((step) => step.name === 'Checkout');
+      const run = steps.find((step) => step.name === 'Run E2E tests');
+      const prune = steps.find(
+        (step) => step.name === 'Prune dangling docker images',
       );
-    });
-
-    it('heals before any step opens the daemon lock', () => {
-      const names = steps.map((step) => step.name);
-      expect(names.indexOf('Restore workspace ownership')).toBeLessThan(
-        names.indexOf('Run E2E tests'),
+      expect(heal?.if).toBe(
+        "${{ runner.environment == 'self-hosted' && matrix.sandbox == 'sandbox:docker' }}",
       );
-      expect(names.indexOf('Restore workspace ownership')).toBeLessThan(
-        names.indexOf('Prune dangling docker images'),
+      expect(heal?.run).toBe(
+        'python3 .github/scripts/restore-ci-lock-cache.py e2e "${GITHUB_SHA}"',
       );
+      expect(checkout).toBeDefined();
+      expect(steps.indexOf(heal)).toBeGreaterThan(steps.indexOf(checkout));
+      expect(steps.indexOf(heal)).toBeLessThan(steps.indexOf(run));
+      expect(prune?.if).toContain("steps.ci_lock_cache.outcome == 'success'");
     });
   });
 
