@@ -514,6 +514,8 @@ describe('Session', () => {
           ['session:Prior'],
           mockConfig,
           expect.any(AbortSignal),
+          undefined,
+          expect.any(Function),
         );
         expect(
           mockChatRecordingService.recordMidTurnUserMessage,

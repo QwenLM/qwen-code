@@ -344,7 +344,6 @@ describe('TUI product evidence', () => {
     ['packages/mobile-shell/build.gradle.kts', []],
     ['packages/sdk-java/client/pom.xml', []],
     ['packages/sdk-python/pyproject.toml', []],
-    ['packages/zed-extension/extension.toml', []],
     ['packages/cua-driver/typescript/src/native-assets.ts', []],
     ['scripts/unrelated-maintenance.js', ['component']],
   ])(
