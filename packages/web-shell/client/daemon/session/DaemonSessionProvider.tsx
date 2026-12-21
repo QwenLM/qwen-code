@@ -1186,10 +1186,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   );
   const workspaceClientRef = useRef(workspace?.client);
   workspaceClientRef.current = workspace?.client;
-  const refreshWorkspaceCapabilitiesRef = useRef(
-    workspace?.refreshCapabilities,
-  );
-  refreshWorkspaceCapabilitiesRef.current = workspace?.refreshCapabilities;
+  const refreshCapabilitiesRef = useRef(workspace?.refreshCapabilities);
+  refreshCapabilitiesRef.current = workspace?.refreshCapabilities;
   const workspaceCapabilitiesRef = useRef(workspace?.capabilities);
   workspaceCapabilitiesRef.current = workspace?.capabilities;
   const workspaceGetCapabilitiesRef = useRef(workspace?.getCapabilities);
@@ -4433,17 +4431,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 !replayingEvents &&
                 isConfigOwner() &&
                 workspaceClientRef.current === activeSession.client &&
-                isDaemonEventType(
-                  event,
-                  WORKSPACE_REGISTRATION_CHANGED_EVENT,
-                ) &&
+                isDaemonEventType(event, event.type) &&
                 event.data.sessionId === activeSession.sessionId &&
                 event.originatorClientId === activeSession.clientId &&
                 (!currentPromptId || currentPromptId === event.promptId) &&
                 // The SDK advances this cursor after yielding each event.
                 event.id > (activeSession.lastEventId ?? 0)
               ) {
-                void refreshWorkspaceCapabilitiesRef
+                void refreshCapabilitiesRef
                   .current?.()
                   .catch((error: unknown) => {
                     console.warn(
