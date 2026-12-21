@@ -175,6 +175,36 @@ describe('ManagedSessionsPage model health wiring', () => {
     );
   });
 
+  it('prefers the session workspace over the page workspace for model health queries', async () => {
+    const query = vi.fn().mockResolvedValue(SAMPLE_SNAPSHOT);
+    const provider = createProvider(query);
+    provider.getSession = vi.fn().mockResolvedValue({
+      sessionId: 's1',
+      phase: 'completed',
+      modelId: 'qwen3-coder-plus',
+      capabilities: { canSend: true, canCancel: false, workspaceTurns: true },
+      workspace: { workspaceId: 'ws-session', cwdRelative: '.' },
+    });
+
+    await renderPage(true, provider, { workspaceId: 'ws-bound' });
+    await act(async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+    const initialProps = capturedEditorProps.at(-1);
+    expect(initialProps?.onRefreshModelHealth).toBeTypeOf('function');
+
+    await act(async () => {
+      await initialProps?.onRefreshModelHealth?.();
+    });
+
+    expect(provider.getSession).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith(
+      { workspaceId: 'ws-session' },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
   it('forwards modelHealthById and onRefreshModelHealth through WorkspaceBindingCreator for new sessions', async () => {
     const query = vi.fn().mockResolvedValue(SAMPLE_SNAPSHOT);
     const provider: ManagedAgentProvider = {
