@@ -12,6 +12,10 @@ import type {
   SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  fetchRemoteWebUrl,
+  parsePullRequestViewUrlParts,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { readSessionPrsDetailed } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
   readSessionTitleSidecarAsync,
@@ -503,6 +507,160 @@ function getStrictTrustedRuntime(
     return undefined;
   }
   return runtime;
+}
+
+export async function inspectInboxPrRuntime(
+  registry: WorkspaceRegistry,
+  workspaceIds: readonly string[],
+  workspaceId: string,
+  pr: Pick<SessionPrInfo, 'url' | 'number'>,
+  boundId?: string,
+  collect = collectActivePrWatches,
+) {
+  const parsed = parsePullRequestViewUrlParts(pr.url);
+  if (
+    !workspaceId ||
+    !workspaceIds.includes(workspaceId) ||
+    parsed?.number !== pr.number ||
+    !parsed
+  )
+    return;
+  const runtime = getStrictTrustedRuntime(registry, workspaceId);
+  if (
+    !runtime ||
+    isInternalWorkspaceRuntime(runtime) ||
+    !runtime.sessionRuntimeBaseDir ||
+    runtime.routeFileSystemFactory.sshWorkspace ||
+    runtime.env.envFileReadFailed ||
+    (runtime.env.mode === 'runtime-overlay' && !runtime.env.effectiveEnv)
+  )
+    return;
+  const generation = captureRuntimeGenerationAssertion(registry, runtime);
+  const assertCurrent = () => {
+    generation?.();
+    runtime.generationGuard?.assertOpen();
+    if (
+      !workspaceIds.includes(workspaceId) ||
+      getStrictTrustedRuntime(registry, workspaceId) !== runtime
+    )
+      throw new Error('Stale Inbox workspace');
+  };
+  assertCurrent();
+  const remote = await fetchRemoteWebUrl(
+    runtime.workspaceCwd,
+    runtime.env.effectiveEnv,
+  );
+  const key = prWatchKey(parsed.canonicalUrl, pr.number);
+  if (
+    !key ||
+    !remote ||
+    prWatchKey(remote, pr.number) !== key ||
+    new URL(remote).port !== new URL(pr.url).port
+  )
+    return;
+  assertCurrent();
+  const watches = await runWithWorkspaceRuntimeStorage(runtime, () =>
+    collect(runtime.workspaceCwd),
+  );
+  if (!watches) return;
+  for (const keys of watches.values()) if (keys.has(key)) return;
+  assertCurrent();
+  const bindings = new Map<string, SessionPrInfo[]>();
+  const add = (id: string, prs: readonly SessionPrInfo[]) => {
+    if (!SAFE_SESSION_ID.test(id)) throw new Error('Invalid Inbox session');
+    const list = bindings.get(id) ?? [];
+    list.push(...prs);
+    bindings.set(id, list);
+  };
+  await runWithWorkspaceRuntimeStorage(runtime, async () => {
+    const service = createWorkspaceRuntimeSessionService(runtime);
+    for (const id of service.listSessionIdsWithPrSidecar('active')) {
+      assertCurrent();
+      const path = service.getPrSessionPathForArchiveState(id, 'active');
+      if (!(await lstat(path)).isFile()) throw new Error('Unsafe PR sidecar');
+      const result = await readSessionPrsDetailed(path);
+      if (result.status !== 'ok' || result.droppedSnapshots?.length)
+        throw new Error('Unknown PR bindings');
+      if (
+        id !== boundId &&
+        !result.prs.some((p) => prWatchKey(p.url, p.number) === key)
+      )
+        continue;
+      if (
+        !(await isActiveRegularDiskSession(runtime, id)) ||
+        (await service.readSessionHeadOwnership(id, 'active')) !== true
+      )
+        throw new Error('Unknown PR owner');
+      add(id, result.prs);
+    }
+    if (boundId && !bindings.has(boundId)) {
+      if (
+        !(await isActiveRegularDiskSession(runtime, boundId)) ||
+        (await service.readSessionHeadOwnership(boundId, 'active')) !== true
+      )
+        throw new Error('Missing Inbox binding evidence');
+      add(boundId, []);
+    }
+  });
+  assertCurrent();
+  const live = new Map<string, BridgeSessionSummary>();
+  for (const row of runtime.bridge.listWorkspaceSessions(
+    runtime.workspaceCwd,
+  )) {
+    if (row.workspaceCwd !== runtime.workspaceCwd || live.has(row.sessionId))
+      return;
+    live.set(row.sessionId, row);
+    if (!row.isArchived) add(row.sessionId, row.prs ?? []);
+  }
+  const developers = new Set<string>();
+  const reviewers = new Set<string>();
+  for (const [id, prs] of bindings) {
+    for (const p of prs) {
+      if (prWatchKey(p.url, p.number) !== key) continue;
+      if (
+        parsePullRequestViewUrlParts(p.url)?.number !== p.number ||
+        new URL(p.url).port !== new URL(pr.url).port
+      )
+        return;
+      if (p.source === 'review' || p.role === 'review' || p.role === 'verify')
+        reviewers.add(id);
+      else if (p.source === 'create' || p.source === 'worktree')
+        developers.add(id);
+      else return;
+    }
+  }
+  if (developers.size > 1) return;
+  const [developer] = developers;
+  const status = (id: string) => {
+    if (!SAFE_SESSION_ID.test(id) || reviewers.has(id) || watches.get(id)?.size)
+      return;
+    const owner = registry.resolveLiveSessionOwner(id);
+    const row = live.get(id);
+    if (!row) {
+      if (
+        owner.kind === 'not_found' &&
+        !runtime.bridge.hasSessionOrPendingRegistration(id) &&
+        bindings.has(id)
+      )
+        return 'cold';
+      return;
+    }
+    if (
+      owner.kind !== 'found' ||
+      owner.runtime !== runtime ||
+      !isSessionSummaryIdle(row) ||
+      row.activeWorkState !== 'idle' ||
+      row.pendingInteractions?.length ||
+      row.needsContinuation ||
+      row.retryStatus ||
+      row.scheduledTaskPending ||
+      row.worktree?.worktreeRemoved
+    )
+      return;
+    return 'idle';
+  };
+  if (developer && !status(developer)) return;
+  return { runtime, assertCurrent, developer, status, bindings };
 }
 
 function findLiveWorkspaceSession(
