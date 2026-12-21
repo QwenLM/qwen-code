@@ -145,6 +145,53 @@ describe('release artifact handoff', () => {
       expectedPublish: true,
     },
     {
+      name: 'failed managed runtime build',
+      managedRuntime: 'failure',
+      expectedBuild: true,
+      expectedPublish: false,
+    },
+    {
+      name: 'skip tests cannot bypass managed runtime build failure',
+      managedRuntime: 'failure',
+      skip: 'true',
+      expectedBuild: true,
+      expectedPublish: false,
+    },
+    {
+      name: 'skipped managed runtime build',
+      managedRuntime: 'skipped',
+      expectedBuild: true,
+      expectedPublish: false,
+    },
+    {
+      name: 'managed runtime present without artifact id',
+      managedRuntimeArtifactId: '',
+      expectedBuild: true,
+      expectedPublish: false,
+    },
+    {
+      name: 'managed runtime present without sha256 output',
+      managedRuntimeSha256: '',
+      expectedBuild: true,
+      expectedPublish: false,
+    },
+    {
+      name: 'managed runtime missing has_runtime output',
+      hasManagedRuntime: '',
+      managedRuntimeArtifactId: '',
+      managedRuntimeSha256: '',
+      expectedBuild: true,
+      expectedPublish: false,
+    },
+    {
+      name: 'legacy ref without managed runtime',
+      hasManagedRuntime: 'false',
+      managedRuntimeArtifactId: '',
+      managedRuntimeSha256: '',
+      expectedBuild: true,
+      expectedPublish: true,
+    },
+    {
       name: 'unexpectedly skipped handoff',
       build: 'skipped',
       expectedBuild: true,
@@ -161,6 +208,23 @@ describe('release artifact handoff', () => {
       integration_docker: { result: 'success' },
       audio_capture_prebuilds: { result: scenario.audio ?? 'success' },
       macos_native_helpers: { result: scenario.macosHelpers ?? 'success' },
+      build_managed_runtime: {
+        result: scenario.managedRuntime ?? 'success',
+        outputs: {
+          has_runtime:
+            scenario.hasManagedRuntime !== undefined
+              ? scenario.hasManagedRuntime
+              : 'true',
+          artifact_id:
+            scenario.managedRuntimeArtifactId !== undefined
+              ? scenario.managedRuntimeArtifactId
+              : '789',
+          asset_sha256:
+            scenario.managedRuntimeSha256 !== undefined
+              ? scenario.managedRuntimeSha256
+              : 'a'.repeat(64),
+        },
+      },
       build_release: {
         result: scenario.build ?? 'success',
         outputs: {
@@ -191,6 +255,11 @@ describe('export renderer handoff gate', () => {
     { name: 'dry run', dryRun: 'true', expected: false },
     { name: 'legacy ref without a renderer', rendererId: '', expected: false },
     { name: 'skipped build', build: 'skipped', expected: false },
+    {
+      name: 'failed managed runtime build',
+      managedRuntime: 'failure',
+      expected: false,
+    },
     { name: 'failed tests', quality: 'failure', expected: false },
     {
       name: 'failed no-sandbox integration',
@@ -217,6 +286,9 @@ describe('export renderer handoff gate', () => {
       build_release: {
         result: scenario.build ?? 'success',
         outputs: { renderer_id: scenario.rendererId ?? '456' },
+      },
+      build_managed_runtime: {
+        result: scenario.managedRuntime ?? 'success',
       },
       quality: { result: scenario.quality ?? 'success' },
       integration_none: { result: scenario.integrationNone ?? 'success' },

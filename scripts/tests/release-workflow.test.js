@@ -649,7 +649,7 @@ describe('release workflow', () => {
         // The tarball gate rides this checkout too: run from the selected
         // ref's own `scripts/`, it is missing on any ref that predates it.
         'sparse-checkout':
-          '/.github/scripts\n/.github/workflows/audio-capture-prebuilds.yml\n/scripts/assert-release-version.mjs\n/scripts/check-release-tarball-exec-bits.mjs\n/scripts/macos-native-helpers.mjs\n/scripts/publish-export-renderer-oss.js\n/scripts/release-script-utils.js\n/scripts/upload-aliyun-oss-assets.js\n/scripts/release-packages.mjs\n/scripts/workspaces.js\n/package.json\n/packages/*/package.json\n/packages/channels/*/package.json\n/integrations/*/package.json',
+          '/.github/scripts\n/.github/workflows/audio-capture-prebuilds.yml\n/scripts/assert-release-version.mjs\n/scripts/check-release-tarball-exec-bits.mjs\n/scripts/macos-native-helpers.mjs\n/scripts/managed-runtime-release.js\n/scripts/publish-export-renderer-oss.js\n/scripts/release-script-utils.js\n/scripts/upload-aliyun-oss-assets.js\n/scripts/release-packages.mjs\n/scripts/workspaces.js\n/package.json\n/packages/*/package.json\n/packages/channels/*/package.json\n/integrations/*/package.json',
         'sparse-checkout-cone-mode': false,
         path: '.release-workflow',
       });
@@ -820,7 +820,10 @@ describe('release workflow', () => {
     // The isolated renderer job adds artifact routing and OIDC orchestration.
     // Splitting workspace_tests by heavy package group adds matrix entries;
     // routing and discovery stay in run-release-workspace-tests.sh.
-    expect(workflow.split('\n').length).toBeLessThan(1300);
+    // Atomic Managed runtime release adds the parallel build_managed_runtime
+    // job and Draft-then-Publish / dual-channel wiring; build and verification
+    // logic remain in run-release-step.sh.
+    expect(workflow.split('\n').length).toBeLessThan(1500);
     for (const [jobId, job] of Object.entries(releaseYaml.jobs)) {
       for (const step of job.steps ?? []) {
         if (step.name === 'Restore workspace ownership' || !step.run) continue;

@@ -63,6 +63,157 @@ BODY
   rm -f "${body_file}"
 }
 
+compute_sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+compute_sha256_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{print $1}'
+  else
+    shasum -a 256 | awk '{print $1}'
+  fi
+}
+
+setup_pinned_ossutil() {
+  local tmp_dir="$1"
+  local ossutil_config="$2"
+
+  if [[ -z "${ALIBABA_CLOUD_ACCESS_KEY_ID:-}" || -z "${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}" || -z "${ALIBABA_CLOUD_SECURITY_TOKEN:-}" ]]; then
+    echo "::error::Missing Aliyun STS credentials from OIDC authentication. Set ALIYUN_OIDC_PROVIDER_ARN and ALIYUN_OSS_ROLE_ARN in the production-release environment variables."
+    exit 1
+  fi
+
+  local sts_key_id="${ALIBABA_CLOUD_ACCESS_KEY_ID}"
+  local sts_key_secret="${ALIBABA_CLOUD_ACCESS_KEY_SECRET}"
+  local sts_security_token="${ALIBABA_CLOUD_SECURITY_TOKEN}"
+
+  # The pinned action exports all three aliases job-wide. Scrub them from
+  # GITHUB_ENV and the exported environment before spawning curl/unzip/node so
+  # neither download tools nor later steps ever inherit Aliyun STS credentials.
+  local -a sts_env=(
+    ALIBABA_CLOUD_ACCESS_KEY_ID ALIBABA_CLOUD_ACCESS_KEY_SECRET ALIBABA_CLOUD_SECURITY_TOKEN
+    ALICLOUD_ACCESS_KEY ALICLOUD_SECRET_KEY ALICLOUD_SECURITY_TOKEN
+    ALIBABACLOUD_ACCESS_KEY_ID ALIBABACLOUD_ACCESS_KEY_SECRET ALIBABACLOUD_SECURITY_TOKEN
+  )
+  printf '%s=\n' "${sts_env[@]}" >> "${GITHUB_ENV:?}"
+  unset "${sts_env[@]}"
+
+  local ossutil_url="${OSSUTIL_URL:-https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip}"
+  local ossutil_sha256="${OSSUTIL_SHA256:-dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343}"
+
+  # This hands ossutil the STS token, and the self-hosted pool keeps $HOME and
+  # PATH between jobs, so run only the pinned, checksum-verified download from
+  # this job's temp dir — never an ambient binary, and install nothing global.
+  curl -fsSL --connect-timeout 15 --max-time 300 "${ossutil_url}" -o "${tmp_dir}/ossutil.zip"
+  local actual_sha256
+  actual_sha256="$(compute_sha256_file "${tmp_dir}/ossutil.zip")"
+  if [[ "${actual_sha256}" != "${ossutil_sha256}" ]]; then
+    echo "::error::ossutil archive SHA-256 mismatch: expected ${ossutil_sha256}, got ${actual_sha256}"
+    exit 1
+  fi
+  unzip -q "${tmp_dir}/ossutil.zip" -d "${tmp_dir}/unzipped"
+  local ossutil_path
+  ossutil_path="$(find "${tmp_dir}/unzipped" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
+  if [[ -z "${ossutil_path}" ]]; then
+    echo "::error::ossutil binary not found in downloaded archive"
+    exit 1
+  fi
+  local ossutil_bin="${tmp_dir}/bin/ossutil"
+  mkdir -p "${tmp_dir}/bin"
+  install -m 0755 "${ossutil_path}" "${ossutil_bin}"
+  export PATH="${tmp_dir}/bin:${PATH}" # the publisher spawns `ossutil` by name
+
+  (
+    umask 077
+    "${ossutil_bin}" config \
+      -e 'https://oss-cn-hangzhou.aliyuncs.com' \
+      -i "${sts_key_id}" \
+      -k "${sts_key_secret}" \
+      -t "${sts_security_token}" \
+      -L EN \
+      -c "${ossutil_config}"
+  )
+}
+
+verify_draft_release_assets() {
+  local release_json="$1"
+  local has_runtime="$2"
+  local runtime_dir="$3"
+  local release_version="$4"
+  local verify_bytes="$5"
+
+  if [[ "${has_runtime}" != "true" ]]; then
+    return 0
+  fi
+
+  local base_name="qwen-managed-agent-server-${release_version}.jar"
+  local asset local_file expected_size matches asset_state actual_size asset_id expected_sha actual_sha
+  for asset in "${base_name}" "${base_name}.sha256"; do
+    local_file="${runtime_dir}/${asset}"
+    if [[ ! -f "${local_file}" ]]; then
+      echo "::error::Local Managed runtime asset missing: ${local_file}"
+      exit 1
+    fi
+    expected_size="$(wc -c < "${local_file}" | tr -d '[:space:]')"
+    matches="$(jq -c --arg name "${asset}" '[(.assets // [])[] | select(.name == $name)]' <<< "${release_json}")"
+    if [[ "$(jq -r 'length' <<< "${matches}")" != "1" ]]; then
+      echo "::error::Draft release ${RELEASE_TAG} is missing unique asset ${asset}."
+      exit 1
+    fi
+    asset_state="$(jq -r '.[0].state // ""' <<< "${matches}")"
+    actual_size="$(jq -r '.[0].size // ""' <<< "${matches}")"
+    asset_id="$(jq -r '.[0].id // ""' <<< "${matches}")"
+    if [[ "${asset_state}" != "uploaded" ]]; then
+      echo "::error::Draft release asset ${asset} has state '${asset_state}', expected 'uploaded'."
+      exit 1
+    fi
+    if [[ "${actual_size}" != "${expected_size}" ]]; then
+      echo "::error::Draft release asset ${asset} size mismatch: expected ${expected_size}, got ${actual_size}."
+      exit 1
+    fi
+    if [[ "${verify_bytes}" == "true" ]]; then
+      if [[ -z "${asset_id}" ]]; then
+        echo "::error::Draft release asset ${asset} is missing an asset id."
+        exit 1
+      fi
+      expected_sha="$(compute_sha256_file "${local_file}")"
+      actual_sha="$(gh api -H 'Accept: application/octet-stream' "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" | compute_sha256_stdin)"
+      if [[ "${actual_sha}" != "${expected_sha}" ]]; then
+        echo "::error::Draft release asset ${asset} SHA-256 mismatch: expected ${expected_sha}, got ${actual_sha}."
+        exit 1
+      fi
+      echo "Verified draft GitHub Release asset ${asset} (${expected_size} bytes, sha256=${expected_sha})."
+    fi
+  done
+}
+
+query_managed_agent_gate_runs() {
+  local api_path="$1"
+  local retry_delay="${GATE_API_RETRY_SECONDS:-5}"
+  local response=""
+  local attempt
+  for attempt in 1 2 3; do
+    if response="$(gh api "${api_path}")" \
+      && jq -e 'type == "object" and (.workflow_runs | type == "array")' <<< "${response}" >/dev/null 2>&1; then
+      printf '%s\n' "${response}"
+      return 0
+    fi
+    if [[ "${attempt}" -lt 3 ]]; then
+      echo "::warning::Failed to query ${api_path} (attempt ${attempt} of 3); retrying in ${retry_delay}s..." >&2
+      if [[ "${retry_delay}" != "0" ]]; then
+        sleep "${retry_delay}"
+      fi
+    fi
+  done
+  echo "::error::Could not verify Managed Agent gate status via ${api_path} after 3 attempts." >&2
+  return 1
+}
+
 case "${step}" in
   set-flags)
     release_is_nightly="false"
@@ -476,11 +627,25 @@ case "${step}" in
       node .release-workflow/.github/scripts/classify-release-notes.mjs
     ;;
 
-  create-github-release)
+  stage-github-release-draft)
     if gh release view "${RELEASE_TAG}" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx 'false'; then
-      echo "::notice::Release ${RELEASE_TAG} already published; skipping creation."
+      echo "::notice::Release ${RELEASE_TAG} already published; skipping draft staging."
+      echo "draft_release_id=" >> "${GITHUB_OUTPUT:?}"
       exit 0
     fi
+
+    # Clean up stale drafts from aborted attempts so only verified assets from
+    # this run are attached before publishing. Never delete a published release.
+    stale_draft_ids="$(
+      gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+      | jq -r --arg tag "${RELEASE_TAG}" '.[] | select(.draft == true and .tag_name == $tag) | .id'
+    )"
+    while IFS= read -r stale_id; do
+      [[ -n "${stale_id}" ]] || continue
+      echo "::notice::Deleting stale draft release ${stale_id} for ${RELEASE_TAG} before re-staging."
+      gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${stale_id}"
+    done <<< "${stale_draft_ids}"
+
     prerelease_flag=""
     if [[ "${IS_NIGHTLY}" == "true" || "${IS_PREVIEW}" == "true" ]]; then
       prerelease_flag="--prerelease"
@@ -509,14 +674,112 @@ case "${step}" in
       --repo "${GITHUB_REPOSITORY}" \
       --server-url "${GITHUB_SERVER_URL}"
 
+    release_assets=(
+      dist/cli.js
+      dist/standalone/qwen-code-*
+      dist/standalone/SHA256SUMS
+    )
+    if [[ "${HAS_MANAGED_RUNTIME:-false}" == "true" ]]; then
+      runtime_base="qwen-managed-agent-server-${RELEASE_VERSION}.jar"
+      release_assets+=(
+        "${MANAGED_RUNTIME_DIR:?}/${runtime_base}"
+        "${MANAGED_RUNTIME_DIR:?}/${runtime_base}.sha256"
+      )
+    fi
+
+    # shellcheck disable=SC2086 # prerelease_flag is empty or the single --prerelease flag
     gh release create "${RELEASE_TAG}" \
-      dist/cli.js \
-      dist/standalone/qwen-code-* \
-      dist/standalone/SHA256SUMS \
+      "${release_assets[@]}" \
+      --draft \
       --target "${RELEASE_BRANCH}" \
       --title "Release ${RELEASE_TAG}" \
       --notes-file "${notes_file}" \
       ${prerelease_flag}
+
+    staged_drafts="$(
+      gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+      | jq -c --arg tag "${RELEASE_TAG}" '[.[] | select(.draft == true and .tag_name == $tag)]'
+    )"
+    if [[ "$(jq -r 'length' <<< "${staged_drafts}")" != "1" ]]; then
+      echo "::error::Expected exactly one draft GitHub Release for ${RELEASE_TAG} after staging."
+      exit 1
+    fi
+    staged_draft="$(jq -c '.[0]' <<< "${staged_drafts}")"
+    draft_release_id="$(jq -r '.id // ""' <<< "${staged_draft}")"
+    if [[ ! "${draft_release_id}" =~ ^[0-9]+$ ]]; then
+      echo "::error::Staged draft release for ${RELEASE_TAG} has invalid id '${draft_release_id}'."
+      exit 1
+    fi
+    if ! jq -e --arg branch "${RELEASE_BRANCH:?}" '.target_commitish == $branch' <<< "${staged_draft}" >/dev/null; then
+      echo "::error::Staged draft release ${draft_release_id} for ${RELEASE_TAG} targets unexpected commitish."
+      exit 1
+    fi
+
+    verify_draft_release_assets \
+      "${staged_draft}" \
+      "${HAS_MANAGED_RUNTIME:-false}" \
+      "${MANAGED_RUNTIME_DIR:-}" \
+      "${RELEASE_VERSION:-}" \
+      "true"
+
+    echo "draft_release_id=${draft_release_id}" >> "${GITHUB_OUTPUT:?}"
+    ;;
+
+  create-github-release)
+    if gh release view "${RELEASE_TAG}" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx 'false'; then
+      echo "::notice::Release ${RELEASE_TAG} already published; skipping creation."
+      exit 0
+    fi
+    if [[ ! "${DRAFT_RELEASE_ID:-}" =~ ^[0-9]+$ ]]; then
+      echo "::error::Missing or invalid DRAFT_RELEASE_ID for ${RELEASE_TAG}; stage-github-release-draft must succeed before publishing."
+      exit 1
+    fi
+    draft_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${DRAFT_RELEASE_ID}")"
+    if ! jq -e --arg tag "${RELEASE_TAG}" --arg branch "${RELEASE_BRANCH:?}" \
+      '.draft == true and .tag_name == $tag and .target_commitish == $branch' <<< "${draft_json}" >/dev/null; then
+      echo "::error::Release ${DRAFT_RELEASE_ID} is not a matching draft for ${RELEASE_TAG} (${RELEASE_BRANCH}); refusing to publish."
+      exit 1
+    fi
+    verify_draft_release_assets \
+      "${draft_json}" \
+      "${HAS_MANAGED_RUNTIME:-false}" \
+      "${MANAGED_RUNTIME_DIR:-}" \
+      "${RELEASE_VERSION:-}" \
+      "false"
+
+    published_url="$(
+      gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${DRAFT_RELEASE_ID}" \
+        -F draft=false \
+        --jq '.html_url // ""'
+    )"
+    echo "Published GitHub Release ${RELEASE_TAG}: ${published_url}"
+    ;;
+
+  verify-managed-runtime-channels)
+    scripts_dir="$(dirname "$0")/../../scripts"
+    bucket="${ALIYUN_OSS_BUCKET:-qwen-code-assets}"
+    oss_public_base="https://${bucket}.oss-cn-hangzhou.aliyuncs.com"
+    github_public_base="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/releases/download"
+    wait_seconds="${VERIFY_WAIT_SECONDS:-180}"
+    runtime_base="qwen-managed-agent-server-${RELEASE_VERSION}.jar"
+
+    for asset in "${runtime_base}" "${runtime_base}.sha256"; do
+      local_file="${MANAGED_RUNTIME_DIR:?}/${asset}"
+      if [[ ! -f "${local_file}" ]]; then
+        echo "::error::Local Managed runtime asset missing for channel verification: ${local_file}"
+        exit 1
+      fi
+      node "${scripts_dir}/managed-runtime-release.js" \
+        --check-url "${github_public_base}/${RELEASE_TAG}/${asset}" \
+        --file "${local_file}" \
+        --wait-seconds "${wait_seconds}"
+      if [[ "${VERIFY_OSS_CHANNEL:-false}" == "true" ]]; then
+        node "${scripts_dir}/managed-runtime-release.js" \
+          --check-url "${oss_public_base}/releases/qwen-code/${RELEASE_TAG}/${asset}" \
+          --file "${local_file}" \
+          --wait-seconds "${wait_seconds}"
+      fi
+    done
     ;;
 
   dispatch-update)
@@ -538,6 +801,7 @@ case "${step}" in
         "integration_docker:${INTEGRATION_DOCKER_RESULT}" \
         "audio_capture_prebuilds:${AUDIO_PREBUILDS_RESULT}" \
         "macos_native_helpers:${MACOS_NATIVE_HELPERS_RESULT}" \
+        "build_managed_runtime:${BUILD_MANAGED_RUNTIME_RESULT}" \
         "build_release:${BUILD_RELEASE_RESULT}" \
         "publish_renderer:${PUBLISH_RENDERER_RESULT}" \
         "publish:${PUBLISH_RESULT}"; do
@@ -780,55 +1044,268 @@ BODY
     ;;
 
   publish-export-renderer)
-    if [[ -z "${ALIBABA_CLOUD_ACCESS_KEY_ID:-}" || -z "${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}" || -z "${ALIBABA_CLOUD_SECURITY_TOKEN:-}" ]]; then
-      echo "::error::Missing Aliyun STS credentials from OIDC authentication. Set ALIYUN_OIDC_PROVIDER_ARN and ALIYUN_OSS_ROLE_ARN in the production-release environment variables."
-      exit 1
-    fi
-    ossutil_url="${OSSUTIL_URL:-https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip}"
-    ossutil_sha256="${OSSUTIL_SHA256:-dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343}"
-
     tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ossutil-export-renderer.XXXXXX")"
     ossutil_config="${tmp_dir}/.ossutilconfig"
     trap 'rm -rf -- "${tmp_dir}"' EXIT
 
-    # This hands ossutil the STS token, and the self-hosted pool keeps $HOME and
-    # PATH between jobs, so run only the pinned, checksum-verified download from
-    # this job's temp dir — never an ambient binary, and install nothing global.
-    curl -fsSL --connect-timeout 15 --max-time 300 "${ossutil_url}" -o "${tmp_dir}/ossutil.zip"
-    echo "${ossutil_sha256}  ${tmp_dir}/ossutil.zip" | sha256sum -c -
-    unzip -q "${tmp_dir}/ossutil.zip" -d "${tmp_dir}/unzipped"
-    ossutil_path="$(find "${tmp_dir}/unzipped" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
-    if [[ -z "${ossutil_path}" ]]; then
-      echo "::error::ossutil binary not found in downloaded archive"
-      exit 1
-    fi
-    ossutil_bin="${tmp_dir}/bin/ossutil"
-    mkdir -p "${tmp_dir}/bin"
-    install -m 0755 "${ossutil_path}" "${ossutil_bin}"
-    export PATH="${tmp_dir}/bin:${PATH}" # the publisher spawns `ossutil` by name
-
-    umask 077
-    "${ossutil_bin}" config \
-      -e 'https://oss-cn-hangzhou.aliyuncs.com' \
-      -i "${ALIBABA_CLOUD_ACCESS_KEY_ID}" \
-      -k "${ALIBABA_CLOUD_ACCESS_KEY_SECRET}" \
-      -t "${ALIBABA_CLOUD_SECURITY_TOKEN}" \
-      -L EN \
-      -c "${ossutil_config}"
-
-    # The pinned action exports all three aliases job-wide. Only this step
-    # needs them; later package publication must not inherit Aliyun credentials.
-    sts_env=(
-      ALIBABA_CLOUD_ACCESS_KEY_ID ALIBABA_CLOUD_ACCESS_KEY_SECRET ALIBABA_CLOUD_SECURITY_TOKEN
-      ALICLOUD_ACCESS_KEY ALICLOUD_SECRET_KEY ALICLOUD_SECURITY_TOKEN
-      ALIBABACLOUD_ACCESS_KEY_ID ALIBABACLOUD_ACCESS_KEY_SECRET ALIBABACLOUD_SECURITY_TOKEN
-    )
-    printf '%s=\n' "${sts_env[@]}" >> "${GITHUB_ENV:?}"
-    unset "${sts_env[@]}"
+    setup_pinned_ossutil "${tmp_dir}" "${ossutil_config}"
 
     node "$(dirname "$0")/../../scripts/publish-export-renderer-oss.js" \
       --bucket 'qwen-code-assets' \
       --config "${ossutil_config}"
+    ;;
+
+  check-managed-agent-gate)
+    if [[ "${IS_DRY_RUN:-false}" == "true" ]]; then
+      echo "::notice::Dry run enabled; skipping Managed Agent gate pre-check."
+      exit 0
+    fi
+    if [[ "${FORCE_SKIP_TESTS:-false}" == "true" ]]; then
+      echo "::warning::Skipping Managed Agent gate pre-check because force_skip_tests=true; build_managed_runtime still runs packaging and surface verification."
+      exit 0
+    fi
+
+    release_sha="${RELEASE_SHA:?RELEASE_SHA is required}"
+    release_ref="${RELEASE_REF:-main}"
+    is_main_ref="false"
+    if [[ "${release_ref}" == "main" || "${release_ref}" == "refs/heads/main" ]]; then
+      is_main_ref="true"
+    fi
+
+    sha_runs_json="$(query_managed_agent_gate_runs "repos/${GITHUB_REPOSITORY}/actions/workflows/managed-agent-gate.yml/runs?head_sha=${release_sha}&per_page=20")"
+    selected_run="$(
+      jq -c '
+        (.workflow_runs // []) as $runs
+        | ([ $runs[] | select(.event == "push" and .head_branch == "main") ] | sort_by(.created_at) | reverse | .[0])
+          // ($runs | sort_by(.created_at) | reverse | .[0])
+          // empty
+      ' <<< "${sha_runs_json}"
+    )"
+
+    if [[ -n "${selected_run}" ]]; then
+      run_id="$(jq -r '.id' <<< "${selected_run}")"
+      run_status="$(jq -r '.status // "unknown"' <<< "${selected_run}")"
+      run_conclusion="$(jq -r '.conclusion // "null"' <<< "${selected_run}")"
+      run_url="$(jq -r '.html_url // ""' <<< "${selected_run}")"
+      if [[ "${run_status}" == "completed" && "${run_conclusion}" == "success" ]]; then
+        echo "Managed Agent gate passed for ${release_sha} (run ${run_id}: ${run_url})."
+        exit 0
+      fi
+      echo "::error::Managed Agent gate is not green for ${release_sha} (run ${run_id}: status=${run_status}, conclusion=${run_conclusion}, url=${run_url}). Wait for it to pass or fix main before cutting a release (or pass force_skip_tests=true for an emergency override)."
+      exit 1
+    fi
+
+    if [[ "${is_main_ref}" != "true" ]]; then
+      echo "::notice::No managed-agent-gate.yml run found for non-main ref '${release_ref}' (${release_sha}); build_managed_runtime will verify packaging and surface parity on this commit."
+      exit 0
+    fi
+
+    commit_message="$(git log -1 --pretty=%B "${release_sha}" 2>/dev/null || true)"
+    if grep -Eiq '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' <<< "${commit_message}"; then
+      main_runs_json="$(query_managed_agent_gate_runs "repos/${GITHUB_REPOSITORY}/actions/workflows/managed-agent-gate.yml/runs?branch=main&event=push&per_page=10")"
+      latest_main_run="$(
+        jq -c '(.workflow_runs // []) | sort_by(.created_at) | reverse | .[0] // empty' <<< "${main_runs_json}"
+      )"
+      if [[ -z "${latest_main_run}" ]]; then
+        echo "::error::Commit ${release_sha} carries a skip-CI directive, but no push run of managed-agent-gate.yml was found on main."
+        exit 1
+      fi
+      run_id="$(jq -r '.id' <<< "${latest_main_run}")"
+      run_sha="$(jq -r '.head_sha // "unknown"' <<< "${latest_main_run}")"
+      run_status="$(jq -r '.status // "unknown"' <<< "${latest_main_run}")"
+      run_conclusion="$(jq -r '.conclusion // "null"' <<< "${latest_main_run}")"
+      run_url="$(jq -r '.html_url // ""' <<< "${latest_main_run}")"
+      if [[ "${run_status}" == "completed" && "${run_conclusion}" == "success" ]]; then
+        echo "::notice::Commit ${release_sha} carries a skip-CI directive; latest main Managed Agent gate run ${run_id} (${run_sha}) passed (${run_url})."
+        exit 0
+      fi
+      echo "::error::Commit ${release_sha} carries a skip-CI directive, and latest main Managed Agent gate run ${run_id} (${run_sha}) is not green (status=${run_status}, conclusion=${run_conclusion}, url=${run_url})."
+      exit 1
+    fi
+
+    echo "::error::No managed-agent-gate.yml run found for main commit ${release_sha}. Wait for main CI to trigger and pass before cutting a release (or pass force_skip_tests=true for an emergency override)."
+    exit 1
+    ;;
+
+  build-managed-runtime)
+    if [[ ! -f packages/managed-agent-server/pom.xml ]]; then
+      echo "::notice::packages/managed-agent-server/pom.xml is absent on this ref; skipping Managed runtime build."
+      echo "has_runtime=false" >> "${GITHUB_OUTPUT:?}"
+      exit 0
+    fi
+
+    scripts_dir="$(dirname "$0")/../../scripts"
+    out_dir="${MANAGED_RUNTIME_OUT_DIR:-dist/managed-runtime}"
+    build_timestamp="$(git show -s --format=%cI HEAD)"
+    default_retry_flags='-Daether.connector.basic.threads=2 -Daether.connector.http.retryHandler.serviceUnavailable=429,502,503,504 -Daether.connector.http.retryHandler.count=8 -Daether.connector.http.retryHandler.interval=10000'
+    read -r -a maven_retry_flags <<< "${MAVEN_RETRY_FLAGS:-${default_retry_flags}}"
+
+    mvn --version
+
+    (
+      cd packages/sdk-java/qwencode
+      mvn --batch-mode --no-transfer-progress "${maven_retry_flags[@]}" \
+        -Dproject.build.outputTimestamp="${build_timestamp}" \
+        -Dgpg.skip=true \
+        clean install
+    )
+
+    (
+      cd packages/managed-agent-server
+      mvn --batch-mode --no-transfer-progress "${maven_retry_flags[@]}" \
+        org.codehaus.mojo:versions-maven-plugin:2.18.0:set \
+        -DnewVersion="${RELEASE_VERSION:?}" \
+        -DgenerateBackupPoms=false
+
+      mvn --batch-mode --no-transfer-progress "${maven_retry_flags[@]}" \
+        -pl '!verification' \
+        -Pcentral-release \
+        -Dproject.build.outputTimestamp="${build_timestamp}" \
+        -DskipTests \
+        -Dgpg.skip=true \
+        clean install
+
+      if [[ -f verification/pom.xml ]]; then
+        if [[ -f verification/src/test/java/com/alibaba/qwen/code/managedagent/api/ManagedSurfaceCaptureTest.java ]]; then
+          mvn --batch-mode --no-transfer-progress "${maven_retry_flags[@]}" \
+            -pl verification \
+            -Dtest=ManagedSurfaceCaptureTest \
+            test
+        fi
+        if [[ -f verification/src/test/java/com/alibaba/qwen/code/managedagent/ManagedAgentPackagingIT.java ]]; then
+          mvn --batch-mode --no-transfer-progress "${maven_retry_flags[@]}" \
+            -pl verification \
+            initialize surefire:test@artifact-packaging
+        fi
+      fi
+    )
+
+    runtime_jar="packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-${RELEASE_VERSION}-exec.jar"
+    if [[ ! -f "${runtime_jar}" ]]; then
+      runtime_jar="packages/managed-agent-server/server/target/qwen-managed-agent-server-${RELEASE_VERSION}-exec.jar"
+    fi
+    if [[ ! -f "${runtime_jar}" ]]; then
+      runtime_jar="packages/managed-agent-server/target/qwen-managed-agent-server-${RELEASE_VERSION}.jar"
+    fi
+    if [[ ! -f "${runtime_jar}" ]]; then
+      echo "::error::Built Managed runtime executable JAR not found for version ${RELEASE_VERSION}."
+      exit 1
+    fi
+
+    if ! unzip -p "${runtime_jar}" META-INF/MANIFEST.MF | tr -d '\r' | grep -Fx 'Main-Class: org.springframework.boot.loader.launch.JarLauncher' >/dev/null; then
+      echo "::error::${runtime_jar} does not declare Spring Boot JarLauncher in META-INF/MANIFEST.MF."
+      exit 1
+    fi
+
+    node "${scripts_dir}/managed-runtime-release.js" \
+      --jar "${runtime_jar}" \
+      --version "${RELEASE_VERSION}" \
+      --out-dir "${out_dir}"
+
+    asset_name="qwen-managed-agent-server-${RELEASE_VERSION}.jar"
+    staged_jar="${out_dir}/${asset_name}"
+    staged_sha_file="${staged_jar}.sha256"
+    if [[ ! -s "${staged_jar}" || ! -s "${staged_sha_file}" ]]; then
+      echo "::error::Staged Managed runtime artifacts are missing in ${out_dir}."
+      exit 1
+    fi
+    asset_sha256="$(compute_sha256_file "${staged_jar}")"
+    expected_sha_line="${asset_sha256}  ${asset_name}"
+    actual_sha_line="$(tr -d '\r\n' < "${staged_sha_file}")"
+    if [[ "${actual_sha_line}" != "${expected_sha_line}" ]]; then
+      echo "::error::Staged checksum file ${staged_sha_file} does not match staged JAR SHA-256."
+      exit 1
+    fi
+
+    {
+      echo "has_runtime=true"
+      echo "asset_name=${asset_name}"
+      echo "asset_sha256=${asset_sha256}"
+    } >> "${GITHUB_OUTPUT:?}"
+    ;;
+
+  verify-managed-runtime-artifact)
+    asset_name="qwen-managed-agent-server-${RELEASE_VERSION:?}.jar"
+    jar_path="${MANAGED_RUNTIME_DIR:?}/${asset_name}"
+    sha_path="${jar_path}.sha256"
+    expected_sha="${EXPECTED_SHA256:?}"
+
+    if [[ ! "${expected_sha}" =~ ^[a-f0-9]{64}$ ]]; then
+      echo "::error::Invalid EXPECTED_SHA256 value: ${expected_sha}"
+      exit 1
+    fi
+    if [[ ! -s "${jar_path}" || ! -s "${sha_path}" ]]; then
+      echo "::error::Downloaded Managed runtime artifact missing in ${MANAGED_RUNTIME_DIR}."
+      exit 1
+    fi
+    actual_sha="$(compute_sha256_file "${jar_path}")"
+    if [[ "${actual_sha}" != "${expected_sha}" ]]; then
+      echo "::error::Downloaded Managed runtime JAR SHA-256 mismatch: expected ${expected_sha}, got ${actual_sha}."
+      exit 1
+    fi
+    actual_sha_line="$(tr -d '\r\n' < "${sha_path}")"
+    expected_sha_line="${expected_sha}  ${asset_name}"
+    if [[ "${actual_sha_line}" != "${expected_sha_line}" ]]; then
+      echo "::error::Downloaded Managed runtime checksum file mismatch: expected '${expected_sha_line}', got '${actual_sha_line}'."
+      exit 1
+    fi
+    if ! unzip -p "${jar_path}" META-INF/MANIFEST.MF | tr -d '\r' | grep -Fx 'Main-Class: org.springframework.boot.loader.launch.JarLauncher' >/dev/null; then
+      echo "::error::Downloaded ${jar_path} does not declare Spring Boot JarLauncher in META-INF/MANIFEST.MF."
+      exit 1
+    fi
+    echo "Verified Managed runtime artifact ${asset_name} (sha256=${actual_sha})."
+    ;;
+
+  publish-managed-runtime-oss)
+    scripts_dir="$(dirname "$0")/../../scripts"
+    bucket="${ALIYUN_OSS_BUCKET:-qwen-code-assets}"
+    oss_public_base="https://${bucket}.oss-cn-hangzhou.aliyuncs.com"
+    wait_seconds="${OSS_WAIT_SECONDS:-180}"
+    asset_name="qwen-managed-agent-server-${RELEASE_VERSION:?}.jar"
+
+    tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ossutil-managed-runtime.XXXXXX")"
+    ossutil_config="${tmp_dir}/.ossutilconfig"
+    trap 'rm -rf -- "${tmp_dir}"' EXIT
+
+    setup_pinned_ossutil "${tmp_dir}" "${ossutil_config}"
+
+    missing_assets=()
+    for asset in "${asset_name}" "${asset_name}.sha256"; do
+      local_file="${MANAGED_RUNTIME_DIR:?}/${asset}"
+      if [[ ! -f "${local_file}" ]]; then
+        echo "::error::Local Managed runtime asset missing for OSS upload: ${local_file}"
+        exit 1
+      fi
+      oss_state="$(
+        node "${scripts_dir}/managed-runtime-release.js" \
+          --check-oss "oss://${bucket}/releases/qwen-code/${RELEASE_TAG}/${asset}" \
+          --config "${ossutil_config}" \
+          --file "${local_file}"
+      )"
+      if [[ "${oss_state}" == "missing" ]]; then
+        missing_assets+=("${local_file}")
+      elif [[ "${oss_state}" != "present" ]]; then
+        echo "::error::Unexpected OSS preflight state '${oss_state}' for ${asset}."
+        exit 1
+      fi
+    done
+
+    if (( ${#missing_assets[@]} > 0 )); then
+      node "${scripts_dir}/upload-aliyun-oss-assets.js" \
+        --bucket "${bucket}" \
+        --prefix "releases/qwen-code/${RELEASE_TAG}" \
+        --config "${ossutil_config}" \
+        "${missing_assets[@]}"
+    else
+      echo "Managed runtime assets for ${RELEASE_TAG} already present on OSS with matching bytes; skipping upload."
+    fi
+
+    for asset in "${asset_name}" "${asset_name}.sha256"; do
+      node "${scripts_dir}/managed-runtime-release.js" \
+        --check-url "${oss_public_base}/releases/qwen-code/${RELEASE_TAG}/${asset}" \
+        --file "${MANAGED_RUNTIME_DIR}/${asset}" \
+        --wait-seconds "${wait_seconds}"
+    done
     ;;
 
   *)

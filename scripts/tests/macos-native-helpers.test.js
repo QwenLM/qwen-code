@@ -338,8 +338,8 @@ describe('macos-native-helpers', () => {
     );
     expect(gatedSteps.map((s) => s.name)).toEqual([
       'Build Bundle and Prepare Package',
-      'Publish npm packages',
       'Verify Standalone Archives',
+      'Publish npm packages',
     ]);
     for (const step of gatedSteps) {
       expect(step.env, step.name).toHaveProperty(
