@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { it, expect, vi } from 'vitest';
@@ -12,7 +11,6 @@ import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk'
 import { I18nProvider } from '../../i18n';
 import { PrLinkGroup, usePrGroups } from './PrLinkGroup';
 import type { Row } from './AutofixPrWatchesDialog';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const load = vi.hoisted(() => vi.fn());
 const changeLifecycle = vi.hoisted(() => vi.fn());
@@ -36,7 +34,6 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     changePrLifecycle: changeLifecycle,
   }),
 }));
-
 function View({ ids }: { ids: string[] }) {
   const workspaces = ids.map((id) => ({
     id,
@@ -54,7 +51,6 @@ function View({ ids }: { ids: string[] }) {
   );
   return <>{groups.map((g) => g.key).join(',')}</>;
 }
-
 const noRows: Row[] = [];
 function MemoView() {
   const [, bump] = useState(0);
@@ -78,7 +74,6 @@ function MemoView() {
     </button>
   );
 }
-
 const stateWorkspaces = [
   {
     id: 'w1',
@@ -207,7 +202,6 @@ it('refetches after a superseded refresh settles and never confirms the stale re
     act(() => root.unmount());
   }
 });
-
 it('does not starve slow reads across refreshes, and drops results after a scope switch', async () => {
   load.mockReset();
   const container = document.createElement('div');
@@ -247,7 +241,6 @@ it('does not starve slow reads across refreshes, and drops results after a scope
     act(() => root.unmount());
   }
 });
-
 it('marks untrusted scopes partial, merges dotted ported hosts with baseUrl channels, and ignores invalid observedAt', async () => {
   load.mockReset();
   load.mockResolvedValue({
@@ -283,7 +276,6 @@ it('marks untrusted scopes partial, merges dotted ported hosts with baseUrl chan
       },
     },
   });
-
   function Harness() {
     const workspaces = useMemo(
       () => [
@@ -318,7 +310,6 @@ it('marks untrusted scopes partial, merges dotted ported hosts with baseUrl chan
       </I18nProvider>
     );
   }
-
   const container = document.createElement('div');
   const root = createRoot(container);
   try {
@@ -343,7 +334,6 @@ it('marks untrusted scopes partial, merges dotted ported hosts with baseUrl chan
     act(() => root.unmount());
   }
 });
-
 it('localizes PrLinkGroup enums in zh-TW and hides Unknown header for watch-only cards (R1-3, R1-5, R1-22)', async () => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -367,7 +357,6 @@ it('localizes PrLinkGroup enums in zh-TW and hides Unknown header for watch-only
     );
     expect(container.textContent).not.toContain('CI: Unknown');
     expect(container.textContent).not.toContain('Recent Channels: Unknown');
-
     // Linked card in zh-TW renders localized check & mergeable labels (not raw English enums).
     await act(async () =>
       root.render(
@@ -406,7 +395,6 @@ it('localizes PrLinkGroup enums in zh-TW and hides Unknown header for watch-only
     act(() => root.unmount());
   }
 });
-
 it('localizes every bound role enum, including review, instead of printing it raw', async () => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -443,7 +431,6 @@ it('localizes every bound role enum, including review, instead of printing it ra
       expect(container.textContent).toContain(`已绑定 · ${label}`);
       expect(container.textContent).not.toContain(role);
     }
-
     // A role the daemon adds later still prints its own name, not undefined.
     await act(async () =>
       root.render(
@@ -475,7 +462,6 @@ it('localizes every bound role enum, including review, instead of printing it ra
     act(() => root.unmount());
   }
 });
-
 it('renders the unlinked state, runs the lifecycle action, and localizes a stale-revision conflict', async () => {
   const { PrLifecycleControls } = await import('./PrLifecycleControls');
   const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
@@ -522,7 +508,6 @@ it('renders the unlinked state, runs the lifecycle action, and localizes a stale
     await act(async () => link!.click());
     expect(changeLifecycle.mock.calls).toEqual([[task, 'link', 'w1']]);
     expect(onError).not.toHaveBeenCalled();
-
     changeLifecycle.mockRejectedValue(
       new DaemonHttpError(
         409,
@@ -538,7 +523,6 @@ it('renders the unlinked state, runs the lifecycle action, and localizes a stale
     expect((onError.mock.calls[0]![0] as Error).message).toBe(
       '任务状态已变更，请刷新后重试。',
     );
-
     // The same status also means the live owner is gone: that is different
     // guidance and must keep the daemon's own text.
     changeLifecycle.mockRejectedValue(
@@ -552,7 +536,6 @@ it('renders the unlinked state, runs the lifecycle action, and localizes a stale
     expect((onError.mock.calls[1]![0] as Error).message).toBe(
       'Live watch owner unavailable',
     );
-
     changeLifecycle.mockRejectedValue(new Error('daemon exploded'));
     await act(async () => link!.click());
     expect((onError.mock.calls[2]![0] as Error).message).toBe(
@@ -562,7 +545,6 @@ it('renders the unlinked state, runs the lifecycle action, and localizes a stale
     act(() => root.unmount());
   }
 });
-
 it('groups once per snapshot instead of rescanning the journal on every render', async () => {
   load.mockReset();
   journalUrl.mockReset();

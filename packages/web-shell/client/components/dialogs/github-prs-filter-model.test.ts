@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it } from 'vitest';
 import type {
   DaemonSessionPrActivity,
@@ -24,7 +23,6 @@ import {
   sanitizeServerSearchQuery,
   type FilterableGitHubPullRequest,
 } from './github-prs-filter-model';
-
 function makePr(
   overrides: Partial<FilterableGitHubPullRequest> = {},
 ): FilterableGitHubPullRequest {
@@ -42,7 +40,6 @@ function makePr(
     ...overrides,
   };
 }
-
 function buildWatchIndex() {
   return indexAutofixPrWatches(
     new Map([
@@ -84,7 +81,6 @@ function buildWatchIndex() {
     new Map([['', '/repo']]),
   );
 }
-
 describe('github-prs-filter-model', () => {
   it('steps limit from 30 -> 60 -> 100 -> null', () => {
     expect(nextPrListLimit(30)).toBe(60);
@@ -92,7 +88,6 @@ describe('github-prs-filter-model', () => {
     expect(nextPrListLimit(100)).toBeNull();
     expect(nextPrListLimit(10)).toBe(30);
   });
-
   it('matches local search tokens across #number, title, head/base branch, and author', () => {
     const pr = makePr({
       number: 412,
@@ -108,7 +103,6 @@ describe('github-prs-filter-model', () => {
     expect(matchesPrLocalSearch(pr, 'stacked child')).toBe(true);
     expect(matchesPrLocalSearch(pr, '#412 missing-token')).toBe(false);
   });
-
   it('sanitizes server search queries and flags local-only inputs', () => {
     expect(sanitizeServerSearchQuery('  fix login  ')).toBe('fix login');
     expect(sanitizeServerSearchQuery('')).toBeUndefined();
@@ -116,7 +110,6 @@ describe('github-prs-filter-model', () => {
     expect(sanitizeServerSearchQuery('-exclude')).toBeUndefined();
     expect(sanitizeServerSearchQuery('foo\u0000bar')).toBeUndefined();
     expect(sanitizeServerSearchQuery('a'.repeat(257))).toBeUndefined();
-
     expect(isLocalOnlySearchQuery('-exclude')).toBe(true);
     expect(isLocalOnlySearchQuery('  -exclude')).toBe(true);
     expect(isLocalOnlySearchQuery('fix login')).toBe(false);
@@ -124,7 +117,6 @@ describe('github-prs-filter-model', () => {
     expect(isLocalOnlySearchQuery('a'.repeat(257))).toBe(false);
     expect(isLocalOnlySearchQuery('foo\u0000bar')).toBe(false);
   });
-
   it('identifies attention-needed PRs and active watches', () => {
     const failing = makePr({ number: 1, checks: 'failing' });
     const changes = makePr({
@@ -140,7 +132,6 @@ describe('github-prs-filter-model', () => {
     expect(isPrNeedsAttention(failing)).toBe(true);
     expect(isPrNeedsAttention(changes)).toBe(true);
     expect(isPrNeedsAttention(clean)).toBe(false);
-
     const watchIndex = buildWatchIndex();
     expect(
       isPrActivelyWatched(
@@ -155,7 +146,6 @@ describe('github-prs-filter-model', () => {
       ),
     ).toBe(false);
   });
-
   it('applies attention and watching quick filters and includes watchIndex in counts', () => {
     const watchIndex = buildWatchIndex();
     const failing = makePr({
@@ -177,7 +167,6 @@ describe('github-prs-filter-model', () => {
       reviewDecision: 'approved',
     });
     const input = [failing, changes, clean];
-
     const attention = filterAndSortPullRequests(input, {
       search: '',
       quickFilter: 'attention',
@@ -186,7 +175,6 @@ describe('github-prs-filter-model', () => {
     expect(attention.map((p) => p.number).sort((a, b) => a - b)).toEqual([
       1, 2,
     ]);
-
     const watching = filterAndSortPullRequests(input, {
       search: '',
       quickFilter: 'watching',
@@ -194,7 +182,6 @@ describe('github-prs-filter-model', () => {
       watchIndex,
     });
     expect(watching.map((p) => p.number)).toEqual([1]);
-
     expect(computePrQuickFilterCounts(input, watchIndex)).toEqual({
       all: 3,
       attention: 2,
@@ -203,7 +190,6 @@ describe('github-prs-filter-model', () => {
       watching: 1,
     });
   });
-
   it('recognizes conflicts, unresolved review threads, and failing verification in isPrNeedsAttention and supports ready_to_merge quick filter', () => {
     const specs: Array<[number, Partial<FilterableGitHubPullRequest>]> = [
       [201, { mergeable: 'mergeable', verification: { status: 'passed' } }],
@@ -370,7 +356,6 @@ describe('github-prs-filter-model', () => {
       [12, 11],
     ]);
   });
-
   it('filters by quickFilter and sorts by attentionFirst or updated without mutating input', () => {
     const oldestFailing = makePr({
       number: 10,
@@ -392,14 +377,12 @@ describe('github-prs-filter-model', () => {
       updatedAt: 300,
     });
     const input = [oldestFailing, middleChanges, newestDraft];
-
     const byUpdated = filterAndSortPullRequests(input, {
       search: '',
       quickFilter: 'all',
       sortOrder: 'updated',
     });
     expect(byUpdated.map((p) => p.number)).toEqual([12, 11, 10]);
-
     const byAttention = filterAndSortPullRequests(input, {
       search: '',
       quickFilter: 'all',
@@ -408,14 +391,12 @@ describe('github-prs-filter-model', () => {
     expect(byAttention.map((p) => p.number)).toEqual([10, 11, 12]);
     // Input order untouched
     expect(input.map((p) => p.number)).toEqual([10, 11, 12]);
-
     const draftOnly = filterAndSortPullRequests(input, {
       search: '',
       quickFilter: 'draft',
       sortOrder: 'updated',
     });
     expect(draftOnly.map((p) => p.number)).toEqual([12]);
-
     const counts = computePrQuickFilterCounts(input);
     expect(counts).toEqual({
       all: 3,
@@ -425,7 +406,6 @@ describe('github-prs-filter-model', () => {
       watching: 0,
     });
   });
-
   it('formats stacked PR target branches when baseRefName is non-default', () => {
     const cases: Array<
       [string, string, ReturnType<typeof formatPrBranchDisplay>]
@@ -457,7 +437,6 @@ describe('github-prs-filter-model', () => {
       );
     }
   });
-
   it('drops stale server verification fields and compares server vs activity verification freshness', () => {
     const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
     const URL = (n: number) => `https://github.com/o/r/pull/${n}`;

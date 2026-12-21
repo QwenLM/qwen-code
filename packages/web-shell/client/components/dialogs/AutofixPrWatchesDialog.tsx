@@ -1004,7 +1004,10 @@ export function AutofixPrWatchesDialog({
         const cwds = [item.workspaceCwd, item.watchListCwd].filter(
           (cwd): cwd is string => Boolean(cwd),
         );
-        return cwds.length === 0 || cwds.some((cwd) => !confirmedCwds.has(cwd))
+        return cwds.length === 0 ||
+          cwds.some(
+            (cwd) => !confirmedCwds.has(cwd) || !watchStateReadyFor(cwd),
+          )
           ? { ...item, prLinksUnconfirmed: true }
           : item;
       }),
@@ -1027,6 +1030,7 @@ export function AutofixPrWatchesDialog({
     operable,
     prGroups,
     watchIndex,
+    watchStateReadyFor,
   ]);
 
   const classifiedByKey = useMemo(
