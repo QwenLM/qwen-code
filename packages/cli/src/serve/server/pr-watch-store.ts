@@ -142,6 +142,7 @@ export interface PrWatchState {
   latestComment?: SessionPrCommentActivity;
   verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
+  /** True whenever earlier review threads exist outside the sampled window. */
   unresolvedReviewThreadsTruncated?: true;
   evalState?: PrWatchEvalState;
   endedWatch?: PrWatchEvalState;
@@ -998,8 +999,7 @@ export function parsePrWatchState(
   }
   if (
     state.unresolvedReviewThreadsTruncated !== undefined &&
-    (state.unresolvedReviewThreadsTruncated !== true ||
-      state.unresolvedReviewThreads === undefined)
+    state.unresolvedReviewThreadsTruncated !== true
   ) {
     return null;
   }

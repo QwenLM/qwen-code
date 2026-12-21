@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLinkIcon } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useWorkspaceActions } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -63,8 +63,13 @@ export function usePrGroups(
   );
   const [result, setResult] = useState<{
     scope: typeof scope;
+    refresh: ReadonlyMap<string, unknown>;
     snapshots: Map<string, Snapshot>;
+    failed: Set<string>;
+    loading: Set<string>;
   }>();
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
   useEffect(() => () => scope.pending.clear(), [scope]);
   useEffect(() => {
     const { load, pending } = scope;
@@ -73,26 +78,75 @@ export function usePrGroups(
       if (pending.has(id)) continue;
       const request = load(cwd);
       pending.set(id, request);
-      void request
-        .catch(() => ({ links: [], partial: true }))
-        .then((snapshot) => {
-          if (pending.get(id) !== request) return;
-          pending.delete(id);
-          setResult((previous) => ({
+      const settle = (snapshot: Snapshot | undefined) => {
+        if (pending.get(id) !== request) return;
+        pending.delete(id);
+        setResult((previous) => {
+          const sameScope = previous?.scope === scope;
+          const snapshots = new Map(sameScope ? previous.snapshots : undefined);
+          const failed = new Set(sameScope ? previous.failed : undefined);
+          const loading = new Set(sameScope ? previous.loading : undefined);
+          loading.delete(id);
+          if (snapshot) {
+            const previousSnapshot = snapshots.get(id);
+            snapshots.set(
+              id,
+              previousSnapshot && snapshot.partial
+                ? { ...previousSnapshot, partial: true }
+                : { ...snapshot, cwd },
+            );
+            failed.delete(id);
+          } else {
+            failed.add(id);
+          }
+          return {
             scope,
-            snapshots: new Map(
-              previous?.scope === scope ? previous.snapshots : undefined,
-            ).set(id, { ...snapshot, cwd }),
-          }));
+            refresh: refreshRef.current ?? refresh,
+            snapshots,
+            failed,
+            loading,
+          };
         });
+      };
+      void request.then(
+        (snapshot) => settle(snapshot),
+        () => settle(undefined),
+      );
     }
+    setResult((previous) => {
+      const sameScope = previous?.scope === scope;
+      return {
+        scope,
+        refresh,
+        snapshots: new Map(sameScope ? previous.snapshots : undefined),
+        failed: new Set(sameScope ? previous.failed : undefined),
+        loading: new Set(scope.targets.map(([id]) => id)),
+      };
+    });
   }, [scope, refresh]);
+  const sameScopeResult = result?.scope === scope;
+  const resultCurrent = sameScopeResult && result.refresh === refresh;
+  const confirmedCwds = useMemo(() => {
+    const confirmed = new Set<string>();
+    if (!refresh || !scope.load || !resultCurrent) return confirmed;
+    for (const [id, cwd] of scope.targets) {
+      if (
+        !result.loading.has(id) &&
+        !result.failed.has(id) &&
+        result.snapshots.has(id)
+      ) {
+        confirmed.add(cwd);
+      }
+    }
+    return confirmed;
+  }, [refresh, result, resultCurrent, scope]);
+  const anyWorkspaceFailed = sameScopeResult && result.failed.size > 0;
   const data = useMemo(
     () =>
       scope.targets.flatMap(([id]) =>
-        result?.scope === scope ? (result.snapshots.get(id) ?? []) : [],
+        sameScopeResult ? (result.snapshots.get(id) ?? []) : [],
       ),
-    [scope, result],
+    [scope, result, sameScopeResult],
   );
   const grouped = useMemo(() => {
     const byKey = new Map<string, Group>();
@@ -107,7 +161,7 @@ export function usePrGroups(
     };
     for (const row of rows)
       group(watchPrUrlKey(row.watch) ?? row.key, row.watch.url).rows.push(row);
-    let anyPartial = hasUntrusted;
+    let anyPartial = hasUntrusted || anyWorkspaceFailed;
     for (const { links, cwd, partial: incomplete } of data) {
       if (incomplete) anyPartial = true;
       for (const link of links) {
@@ -139,12 +193,20 @@ export function usePrGroups(
         (a, b) => Number(b.key === target) - Number(a.key === target),
       );
     return { groups: ordered, targetKey: target || undefined, anyPartial };
-  }, [rows, data, targetUrl, hasUntrusted]);
+  }, [rows, data, targetUrl, hasUntrusted, anyWorkspaceFailed]);
   return {
     groups: grouped.groups,
     targetKey: grouped.targetKey,
     partial: grouped.anyPartial,
-    loading: !!listPrLinks && data.length < scope.targets.length,
+    loading:
+      !!listPrLinks &&
+      (!resultCurrent ||
+        scope.targets.some(
+          ([id]) =>
+            result.loading.has(id) ||
+            (!result.snapshots.has(id) && !result.failed.has(id)),
+        )),
+    confirmedCwds,
   };
 }
 

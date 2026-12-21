@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it } from 'vitest';
 import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
 import {
@@ -12,7 +11,6 @@ import {
   mergePrActivitySnapshots,
   mergeSameHeadPrActivity,
 } from './prAttention';
-
 const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
 const HEAD_B = 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5';
 const T0 = '2026-12-19T10:00:00Z';
@@ -29,7 +27,6 @@ const failedVerification = {
   headSha: 'A1B2C3D',
   updatedAt: T0,
 };
-
 describe('matchesHexShaPrefix', () => {
   it('matches 7-64 hex prefixes case-insensitively and rejects invalid SHAs', () => {
     expect(matchesHexShaPrefix('A1B2C3D', HEAD_A)).toBe(true);
@@ -42,7 +39,6 @@ describe('matchesHexShaPrefix', () => {
     expect(matchesHexShaPrefix(HEAD_B, HEAD_A)).toBe(false);
   });
 });
-
 describe('hasFailingVerificationForHead', () => {
   it('requires failed status and a current-head match, preferring the activity head', () => {
     const failed = (overrides: Partial<DaemonSessionPrActivity> = {}) =>
@@ -67,7 +63,6 @@ describe('hasFailingVerificationForHead', () => {
     expect(hasFailingVerificationForHead(undefined, HEAD_A)).toBe(false);
   });
 });
-
 describe('mergeSameHeadPrActivity', () => {
   it('fills missing fields from the older same-head snapshot and prefers newer defined fields', () => {
     const merged = mergeSameHeadPrActivity(
@@ -94,7 +89,6 @@ describe('mergeSameHeadPrActivity', () => {
       verification: { status: 'failed' },
     });
   });
-
   it('keeps the primary snapshot when heads tie and prefers the newer observedAt snapshot when heads differ', () => {
     const primary = activity({ headSha: HEAD_A });
     const fallback = activity({ headSha: HEAD_B });
@@ -105,7 +99,6 @@ describe('mergeSameHeadPrActivity', () => {
     expect(mergeSameHeadPrActivity(undefined, fallback)).toBe(fallback);
     expect(mergeSameHeadPrActivity(primary, undefined)).toBe(primary);
   });
-
   it('resolves fresh binding snapshots over stale cache with newest verification and explicit clears', () => {
     const stale = activity({
       reviewDecision: 'approved',
@@ -144,5 +137,38 @@ describe('mergeSameHeadPrActivity', () => {
       mergeSameHeadPrActivity(activity({ reviewDecision: 'approved' }), cleared)
         ?.reviewDecision,
     ).toBeNull();
+    const staleMarkers = activity({
+      observedAt: T0,
+      isDraft: true,
+      mergeStateStatus: 'draft',
+      unresolvedReviewThreadsTruncated: true,
+    });
+    expect(
+      mergePrActivitySnapshots([
+        activity({
+          observedAt: T1,
+          commentsObservedAt: T1,
+          reviewDecision: 'approved',
+          mergeStateStatus: 'clean',
+        }),
+        staleMarkers,
+      ]),
+    ).toMatchObject({
+      isDraft: false,
+      unresolvedReviewThreadsTruncated: false,
+    });
+    expect(
+      mergeSameHeadPrActivity(
+        activity({
+          observedAt: T1,
+          isDraft: false,
+          unresolvedReviewThreadsTruncated: false,
+        }),
+        staleMarkers,
+      ),
+    ).toMatchObject({
+      isDraft: false,
+      unresolvedReviewThreadsTruncated: false,
+    });
   });
 });

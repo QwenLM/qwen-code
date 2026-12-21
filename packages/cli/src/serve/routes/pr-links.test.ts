@@ -77,6 +77,21 @@ it('restores an omitted zero only for a current thread sample', () => {
   expect(count(observedAt, 3)).toBe(3);
   expect(count('2026-11-30T00:00:00.000Z', 3)).toBeUndefined();
   expect(count(undefined, 3)).toBeUndefined();
+  const truncated = safePrLink(task.sessionId, {
+    number: 42,
+    url: 'https://github.com/o/r/pull/42',
+    activity: {
+      observedAt,
+      commentsObservedAt: observedAt,
+      isDraft: false,
+      unresolvedReviewThreadsTruncated: true,
+    },
+  });
+  expect(truncated?.activity).toMatchObject({
+    isDraft: false,
+    unresolvedReviewThreads: 0,
+    unresolvedReviewThreadsTruncated: true,
+  });
 });
 
 it('forwards headSha, verification, and cleared review decisions in safePrLink activity', () => {
@@ -112,6 +127,7 @@ it('forwards headSha, verification, and cleared review decisions in safePrLink a
     checks: 'passing',
     mergeable: 'mergeable',
     unresolvedReviewThreads: 0,
+    unresolvedReviewThreadsTruncated: false,
     verification,
   });
   const cleared = safePrLink(task.sessionId, {

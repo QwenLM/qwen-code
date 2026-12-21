@@ -689,6 +689,7 @@ export interface DaemonGitHubPullRequest {
   headSha?: string;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
   verification?: DaemonSessionPrVerification;
   state: 'open' | 'draft' | 'merged' | 'closed';
   reviewDecision: DaemonGitHubPullRequestReviewDecision | null;

@@ -90,6 +90,9 @@ export function getFleetPrBatchMergeBlockReason(
   item: ClassifiedFleetPr | undefined,
 ): string | undefined {
   if (!item) return 'PR is no longer in the ready-to-merge list';
+  if (item.prLinksUnconfirmed) {
+    return 'PR links are still loading or failed to refresh; retry';
+  }
   if (isFleetPrVerificationBlocked(item)) {
     return 'Sandboxed verification failed for the current HEAD';
   }
@@ -102,6 +105,7 @@ export function getFleetPrBatchMergeBlockReason(
 export function isMergeableFleetPr(item: ClassifiedFleetPr): boolean {
   return (
     item.bucket === 'ready_to_merge' &&
+    !item.prLinksUnconfirmed &&
     typeof item.workspaceCwd === 'string' &&
     item.workspaceCwd.trim().length > 0 &&
     Number.isSafeInteger(item.prNumber) &&

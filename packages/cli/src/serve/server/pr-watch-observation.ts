@@ -167,7 +167,7 @@ export interface PrWatchObservation {
   /** Undefined means the view carried no branch ref; the stored one is kept. */
   headRefName?: string;
   baseRefName?: string;
-  /** Undefined means no view field; null/false clears draft status. */
+  /** Undefined means no view field; false records a confirmed non-draft, null clears stale draft status. */
   isDraft?: boolean | null;
   checks: 'passing' | 'failing' | 'pending' | 'none';
   mergeable?: 'mergeable' | 'conflicting';
@@ -187,7 +187,7 @@ export interface PrWatchObservation {
   verification?: SessionPrVerification | null;
   /** Undefined means the thread query did not run or failed; 0 clears the count. */
   unresolvedReviewThreads?: number;
-  /** True when unresolvedReviewThreads > 0 and earlier threads were outside the query window. */
+  /** True whenever earlier threads were outside the query window, making the count a lower bound. */
   unresolvedReviewThreadsTruncated?: boolean;
   /** Untrusted failing rollup names, in rollup order. */
   failingChecks?: string[];
@@ -1030,13 +1030,11 @@ export function detectPrTransitions(
         : undefined
       : previous?.unresolvedReviewThreads;
   const persistedUnresolvedThreadsTruncated =
-    persistedUnresolvedThreads !== undefined
-      ? normalizedUnresolvedThreads !== undefined
-        ? observation.unresolvedReviewThreadsTruncated === true
-          ? true
-          : undefined
-        : previous?.unresolvedReviewThreadsTruncated
-      : undefined;
+    normalizedUnresolvedThreads !== undefined
+      ? observation.unresolvedReviewThreadsTruncated === true
+        ? true
+        : undefined
+      : previous?.unresolvedReviewThreadsTruncated;
 
   const state: PrWatchState = {
     pr: {
@@ -1070,11 +1068,13 @@ export function detectPrTransitions(
         : {}),
     ...(observation.isDraft === true
       ? { isDraft: true }
-      : observation.isDraft === false || observation.isDraft === null
-        ? {}
-        : previous?.isDraft === true
-          ? { isDraft: true }
-          : {}),
+      : observation.isDraft === false
+        ? { isDraft: false }
+        : observation.isDraft === null
+          ? {}
+          : previous?.isDraft !== undefined
+            ? { isDraft: previous.isDraft }
+            : {}),
     checks: observation.checks,
     ...(persistedFailingChecks && persistedFailingChecks.length > 0
       ? { failingChecks: persistedFailingChecks }
@@ -1453,7 +1453,8 @@ function observationFromView(
                   commentActivity.unresolvedReviewThreads,
               }
             : {}),
-          ...(commentActivity.unresolvedReviewThreadsTruncated
+          ...(commentActivity.unresolvedReviewThreadsTruncated ||
+          commentActivity.reviewThreadsHasPreviousPage
             ? { unresolvedReviewThreadsTruncated: true }
             : {}),
           ...(commentActivity.approvedBy !== undefined
@@ -2290,14 +2291,15 @@ export async function observeWorkspacePrBindings(
               ? normalizedThreads
               : undefined
             : previous.unresolvedReviewThreads;
+        const threadsTruncated =
+          commentActivity.unresolvedReviewThreadsTruncated === true ||
+          commentActivity.reviewThreadsHasPreviousPage === true;
         const nextTruncated =
-          nextUnresolved !== undefined
-            ? normalizedThreads !== undefined
-              ? commentActivity.unresolvedReviewThreadsTruncated === true
-                ? true
-                : undefined
-              : previous.unresolvedReviewThreadsTruncated
-            : undefined;
+          normalizedThreads !== undefined
+            ? threadsTruncated
+              ? true
+              : undefined
+            : previous.unresolvedReviewThreadsTruncated;
         let nextApprovedBy = previous.approvedBy;
         let nextApprovedTotal = previous.approvedByTotal;
         if (commentActivity.approvedBy !== undefined) {
@@ -2363,8 +2365,7 @@ export async function observeWorkspacePrBindings(
             headSha: previous.headSha,
             reviewDecision: commentActivity.reviewDecision,
             unresolvedReviewThreads: normalizedThreads,
-            unresolvedReviewThreadsTruncated:
-              commentActivity.unresolvedReviewThreadsTruncated === true,
+            unresolvedReviewThreadsTruncated: threadsTruncated,
             hasCommentObservation: normalizedThreads !== undefined,
             latestComment: commentActivity.latestComment,
             recentComments: commentActivity.recentComments,

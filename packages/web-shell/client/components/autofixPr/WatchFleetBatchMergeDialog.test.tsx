@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -16,17 +15,12 @@ import type {
 } from './watch-fleet-batch-merge';
 import type { ClassifiedFleetPr } from './watch-fleet-model';
 import { WatchFleetBatchMergeDialog } from './WatchFleetBatchMergeDialog';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 const HEAD_1 = '1111111111111111111111111111111111111111';
 const HEAD_2 = '2222222222222222222222222222222222222222';
-
 type DialogProps = ComponentProps<typeof WatchFleetBatchMergeDialog>;
-
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
-
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
@@ -34,7 +28,6 @@ afterEach(() => {
   container = null;
   vi.clearAllMocks();
 });
-
 async function flush() {
   for (let i = 0; i < 6; i += 1) {
     await act(async () => {
@@ -42,7 +35,6 @@ async function flush() {
     });
   }
 }
-
 const btn = (id: string) =>
   document.body.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
 const item = (pr: number) =>
@@ -51,7 +43,6 @@ const itemStatus = (pr: number) => item(pr)?.getAttribute('data-status');
 const itemReason = (pr: number) =>
   document.body.querySelector(`[data-testid="batch-merge-reason-${pr}"]`)
     ?.textContent;
-
 function rerender(props: Partial<DialogProps>) {
   act(() => {
     root!.render(
@@ -61,20 +52,17 @@ function rerender(props: Partial<DialogProps>) {
     );
   });
 }
-
 function mount(props: Partial<DialogProps>) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   rerender(props);
 }
-
 async function click(id: string) {
   await act(async () => {
     btn(id).click();
   });
 }
-
 function makeTarget(prNumber: number, headSha: string): BatchMergeTarget {
   return {
     prKey: `github.com/acme/widgets#${prNumber}`,
@@ -86,7 +74,6 @@ function makeTarget(prNumber: number, headSha: string): BatchMergeTarget {
     expectedHeadSha: headSha,
   };
 }
-
 function makeInfo(
   prNumber: number,
   headSha: string,
@@ -108,7 +95,6 @@ function makeInfo(
     ...overrides,
   };
 }
-
 describe('WatchFleetBatchMergeDialog', () => {
   it('requires explicit confirmation, runs sequential merge with chosen options, retries only failed items, and notifies mutation on close', async () => {
     let secondAttempt = false;
@@ -134,16 +120,13 @@ describe('WatchFleetBatchMergeDialog', () => {
       mergeClient,
       onClose,
     });
-
     // Confirmation step: nothing called yet.
     expect(mergeClient.getMergeInfo).not.toHaveBeenCalled();
     expect(item(10)).not.toBeNull();
     expect(item(20)).not.toBeNull();
-
     await click('batch-merge-method-merge');
     await click('batch-merge-confirm');
     await flush();
-
     expect(mergeClient.merge).toHaveBeenCalledTimes(1);
     expect(mergeClient.merge).toHaveBeenCalledWith(
       expect.objectContaining({ prNumber: 10 }),
@@ -153,7 +136,6 @@ describe('WatchFleetBatchMergeDialog', () => {
     expect(itemStatus(10)).toBe('merged');
     expect(itemStatus(20)).toBe('failed');
     expect(itemReason(20)).toContain('blocked');
-
     // Retry failed retries only PR #20.
     secondAttempt = true;
     expect(btn('batch-merge-retry-failed').textContent).toContain(
@@ -161,7 +143,6 @@ describe('WatchFleetBatchMergeDialog', () => {
     );
     await click('batch-merge-retry-failed');
     await flush();
-
     expect(mergeClient.merge).toHaveBeenCalledTimes(2);
     expect(mergeClient.merge).toHaveBeenLastCalledWith(
       expect.objectContaining({ prNumber: 20 }),
@@ -172,12 +153,10 @@ describe('WatchFleetBatchMergeDialog', () => {
     expect(
       document.body.querySelector('[data-testid="batch-merge-retry-failed"]'),
     ).toBeNull();
-
     // Closing triggers didMutate = true so caller refreshes the fleet.
     await click('batch-merge-close');
     expect(onClose).toHaveBeenCalledWith(true);
   });
-
   it('passes allowAutoMergeFallback when checkbox is checked and closes with didMutate=false when cancelled before execution', async () => {
     const mergeClient: BatchMergeClient = {
       getMergeInfo: vi.fn(async () =>
@@ -191,18 +170,14 @@ describe('WatchFleetBatchMergeDialog', () => {
     };
     const onClose = vi.fn();
     mount({ targets: [makeTarget(30, HEAD_1)], mergeClient, onClose });
-
     await click('batch-merge-auto-fallback');
     await click('batch-merge-confirm');
     await flush();
-
     expect(mergeClient.enableAutoMerge).toHaveBeenCalledTimes(1);
     expect(itemStatus(30)).toBe('auto_merged');
-
     await click('batch-merge-close');
     expect(onClose).toHaveBeenCalledWith(true);
   });
-
   it('disables confirmation when client is absent and prevents closing while running', async () => {
     const onClose = vi.fn();
     mount({
@@ -212,7 +187,6 @@ describe('WatchFleetBatchMergeDialog', () => {
     });
     expect(btn('batch-merge-confirm').disabled).toBe(true);
     expect(document.body.querySelector('[role="alert"]')).not.toBeNull();
-
     // While running, Escape / backdrop cannot invoke onClose.
     let resolveInfo!: (info: DaemonSessionPrMergeInfo) => void;
     const pendingClient: BatchMergeClient = {
@@ -240,14 +214,12 @@ describe('WatchFleetBatchMergeDialog', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
     expect(onClose).not.toHaveBeenCalled();
-
     // Once resolved, closing reports didMutate=true.
     resolveInfo(makeInfo(40, HEAD_1));
     await flush();
     await click('batch-merge-close');
     expect(onClose).toHaveBeenCalledWith(true);
   });
-
   it('blocks confirmation when live classification loses qualification after the dialog opens', async () => {
     const targets = [makeTarget(50, HEAD_1)];
     const observedAt = '2026-12-20T00:00:00Z';
@@ -303,7 +275,6 @@ describe('WatchFleetBatchMergeDialog', () => {
     });
     await click('batch-merge-confirm');
     await flush();
-
     expect(mergeClient.getMergeInfo).not.toHaveBeenCalled();
     expect(mergeClient.merge).not.toHaveBeenCalled();
     expect(itemStatus(50)).toBe('failed');

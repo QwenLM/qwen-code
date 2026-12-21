@@ -24,11 +24,12 @@ import { parseVerifyPrWatchGate, shellWords } from './session-pr-watches.js';
 
 type PrLinkActivity = Omit<
   NonNullable<SessionPrBindingEntry['activity']>,
-  'reviewDecision'
+  'reviewDecision' | 'unresolvedReviewThreadsTruncated'
 > & {
   reviewDecision?:
     | NonNullable<SessionPrBindingEntry['activity']>['reviewDecision']
     | null;
+  unresolvedReviewThreadsTruncated?: boolean;
 };
 
 interface PrLink {
@@ -81,7 +82,7 @@ export function safePrLink(
             commentsObservedAt: activity.commentsObservedAt,
             unresolvedReviewThreads: activity.unresolvedReviewThreads ?? 0,
             unresolvedReviewThreadsTruncated:
-              activity.unresolvedReviewThreadsTruncated,
+              activity.unresolvedReviewThreadsTruncated === true,
           }
         : {}),
     },

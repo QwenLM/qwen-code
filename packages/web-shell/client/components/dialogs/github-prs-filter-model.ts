@@ -33,6 +33,7 @@ export type FilterableGitHubPullRequest = DaemonGitHubPullRequest & {
   headSha?: string;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: boolean;
   verification?: { status?: string; headSha?: string } | null;
 };
 
@@ -137,6 +138,12 @@ export function enrichGitHubPullRequestsWithActivity(
             typeof activity.unresolvedReviewThreads === 'number'
           ? activity.unresolvedReviewThreads
           : undefined;
+    const unresolvedReviewThreadsTruncated =
+      typeof pr.unresolvedReviewThreads === 'number' ||
+      pr.unresolvedReviewThreadsTruncated === true
+        ? pr.unresolvedReviewThreadsTruncated === true
+        : activityMatchesHead &&
+          activity.unresolvedReviewThreadsTruncated === true;
 
     const existingVerification =
       prVerification &&
@@ -171,6 +178,9 @@ export function enrichGitHubPullRequestsWithActivity(
       ...(unresolvedReviewThreads !== undefined
         ? { unresolvedReviewThreads }
         : {}),
+      ...(unresolvedReviewThreadsTruncated
+        ? { unresolvedReviewThreadsTruncated: true }
+        : {}),
       ...(verification ? { verification } : {}),
     };
   });
@@ -184,6 +194,7 @@ export function isPrNeedsAttention(
     | 'headSha'
     | 'mergeable'
     | 'unresolvedReviewThreads'
+    | 'unresolvedReviewThreadsTruncated'
     | 'verification'
   >,
 ): boolean {
@@ -192,6 +203,7 @@ export function isPrNeedsAttention(
     pr.reviewDecision === 'changes_requested' ||
     pr.mergeable === 'conflicting' ||
     (pr.unresolvedReviewThreads ?? 0) > 0 ||
+    pr.unresolvedReviewThreadsTruncated === true ||
     isPrVerificationFailed(pr)
   );
 }
@@ -206,6 +218,7 @@ export function isPrReadyToMerge(
     | 'checks'
     | 'mergeable'
     | 'unresolvedReviewThreads'
+    | 'unresolvedReviewThreadsTruncated'
     | 'verification'
   >,
 ): boolean {
@@ -215,6 +228,7 @@ export function isPrReadyToMerge(
     pr.reviewDecision === 'approved' &&
     pr.checks === 'passing' &&
     pr.mergeable !== 'conflicting' &&
+    pr.unresolvedReviewThreadsTruncated !== true &&
     (pr.unresolvedReviewThreads ?? 0) === 0 &&
     !isPrVerificationBlockingReady(pr)
   );
@@ -283,6 +297,7 @@ function attentionRank(
     | 'headSha'
     | 'mergeable'
     | 'unresolvedReviewThreads'
+    | 'unresolvedReviewThreadsTruncated'
     | 'verification'
   >,
 ): number {
@@ -292,7 +307,8 @@ function attentionRank(
     isPrVerificationFailed(pr);
   const review =
     pr.reviewDecision === 'changes_requested' ||
-    (pr.unresolvedReviewThreads ?? 0) > 0;
+    (pr.unresolvedReviewThreads ?? 0) > 0 ||
+    pr.unresolvedReviewThreadsTruncated === true;
   if (severe && review) return 3;
   if (severe) return 2;
   if (review) return 1;

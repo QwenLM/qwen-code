@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { expect, test, type Page, type TestInfo } from './utils/test';
 import type {
   DaemonGitHubPullRequest,
@@ -16,11 +15,9 @@ import {
   type MockDaemonController,
   type WebShellDaemonScenario,
 } from './utils/mockDaemon';
-
 const HEAD_1 = '1111111111111111111111111111111111111111';
 const HEAD_2 = '2222222222222222222222222222222222222222';
 const HEAD_3 = '3333333333333333333333333333333333333333';
-
 const FEATURES = [
   'session_events',
   'permission_vote',
@@ -34,7 +31,6 @@ const FEATURES = [
   'workspace_github_prs',
   'workspace_github_prs_refresh',
 ];
-
 async function gotoSession(
   page: Page,
   scenario: WebShellDaemonScenario,
@@ -53,7 +49,6 @@ async function gotoSession(
   );
   await expect(page.getByText('Loading...')).toHaveCount(0);
 }
-
 function makeActivity(
   now: string,
   headSha: string,
@@ -70,7 +65,6 @@ function makeActivity(
     ...extra,
   };
 }
-
 function fleetCapabilities(cwd: string) {
   return {
     workspaceCwd: cwd,
@@ -86,7 +80,6 @@ function fleetCapabilities(cwd: string) {
     ],
   };
 }
-
 test('Watch rows prefer fresh /pr-links verification over stale session cache @smoke', async ({
   page,
 }, testInfo: TestInfo) => {
@@ -184,13 +177,11 @@ test('Watch rows prefer fresh /pr-links verification over stale session cache @s
   );
   expect(pageErrors).toEqual([]);
 });
-
 test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confirmed sequential batch merge with HEAD SHA guard and retry @smoke', async ({
   page,
 }, testInfo: TestInfo) => {
   const pageErrors: Error[] = [];
   page.on('pageerror', (err) => pageErrors.push(err));
-
   const cwd = '/workspace/acme-widgets';
   const now = new Date().toISOString();
   const scenario = createWebShellDaemonScenario({
@@ -219,7 +210,6 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
     updatedAt: now,
     prs: [pr],
   });
-
   scenario.sessions[0]!.displayName = 'Ready PR #901';
   scenario.sessions[0]!.prs = [makePr(901, HEAD_1)];
   scenario.sessions.push(
@@ -236,11 +226,9 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
       }),
     ),
   );
-
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
-
   for (const pattern of [
     /\/autofix-pr\/watches(?:\?.*)?$/,
     /\/workspaces\/[^/]+\/autofix-pr\/watches(?:\?.*)?$/,
@@ -270,7 +258,6 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
       },
     }),
   );
-
   let fleetGets = 0;
   await page.route(/\/autofix-pr\/fleet(?:\?.*)?$/, (route) => {
     fleetGets += 1;
@@ -285,7 +272,6 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
       },
     });
   });
-
   const mergePosts: Array<{
     pr: number;
     method: string;
@@ -350,14 +336,12 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
       });
     },
   );
-
   await gotoSession(page, scenario, daemon);
   await page
     .getByRole('button', { name: /PR watches/ })
     .first()
     .click();
   await expect(page.getByTestId('pr-watches-page')).toBeVisible();
-
   // PR #903 with current-head verification failure is routed to Needs Human, not Ready to Merge.
   const watchesPage = page.getByTestId('pr-watches-page');
   await watchesPage.getByTestId('watch-fleet-filter-needs_human').click();
@@ -373,23 +357,19 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
   await expect(
     watchesPage.getByTestId('watch-fleet-badge-verification-failed'),
   ).toBeVisible();
-
   // Ready to Merge contains only #901 & #902 and exposes row-level Merge + toolbar Batch merge (2).
   await page.getByTestId('watch-fleet-filter-ready_to_merge').click();
   await expect(page.getByTestId('watch-fleet-row-merge')).toHaveCount(2);
   const batchBtn = page.getByTestId('watch-fleet-batch-merge');
   await expect(batchBtn).toHaveText('Batch merge (2)');
   await batchBtn.click();
-
   await expect(
     page.getByTestId('watch-fleet-batch-merge-dialog'),
   ).toBeVisible();
   expect(mergePosts).toHaveLength(0);
-
   // Switch method to merge commit and confirm.
   await page.getByTestId('batch-merge-method-merge').click();
   await page.getByTestId('batch-merge-confirm').click();
-
   // #901 merges cleanly; #902 fails closed on HEAD SHA mismatch without calling POST /merge.
   await expect(page.getByTestId('batch-merge-item-901')).toHaveAttribute(
     'data-status',
@@ -410,7 +390,6 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
       repo: 'github.com/acme/widgets',
     },
   ]);
-
   // Retry failed retries only #902 and succeeds once HEAD matches.
   await page.getByTestId('batch-merge-retry-failed').click();
   await expect(page.getByTestId('batch-merge-item-902')).toHaveAttribute(
@@ -424,7 +403,6 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
     expectedHeadSha: HEAD_2,
     repo: 'github.com/acme/widgets',
   });
-
   const getsBeforeClose = fleetGets;
   await page.getByTestId('batch-merge-close').click();
   await expect(page.getByTestId('watch-fleet-batch-merge-dialog')).toHaveCount(
@@ -433,13 +411,11 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
   await expect.poll(() => fleetGets).toBeGreaterThan(getsBeforeClose);
   expect(pageErrors).toEqual([]);
 });
-
 test('GitHub PRs panel enriches conflicts and verification failures into Needs attention and isolates Ready to merge @smoke', async ({
   page,
 }, testInfo: TestInfo) => {
   const pageErrors: Error[] = [];
   page.on('pageerror', (err) => pageErrors.push(err));
-
   const listPr = (
     number: number,
     headSha: string,
@@ -512,7 +488,6 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
       },
     },
   ];
-
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
@@ -533,14 +508,11 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
       },
     }),
   );
-
   await gotoSession(page, scenario, daemon);
-
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
   await editor.click();
   await page.keyboard.type('/prs');
   await page.locator('[data-web-shell-composer-submit]').click();
-
   await expect(page.getByTestId('github-pr-row-601')).toBeVisible();
   await expect(page.getByTestId('github-pr-conflict-badge-602')).toBeVisible();
   await expect(
@@ -549,18 +521,15 @@ test('GitHub PRs panel enriches conflicts and verification failures into Needs a
   await expect(
     page.getByTestId('github-pr-verification-failed-badge-604'),
   ).toBeVisible();
-
   await page.getByTestId('github-prs-filter-ready_to_merge').click();
   await expect(page.getByTestId('github-pr-row-601')).toBeVisible();
   await expect(page.getByTestId('github-pr-row-602')).toHaveCount(0);
   await expect(page.getByTestId('github-pr-row-603')).toHaveCount(0);
   await expect(page.getByTestId('github-pr-row-604')).toHaveCount(0);
-
   await page.getByTestId('github-prs-filter-attention').click();
   await expect(page.getByTestId('github-pr-row-602')).toBeVisible();
   await expect(page.getByTestId('github-pr-row-603')).toBeVisible();
   await expect(page.getByTestId('github-pr-row-604')).toBeVisible();
   await expect(page.getByTestId('github-pr-row-601')).toHaveCount(0);
-
   expect(pageErrors).toEqual([]);
 });

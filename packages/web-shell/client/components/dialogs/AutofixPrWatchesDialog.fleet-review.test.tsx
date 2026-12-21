@@ -829,6 +829,83 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     ).toBeNull();
   });
 
+  it('keeps Ready to Merge hidden while /pr-links is pending or fails, and restores it after a fresh ready snapshot', async () => {
+    const url = 'https://github.com/acme/widgets/pull/812';
+    const ready = (at: string, reviewDecision: 'approved' | null) => ({
+      observedAt: at,
+      commentsObservedAt: at,
+      headSha: 'a'.repeat(40),
+      isDraft: false,
+      reviewDecision,
+      checks: 'passing' as const,
+      unresolvedReviewThreads: 0,
+      mergeable: 'mergeable' as const,
+      mergeStateStatus: 'clean' as const,
+    });
+    const link = (at: string, reviewDecision: 'approved' | null) => ({
+      url,
+      sessionId: 'sess-812',
+      kind: 'binding' as const,
+      role: 'fix' as const,
+      activity: ready(at, reviewDecision),
+    });
+    hoisted.catalog.summaries.set('/repo\nsess-801', {
+      workspaceCwd: '/repo',
+      prs: [
+        { number: 812, url, state: 'open', activity: ready(NOW, 'approved') },
+      ],
+    });
+    const watch = makeWatch({
+      pr: 812,
+      url,
+      stopped: null,
+      checkedRecently: true,
+    });
+    const lists = () =>
+      new Map([['', { available: true, root: '/repo', watches: [watch] }]]);
+    let finish: (value: {
+      partial: boolean;
+      links: unknown[];
+    }) => void = () => {};
+    hoisted.actions.listPrLinks.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const fleet = makeFleet({ fleetApiAvailable: true });
+    const expectNoMerge = () => {
+      expect(
+        container.querySelector('[data-testid="watch-fleet-row-merge"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-testid="watch-fleet-batch-merge"]'),
+      ).toBeNull();
+    };
+    await renderDialog(makeCtx(lists(), { fleet }));
+    expectNoMerge();
+    await act(async () => {
+      finish({
+        partial: false,
+        links: [link('2026-12-16T00:00:00Z', null)],
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expectNoMerge();
+    hoisted.actions.listPrLinks.mockRejectedValueOnce(new Error('503'));
+    await renderDialog(makeCtx(lists(), { fleet }));
+    expectNoMerge();
+    hoisted.actions.listPrLinks.mockResolvedValueOnce({
+      partial: false,
+      links: [link('2026-12-17T00:00:00Z', 'approved')],
+    });
+    await renderDialog(makeCtx(lists(), { fleet }));
+    expect(
+      container.querySelector('[data-testid="watch-fleet-row-merge"]'),
+    ).not.toBeNull();
+  });
+
   const renderRepoWatches = async (
     watches: DaemonAutofixPrWatch[],
     fleet = makeFleet(),

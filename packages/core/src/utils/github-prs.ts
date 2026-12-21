@@ -4062,7 +4062,7 @@ export interface GitHubPullRequestCommentActivity {
   verification?: SessionPrVerification;
   /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
   unresolvedReviewThreads?: number;
-  /** True when unresolvedReviewThreads > 0 and earlier review threads exist outside the window. */
+  /** True whenever earlier review threads exist outside the window, so the count is a lower bound (possibly 0). */
   unresolvedReviewThreadsTruncated?: true;
   /** True whenever earlier review threads exist outside the last-100 window, even if all visible threads are resolved. */
   reviewThreadsHasPreviousPage?: true;
@@ -4226,9 +4226,7 @@ function parseGhPrCommentActivityRecord(
         (pageInfo as Record<string, unknown>)['hasPreviousPage'] === true
       ) {
         reviewThreadsHasPreviousPage = true;
-        if (count > 0) {
-          unresolvedReviewThreadsTruncated = true;
-        }
+        unresolvedReviewThreadsTruncated = true;
       }
     }
   }

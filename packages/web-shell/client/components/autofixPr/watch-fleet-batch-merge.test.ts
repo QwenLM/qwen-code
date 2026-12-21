@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrMergeInfo } from '@qwen-code/sdk/daemon';
 import type { ClassifiedFleetPr } from './watch-fleet-model';
@@ -16,11 +15,9 @@ import {
   type BatchMergeClient,
   type BatchMergeTarget,
 } from './watch-fleet-batch-merge';
-
 const HEAD_1 = '1111111111111111111111111111111111111111';
 const HEAD_2 = '2222222222222222222222222222222222222222';
 const HEAD_3 = '3333333333333333333333333333333333333333';
-
 function makeFleetPr(
   overrides: Partial<ClassifiedFleetPr> = {},
 ): ClassifiedFleetPr {
@@ -44,7 +41,6 @@ function makeFleetPr(
     ...overrides,
   };
 }
-
 function makeTarget(
   prNumber: number,
   expectedHeadSha?: string,
@@ -59,7 +55,6 @@ function makeTarget(
     ...(expectedHeadSha ? { expectedHeadSha } : {}),
   };
 }
-
 function makeMergeInfo(
   prNumber: number,
   overrides: Partial<DaemonSessionPrMergeInfo> = {},
@@ -80,7 +75,6 @@ function makeMergeInfo(
     ...overrides,
   };
 }
-
 function makeClient(
   overrides: Partial<BatchMergeClient> = {},
 ): BatchMergeClient {
@@ -91,7 +85,6 @@ function makeClient(
     ...overrides,
   };
 }
-
 describe('watch-fleet-batch-merge', () => {
   it('filters merge targets strictly to ready_to_merge PRs with workspaceCwd and prNumber, deduplicating by prKey', () => {
     const valid = makeFleetPr({ prNumber: 101 });
@@ -110,12 +103,10 @@ describe('watch-fleet-batch-merge', () => {
       prKey: 'github.com/acme/widgets#0',
       prNumber: 0,
     });
-
     expect(isMergeableFleetPr(valid)).toBe(true);
     expect(isMergeableFleetPr(needsHuman)).toBe(false);
     expect(isMergeableFleetPr(missingCwd)).toBe(false);
     expect(isMergeableFleetPr(invalidNumber)).toBe(false);
-
     const targets = selectBatchMergeTargets([
       needsHuman,
       valid,
@@ -135,7 +126,6 @@ describe('watch-fleet-batch-merge', () => {
       },
     ]);
   });
-
   it('executes merges sequentially, verifies headSha before merging, and continues past single-item failures', async () => {
     const events: string[] = [];
     const client = makeClient({
@@ -160,7 +150,6 @@ describe('watch-fleet-batch-merge', () => {
         };
       }),
     });
-
     const transitions: Array<[number, string]> = [];
     const summary = await runWatchFleetBatchMerge(
       [
@@ -176,7 +165,6 @@ describe('watch-fleet-batch-merge', () => {
         },
       },
     );
-
     expect(events).toEqual([
       'info:101',
       'merge:101:squash',
@@ -202,7 +190,6 @@ describe('watch-fleet-batch-merge', () => {
       selectFailedBatchMergeTargets(summary.results).map((t) => t.prNumber),
     ).toEqual([102]);
   });
-
   it('fails closed when PR is blocked, draft, conflicting, or disallows selected merge method', async () => {
     const cases: Array<[number, Partial<DaemonSessionPrMergeInfo>, string]> = [
       [201, { isDraft: true }, 'draft'],
@@ -220,13 +207,11 @@ describe('watch-fleet-batch-merge', () => {
         makeMergeInfo(target.prNumber, { ...byNumber.get(target.prNumber) }),
       ),
     });
-
     const summary = await runWatchFleetBatchMerge(
       cases.map(([prNumber]) => makeTarget(prNumber, HEAD_1)),
       client,
       { method: 'squash', allowAutoMergeFallback: false },
     );
-
     expect(client.merge).not.toHaveBeenCalled();
     expect(client.enableAutoMerge).not.toHaveBeenCalled();
     expect(summary.failed).toBe(6);
@@ -234,7 +219,6 @@ describe('watch-fleet-batch-merge', () => {
       cases.map(([, , reason]) => expect.stringContaining(reason)),
     );
   });
-
   it('enables Auto-Merge fallback when blocked by branch protection and allowed by user & repo', async () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async (target) => {
@@ -260,13 +244,11 @@ describe('watch-fleet-batch-merge', () => {
         method: opts.method,
       })),
     });
-
     const summary = await runWatchFleetBatchMerge(
       [makeTarget(301, HEAD_1), makeTarget(302, HEAD_1)],
       client,
       { method: 'rebase', allowAutoMergeFallback: true },
     );
-
     expect(summary.autoMerged).toBe(2);
     expect(summary.failed).toBe(0);
     expect(client.enableAutoMerge).toHaveBeenCalledTimes(2);
@@ -277,7 +259,6 @@ describe('watch-fleet-batch-merge', () => {
       undefined,
     );
   });
-
   it('recognizes existing autoMergeRequest without calling enableAutoMerge again', async () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async () =>
@@ -292,19 +273,16 @@ describe('watch-fleet-batch-merge', () => {
       ),
       merge: vi.fn(),
     });
-
     const summary = await runWatchFleetBatchMerge(
       [makeTarget(303, HEAD_1)],
       client,
       { method: 'squash', allowAutoMergeFallback: true },
     );
-
     expect(summary.autoMerged).toBe(1);
     expect(summary.results[0]?.method).toBe('squash');
     expect(client.merge).not.toHaveBeenCalled();
     expect(client.enableAutoMerge).not.toHaveBeenCalled();
   });
-
   it('stops processing remaining items when cancelled via AbortSignal', async () => {
     const controller = new AbortController();
     const client = makeClient({
@@ -319,20 +297,17 @@ describe('watch-fleet-batch-merge', () => {
         return { merged: true, method: opts.method, message: 'Merged' };
       }),
     });
-
     const summary = await runWatchFleetBatchMerge(
       [makeTarget(401, HEAD_1), makeTarget(402, HEAD_2)],
       client,
       { signal: controller.signal },
     );
-
     expect(summary.cancelled).toBe(true);
     expect(summary.merged).toBe(1);
     expect(summary.results[0]?.status).toBe('merged');
     expect(summary.results[1]?.status).toBe('pending');
     expect(client.getMergeInfo).toHaveBeenCalledTimes(1);
   });
-
   it('treats resolved merge/autoMerge responses with merged:false or autoMergeEnabled:false as failed', async () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async (target) =>
@@ -354,20 +329,17 @@ describe('watch-fleet-batch-merge', () => {
         method: opts.method,
       })),
     });
-
     const summary = await runWatchFleetBatchMerge(
       [makeTarget(501, HEAD_1), makeTarget(502, HEAD_2)],
       client,
       { allowAutoMergeFallback: true },
     );
-
     expect(summary.merged).toBe(0);
     expect(summary.autoMerged).toBe(0);
     expect(summary.failed).toBe(2);
     expect(summary.results[0]?.reason).toContain('not mergeable');
     expect(summary.results[1]?.reason).toContain('Auto-Merge was not enabled');
   });
-
   it('forwards target.repo selector in createWorkspaceBatchMergeClient for getMergeInfo, merge, and enableAutoMerge', async () => {
     const workspaceJsonRequest = vi.fn(async (_ws: string, path: string) => {
       if (path.includes('/merge-info')) {
@@ -394,7 +366,6 @@ describe('watch-fleet-batch-merge', () => {
       workspaceCwd: '/repo',
       expectedHeadSha: HEAD_1,
     };
-
     await batchClient.getMergeInfo(crossRepoTarget);
     await batchClient.merge(crossRepoTarget, {
       method: 'squash',
@@ -404,7 +375,6 @@ describe('watch-fleet-batch-merge', () => {
       method: 'squash',
       expectedHeadSha: HEAD_1,
     });
-
     const ws = encodeURIComponent('/repo');
     const route = {
       info: 'GET /workspaces/:workspace/github/prs/:number/merge-info',
@@ -459,7 +429,6 @@ describe('watch-fleet-batch-merge', () => {
       ],
     ]);
   });
-
   it('refuses Auto-Merge fallback when repo disallows it or merge error is non-fallback-eligible', async () => {
     // Include overlap messages containing both an eligible keyword (405/blocked/protected branch/not mergeable)
     // and an excluded reason so exclusion branches are load-bearing.
@@ -491,7 +460,6 @@ describe('watch-fleet-batch-merge', () => {
         throw new Error(msg);
       }),
     });
-
     const targets = [
       makeTarget(600, HEAD_1),
       ...nonEligibleErrors.map((_, i) => makeTarget(601 + i, HEAD_1)),
@@ -499,13 +467,11 @@ describe('watch-fleet-batch-merge', () => {
     const summary = await runWatchFleetBatchMerge(targets, client, {
       allowAutoMergeFallback: true,
     });
-
     expect(summary.failed).toBe(targets.length);
     expect(summary.autoMerged).toBe(0);
     expect(client.enableAutoMerge).not.toHaveBeenCalled();
     expect(summary.results[0]?.reason).toContain('does not allow Auto-Merge');
   });
-
   it('enables Auto-Merge fallback for a blocked-only merge error message', async () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async () =>
@@ -523,18 +489,15 @@ describe('watch-fleet-batch-merge', () => {
         method: opts.method,
       })),
     });
-
     const summary = await runWatchFleetBatchMerge(
       [makeTarget(620, HEAD_1)],
       client,
       { method: 'squash', allowAutoMergeFallback: true },
     );
-
     expect(summary.autoMerged).toBe(1);
     expect(summary.failed).toBe(0);
     expect(client.enableAutoMerge).toHaveBeenCalledTimes(1);
   });
-
   it('fails closed when expected SHA is missing or mergeability/state fields are absent, and allows clean/has_hooks only', async () => {
     const client = makeClient({
       getMergeInfo: vi.fn(async (target) => {
@@ -572,7 +535,6 @@ describe('watch-fleet-batch-merge', () => {
     expect(summary.results[3]?.status).toBe('merged');
     expect(client.merge).toHaveBeenCalledTimes(1);
   });
-
   it('re-checks live blocking reasons before direct merge and Auto-Merge writes', async () => {
     let directCalls = 0;
     const directClient = makeClient({
@@ -593,7 +555,6 @@ describe('watch-fleet-batch-merge', () => {
     expect(directClient.merge).not.toHaveBeenCalled();
     expect(directSummary.results[0]?.status).toBe('failed');
     expect(directSummary.results[0]?.reason).toContain('verification');
-
     let autoCalls = 0;
     const autoClient = makeClient({
       getMergeInfo: vi.fn(async () =>
@@ -614,7 +575,6 @@ describe('watch-fleet-batch-merge', () => {
     );
     expect(autoClient.enableAutoMerge).not.toHaveBeenCalled();
     expect(autoSummary.results[0]?.reason).toContain('verification');
-
     const blockedAtStart = makeClient({
       getMergeInfo: vi.fn(),
       merge: vi.fn(),

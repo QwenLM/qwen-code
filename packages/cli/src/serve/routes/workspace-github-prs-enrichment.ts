@@ -19,6 +19,7 @@ import {
 
 export type EnrichedGitHubPullRequest = GitHubPullRequest & {
   unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
   verification?: SessionPrVerification;
 };
 
@@ -111,15 +112,19 @@ function applyWatchStateToPullRequest(
     state.commentsObservedAt !== undefined &&
     Number.isFinite(commentsMs) &&
     (!Number.isFinite(observedMs) || commentsMs >= observedMs);
-  const unresolvedReviewThreads = !stateMatchesHead
+  const threadsObserved =
+    stateMatchesHead && state.commentsObservedAt !== undefined;
+  const unresolvedReviewThreadsTruncated =
+    threadsObserved && state.unresolvedReviewThreadsTruncated === true
+      ? true
+      : undefined;
+  const unresolvedReviewThreads = !threadsObserved
     ? undefined
-    : state.commentsObservedAt === undefined
-      ? undefined
-      : typeof state.unresolvedReviewThreads === 'number'
-        ? state.unresolvedReviewThreads
-        : commentsFresh
-          ? 0
-          : undefined;
+    : typeof state.unresolvedReviewThreads === 'number'
+      ? state.unresolvedReviewThreads
+      : commentsFresh && unresolvedReviewThreadsTruncated !== true
+        ? 0
+        : undefined;
 
   const mergeable: GitHubPullRequest['mergeable'] =
     pr.mergeable === 'mergeable' || pr.mergeable === 'conflicting'
@@ -132,6 +137,7 @@ function applyWatchStateToPullRequest(
   if (
     verification === undefined &&
     unresolvedReviewThreads === undefined &&
+    unresolvedReviewThreadsTruncated === undefined &&
     mergeable === pr.mergeable
   ) {
     return pr;
@@ -142,6 +148,9 @@ function applyWatchStateToPullRequest(
     ...(mergeable !== undefined ? { mergeable } : {}),
     ...(unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads }
+      : {}),
+    ...(unresolvedReviewThreadsTruncated !== undefined
+      ? { unresolvedReviewThreadsTruncated }
       : {}),
     ...(verification !== undefined ? { verification } : {}),
   };

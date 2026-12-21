@@ -552,6 +552,7 @@ export function AutofixPrWatchesDialog({
     targetKey,
     partial,
     loading,
+    confirmedCwds,
   } = usePrGroups(
     rows,
     prLinkWorkspaces,
@@ -1004,7 +1005,15 @@ export function AutofixPrWatchesDialog({
       classifiedFleet: classifyOpenPrFleet(
         inputs,
         fleet.preferences.mode === 'auto',
-      ),
+      ).map((item) => {
+        if (item.bucket !== 'ready_to_merge') return item;
+        const cwds = [item.workspaceCwd, item.watchListCwd].filter(
+          (cwd): cwd is string => Boolean(cwd),
+        );
+        return cwds.length === 0 || cwds.some((cwd) => !confirmedCwds.has(cwd))
+          ? { ...item, prLinksUnconfirmed: true }
+          : item;
+      }),
       catalogStateByCanonicalKey,
       resolvedActivityByCanonicalKey,
     };
@@ -1013,6 +1022,7 @@ export function AutofixPrWatchesDialog({
     canStartInCwd,
     client,
     collisionByKey,
+    confirmedCwds,
     defaultWorkspaceCwd,
     fleet.admittedPrKeys,
     fleet.pendingPrKeys,

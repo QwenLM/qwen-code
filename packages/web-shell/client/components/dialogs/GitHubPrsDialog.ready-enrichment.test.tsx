@@ -4,19 +4,15 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonGitHubPullRequest } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
 }
-
 const {
   workspaceGitHubPullRequests,
   listWorkspaceSessions,
@@ -44,7 +40,6 @@ const {
     workspaceActions,
   };
 });
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
     client: workspaceClient,
@@ -52,12 +47,9 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     capabilities: { features: ['workspace_github_prs_refresh'] },
   }),
 }));
-
 const { GitHubPrsContent } = await import('./GitHubPrsDialog');
-
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
-
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
@@ -65,7 +57,6 @@ afterEach(() => {
   container = null;
   vi.clearAllMocks();
 });
-
 async function flush() {
   for (let i = 0; i < 6; i += 1) {
     await act(async () => {
@@ -73,7 +64,6 @@ async function flush() {
     });
   }
 }
-
 describe('GitHubPrsDialog wire & activity enrichment', () => {
   it('routes conflicting and verification-failed PRs to Needs attention, isolates clean PRs in Ready to merge, and resets ready_to_merge on state change', async () => {
     const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
@@ -121,7 +111,6 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
         },
       }),
     ];
-
     workspaceGitHubPullRequests.mockImplementation(
       async (query?: { state?: string }) => ({
         v: 1,
@@ -175,7 +164,6 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
         ],
       },
     ]);
-
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -187,7 +175,6 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
       );
     });
     await flush();
-
     const query = (selector: string) => container!.querySelector(selector);
     const button = (testId: string) =>
       container!.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!;
@@ -196,7 +183,6 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
         container!.querySelectorAll('[data-testid^="github-pr-row-"]'),
         (el) => el.getAttribute('data-testid'),
       );
-
     // Badges render directly on affected rows (wire conflict, equal-timestamp session verification, and unbound server-enriched verification).
     for (const id of [
       'github-pr-conflict-badge-502',
@@ -206,14 +192,12 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
       expect(query(`[data-testid="${id}"]`)).not.toBeNull();
     }
     expect(query('[data-testid="github-pr-conflict-badge-501"]')).toBeNull();
-
     // Ready to merge isolates only PR #501 (count = 1).
     const readyFilter = button('github-prs-filter-ready_to_merge');
     expect(readyFilter.textContent).toContain('1');
     act(() => readyFilter.click());
     await flush();
     expect(rowIds()).toEqual(['github-pr-row-501']);
-
     // Needs attention includes #502 (conflicting), #503 (session verification failed), and #504 (unbound watch-store verification failed).
     const attentionFilter = button('github-prs-filter-attention');
     expect(attentionFilter.textContent).toContain('3');
@@ -224,7 +208,6 @@ describe('GitHubPrsDialog wire & activity enrichment', () => {
       'github-pr-row-503',
       'github-pr-row-504',
     ]);
-
     // Switching from ready_to_merge to Merged state resets quickFilter to all so merged PRs stay visible.
     act(() => readyFilter.click());
     await flush();

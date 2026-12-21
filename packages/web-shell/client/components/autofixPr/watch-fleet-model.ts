@@ -413,6 +413,8 @@ export interface ClassifiedFleetPr {
   isAutonomous: boolean;
   hasConflict: boolean;
   hasFailingVerification?: boolean;
+  /** True when the target workspace's fresh `/pr-links` snapshot has not been confirmed. */
+  prLinksUnconfirmed?: boolean;
   needsHumanCount: number;
   queuePosition?: number;
   fleetState?: AutofixPrFleetItemState;

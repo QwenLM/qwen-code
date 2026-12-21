@@ -93,6 +93,8 @@ function pickFresherVerification(
  * missing fields from the other snapshot are preserved. Verification is
  * chosen by its own `updatedAt`, an explicit `reviewDecision: null` clears a
  * stale cached approval on tie, and differing HEADs keep the newer snapshot.
+ * A fresh non-draft merge state or complete thread sample also clears stale
+ * draft/truncation markers omitted by older slim responses.
  */
 export function mergeSameHeadPrActivity(
   primary: DaemonSessionPrActivity | undefined,
@@ -117,6 +119,8 @@ export function mergeSameHeadPrActivity(
   const preferPrimary = !comparable || primaryMs >= fallbackMs;
   const base = preferPrimary ? fallback : primary;
   const overlay = preferPrimary ? primary : fallback;
+  const overlayMs = preferPrimary ? primaryMs : fallbackMs;
+  const baseMs = preferPrimary ? fallbackMs : primaryMs;
   const overlayDefined = Object.fromEntries(
     Object.entries(overlay).filter(([, value]) => value !== undefined),
   ) as Partial<DaemonSessionPrActivity>;
@@ -126,6 +130,30 @@ export function mergeSameHeadPrActivity(
     (primary.reviewDecision === null || fallback.reviewDecision === null)
   ) {
     merged.reviewDecision = null;
+  }
+  if (
+    merged.isDraft === true &&
+    overlay.isDraft === undefined &&
+    Number.isFinite(overlayMs) &&
+    (!Number.isFinite(baseMs) || overlayMs >= baseMs) &&
+    overlay.mergeStateStatus !== undefined &&
+    overlay.mergeStateStatus !== 'draft' &&
+    overlay.mergeStateStatus !== 'unknown'
+  ) {
+    merged.isDraft = false;
+  }
+  if (
+    merged.unresolvedReviewThreadsTruncated === true &&
+    overlay.unresolvedReviewThreadsTruncated === undefined
+  ) {
+    const overlayCommentsMs = parseTimestamp(overlay.commentsObservedAt);
+    const baseCommentsMs = parseTimestamp(base.commentsObservedAt);
+    if (
+      Number.isFinite(overlayCommentsMs) &&
+      (!Number.isFinite(baseCommentsMs) || overlayCommentsMs >= baseCommentsMs)
+    ) {
+      merged.unresolvedReviewThreadsTruncated = false;
+    }
   }
   const verification = pickFresherVerification(
     primary.verification,
@@ -806,7 +834,6 @@ export function derivePrAttention(
       ? activity.unresolvedReviewThreads
       : 0;
   const unresolvedReviewThreadsTruncated =
-    unresolvedReviewThreadsCount > 0 &&
     activity.unresolvedReviewThreadsTruncated === true;
   const noOtherMergeBlocker =
     !isDraft &&
@@ -816,6 +843,7 @@ export function derivePrAttention(
     activity.reviewDecision !== 'changes_requested' &&
     activity.reviewDecision !== 'review_required' &&
     hasFreshCommentObservation &&
+    !unresolvedReviewThreadsTruncated &&
     unresolvedReviewThreadsCount === 0;
   const isMergeReady = Boolean(
     noOtherMergeBlocker &&
