@@ -110,18 +110,39 @@ export function markCompressedHistory(
 // in full with no truncation (and thus no behavior change).
 export const MAX_SKILL_LISTING_CHARS = 8000;
 
+const WEEKDAYS = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
+const MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
 /**
  * Shared date formatter for system-prompt date injection.
  * Pinned to 'en-US' so both the startup context and per-turn
  * reminder produce the same format regardless of system locale.
  */
 export function formatDateForContext(date: Date = new Date()): string {
-  return date.toLocaleDateString('en-US', {
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-  });
+  // toLocaleDateString builds an Intl formatter on every call (~30 µs), and
+  // every Turn formats the date at least once.
+  return `${WEEKDAYS[date.getDay()]}, ${MONTHS[date.getMonth()]} ${date.getDate()}, ${date.getFullYear()}`;
 }
 
 /**

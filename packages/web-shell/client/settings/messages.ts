@@ -110,12 +110,21 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.modelPreferences.catalogChanged':
     'The model catalog changed. Reload models to review your edits.',
   'settings.modelPreferences.reload': 'Reload models',
+  'settings.modelPreferences.unsavedIndicator': 'Unsaved changes',
+  'settings.modelPreferences.unsavedDialogTitle':
+    'Unsaved model default changes',
+  'settings.modelPreferences.unsavedDialogDescription':
+    'You have unsaved model default changes. Leaving now will discard them.',
+  'settings.modelPreferences.continueEditing': 'Continue editing',
+  'settings.modelPreferences.discardChanges': 'Discard changes',
   'settings.models.windowHint':
     'Leave empty to infer the limit from the model ID. Existing sessions need a restart to use the new limit.',
   'settings.models.windowSaved': 'Saved. Restart existing sessions to apply.',
   'settings.models.saved': 'Saved',
   'model.setCompaction': 'Set Compaction Model',
   'settings.label.advisorModel': 'Advisor Model',
+  'settings.label.fastModel': 'Fast Model',
+  'settings.label.modelFallbacks': 'Model Fallbacks',
   'settings.option.serve.newSessionModel.default': 'Agent default',
   'settings.option.serve.subSessionModel.default': 'Agent default',
   'settings.option.serve.subSessionModel.inherit': 'Parent’s current model',
@@ -246,19 +255,35 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'Remote access & connections',
   'settings.localControl.openInSettings': 'Open Local Control in Settings',
   'settings.models.title': 'Models',
+  'settings.models.sessionDefaults': 'Session defaults',
   'settings.models.auxiliary': 'Auxiliary models',
   'settings.models.advanced': 'Advanced settings',
+  'settings.models.refresh': 'Refresh',
+  'settings.models.refreshModels': 'Refresh models',
   'settings.models.count': (v) =>
     v?.count === 1 ? '1 model' : `${v?.count ?? 0} models`,
+  'settings.models.current': 'Current',
   'settings.models.currentSummary': (v) => `Current: ${v?.model ?? ''}`,
+  'settings.models.switchBlocked':
+    'Model switching is temporarily unavailable while the session is loading or syncing.',
+  'settings.models.switchOtherWorkspace':
+    'Model switching applies to the active session workspace. Open a session in this workspace to switch its model.',
+  'settings.models.welcomePreselectHint':
+    'Pre-selects the model for your next new session; settings.json is not updated until a session starts.',
   'settings.models.filter': 'Filter models',
   'settings.models.noMatches': 'No models match the filter.',
   'settings.models.actions': 'Model actions',
   'settings.models.otherWorkspaceNotice':
-    'Showing the selected workspace’s models. Adding, deleting, selecting the current model, and editing provider window limits stay on the active workspace; per-model defaults below follow this workspace.',
+    'Showing the selected workspace’s models. Adding, deleting, editing provider window limits, and the per-model defaults below apply to this workspace; selecting the current chat model stays on the active workspace.',
   'settings.models.deleteTitle': (v) => `Delete ${v?.model ?? ''}?`,
   'settings.models.deleteDescription':
     'The model is removed from your configuration and can no longer be selected.',
+  'settings.models.deleteScopeFile': 'Configuration file',
+  'settings.models.deleteImpactTitle': 'Also cleared or updated on delete:',
+  'settings.models.deleteImpactActiveModel':
+    'Current active model (selection will be cleared)',
+  'settings.models.deleteImpactFallbacks': (v) =>
+    `${v?.label ?? ''} (removed from fallback list)`,
   'settings.models.defaults': 'Model defaults',
   'settings.models.name': 'Model name',
   'settings.models.thinking': 'Thinking',
@@ -273,6 +298,38 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.add': '+ Add Model',
   'settings.models.addDisabled': 'Adding models is disabled by the host.',
   'settings.models.providerConfiguration': 'Provider configuration',
+  'settings.models.providerWarningsTitle': 'Provider configuration warnings',
+  'settings.models.editConfiguration': 'Edit configuration',
+  'settings.models.displayName': 'Display name',
+  'settings.models.wireApi': 'Wire API',
+  'settings.models.wireApi.chatCompletions': 'Chat Completions',
+  'settings.models.wireApi.responses': 'Responses API',
+  'settings.models.purpose': 'Purpose',
+  'settings.models.purpose.fast': 'Fast',
+  'settings.models.purpose.vision': 'Vision',
+  'settings.models.purpose.realtime': 'Realtime',
+  'settings.models.badge.fast': 'Fast',
+  'settings.models.badge.vision': 'Vision',
+  'settings.models.badge.image': 'Image',
+  'settings.models.badge.voice': 'Voice',
+  'settings.models.badge.realtime': 'Live Voice',
+  'settings.models.visionCapableHint': 'Supports image input',
+  'settings.models.purposeNotSelectable': (v) =>
+    `Configured for ${v?.purpose ?? ''} only — cannot be selected as the current chat model.`,
+  'settings.models.scope': 'Scope',
+  'settings.models.invalidBaseUrl':
+    'Enter an http(s) URL without credentials, query parameters, or fragments.',
+  'settings.models.invalidEnvKey':
+    'Use an environment variable name starting with a letter or underscore (A-Z, 0-9, _).',
+  'settings.models.invalidVoiceWireApi':
+    'Voice transcription requires OpenAI Chat Completions.',
+  'settings.models.saveFailed': 'Failed to save model configuration',
+  'settings.models.testConnection': 'Test connection',
+  'settings.models.testingConnection': 'Testing…',
+  'settings.models.testSaveFirst': 'Save changes before testing connection.',
+  'settings.models.testConnected': (v) =>
+    v?.latencyMs !== undefined ? `Connected (${v.latencyMs} ms)` : 'Connected',
+  'settings.models.testFailed': 'Connection test failed',
   'settings.models.runtime': 'Runtime',
   'settings.models.savedConfiguration': 'Saved configuration',
   'settings.models.ambiguousWindow':
@@ -284,6 +341,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.deleteFailed': 'Failed to delete model',
   'settings.models.runtimeSyncFailed':
     'The change was saved, but running sessions could not be refreshed. Restart qwen serve before using the updated model list.',
+  'model.autoVision': 'Auto-select',
+  'model.capability.vision': 'Vision',
+  'model.capability.audio': 'Audio',
   'settings.models.fallbacks.title': 'Model Fallbacks',
   'settings.models.fallbacks.hint': (v) =>
     `Select up to ${v?.max ?? 3}; tried in order when the main model is at capacity.`,
@@ -292,6 +352,10 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.fallbacks.saveFailed': 'Failed to save fallback models',
   'settings.models.fallbacks.limitReached': (v) =>
     `Maximum of ${v?.max ?? 3} fallback models selected; deselect one to choose another.`,
+  'settings.models.fallbacks.selectedOrder': 'Selected fallback order',
+  'settings.models.fallbacks.moveUp': (v) => `Move ${v?.model ?? ''} up`,
+  'settings.models.fallbacks.moveDown': (v) => `Move ${v?.model ?? ''} down`,
+  'settings.models.fallbacks.remove': (v) => `Remove ${v?.model ?? ''}`,
   'settings.corrupted': (v) =>
     `Settings file was corrupted${v?.recovered === 'true' ? ' (recovered from backup)' : ''}`,
   'settings.label.ui.chatWidth': 'Chat width',
@@ -386,6 +450,12 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.modelPreferences.catalogChanged':
     '模型列表已变更，请重新加载模型并检查你的修改。',
   'settings.modelPreferences.reload': '重新加载模型',
+  'settings.modelPreferences.unsavedIndicator': '有未保存更改',
+  'settings.modelPreferences.unsavedDialogTitle': '有未保存的模型默认设置',
+  'settings.modelPreferences.unsavedDialogDescription':
+    '你有尚未保存的模型默认设置更改。现在离开将放弃这些更改。',
+  'settings.modelPreferences.continueEditing': '继续编辑',
+  'settings.modelPreferences.discardChanges': '放弃更改',
   'settings.models.windowHint':
     '留空根据模型 ID 自动推断。已有会话需重启后使用新窗口大小。',
   'settings.models.windowSaved': '已保存，重启已有会话后生效。',
@@ -491,17 +561,31 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': '远程访问与连接',
   'settings.localControl.openInSettings': '在设置中打开本地控制',
   'settings.models.title': '模型',
+  'settings.models.sessionDefaults': '会话默认模型',
   'settings.models.auxiliary': '辅助模型',
   'settings.models.advanced': '高级设置',
+  'settings.models.refresh': '刷新',
+  'settings.models.refreshModels': '刷新模型列表',
   'settings.models.count': (v) => `${v?.count ?? 0} 个模型`,
+  'settings.models.current': '当前',
   'settings.models.currentSummary': (v) => `当前：${v?.model ?? ''}`,
+  'settings.models.switchBlocked': '会话正在加载或同步，暂时无法切换模型。',
+  'settings.models.switchOtherWorkspace':
+    '模型切换仅作用于当前会话所在工作区。请在该工作区打开会话后再切换模型。',
+  'settings.models.welcomePreselectHint':
+    '仅预选下一次新建会话使用的模型；会话启动前不会更新 settings.json。',
   'settings.models.filter': '筛选模型',
   'settings.models.noMatches': '没有匹配的模型。',
   'settings.models.actions': '模型操作',
   'settings.models.otherWorkspaceNotice':
-    '当前显示所选工作区的模型；添加、删除、设为当前以及修改供应商窗口上限仍只作用于当前活动工作区，下方的每模型默认参数跟随所选工作区。',
+    '当前显示所选工作区的模型；添加、删除、修改供应商窗口上限以及下方的每模型默认参数都作用于所选工作区，设为当前对话模型仍只作用于当前活动工作区。',
   'settings.models.deleteTitle': (v) => `删除 ${v?.model ?? ''}？`,
   'settings.models.deleteDescription': '该模型会从配置中移除，之后不能再选用。',
+  'settings.models.deleteScopeFile': '配置文件',
+  'settings.models.deleteImpactTitle': '删除时将同步清除或更新以下引用：',
+  'settings.models.deleteImpactActiveModel': '当前激活模型（将清除当前选择）',
+  'settings.models.deleteImpactFallbacks': (v) =>
+    `${v?.label ?? ''}（将从回退列表移除）`,
   'settings.models.defaults': '模型默认设置',
   'settings.models.name': '模型名称',
   'settings.models.thinking': '思考',
@@ -516,6 +600,38 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.add': '+ 增加模型',
   'settings.models.addDisabled': '宿主已禁用添加模型。',
   'settings.models.providerConfiguration': '供应商配置',
+  'settings.models.providerWarningsTitle': '供应商配置警告',
+  'settings.models.editConfiguration': '编辑配置',
+  'settings.models.displayName': '显示名称',
+  'settings.models.wireApi': '接口协议',
+  'settings.models.wireApi.chatCompletions': 'Chat Completions',
+  'settings.models.wireApi.responses': 'Responses API',
+  'settings.models.purpose': '用途',
+  'settings.models.purpose.fast': '快速模型',
+  'settings.models.purpose.vision': '视觉模型',
+  'settings.models.purpose.realtime': '实时语音',
+  'settings.models.badge.fast': '快速',
+  'settings.models.badge.vision': '视觉',
+  'settings.models.badge.image': '生图',
+  'settings.models.badge.voice': '语音',
+  'settings.models.badge.realtime': '实时语音',
+  'settings.models.visionCapableHint': '支持图像输入',
+  'settings.models.purposeNotSelectable': (v) =>
+    `仅用于${v?.purpose ?? ''}，无法设为当前对话模型。`,
+  'settings.models.scope': '作用域',
+  'settings.models.invalidBaseUrl':
+    '请输入不带凭据、查询参数或片段的 http(s) 地址。',
+  'settings.models.invalidEnvKey':
+    '请使用以字母或下划线开头的环境变量名（仅含 A-Z、0-9、_）。',
+  'settings.models.invalidVoiceWireApi':
+    '语音转写模型需要 OpenAI Chat Completions 协议。',
+  'settings.models.saveFailed': '保存模型配置失败',
+  'settings.models.testConnection': '测试连接',
+  'settings.models.testingConnection': '正在测试…',
+  'settings.models.testSaveFirst': '请先保存修改后再测试连接。',
+  'settings.models.testConnected': (v) =>
+    v?.latencyMs !== undefined ? `连接成功（${v.latencyMs} ms）` : '连接成功',
+  'settings.models.testFailed': '连接测试失败',
   'settings.models.runtime': '运行时',
   'settings.models.savedConfiguration': '已保存配置',
   'settings.models.ambiguousWindow':
@@ -527,6 +643,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.deleteFailed': '删除模型失败',
   'settings.models.runtimeSyncFailed':
     '更改已保存，但无法刷新正在运行的会话。请重启 qwen serve 后再使用更新后的模型列表。',
+  'model.autoVision': '自动选择',
+  'model.capability.vision': '视觉',
+  'model.capability.audio': '音频',
   'settings.models.fallbacks.title': '模型回退',
   'settings.models.fallbacks.hint': (v) =>
     `最多选择 ${v?.max ?? 3} 个；主模型容量不足时按顺序回退。`,
@@ -535,6 +654,10 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.fallbacks.saveFailed': '保存回退模型失败',
   'settings.models.fallbacks.limitReached': (v) =>
     `最多可选 ${v?.max ?? 3} 个回退模型；请先取消一个再选择其他。`,
+  'settings.models.fallbacks.selectedOrder': '已选回退顺序',
+  'settings.models.fallbacks.moveUp': (v) => `上移 ${v?.model ?? ''}`,
+  'settings.models.fallbacks.moveDown': (v) => `下移 ${v?.model ?? ''}`,
+  'settings.models.fallbacks.remove': (v) => `移除 ${v?.model ?? ''}`,
   'settings.corrupted': (v) =>
     `设置文件已损坏${v?.recovered === 'true' ? '（已从备份恢复）' : ''}`,
   'settings.label.ui.chatWidth': '屏宽',
@@ -832,12 +955,6 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.mods': 'Mods（实验性）',
   'settings.description.experimental.mods':
     '在受信任的本地交互终端、无界面会话和 ACP 会话中加载已启用扩展的实验性 Mods。修改后需重启。',
-  'settings.label.experimental.unifiedAgentLoop': '统一 Agent Loop',
-  'settings.description.experimental.unifiedAgentLoop':
-    '让会话运行在共享的 agent loop 上。所有入口总是运行在共享 loop 上，不受此设置和 QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 环境变量影响：headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI、子代理、speculation（Ink TUI 对下一条输入的预测）和 Hosted Harness（它的模型轮运行在共享 loop 上，同时保留其 journal 化工具派发）。',
-  'settings.label.experimental.eventBusAgentLoop': '事件总线 Agent Loop',
-  'settings.description.experimental.eventBusAgentLoop':
-    '让共享 agent loop 运行在事件总线架构上。对运行在共享 agent loop 上的入口生效：默认是 headless 会话（`-p` 与 stream-json）、ACP 会话（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留现有的 loop 内部实现。未设置时，headless 会话、ACP 会话、Ink TUI、OpenTUI 和子代理运行在内核上。设为 `true` 时使用内核，设为 `false` 时使用过程式路径，这五个入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 环境变量覆盖此设置：`1` 开启，`0` 关闭，逗号分隔的列表（如 `headless=0`）强制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 为保留名）。今天只有这些已接线的入口生效；裸 `1`/`0` 只作为整值识别，不在列表内生效，列表未点名的入口回退到此设置。项目级 `.env` 或 `settings.env` 无法设置该变量。',
   'settings.label.experimental.streamingToolDispatch': '流式工具提前调度',
   'settings.description.experimental.streamingToolDispatch':
     '在事件总线内核上，当 OpenAI Responses 标记单个工具调用完成（response.output_item.done）时，立即提前启动符合条件的本地只读工具（read_file、grep_search、glob、list_directory），无需等待完整模型流结束。存在工具生命周期 Hook、Mod 工具 Hook、托管远端执行或有限 headless 工具预算时自动回退标准批处理路径。可通过 QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 或 =0 覆盖；项目级 `.env` 或 `settings.env` 无法设置该变量。',
@@ -876,6 +993,27 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.worktree.cleanArchived': '清理已归档会话 Worktree',
   'settings.description.worktree.cleanArchived':
     '开启且 worktree.maxRetained 为 0 时，保留清扫仍会删除符合条件的已归档会话 worktree；置顶会话、cron 绑定会话以及拥有开放非评审 PR 的会话仍受保护。worktree.maxRetained 为 0 时活跃会话 worktree 保持不动。worktree.maxRetained 大于 0 时此项不生效（已归档 worktree 本就会被回收）。',
+  'settings.label.serve.autofixPr': 'PR 自动修复编排',
+  'settings.description.serve.autofixPr':
+    'Daemon 侧 PR 自动修复中央调度、并发上限、合入收尾与模型路由配置（仅用户级，重启生效）。',
+  'settings.label.autofixPr': 'PR 自动修复轮次默认策略',
+  'settings.description.autofixPr':
+    'PR 自动修复监听的默认轮次指令、主动审计、推送上限与自动预压缩配置（仅用户级，热生效）。',
+  'settings.label.autofixPr.defaultInstructions': 'PR 自动修复默认指令',
+  'settings.description.autofixPr.defaultInstructions':
+    '未显式提供指令时，/autofix-pr 监听默认注入的轮次修复指令。',
+  'settings.label.autofixPr.auditOnStart': '启动时主动自审',
+  'settings.description.autofixPr.auditOnStart':
+    '即使暂无外部评审或 CI 阻塞，也在首轮主动触发一次自审。',
+  'settings.label.autofixPr.maxPushes': '最大自动推送次数',
+  'settings.description.autofixPr.maxPushes':
+    '单次 /autofix-pr 监听允许的自动推送上限（1–100）。',
+  'settings.label.autofixPr.autoCompressBeforeRound': '轮次边界自动预压缩',
+  'settings.description.autofixPr.autoCompressBeforeRound':
+    '新一轮 PR 修复开始前，会话空闲且上下文达到阈值时自动触发压缩。',
+  'settings.label.autofixPr.autoCompressContextRatio': '自动预压缩上下文阈值',
+  'settings.description.autofixPr.autoCompressContextRatio':
+    '触发轮次前预压缩的上下文占比阈值（0.20–0.95）。',
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
@@ -957,6 +1095,13 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.modelPreferences.catalogChanged':
     'Список моделей изменился. Обновите его и проверьте свои изменения.',
   'settings.modelPreferences.reload': 'Обновить список моделей',
+  'settings.modelPreferences.unsavedIndicator': 'Есть несохранённые изменения',
+  'settings.modelPreferences.unsavedDialogTitle':
+    'Несохранённые настройки моделей',
+  'settings.modelPreferences.unsavedDialogDescription':
+    'У вас есть несохранённые изменения настроек моделей. Если уйти сейчас, они будут потеряны.',
+  'settings.modelPreferences.continueEditing': 'Продолжить редактирование',
+  'settings.modelPreferences.discardChanges': 'Отменить изменения',
   'settings.models.windowHint':
     'Оставьте пустым, чтобы вывести лимит из ID модели. Существующим сессиям нужен перезапуск, чтобы использовать новый лимит.',
   'settings.models.windowSaved':
@@ -1092,18 +1237,35 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'Удалённый доступ и подключения',
   'settings.localControl.openInSettings': 'Открыть Local Control в настройках',
   'settings.models.title': 'Модели',
+  'settings.models.sessionDefaults': 'Модели сессий по умолчанию',
   'settings.models.auxiliary': 'Вспомогательные модели',
   'settings.models.advanced': 'Дополнительные настройки',
+  'settings.models.refresh': 'Обновить',
+  'settings.models.refreshModels': 'Обновить список моделей',
   'settings.models.count': (v) => `Моделей: ${v?.count ?? 0}`,
+  'settings.models.current': 'Текущая',
   'settings.models.currentSummary': (v) => `Текущая: ${v?.model ?? ''}`,
+  'settings.models.switchBlocked':
+    'Переключение модели временно недоступно, пока сессия загружается или синхронизируется.',
+  'settings.models.switchOtherWorkspace':
+    'Переключение модели действует для рабочей области активной сессии. Откройте сессию в этой области, чтобы сменить модель.',
+  'settings.models.welcomePreselectHint':
+    'Предварительно выбирает модель для следующей новой сессии; settings.json не изменяется до запуска сессии.',
   'settings.models.filter': 'Фильтр моделей',
   'settings.models.noMatches': 'Нет моделей, соответствующих фильтру.',
   'settings.models.actions': 'Действия с моделью',
   'settings.models.otherWorkspaceNotice':
-    'Показаны модели выбранной рабочей области. Добавление, удаление, выбор текущей модели и изменение лимита окна провайдера остаются только для активной рабочей области; значения по умолчанию для моделей ниже относятся к выбранной рабочей области.',
+    'Показаны модели выбранной рабочей области. Добавление, удаление, изменение лимита окна провайдера и значения по умолчанию для моделей ниже применяются к выбранной рабочей области; выбор текущей модели чата остаётся за активной рабочей областью.',
   'settings.models.deleteTitle': (v) => `Удалить ${v?.model ?? ''}?`,
   'settings.models.deleteDescription':
     'Модель будет удалена из конфигурации и больше не будет доступна для выбора.',
+  'settings.models.deleteScopeFile': 'Файл конфигурации',
+  'settings.models.deleteImpactTitle':
+    'Также будет очищено или обновлено при удалении:',
+  'settings.models.deleteImpactActiveModel':
+    'Текущая активная модель (выбор будет сброшен)',
+  'settings.models.deleteImpactFallbacks': (v) =>
+    `${v?.label ?? ''} (будет удалена из списка резервных)`,
   'settings.models.defaults': 'Настройки моделей по умолчанию',
   'settings.models.name': 'Название модели',
   'settings.models.thinking': 'Размышление',
@@ -1118,6 +1280,41 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.add': '+ Добавить модель',
   'settings.models.addDisabled': 'Хост отключил добавление моделей.',
   'settings.models.providerConfiguration': 'Настройки провайдера',
+  'settings.models.providerWarningsTitle': 'Предупреждения настроек провайдера',
+  'settings.models.editConfiguration': 'Изменить настройки',
+  'settings.models.displayName': 'Отображаемое имя',
+  'settings.models.wireApi': 'Протокол API',
+  'settings.models.wireApi.chatCompletions': 'Chat Completions',
+  'settings.models.wireApi.responses': 'Responses API',
+  'settings.models.purpose': 'Назначение',
+  'settings.models.purpose.fast': 'Быстрая модель',
+  'settings.models.purpose.vision': 'Зрение',
+  'settings.models.purpose.realtime': 'Реальное время',
+  'settings.models.badge.fast': 'Быстрая',
+  'settings.models.badge.vision': 'Зрение',
+  'settings.models.badge.image': 'Изображения',
+  'settings.models.badge.voice': 'Голос',
+  'settings.models.badge.realtime': 'Живой голос',
+  'settings.models.visionCapableHint': 'Поддерживает ввод изображений',
+  'settings.models.purposeNotSelectable': (v) =>
+    `Назначена только для «${v?.purpose ?? ''}» — нельзя выбрать как текущую модель чата.`,
+  'settings.models.scope': 'Область',
+  'settings.models.invalidBaseUrl':
+    'Введите URL http(s) без учётных данных, параметров запроса и фрагментов.',
+  'settings.models.invalidEnvKey':
+    'Используйте имя переменной окружения, начинающееся с буквы или подчёркивания (A-Z, 0-9, _).',
+  'settings.models.invalidVoiceWireApi':
+    'Для транскрибации речи требуется OpenAI Chat Completions.',
+  'settings.models.saveFailed': 'Не удалось сохранить настройки модели',
+  'settings.models.testConnection': 'Проверить соединение',
+  'settings.models.testingConnection': 'Проверка…',
+  'settings.models.testSaveFirst':
+    'Сохраните изменения перед проверкой соединения.',
+  'settings.models.testConnected': (v) =>
+    v?.latencyMs !== undefined
+      ? `Подключено (${v.latencyMs} мс)`
+      : 'Подключено',
+  'settings.models.testFailed': 'Проверка соединения не удалась',
   'settings.models.runtime': 'Runtime',
   'settings.models.savedConfiguration': 'Сохранённая конфигурация',
   'settings.models.ambiguousWindow':
@@ -1129,6 +1326,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.deleteFailed': 'Не удалось удалить модель',
   'settings.models.runtimeSyncFailed':
     'Изменение сохранено, но запущенные сессии не удалось обновить. Перезапустите qwen serve, прежде чем пользоваться обновлённым списком моделей.',
+  'model.autoVision': 'Автовыбор',
+  'model.capability.vision': 'Зрение',
+  'model.capability.audio': 'Аудио',
   'settings.models.fallbacks.title': 'Резервные модели',
   'settings.models.fallbacks.hint': (v) =>
     `Выберите до ${v?.max ?? 3}; пробуются по порядку, когда основная модель на пределе.`,
@@ -1138,6 +1338,12 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Не удалось сохранить резервные модели',
   'settings.models.fallbacks.limitReached': (v) =>
     `Выбрано максимум ${v?.max ?? 3} резервных моделей; снимите одну, чтобы выбрать другую.`,
+  'settings.models.fallbacks.selectedOrder': 'Порядок резервных моделей',
+  'settings.models.fallbacks.moveUp': (v) =>
+    `Переместить ${v?.model ?? ''} вверх`,
+  'settings.models.fallbacks.moveDown': (v) =>
+    `Переместить ${v?.model ?? ''} вниз`,
+  'settings.models.fallbacks.remove': (v) => `Удалить ${v?.model ?? ''}`,
   'settings.corrupted': (v) =>
     `Файл настроек повреждён${v?.recovered === 'true' ? ' (восстановлен из резервной копии)' : ''}`,
   'settings.label.ui.chatWidth': 'Ширина чата',
@@ -1436,12 +1642,6 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить сотрудничество агентов',
   'settings.description.experimental.agentCollaboration':
     'Включить сотрудничество устойчивых агентов рабочей области в общих потоках задач (экспериментально). Независимо от Agent Team: ни один переключатель не подразумевает другой. Включение только разрешает сотрудничество; открытие агента внешним вызывающим, доверие к соединению и регистрация host по-прежнему требуют явной настройки. Также включается QWEN_CODE_ENABLE_AGENT_COLLABORATION=1.',
-  'settings.label.experimental.unifiedAgentLoop': 'Единый Agent Loop',
-  'settings.description.experimental.unifiedAgentLoop':
-    'Запускать сессии на общем agent loop. Все входы всегда работают на общем loop, независимо от этой настройки и переменной окружения QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI, субагенты, speculation (предсказание следующего запроса в Ink TUI) и Hosted Harness (его раунд модели на общем loop, с сохранением journal-диспетчеризации инструментов).',
-  'settings.label.experimental.eventBusAgentLoop': 'Agent Loop на шине событий',
-  'settings.description.experimental.eventBusAgentLoop':
-    'Запускать общий agent loop на архитектуре шины событий. Действует для входов, использующих общий agent loop: по умолчанию это headless (`-p` и stream-json), ACP (Zed, VS Code, Web Shell, channel), Ink TUI, OpenTUI и субагенты; остальные входы сохраняют свою реализацию loop. Если настройка не задана, headless, ACP, Ink TUI, OpenTUI и субагенты работают на ядре. `true` выбирает ядро, `false` — процедурный путь, в том числе для этих пяти входов. QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP перекрывает: `1` включает, `0` выключает, список через запятую (например `headless=0`) принуждает названные входы (headless, acp, ink, opentui, agent-core; `speculation` зарезервировано). Сегодня действуют только уже подключённые входы; голые `1`/`0` — только как целое значение, не внутри списка, неназванные входы откатываются к этой настройке. Проектные `.env` и `settings.env` переменную задать не могут.',
   'settings.label.experimental.streamingToolDispatch':
     'Потоковая диспетчеризация инструментов',
   'settings.description.experimental.streamingToolDispatch':
@@ -1484,6 +1684,30 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.worktree.cleanArchived': 'Очищать worktree архивных сессий',
   'settings.description.worktree.cleanArchived':
     'Если включено и worktree.maxRetained равен 0, автоматическая очистка всё равно удаляет подходящие worktree архивных сессий. Закреплённые сессии, сессии с cron-привязкой и сессии с открытым PR (не ревью) остаются защищёнными. При worktree.maxRetained = 0 worktree активных сессий не затрагиваются. Не влияет при worktree.maxRetained > 0, где архивные worktree уже освобождаются.',
+  'settings.label.serve.autofixPr': 'Оркестрация PR Autofix',
+  'settings.description.serve.autofixPr':
+    'Центральный планировщик PR Autofix демона, лимит параллельных раундов, закрытие после слияния и маршрутизация моделей (только уровень User, требуется перезапуск).',
+  'settings.label.autofixPr': 'Профиль раундов PR Autofix',
+  'settings.description.autofixPr':
+    'Параметры по умолчанию для циклов /autofix-pr: инструкции, аудит при старте, лимит push и авто-сжатие (только уровень User, применяется сразу).',
+  'settings.label.autofixPr.defaultInstructions':
+    'Инструкции PR Autofix по умолчанию',
+  'settings.description.autofixPr.defaultInstructions':
+    'Инструкции по умолчанию для раундов /autofix-pr, если явные инструкции не переданы.',
+  'settings.label.autofixPr.auditOnStart': 'Аудит при запуске',
+  'settings.description.autofixPr.auditOnStart':
+    'Запускать упреждающий первый раунд аудита даже при отсутствии внешних блокеров.',
+  'settings.label.autofixPr.maxPushes': 'Максимум авто-push',
+  'settings.description.autofixPr.maxPushes':
+    'Максимальное число автоматических push за один цикл /autofix-pr (1–100).',
+  'settings.label.autofixPr.autoCompressBeforeRound':
+    'Авто-сжатие перед раундом',
+  'settings.description.autofixPr.autoCompressBeforeRound':
+    'Автоматически сжимать контекст простаивающей сессии перед новым раундом PR Autofix при достижении порога.',
+  'settings.label.autofixPr.autoCompressContextRatio':
+    'Порог авто-сжатия контекста',
+  'settings.description.autofixPr.autoCompressContextRatio':
+    'Доля заполнения контекста (0.20–0.95), при которой запускается сжатие перед раундом.',
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
@@ -1547,6 +1771,13 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.modelPreferences.catalogChanged':
     'تغيّرت قائمة النماذج. أعد تحميلها لمراجعة تعديلاتك.',
   'settings.modelPreferences.reload': 'إعادة تحميل النماذج',
+  'settings.modelPreferences.unsavedIndicator': 'تغييرات غير محفوظة',
+  'settings.modelPreferences.unsavedDialogTitle':
+    'تغييرات غير محفوظة في إعدادات النماذج الافتراضية',
+  'settings.modelPreferences.unsavedDialogDescription':
+    'لديك تغييرات غير محفوظة في إعدادات النماذج الافتراضية. ستُفقد هذه التغييرات إذا غادرت الآن.',
+  'settings.modelPreferences.continueEditing': 'متابعة التعديل',
+  'settings.modelPreferences.discardChanges': 'تجاهل التغييرات',
   'settings.models.windowHint':
     'اتركه فارغاً للاستنتاج من معرّف النموذج. تحتاج الجلسات الحالية إلى إعادة تشغيل لاستخدام الحد الجديد.',
   'settings.models.windowSaved':
@@ -1661,18 +1892,35 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'الوصول عن بُعد والاتصالات',
   'settings.localControl.openInSettings': 'فتح التحكم المحلي في الإعدادات',
   'settings.models.title': 'النماذج',
+  'settings.models.sessionDefaults': 'النماذج الافتراضية للجلسات',
   'settings.models.auxiliary': 'النماذج المساعدة',
   'settings.models.advanced': 'إعدادات متقدمة',
+  'settings.models.refresh': 'تحديث',
+  'settings.models.refreshModels': 'تحديث قائمة النماذج',
   'settings.models.count': (v) => `عدد النماذج: ${v?.count ?? 0}`,
+  'settings.models.current': 'الحالي',
   'settings.models.currentSummary': (v) => `الحالي: ${v?.model ?? ''}`,
+  'settings.models.switchBlocked':
+    'تبديل النموذج غير متاح مؤقتًا أثناء تحميل الجلسة أو مزامنتها.',
+  'settings.models.switchOtherWorkspace':
+    'ينطبق تبديل النموذج على مساحة عمل الجلسة النشطة. افتح جلسة في مساحة العمل هذه لتبديل نموذجها.',
+  'settings.models.welcomePreselectHint':
+    'يحدد النموذج مسبقًا للجلسة الجديدة التالية؛ ولا يتم تحديث settings.json حتى تبدأ الجلسة.',
   'settings.models.filter': 'تصفية النماذج',
   'settings.models.noMatches': 'لا توجد نماذج مطابقة للتصفية.',
   'settings.models.actions': 'إجراءات النموذج',
   'settings.models.otherWorkspaceNotice':
-    'يُعرض هنا نماذج مساحة العمل المحددة. تبقى إضافة النماذج وحذفها واختيار النموذج الحالي وتعديل حد نافذة المزوّد مقتصرة على مساحة العمل النشطة؛ أما الإعدادات الافتراضية لكل نموذج أدناه فتتبع مساحة العمل المحددة.',
+    'يُعرض هنا نماذج مساحة العمل المحددة. تنطبق إضافة النماذج وحذفها وتعديل حد نافذة المزوّد والإعدادات الافتراضية لكل نموذج أدناه على مساحة العمل المحددة؛ أما اختيار النموذج الحالي للمحادثة فيبقى مقتصراً على مساحة العمل النشطة.',
   'settings.models.deleteTitle': (v) => `حذف ${v?.model ?? ''}؟`,
   'settings.models.deleteDescription':
     'ستتم إزالة النموذج من الإعدادات ولن يعود متاحًا للاختيار.',
+  'settings.models.deleteScopeFile': 'ملف الإعدادات',
+  'settings.models.deleteImpactTitle':
+    'سيتم أيضًا مسح أو تحديث المراجع التالية عند الحذف:',
+  'settings.models.deleteImpactActiveModel':
+    'النموذج النشط الحالي (سيتم مسح الاختيار)',
+  'settings.models.deleteImpactFallbacks': (v) =>
+    `${v?.label ?? ''} (ستتم إزالته من قائمة الاحتياط)`,
   'settings.models.defaults': 'إعدادات النماذج الافتراضية',
   'settings.models.name': 'اسم النموذج',
   'settings.models.thinking': 'التفكير',
@@ -1687,6 +1935,38 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.add': '+ إضافة نموذج',
   'settings.models.addDisabled': 'أوقف المضيف إضافة النماذج.',
   'settings.models.providerConfiguration': 'إعدادات المزوّد',
+  'settings.models.providerWarningsTitle': 'تحذيرات إعدادات المزوّد',
+  'settings.models.editConfiguration': 'تعديل الإعدادات',
+  'settings.models.displayName': 'الاسم المعروض',
+  'settings.models.wireApi': 'بروتوكول الواجهة',
+  'settings.models.wireApi.chatCompletions': 'Chat Completions',
+  'settings.models.wireApi.responses': 'Responses API',
+  'settings.models.purpose': 'الغرض',
+  'settings.models.purpose.fast': 'سريع',
+  'settings.models.purpose.vision': 'رؤية',
+  'settings.models.purpose.realtime': 'الوقت الفعلي',
+  'settings.models.badge.fast': 'سريع',
+  'settings.models.badge.vision': 'رؤية',
+  'settings.models.badge.image': 'صور',
+  'settings.models.badge.voice': 'صوت',
+  'settings.models.badge.realtime': 'صوت مباشر',
+  'settings.models.visionCapableHint': 'يدعم إدخال الصور',
+  'settings.models.purposeNotSelectable': (v) =>
+    `مخصص لـ ${v?.purpose ?? ''} فقط — لا يمكن اختياره كنموذج المحادثة الحالي.`,
+  'settings.models.scope': 'النطاق',
+  'settings.models.invalidBaseUrl':
+    'أدخل عنوان http(s) بدون بيانات اعتماد أو معلمات استعلام أو أجزاء.',
+  'settings.models.invalidEnvKey':
+    'استخدم اسم متغير بيئة يبدأ بحرف أو شرطة سفلية (A-Z، 0-9، _).',
+  'settings.models.invalidVoiceWireApi':
+    'يتطلب تحويل الصوت إلى نص بروتوكول OpenAI Chat Completions.',
+  'settings.models.saveFailed': 'فشل حفظ إعدادات النموذج',
+  'settings.models.testConnection': 'اختبار الاتصال',
+  'settings.models.testingConnection': 'جارٍ الاختبار…',
+  'settings.models.testSaveFirst': 'احفظ التغييرات قبل اختبار الاتصال.',
+  'settings.models.testConnected': (v) =>
+    v?.latencyMs !== undefined ? `متصل (${v.latencyMs} مللي ثانية)` : 'متصل',
+  'settings.models.testFailed': 'فشل اختبار الاتصال',
   'settings.models.runtime': 'بيئة التشغيل',
   'settings.models.savedConfiguration': 'تهيئة محفوظة',
   'settings.models.ambiguousWindow':
@@ -1698,6 +1978,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.deleteFailed': 'فشل حذف النموذج',
   'settings.models.runtimeSyncFailed':
     'تم حفظ التغيير، لكن تعذر تحديث الجلسات الجارية. أعد تشغيل qwen serve قبل استخدام قائمة النماذج المحدثة.',
+  'model.autoVision': 'تحديد تلقائي',
+  'model.capability.vision': 'رؤية',
+  'model.capability.audio': 'صوت',
   'settings.models.fallbacks.title': 'نماذج الاحتياط',
   'settings.models.fallbacks.hint': (v) =>
     `اختر حتى ${v?.max ?? 3}؛ تُجرَّب بالترتيب عند بلوغ النموذج الرئيسي حد السعة.`,
@@ -1706,6 +1989,10 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.fallbacks.saveFailed': 'فشل حفظ نماذج الاحتياط',
   'settings.models.fallbacks.limitReached': (v) =>
     `تم اختيار الحد الأقصى وهو ${v?.max ?? 3} نماذج احتياط؛ ألغِ تحديد أحدها لاختيار آخر.`,
+  'settings.models.fallbacks.selectedOrder': 'ترتيب نماذج الاحتياط المحددة',
+  'settings.models.fallbacks.moveUp': (v) => `تحريك ${v?.model ?? ''} لأعلى`,
+  'settings.models.fallbacks.moveDown': (v) => `تحريك ${v?.model ?? ''} لأسفل`,
+  'settings.models.fallbacks.remove': (v) => `إزالة ${v?.model ?? ''}`,
   'settings.corrupted': (v) =>
     `ملف الإعدادات تالف${v?.recovered === 'true' ? ' (تمت استعادته من النسخة الاحتياطية)' : ''}`,
   'settings.label.ui.chatWidth': 'عرض المحادثة',
@@ -1999,12 +2286,6 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.experimental.agentCollaboration': 'تفعيل تعاون الوكلاء',
   'settings.description.experimental.agentCollaboration':
     'تفعيل تعاون وكلاء مساحة العمل الدائمين عبر خيوط المهام المشتركة (تجريبي).',
-  'settings.label.experimental.unifiedAgentLoop': 'حلقة الوكيل الموحّدة',
-  'settings.description.experimental.unifiedAgentLoop':
-    'تشغيل الجلسات على حلقة الوكيل المشتركة الموحّدة عبر نقاط الدخول.',
-  'settings.label.experimental.eventBusAgentLoop': 'حلقة الوكيل بناقل الأحداث',
-  'settings.description.experimental.eventBusAgentLoop':
-    'تشغيل حلقة الوكيل المشتركة على بنية ناقل الأحداث (تجريبي).',
   'settings.label.experimental.streamingToolDispatch':
     'إرسال الأدوات أثناء البث',
   'settings.description.experimental.streamingToolDispatch':

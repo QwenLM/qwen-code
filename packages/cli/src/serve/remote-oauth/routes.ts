@@ -35,6 +35,7 @@ import type {
   PublicOAuthConfigResponse,
   RemoteOAuthErrorCode,
   ResolvedRemoteOAuthConfig,
+  ResolvedRemoteOAuthProvider,
 } from './types.js';
 
 export {
@@ -76,25 +77,48 @@ export interface CreateRemoteOAuthRuntimeOptions {
 
 function computeOAuthConfigFingerprint(
   config: ResolvedRemoteOAuthConfig,
+  options?: { legacyDingTalkFingerprint?: boolean },
 ): string {
+  const legacyDingTalk = options?.legacyDingTalkFingerprint === true;
   const providers = config.providers
-    .map((provider) => ({
-      id: provider.id,
-      type: provider.type,
-      clientId: provider.clientId,
-      ...(provider.type === 'github'
-        ? {
-            webBaseUrl: provider.webBaseUrl,
-            apiBaseUrl: provider.apiBaseUrl,
-            allowedSubjects: [...provider.allowedSubjects].sort(),
-            allowedLogins: [...provider.allowedLogins].sort(),
-          }
-        : {
-            issuer: provider.issuer,
-            allowedSubjects: [...provider.allowedSubjects].sort(),
-            allowedEmails: [...provider.allowedEmails].sort(),
-          }),
-    }))
+    .map((provider) => {
+      if (provider.type === 'github') {
+        return {
+          id: provider.id,
+          type: provider.type,
+          clientId: provider.clientId,
+          webBaseUrl: provider.webBaseUrl,
+          apiBaseUrl: provider.apiBaseUrl,
+          allowedSubjects: [...provider.allowedSubjects].sort(),
+          allowedLogins: [...provider.allowedLogins].sort(),
+        };
+      }
+      if (provider.type === 'dingtalk') {
+        return {
+          id: provider.id,
+          type: provider.type,
+          clientId: provider.clientId,
+          authBaseUrl: provider.authBaseUrl,
+          apiBaseUrl: provider.apiBaseUrl,
+          scopes: legacyDingTalk
+            ? [...provider.scopes]
+            : [...provider.scopes].sort(),
+          allowedSubjects: [...provider.allowedSubjects].sort(),
+          allowedCorpIds: [...provider.allowedCorpIds].sort(),
+          ...(legacyDingTalk && provider.corpId !== undefined
+            ? { corpId: provider.corpId }
+            : {}),
+        };
+      }
+      return {
+        id: provider.id,
+        type: provider.type,
+        clientId: provider.clientId,
+        issuer: provider.issuer,
+        allowedSubjects: [...provider.allowedSubjects].sort(),
+        allowedEmails: [...provider.allowedEmails].sort(),
+      };
+    })
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return createHash('sha256')
     .update(
@@ -107,6 +131,50 @@ function computeOAuthConfigFingerprint(
     .digest('hex');
 }
 
+function readSingleQueryParam(
+  value: unknown,
+): { ok: true; value: string } | { ok: false } {
+  if (value === undefined) return { ok: true, value: '' };
+  if (typeof value === 'string') return { ok: true, value };
+  return { ok: false };
+}
+
+function mapCallbackError(
+  provider: ResolvedRemoteOAuthProvider,
+  rawError: string,
+): RemoteOAuthErrorCode {
+  if (
+    rawError === 'access_denied' ||
+    (provider.type === 'dingtalk' && rawError === 'deny')
+  ) {
+    return 'access_denied';
+  }
+  return 'provider_error';
+}
+
+function extractCallbackCode(
+  provider: ResolvedRemoteOAuthProvider,
+  query: Request['query'],
+): { ok: true; code: string } | { ok: false; reason: string } {
+  const codeParam = readSingleQueryParam(query['code']);
+  if (!codeParam.ok) {
+    return { ok: false, reason: 'duplicate code query parameter' };
+  }
+  const codeValue = codeParam.value.trim();
+  if (provider.type !== 'dingtalk') {
+    return { ok: true, code: codeValue };
+  }
+  const authCodeParam = readSingleQueryParam(query['authCode']);
+  if (!authCodeParam.ok) {
+    return { ok: false, reason: 'duplicate authCode query parameter' };
+  }
+  const authCodeValue = authCodeParam.value.trim();
+  if (authCodeValue && codeValue && authCodeValue !== codeValue) {
+    return { ok: false, reason: 'conflicting authCode and code parameters' };
+  }
+  return { ok: true, code: authCodeValue || codeValue };
+}
+
 export function createRemoteOAuthRuntime(
   options: CreateRemoteOAuthRuntimeOptions,
 ): RemoteOAuthRuntime {
@@ -116,13 +184,28 @@ export function createRemoteOAuthRuntime(
       ? join(options.runtimeDir, 'daemon', 'oauth-sessions.json')
       : undefined);
 
+  const configFingerprint = computeOAuthConfigFingerprint(options.config);
+  const hasDingTalk = options.config.providers.some(
+    (provider) => provider.type === 'dingtalk',
+  );
+  const legacyFingerprint = hasDingTalk
+    ? computeOAuthConfigFingerprint(options.config, {
+        legacyDingTalkFingerprint: true,
+      })
+    : undefined;
+  const legacyConfigFingerprints =
+    legacyFingerprint !== undefined && legacyFingerprint !== configFingerprint
+      ? [legacyFingerprint]
+      : undefined;
+
   const sessionStore = new RemoteOAuthSessionStore({
     secureCookies: options.config.secureCookies,
     sessionTtlMs: options.config.sessionTtlMs,
     sessionIdleTtlMs: options.config.sessionIdleTtlMs,
     maxSessions: options.config.maxSessions,
     stateFilePath,
-    configFingerprint: computeOAuthConfigFingerprint(options.config),
+    configFingerprint,
+    legacyConfigFingerprints,
     now: options.now,
     onWarning: (message) => options.daemonLog?.warn(message),
   });
@@ -322,12 +405,9 @@ export function registerRemoteOAuthPreAuthRoutes(
         return;
       }
 
-      const rawError =
-        typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+      const errorParam = readSingleQueryParam(req.query['error']);
       const state =
         typeof req.query['state'] === 'string' ? req.query['state'] : '';
-      const code =
-        typeof req.query['code'] === 'string' ? req.query['code'] : '';
       const cookies = parseCookieHeader(req.headers.cookie);
       const txCookie = cookies.get(txCookieName(secure));
 
@@ -344,17 +424,35 @@ export function registerRemoteOAuthPreAuthRoutes(
         return;
       }
 
+      if (!errorParam.ok) {
+        options?.daemonLog?.warn(
+          `OAuth callback rejected for provider "${provider.id}": duplicate error query parameter.`,
+        );
+        redirectWithError(res, 'provider_error', tx.returnTo);
+        return;
+      }
+      const rawError = errorParam.value.trim();
       if (rawError) {
         options?.daemonLog?.warn(
           `OAuth callback returned error="${rawError}" for provider "${provider.id}".`,
         );
         redirectWithError(
           res,
-          rawError === 'access_denied' ? 'access_denied' : 'provider_error',
+          mapCallbackError(provider, rawError),
           tx.returnTo,
         );
         return;
       }
+
+      const extracted = extractCallbackCode(provider, req.query);
+      if (!extracted.ok) {
+        options?.daemonLog?.warn(
+          `OAuth callback rejected for provider "${provider.id}": ${extracted.reason}.`,
+        );
+        redirectWithError(res, 'provider_error', tx.returnTo);
+        return;
+      }
+      const { code } = extracted;
 
       if (!code) {
         redirectWithError(res, 'provider_error', tx.returnTo);

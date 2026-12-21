@@ -233,9 +233,11 @@ function hookExecutionResult(
       : result;
   const output = receipt.output;
   if (
-    event === HookEventName.Stop &&
     isSynchronousCommand(hook) &&
-    isLegacyCommandStopBlock(result) &&
+    ((event === HookEventName.Stop && isLegacyCommandStopBlock(result)) ||
+      (event === HookEventName.UserPromptSubmit &&
+        !result.success &&
+        result.outcome === 'blocking')) &&
     output?.decision !== 'block' &&
     output?.decision !== 'deny'
   ) {

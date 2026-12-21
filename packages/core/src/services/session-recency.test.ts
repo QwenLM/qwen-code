@@ -20,6 +20,7 @@ import {
   recordSessionRecency,
   sessionRecencyPath,
 } from './session-recency.js';
+import * as runtimeInfo from '../utils/runtime-info.js';
 import * as recencyModule from './session-recency.js';
 import { SessionService } from './sessionService.js';
 import { Storage } from '../config/storage.js';
@@ -603,6 +604,22 @@ describe('session recency', () => {
       record,
     };
   }
+
+  it('initializes a missing Bun stamp from the validated head without loading display metadata', async () => {
+    const { service, chats } = setupTranscript();
+    const bun = vi.spyOn(runtimeInfo, 'isBunRuntime').mockReturnValue(true);
+    const full = vi.spyOn(service, 'getSessionListItem');
+    try {
+      expect(await service.getSessionRecencyAt(SESSION_ID)).toBe(PROMPT);
+      expect(full).not.toHaveBeenCalled();
+      expect(readSessionRecency(sessionRecencyPath(chats, SESSION_ID))).toBe(
+        PROMPT,
+      );
+    } finally {
+      full.mockRestore();
+      bun.mockRestore();
+    }
+  });
 
   it('uses async reads and reports only fallback sidecar initialization', async () => {
     const { service } = setupTranscript();

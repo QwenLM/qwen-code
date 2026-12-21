@@ -73,7 +73,7 @@ import { VerifiedResourceCache } from './http-managed-session-store-resource-cac
 import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
 import {
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
-  parseManagedStatisticsEnvelope,
+  validateManagedStatisticsEnvelope,
 } from './managed-model-statistics.js';
 import type {
   HostedHarnessPlacement,
@@ -1060,6 +1060,10 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     this.client = client;
   }
 
+  get supportsExternalObjects(): boolean {
+    return this.client?.supportsSessionResourceObjects() ?? false;
+  }
+
   async publish(
     kind: string,
     source: Buffer,
@@ -1411,6 +1415,10 @@ class ManagedSessionStoreHttpClient {
     return this.grant?.ephemeralTextDeltas === true;
   }
 
+  supportsSessionResourceObjects(): boolean {
+    return this.grant?.sessionResourceObjects === true;
+  }
+
   readonly sessionKey: ManagedSessionKey;
   private readonly baseUrl: string;
   readonly writerId: string;
@@ -1541,7 +1549,8 @@ class ManagedSessionStoreHttpClient {
   }
 
   async memory(query: ManagedMemoryQuery): Promise<unknown> {
-    await this.assertWritable();
+    // Admission checks the writer and its lease under the head lock.
+    await this.ensureWriter();
     return this.withRetry(false, 'POST', '/memory:query', async (timeoutMs) => {
       const response = await this.request(
         '/memory:query',
@@ -4262,6 +4271,7 @@ class ManagedSessionStoreHttpClient {
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
         recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,
+        sessionResourceObjects: renewed.sessionResourceObjects,
         actionParkIdleMs: renewed.actionParkIdleMs,
       };
       this.grantedLeaseMs = leaseMillis;
@@ -5153,7 +5163,7 @@ export function collectNestedResourceRefs(
   if (MANAGED_MODEL_STATISTICS_RESOURCE_KINDS.has(ref.kind)) {
     if (ref.schemaVersion !== 1)
       throw corrupt('diagnostics resource schema is unsupported.');
-    parseManagedStatisticsEnvelope(
+    validateManagedStatisticsEnvelope(
       ref.kind,
       parseManagedSessionRecordJson(bytes.toString('utf8'), 64 * 1024),
     );

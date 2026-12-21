@@ -138,6 +138,15 @@ describe('User Memory dream', () => {
     }
   });
 
+  it('does not clear the entire backlog after reviewing a partial batch', async () => {
+    for (let i = 0; i < 12; i++) await recordUserAutoMemoryMutation();
+    const state = await completeUserAutoMemoryDream(12, {
+      ...EMPTY_DREAM_RESULT,
+      reviewedUserTopics: 2,
+    });
+    expect(state.dirtyMutations).toBe(10);
+  });
+
   it('preserves mutations that arrive while a dream is running', async () => {
     const now = new Date('2026-08-01T00:00:00.000Z');
     for (let index = 0; index < 10; index += 1) {
@@ -405,6 +414,36 @@ describe('User Memory dream', () => {
     } finally {
       apply.mockRestore();
     }
+  });
+
+  it('clears all dirty mutations when a single batch covers the store and bounds noop progress otherwise', async () => {
+    const memoryRoot = getUserAutoMemoryRoot();
+    const userDir = path.join(memoryRoot, 'user');
+    await fs.mkdir(userDir, { recursive: true });
+    const topic =
+      '---\ntype: user\nname: Pref\ndescription: Pref\ncategory: basic_information\nkeywords:\n  - pref one\n  - pref two\nusage_scenarios:\n  - Working\n---\n\nKeep.\n';
+    vi.mocked(planUserAutoMemoryDreamByAgent).mockResolvedValue({
+      status: 'completed',
+      finalText: 'No changes.',
+      filesTouched: [],
+      filesRead: [],
+    });
+
+    await fs.writeFile(path.join(userDir, 'a.md'), topic);
+    const smallResult = await runManagedUserAutoMemoryDream(
+      projectRoot,
+      config,
+    );
+    expect(smallResult.reviewedUserTopics).toBeUndefined();
+
+    for (let i = 0; i < 20; i += 1) {
+      await fs.writeFile(path.join(userDir, `t-${i}.md`), topic);
+    }
+    const largeResult = await runManagedUserAutoMemoryDream(
+      projectRoot,
+      config,
+    );
+    expect(largeResult.reviewedUserTopics).toBe(15);
   });
 
   it('passes prioritized oversized candidates to User Dream, reports aggregate metrics, and restores invalid rewrites', async () => {

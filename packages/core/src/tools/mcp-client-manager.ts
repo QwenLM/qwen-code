@@ -14,6 +14,7 @@ import type {
 } from './session-mcp-view.js';
 import {
   McpClient,
+  type McpEventsConnection,
   MCPDiscoveryState,
   MCPServerStatus,
   addMCPStatusChangeListener,
@@ -2277,6 +2278,16 @@ export class McpClientManager {
 
   getDiscoveryState(): MCPDiscoveryState {
     return this.discoveryState;
+  }
+
+  /** The MCP Events clients of this session's servers, by server name. */
+  getEventsClients(): Map<string, McpEventsConnection> {
+    const clients = new Map<string, McpEventsConnection>();
+    for (const [name, client] of this.clients) {
+      const events = client.getEvents();
+      if (events) clients.set(name, events);
+    }
+    return clients;
   }
 
   getServerInstructions(): Map<string, string> {

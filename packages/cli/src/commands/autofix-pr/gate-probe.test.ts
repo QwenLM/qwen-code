@@ -45,11 +45,16 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   gh: mockGh,
   ensureLocalAuth: mockLocalAuth,
 }));
-vi.mock('./state.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./state.js')>()),
-  watchRoot: () => mocks.root,
-  resolveWatchRoot: () => mocks.root,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/state.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/autofix-pr/state.js')
+    >()),
+    watchRoot: () => mocks.root,
+    resolveWatchRoot: () => mocks.root,
+  }),
+);
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLineSafe: () => {},

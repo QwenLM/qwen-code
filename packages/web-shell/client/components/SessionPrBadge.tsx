@@ -5,6 +5,7 @@
  */
 
 import {
+  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -95,6 +96,40 @@ interface SessionPrBadgeProps {
    * button trigger rather than an external anchor.
    */
   onActivate?: (triggerEl: HTMLElement) => void;
+  /**
+   * Optional in-app PR decision console opener. Renders a button trigger when
+   * no {@link onActivate} sheet handler is present; returning `false` falls
+   * back to opening the PR on GitHub.
+   */
+  onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
+  /**
+   * Workspace owning the session. When supplied inside a
+   * {@link PrConsoleOpenerContext}, plain clicks open the in-app decision
+   * console for that workspace without threading an explicit callback.
+   */
+  workspaceCwd?: string;
+  gitCwd?: string;
+  gitSessionId?: string;
+}
+
+export interface PrConsoleOpenRequest {
+  number: number;
+  url: string;
+  workspaceCwd?: string;
+  gitCwd?: string;
+  gitSessionId?: string;
+}
+
+export type OpenPrConsoleHandler = (
+  request: PrConsoleOpenRequest,
+) => boolean | void;
+
+export const PrConsoleOpenerContext = createContext<
+  OpenPrConsoleHandler | undefined
+>(undefined);
+
+export function usePrConsoleOpener(): OpenPrConsoleHandler | undefined {
+  return useContext(PrConsoleOpenerContext);
 }
 
 type Translate = ReturnType<typeof useI18n>['t'];
@@ -983,8 +1018,25 @@ export function SessionPrBadge({
   compact = false,
   watchIconOnly = false,
   onActivate,
+  onOpenPrConsole,
+  workspaceCwd,
+  gitCwd,
+  gitSessionId,
 }: SessionPrBadgeProps) {
   const { t } = useI18n();
+  const contextOpenPrConsole = usePrConsoleOpener();
+  const resolvedOpenPrConsole =
+    onOpenPrConsole ??
+    (workspaceCwd && contextOpenPrConsole
+      ? (pr: DaemonSessionPrInfo) =>
+          contextOpenPrConsole({
+            number: pr.number,
+            url: pr.url,
+            workspaceCwd,
+            gitCwd,
+            gitSessionId,
+          })
+      : undefined);
   const openExternalLink = useExternalLinkOpener();
   const autofixPr = useAutofixPrOptional();
   const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
@@ -1092,16 +1144,20 @@ export function SessionPrBadge({
         }}
       >
         <TooltipTrigger asChild>
-          {onActivate ? (
+          {onActivate || resolvedOpenPrConsole ? (
             <button
               type="button"
               className={badgeClassName}
               data-web-shell-pr-badge=""
+              data-web-shell-pr-open-console={
+                resolvedOpenPrConsole ? '' : undefined
+              }
               aria-label={ariaParts.join(' · ')}
               aria-haspopup="dialog"
               {...(tabIndex !== undefined ? { tabIndex } : {})}
               onClick={(event) => {
                 event.stopPropagation();
+                dismissSelf();
                 // A desktop mouse in a narrow drawer still means "open in a new
                 // tab" with a modifier held; the button has no href to honor it.
                 if (
@@ -1113,7 +1169,17 @@ export function SessionPrBadge({
                   openPrInNewTab();
                   return;
                 }
-                onActivate(event.currentTarget);
+                if (onActivate) {
+                  onActivate(event.currentTarget);
+                  return;
+                }
+                event.preventDefault();
+                const handled = resolvedOpenPrConsole?.(primary);
+                if (handled === false) {
+                  openPrInNewTab();
+                  return;
+                }
+                acknowledgePrAttention(sessionId, primary);
               }}
               onAuxClick={(event) => {
                 if (event.button !== 1) return;

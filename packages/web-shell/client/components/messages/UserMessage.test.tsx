@@ -162,7 +162,7 @@ describe('UserMessage', () => {
     );
     expect(
       container.querySelector('[data-web-shell-user-sent-to]')?.textContent,
-    ).toBe('To projB · Untitled session');
+    ).toBe('To projB · kid');
     expect(
       container.querySelector('[data-web-shell-user-sent-from]'),
     ).toBeNull();

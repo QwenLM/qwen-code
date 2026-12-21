@@ -1058,6 +1058,7 @@ export function convertToFunctionResponse(
     | 'truncatedByProducer'
     | 'recoveryText'
     | 'persistedOutputFiles'
+    | 'fallbackPersistedOutputFiles'
   >,
   config?: Pick<Config, 'getChatCompression'>,
 ): Part[] {
@@ -1076,6 +1077,8 @@ export function convertToFunctionResponse(
       recovery = {
         text: producerResult.recoveryText,
         persistedOutputFiles: producerResult.persistedOutputFiles,
+        fallbackPersistedOutputFiles:
+          producerResult.fallbackPersistedOutputFiles,
       };
     }
   } catch {
@@ -4628,6 +4631,7 @@ export class CoreToolScheduler {
                   );
                 } else if (
                   (outcome.reason === 'external_write' ||
+                    outcome.reason === 'external_read' ||
                     outcome.reason === 'external_directory') &&
                   outcome.message
                 ) {
@@ -7103,6 +7107,18 @@ export class CoreToolScheduler {
       if (toolResult.hookStopReason !== undefined) {
         this.hookStopReasons.set(callId, toolResult.hookStopReason);
       }
+      const availableOutputFiles = (processedFiles?: string[]) => {
+        // A scheduler write refusal leaves the producer's fallback available.
+        // An explicitly empty producer file list still takes precedence.
+        if (
+          processedFiles &&
+          (processedFiles.length > 0 ||
+            toolResult.persistedOutputFiles !== undefined)
+        ) {
+          return processedFiles;
+        }
+        return toolResult.fallbackPersistedOutputFiles ?? processedFiles;
+      };
       observeProducerOutput = (
         response: CoreToolCallResponseInfo,
         replacement = false,
@@ -7155,6 +7171,8 @@ export class CoreToolScheduler {
               ? undefined
               : producerToolResult?.recoveryText,
             persistedOutputFiles: response.persistedOutputFiles,
+            fallbackPersistedOutputFiles:
+              producerToolResult?.fallbackPersistedOutputFiles,
           },
         );
         try {
@@ -7198,11 +7216,12 @@ export class CoreToolScheduler {
                 : []),
             ]);
           const inputArtifact = toolResultBoundaryArtifact(
-            producerToolResult?.persistedOutputFiles,
+            producerToolResult?.persistedOutputFiles ??
+              producerToolResult?.fallbackPersistedOutputFiles,
             producerToolResult?.artifacts,
           );
           const outputArtifact = toolResultBoundaryArtifact(
-            response.persistedOutputFiles,
+            availableOutputFiles(response.persistedOutputFiles),
             response.artifacts,
           );
           let mutated: boolean | undefined;
@@ -7346,7 +7365,8 @@ export class CoreToolScheduler {
           cancelMessage,
           executionStatus,
           failureHookArtifacts,
-          toolResult.persistedOutputFiles,
+          toolResult.persistedOutputFiles ??
+            toolResult.fallbackPersistedOutputFiles,
           undefined,
           typeof toolResult.llmContent === 'string' &&
             toolResult.interruptedBeforeCompletion
@@ -7391,7 +7411,7 @@ export class CoreToolScheduler {
                 cancelledAfterCompletionMessage(signal),
                 executionStatus,
                 artifacts,
-                preserved?.persistedOutputFiles,
+                availableOutputFiles(preserved?.persistedOutputFiles),
                 preserved?.visionBridgeNotice,
               );
         observeProducerOutput(cancelledResponse, cancelledResponse !== result);
@@ -7810,7 +7830,12 @@ export class CoreToolScheduler {
           getModelFacingToolName(scheduledCall.request),
           callId,
           content,
-          { recoveryText: toolResult.recoveryText, persistedOutputFiles },
+          {
+            recoveryText: toolResult.recoveryText,
+            persistedOutputFiles,
+            fallbackPersistedOutputFiles:
+              toolResult.fallbackPersistedOutputFiles,
+          },
         );
         const processedImages = await this.processToolResultImages(
           convertedResponse,
@@ -8892,6 +8917,9 @@ export class CoreToolScheduler {
             attachToolOutputProvenance(
               call.response.responseParts,
               provenance ?? {
+                ...(call.response.approvalRequired && {
+                  approvalRequired: true as const,
+                }),
                 callId: call.request.callId,
                 toolName: getModelFacingToolName(call.request),
                 promptId: call.request.prompt_id,
@@ -9492,6 +9520,7 @@ export class CoreToolScheduler {
                 );
               } else if (
                 outcome.reason === 'external_write' ||
+                outcome.reason === 'external_read' ||
                 outcome.reason === 'external_directory'
               ) {
                 debugLogger.warn(
@@ -9504,6 +9533,7 @@ export class CoreToolScheduler {
                 (isDenialFallbackReason(outcome.reason) ||
                   outcome.reason === 'classifier_unavailable' ||
                   outcome.reason === 'external_write' ||
+                  outcome.reason === 'external_read' ||
                   outcome.reason === 'external_directory' ||
                   (outcome.requiresHumanDecision === true &&
                     outcome.reason === 'safety_check'))

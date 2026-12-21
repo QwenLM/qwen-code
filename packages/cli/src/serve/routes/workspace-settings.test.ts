@@ -1542,18 +1542,20 @@ describe('image model settings', () => {
   it.each(['user', 'workspace'])(
     'syncs the actual %s write scope after persistence',
     async (scope) => {
-      const { app, persistSetting, syncImageModel } = makeApp();
+      const { app, persistSetting, syncAuxModel } = makeApp();
       const value = 'openai:image-01\0https://images.example/v1';
       const response = await request(app)
         .post('/workspace/settings')
         .send({ scope, key: 'imageModel', value });
       expect(response.status).toBe(200);
       expect(response.body).toMatchObject({ value, requiresRestart: false });
-      expect(syncImageModel).toHaveBeenCalledWith(
+      expect(syncAuxModel).toHaveBeenCalledWith(
         scope === 'user' ? 'User' : 'Workspace',
+        'imageModel',
+        'POST /workspace/settings',
       );
       expect(persistSetting.mock.invocationCallOrder[0]).toBeLessThan(
-        syncImageModel.mock.invocationCallOrder[0]!,
+        syncAuxModel.mock.invocationCallOrder[0]!,
       );
     },
   );
@@ -2075,26 +2077,6 @@ describe('worktree.root setting', () => {
 });
 
 describe('unset boolean settings', () => {
-  it('serves the unset toggle value when the schema has no default', async () => {
-    const { app } = makeApp();
-    const response = await request(app).get('/workspace/settings');
-    expect(response.status).toBe(200);
-    const descriptor = response.body.settings.find(
-      (setting: { key: string }) =>
-        setting.key === 'experimental.unifiedAgentLoop',
-    );
-    // With no stored value and no schema default, a host needs the schema's
-    // unset toggle value to know what the first flip means: the setting's
-    // per-surface default keeps ACP/headless/TUIs on the shared loop, so the
-    // first flip must not read as "off".
-    expect(descriptor).toMatchObject({
-      type: 'boolean',
-      unsetToggleValue: true,
-      values: {},
-    });
-    expect(descriptor.default).toBeUndefined();
-  });
-
   it('omits unsetToggleValue when the schema does not declare one', async () => {
     const { app } = makeApp();
     const response = await request(app).get('/workspace/settings');

@@ -55,7 +55,10 @@ import {
   normalizeHostedTurnRecords,
 } from './hosted-turn-history.js';
 import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
-import { loadCliConfig, type CliArgs } from '../config/config.js';
+import {
+  loadCliConfig,
+  type CliArgs,
+} from '@qwen-code/serve/support/config/config.js';
 import type { HostedMemorySession } from './hosted-memory-session.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
 import {
@@ -1361,7 +1364,8 @@ async function runPreparedHostedHarnessTextTurn(
       }
       if (maxRounds > 0 && round >= maxRounds)
         throw new HostedModelRoundLimitError();
-      await drainUserMessages(true);
+      // The end-of-round claim just ran; the next one follows this request.
+      if (!guidanceRequest) await drainUserMessages(true);
       seededResumeTokens = false;
       const declarations =
         (await input.toolTurn?.declarations(input.signal)) ?? [];
