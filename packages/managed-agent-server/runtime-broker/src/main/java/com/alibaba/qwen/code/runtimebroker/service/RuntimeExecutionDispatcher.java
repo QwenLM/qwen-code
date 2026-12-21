@@ -366,14 +366,24 @@ final class RuntimeExecutionDispatcher {
                     return null;
                 }).thenCompose(ignored -> {
                     if (!RuntimeProviderKinds.SSH_PROCESS.equals(context.binding().getRequest().getProvisionerKind())
+                            && !RuntimeProviderKinds.LOCAL_PROCESS.equals(
+                                    context.binding().getRequest().getProvisionerKind())
                             && !WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
                             && !RuntimeToolMeasurements.selected(executing.getReference())) {
                         return CompletableFuture.completedFuture(null);
                     }
                     ToolExecutionRecord settled = executionRepository.findByExecutionCallId(executing.getExecutionCallId());
-                    return settled != null && settled.sameIdentity(executing)
-                            ? acknowledgePersistedTools(context.binding(), settled).exceptionally(error -> null)
-                            : CompletableFuture.completedFuture(null);
+                    if (settled == null || !settled.sameIdentity(executing)) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+                    try {
+                        CompletionStage<Void> acknowledgement = acknowledgePersistedTools(context.binding(), settled);
+                        return acknowledgement == null
+                                ? CompletableFuture.completedFuture(null)
+                                : acknowledgement.exceptionally(error -> null);
+                    } catch (RuntimeException error) {
+                        return CompletableFuture.completedFuture(null);
+                    }
                 }).whenComplete((ignored, error) -> {
                     try {
                         Long deliveryMs = settledSuccessfully.get() && invokeDoneNanos.get() >= 0L
