@@ -60,6 +60,8 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   tool_search: 'ToolSearch',
   tool_call: 'ToolCall',
   read_mcp_resource: 'ReadMcpResource',
+  mcp_events: 'McpEvents',
+  subscribe_mcp_event: 'SubscribeMcpEvent',
   enter_worktree: 'EnterWorktree',
   exit_worktree: 'ExitWorktree',
   enter_plan_mode: 'EnterPlanMode',
@@ -207,8 +209,9 @@ export function getQuestionAnswerResult(tool: ACPToolCall): {
 }
 
 export function truncateText(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return text.slice(0, max) + '...';
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  return chars.slice(0, max).join('') + '...';
 }
 
 /**

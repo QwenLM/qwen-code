@@ -108,8 +108,8 @@ import type { WorkflowSnapshot } from '@qwen-code/qwen-code-core/agents/workflow
 import type { DaemonLogger } from './daemon-logger.js';
 // Preload during Vitest collection so the first dynamic import inside
 // readLocalTranscriptPage does not spend the test timeout transforming the
-// replay graph under load (already allowlisted by check:serve-boundary).
-import '../acp-integration/session/history-replay-page.js';
+// replay graph under load.
+import '@qwen-code/serve/support/acp-integration/session/history-replay-page.js';
 import {
   createSameHostBridgeOptions,
   createServerSameHostBridgeOptions,

@@ -291,6 +291,7 @@ describe('HookAggregator', () => {
             watchPaths: ['/failed'],
             sessionTitle: 'failed',
             reloadSkills: true,
+            initialUserMessage: 'failed',
             additionalContext: 'kept',
           },
         };

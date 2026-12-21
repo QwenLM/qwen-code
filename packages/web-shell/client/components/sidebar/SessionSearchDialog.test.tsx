@@ -381,6 +381,15 @@ it('forwards queries to custom content without taking over its selection', async
   expect(props.onSelect).not.toHaveBeenCalled();
 });
 
+it('marks the desktop keyboard-shortcut footer for touch hiding via CSS', async () => {
+  await render();
+  const shortcuts = portal.querySelector<HTMLElement>(
+    '[data-web-shell-search-shortcuts]',
+  );
+  expect(shortcuts).not.toBeNull();
+  expect(shortcuts?.className).toContain('searchDialogKeyboardHints');
+});
+
 it('keeps the progress row visible after hits arrive and offers Stop', async () => {
   search = {
     ...search,

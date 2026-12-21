@@ -92,6 +92,7 @@ function makeFleet(
     preferences: { mode: 'auto', auditOnStart: false },
     setMode: vi.fn(),
     setAuditOnStart: vi.fn(),
+    setStrict: vi.fn(),
     snapshot: null,
     fleetApiAvailable: false,
     fleetMutationAvailable: true,
@@ -222,7 +223,54 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     });
   }
 
-  it('disables Watch all open PRs while watch state is not ready (lists empty, loaded false, error set)', async () => {
+  async function openFinished() {
+    const finished = container.querySelector('details')!;
+    expect(finished.open).toBe(false);
+    await act(async () => {
+      const toggled = new Promise((resolve) =>
+        finished.addEventListener('toggle', resolve, { once: true }),
+      );
+      finished.querySelector('summary')!.click();
+      await toggled;
+    });
+  }
+
+  function expand(card: Element) {
+    act(() =>
+      card
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-compact-toggle"]',
+        )!
+        .click(),
+    );
+  }
+
+  function expandAll() {
+    act(() => {
+      for (const toggle of container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="watch-compact-toggle"]',
+      )) {
+        toggle.click();
+      }
+    });
+  }
+
+  async function startAllVisible() {
+    act(() =>
+      container
+        .querySelector<HTMLInputElement>(
+          '[data-testid="watch-fleet-select-all-input"]',
+        )!
+        .click(),
+    );
+    const start = container.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-start-selected"]',
+    )!;
+    expect(start.textContent).toBe('Watch selected (1)');
+    await act(async () => start.click());
+  }
+
+  it('disables batch selection while watch state is not ready (lists empty, loaded false, error set)', async () => {
     hoisted.catalog.sessionsByCwd.set('/repo', [
       {
         sessionId: 'sess-cat',
@@ -244,16 +292,19 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
       fleet,
     });
     await renderDialog(ctx);
-    const watchAll = container.querySelector<HTMLButtonElement>(
-      '[data-testid="watch-fleet-watch-all"]',
+    const selectAll = container.querySelector<HTMLInputElement>(
+      '[data-testid="watch-fleet-select-all-input"]',
     )!;
-    expect(watchAll).not.toBeNull();
-    expect(watchAll.disabled).toBe(true);
-    expect(watchAll.textContent).toContain('No startable open PRs');
-    await act(async () => {
-      watchAll.click();
-      await Promise.resolve();
-    });
+    expect(selectAll.disabled).toBe(true);
+    expect(
+      container.querySelector('[data-testid="watch-fleet-selection-count"]')
+        ?.textContent,
+    ).toBe('0/0 selected');
+    const start = container.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-start-selected"]',
+    )!;
+    expect(start.disabled).toBe(true);
+    await act(async () => start.click());
     expect(fleet.startBatchWatch).not.toHaveBeenCalled();
   });
 
@@ -378,7 +429,7 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     ).not.toBeNull();
   });
 
-  it('skips review-provenance catalog bindings from fleet cards and Watch all', async () => {
+  it('skips review-provenance catalog bindings from fleet cards and batch selection', async () => {
     hoisted.catalog.sessionsByCwd.set('/repo', [
       {
         sessionId: 'sess-cat',
@@ -411,14 +462,7 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
         '[data-pr-fleet-item="github.com/acme/widgets#702"]',
       ),
     ).not.toBeNull();
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="watch-fleet-watch-all"]',
-        )!
-        .click();
-      await Promise.resolve();
-    });
+    await startAllVisible();
     expect(fleet.startBatchWatch).toHaveBeenCalledTimes(1);
     const requests = vi.mocked(fleet.startBatchWatch).mock.calls[0]![0];
     expect(requests.map((request) => request.prNumber)).toEqual([702]);
@@ -455,9 +499,9 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     expect(container.querySelectorAll('[data-pr-fleet-item]').length).toBe(0);
     expect(container.querySelectorAll('[data-pr-link]').length).toBe(1);
     expect(
-      container.querySelector('[data-testid="watch-fleet-watch-all"]')
+      container.querySelector('[data-testid="watch-fleet-select-all"]')
         ?.textContent,
-    ).toContain('Watch all open PRs (1)');
+    ).toContain('Select all (1)');
   });
 
   it('keeps a merged watch card and its cleanup action visible under a decision filter', async () => {
@@ -498,14 +542,16 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
         )!
         .click();
     });
+    await openFinished();
     const mergedCard = container.querySelector(
       '[data-pr-link="github.com/acme/widgets#801"]',
     );
     expect(mergedCard).not.toBeNull();
+    expand(mergedCard!);
     expect(mergedCard?.textContent).toContain('Clean up');
   });
 
-  it('does not classify a merged PR link as open/unwatched or include it in Watch all', async () => {
+  it('does not classify a merged PR link as open/unwatched or include it in batch selection', async () => {
     hoisted.catalog.sessionsByCwd.set('/repo', [
       {
         sessionId: 'sess-cat',
@@ -542,15 +588,9 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
       '[data-pr-link="github.com/acme/widgets#951"]',
     );
     expect(mergedCard).not.toBeNull();
+    expand(mergedCard!);
     expect(mergedCard?.querySelector('[data-fleet-badge]')).toBeNull();
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="watch-fleet-watch-all"]',
-        )!
-        .click();
-      await Promise.resolve();
-    });
+    await startAllVisible();
     expect(fleet.startBatchWatch).toHaveBeenCalledTimes(1);
     const requests = vi.mocked(fleet.startBatchWatch).mock.calls[0]![0];
     expect(requests.map((request) => request.prNumber)).toEqual([952]);
@@ -583,14 +623,12 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     ]);
     const fleet = makeFleet({ fleetApiAvailable: true });
     await renderDialog(makeCtx(lists, { fleet }));
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="watch-fleet-watch-all"]',
-        )!
-        .click();
-      await Promise.resolve();
-    });
+    expect(
+      container.querySelector('[data-testid="watch-fleet-selection-count"]')
+        ?.textContent,
+    ).toBe('0/0 selected');
+    await openFinished();
+    await startAllVisible();
     expect(fleet.startBatchWatch).toHaveBeenCalledTimes(1);
     const requests = vi.mocked(fleet.startBatchWatch).mock.calls[0]![0];
     expect(requests).toHaveLength(1);
@@ -598,6 +636,60 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     expect(requests[0]!.fallbackPrompt).toBe(
       '/autofix-pr https://github.com/acme/widgets/pull/901 --in-place --watch --every 60 --no-reply --no-resolve focus on tests',
     );
+  });
+
+  it('orders active rows by urgency across catalog, watch and link sources', async () => {
+    hoisted.catalog.sessionsByCwd.set('/repo', [
+      {
+        sessionId: 'sess-cat',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 803,
+            url: 'https://github.com/acme/widgets/pull/803',
+            state: 'open',
+            activity: {
+              observedAt: NOW,
+              reviewDecision: 'approved',
+              checks: 'failing',
+            },
+          },
+        ],
+      },
+    ]);
+    hoisted.actions.listPrLinks.mockResolvedValue({
+      partial: false,
+      links: [
+        {
+          url: 'https://github.com/acme/widgets/pull/802',
+          sessionId: 'sess-link',
+          kind: 'binding',
+          role: 'fix',
+          activity: { observedAt: NOW, checks: 'failing' },
+        },
+      ],
+    });
+    const idle = makeWatch({ stopped: null, checkedRecently: false });
+    const watching = makeWatch({
+      pr: 800,
+      url: 'https://github.com/acme/widgets/pull/800',
+      stopped: null,
+      checkedRecently: true,
+    });
+    const lists = new Map([
+      ['', { available: true, root: '/repo', watches: [watching, idle] }],
+    ]);
+    await renderDialog(makeCtx(lists, { fleet: makeFleet() }));
+    expect(
+      Array.from(container.querySelectorAll('[data-pr-key]'), (row) =>
+        row.getAttribute('data-pr-key'),
+      ),
+    ).toEqual([
+      'github.com/acme/widgets#803',
+      'github.com/acme/widgets#801',
+      'github.com/acme/widgets#802',
+      'github.com/acme/widgets#800',
+    ]);
   });
 
   it('hoists a catalog-only deep-link target ahead of other catalog-only cards', async () => {
@@ -674,7 +766,7 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     );
   });
 
-  it('skips review-role PR links from fleet classification and Watch all', async () => {
+  it('skips review-role PR links from fleet classification and batch selection', async () => {
     hoisted.catalog.sessionsByCwd.set('/repo', [
       {
         sessionId: 'sess-cat',
@@ -706,6 +798,7 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
       '[data-pr-link="github.com/acme/widgets#703"]',
     );
     expect(reviewCard).not.toBeNull();
+    expand(reviewCard!);
     expect(reviewCard?.querySelector('[data-fleet-badge]')).toBeNull();
     expect(
       reviewCard?.querySelector('[data-testid="autofix-pr-action"]'),
@@ -716,17 +809,10 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
       ),
     ).toBeNull();
     expect(
-      container.querySelector('[data-testid="watch-fleet-watch-all"]')
+      container.querySelector('[data-testid="watch-fleet-select-all"]')
         ?.textContent,
     ).toContain('(1)');
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="watch-fleet-watch-all"]',
-        )!
-        .click();
-      await Promise.resolve();
-    });
+    await startAllVisible();
     expect(fleet.startBatchWatch).toHaveBeenCalledTimes(1);
     const requests = vi.mocked(fleet.startBatchWatch).mock.calls[0]![0];
     expect(requests.map((request) => request.prNumber)).toEqual([704]);
@@ -743,26 +829,219 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     ).toBeNull();
   });
 
-  it('disables the watch-row Resume while the batch has admitted its PR', async () => {
-    const idleWatch = makeWatch({
-      pr: 801,
-      url: 'https://github.com/acme/widgets/pull/801',
+  const renderRepoWatches = async (
+    watches: DaemonAutofixPrWatch[],
+    fleet = makeFleet(),
+  ) => {
+    await renderDialog(
+      makeCtx(new Map([['', { available: true, root: '/repo', watches }]]), {
+        fleet,
+      }),
+    );
+    expandAll();
+  };
+  const buttonsNamed = (label: string) =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(
+      (b) => b.textContent === label,
+    );
+
+  it.each(['degraded', 'stalled'] as const)(
+    'resumes %s once, without overriding the saved mode or falling back on refusal',
+    async (health) => {
+      const watch = makeWatch({
+        health,
+        stopped: null,
+        checkedRecently: true,
+        watch: {
+          every: 2,
+          reply: true,
+          instructions: '',
+          task: '123456abcdef',
+        },
+      });
+      hoisted.actions.listScheduledTasks.mockResolvedValue([
+        {
+          prompt: 'Run /autofix-pr tick acme/widgets#801 --task 123456abcdef',
+          sessionId: watch.session,
+        },
+      ]);
+      const rejected = new Error('not admitted');
+      dialogBaseProps.onRunPrompt.mockRejectedValueOnce(rejected);
+      await renderRepoWatches([watch]);
+      const resume = buttonsNamed('Resume watch')[0]!;
+      await act(async () => {
+        resume.click();
+        resume.click();
+      });
+      expect(dialogBaseProps.onRunPrompt.mock.calls).toEqual([
+        ['/autofix-pr resume 801', 'sess-801', '/repo'],
+      ]);
+      expect(dialogBaseProps.onError).toHaveBeenCalledWith(
+        rejected,
+        expect.any(String),
+      );
+      expect(dialogBaseProps.onStartWatch).not.toHaveBeenCalled();
+      expect(resume.disabled).toBe(false);
+    },
+  );
+
+  it.each(['stalled', 'degraded'] as const)(
+    'dispatches %s native recovery without a cron, without claiming success',
+    async (health) => {
+      await renderRepoWatches([
+        makeWatch({ health, stopped: null, nativeWorkspaceId: 'ws-main' }),
+      ]);
+      await act(async () => {
+        buttonsNamed('Resume watch')[0]!.click();
+      });
+      expect(dialogBaseProps.onRunPrompt.mock.calls).toEqual([
+        ['/autofix-pr resume 801', 'sess-801', '/repo'],
+      ]);
+      expect(dialogBaseProps.onStartWatch).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('Resume watch');
+    },
+  );
+
+  it.each(['same', 'different session', 'different clone'])(
+    'requires the native checkout to confirm the watch: %s',
+    async (caseName) => {
+      const watch = makeWatch({
+        nativeWorkspaceId: 'linked',
+        stopped: null,
+        health: 'stalled',
+      });
+      const linked =
+        caseName === 'different session'
+          ? { ...watch, session: 'other' }
+          : caseName === 'different clone'
+            ? { ...watch, nativeWorkspaceId: undefined }
+            : watch;
+      const lists = new Map([
+        ['', { available: true, root: '/repo', watches: [watch] }],
+        [
+          'linked',
+          {
+            available: true,
+            root: caseName === 'different clone' ? '/other' : '/repo',
+            watches: [linked],
+          },
+        ],
+      ]);
+      await renderDialog(makeCtx(lists, { fleet: makeFleet() }), {
+        workspaces: [
+          ...dialogBaseProps.workspaces,
+          {
+            ...dialogBaseProps.workspaces[0],
+            primary: false,
+            id: 'linked',
+            cwd: '/linked',
+          },
+        ],
+      });
+      expandAll();
+      const buttons = buttonsNamed('Resume watch');
+      if (caseName !== 'same') {
+        expect(buttons).toHaveLength(0);
+        return;
+      }
+      expect(buttons).toHaveLength(1);
+      await act(async () => {
+        buttons[0].click();
+      });
+      expect(dialogBaseProps.onRunPrompt.mock.calls).toEqual([
+        ['/autofix-pr resume 801', 'sess-801', '/linked'],
+      ]);
+    },
+  );
+
+  it.each([
+    'foreign workspace',
+    'duplicate',
+    'missing session',
+    'missing task',
+    'paused',
+    'stopped',
+    'wrong repo',
+    'healthy',
+  ])('does not offer native recovery for %s', async (reason) => {
+    const watch = makeWatch({
+      nativeWorkspaceId:
+        reason === 'foreign workspace' ? 'elsewhere' : 'ws-main',
+      health:
+        reason === 'paused'
+          ? 'paused'
+          : reason === 'healthy'
+            ? 'watching'
+            : 'stalled',
+      stopped: reason === 'stopped' ? 'closed' : null,
+      ...(reason === 'missing session' ? { session: ' ' } : {}),
+      ...(reason === 'missing task' ? { watch: null } : {}),
+      ...(reason === 'wrong repo' ? { repo: 'other/widgets' } : {}),
+    });
+    await renderRepoWatches(reason === 'duplicate' ? [watch, watch] : [watch]);
+    expect(container.textContent).not.toMatch(/Resume watch|Restart watch/);
+  });
+
+  it.each([
+    'wrong host',
+    'duplicate task',
+    'wrong session',
+    'paused',
+    'unscheduled',
+  ])('guides rather than dispatching for %s', async (reason) => {
+    const watch = makeWatch({
+      health: reason === 'paused' ? 'paused' : 'stalled',
       stopped: null,
-      ended: null,
-      checkedRecently: false,
+      host: reason === 'wrong host' ? 'other.example' : 'github.com',
+      watch:
+        reason === 'unscheduled'
+          ? null
+          : { every: 2, reply: true, instructions: '', task: '123456abcdef' },
     });
-    const lists = new Map([
-      ['', { available: true, root: '/repo', watches: [idleWatch] }],
+    const task = {
+      prompt: 'Run /autofix-pr tick acme/widgets#801 --task 123456abcdef',
+      sessionId: reason === 'wrong session' ? 'other' : watch.session,
+    };
+    hoisted.actions.listScheduledTasks.mockResolvedValue(
+      reason === 'duplicate task' ? [task, task] : [task],
+    );
+    await renderRepoWatches([watch]);
+    expect(container.textContent).toContain(
+      reason === 'paused' ? 'Paused' : 'original session',
+    );
+    expect(container.textContent).not.toMatch(/Resume watch|Restart watch/);
+  });
+
+  it('disables the watch-row Resume while the batch has admitted its PR', async () => {
+    hoisted.actions.listScheduledTasks.mockResolvedValue([
+      {
+        prompt: 'Run /autofix-pr tick acme/widgets#801 --task 123456abcdef',
+        sessionId: 'sess-801',
+      },
     ]);
-    const fleet = makeFleet({
-      fleetApiAvailable: true,
-      admittedPrKeys: new Set(['github.com/acme/widgets#801']),
-    });
-    await renderDialog(makeCtx(lists, { fleet }));
-    const resumeButton = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((button) => button.textContent === 'Resume watch');
-    expect(resumeButton).toBeTruthy();
+    await renderRepoWatches(
+      [
+        makeWatch({
+          health: 'stalled',
+          watch: {
+            every: 2,
+            reply: true,
+            instructions: '',
+            task: '123456abcdef',
+          },
+          pr: 801,
+          url: 'https://github.com/acme/widgets/pull/801',
+          stopped: null,
+          ended: null,
+          checkedRecently: false,
+        }),
+      ],
+      makeFleet({
+        fleetApiAvailable: true,
+        admittedPrKeys: new Set(['github.com/acme/widgets#801']),
+      }),
+    );
+    const resumeButton = buttonsNamed('Resume watch')[0];
     expect(resumeButton?.disabled).toBe(true);
     await act(async () => {
       resumeButton!.click();

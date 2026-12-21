@@ -9,10 +9,11 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 /**
- * Interactive-only strings for the OAuth session management card.
+ * Interactive-only strings for OAuth surfaces (session management card and
+ * the connection banner's session-expired re-login action).
  * Replaced with `oauth-session-messages.transcript-stub.ts` during
- * `--mode transcript` builds so `/export html` avoids shipping daemon
- * session-management text in the read-only renderer.
+ * `--mode transcript` builds so `/export html` avoids shipping interactive
+ * OAuth text in the read-only renderer.
  */
 export const OAUTH_SESSION_MESSAGES_EN: Record<string, MessageEntry> = {
   'oauthSession.title': 'OAuth login sessions',
@@ -29,6 +30,9 @@ export const OAUTH_SESSION_MESSAGES_EN: Record<string, MessageEntry> = {
   'oauthSession.actionFailed': 'Could not update OAuth sessions.',
   'oauthSession.provider': 'Provider',
   'oauthSession.expiresAt': 'Expires',
+  'daemon.connection.oauthSessionExpired':
+    'Your sign-in session expired or was revoked. Sign in again to continue.',
+  'daemon.connection.relogin': 'Sign in again',
 };
 
 export const OAUTH_SESSION_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -45,6 +49,9 @@ export const OAUTH_SESSION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'oauthSession.actionFailed': '无法更新 OAuth 会话。',
   'oauthSession.provider': '身份提供商',
   'oauthSession.expiresAt': '过期时间',
+  'daemon.connection.oauthSessionExpired':
+    '登录会话已过期或已被吊销，请重新登录以继续。',
+  'daemon.connection.relogin': '重新登录',
 };
 
 export const OAUTH_SESSION_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -61,6 +68,9 @@ export const OAUTH_SESSION_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'oauthSession.actionFailed': '無法更新 OAuth 會話。',
   'oauthSession.provider': '身分提供者',
   'oauthSession.expiresAt': '過期時間',
+  'daemon.connection.oauthSessionExpired':
+    '登入工作階段已過期或已被撤銷，請重新登入以繼續。',
+  'daemon.connection.relogin': '重新登入',
 };
 
 export const OAUTH_SESSION_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -78,6 +88,9 @@ export const OAUTH_SESSION_MESSAGES_RU: Record<string, MessageEntry> = {
   'oauthSession.actionFailed': 'Не удалось обновить OAuth-сессии.',
   'oauthSession.provider': 'Провайдер',
   'oauthSession.expiresAt': 'Истекает',
+  'daemon.connection.oauthSessionExpired':
+    'Сессия входа истекла или была отозвана. Войдите снова, чтобы продолжить.',
+  'daemon.connection.relogin': 'Войти снова',
 };
 
 export const OAUTH_SESSION_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -95,4 +108,7 @@ export const OAUTH_SESSION_MESSAGES_AR: Record<string, MessageEntry> = {
   'oauthSession.actionFailed': 'تعذر تحديث جلسات OAuth.',
   'oauthSession.provider': 'المزوّد',
   'oauthSession.expiresAt': 'تنتهي في',
+  'daemon.connection.oauthSessionExpired':
+    'انتهت صلاحية جلسة تسجيل الدخول أو تم إبطالها. سجّل الدخول مجددًا للمتابعة.',
+  'daemon.connection.relogin': 'تسجيل الدخول مجددًا',
 };

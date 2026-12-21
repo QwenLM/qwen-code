@@ -25,7 +25,7 @@ export interface WebShellModelPickerItemContext
   readonly rowElement: HTMLElement;
   /** True when the desktop picker provides the unified side hover card. */
   readonly hoverCardManaged?: boolean;
-  /** Localized current reasoning effort label for this model row when supported. */
+  /** Localized reasoning effort label, omitted when thinking is off. */
   readonly reasoningLabel?: string;
 }
 

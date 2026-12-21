@@ -9,6 +9,11 @@ import {
   type BundledLanguage,
   type Highlighter,
 } from 'shiki';
+import {
+  presets,
+  resolvePreset,
+  type WebShellPresetId,
+} from '../../themes/presets';
 
 // A single, lazily-created highlighter shared by all code blocks. It uses
 // Shiki's default Oniguruma (WASM) engine — the same engine `main` highlights
@@ -46,8 +51,16 @@ const failedLanguages = new Set<string>();
 export const SHIKI_CACHE_MAX = 128;
 const shikiCache = new Map<string, string>();
 
-function cacheKey(code: string, lang: string, theme: string): string {
-  return `${lang}\0${theme}\0${code}`;
+function cacheKey(
+  code: string,
+  lang: string,
+  theme: string,
+  presetId?: WebShellPresetId,
+): string {
+  const id =
+    presetId ??
+    resolvePreset(theme === 'github-light-default' ? 'light' : 'dark');
+  return `${lang}\0${theme}\0${id}\0${code}`;
 }
 
 function setCache(key: string, html: string): void {
@@ -63,8 +76,9 @@ export function getCachedHtml(
   code: string,
   lang: string,
   theme: string,
+  presetId?: WebShellPresetId,
 ): string | null {
-  return shikiCache.get(cacheKey(code, lang, theme)) ?? null;
+  return shikiCache.get(cacheKey(code, lang, theme, presetId)) ?? null;
 }
 
 function getHighlighter(): Promise<Highlighter> {
@@ -153,15 +167,19 @@ export function highlightToHtmlSync(
   lang: string,
   theme: string,
   persist = true,
+  presetId?: WebShellPresetId,
 ): string | null {
   if (highlighterInstance && loadedLanguages.has(lang)) {
     try {
       const html = highlighterInstance.codeToHtml(code, {
         lang,
         theme,
-        colorReplacements: SYNTAX_COLOR_REPLACEMENTS,
+        colorReplacements:
+          !presetId || presets[presetId].syntax === 'graphite'
+            ? SYNTAX_COLOR_REPLACEMENTS
+            : undefined,
       });
-      if (persist) setCache(cacheKey(code, lang, theme), html);
+      if (persist) setCache(cacheKey(code, lang, theme, presetId), html);
       return html;
     } catch (err) {
       // Fall back to the async path rather than crashing the render tree, and
@@ -187,6 +205,7 @@ export interface CodeHighlightRequest {
   code: string;
   language: string;
   theme: 'light' | 'dark';
+  presetId?: WebShellPresetId;
 }
 
 /** Uses the same engine and cache as transcript code blocks. Null means plain text. */
@@ -194,6 +213,7 @@ export async function highlightCode({
   code,
   language,
   theme,
+  presetId,
 }: CodeHighlightRequest): Promise<string | null> {
   const lang = language.trim().toLowerCase();
   if (
@@ -206,11 +226,12 @@ export async function highlightCode({
   }
   const shikiTheme =
     theme === 'dark' ? 'github-dark-default' : 'github-light-default';
-  const cached = getCachedHtml(code, lang, shikiTheme);
+  const id = resolvePreset(theme, presetId);
+  const cached = getCachedHtml(code, lang, shikiTheme, id);
   if (cached !== null) return cached;
   try {
     await getCodeHighlighter(lang);
-    return highlightToHtmlSync(code, lang, shikiTheme);
+    return highlightToHtmlSync(code, lang, shikiTheme, true, id);
   } catch {
     return null;
   }

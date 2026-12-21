@@ -725,6 +725,7 @@ describe('ManagedAgentWebShell', () => {
             managedAgentProvider={provider}
             navigationTarget={navigationTarget}
             theme="light"
+            themePresets={{ light: 'classic-light' }}
             language="en"
             style={{ ['--background' as string]: 'oklch(0.9 0 0)' }}
           />,
@@ -732,6 +733,13 @@ describe('ManagedAgentWebShell', () => {
       );
       expect(slot.classList.contains('dark')).toBe(false);
       expect(slot.lang).toBe('en');
+      const shell = container.querySelector('[data-web-shell-root]');
+      for (const target of [slot, shell]) {
+        expect(target?.getAttribute('data-web-shell-preset')).toBe(
+          'classic-light',
+        );
+        expect(target?.hasAttribute('data-web-shell-custom-colors')).toBe(true);
+      }
       // The host slot lives outside the shell, so it only inherits theme tokens
       // if the entry copies them across.
       expect(slot.style.getPropertyValue('--background')).toBe(

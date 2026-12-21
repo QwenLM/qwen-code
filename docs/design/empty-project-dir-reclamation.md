@@ -2,7 +2,7 @@
 
 [English](empty-project-dir-reclamation.md) | [简体中文](empty-project-dir-reclamation.zh-CN.md)
 
-**Status:** Implemented (Issue #19600)
+**Status:** Implemented (Issue #19600; landed in #19614)
 
 ## Problem Statement
 
@@ -34,20 +34,28 @@ A census on the host that triggered issue #19600 (2026-12-09) showed:
 2. Reclaim empty `tool-results/` and empty SHA-256 `<hash>/` directories left
    behind under `<runtimeBaseDir>/tmp/` while tracking both `bytesFreed` and
    `dirsRemoved`.
-3. Run empty-project reclamation automatically in interactive background
-   housekeeping (`startBackgroundHousekeeping`) without introducing a new user
-   setting or CLI subcommand.
+3. Run empty-project reclamation automatically from background housekeeping
+   without introducing a new user setting or CLI subcommand. Two trigger
+   surfaces exist today: the interactive `startBackgroundHousekeeping` pipeline
+   and the serve daemon's own housekeeping/cleanup passes.
 4. Keep every sweep bounded in concurrency, subtree depth, and per-project
    subtree node count.
 
 ## Non-Goals and Scope Boundaries
 
-- **Interactive-only housekeeping trigger:** Empty-project reclamation runs
-  from `startBackgroundHousekeeping`, which is gated on `config.isInteractive()`
-  (matching `file-history`, `debug-logs`, and `subagents`). Headless, ACP, and
-  serve-only hosts do not run this pass; the shared `<runtimeBaseDir>/projects/`
-  backlog is reclaimed on the next interactive session in the same runtime dir,
-  and non-interactive coverage is left as a follow-up.
+- **Trigger surfaces (updated after this design landed):** The original slice
+  wired only the interactive `startBackgroundHousekeeping` pipeline, which is
+  gated on `config.isInteractive()` (matching `file-history`, `debug-logs`, and
+  `subagents`). Daemon-side housekeeping and cleanup have since landed
+  independently and call the same two entry points, so serve-only hosts are now
+  covered as well: `packages/cli/src/serve/daemon-housekeeping.ts` calls
+  `cleanupEmptyProjectDirs()` (passing an `AbortSignal` so a shutdown stops the
+  sweep before further inspection or removal), and
+  `packages/cli/src/serve/daemon-cleanup.ts` calls `cleanupOldToolResults()`,
+  which additionally supports a `dryRun` preview and reports `completed` for
+  enumeration failures. Those caller-side features are owned by the daemon
+  housekeeping work, not by this reclamation design; this document records them
+  so the scope statement stays accurate.
 - **No deletion of non-empty project directories:** Any project directory
   containing any file, symlink, FIFO, socket, or metadata artifact (such as
   `.jsonl` transcripts, `meta.json`, `extract-cursor.json`,
@@ -71,6 +79,8 @@ A census on the host that triggered issue #19600 (2026-12-09) showed:
 
 Add `Storage.getProjectsDir()` in `packages/core/src/config/storage.ts`, share
 `getErrnoCode()` next to `isNodeError()` in `packages/core/src/utils/errors.ts`,
+share the deletion guards `safeRealpath()` and `verifyNoSymlinkAncestors()` in
+`packages/core/src/utils/fs-safety.ts` so both cleanup modules import one copy,
 publish the storage anchor `projectRoot` (`config.storage.getProjectRoot()`) in
 `session-registry.ts` alongside a fail-closed read-only
 `listSessionStorageRoots()` helper, add `ENOENT` directory self-healing to
@@ -118,12 +128,19 @@ Safety and boundedness invariants:
   rejects `rmdir` with `ENOTEMPTY`/`EEXIST`/`EBUSY`, stopping cleanup for that
   project with zero data loss.
 - **Symlink safety:** Uses `dirent.isDirectory()` and `fs.lstat()` throughout
-  and re-validates every path component from the managed root down to the
-  target (plus `realpath` parent containment) immediately before each
-  `fs.rmdir()`, blocking both `readdir`→`lstat` and scan→`rmdir` intermediate
-  symlink swaps. Because Node.js lacks `unlinkat(AT_REMOVEDIR)`, a concurrent
-  same-user swap inside the single POSIX `rmdir(path)` syscall itself remains
-  an accepted platform limit (bounded to empty directories only).
+  and calls the shared `verifyNoSymlinkAncestors()` from
+  `packages/core/src/utils/fs-safety.ts` to re-validate every path component
+  from the managed root down to the target (plus `realpath` parent containment,
+  whose semantics are owned by the existing `isSubpath()` helper in
+  `packages/core/src/utils/paths.ts`) immediately before each `fs.rmdir()`,
+  blocking both `readdir`→`lstat` and scan→`rmdir` intermediate symlink swaps.
+  Containment is never silently skipped: an unresolvable managed root returns
+  `'error'` from the guard, and both sweeps fail closed at the root level
+  (zero removals, `completed: false`) when `safeRealpath(root)` yields
+  `undefined`. Because Node.js lacks
+  `unlinkat(AT_REMOVEDIR)`, a concurrent same-user swap inside the single POSIX
+  `rmdir(path)` syscall itself remains an accepted platform limit (bounded to
+  empty directories only).
 - **Bounded traversal and completion semantics:** Enforces
   `MAX_SUBTREE_DEPTH = 4` (project root is depth 0), `MAX_SUBTREE_DIRS = 32`
   (project root counts as 1, allowing up to 31 nested subdirectories), and
@@ -137,7 +154,9 @@ Safety and boundedness invariants:
 
 ### 2. Empty Hash-Directory Reclamation in `~/.qwen/tmp` (`packages/core/src/utils/toolResultCleanup.ts`)
 
-Extend `cleanupOldToolResults(globalTempDir, maxAgeMs)` to:
+Extend `cleanupOldToolResults(globalTempDir, maxAgeMs)` (the daemon caller has
+since added a third `options` argument carrying `dryRun`; see the trigger-surface
+note above) to:
 
 - Add `dirsRemoved: number` to `CleanupResult` alongside `filesDeleted`,
   `bytesFreed`, and `errors`, and log both `bytesFreed` and `dirsRemoved` when
@@ -153,18 +172,21 @@ Extend `cleanupOldToolResults(globalTempDir, maxAgeMs)` to:
   preserving non-hash directories (`clipboard`, `gh-pr-watch`,
   `session-writer-locks`, etc.). Writers recreate `<hash>/` on demand via
   `mkdir(..., { recursive: true })`.
-- Never follow symlinked `tool-results/` directories, and re-validate every
-  path component from `globalTempDir` down to the target (plus `realpath`
-  parent containment) immediately before each `fs.rmdir()`.
+- Never follow symlinked `tool-results/` directories, and call the same shared
+  `verifyNoSymlinkAncestors()` to re-validate every path component from
+  `globalTempDir` down to the target (plus `realpath` parent containment)
+  immediately before each `fs.rmdir()`.
 
 ### 3. Background Housekeeping Integration (`packages/cli/src/services/housekeeping/scheduler.ts`)
 
 Add `empty-projects-cleanup` to the existing serial interactive
 `runHousekeeping` pipeline in `packages/cli/src/services/housekeeping/scheduler.ts`:
 
-- Runs only for interactive sessions (`startBackgroundHousekeeping` is gated on
-  `config.isInteractive()`, matching `file-history`, `debug-logs`, and
-  `subagents`).
+- This pipeline runs only for interactive sessions
+  (`startBackgroundHousekeeping` is gated on `config.isInteractive()`, matching
+  `file-history`, `debug-logs`, and `subagents`). Non-interactive coverage comes
+  from the separate daemon housekeeping/cleanup callers described above, not
+  from this pipeline.
 - Throttled at most once per 24 hours per `projectsDir` via `runThrottledOnce`
   using a hashed marker `.empty-projects-cleanup-<sha256-16>` under
   `Storage.getGlobalQwenDir()`.
@@ -196,7 +218,9 @@ Add `empty-projects-cleanup` to the existing serial interactive
   empty dirs and nested empty subdirs (`chats/`, `workflows/`, `chats/archive/`),
   uniform handling regardless of `/tmp` vs non-`/tmp` names, preservation of any
   file/dotfile/metadata/symlink (including `Dirent`→`lstat` and scan→`rmdir`
-  intermediate symlink swaps)/recent-child/deep-tree/wide-tree/excluded-dir/excluded-root,
+  intermediate symlink swaps, both to an external tree and to a decoy inside
+  `projectsDir` so the symlink clause is pinned independently of `realpath`
+  containment)/recent-child/deep-tree/wide-tree/excluded-dir/excluded-root,
   live local + worktree `projectRoot` + foreign-`pidNs` + foreign-`bootId`
   protection, fail-closed `EACCES` (registry dir and per-record `chmod 000`
   `read-error`), present-but-corrupt JSON (`unreadable`), and newer-schema
@@ -214,6 +238,12 @@ Add `empty-projects-cleanup` to the existing serial interactive
   dirs (`clipboard`, `gh-pr-watch`), symlink safety (including scan→`rmdir`
   intermediate hash-dir swap), and invalid `maxAgeMs` (`NaN`, `-1`) against a
   real expired regular file.
+- Unit tests in `packages/core/src/utils/fs-safety.test.ts` covering the shared
+  guard directly: `ok` for real nested and `..`-prefixed child names, `unsafe`
+  for the root itself / parent escapes / absolute outside paths / leaf and
+  intermediate symlinks / non-directory components / a resolved parent outside
+  the resolved managed root, `missing` for `ENOENT`, `error` for a non-`ENOENT`
+  `lstat` failure, and `safeRealpath` resolution plus `undefined` on failure.
 - Registration-wiring tests in `startInteractiveUI.test.tsx`,
   `start-opentui-ui.test.tsx`, `acpAgent.test.ts`, and `config.test.ts`
   verifying `projectRoot` (`storage.getProjectRoot()`) publication.

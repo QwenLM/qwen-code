@@ -44,6 +44,7 @@ export const WEB_SHELL_PAGE_PATHS = [
   '/plugins',
   '/channels',
   '/channel-events',
+  '/event-inbox',
   '/live',
   '/scheduled-tasks',
   '/pr-watches',
@@ -83,6 +84,8 @@ export function isPreAuthWebShellRequest(req: Request): boolean {
     // Express non-strict routing compiles `/` to `/^(?:\/)(?:\/$)?$/i`, so
     // a raw `//` also matches `app.get('/')` pre-auth (but `///` does not).
     reqPath === '//' ||
+    reqPath === '/index.html' ||
+    reqPath === '/index.html/' ||
     reqPath === '/assets' ||
     reqPath.startsWith('/assets/') ||
     reqPath === '/mcp-app-sandbox' ||

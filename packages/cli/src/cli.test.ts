@@ -25,7 +25,13 @@ import nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  getServeHost,
+  resetServeHost,
+  type ServeHost,
+} from '@qwen-code/serve/host.js';
 import { AlreadyReportedError } from './utils/errors.js';
+import { cliServeHost } from './serve-host.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
 import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
@@ -874,8 +880,29 @@ describe('runCliEntry', () => {
   it.each([
     ['managed-runtime-worker', '--help'],
     ['managed-runtime-worker', '--container-boot'],
+    ['managed-runtime-worker', '--port', '4096'],
+    ...['0', '-1', '65536', '4.5', '1e3', ''].map((port) => [
+      'managed-runtime-worker',
+      '--container-boot',
+      '/boot.json',
+      '--port',
+      port,
+    ]),
+    [
+      'managed-runtime-worker',
+      '--container-boot',
+      '/boot.json',
+      '--port',
+      '4096',
+      '--port',
+      '4097',
+    ],
     ['managed-runtime-worker', '--container-boot', '/boot.json', 'extra'],
     ['managed-runtime-worker', '/boot.json', '--container-boot'],
+    ['managed-runtime-worker', '--standby', '--standby'],
+    ['managed-runtime-worker', '--standby', '--container-boot', '/boot.json'],
+    ['managed-runtime-worker', '--standby', '--port', '4096'],
+    ['managed-runtime-worker', '--standby', 'extra'],
   ])('rejects invalid hidden Runtime worker arguments: %j', async (...argv) => {
     await runCliEntry(argv);
 
@@ -887,6 +914,16 @@ describe('runCliEntry', () => {
     expect(mocks.runManagedRuntimeAttestationWorker).not.toHaveBeenCalled();
   });
 
+  it('starts the Runtime worker in standby mode without starting the CLI', async () => {
+    await runCliEntry(['managed-runtime-worker', '--standby']);
+    expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
+      undefined,
+      undefined,
+      { standby: true },
+    );
+    expect(mocks.main).not.toHaveBeenCalled();
+  });
+
   it('passes the boot file to the container worker without starting the CLI', async () => {
     await runCliEntry([
       'managed-runtime-worker',
@@ -895,9 +932,25 @@ describe('runCliEntry', () => {
     ]);
     expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
       '/boot.json',
+      undefined,
     );
     expect(mocks.main).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['--container-boot', '/boot.json', '--port', '4096'],
+    ['--port=4096', '--container-boot', '/boot.json'],
+  ])(
+    'passes an explicit control port to the container worker',
+    async (...args) => {
+      await runCliEntry(['managed-runtime-worker', ...args]);
+      expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
+        '/boot.json',
+        4096,
+      );
+      expect(mocks.main).not.toHaveBeenCalled();
+    },
+  );
 
   it('runs a managed update worker without starting the CLI', async () => {
     process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION'] = '2.0.0';
@@ -2456,6 +2509,18 @@ describe('bootstrap error handling', () => {
     expect(output).toContain('run failed');
     expect(output).toContain('Error handler failed:');
     expect(output).toContain('handler failed');
+  });
+
+  it('installs the CLI serve host before the CLI runs', async () => {
+    resetServeHost();
+    let host: ServeHost | undefined;
+
+    await runCliEntryPoint(async () => {
+      host = getServeHost();
+    });
+
+    expect(host).toBe(cliServeHost);
+    resetServeHost();
   });
 
   it('wires stampCliEntryEnv into the entry point', () => {

@@ -7,12 +7,10 @@
 import { renderWithProviders } from '../../test-utils/render.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import {
-  AuthType,
-  customProvider,
-  qwencloudStandardProvider,
-  qwencloudTokenPlanProvider,
-} from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { customProvider } from '@qwen-code/qwen-code-core/providers/presets/custom-provider.js';
+import { qwencloudStandardProvider } from '@qwen-code/qwen-code-core/providers/presets/qwencloud-standard.js';
+import { qwencloudTokenPlanProvider } from '@qwen-code/qwen-code-core/providers/presets/qwencloud-token-plan.js';
 import type { ModelSpec } from '@qwen-code/qwen-code-core';
 import { setLanguageAsync } from '../../i18n/index.js';
 import type { KeypressHandler, Key } from '../contexts/KeypressContext.js';
@@ -27,25 +25,9 @@ type UseKeypressMockOptions = { isActive: boolean };
 
 const discoverProviderModelsMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const { AuthEvent } = await import(
-    '@qwen-code/qwen-code-core/telemetry/types.js'
-  );
-  const { getErrorMessage } = await import(
-    '@qwen-code/qwen-code-core/utils/errors.js'
-  );
-  const { logAuth } = await import(
-    '@qwen-code/qwen-code-core/telemetry/loggers.js'
-  );
-  return {
-    ...(await import('@qwen-code/qwen-code-core/providers/index.js')),
-    AuthEvent,
-    ...(await import('@qwen-code/qwen-code-core/utils/auth-type.js')),
-    getErrorMessage,
-    logAuth,
-    discoverProviderModels: discoverProviderModelsMock,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/providers/model-discovery.js', () => ({
+  discoverProviderModels: discoverProviderModelsMock,
+}));
 vi.mock('../hooks/useKeypress.js');
 
 let activeKeypressHandlers: KeypressHandler[] = [];

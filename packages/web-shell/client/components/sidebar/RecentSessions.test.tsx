@@ -65,10 +65,14 @@ async function render(
   },
   extra?: {
     batchCatalogEnabled?: boolean;
+    groupByParent?: boolean;
     liveStateEnabled?: boolean;
     liveStateWorkspaceCwds?: readonly string[];
     refreshKey?: number;
     liveStateChangeToken?: number;
+    onStandaloneSessionsChange?: (
+      sessions: readonly DaemonSessionSummary[] | null,
+    ) => void;
   },
 ) {
   const client = (stableClient ??= {
@@ -97,6 +101,7 @@ async function render(
         includeStandalone={scope?.includeStandalone ?? true}
         sourceMetadataEnabled
         organizationEnabled
+        groupByParent={extra?.groupByParent}
         batchCatalogEnabled={extra?.batchCatalogEnabled}
         liveStateEnabled={extra?.liveStateEnabled}
         liveStateWorkspaceCwds={extra?.liveStateWorkspaceCwds}
@@ -105,6 +110,7 @@ async function render(
         liveStateChangeToken={extra?.liveStateChangeToken}
         refreshPaused={refreshPaused}
         sortBy={sortBy}
+        onStandaloneSessionsChange={extra?.onStandaloneSessionsChange}
         renderSession={
           renderSessionOverride ??
           ((entry) => (
@@ -152,6 +158,29 @@ afterEach(async () => {
 });
 
 describe('recent sessions', () => {
+  it('reports null rather than an empty list when the standalone fetch rejects', async () => {
+    const reports: Array<readonly DaemonSessionSummary[] | null> = [];
+    const onStandaloneSessionsChange = (
+      sessions: readonly DaemonSessionSummary[] | null,
+    ) => {
+      reports.push(sessions);
+    };
+    const extra = { onStandaloneSessionsChange };
+    listStandaloneSessionsPage.mockRejectedValue(new Error('unavailable'));
+    await render('standalone', false, undefined, undefined, undefined, extra);
+    expect(reports.length).toBeGreaterThan(0);
+    // An emptied cache from a rejected fetch must fall back to the other
+    // attention source, not overwrite it with a real-looking empty result.
+    expect(reports.at(-1)).toBeNull();
+
+    listStandaloneSessionsPage.mockResolvedValue({ sessions: [] });
+    await render('standalone', false, undefined, undefined, undefined, {
+      ...extra,
+      refreshKey: 1,
+    });
+    expect(reports.at(-1)).toEqual([]);
+  });
+
   it('merges independent workspace and standalone catalogs by activity and opens each scope', async () => {
     listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
       sessions: [
@@ -521,58 +550,65 @@ describe('recent sessions', () => {
     expect(expand()).toBeUndefined();
   });
 
-  it('batches multi-workspace reads through POST /sessions/catalog when session_catalog_batch is advertised', async () => {
-    vi.useFakeTimers();
-    listSessionsCatalog.mockResolvedValue({
-      v: 1,
-      workspaces: [
-        {
-          workspace: '/project',
-          cwd: '/project',
-          sessions: [session('p1', '2026-10-20T10:00:00Z')],
-        },
-        {
-          workspace: '/other',
-          cwd: '/other',
-          sessions: [session('o1', '2026-10-20T12:00:00Z')],
-        },
-      ],
-    });
-    listStandaloneSessionsPage.mockResolvedValue({
-      sessions: [
-        session('s1', '2026-10-20T11:00:00Z', { sourceType: 'standalone' }),
-      ],
-    });
+  it.each([false, true])(
+    'batches multi-workspace reads with parent sorting enabled: %s',
+    async (groupByParent) => {
+      vi.useFakeTimers();
+      listSessionsCatalog.mockResolvedValue({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/project',
+            cwd: '/project',
+            sessions: [session('p1', '2026-10-20T10:00:00Z')],
+          },
+          {
+            workspace: '/other',
+            cwd: '/other',
+            sessions: [session('o1', '2026-10-20T12:00:00Z')],
+          },
+        ],
+      });
+      listStandaloneSessionsPage.mockResolvedValue({
+        sessions: [
+          session('s1', '2026-10-20T11:00:00Z', { sourceType: 'standalone' }),
+        ],
+      });
 
-    await render(undefined, false, undefined, undefined, undefined, {
-      batchCatalogEnabled: true,
-    });
-    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
-    expect(listSessionsCatalog).toHaveBeenCalledWith(
-      {
-        workspaces: [{ workspace: '/project' }, { workspace: '/other' }],
-        options: {
-          archiveState: 'active',
-          view: 'organized',
-          group: 'all',
-          pageSize: 50,
-          sourceType: 'default',
+      await render(undefined, false, undefined, undefined, undefined, {
+        batchCatalogEnabled: true,
+        groupByParent,
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+      expect(listSessionsCatalog).toHaveBeenCalledWith(
+        {
+          workspaces: [{ workspace: '/project' }, { workspace: '/other' }],
+          options: {
+            archiveState: 'active',
+            ...(groupByParent ? { groupByParent: true } : {}),
+            view: 'organized',
+            group: 'all',
+            pageSize: 50,
+            sourceType: 'default',
+          },
         },
-      },
-      { signal: expect.any(AbortSignal) },
-    );
-    expect(listSessionsCatalog.mock.calls[0]?.[1]?.signal.aborted).toBe(false);
-    expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
-    expect(buttons().map((button) => button.title)).toEqual([
-      'o1 · other',
-      's1 · sidebar.noWorkspace',
-      'p1 · project',
-    ]);
+        { signal: expect.any(AbortSignal) },
+      );
+      expect(listSessionsCatalog.mock.calls[0]?.[1]?.signal.aborted).toBe(
+        false,
+      );
+      expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
+      expect(buttons().map((button) => button.title)).toEqual([
+        'o1 · other',
+        's1 · sidebar.noWorkspace',
+        'p1 · project',
+      ]);
 
-    await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
-    expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
-  });
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+      expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
+    },
+  );
 
   it('reuses unchanged member pages and merges changed members on the next conditional refresh', async () => {
     vi.useFakeTimers();

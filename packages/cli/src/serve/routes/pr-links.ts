@@ -12,7 +12,7 @@ import { fetchRemoteWebUrl } from '@qwen-code/qwen-code-core/utils/github-prs.js
 import {
   autofixPrPaths,
   readGateCursorAsync,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import {
   cloneWorktreesOf,
   listAutofixPrWatches,

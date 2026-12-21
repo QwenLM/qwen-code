@@ -17,7 +17,7 @@ const mockDaemonClient = vi.hoisted(() =>
 
 vi.mock('@qwen-code/sdk/daemon', () => ({ DaemonClient: mockDaemonClient }));
 
-vi.mock('./pidfile.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/pidfile.js', () => ({
   readServiceInfo: mockReadServiceInfo,
   signalService: mockSignalService,
   waitForExit: mockWaitForExit,

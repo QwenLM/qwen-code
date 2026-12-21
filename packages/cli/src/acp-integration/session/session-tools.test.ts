@@ -1788,7 +1788,7 @@ describe('Session', () => {
         confirmationDetails: {
           type: 'ask_user_question',
           title: 'Question',
-          questions: [{ header: 'Continue?', question: 'Continue?' }],
+          questions: trustedAnswerQuestions,
         },
         respond,
         timestamp: Date.now(),
@@ -1914,6 +1914,35 @@ describe('Session', () => {
         ],
       );
     }
+
+    it('confirms and records the same answer from a standard ACP choice', async () => {
+      recreateStandaloneSession();
+      const tool = new AskUserQuestionTool();
+      mockToolRegistry.getTool.mockReturnValue(tool);
+      const { onConfirm } = await tool.build().getConfirmationDetails();
+      vi.mocked(mockClient.requestPermission).mockImplementation(
+        async ({ options }) => ({
+          outcome: {
+            outcome: 'selected',
+            optionId: options.find(
+              (option: PermissionOption) => option.name === 'No',
+            )!.optionId,
+          },
+        }),
+      );
+
+      await runAskUserQuestion();
+
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+        core.ToolConfirmationOutcome.ProceedOnce,
+        { answers: { '0': 'No' } },
+      );
+      expect(
+        mockLlmClient.recordTrustedUserAnswers,
+      ).toHaveBeenCalledExactlyOnceWith('call-auq', trustedAnswerQuestions, {
+        '0': 'No',
+      });
+    });
 
     it('records an accepted built-in ask_user_question host answer', async () => {
       useBuiltinAskUserQuestionTool();
@@ -5379,11 +5408,8 @@ describe('Session', () => {
       const subagentUpdates = vi
         .mocked(mockClient.sessionUpdate)
         .mock.calls.map(([params]) => params.update)
-        .filter(
-          (update) =>
-            update.sessionUpdate === 'tool_call_update' &&
-            update._meta?.provenance === 'subagent',
-        );
+        .filter((update) => update.sessionUpdate === 'tool_call_update')
+        .filter((update) => update._meta?.provenance === 'subagent');
       expect(subagentUpdates).toEqual([]);
     });
 
@@ -5568,27 +5594,22 @@ describe('Session', () => {
       const subagentUpdates = vi
         .mocked(mockClient.sessionUpdate)
         .mock.calls.map(([params]) => params.update)
-        .filter(
-          (update) =>
-            update.sessionUpdate === 'tool_call_update' &&
-            update._meta?.provenance === 'subagent',
-        );
+        .filter((update) => update.sessionUpdate === 'tool_call_update')
+        .filter((update) => update._meta?.provenance === 'subagent');
       // Filter out the new subagentProgress frames, as they are intentionally
       // emitted before the cancellation check to keep the parent card live.
       // The new contract allows the pre cancellation approval progress update.
 
       const progressUpdates = subagentUpdates.filter(
-        (update: { _meta?: { subagentProgress?: boolean } }) =>
-          update?._meta?.subagentProgress,
+        (update) => update?._meta?.subagentProgress,
       );
       expect(progressUpdates).toHaveLength(1);
-      expect(progressUpdates[0].content?.[0]?.content?.text).toContain(
-        'Waiting for permission',
-      );
+      expect(progressUpdates[0].content?.[0]).toMatchObject({
+        content: { text: expect.stringContaining('Waiting for permission') },
+      });
 
       const nonProgressUpdates = subagentUpdates.filter(
-        (update: { _meta?: { subagentProgress?: boolean } }) =>
-          !update?._meta?.subagentProgress,
+        (update) => !update?._meta?.subagentProgress,
       );
       expect(nonProgressUpdates).toEqual([]);
     });

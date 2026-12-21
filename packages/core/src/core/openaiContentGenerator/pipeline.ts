@@ -66,7 +66,10 @@ import { logProtocolTagSanitized } from '../../telemetry/loggers.js';
 import { ProtocolTagSanitizedEvent } from '../../telemetry/types.js';
 import { getErrorMessage, getErrorStatus } from '../../utils/errors.js';
 import { getRateLimitErrorDetails } from '../../utils/rateLimit.js';
-import { retryContext } from '../../utils/retryContext.js';
+import {
+  retryContext,
+  shouldDisableProviderRetries,
+} from '../../utils/retryContext.js';
 import {
   reportOpenAiChunk,
   reportOpenAiRequest,
@@ -636,8 +639,8 @@ export class NonSSEResponseError extends Error {
  */
 const PROVIDER_OUTPUT_BUDGET_KEYS = ['max_completion_tokens', 'max_new_tokens'];
 
-/** Output tokens a capped subscription thinking_budget leaves for the answer. */
-const SUBSCRIPTION_ANSWER_TOKENS = 8192;
+/** Output tokens a capped Qwen thinking_budget leaves for the answer. */
+const QWEN_ANSWER_TOKENS = 8192;
 
 function hasProviderOutputBudgetKey(samplingParams: {
   [key: string]: unknown;
@@ -769,7 +772,7 @@ export class ContentGenerationPipeline {
             openaiRequest,
             {
               signal: perRequestAc?.signal,
-              ...(retryContext.getStore()?.singleAttempt && { maxRetries: 0 }),
+              ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
           );
           // withResponse() keeps the raw Response reachable so response-header
@@ -840,7 +843,7 @@ export class ContentGenerationPipeline {
             openaiRequest,
             {
               signal: perRequestAc.signal,
-              ...(retryContext.getStore()?.singleAttempt && { maxRetries: 0 }),
+              ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
           );
 
@@ -1880,6 +1883,7 @@ export class ContentGenerationPipeline {
 
     if (reasoningDisabled && !thinkingMandatory) {
       const typed = providerRequest as unknown as Record<string, unknown>;
+      if (isQwenFamilyWireModel(model)) delete typed['thinking_budget'];
       // User `extra_body` can explicitly enable thinking on custom/non-Qwen
       // gateways (e.g. `enable_thinking: true`). If an earlier branch already
       // emitted a gateway-native disable switch, drop the contradicting opt-in
@@ -2124,24 +2128,24 @@ export class ContentGenerationPipeline {
       delete typed['max_output_tokens'];
     }
     // From qwen4 on, max_tokens caps thinking plus answer and the gateway
-    // rejects a thinking_budget above it (400). The window clamp can push
+    // rejects a thinking_budget at or above it (400). The window clamp can push
     // max_tokens below the ladder budget before compaction runs (#17258), so
-    // fit the injected budget under the final output cap, keeping room for
-    // the answer.
+    // reserve answer space for injected budgets. Preserve explicit budgets
+    // unless they would make the request invalid.
     const outputBudget = getWireOutputBudget(providerRequest);
-    const injectedBudget = typed['thinking_budget'];
+    const wireBudget = typed['thinking_budget'];
     if (
-      injectedThinkingBudget &&
       model.startsWith('qwen4') &&
-      typeof injectedBudget === 'number' &&
-      outputBudget !== undefined
+      typeof wireBudget === 'number' &&
+      outputBudget !== undefined &&
+      (injectedThinkingBudget || wireBudget >= outputBudget)
     ) {
       const answerRoom = Math.min(
-        SUBSCRIPTION_ANSWER_TOKENS,
-        Math.floor(outputBudget / 2),
+        QWEN_ANSWER_TOKENS,
+        Math.max(1, Math.floor(outputBudget / 2)),
       );
       typed['thinking_budget'] = Math.min(
-        injectedBudget,
+        wireBudget,
         outputBudget - answerRoom,
       );
     }

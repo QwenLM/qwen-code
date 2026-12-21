@@ -174,6 +174,23 @@ POSIX Node、Bun 先认证 canonical key；为读取 Bun 环境用户名行为�
 
 保留真实 Node 写/Bun 读原反例与 crypto/身份诊断。回归以独立已认证密文覆盖 OAuth、多服务 secret、两运行时 canonical/legacy 读取、空 `USER`、失败不写和 canonical 原子更新。源码测试不能代替新的真实运行时、cold scoped-reader、最终产物或平台验收；每个受支持 POSIX 平台仍须验证 OS 工具及其失败合同。
 
+## Linux x64 AOT 服务线程池
+
+冷启动列出会话时，最多可并发暂存并同步 16 份最近活动时间文件。
+[分页实测](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7879097640)
+显示，等待 4 个文件系统工作线程可能占据后续分页的大部分时间。
+已安装的 Linux x64 AOT 服务默认使用 16 个线程。显式设置的
+`UV_THREADPOOL_SIZE` 始终优先，包括空值。设为 `8` 可以牺牲部分吞吐量以降低
+内存峰值，设为 `4` 可以恢复此前的默认配置。
+
+Bun 1.5.0 在 JavaScript 运行前读取此配置。`qwen serve` 和
+`qwen daemon start` 都会进入编译后的入口，即使后者绕过了 shell 启动脚本。
+一次进程替换会保留 PID 和参数，代价是多一次启动。替换后的进程在启动工作进程前
+从 JavaScript 环境移除本进程的 PID 标记和默认值。其他命令、运行时和平台保持原有行为。
+
+验证服务 PID、实际线程数、显式覆盖和子进程环境。使用相同会话数据比较启动耗时、
+后续分页、尾延迟和峰值 RSS。保留文件身份校验、锁、取消和逐文件同步语义。
+
 ## 跨运行时测试覆盖
 
 `packages/core/src/utils/runtime-boundary.node-bun.test.ts` 在 Node 和可用的

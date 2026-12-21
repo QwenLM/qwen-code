@@ -9,13 +9,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   getCronFilePath,
   readCronTasks,
-  SessionService,
-  Storage,
   updateCronTasks,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   archiveDaemonSessions,
   SessionArchiveCoordinator,
