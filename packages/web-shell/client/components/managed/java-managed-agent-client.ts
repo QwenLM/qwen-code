@@ -159,6 +159,13 @@ export class JavaManagedAgentClient {
     return this.post('/sessions/query', request, signal);
   }
 
+  searchSessions(
+    request: Schemas['WebShellSessionSearchRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionSearchResponse']> {
+    return this.post('/sessions/search', request, signal);
+  }
+
   getSession(sessionId: string, signal?: AbortSignal) {
     return this.post<JavaAgentSession>('/sessions/get', { sessionId }, signal);
   }

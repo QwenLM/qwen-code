@@ -522,6 +522,18 @@ export function createFileProvider(
   };
 }
 
+export function isSessionReferenceSource(session: DaemonSessionSummary) {
+  return (
+    !session.isArchived &&
+    session.lastUserPromptAt !== undefined &&
+    session.sourceType !== 'standalone' &&
+    !(
+      session.sourceType === 'default' &&
+      session.sourceId?.startsWith('realtime_voice:')
+    )
+  );
+}
+
 export function createSessionReferenceTag(
   sessionId: string,
   displayName?: string | null,
@@ -562,12 +574,7 @@ export function createSessionProvider(
         .filter(
           (session) =>
             session.sessionId !== currentSessionId &&
-            session.lastUserPromptAt !== undefined &&
-            session.sourceType !== 'standalone' &&
-            !(
-              session.sourceType === 'default' &&
-              session.sourceId?.startsWith('realtime_voice:')
-            ),
+            isSessionReferenceSource(session),
         )
         .map(({ sessionId, displayName }) => {
           const composerTag = createSessionReferenceTag(sessionId, displayName);
