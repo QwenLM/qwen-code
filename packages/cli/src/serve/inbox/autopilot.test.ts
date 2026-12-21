@@ -979,6 +979,57 @@ describe('createInboxAutopilot', () => {
     expect(results[0]?.status).toBe('skipped_stale');
   });
 
+  it('does not archive when external settings disable autopilot during lock-time revalidation', async () => {
+    const started = deferred<void>();
+    const gate = deferred<void>();
+    let enabled = true;
+    const ev = mkEvent({
+      id: 'ext-1',
+      kind: 'pr_merged_cleanup',
+      workspaceId: 'w1',
+      sessionId: 's-ext',
+      occurredAt: 100_000,
+    });
+    const archiveSession = vi.fn(async () => ({ ok: true as const }));
+    const validator = createInboxAutopilotTargetValidator({
+      events: () => [ev],
+      trustedWorkspaceIds: () => new Set(['w1']),
+      inspect: async () => {
+        started.resolve();
+        await gate.promise;
+        return mkEv({
+          workspaceId: 'w1',
+          sessionId: 's-ext',
+          hasWorktree: false,
+          prs: [
+            mkPr('ext-1', {
+              number: 900,
+              url: gh(900),
+              status: 'clear',
+              signal: 'merged',
+            }),
+          ],
+        });
+      },
+      now: () => 500_000,
+      settleMs: () => 120_000,
+      isEnabled: () => enabled,
+    });
+    const { autopilot } = setup({
+      events: [ev],
+      archiveSession,
+      revalidateAutopilotCandidate: validator,
+    });
+    const tick = autopilot.runTick();
+    await started.promise;
+    // External settings.json edit: no PATCH, no abort signal.
+    enabled = false;
+    gate.resolve();
+    const results = await tick;
+    expect(archiveSession).not.toHaveBeenCalled();
+    expect(results[0]?.status).toBe('skipped_stale');
+  });
+
   it('lets a healthy session run when two targets keep failing', async () => {
     let nowMs = 500_000;
     const events = ['s-a', 's-b', 's-c'].map((sessionId, i) =>

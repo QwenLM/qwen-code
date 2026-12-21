@@ -559,4 +559,280 @@ describe('createInboxActionExecutor autopilot guards', () => {
     resolveGate();
     await undoPromise;
   });
+
+  it('durably supersedes a pending undo before a new archive in both writability timings', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-supersede-durable-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    let resolveGate!: () => void;
+    const gate = new Promise<void>((r) => {
+      resolveGate = r;
+    });
+    const unarchiveCalls: string[] = [];
+    const unarchive = vi.fn(async (_rt: unknown, sid: string) => {
+      unarchiveCalls.push(sid);
+      await gate;
+      return { ok: true as const };
+    });
+    const ex = createInboxActionExecutor(
+      mkDeps({ auditFilePath: fp, unarchiveSession: unarchive }),
+    );
+    ex.registerCandidates([c('a1', 's1', { source: 'autopilot' })]);
+    const [e1] = await ex.execute({ actionIds: ['a1'], confirmed: true });
+    const undoPromise = ex.undo(e1.executionId);
+    fs.chmodSync(dir, 0o555);
+    resolveGate();
+    await expect(undoPromise).rejects.toMatchObject({ status: 502 });
+    expect(JSON.parse(fs.readFileSync(fp, 'utf8')).pending).toHaveLength(1);
+
+    // Writability restored before the manual re-archive: the supersession is
+    // durable, so the old id stays dead after restart.
+    fs.chmodSync(dir, 0o755);
+    ex.registerCandidates([
+      c('a2', 's1', { source: 'manual', eventId: 'evt-2' }),
+    ]);
+    const [e2] = await ex.execute({ actionIds: ['a2'], confirmed: true });
+    expect(e2.status).toBe('succeeded');
+    expect(e2.canUndo).toBe(true);
+    const disk = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    expect(disk.pending).toHaveLength(0);
+    expect(
+      disk.entries.find(
+        (e: { executionId: string }) => e.executionId === e1.executionId,
+      ).status,
+    ).toBe('undone');
+    expect(
+      ex.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's1',
+        eventId: 'evt-2',
+        eventVersion: 'ver-1',
+      }),
+    ).toBe(false);
+    const callsBefore = unarchiveCalls.length;
+    const restored = createInboxActionExecutor(
+      mkDeps({ auditFilePath: fp, unarchiveSession: unarchive }),
+    );
+    await expect(restored.undo(e1.executionId)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(unarchiveCalls).toHaveLength(callsBefore);
+
+    // Writability restored only after the re-archive attempt: the archive
+    // fails closed, the pending stays retryable, and a later retry confirms.
+    const dir2 = fs.mkdtempSync(join(tmpdir(), 'inbox-supersede-ro-'));
+    tempDirs.push(dir2);
+    const fp2 = join(dir2, 'audit.json');
+    let resolveGate2!: () => void;
+    const gate2 = new Promise<void>((r) => {
+      resolveGate2 = r;
+    });
+    const ex2 = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp2,
+        unarchiveSession: vi.fn(async () => {
+          await gate2;
+          return { ok: true as const };
+        }),
+      }),
+    );
+    ex2.registerCandidates([c('b1', 's1', { source: 'autopilot' })]);
+    const [f1] = await ex2.execute({ actionIds: ['b1'], confirmed: true });
+    const undoPromise2 = ex2.undo(f1.executionId);
+    fs.chmodSync(dir2, 0o555);
+    resolveGate2();
+    await expect(undoPromise2).rejects.toMatchObject({ status: 502 });
+    ex2.registerCandidates([
+      c('b2', 's1', { source: 'manual', eventId: 'evt-2' }),
+    ]);
+    const [f2] = await ex2.execute({ actionIds: ['b2'], confirmed: true });
+    expect(f2.status).toBe('failed');
+    expect(JSON.parse(fs.readFileSync(fp2, 'utf8')).pending).toHaveLength(1);
+    fs.chmodSync(dir2, 0o755);
+    const restored2 = createInboxActionExecutor(
+      mkDeps({ auditFilePath: fp2, unarchiveSession: vi.fn(ok) }),
+    );
+    const retried = await restored2.undo(f1.executionId);
+    expect(retried.status).toBe('undone');
+    expect(JSON.parse(fs.readFileSync(fp2, 'utf8')).pending).toHaveLength(0);
+    restored2.registerCandidates([
+      c('b3', 's1', { source: 'manual', eventId: 'evt-3' }),
+    ]);
+    const [f3] = await restored2.execute({
+      actionIds: ['b3'],
+      confirmed: true,
+    });
+    expect(f3.status).toBe('succeeded');
+    expect(f3.canUndo).toBe(true);
+    await expect(restored2.undo(f1.executionId)).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+
+  it('a failed undo retry keeps a pre-existing pending intent and suppression', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-retry-pending-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    let resolveGate!: () => void;
+    const gate = new Promise<void>((r) => {
+      resolveGate = r;
+    });
+    const ex = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        unarchiveSession: vi.fn(async () => {
+          await gate;
+          return { ok: true as const };
+        }),
+      }),
+    );
+    ex.registerCandidates([c('a1', 's1', { source: 'autopilot' })]);
+    const [e1] = await ex.execute({ actionIds: ['a1'], confirmed: true });
+    const undoPromise = ex.undo(e1.executionId);
+    expect(JSON.parse(fs.readFileSync(fp, 'utf8')).pending).toHaveLength(1);
+    const target = {
+      workspaceId: 'ws-1',
+      sessionId: 's1',
+      eventId: 'evt-1',
+      eventVersion: 'ver-1',
+    };
+    const busy = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        unarchiveSession: vi.fn(async () => ({
+          ok: false as const,
+          reason: 'locked',
+        })),
+      }),
+    );
+    await expect(busy.undo(e1.executionId)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(JSON.parse(fs.readFileSync(fp, 'utf8')).pending).toHaveLength(1);
+    expect(busy.isAutopilotSuppressed(target)).toBe(true);
+    const control = createInboxActionExecutor(
+      mkDeps({ auditFilePath: fp, unarchiveSession: vi.fn(ok) }),
+    );
+    const retried = await control.undo(e1.executionId);
+    expect(retried.status).toBe('undone');
+    expect(JSON.parse(fs.readFileSync(fp, 'utf8')).pending).toHaveLength(0);
+    resolveGate();
+    await undoPromise;
+  });
+
+  it('pending undos do not consume the normal history cap', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-pending-cap-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    let resolveGate!: () => void;
+    const gate = new Promise<void>((r) => {
+      resolveGate = r;
+    });
+    const ex = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        maxAuditEntries: 3,
+        maxSuppressionEntries: 3,
+        unarchiveSession: vi.fn(async () => {
+          await gate;
+          return { ok: true as const };
+        }),
+      }),
+    );
+    const undoPromises: Promise<unknown>[] = [];
+    for (let i = 0; i < 3; i++) {
+      ex.registerCandidates([
+        c(`p-${i}`, `s-${i}`, { source: 'autopilot', eventId: `evt-p-${i}` }),
+      ]);
+      const [e] = await ex.execute({ actionIds: [`p-${i}`], confirmed: true });
+      undoPromises.push(ex.undo(e.executionId));
+    }
+    expect(JSON.parse(fs.readFileSync(fp, 'utf8')).pending).toHaveLength(3);
+    const restored = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        maxAuditEntries: 3,
+        maxSuppressionEntries: 3,
+        unarchiveSession: vi.fn(ok),
+      }),
+    );
+    restored.registerCandidates([
+      c('new-1', 's-new', { source: 'manual', eventId: 'evt-new' }),
+    ]);
+    const [newEntry] = await restored.execute({
+      actionIds: ['new-1'],
+      confirmed: true,
+    });
+    expect(newEntry.status).toBe('succeeded');
+    expect(newEntry.canUndo).toBe(true);
+    expect(
+      restored.listAudit().some((e) => e.executionId === newEntry.executionId),
+    ).toBe(true);
+    const disk = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    expect(
+      disk.entries.some(
+        (e: { executionId: string }) => e.executionId === newEntry.executionId,
+      ),
+    ).toBe(true);
+    expect(disk.pending).toHaveLength(3);
+    const undone = await restored.undo(newEntry.executionId);
+    expect(undone.status).toBe('undone');
+    resolveGate();
+    await Promise.all(undoPromises);
+  });
+
+  it('restore keeps pending entries from an oversized snapshot', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-oversized-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    const mkEntry = (
+      executionId: string,
+      sessionId: string,
+      executedAt: number,
+    ) => ({
+      executionId,
+      actionId: `a-${executionId}`,
+      kind: 'archive_session',
+      workspaceId: 'ws-1',
+      sessionId,
+      eventId: `evt-${executionId}`,
+      eventVersion: 'ver-1',
+      title: 'Archive session',
+      status: 'succeeded',
+      executedAt,
+      canUndo: true,
+      source: 'autopilot',
+    });
+    const entries: Array<ReturnType<typeof mkEntry>> = [];
+    for (let i = 0; i < 200; i++) {
+      entries.push(mkEntry(`exec-${i}`, `s-${i}`, 2000 - i));
+    }
+    entries.push(mkEntry('exec-pending', 's-pending', 1));
+    fs.writeFileSync(
+      fp,
+      JSON.stringify({
+        version: 1,
+        entries,
+        suppressions: [],
+        lifts: [],
+        pending: [entries[entries.length - 1]],
+      }),
+    );
+    fs.chmodSync(fp, 0o600);
+    const ex = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        maxAuditEntries: 200,
+        maxSuppressionEntries: 200,
+        unarchiveSession: vi.fn(ok),
+      }),
+    );
+    expect(ex.listAudit()).toHaveLength(201);
+    expect(ex.listAudit().some((e) => e.executionId === 'exec-pending')).toBe(
+      true,
+    );
+    const retried = await ex.undo('exec-pending');
+    expect(retried.status).toBe('undone');
+    expect(JSON.parse(fs.readFileSync(fp, 'utf8')).pending).toHaveLength(0);
+  });
 });

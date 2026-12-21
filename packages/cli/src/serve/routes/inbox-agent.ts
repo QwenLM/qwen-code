@@ -167,6 +167,10 @@ export function registerInboxAgentRoutes(
     },
     settleMs: () =>
       resolveInboxAutopilotConfig(deps.autopilot?.getConfig()).settleMs,
+    isEnabled: () =>
+      deps.autopilot
+        ? resolveInboxAutopilotConfig(deps.autopilot.getConfig()).enabled
+        : true,
   });
   const executor = createInboxActionExecutor({
     ...baseExecutorDeps,

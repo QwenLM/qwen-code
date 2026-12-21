@@ -148,6 +148,8 @@ export function createInboxAutopilotTargetValidator(deps: {
   inspect: InboxAutopilotInspector;
   now: () => number;
   settleMs: () => number;
+  /** Live effective enabled state; external settings disables fail closed mid-revalidation. */
+  isEnabled?: () => boolean;
 }): (
   target: {
     workspaceId: string;
@@ -160,6 +162,7 @@ export function createInboxAutopilotTargetValidator(deps: {
   return async (target, signal) => {
     try {
       if (signal?.aborted) return false;
+      if (deps.isEnabled && deps.isEnabled() !== true) return false;
       if (!deps.trustedWorkspaceIds().has(target.workspaceId)) return false;
       const settleMs = deps.settleMs();
       const checkFreshEvents = () => {
@@ -190,7 +193,13 @@ export function createInboxAutopilotTargetValidator(deps: {
         sessionId: target.sessionId,
         signal: signal ?? new AbortController().signal,
       });
-      if (!evidence || signal?.aborted) return false;
+      if (
+        !evidence ||
+        signal?.aborted ||
+        (deps.isEnabled && deps.isEnabled() !== true)
+      ) {
+        return false;
+      }
       const postMatched = checkFreshEvents();
       if (!postMatched) return false;
       const clustered = clusterInboxEvents(

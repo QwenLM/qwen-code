@@ -468,17 +468,19 @@ function restoreAudit(
       }
       restored.push(entry);
     }
+    let normalCount = 0;
+    for (const entry of restored) {
+      if (!pendingIds.has(entry.executionId)) normalCount++;
+    }
     for (
       let i = restored.length - 1;
-      i >= 0 && restored.length > maxAuditEntries;
+      i >= 0 && normalCount > maxAuditEntries;
       i--
     ) {
       if (!pendingIds.has(restored[i].executionId)) {
         restored.splice(i, 1);
+        normalCount--;
       }
-    }
-    if (restored.length > maxAuditEntries) {
-      restored.length = maxAuditEntries;
     }
     const suppressionSource =
       parsed.data.suppressions ??
@@ -656,20 +658,52 @@ export function createInboxActionExecutor<TRuntime = unknown>(
   }
 
   function trimAuditHistory(): void {
-    if (auditEntries.length <= maxAuditEntries) return;
+    // Pending undos are counted separately from the normal history cap so a
+    // full set of pending intents can never evict the newest archive.
     const pendingIds = new Set(pendingUndos.map((p) => p.executionId));
+    let normalCount = 0;
+    for (const entry of auditEntries) {
+      if (!pendingIds.has(entry.executionId)) normalCount++;
+    }
     for (
       let i = auditEntries.length - 1;
-      i >= 0 && auditEntries.length > maxAuditEntries;
+      i >= 0 && normalCount > maxAuditEntries;
       i--
     ) {
       if (!pendingIds.has(auditEntries[i].executionId)) {
         auditEntries.splice(i, 1);
+        normalCount--;
       }
     }
-    if (auditEntries.length > maxAuditEntries) {
-      auditEntries.length = maxAuditEntries;
+  }
+
+  function commitConfirmedUndo(entry: InboxAuditEntry, hadLift: boolean): void {
+    const targetKey = makeTargetKey(entry.workspaceId, entry.sessionId);
+    entry.status = 'undone';
+    entry.canUndo = false;
+    entry.undoneAt = now();
+    removePending(entry.executionId);
+    suppressionEntries.unshift({ ...entry, canUndo: false });
+    liftedSessions.delete(targetKey);
+    pruneLifts();
+    try {
+      writeAuditSnapshot();
+    } catch {
+      // Durable commit failed: revert to a retryable pending state so the
+      // session stays protected and Undo can be retried after restart.
+      entry.status = 'succeeded';
+      entry.canUndo = true;
+      delete entry.undoneAt;
+      removeSuppression(entry.executionId);
+      addPending(entry);
+      if (hadLift) liftedSessions.add(targetKey);
+      pruneLifts();
+      throw new InboxExecutionError('Failed to persist undo', 502);
     }
+    if (suppressionEntries.length > maxSuppressionEntries) {
+      suppressionEntries.length = maxSuppressionEntries;
+    }
+    persistAudit();
   }
 
   function recordAudit(entry: InboxAuditEntry): InboxAuditEntry {
@@ -684,7 +718,9 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           existing.canUndo = false;
         }
       }
-      // A newer successful archive supersedes any pending undo for the session.
+      // In-memory backstop: executeOne already durably confirms and clears a
+      // superseded pending before archiving; this keeps memory consistent if
+      // a pending ever reaches recordAudit by another path.
       removePendingForTarget(entry.workspaceId, entry.sessionId);
       const key = makeTargetKey(entry.workspaceId, entry.sessionId);
       if (
@@ -988,6 +1024,57 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         return finish('skipped_stale', 'Execution cancelled');
       }
 
+      if (candidate.kind === 'archive_session') {
+        const pending = pendingUndos.find(
+          (p) =>
+            p.kind === 'archive_session' &&
+            p.workspaceId === candidate.workspaceId &&
+            p.sessionId === candidate.sessionId,
+        );
+        if (pending) {
+          // A newer archive must not leave the superseded undo retryable
+          // after restart: complete and durably confirm the prior recovery
+          // first. If that cannot be persisted, fail this archive and keep
+          // the pending intent retryable.
+          let recovered: { ok: true } | { ok: false; reason: string };
+          try {
+            recovered = await deps.unarchiveSession(
+              runtime,
+              candidate.sessionId,
+            );
+          } catch {
+            recovered = { ok: false, reason: 'Failed to unarchive session' };
+          }
+          if (!recovered.ok) {
+            return finish(
+              'failed',
+              sanitizeDetail(
+                recovered.reason,
+                'Failed to supersede pending undo',
+              ),
+            );
+          }
+          const prior = auditEntries.find(
+            (e) => e.executionId === pending.executionId,
+          );
+          if (prior) {
+            try {
+              commitConfirmedUndo(prior, liftedSessions.has(targetKey));
+            } catch {
+              return finish('failed', 'Failed to persist undo supersession');
+            }
+          } else {
+            removePending(pending.executionId);
+            try {
+              writeAuditSnapshot();
+            } catch {
+              addPending(pending);
+              return finish('failed', 'Failed to persist undo supersession');
+            }
+          }
+        }
+      }
+
       const fallbackError =
         candidate.kind === 'dispatch_playbook'
           ? 'Failed to dispatch playbook prompt'
@@ -1153,13 +1240,19 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           outcome = { ok: false, reason: 'Failed to unarchive session' };
         }
         if (!outcome.ok) {
-          // Recovery failed: drop only the pending intent. Confirmed tombstones
-          // and lift state of other sessions are untouched; Undo stays retryable.
-          removePending(executionId);
-          try {
-            writeAuditSnapshot();
-          } catch {
-            // Best effort: the durable pending intent is removed when possible.
+          // Recovery failed: withdraw only the pending intent this call
+          // created. A pre-existing pending (retry after restart or after a
+          // failed commit) survives so protection is never lost on a
+          // transient conflict; confirmed tombstones and lifts stay untouched.
+          if (!alreadyPending) {
+            removePending(executionId);
+            try {
+              writeAuditSnapshot();
+            } catch {
+              // Disk still carries the pending intent; keep memory consistent
+              // so suppression never lapses inside this process.
+              addPending(entry);
+            }
           }
           throw new InboxExecutionError(
             sanitizeDetail(outcome.reason, 'Failed to unarchive session'),
@@ -1167,32 +1260,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           );
         }
 
-        // Recovery succeeded: commit the confirmed undo, then occupy capacity.
-        entry.status = 'undone';
-        entry.canUndo = false;
-        entry.undoneAt = now();
-        removePending(executionId);
-        suppressionEntries.unshift({ ...entry, canUndo: false });
-        liftedSessions.delete(targetKey);
-        pruneLifts();
-        try {
-          writeAuditSnapshot();
-        } catch {
-          // Durable commit failed: revert to a retryable pending state so the
-          // session stays protected and Undo can be retried after restart.
-          entry.status = 'succeeded';
-          entry.canUndo = true;
-          delete entry.undoneAt;
-          removeSuppression(executionId);
-          addPending(entry);
-          if (hadLift) liftedSessions.add(targetKey);
-          pruneLifts();
-          throw new InboxExecutionError('Failed to persist undo', 502);
-        }
-        if (suppressionEntries.length > maxSuppressionEntries) {
-          suppressionEntries.length = maxSuppressionEntries;
-        }
-        persistAudit();
+        commitConfirmedUndo(entry, hadLift);
         return { ...entry };
       } finally {
         inFlightTargets.delete(targetKey);
