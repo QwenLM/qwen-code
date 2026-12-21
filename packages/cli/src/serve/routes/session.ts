@@ -1581,6 +1581,7 @@ export function registerSessionRoutes(
                     onPromptAdmitted,
                   ),
                 ),
+              true,
             );
           } else {
             await service.continueSession(
@@ -1589,6 +1590,7 @@ export function registerSessionRoutes(
                 Promise.resolve(
                   handler(req, res, canonicalSessionId, ownerRuntime),
                 ),
+              route === 'POST /session/:id/continue',
             );
           }
           return;
