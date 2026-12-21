@@ -301,7 +301,7 @@ final class MessageHandoffRewind {
                 Map<String, Object> block = input.get(index);
                 String text = AgentMessageProjection.string(block.get("text"));
                 if (text == null) {
-                    text = AgentMessageProjection.workflowLaunchSummary(block);
+                    text = WorkflowLaunchSummary.text(block);
                 }
                 if (text == null) {
                     continue;
