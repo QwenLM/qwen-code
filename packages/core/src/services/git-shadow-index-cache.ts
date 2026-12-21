@@ -41,6 +41,8 @@ export interface GitShadowIndexCacheOptions {
 interface ShadowIndexEntry {
   readonly fingerprint: SourceIndexFingerprint;
   readonly cachedFilePath: string;
+  readonly contentSha256: string;
+  readonly mtimeSeconds: number;
   readonly seq: number;
 }
 
@@ -102,6 +104,29 @@ async function copyFilePreferClone(src: string, dest: string): Promise<void> {
       throw error;
     }
     await fs.copyFile(src, dest, fsConstants.COPYFILE_EXCL);
+  }
+}
+
+async function sha256File(filePath: string): Promise<string | null> {
+  try {
+    const content = await fs.readFile(filePath);
+    return crypto.createHash('sha256').update(content).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+async function restoreIndexMtimeBaseline(
+  filePath: string,
+  mtimeSeconds: number,
+): Promise<boolean> {
+  try {
+    // Whole-second granularity is conservative for git's racily-clean check
+    // (istate timestamp <= entry mtime second), and copyFile resets mtime.
+    await fs.utimes(filePath, mtimeSeconds, mtimeSeconds);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -210,6 +235,11 @@ export class GitShadowIndexCache {
     const tempIndexPath = path.join(tempDir, 'index');
     try {
       await copyFilePreferClone(entry.cachedFilePath, tempIndexPath);
+      if (
+        !(await restoreIndexMtimeBaseline(tempIndexPath, entry.mtimeSeconds))
+      ) {
+        throw new Error('Failed to restore index mtime baseline');
+      }
     } catch {
       await removeDirQuietly(tempDir);
       if (this.entries.get(key) === entry) {
@@ -234,6 +264,16 @@ export class GitShadowIndexCache {
       !currentFingerprint ||
       !fingerprintEquals(currentFingerprint, fingerprint)
     ) {
+      await removeDirQuietly(tempDir);
+      if (this.entries.get(key) === entry) {
+        this.entries.delete(key);
+        await removeFileQuietly(entry.cachedFilePath);
+      }
+      return { kind: 'miss' };
+    }
+
+    const leasedSha256 = await sha256File(tempIndexPath);
+    if (leasedSha256 === null || leasedSha256 !== entry.contentSha256) {
       await removeDirQuietly(tempDir);
       if (this.entries.get(key) === entry) {
         this.entries.delete(key);
@@ -306,12 +346,26 @@ export class GitShadowIndexCache {
       .update(key)
       .digest('hex')
       .slice(0, 16);
+    const refreshedMtimeSeconds = Number(
+      refreshedStat.mtimeNs / 1_000_000_000n,
+    );
     const stagingPath = path.join(cacheDir, `${keyHash}-${seq}.tmp`);
     const finalPath = path.join(cacheDir, `${keyHash}-${seq}.index`);
     let committed = false;
 
     try {
       await copyFilePreferClone(refreshedTempIndexPath, stagingPath);
+      if (
+        !(await restoreIndexMtimeBaseline(stagingPath, refreshedMtimeSeconds))
+      ) {
+        await removeFileQuietly(stagingPath);
+        return;
+      }
+      const stagingSha256 = await sha256File(stagingPath);
+      if (stagingSha256 === null) {
+        await removeFileQuietly(stagingPath);
+        return;
+      }
 
       if (this.generation !== startGen || (await isLockPresent(lockPath))) {
         await removeFileQuietly(stagingPath);
@@ -356,6 +410,8 @@ export class GitShadowIndexCache {
           ctimeNs: fingerprint.ctimeNs,
         },
         cachedFilePath: finalPath,
+        contentSha256: stagingSha256,
+        mtimeSeconds: refreshedMtimeSeconds,
         seq,
       });
       committed = true;

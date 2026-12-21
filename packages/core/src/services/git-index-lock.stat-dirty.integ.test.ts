@@ -10,7 +10,10 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { captureStashCreateSafe } from './git-index-lock.js';
+import {
+  captureStashCreateSafe,
+  withRefreshedShadowIndex,
+} from './git-index-lock.js';
 import {
   GitShadowIndexCache,
   defaultGitShadowIndexCache,
@@ -94,6 +97,29 @@ describe('captureStashCreateSafe / GitWorktreeService — stat-dirty silent exit
     }
   };
 
+  const waitForFreshSecondStart = async (): Promise<void> => {
+    await new Promise((resolve) =>
+      setTimeout(resolve, 1000 - (Date.now() % 1000) + 25),
+    );
+  };
+
+  const readIndexEntryStatSeconds = (
+    relPath: string,
+    cwd = repoRoot,
+  ): { ctimeSec: number; mtimeSec: number } => {
+    const debug = execFileSync('git', ['ls-files', '--debug', '--', relPath], {
+      cwd,
+      encoding: 'utf8',
+      stdio: 'pipe',
+    });
+    const ctime = /^\s*ctime:\s*(\d+):\d+/m.exec(debug);
+    const mtime = /^\s*mtime:\s*(\d+):\d+/m.exec(debug);
+    if (!ctime || !mtime) {
+      throw new Error(`Unable to parse ls-files --debug for ${relPath}`);
+    }
+    return { ctimeSec: Number(ctime[1]), mtimeSec: Number(mtime[1]) };
+  };
+
   beforeEach(() => {
     repoRoot = mkdtempSync(path.join(os.tmpdir(), 'qwen-wt-stat-dirty-'));
     runGit(['init', '-b', 'main']);
@@ -101,6 +127,7 @@ describe('captureStashCreateSafe / GitWorktreeService — stat-dirty silent exit
     runGit(['config', 'user.name', 'Test User']);
     runGit(['config', 'commit.gpgsign', 'false']);
     runGit(['config', 'core.hooksPath', path.join(repoRoot, '.git', 'hooks')]);
+    runGit(['config', 'index.version', '2']);
     writeFileSync(path.join(repoRoot, 'tracked.txt'), 'base\n');
     writeFileSync(path.join(repoRoot, 'other.txt'), 'other-base\n');
     runGit(['add', '.']);
@@ -472,4 +499,210 @@ describe('captureStashCreateSafe / GitWorktreeService — stat-dirty silent exit
       fs.lstat(service.getUserWorktreePath('unmerged-stat')),
     ).rejects.toThrow();
   });
+
+  it('preserves the index mtime baseline so a same-second equal-size edit is still captured', async () => {
+    const initialHead = runGit(['rev-parse', 'HEAD']);
+    let aligned = false;
+    for (let attempt = 0; attempt < 8 && !aligned; attempt++) {
+      runGit(['reset', '--hard', initialHead]);
+      await waitForFreshSecondStart();
+      await fs.writeFile(path.join(repoRoot, 'tracked.txt'), 'next\n');
+      runGit(['add', 'tracked.txt']);
+      // Plumbing commit keeps HEAD tree equal to the staged 'next' content
+      // without `git commit` refreshing the index entry's cached stat.
+      const tree = runGit(['write-tree']);
+      const commit = runGit([
+        'commit-tree',
+        tree,
+        '-p',
+        initialHead,
+        '-m',
+        `racily-clean-${attempt}`,
+      ]);
+      runGit(['update-ref', 'refs/heads/main', commit]);
+      await fs.writeFile(path.join(repoRoot, 'tracked.txt'), 'edit\n');
+      const entry = readIndexEntryStatSeconds('tracked.txt');
+      const fileStat = await fs.lstat(path.join(repoRoot, 'tracked.txt'));
+      if (
+        entry.ctimeSec === Math.floor(fileStat.ctimeMs / 1000) &&
+        entry.mtimeSec === Math.floor(fileStat.mtimeMs / 1000)
+      ) {
+        aligned = true;
+      }
+    }
+    expect(aligned).toBe(true);
+    expect(runGit(['--no-optional-locks', 'status', '--porcelain'])).toContain(
+      'M tracked.txt',
+    );
+    // Cross a second boundary so a copy with a fresh mtime would be non-racy.
+    await waitForFreshSecondStart();
+
+    const sourceIndexPath = path.join(repoRoot, '.git', 'index');
+    const beforeIndex = await fs.lstat(sourceIndexPath);
+    const service = new GitWorktreeService(repoRoot);
+    const snapshot = await service.createStashSnapshot(repoRoot);
+    expect(snapshot).toMatch(/^[0-9a-f]{40}$/);
+    expect(runGit(['show', `${snapshot}:tracked.txt`])).toBe('edit');
+    const afterIndex = await fs.lstat(sourceIndexPath);
+    expect(afterIndex.ino).toBe(beforeIndex.ino);
+    expect(afterIndex.mtimeMs).toBe(beforeIndex.mtimeMs);
+  });
+
+  it('rejects a parseable tampered cached index via digest verification and carries newer content', async () => {
+    await makeStatDirtyContentClean('tracked.txt');
+    const cacheBase = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-shadow-tamper-'),
+    );
+    const shadowCache = new GitShadowIndexCache({ baseDir: cacheBase });
+    const service = new GitWorktreeService(repoRoot);
+    try {
+      const warmed = await captureStashCreateSafe(
+        repoRoot,
+        carryApplyErrorDetection,
+        { shadowCache },
+      );
+      expect(warmed.statRefreshRecovered).toBe(true);
+      expect(shadowCache.size).toBe(1);
+
+      const cacheSubdir = (await fs.readdir(cacheBase)).find((entry) =>
+        entry.startsWith('qwen-shadow-index-cache-'),
+      );
+      expect(cacheSubdir).toBeTruthy();
+      const cacheSubdirPath = path.join(cacheBase, cacheSubdir!);
+      const cachedIndexName = (await fs.readdir(cacheSubdirPath)).find((file) =>
+        file.endsWith('.index'),
+      );
+      expect(cachedIndexName).toBeTruthy();
+      const cachedIndexPath = path.join(cacheSubdirPath, cachedIndexName!);
+      const indexBytes = await fs.readFile(cachedIndexPath);
+      expect(indexBytes.subarray(0, 4).toString('utf8')).toBe('DIRC');
+      expect(indexBytes.readUInt32BE(4)).toBe(2);
+      // Flip CE_VALID on the first v2 entry (other.txt) so git would trust it
+      // as unchanged if the tampered cached index were leased as-is.
+      indexBytes[72] = indexBytes[72]! ^ 0x80;
+      await fs.writeFile(cachedIndexPath, indexBytes);
+
+      await fs.writeFile(
+        path.join(repoRoot, 'other.txt'),
+        'edited-after-corrupt-cache-longer\n',
+      );
+      const afterTamper = await captureStashCreateSafe(
+        repoRoot,
+        carryApplyErrorDetection,
+        { shadowCache },
+      );
+      expect(afterTamper.captureError).toBeNull();
+      expect(afterTamper.fromShadowCache).toBe(false);
+      expect(afterTamper.stashCommit).toMatch(/^[0-9a-f]{40}$/);
+      expect(runGit(['show', `${afterTamper.stashCommit}:other.txt`])).toBe(
+        'edited-after-corrupt-cache-longer',
+      );
+      expect(shadowCache.size).toBe(0);
+
+      const created = await service.createUserWorktree(
+        'content-after-tamper',
+        'main',
+        { detached: true, carryDirtyState: true },
+      );
+      expect(created.success).toBe(true);
+      expect(
+        await fs.readFile(
+          path.join(created.worktree!.path, 'other.txt'),
+          'utf8',
+        ),
+      ).toBe('edited-after-corrupt-cache-longer\n');
+    } finally {
+      await shadowCache.clear();
+      await fs.rm(cacheBase, { recursive: true, force: true });
+    }
+  });
+
+  it('leases a refreshed shadow index for follow-up status commands after self-heal', async () => {
+    await makeStatDirtyContentClean('tracked.txt');
+    const cacheBase = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-shadow-status-'),
+    );
+    const shadowCache = new GitShadowIndexCache({ baseDir: cacheBase });
+    const sourceIndexPath = path.join(repoRoot, '.git', 'index');
+    try {
+      const warmed = await captureStashCreateSafe(
+        repoRoot,
+        carryApplyErrorDetection,
+        { shadowCache },
+      );
+      expect(warmed.statRefreshRecovered).toBe(true);
+      expect(
+        runGit(['--no-optional-locks', 'diff-files', '--name-only']),
+      ).toContain('tracked.txt');
+
+      let leasedIndexPath: string | undefined;
+      await withRefreshedShadowIndex(
+        repoRoot,
+        { knownIndexPath: sourceIndexPath, shadowCache },
+        async (indexFilePath) => {
+          leasedIndexPath = indexFilePath;
+          expect(indexFilePath).toBeTruthy();
+          const refreshedDiff = execFileSync(
+            'git',
+            ['--no-optional-locks', 'diff-files', '--name-only'],
+            {
+              cwd: repoRoot,
+              env: { ...process.env, GIT_INDEX_FILE: indexFilePath! },
+              encoding: 'utf8',
+              stdio: 'pipe',
+            },
+          ).trim();
+          expect(refreshedDiff).toBe('');
+        },
+      );
+      expect(leasedIndexPath).toBeTruthy();
+      await expect(fs.lstat(path.dirname(leasedIndexPath!))).rejects.toThrow();
+    } finally {
+      await shadowCache.clear();
+      await fs.rm(cacheBase, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'bounds warm-cache transient silent exit 1 to two stash create calls',
+    async () => {
+      await makeStatDirtyContentClean('tracked.txt');
+      const cacheBase = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-shadow-warm-count-'),
+      );
+      const shadowCache = new GitShadowIndexCache({ baseDir: cacheBase });
+      try {
+        const warmed = await captureStashCreateSafe(
+          repoRoot,
+          carryApplyErrorDetection,
+          { shadowCache },
+        );
+        expect(warmed.statRefreshRecovered).toBe(true);
+        expect(shadowCache.size).toBe(1);
+
+        const { result, attempts } = await withSilentStashCreateShim(
+          async (countFile) => {
+            const res = await captureStashCreateSafe(
+              repoRoot,
+              carryApplyErrorDetection,
+              { shadowCache },
+            );
+            const countRaw = await fs.readFile(countFile, 'utf8');
+            return {
+              result: res,
+              attempts: countRaw.trim().split('\n').filter(Boolean).length,
+            };
+          },
+        );
+
+        expect(attempts).toBe(2);
+        expect(result.captureError).toBe('git exited with code 1');
+        expect(result.fromShadowCache).toBe(true);
+        expect(result.statRefreshRecovered).toBe(false);
+      } finally {
+        await shadowCache.clear();
+        await fs.rm(cacheBase, { recursive: true, force: true });
+      }
+    },
+  );
 });

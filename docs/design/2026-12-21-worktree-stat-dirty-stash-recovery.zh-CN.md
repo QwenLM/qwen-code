@@ -98,6 +98,10 @@ Failed to capture the source checkout's dirty state: Error: git exited with code
 | 真实静默故障（R8-6 / R13-1 shim、只读对象库、持续持有锁）    | 退出 `1` 且 stdout/stderr 为空                               | 再次非 `0` 退出                          | 保持 fail-closed；透出 `captureError` 进入 `unmergedIndex` / `classifyGitIndexLockFailure`。 |
 | 非静默错误（`hasOutput === true`）或非 `1` 退出码            | 携带诊断输出或非 `1` 退出码失败                              | 不重试                                   | 立即失败；保留既有 `409` 合并/锁分类，不引入额外延迟。                                       |
 
+#### 保留 Git 索引 mtime 时间基准
+
+Git 的 racily-clean 校验会把索引文件自身的修改时间与每个索引条目缓存 mtime 做比较；若已跟踪文件在索引写入的同一秒内被原地改成等长内容，stat 字段仍匹配，git 只能依赖索引文件的时间戳秒级基线决定是否重算内容。把索引拷贝到临时文件会把副本 mtime 改写成「当前时间」，从而掩盖该修改。因此所有临时索引副本都必须通过 `fs.utimes` 将 mtime 恢复为源索引（或刷新后索引）的整秒：源索引到临时副本的拷贝、shadow 缓存发布以及 shadow 缓存租借克隆三条路径均如此（整秒粒度对纳秒精度与秒精度的 git 构建都是保守值）。若恢复时间戳失败，则丢弃该副本并回退到源索引（或跳过/淘汰该缓存条目），绝不把偏移后的时间基准交给 git。
+
 #### 消除重复的 `Error: ` 前缀
 
 在 `simple-git` 中，`errorDetectionPlugin` 对 `SimpleGitOptions['errors']` 返回的 `Buffer` 会直接构造 `new GitError(undefined, text)`；而当回调返回普通 `Error` 时，`onFatalException()` 会按 `new GitError(task, String(err))` 再包一层，使 `GitError.message` 带有前缀 `Error: `（即 `Error: git exited with code 1`）。
@@ -157,15 +161,20 @@ export interface SourceIndexFingerprint {
   4. **克隆后双检**：再次确认 `sourceLockPath` 仍不存在（`ENOENT`），并重新读取 `sourceIndexPath` 的 `SourceIndexFingerprint`。
      - 若 `sourceLockPath` 出现（或 `lstat` 报非 `ENOENT` 错误），清理 `tempDir` 并返回 `{ kind: 'locked', lockPath: sourceLockPath }`。
      - 若克隆窗口内源索引指纹发生变化，立即淘汰失效缓存条目、清理 `tempDir`，回退至从当前 `sourceIndexPath` 普通拷贝（沿用拷贝前后锁双检），绝不使用过期快照。
+  5. **内容摘要校验**：对克隆出的临时索引重新计算 SHA-256 并与发布该条目时记录的摘要比对；任何不一致（例如可解析索引中的 `CE_VALID` 位被翻转或字节被改动，而 git 原本会将其当作干净树）都会淘汰该条目、清理 `tempDir` 并返回 `{ kind: 'miss' }`，让捕获流程从源索引重建而不信任损坏的缓存文件。
+  6. **时间戳恢复**：在交给 git 前将克隆文件的 mtime 恢复为缓存中刷新后索引的整秒（见 4.1）。
 - **发布路径（`statRefreshRecovered === true` 之后）**：
   - 将已刷新的 `tempIndexPath` 写入 shadow 缓存前，再次校验 `sourceLockPath` 仍不存在（`ENOENT`）且 `sourceIndexPath` 的指纹仍与捕获前一致；若期间源索引已变更则跳过写入，避免缓存已被取代的快照。
+  - 在缓存条目中记录刷新后索引的 SHA-256 摘要与 mtime 整秒，并在落盘副本上保留该 mtime。
 
 #### 4. 写入原子性、有界 LRU、进程退出清理与全程 Fail-Open
 
-- **写入原子性**：每次发布均在进程私有缓存目录下以独立唯一文件名落盘（优先 `COPYFILE_FICLONE`，不支持则回退 `COPYFILE_EXCL`），切换内存 Map 指向新条目后再删除旧 shadow 文件，确保并发读者克隆旧文件时不会读到半写或截断状态。
+- **写入原子性**：每次发布均在进程私有缓存目录下以独立唯一文件名落盘（优先 `COPYFILE_FICLONE`，不支持则回退 `COPYFILE_EXCL`），并记录其 SHA-256 摘要与刷新后 mtime 整秒，切换内存 Map 指向新条目后再删除旧 shadow 文件，确保并发读者克隆旧文件时不会读到半写或截断状态。
 - **LRU 容量上限**：默认上限 `16` 条（`DEFAULT_SHADOW_INDEX_CACHE_MAX_ENTRIES = 16`）。命中时刷新最近使用顺序；超出上限时驱逐最久未用条目并尽力删除其对应的 shadow 文件。
 - **进程退出清理**：在进程退出钩子中尽力同步清理本进程持有的 shadow 缓存临时目录，避免 daemon 重启后在 `os.tmpdir()` 残留孤儿文件。
-- **全程 fail-open**：缓存的查找、克隆、发布、驱逐与清理全部捕获 I/O 异常并平滑回退为 `prepareTemporaryIndexCopy()` 从 `sourceIndexPath` 普通拷贝。任何缓存异常只会影响延迟，绝不影响正确性与可用性。
+- **全程 fail-open**：缓存的查找、克隆、发布、驱逐与清理全部捕获 I/O 异常（包含摘要失配与 mtime 恢复失败）并平滑回退为 `prepareTemporaryIndexCopy()` 从 `sourceIndexPath` 普通拷贝。任何缓存异常只会影响延迟，绝不影响正确性与可用性。
+- **缓存路径的有界重试预算**：由于缓存损坏在租借阶段就已通过内容摘要于 git 启动前被识破，缓存命中上的 git 失败会直接透出（fail-closed），不再触发递归回退；因此冷、热缓存两条路径上的持续静默 exit `1` 都至多执行两次 `stash create`。
+- **后续只读 status 复用刷新后的租借索引**：捕获后用于识别 file→directory 删除的 `git --no-optional-locks status --porcelain -z` 在 `withRefreshedShadowIndex()` 中执行，租借缓存中的刷新后 shadow 索引并在回调结束后删除临时目录；因此缓存命中时创建工作树不会再用源索引重读 stat 过期文件。
 
 #### 5. 端到端捕获流程
 
@@ -174,20 +183,25 @@ captureStashCreateSafe(cwd, errors, options)
   ├── 校验 sourceLockPath (ENOENT) + lstat(sourceIndexPath, { bigint: true }) -> fingerprint
   ├── 命中 Shadow Index 缓存（指纹完全匹配）？
   │     ├── 是：克隆 shadow -> tempIndexPath（优先 COPYFILE_FICLONE，回退 COPYFILE_EXCL）
-  │     │       复检 sourceLockPath 与 fingerprint（防 TOCTOU）
+  │     │       恢复 mtime 整秒基线 + 复检 sourceLockPath 与 fingerprint（防 TOCTOU）
+  │     │       校验克隆副本 SHA-256 与发布摘要一致（失配 -> 淘汰并 miss）
   │     └── 否：拷贝 sourceIndexPath -> tempIndexPath（COPYFILE_EXCL）
-  │             复检 sourceLockPath（防 TOCTOU）
+  │             恢复源索引 mtime 整秒基线 + 复检 sourceLockPath（防 TOCTOU）
   ├── 执行第 1 次尝试：captureGit.stash(['create']) [观测 { exitCode, hasOutput }]
   │     ├── 成功 -> 返回 stashCommit
   │     ├── 失败且 exitCode === 1 && !hasOutput：
   │     │     └── 在同一 captureGit（同 tempIndexPath / fallback）上重试第 2 次
   │     │           ├── 成功（statRefreshRecovered = true）：
   │     │           │     ├── 若 usedTempIndex && sourceLock 仍不存在 && 指纹未变：
-  │     │           │     │     原子发布 tempIndexPath 到 shadow 缓存（独立文件名 + LRU）
+  │     │           │     │     原子发布 tempIndexPath + SHA-256 摘要 + mtime 整秒（独立文件名 + LRU）
   │     │           │     └── 返回 stashCommit（"" 或 SHA）
   │     │           └── 失败 -> 返回 captureError（fail-closed，守住 R8-6 / R13-1）
   │     └── 其他失败 -> 立即返回 captureError（进入 unmergedIndex / gitLock 分类链）
   └── finally：删除本次调用的 tempDir + 输出结构化 debug 日志
+
+后续 captureDirtyState()
+  └── withRefreshedShadowIndex()：租借刷新后的 shadow 索引 -> git --no-optional-locks status --porcelain -z
+        -> 删除租借的 tempDir
 ```
 
 ## 5. 关键约束与被否决的替代方案（决策依据）
@@ -205,10 +219,11 @@ captureStashCreateSafe(cwd, errors, options)
 
 ## 6. 工程约束与风险
 
-- **文件体积棘轮（`scripts/ts-file-size-ratchet.mjs`）**：`packages/core/src/services/gitWorktreeService.ts` 当前为 `6,136` 行（`f31b757b6ec8a`），已高于 `HARD_LIMIT_LINES = 5000`（允许净增 `HARD_MAX_NET_GROWTH = 30`）。将 P0 重试/日志放入 `git-index-lock.ts`、P1 缓存独立于 `git-shadow-index-cache.ts`，使 `gitWorktreeService.ts` 净增控制在极小范围（个位数行，远低于 `+30`）。
+- **文件体积棘轮（`scripts/ts-file-size-ratchet.mjs`）**：`packages/core/src/services/gitWorktreeService.ts` 在 `f31b757b6ec8a` 基线为 `6,136` 行，已高于 `HARD_LIMIT_LINES = 5000`（允许净增 `HARD_MAX_NET_GROWTH = 30`）。将 P0 重试/日志放入 `git-index-lock.ts`、P1 缓存独立于 `git-shadow-index-cache.ts`、后续只读 status 的索引租借收敛在 `withRefreshedShadowIndex()` 中，使 `gitWorktreeService.ts` 的净增远低于 `+30` 行硬上限。
 - **大索引复制上限（`MAX_TEMP_INDEX_COPY_BYTES = 64 MiB`）**：索引超过 `64 MiB` 的超大仓库继续沿用直接源索引回退路径（`usedTempIndex === false`）；P0 的同索引单次重试仍可在 fallback 路径上完成自愈，P1 的 shadow 缓存仅在 `usedTempIndex === true` 时生效。
-- **跨平台文件系统语义**：`COPYFILE_FICLONE` 在 APFS、btrfs 及支持 reflink 的 XFS 上近乎零成本写时克隆，在不支持 reflink 的文件系统或平台上透明回退为 `COPYFILE_EXCL` 字节拷贝；`bigint` `lstat` 五元组（`dev`、`ino`、`size`、`mtimeNs`、`ctimeNs`）配合 git 原子 `rename` 切换 inode，即使在粗粒度时间戳文件系统上也能可靠检测源索引变更。
+- **跨平台文件系统语义**：`COPYFILE_FICLONE` 在 APFS、btrfs 及支持 reflink 的 XFS 上近乎零成本写时克隆，在不支持 reflink 的文件系统或平台上透明回退为 `COPYFILE_EXCL` 字节拷贝；`bigint` `lstat` 五元组（`dev`、`ino`、`size`、`mtimeNs`、`ctimeNs`）配合 git 原子 `rename` 切换 inode，即使在粗粒度时间戳文件系统上也能可靠检测源索引变更。整秒 mtime 恢复在纳秒精度与秒精度两种 git 构建上都是保守值。
 - **临时磁盘占用有界**：最多缓存 `16` 份 shadow 文件（最坏情况下单份 `<= 64 MiB`），且严格按需懒分配，仅在真正触发 stat-dirty 自愈的仓库上产生，并在驱逐与进程退出时清理。
+- **有界重试与缓存完整性风险控制**：缓存损坏（包括仍可解析的位级篡改）在租借阶段就于 git 执行前被 SHA-256 校验拒绝并回退到源索引新鲜拷贝；热缓存上的 git 失败直接透出、不做递归重试，因此持续静默失败在冷、热两条路径上都至多消耗两次 `stash create`。
 - **对外契约零破坏**：HTTP `409`（`worktree_git_locked`、`worktree_merge_in_progress`、`handoff_carry_failed`）与 `500`（`worktree_create_failed`）响应结构保持向后兼容，仅去除无类型失败消息中的冗余 `Error: ` 前缀。
 
 ## 7. 双向验证计划与验收标准
@@ -225,6 +240,8 @@ captureStashCreateSafe(cwd, errors, options)
    - 源索引被修改后（`git add`、`git commit`、`git reset` 或写盘的 `git status`），`SourceIndexFingerprint` 失配并自动淘汰/替换缓存条目；
    - 克隆窗口内并发出现 `index.lock` 或源指纹漂移时安全中止/回退，绝不返回过期快照；
    - 超出 `16` 条 LRU 上限时淘汰最旧条目并删除对应文件；原子发布后删除旧 shadow 文件；模拟缓存 I/O 异常时 fail-open 回退普通临时拷贝，不中断捕获。
+6. **同秒等长修改（`racily-clean` 时间基准）**：在索引条目写入的同一秒内将已跟踪文件原地改成等长内容，git 仍能识别该修改，`createStashSnapshot()` 返回包含修改后内容的 stash SHA，且不改写源 `.git/index`。
+7. **后续只读 status 复用刷新租借索引**：自愈写入缓存后，`withRefreshedShadowIndex()` 租借出的刷新索引上 `diff-files` 返回干净（同时源索引仍报告该过期条目），并在回调结束后删除租借的临时目录。
 
 ### 7.2 反向测试用例（Fail-Closed 安全防线与约束守卫）
 
@@ -233,10 +250,13 @@ captureStashCreateSafe(cwd, errors, options)
 3. **未合并索引（merge / rebase 进行中）**：继续保持最高优先级，返回 `code: 'worktree_merge_in_progress'`（HTTP `409`）。
 4. **无重复 `Error: ` 前缀**：`captureStashCreateSafe()`、`carryDirtyStateToWorktree()` 与 `createStashSnapshot()` 透出的错误消息不包含冗余 `Error: ` 包装（例如 `Failed to capture the source checkout's dirty state: git exited with code 1`，而非 `: Error: git exited with code 1`）。
 5. **文件体积棘轮闸**：`node scripts/ts-file-size-ratchet.mjs` 通过，且 `packages/core/src/services/gitWorktreeService.ts` 净增远低于 `+30` 行硬上限。
+6. **被篡改的缓存 shadow 索引**：在磁盘上翻转缓存 shadow 索引的比特位（包括可解析且原生 git 会当作干净树的 `CE_VALID` 翻转）会在租借阶段被 SHA-256 校验拒绝、淘汰条目并回退到源索引，仍将更新的修改正确带入工作树（通过检查目标文件内容验证）。
+7. **热缓存重试预算**：在热缓存叠加持续静默 exit-1 shim 时，`captureStashCreateSafe()` 恰好调用 `stash create` 两次并返回 fail-closed 错误，不做递归回退。
 
 ### 7.3 验收标准
 
 - `npm run build`、`npm run typecheck`、`node scripts/ts-file-size-ratchet.mjs` 及目标 core/cli 单元与集成测试套件（`git-index-lock.test.ts`、`git-index-lock.integ.test.ts`、`git-shadow-index-cache.test.ts`、`gitWorktreeService.dirty-carry.integ.test.ts` 与受影响的 serve 路由测试）全部通过。
 - 上述全部正向与反向测试用例通过，且 R8-6、R13-1、`worktree_git_locked`、`worktree_merge_in_progress` 零回归。
+- 评审加固回归全部通过：同秒等长修改在恢复 mtime 时间基准后仍被正确捕获；被篡改缓存索引经摘要校验拒绝后通过源索引回退携带最新文件内容；热缓存持续静默失败限定为两次 `stash create` 调用；后续 status 命令租借刷新后的 shadow 索引并清理临时目录。
 - 真实 git 仓库验证确认：对 stat-dirty / content-clean 仓库连续发送 `POST /session`（`carryDirtyState: true`）均成功，源 `.git/index` 未被加锁或改写，且第 2 次请求直接命中 shadow 缓存、零重试返回。
 - 中英双语设计文档保持同步、通过 Prettier 格式化检查，且所有相对链接解析有效。

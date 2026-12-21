@@ -98,6 +98,10 @@ Inside `captureStashCreateSafe()`:
 | Genuine silent failure (R8-6 / R13-1 shim, read-only object store, held lock)     | Exits `1` with empty stdout/stderr                                             | Exits non-zero again                                | Remains fail-closed; surfaces `captureError` to `unmergedIndex` / `classifyGitIndexLockFailure`. |
 | Non-silent error (`hasOutput === true`) or exit code other than `1`               | Rejects with diagnostic output or non-`1` exit code                            | Not retried                                         | Fails immediately; preserves existing `409` merge/lock classification without extra latency.     |
 
+#### Preserving the Git Index Mtime Baseline
+
+Git's racily-clean check compares the index file's own modification time against each entry's cached mtime; a tracked file edited in place to an equal-size content within the same second matches the cached stat fields, so git relies on the index file's timestamp second to decide that it must hash content. Copying the index to a temporary file resets the copy's mtime to "now", hiding that edit. Every temporary index copy therefore restores the mtime to the source (or refreshed) index's whole second via `fs.utimes` — on the source-to-temp copy, on shadow-cache publish, and on shadow-cache lease clones (whole-second granularity is conservative for both nanosecond- and second-precision git builds). If restoring the timestamp fails, the copy is discarded and the code falls back to the source index (or skips/evicts the cache entry) rather than handing git a shifted baseline.
+
 #### Eliminating the Redundant `Error: ` Prefix
 
 In `simple-git`, `errorDetectionPlugin` converts a `Buffer` return value from `SimpleGitOptions['errors']` directly into `new GitError(undefined, text)`, whereas returning a plain `Error` causes `onFatalException()` to wrap it as `new GitError(task, String(err))`, prepending `Error: ` to `GitError.message` (`Error: git exited with code 1`).
@@ -157,15 +161,20 @@ Because git updates `.git/index` by writing `.git/index.lock` and atomically rep
   4. **Post-clone double-check**: verify `sourceLockPath` is still absent (`ENOENT`) and re-read `SourceIndexFingerprint` on `sourceIndexPath`.
      - If `sourceLockPath` now exists (or `lstat` errors with non-`ENOENT`), discard `tempDir` and return `{ kind: 'locked', lockPath: sourceLockPath }`.
      - If `sourceIndexPath`'s fingerprint changed during the clone, evict the now-stale shadow entry, remove `tempDir`, and fall back to copying the current `sourceIndexPath` (with the same pre/post lock check) so a concurrent index update is never missed.
+  5. **Content digest verification**: recompute SHA-256 over the cloned temporary index and compare it with the digest recorded when the entry was published. Any mismatch (for example a bit-flipped `CE_VALID` flag or altered bytes in a parseable index that git would otherwise read as clean) evicts the entry, removes `tempDir`, and returns `{ kind: 'miss' }` so capture rebuilds from the source index instead of trusting a corrupted cache file.
+  6. **Timestamp restoration**: restore the cloned file's mtime to the cached refreshed index's whole second before handing it to git (see 4.1).
 - **On cache publish (after `statRefreshRecovered === true`)**:
   - Before persisting the refreshed `tempIndexPath` to the shadow cache, verify `sourceLockPath` is still absent (`ENOENT`) and `sourceIndexPath` still matches the pre-capture `SourceIndexFingerprint`. If either changed during `git stash create`, skip caching so an already-superseded snapshot is never stored.
+  - Record the refreshed index's SHA-256 digest and mtime second in the cache entry, and preserve the mtime on the stored copy.
 
 #### 4. Atomic Replacement, Bounded LRU, Process Cleanup, and Fail-Open Policy
 
-- **Atomic replacement**: Publish a refreshed shadow index under a freshly generated unique filename inside the process-private cache directory (using `COPYFILE_FICLONE` with `COPYFILE_EXCL` fallback), update the in-memory map entry to point to the new path and fingerprint, and unlink the superseded shadow file afterward. Concurrent readers that already opened or cloned the previous file are never exposed to partial writes or truncation.
+- **Atomic replacement**: Publish a refreshed shadow index under a freshly generated unique filename inside the process-private cache directory (using `COPYFILE_FICLONE` with `COPYFILE_EXCL` fallback), storing its SHA-256 digest and refreshed mtime second, update the in-memory map entry to point to the new path and fingerprint, and unlink the superseded shadow file afterward. Concurrent readers that already opened or cloned the previous file are never exposed to partial writes or truncation.
 - **Bounded LRU eviction**: Maintain an LRU cap defaulting to `16` entries (`DEFAULT_SHADOW_INDEX_CACHE_MAX_ENTRIES = 16`). Accessing a hit refreshes recency; inserting past the cap evicts the least-recently-used entry and unlinks its backing shadow file best-effort.
 - **Process exit cleanup**: Register a best-effort synchronous cleanup hook on process exit to remove the process-owned shadow cache directory under `os.tmpdir()`, preventing orphaned temp files across daemon restarts.
-- **Fail-open everywhere**: Every cache lookup, clone, publish, eviction, and cleanup step catches filesystem errors and degrades transparently to the standard `prepareTemporaryIndexCopy()` copy from `sourceIndexPath`. A cache I/O failure can only cost latency, never correctness or availability.
+- **Fail-open everywhere**: Every cache lookup, clone, publish, eviction, and cleanup step catches filesystem errors (including digest mismatches and mtime-restore failures) and degrades transparently to the standard `prepareTemporaryIndexCopy()` copy from `sourceIndexPath`. A cache I/O failure can only cost latency, never correctness or availability.
+- **Bounded retry budget on cached paths**: Because cache corruption is detected during lease via the content digest before git runs, a git failure on a warm-cache lease is surfaced directly (fail-closed) with no recursive fallback pass. Persistent silent exit `1` therefore spends at most two `stash create` invocations on both cold and warm-cache paths.
+- **Follow-up read-only status uses the refreshed lease**: The post-capture `git --no-optional-locks status --porcelain -z` call used to detect file→directory removals runs inside `withRefreshedShadowIndex()`, which leases the cached refreshed shadow index for the command and deletes the temporary directory afterwards. Cache hits therefore do not re-read stale-stat files against the source index during worktree creation.
 
 #### 5. End-to-End Capture Flow
 
@@ -174,20 +183,25 @@ captureStashCreateSafe(cwd, errors, options)
   ├── Check sourceLockPath (ENOENT) + lstat(sourceIndexPath, { bigint: true }) -> fingerprint
   ├── Shadow cache hit (fingerprint matches)?
   │     ├── Yes: clone shadow -> tempIndexPath (COPYFILE_FICLONE, fallback COPYFILE_EXCL)
-  │     │        re-check sourceLockPath & fingerprint (TOCTOU guard)
+  │     │        restore mtime baseline (whole second) + re-check sourceLockPath & fingerprint
+  │     │        verify SHA-256 digest matches published entry (mismatch -> evict + miss)
   │     └── No:  copy sourceIndexPath -> tempIndexPath (COPYFILE_EXCL)
-  │              re-check sourceLockPath (TOCTOU guard)
+  │              restore source-index mtime baseline (whole second) + re-check sourceLockPath
   ├── Run attempt 1: captureGit.stash(['create']) [observing { exitCode, hasOutput }]
   │     ├── Success -> return stashCommit
   │     ├── Failure with exitCode === 1 && !hasOutput:
   │     │     └── Run attempt 2 on SAME captureGit (same tempIndexPath / fallback)
   │     │           ├── Success (statRefreshRecovered = true):
   │     │           │     ├── If usedTempIndex && sourceLock absent && fingerprint unchanged:
-  │     │           │     │     publish tempIndexPath to shadow cache (atomic unique file + LRU)
+  │     │           │     │     publish tempIndexPath + SHA-256 digest + mtime second (unique file + LRU)
   │     │           │     └── return stashCommit ("" or SHA)
   │     │           └── Failure -> return captureError (fail-closed, R8-6 / R13-1 preserved)
   │     └── Other failure -> return captureError immediately (unmergedIndex / gitLock chain)
   └── finally: remove per-call tempDir + emit structured debug log
+
+follow-up captureDirtyState()
+  └── withRefreshedShadowIndex(): lease refreshed shadow copy -> git --no-optional-locks status --porcelain -z
+        -> delete leased tempDir
 ```
 
 ## 5. Key Constraints and Rejected Alternatives (Rationale)
@@ -205,10 +219,11 @@ Four alternative approaches were evaluated and explicitly rejected:
 
 ## 6. Operational Constraints and Risks
 
-- **File-size ratchet (`scripts/ts-file-size-ratchet.mjs`)**: `packages/core/src/services/gitWorktreeService.ts` is `6,136` lines (at `f31b757b6ec8a`), exceeding `HARD_LIMIT_LINES = 5000` (`HARD_MAX_NET_GROWTH = 30`). Placing P0 retry/telemetry inside `git-index-lock.ts` and P1 caching inside `git-shadow-index-cache.ts` keeps `gitWorktreeService.ts` changes minimal (single-digit net lines, well below `+30`).
+- **File-size ratchet (`scripts/ts-file-size-ratchet.mjs`)**: `packages/core/src/services/gitWorktreeService.ts` is `6,136` lines at `f31b757b6ec8a`, exceeding `HARD_LIMIT_LINES = 5000` (`HARD_MAX_NET_GROWTH = 30`). Placing P0 retry/telemetry inside `git-index-lock.ts`, P1 caching inside `git-shadow-index-cache.ts`, and follow-up status leasing behind `withRefreshedShadowIndex()` keeps `gitWorktreeService.ts` net growth well below the `+30` hard limit.
 - **Large index size cap (`MAX_TEMP_INDEX_COPY_BYTES = 64 MiB`)**: Repositories whose `.git/index` exceeds `64 MiB` continue falling back to direct source-index capture (`usedTempIndex === false`). P0's same-index single retry still heals them transparently, while P1's shadow cache activates only when `usedTempIndex === true`.
-- **Cross-platform filesystem semantics**: `COPYFILE_FICLONE` yields copy-on-write clones on APFS, btrfs, and XFS (with reflink) and falls back cleanly to `COPYFILE_EXCL` byte copies on filesystems or platforms without reflink support. Pairing `dev`, `ino`, `size`, `mtimeNs`, and `ctimeNs` (`bigint` `lstat`) handles coarse-timestamp filesystems because git atomically renames a new inode when updating `.git/index`.
+- **Cross-platform filesystem semantics**: `COPYFILE_FICLONE` yields copy-on-write clones on APFS, btrfs, and XFS (with reflink) and falls back cleanly to `COPYFILE_EXCL` byte copies on filesystems or platforms without reflink support. Pairing `dev`, `ino`, `size`, `mtimeNs`, and `ctimeNs` (`bigint` `lstat`) handles coarse-timestamp filesystems because git atomically renames a new inode when updating `.git/index`. Whole-second mtime restoration is conservative on both nanosecond- and second-precision git builds.
 - **Bounded temporary disk footprint**: At most `16` shadow files (`<= 64 MiB` each in the worst case), allocated lazily only for repositories that actually encounter stat-dirty recovery, and cleaned up on eviction and process exit.
+- **Bounded retry and cache-integrity risk controls**: Cache corruption (including parseable bit-level tampering) is rejected by SHA-256 verification during lease before git executes, falling back to a fresh source copy; warm-cache git failures are returned immediately without recursive retries, so persistent silent failures consume at most two `stash create` calls on both cold and warm paths.
 - **No external contract churn**: HTTP `409` (`worktree_git_locked`, `worktree_merge_in_progress`, `handoff_carry_failed`) and `500` (`worktree_create_failed`) payloads remain backward-compatible; only the redundant `Error: ` prefix in untyped failure messages is removed.
 
 ## 7. Bidirectional Validation Plan and Acceptance Criteria
@@ -225,6 +240,8 @@ Four alternative approaches were evaluated and explicitly rejected:
    - Mutating the source index (`git add`, `git commit`, `git reset`, or `git status` refreshing `.git/index`) changes `SourceIndexFingerprint` and automatically invalidates and evicts the cached shadow file;
    - Concurrent `index.lock` creation or fingerprint drift during clone aborts cleanly without returning a stale snapshot;
    - Exceeding the `16`-entry LRU limit evicts the oldest entry and unlinks its shadow file; atomic publish deletes the replaced file; simulated cache I/O failures fail open to standard temporary copy without failing capture.
+6. **Same-second equal-size edit (`racily-clean` baseline)**: Editing a tracked file in place to equal-size content within the same second as the index entry remains visible to git and is captured by `createStashSnapshot()` (returns a stash SHA whose file content is the edited content) without touching the source `.git/index`.
+7. **Follow-up read-only status uses the refreshed lease**: After self-heal populates the cache, `withRefreshedShadowIndex()` leases a refreshed index whose `diff-files` reports clean while the stale source index still reports the file, and deletes the leased temp directory once the callback settles.
 
 ### 7.2 Negative Test Cases (Fail-Closed Safety Guards and Constraints)
 
@@ -233,10 +250,13 @@ Four alternative approaches were evaluated and explicitly rejected:
 3. **Unmerged index (in-progress merge or rebase)**: Continues taking precedence and returning `code: 'worktree_merge_in_progress'` (HTTP `409`).
 4. **No duplicate `Error: ` prefix**: Untyped capture error strings surfaced by `captureStashCreateSafe()`, `carryDirtyStateToWorktree()`, and `createStashSnapshot()` contain no redundant `Error: ` wrapping (for example `Failed to capture the source checkout's dirty state: git exited with code 1`, never `: Error: git exited with code 1`).
 5. **File-size ratchet gate**: `node scripts/ts-file-size-ratchet.mjs` passes with `packages/core/src/services/gitWorktreeService.ts` net growth well under the `+30`-line hard limit.
+6. **Tampered cached shadow index**: Flipping bits in the cached shadow index on disk (including a parseable `CE_VALID` flip that raw git reads as clean) fails SHA-256 verification during lease, evicts the entry, falls back to the source index, and still carries newer edits into the worktree (verified by checking the carried file content).
+7. **Warm-cache retry budget**: With a warm cache and a persistent silent exit-1 shim, `captureStashCreateSafe()` invokes `stash create` exactly twice and returns the fail-closed error without recursive fallback.
 
 ### 7.3 Acceptance Criteria
 
 - `npm run build`, `npm run typecheck`, `node scripts/ts-file-size-ratchet.mjs`, and targeted core/cli unit and integration test suites (`git-index-lock.test.ts`, `git-index-lock.integ.test.ts`, `git-shadow-index-cache.test.ts`, `gitWorktreeService.dirty-carry.integ.test.ts`, and affected serve route tests) pass.
 - All positive and negative test cases above pass with zero regressions on R8-6, R13-1, `worktree_git_locked`, and `worktree_merge_in_progress`.
+- Review-hardening regressions pass: same-second equal-size edits stay captured via the restored mtime baseline, tampered cached indices are rejected by digest verification and carry newer file content through the source fallback, warm-cache persistent silent failures are bounded to two `stash create` calls, and follow-up status commands lease the refreshed shadow index and clean up their temporary directory.
 - Real-git verification confirms consecutive `POST /session` (`carryDirtyState: true`) calls against a stat-dirty / content-clean repository succeed without locking or rewriting the source `.git/index`, with the second call hitting the shadow cache without retrying.
 - Both English and Simplified Chinese design documents remain synchronized, pass Prettier formatting checks, and resolve all relative links.

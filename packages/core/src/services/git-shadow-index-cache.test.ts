@@ -232,6 +232,73 @@ describe('GitShadowIndexCache', () => {
     }
   });
 
+  it('rejects a cached shadow index whose bytes were tampered after store', async () => {
+    const fixture = await createCheckoutFixture(
+      'repo-tampered',
+      'source',
+      'refreshed-content-for-digest',
+    );
+    await cache.store(
+      fixture.sourceIndexPath,
+      fixture.fingerprint,
+      fixture.refreshedPath,
+    );
+    const files = await listCacheFiles(baseDir);
+    expect(files).toHaveLength(1);
+
+    // Flip one bit without changing the size so only content verification catches it.
+    const bytes = await fs.readFile(files[0]!);
+    bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 0x01;
+    await fs.writeFile(files[0]!, bytes);
+
+    const result = await cache.lease(
+      fixture.sourceIndexPath,
+      fixture.sourceLockPath,
+      fixture.fingerprint,
+    );
+    expect(result).toEqual({ kind: 'miss' });
+    expect(cache.size).toBe(0);
+    expect(await listCacheFiles(baseDir)).toEqual([]);
+    expect(await listEntriesWithPrefix(baseDir, 'qwen-stash-index-')).toEqual(
+      [],
+    );
+  });
+
+  it('preserves the refreshed index mtime second through store and lease copies', async () => {
+    const fixture = await createCheckoutFixture(
+      'repo-mtime-baseline',
+      'source',
+      'refreshed-mtime-payload',
+    );
+    const baselineSeconds = 1_700_000_123;
+    const baseline = new Date(baselineSeconds * 1000);
+    await fs.utimes(fixture.refreshedPath, baseline, baseline);
+
+    await cache.store(
+      fixture.sourceIndexPath,
+      fixture.fingerprint,
+      fixture.refreshedPath,
+    );
+    const files = await listCacheFiles(baseDir);
+    expect(files).toHaveLength(1);
+    expect(Math.floor((await fs.lstat(files[0]!)).mtimeMs / 1000)).toBe(
+      baselineSeconds,
+    );
+
+    const lease = await cache.lease(
+      fixture.sourceIndexPath,
+      fixture.sourceLockPath,
+      fixture.fingerprint,
+    );
+    expect(lease.kind).toBe('hit');
+    if (lease.kind === 'hit') {
+      leasedDirs.push(lease.tempDir);
+      expect(
+        Math.floor((await fs.lstat(lease.tempIndexPath)).mtimeMs / 1000),
+      ).toBe(baselineSeconds);
+    }
+  });
+
   it('falls back to COPYFILE_EXCL when COPYFILE_FICLONE is unsupported', async () => {
     const fixture = await createCheckoutFixture(
       'repo-clone-fallback',

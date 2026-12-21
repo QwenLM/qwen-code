@@ -47,6 +47,7 @@ import {
   captureStashCreateSafe,
   classifyGitIndexLockFailure,
   probeWorktreeCarryPreflightRefusal,
+  withRefreshedShadowIndex,
   type WorktreeGitLockDetails,
 } from './git-index-lock.js';
 
@@ -2413,7 +2414,11 @@ export class GitWorktreeService {
       );
     } else {
       untrackedFiles = await this.listUntrackedFiles(repoTop);
-      removedPaths = await this.listDeletedToDirectory(repoTop);
+      removedPaths = await withRefreshedShadowIndex(
+        this.sourceRepoPath,
+        layout ? { knownIndexPath: layout.indexPath } : undefined,
+        (indexFilePath) => this.listDeletedToDirectory(repoTop, indexFilePath),
+      );
     }
     return {
       stashCommit,
@@ -2438,13 +2443,25 @@ export class GitWorktreeService {
    * from `git status --porcelain -z` deletion entries whose path lstats as
    * a directory; fail-open (an unreadable status yields no explicit removals).
    */
-  private async listDeletedToDirectory(repoTop: string): Promise<string[]> {
+  private async listDeletedToDirectory(
+    repoTop: string,
+    indexFilePath?: string,
+  ): Promise<string[]> {
     let raw: string;
     try {
       const { simpleGit } = await loadSimpleGit();
-      raw = await simpleGit(repoTop)
-        .env(gitEnv())
-        .raw(['--no-optional-locks', 'status', '--porcelain', '-z']);
+      const git = indexFilePath
+        ? simpleGit(repoTop, { allowEnvironment: ['GIT_INDEX_FILE'] }).env({
+            ...gitEnv(),
+            GIT_INDEX_FILE: indexFilePath,
+          })
+        : simpleGit(repoTop).env(gitEnv());
+      raw = await git.raw([
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '-z',
+      ]);
     } catch {
       return [];
     }
