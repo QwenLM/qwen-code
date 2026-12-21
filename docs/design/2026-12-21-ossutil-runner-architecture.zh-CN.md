@@ -10,7 +10,7 @@
 
 仅当官方仓库的 `ECS_RELEASE_HOST_RUNNER_ENABLED` 为 `true` 时，这四个任务才匹配现有的 Linux 发布标签，不再限制架构；其他情况下仍回退到托管 runner。本次不修改开关、runner 注册、发布环境或阿里云 OIDC 配置。
 
-四个任务都在申请阿里云 STS 凭据前，从 `github.workflow_sha` 获取共享安装脚本。这样手动重跑旧发布标签时，不会从标签的 checkout 中读取缺失或不同版本的脚本。安装脚本通过 `uname -m` 选择固定的 ossutil v1.7.19 归档，遇到不支持的架构或摘要不匹配时终止；通过二进制冒烟检查后，才把临时安装目录加入 `GITHUB_PATH`。amd64 摘要不变；ARM64 SHA-256 来自对阿里云 CDN 对应版本下载内容的独立计算，不是厂商签名校验值。三个镜像保留现有的 `OSSUTIL_URL` 和 `OSSUTIL_SHA256` 覆盖配置。覆盖值必须与使用它的 runner 所需的归档摘要和二进制架构匹配；Managed Runtime 仍只使用内置固定值。
+四个任务都在申请阿里云 STS 凭据前，从 `github.com` 上的 `github.workflow_sha` 提交获取共享安装脚本。这样手动重跑旧发布标签时，不会从标签的 checkout 中读取缺失或不同版本的脚本。安装脚本通过 `uname -m` 选择固定的 ossutil v1.7.19 归档，遇到不支持的架构或摘要不匹配时终止；通过二进制冒烟检查后，才把临时安装目录加入 `GITHUB_PATH`。amd64 摘要不变；ARM64 SHA-256 来自对阿里云 CDN 对应版本下载内容的独立计算，不是厂商签名校验值。三个镜像在原有的 x64 路径上继续支持 `OSSUTIL_URL` 和 `OSSUTIL_SHA256` 覆盖配置。ARM64 使用内置固定值，避免现有的 x64 覆盖配置选错二进制。Managed Runtime 在两种架构上均只使用内置固定值。
 
 ## 验证与启用
 

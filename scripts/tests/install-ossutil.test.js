@@ -35,6 +35,7 @@ function install({
     const pathFile = join(root, 'github-path');
     const smokeFile = join(root, 'smoked');
     const downloaded = join(root, 'downloaded');
+    const checksumInput = join(root, 'checksum-input');
     const archive = join(root, 'fixture.zip');
     mkdirSync(commands);
     writeFileSync(
@@ -47,8 +48,7 @@ function install({
       .update(readFileSync(archive))
       .digest('hex');
 
-    // Only the host architecture and CDN are simulated. Bash, digest checking,
-    // extraction, installation and execution of the installed fixture are real.
+    // Simulate the CPU and CDN; observe the digest without bypassing validation.
     writeFileSync(
       join(commands, 'uname'),
       '#!/bin/bash\nprintf "%s\\n" "$MACHINE"\n',
@@ -59,15 +59,22 @@ function install({
       '#!/bin/bash\nprintf "%s" "${@: -1}" > "$DOWNLOADED"\ncat "$ARCHIVE"\n',
       { mode: 0o755 },
     );
+    writeFileSync(
+      join(commands, 'sha256sum'),
+      '#!/bin/bash\nset -o pipefail\ntee "$CHECKSUM_INPUT" | PATH="$SYSTEM_PATH" sha256sum "$@"\n',
+      { mode: 0o755 },
+    );
     const res = spawnSync('bash', [installer], {
       encoding: 'utf8',
       env: {
         PATH: `${commands}:${process.env.PATH}`,
+        SYSTEM_PATH: process.env.PATH,
         MACHINE: machine,
         RUNNER_TEMP: root,
         GITHUB_PATH: pathFile,
         OSSUTIL_URL: url,
         OSSUTIL_SHA256: sha ?? digest,
+        CHECKSUM_INPUT: checksumInput,
         SMOKE_FILE: smokeFile,
         DOWNLOADED: downloaded,
         ARCHIVE: archive,
@@ -81,6 +88,7 @@ function install({
     return {
       res,
       downloaded: read(downloaded),
+      checksumInput: read(checksumInput),
       path: read(pathFile),
       smoked: read(smokeFile),
       installDir: join(root, 'ossutil-bin'),
@@ -92,19 +100,43 @@ function install({
 
 describe.skipIf(process.platform !== 'linux')('ossutil installer', () => {
   it.each([
-    ['x86_64', `${cdn}/ossutil-v1.7.19-linux-amd64.zip`, 'ossutil64', ''],
-    ['aarch64', `${cdn}/ossutil-v1.7.19-linux-arm64.zip`, 'ossutil', ''],
-    ['aarch64', overrideUrl, 'ossutil64', overrideUrl],
+    [
+      'x86_64',
+      'amd64',
+      'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343',
+      { sha: '' },
+    ],
+    [
+      'aarch64',
+      'arm64',
+      'f612c2a88d4d28363e254168d521fac5df632f2547ba84eaebacf6497dc04d57',
+      { url: overrideUrl },
+    ],
   ])(
-    'selects %s -> %s and smoke-tests the job-local binary',
-    (machine, expectedUrl, binary, url) => {
-      const result = install({ machine, url, binary });
-      expect(result.res.status, result.res.stderr).toBe(0);
-      expect(result.downloaded).toBe(expectedUrl);
-      expect(result.smoked).toBe(join(result.installDir, 'ossutil'));
-      expect(result.path).toBe(`${result.installDir}\n`);
+    'selects the built-in archive and checksum for %s',
+    (machine, arch, sha, overrides) => {
+      const result = install({ machine, ...overrides });
+      expect(result.downloaded).toBe(
+        `${cdn}/ossutil-v1.7.19-linux-${arch}.zip`,
+      );
+      expect(result.checksumInput).toBe(`${sha}  ossutil.zip\n`);
+      expect(result.res.status).toBe(1); // The fixture is not the real vendor archive.
+      expect(result.smoked).toBeNull();
+      expect(result.path).toBeNull();
     },
   );
+
+  it('uses the existing x64 mirror overrides and smoke-tests the job-local binary', () => {
+    const result = install({
+      machine: 'x86_64',
+      url: overrideUrl,
+      binary: 'ossutil',
+    });
+    expect(result.res.status, result.res.stderr).toBe(0);
+    expect(result.downloaded).toBe(overrideUrl);
+    expect(result.smoked).toBe(join(result.installDir, 'ossutil'));
+    expect(result.path).toBe(`${result.installDir}\n`);
+  });
 
   it('rejects unrecognized host architectures before downloading', () => {
     const result = install({ machine: 'riscv64' });
@@ -115,7 +147,7 @@ describe.skipIf(process.platform !== 'linux')('ossutil installer', () => {
   });
 
   it('rejects a mismatched digest without running the binary', () => {
-    const result = install({ machine: 'aarch64', sha: '0'.repeat(64) });
+    const result = install({ machine: 'x86_64', sha: '0'.repeat(64) });
     expect(result.res.status).toBe(1);
     expect(result.res.stderr).toContain('checksum did NOT match');
     expect(result.smoked).toBeNull();
@@ -123,7 +155,7 @@ describe.skipIf(process.platform !== 'linux')('ossutil installer', () => {
   });
 
   it('does not advertise a binary that fails its smoke test', () => {
-    const result = install({ machine: 'aarch64', smokeExit: 42 });
+    const result = install({ machine: 'x86_64', smokeExit: 42 });
     expect(result.res.status).toBe(42);
     expect(result.smoked).toBe(join(result.installDir, 'ossutil'));
     expect(result.path).toBeNull();

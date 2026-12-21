@@ -151,6 +151,7 @@ describe('downstream release pool', () => {
       ]);
       expect(job.steps.findIndex(isInlinePreflight)).toBe(0);
       const install = job.steps.find((s) => s.name?.startsWith('Install'));
+      expect(install.run).toContain('gh api --hostname github.com ');
       expect(install.run).toContain(
         '/contents/.github/scripts/install-ossutil.sh?ref=${WORKFLOW_SHA}',
       );

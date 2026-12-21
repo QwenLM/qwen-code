@@ -246,7 +246,7 @@ jobs:
           set -euo pipefail
           installer=$(mktemp)
           trap 'rm -f -- "$installer"' EXIT
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/install-ossutil.sh?ref=${WORKFLOW_SHA}" > "$installer"
+          gh api --hostname github.com -H 'Accept: application/vnd.github.raw+json' "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/install-ossutil.sh?ref=${WORKFLOW_SHA}" > "$installer"
           test -s "$installer"
           env -u GH_TOKEN bash "$installer"
 
