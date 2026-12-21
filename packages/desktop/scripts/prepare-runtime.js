@@ -599,6 +599,10 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
   const earlyRelease =
     sourceReleaseModule !== null &&
     !Object.hasOwn(sourceReleaseModule, 'NATIVE_PLATFORM_SPECS');
+  // A present but unusable export is a broken matrix: it must fail closed even
+  // when no directory trace of the tool exists to trip the heuristic below.
+  const brokenMatrix =
+    sourceReleaseModule !== null && !earlyRelease && !declaresPlatforms;
   const requiredTools = hasExplicitDeclaration
     ? declaredTools
     : earlyRelease && LATE_SESSION_SCAN_TARGETS.has(runtimeTarget)
@@ -637,7 +641,7 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
         }
       } else if (
         requiredTools.includes(tool) &&
-        (hasExplicitDeclaration || toolExpectedInRoot)
+        (hasExplicitDeclaration || brokenMatrix || toolExpectedInRoot)
       ) {
         throw new Error(
           `Required vendored binary missing for desktop target ${runtimeTarget}: vendor/${tool}/${spec.vendorDir}/${leaf}`,

@@ -2643,6 +2643,29 @@ globalThis.fetch = async (url) => {
       /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
     );
   }
+
+  // A broken matrix must fail closed even when no session-scan trace exists
+  // anywhere: no vendor dir, no split layout, no previously staged dest dir.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'broken-no-trace-x64-rg');
+  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = 'not-an-array';\n",
+  );
+  const brokenNoTraceRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(brokenNoTraceRes.status, 0);
+  assert.match(
+    brokenNoTraceRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
   fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
     recursive: true,
     force: true,
