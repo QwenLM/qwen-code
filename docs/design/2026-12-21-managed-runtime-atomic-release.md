@@ -39,7 +39,7 @@ prepare (checks Managed Agent gate on main for official non-dry-run releases)
   ├── quality_* -> quality
   ├── integration_none / integration_docker
   ├── audio_capture_prebuilds / macos_native_helpers
-  ├── build_managed_runtime (ubuntu-latest, contents: read, timeout 45m)
+  └── build_managed_runtime (ubuntu-latest, contents: read, timeout 45m)
         │  Builds same-source qwencode-sdk + server-local slim JAR
         │  Runs -Pcentral-release Javadoc/Checkstyle/SpotBugs +
         │  ManagedSurfaceCaptureTest + ManagedAgentPackagingIT + JarLauncher check
