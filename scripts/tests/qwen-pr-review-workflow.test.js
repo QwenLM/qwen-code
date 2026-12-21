@@ -3295,6 +3295,9 @@ describe('docs-only gate and relay, executed', () => {
       const stdout = execFileSync('bash', ['-c', script], {
         encoding: 'utf8',
         cwd: dir,
+        // These rows price the self-hosted `ecs-review` lane; without the pin
+        // the workflow's hosted cap rewrites them on a GitHub-hosted runner.
+        env: { ...process.env, RUNNER_ENVIRONMENT: 'self-hosted' },
       });
       return { stdout, output: readFileSync(gho, 'utf8').trim() };
     } finally {
@@ -6154,6 +6157,9 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     expect(skipped.posted).not.toContain('did not complete successfully');
     expect(skipped.posted).not.toContain('The review pipeline failed');
     expect(skipped.posted).toContain('actions/runs/12345)');
+    // This body ships only in the on-demand lane, where a push queues nothing.
+    expect(skipped.posted).not.toContain('retried automatically');
+    expect(skipped.posted).toContain('will not queue another review');
 
     // A publisher crash (result == failure, published unset) must NOT claim
     // the PR moved or closed — it must land on the generic failure body (R8-1).

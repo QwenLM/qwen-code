@@ -4370,7 +4370,11 @@ jobs:
             && [ "$never_started" != "true" ] \
             && [ "$REVIEW_PR_RESULT" != "cancelled" ] \
             && [ "${PUBLISHER_PUBLISHED:-}" = "false" ]; then
-            PUBLISH_SKIPPED="The run ended without publishing a review for \`${REVIEWED_HEAD}\`: the PR had moved past it (or closed) when the publisher looked, or the publication itself was cancelled. A review of the current head is retried automatically after a new push, and you can request one with \`@qwen-code /review\`."
+            # Reachable only in the on-demand untrusted lane (publish-review
+            # runs solely when review-trust reports untrusted, and a plain
+            # `synchronize` no longer queues review-pr there), so a new push
+            # queues nothing and the body must not promise an automatic retry.
+            PUBLISH_SKIPPED="The run ended without publishing a review for \`${REVIEWED_HEAD}\`: the PR had moved past it (or closed) when the publisher looked, or the publication itself was cancelled. A new push will not queue another review for this PR automatically, so request one for the current head with \`@qwen-code /review\`."
           fi
           if [ "$never_started" = "true" ]; then
             body="**Qwen Code review never started.** The job ended before a runner picked it up, so no review ran for this head. This can happen when a queued run is cancelled or expires; this step cannot determine the cause. See [workflow logs](${RUN_URL}). If you still want a review, re-request with \`@qwen-code /review\` when the \`ecs-review\` pool is available."
