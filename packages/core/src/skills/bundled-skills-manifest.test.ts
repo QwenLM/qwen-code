@@ -222,12 +222,14 @@ describe('bundled-skills-manifest unit helpers', () => {
                     type: HookType.Command,
                     command: 'echo',
                     args: ['ok'],
+                    onFailure: 'continue',
                     once: true,
                   },
                   {
                     type: HookType.Http,
                     url: 'https://example.test/hook',
                     headers: { 'x-test': '1' },
+                    onFailure: 'block',
                   },
                 ],
               },
@@ -310,6 +312,27 @@ describe('bundled-skills-manifest unit helpers', () => {
           hooks: {
             NotARealEvent: [
               { hooks: [{ type: 'command', command: 'echo hi' }] },
+            ],
+          } as unknown as BundledSkillManifestEntry['hooks'],
+        },
+      ]),
+      makeManifest([
+        {
+          dirName: 'alpha',
+          relativeFilePath: 'alpha/SKILL.md',
+          name: 'alpha',
+          description: 'invalid onFailure value',
+          hooks: {
+            PreToolUse: [
+              {
+                hooks: [
+                  {
+                    type: HookType.Command,
+                    command: 'echo hi',
+                    onFailure: 'ignore',
+                  },
+                ],
+              },
             ],
           } as unknown as BundledSkillManifestEntry['hooks'],
         },

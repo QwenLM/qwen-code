@@ -35,7 +35,7 @@ export const BUNDLED_SKILLS_MANIFEST_FILENAME = 'bundled-skills-manifest.json';
 const FRONTMATTER_HEADER_RE = /^---\n[\s\S]*?\n---(?:\n|$)/;
 const VALID_HOOK_EVENTS = new Set<string>(Object.values(HookEventName));
 const VALID_ERROR_CODES = new Set<string>(Object.values(SkillErrorCode));
-const VALID_ON_FAILURE = new Set<string>(['ignore', 'warn', 'block']);
+const VALID_ON_FAILURE = new Set<HookOnFailure>(['continue', 'block']);
 
 export interface BundledSkillManifestEntry {
   dirName: string;
@@ -110,7 +110,7 @@ function isOptionalOnFailure(
 ): value is HookOnFailure | undefined {
   return (
     value === undefined ||
-    (typeof value === 'string' && VALID_ON_FAILURE.has(value))
+    (typeof value === 'string' && VALID_ON_FAILURE.has(value as HookOnFailure))
   );
 }
 
