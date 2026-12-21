@@ -206,6 +206,35 @@ export function classifyBotIssueComment(
   return 'actionable';
 }
 
+export function hasKnownBotCommentMarker(
+  body: string,
+  extraTrustedMarkers?: readonly string[],
+): boolean {
+  const cleaned = stripCodeForMarkerScan(body);
+  if (IGNORED_BOT_MARKER_PATTERNS.some((pattern) => pattern.test(cleaned))) {
+    return true;
+  }
+  const lowerCleaned = cleaned.toLowerCase();
+  return effectiveTrustedMarkers(extraTrustedMarkers).some((marker) =>
+    lowerCleaned.includes(marker),
+  );
+}
+
+/**
+ * Classifies an `issue_comment` carrying a known automated bot marker
+ * (outside fenced/inline code), or returns `null` when no known bot marker is
+ * present so ordinary human comments keep their original trust untouched.
+ */
+export function classifyMarkedIssueComment(
+  body: string,
+  extraTrustedMarkers?: readonly string[],
+): BotReportClassification | null {
+  if (!hasKnownBotCommentMarker(body, extraTrustedMarkers)) {
+    return null;
+  }
+  return classifyBotIssueComment(body, extraTrustedMarkers);
+}
+
 export function isActionableTrustedBotReportComment(
   body: string,
   extraTrustedMarkers?: readonly string[],

@@ -25,7 +25,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -53,6 +52,7 @@ final class AgentExecutionOperations {
     private final JdbcManagedWorkspaceRegistry workspaces;
     private final boolean workspaceFilesEnabled;
     private final JdbcJournalPacks packs;
+    private final TransactionTemplate transactions;
 
     AgentExecutionOperations(AgentEventJournal eventJournal,
             AgentLifecycleOperations lifecycleOperations,
@@ -64,7 +64,7 @@ final class AgentExecutionOperations {
             Clock clock,
             JdbcManagedWorkspaceRegistry workspaces,
             boolean workspaceFilesEnabled,
-            JdbcJournalPacks packs) {
+            JdbcJournalPacks packs, TransactionTemplate transactions) {
         this.eventJournal = eventJournal;
         this.lifecycleOperations = lifecycleOperations;
         this.sessionPolicies = sessionPolicies;
@@ -76,6 +76,7 @@ final class AgentExecutionOperations {
         this.workspaces = workspaces;
         this.workspaceFilesEnabled = workspaceFilesEnabled;
         this.packs = packs;
+        this.transactions = transactions;
     }
 
     // D7-2: RECOVERY_BLOCKED carries two meanings, decided by kind. For
@@ -216,8 +217,6 @@ final class AgentExecutionOperations {
                 tenantId, sessionId).isEmpty()) {
             return;
         }
-        var transactions = new TransactionTemplate(
-                new DataSourceTransactionManager(jdbc.getDataSource()));
         transactions.executeWithoutResult(status -> backfillCompactionProjection(tenantId, sessionId));
     }
 

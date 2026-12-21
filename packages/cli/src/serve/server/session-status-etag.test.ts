@@ -116,12 +116,8 @@ describe('session-status-etag digest stability', () => {
     expect(changedFiles).not.toBe(t1);
   });
 
-  it('keeps tasks ETag stable across now and running runtimeMs ticks while invalidating on state or settled runtime changes', () => {
+  it('keeps tasks ETag stable across now ticks while invalidating on running runtimeMs, state or settled runtime changes', () => {
     const base = makeTasks({ now: 1_700_000_005_000 });
-    const later = makeTasks({
-      now: 1_700_000_025_000,
-      tasks: [{ ...base.tasks[0]!, runtimeMs: 25_000 }, base.tasks[1]!],
-    });
     const subSessions = [
       { endTime: undefined, runtimeMs: 5_000 },
       { endTime: 1_700_000_003_000, runtimeMs: 3_000 },
@@ -130,15 +126,32 @@ describe('session-status-etag digest stability', () => {
       ...base,
       subSessions,
     });
-    const etagLater = computeSessionTasksEtag({
-      ...later,
-      subSessions: [
-        { endTime: undefined, runtimeMs: 25_000 },
-        { endTime: 1_700_000_003_000, runtimeMs: 3_000 },
-      ],
-    });
     expect(etagBase).toMatch(/^W\/"st-[A-Za-z0-9_-]{22}"$/);
-    expect(etagLater).toBe(etagBase);
+
+    // Wall-clock now and a running sub-session's runtime tick stay stable.
+    expect(
+      computeSessionTasksEtag({
+        ...base,
+        now: 1_700_000_025_000,
+        subSessions: [
+          { endTime: undefined, runtimeMs: 25_000 },
+          { endTime: 1_700_000_003_000, runtimeMs: 3_000 },
+        ],
+      }),
+    ).toBe(etagBase);
+
+    // A running task's runtimeMs advance invalidates ETag so a remount cannot
+    // anchor cached elapsed-time state to a stale 304 replay.
+    const runningAdvanced = makeTasks({
+      now: 1_700_000_025_000,
+      tasks: [{ ...base.tasks[0]!, runtimeMs: 25_000 }, base.tasks[1]!],
+    });
+    expect(
+      computeSessionTasksEtag({
+        ...runningAdvanced,
+        subSessions,
+      }),
+    ).not.toBe(etagBase);
 
     // Completing the running task (status + endTime) immediately invalidates ETag,
     // with identical subSessions so only the task transition differs.
@@ -164,7 +177,7 @@ describe('session-status-etag digest stability', () => {
     // Varying only sub-session state (running -> settled) invalidates ETag.
     expect(
       computeSessionTasksEtag({
-        ...later,
+        ...base,
         subSessions: [
           { endTime: 1_700_000_025_000, runtimeMs: 25_000 },
           { endTime: 1_700_000_003_000, runtimeMs: 3_000 },
@@ -337,11 +350,8 @@ describe('GET /session/:id/stats and GET /session/:id/tasks conditional ETag HTT
       expect(first.headers['cache-control']).toBe('private, no-cache');
       expect(first.body.subSessions[0].status).toBe('running');
 
-      // Wall-clock now & running task/sub-session runtimeMs advance -> 304.
-      tasks = makeTasks({
-        now: 1_700_000_020_000,
-        tasks: [{ ...tasks.tasks[0]!, runtimeMs: 20_000 }, tasks.tasks[1]!],
-      });
+      // Wall-clock now and running sub-session runtimeMs advance -> 304.
+      tasks = makeTasks({ now: 1_700_000_020_000 });
       const second = await supertest(app)
         .get('/session/sess-1/tasks?includeSubSessions=true')
         .set('Host', host)
@@ -349,6 +359,19 @@ describe('GET /session/:id/stats and GET /session/:id/tasks conditional ETag HTT
       expect(second.status).toBe(304);
       expect(second.text).toBe('');
       expect(second.headers['etag']).toBe(first.headers['etag']);
+
+      // A running task's runtimeMs advance -> fresh 200 with the new baseline.
+      tasks = makeTasks({
+        now: 1_700_000_020_500,
+        tasks: [{ ...tasks.tasks[0]!, runtimeMs: 20_000 }, tasks.tasks[1]!],
+      });
+      const advanced = await supertest(app)
+        .get('/session/sess-1/tasks?includeSubSessions=true')
+        .set('Host', host)
+        .set('If-None-Match', first.headers['etag']);
+      expect(advanced.status).toBe(200);
+      expect(advanced.body.tasks[0].runtimeMs).toBe(20_000);
+      expect(advanced.headers['etag']).not.toBe(first.headers['etag']);
 
       // Task transitions to completed -> 200 with updated ETag.
       tasks = makeTasks({
@@ -366,10 +389,10 @@ describe('GET /session/:id/stats and GET /session/:id/tasks conditional ETag HTT
       const third = await supertest(app)
         .get('/session/sess-1/tasks?includeSubSessions=true')
         .set('Host', host)
-        .set('If-None-Match', first.headers['etag']);
+        .set('If-None-Match', advanced.headers['etag']);
       expect(third.status).toBe(200);
       expect(third.body.tasks[0].status).toBe('completed');
-      expect(third.headers['etag']).not.toBe(first.headers['etag']);
+      expect(third.headers['etag']).not.toBe(advanced.headers['etag']);
 
       // Sub-session state change alone (running -> completed) -> 200 with new ETag.
       outgoing = [

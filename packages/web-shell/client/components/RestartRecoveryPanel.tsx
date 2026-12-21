@@ -44,6 +44,7 @@ export interface RestartRecoveryPanelProps {
    * via `POST /sessions/recovery/dismiss`.
    */
   dismissSupported?: boolean;
+  inbox?: boolean;
   workspaceCwds: readonly string[];
   workspaceLabels?: ReadonlyMap<string, string>;
 }
@@ -74,6 +75,7 @@ export function RestartRecoveryPanel({
   available,
   supported = true,
   dismissSupported = false,
+  inbox = false,
   workspaceCwds,
   workspaceLabels,
 }: RestartRecoveryPanelProps) {
@@ -136,6 +138,10 @@ export function RestartRecoveryPanel({
               failed.push(member.workspace);
               continue;
             }
+            if (inbox && !requestWorkspaces.includes(member.cwd)) {
+              failed.push(member.workspace);
+              continue;
+            }
             truncated ||= member.truncated;
             for (const item of member.items) {
               next.push({ ...item, workspace: member.cwd });
@@ -156,16 +162,39 @@ export function RestartRecoveryPanel({
     })();
     return () => {
       cancelled = true;
+      requestEpoch.current += 1;
     };
-  }, [available, client, requestWorkspaces, scanNonce, supported]);
+  }, [available, client, inbox, requestWorkspaces, scanNonce, supported]);
+
+  const confirmTargets = useCallback(
+    (label: string, targets: readonly RestartRecoveryRow[]) =>
+      !inbox ||
+      window.confirm(
+        `${label} (${targets.length})\n${targets.length === 1 ? `${targets[0]!.workspace} · ${targets[0]!.sessionId}` : [...new Set(targets.map((row) => row.workspace))].join('\n')}`,
+      ),
+    [inbox],
+  );
 
   const runBatch = useCallback(
     async (
-      targets: readonly RestartRecoveryRow[],
+      pending: readonly RestartRecoveryRow[],
       confirmToolTurn: boolean,
-      options: { clearNotice?: boolean } = {},
+      index = 0,
     ): Promise<boolean> => {
+      const targets = pending.slice(index, index + BATCH_SIZE);
       if (targets.length === 0) return true;
+      if (
+        index === 0 &&
+        !confirmTargets(
+          t(
+            confirmToolTurn
+              ? 'restartRecovery.confirmToolTurn'
+              : 'restartRecovery.continue',
+          ),
+          pending,
+        )
+      )
+        return false;
       const epoch = requestEpoch.current;
       if (
         !availabilityRef.current.available ||
@@ -174,7 +203,7 @@ export function RestartRecoveryPanel({
         return false;
       }
       setBusy(true);
-      if (options.clearNotice !== false) setNotice(null);
+      if (index === 0) setNotice(null);
       const isCurrent = () =>
         requestEpoch.current === epoch &&
         availabilityRef.current.available &&
@@ -250,15 +279,18 @@ export function RestartRecoveryPanel({
         if (isCurrent()) setBusy(false);
       }
     },
-    [client, t],
+    [client, confirmTargets, t],
   );
 
   const runDismissBatch = useCallback(
     async (
-      targets: readonly RestartRecoveryRow[],
-      options: { clearNotice?: boolean } = {},
+      pending: readonly RestartRecoveryRow[],
+      index = 0,
     ): Promise<boolean> => {
+      const targets = pending.slice(index, index + BATCH_SIZE);
       if (targets.length === 0) return true;
+      if (index === 0 && !confirmTargets(t('restartRecovery.dismiss'), pending))
+        return false;
       const dismiss = client.dismissRestartRecoveries;
       const epoch = requestEpoch.current;
       if (
@@ -270,7 +302,7 @@ export function RestartRecoveryPanel({
         return false;
       }
       setBusy(true);
-      if (options.clearNotice !== false) setNotice(null);
+      if (index === 0) setNotice(null);
       // Do not gate settlement on `canDismiss`: `dismissSupported` is not in
       // the reset effect's deps, so flipping it mid-request would otherwise
       // skip `setBusy(false)` and leave `Continue` buttons wedged.
@@ -316,7 +348,7 @@ export function RestartRecoveryPanel({
         if (isCurrent()) setBusy(false);
       }
     },
-    [client, t],
+    [client, confirmTargets, t],
   );
 
   const continueAll = useCallback(async () => {
@@ -325,11 +357,7 @@ export function RestartRecoveryPanel({
         row.needsToolConfirmation !== true && row.needsConversation !== true,
     );
     for (let index = 0; index < pending.length; index += BATCH_SIZE) {
-      const completed = await runBatch(
-        pending.slice(index, index + BATCH_SIZE),
-        false,
-        { clearNotice: index === 0 },
-      );
+      const completed = await runBatch(pending, false, index);
       if (!completed) break;
     }
   }, [rows, runBatch]);
@@ -337,10 +365,7 @@ export function RestartRecoveryPanel({
   const dismissAll = useCallback(async () => {
     const pending = [...rows];
     for (let index = 0; index < pending.length; index += BATCH_SIZE) {
-      const completed = await runDismissBatch(
-        pending.slice(index, index + BATCH_SIZE),
-        { clearNotice: index === 0 },
-      );
+      const completed = await runDismissBatch(pending, index);
       if (!completed) break;
     }
   }, [rows, runDismissBatch]);
@@ -367,6 +392,7 @@ export function RestartRecoveryPanel({
     <div
       className="mb-2 rounded-lg border border-border bg-muted px-3 py-2 text-sm text-foreground"
       data-testid="restart-recovery-panel"
+      data-inbox-recovery={inbox || undefined}
       role="status"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -383,7 +409,7 @@ export function RestartRecoveryPanel({
                   ? t('restartRecovery.truncated')
                   : ''}
         </span>
-        <div className="flex shrink-0 gap-1">
+        <div className="flex flex-wrap gap-1">
           {notice !== null &&
             rows.length === 0 &&
             !loadFailed &&
@@ -403,6 +429,7 @@ export function RestartRecoveryPanel({
               type="button"
               size="sm"
               variant="ghost"
+              disabled={busy}
               onClick={() => setScanNonce((value) => value + 1)}
             >
               {t('restartRecovery.retry')}
@@ -457,6 +484,9 @@ export function RestartRecoveryPanel({
         </div>
       </div>
 
+      {inbox && open && rows.length > 0 && !canDismiss && (
+        <p className="mt-1 text-xs">{t('eventInbox.dismissUnavailable')}</p>
+      )}
       {notice && (
         <p className="mt-1 text-xs text-destructive" role="alert">
           {notice}

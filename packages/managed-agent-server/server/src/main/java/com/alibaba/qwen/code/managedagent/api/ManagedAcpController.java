@@ -2501,7 +2501,7 @@ public class ManagedAcpController {
             actions.respond(tenant.tenantId(), tenant.actorId(), sessionId, actionId,
                     "acp-" + DigestUtils.sha256Hex(binding.promptKey() + ":" + actionId),
                     "permission", action.get("inputRevision"),
-                    action.path("policyRevision").asText(), option);
+                    action.path("policyRevision").asText(), option, null, false);
             return true;
         } catch (RuntimeException refused) {
             store.removeAnsweredAction(connection.hash(), sessionId, binding.promptKey(), actionId);
@@ -2791,6 +2791,7 @@ public class ManagedAcpController {
                 : store.listSessionRequests(connHash, sessionId, lastSentId);
         long current = lastSentId;
         boolean waitingPending = false;
+        boolean checkedUnseenEvents = false;
         for (ControlRequest row : rows) {
             if ("PENDING".equals(row.state())) {
                 if (store.databaseNowMillis() - row.gmtModified() > admittingStaleMillis) {
@@ -2811,6 +2812,14 @@ public class ManagedAcpController {
             }
             // Replay any settled prompt error before allocating a new synthetic SSE ID so it is never overshadowed.
             current = maybeReplayCompletedPromptError(tenant, sessionId, binding, current, Long.MAX_VALUE, sink);
+            if (!checkedUnseenEvents) {
+                // A request can settle after this pass captured publicEvents; deliver those earlier events first.
+                if (!sessions.publicEvents(tenant.tenantId(), tenant.actorId(), sessionId, eventCursor, 100)
+                        .data().isEmpty()) {
+                    return new SessionRequestDrain(current, waitingPending, false);
+                }
+                checkedUnseenEvents = true;
+            }
             requireReadable(tenant, sessionId);
             long strideBase = Math.max(current / SESSION_STRIDE,
                     Math.max(eventCursor, binding.streamFloorSeq())) * SESSION_STRIDE;

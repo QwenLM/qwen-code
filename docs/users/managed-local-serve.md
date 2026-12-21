@@ -2,10 +2,12 @@
 
 [English](managed-local-serve.md) | [简体中文](managed-local-serve.zh-CN.md)
 
-Managed local uses a persistent embedded H2 database. With local Java 21 installed,
+Managed local uses a persistent embedded H2 database by default, and also supports
+connecting to an existing local or remote MySQL 8+ database when configured
+explicitly. With local Java 21 installed,
 the first Managed launch downloads the matching Java server JAR automatically.
 It reuses the Node executable running Qwen,
-its Hosted Harness, native worker entry and production WebShell. Users do not install
+its Hosted Harness, native worker entry and production WebShell. By default, users do not need to install
 MySQL, Docker, Maven, or systemd. An optional preinstalled bundled runtime includes
 Java; the default download and lightweight edition require local Java 21.
 
@@ -141,6 +143,41 @@ qwen serve --managed \
   `--join`, `--agent-host-*`, `--channel`, and `--enable-session-shell` cannot be
   combined with `--managed`.
 
+### Pure Managed local mode (`--managed-only`)
+
+If you want Managed Local to replace the legacy Node Daemon instead of running
+both tracks side by side, pass `--managed-only` together with `--managed`:
+
+```sh
+qwen serve --managed --managed-only --open
+```
+
+- **When to use it**: Recommended when you want a single-track Managed-only
+  WebShell with lower memory footprint, no legacy `WorkspaceRegistry`, no legacy
+  ACP bridge, and no `~/.qwen/projects` JSONL scanning.
+- **Difference from dual-track `--managed`**:
+  - Starts a lightweight pure Managed local gateway instead of the full Node
+    Local Daemon (`Mode: managed-only (no legacy local daemon)`).
+  - WebShell renders the Managed-only navigation surface and includes a compact
+    **Local service status** icon button in the sidebar to inspect Java
+    readiness, Hosted Harness health, H2 storage, durable workers, lease
+    takeover, and redacted tail logs (external `--managed-web-config` gateways
+    do not expose local diagnostics).
+  - Keeps `qwen daemon` discovery and health/status probe compatibility
+    (`/health`, `/daemon/status`, and `managedLocal.managedOnly: true` in the
+    discovery record).
+- **Supported flags**: `--managed`, `--managed-only`, `--managed-data-dir`,
+  `--managed-approval-mode`, `--managed-db-url`, `--managed-db-username`,
+  `--managed-db-password`, `--managed-db-password-file`, `--port`,
+  `--hostname`, `--tls-cert`, `--tls-key`,
+  `--allow-origin`, `--token`, `--require-auth`, `--web`, `--open`,
+  `--no-open`, `--open-with-auth`, `--no-open-with-auth`, `--token-qr`, and
+  `--no-token-qr`. Passing `--managed-only` without `--managed` fails
+  immediately, and legacy Local Daemon flags (`--workspace`,
+  `--conversations-dir`, `--openai-logging-dir`, `--max-sessions`,
+  `--event-ring-*`, `--memory-budget-mb`, `--rate-limit*`, etc.) are rejected
+  fail-closed because no legacy Local Daemon is started.
+
 This one command starts both the ordinary daemon and Managed Agent. The same
 WebShell lists ordinary and Managed workspaces and sessions together under Workspaces, with a Managed label on Managed workspaces and no execution-mode tabs. New session follows the selected workspace or conversation. Local sessions use
 the configured `--workspace` directories (or launch directory when omitted), while Managed sessions use their
@@ -188,6 +225,53 @@ After a restart, continuing an existing Session may wait for its previous SQL
 writer lease to expire (60 seconds by default). Keep the original data directory
 and retry after that interval; restarting processes does not clear ownership.
 
+### Background lifecycle with `qwen daemon`
+
+Instead of keeping a foreground terminal open, you can run and manage a local
+Managed Agent instance in the background with `qwen daemon`:
+
+```sh
+# Start in the background and wait until ready (loopback uses state.json token by default)
+qwen daemon start --managed --wait
+
+# Optional custom data directory and deployment approval mode
+qwen daemon start --managed \
+  --managed-data-dir /absolute/private/data \
+  --managed-approval-mode auto-edit \
+  --port 4170 \
+  --wait
+
+# Inspect running daemons ([managed-local] or [managed-local:only] in table, full metadata in --json)
+qwen daemon status
+qwen daemon status --json
+
+# Tail or follow front-door, Java server, or Hosted Harness logs
+qwen daemon logs --port 4170 --source daemon --follow
+qwen daemon logs --port 4170 --source server --lines 100
+qwen daemon logs --port 4170 --source harness --follow
+
+# Gracefully stop (75s graceful window covering front door + sequential Harness & Java/H2 shutdown)
+qwen daemon stop --port 4170
+
+# Restart in place, replaying recorded port, hostname, data dir, approval mode, and workspaces
+qwen daemon restart --port 4170
+```
+
+- **Authentication**: On loopback (`127.0.0.1`, `::1`, `localhost`), `qwen daemon start --managed`
+  and `qwen daemon restart` allow omitting `--token` / `QWEN_SERVER_TOKEN` and
+  reuse the persisted `publicToken` in `state.json`. On non-loopback binds
+  (`--hostname 0.0.0.0`, etc.), an explicit `--token` or `QWEN_SERVER_TOKEN` is
+  still required. Passing `--save-token` always requires an explicit token.
+- **Database environment**: Host `QWEN_MANAGED_LOCAL_DB_*` variables are
+  preserved into the detached Managed process, while parent session and private
+  attribution markers are stripped.
+- **Safety guards**: Discovery records never store tokens, signing keys, or
+  database credentials. `daemon start --managed` refuses to spawn a second
+  instance against an already-active `dataDirectory`. `daemon restart` refuses
+  HTTPS instances and refuses self-terminating restarts invoked from inside a
+  shell hosted by that daemon. `daemon logs --source server|harness` rejects
+  symlinked directories or log files.
+
 ## Workspaces and persistent data
 
 The default private data directory is `<Qwen home>/managed-local`, normally
@@ -197,11 +281,24 @@ The default private data directory is `<Qwen home>/managed-local`, normally
 qwen serve --managed --managed-data-dir /absolute/private/data --open
 ```
 
-The directory must be outside every Git worktree. One launcher may use it at
-a time; Java also holds an exclusive database file lock. Private service ports
-and credentials remain stable across restarts. A private port occupied by
-another application causes startup to fail; choose a different fresh data
-directory or stop the conflicting service rather than editing persisted facts.
+The directory must be outside every project Git worktree (`~/` paths are
+expanded against your home directory), cannot be your home or Qwen home
+directory itself, cannot be inside a `.git` metadata directory, and must not
+contain the platform path-list separator (`:` on POSIX, `;` on Windows). If
+your home directory itself (`~/.git`) or a non-symlink `~/.qwen` (`~/.qwen/.git`)
+contains Git metadata—for example a dotfiles repository—an untracked data
+directory beneath it is allowed and automatically isolated with a private
+`.gitignore` (`*`) and `GIT_CEILING_DIRECTORIES`; data tracked in the index,
+`HEAD`, any branch, tag, or remote ref, reachable history, or pseudo-refs (for
+example, a path `git reset --hard` could restore) and project repositories
+remain rejected. Removing current tracking does not erase reachable history;
+if the path was ever committed there, rewrite that history or choose a
+different data directory. One launcher
+may use it at a time; Java also holds an exclusive database file lock. Private
+service ports and credentials remain stable across restarts. A private port
+occupied by another application causes startup to fail; choose a different
+fresh data directory or stop the conflicting service rather than editing
+persisted facts.
 
 Startup creates an application-owned default Workspace and its OWNER grant
 through the existing idempotent Workspace API. To use an existing local project,
@@ -219,7 +316,7 @@ Local session history continues to use ordinary Qwen storage. It is separate
 from the Managed data directory and is not included in a Managed-only backup.
 
 Preserve the complete data directory together, including `state.json`,
-`database/`, `runtime/`, `worker-home/`, and `workspaces/`. Settle or cancel
+`database/` (H2 mode), `runtime/`, `worker-home/`, and `workspaces/`. Settle or cancel
 active work, close its Sessions, then stop the application before making a
 filesystem backup. Durable original workers can outlive a control-plane exit;
 confirm all Workspace writers have stopped. An unknown execution needs the
@@ -228,6 +325,97 @@ Credentials, database, worker history and Workspace identity belong to the same
 installation. Restoring only a subset
 can close recovery admission. Startup does not recreate a missing marker or
 replace corrupt credentials. Service diagnostics are in `logs/`.
+
+## Use an external or local MySQL database (optional)
+
+By default `qwen serve --managed` stores control-plane state in the embedded H2
+file database under `<dataDir>/database/managed.mv.db`. To use an existing local,
+Docker, LAN, or cloud MySQL 8+ instance instead, prepare a dedicated empty
+application database and user first:
+
+```sql
+CREATE DATABASE qwen_managed_agent
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_0900_ai_ci;
+CREATE USER 'qwen_managed'@'%' IDENTIFIED BY 'replace-with-strong-password';
+GRANT ALL PRIVILEGES ON qwen_managed_agent.* TO 'qwen_managed'@'%';
+GRANT SELECT ON performance_schema.user_variables_by_thread TO 'qwen_managed'@'%';
+FLUSH PRIVILEGES;
+```
+
+Then start `qwen serve --managed` with a **dedicated `--managed-data-dir`** (do
+not reuse a data directory previously initialized for H2 or a different MySQL
+catalog). Both loopback and remote `jdbc:mysql://` / `jdbc:mysql+srv://` URLs
+are supported; the Java control plane still binds only to `127.0.0.1` with
+signed authentication and local-process workers, and automatically configures
+`STRICT_TRANS_TABLES`, `READ COMMITTED`, bounded timeouts, and Connector/J
+statement caching.
+
+### Configuration sources and precedence
+
+Precedence is **CLI flags > dedicated environment variables > `~/.qwen/settings.json` (`managed.database`) > embedded H2**.
+Ambient `SPRING_DATASOURCE_*` environment variables on the host continue to be
+scrubbed so unrelated Spring projects never redirect Managed local storage.
+
+1. **CLI flags + environment variable (recommended for one-off or scripted runs)**:
+
+   ```sh
+   QWEN_MANAGED_LOCAL_DB_PASSWORD='replace-with-strong-password' \
+   qwen serve --managed \
+     --managed-data-dir ~/.qwen/managed-local-mysql \
+     --managed-db-url 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false&allowPublicKeyRetrieval=true' \
+     --managed-db-username qwen_managed \
+     --open
+   ```
+
+   Or load the password from an owner-only (`chmod 600`) file with
+   `--managed-db-password-file /path/to/mysql.pw` (or
+   `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE`). `--managed-db-password` is also
+   supported, but emits a stderr warning because CLI arguments are visible in
+   process listings.
+
+2. **Dedicated environment variables**:
+   - `QWEN_MANAGED_LOCAL_DB_URL`
+   - `QWEN_MANAGED_LOCAL_DB_USERNAME`
+   - `QWEN_MANAGED_LOCAL_DB_PASSWORD` (mutually exclusive with `*_FILE`)
+   - `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE`
+
+3. **Operator settings (`~/.qwen/settings.json`)**:
+
+   ```json
+   {
+     "managed": {
+       "database": {
+         "url": "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent",
+         "username": "qwen_managed",
+         "passwordEnv": "MY_MYSQL_PASSWORD"
+       }
+     }
+   }
+   ```
+
+   `managed.database` supports `url`, `username`, and one mutually exclusive
+   password source (`passwordEnv`, `passwordFile`, or `password`). Like
+   `managed.javaHome`, `managed.database` is restricted to User/System scopes
+   and ignored when set in a repository's `.qwen/settings.json`.
+
+### Guardrails and backups in MySQL mode
+
+- **Credentials must not be embedded in the JDBC URL**: `userinfo@host` and
+  `user=`/`password=` query parameters are rejected; pass credentials via the
+  dedicated username/password options instead.
+- **No H2/MySQL mixing in one data directory**: `storage-meta.json` records the
+  bound database engine and sanitized target (`mysql://host:port/database`).
+  Attempting to reopen an H2 directory in MySQL mode, reopen a MySQL directory
+  in H2 mode, or switch MySQL catalogs in the same `--managed-data-dir` fails
+  closed so workspaces, `state.json`, and durable workers stay consistent.
+- **Backups and schema upgrades**: Flyway automatically initializes an empty
+  catalog and applies incremental schema upgrades on startup (downgrades are
+  unsupported). Automatic H2 file snapshots are skipped in MySQL mode; back up
+  the MySQL catalog with `mysqldump` alongside the Managed data directory.
+- **No automatic H2 → MySQL migration**: Existing H2 data stays untouched in
+  its own data directory; MySQL starts against its own catalog and data
+  directory.
 
 macOS supports native workers and same-boot durable adoption. Trusted whole-host
 reboot recovery remains disabled in the local launcher. Unknown tool outcomes
@@ -249,7 +437,7 @@ mvn -f packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true install
 mvn -f packages/managed-agent-server/pom.xml verify
 npm run package:managed-runtime -- \
   --target darwin-arm64 \
-  --server-jar packages/managed-agent-server/server/target/qwen-managed-agent-server-0.1.0-alpha-exec.jar \
+  --server-jar packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-0.1.0-alpha-exec.jar \
   --jre-home /verified/java-21-home \
   --out-dir /output/managed-runtime
 ```
@@ -267,7 +455,7 @@ instead of `--jre-home`:
 ```sh
 npm run package:managed-runtime -- \
   --target darwin-arm64 \
-  --server-jar packages/managed-agent-server/server/target/qwen-managed-agent-server-0.1.0-alpha-exec.jar \
+  --server-jar packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-0.1.0-alpha-exec.jar \
   --without-jre \
   --out-dir /output/managed-runtime
 ```
@@ -279,7 +467,7 @@ The lightweight builder needs no Java input. For an optional complete distributi
 npm run package:standalone -- \
   --target darwin-arm64 \
   --node-archive /verified/node-v22-darwin-arm64.tar.gz \
-  --managed-server-jar packages/managed-agent-server/server/target/qwen-managed-agent-server-0.1.0-alpha-exec.jar \
+  --managed-server-jar packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-0.1.0-alpha-exec.jar \
   --managed-jre-home /verified/java-21-home \
   --out-dir /output/managed-local
 ```
@@ -337,7 +525,8 @@ dependencies. Runtime assets must exist for the exact CLI release before the
 first-use download succeeds. This PR's local validation does not publish those
 assets or bypass the production release environment.
 
-See the bilingual [design](../design/2026-10-20-managed-local-serve.md) for
-ownership boundaries and validation criteria, and the
+See the bilingual [design](../design/2026-10-20-managed-local-serve.md) and the
+[pure Managed local mode design](../design/2026-12-18-managed-local-managed-only.md)
+for ownership boundaries and validation criteria, and the
 [Java server reference](../../packages/managed-agent-server/README.md) for
 operator-oriented MySQL deployments.

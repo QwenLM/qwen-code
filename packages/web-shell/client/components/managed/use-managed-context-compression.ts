@@ -14,6 +14,7 @@ interface CompressionIntent {
   expectedCompactionRevision?: number;
   idempotencyKey?: string;
   operationId?: string;
+  startedAt?: number;
 }
 
 function readIntent(
@@ -309,6 +310,7 @@ export function useManagedContextCompression(
       sessionId: current.sessionId,
       expectedCompactionRevision: current.compactionRevision ?? 0,
       idempotencyKey: managedRequestId(),
+      startedAt: Date.now(),
     };
     if (!persist(key, intent)) {
       setState((value) => ({ ...value, errorCode: 'storage_unavailable' }));
@@ -336,11 +338,19 @@ export function useManagedContextCompression(
   const blocked = Boolean(
     visible.pending || (remote && remote !== settledOperation.current),
   );
+  const startedAt =
+    blocked &&
+    typeof visible.pending?.startedAt === 'number' &&
+    Number.isFinite(visible.pending.startedAt)
+      ? visible.pending.startedAt
+      : undefined;
   const controls: ManagedContextCompressionControls | undefined =
     supported || blocked
       ? {
           canCompress: supported && available && !blocked && !visible.busy,
+          canCancel: false,
           compressing: blocked,
+          startedAt,
           result: visible.result,
           compress,
         }

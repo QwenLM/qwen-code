@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceRecord;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceState;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcExternalWorkspaceOwnership;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry.RegisteredExternalStorage;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -45,11 +46,13 @@ import java.util.stream.IntStream;
 public class JdbcManagedWorkspaceRegistry
         implements ManagedWorkspaceRegistry {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int WORKSPACE_LOOKUP_BATCH = 100;
     private final JdbcTemplate jdbc;
     private SshSettings ssh;
     private BooleanSupplier externalFilesActivation = () -> false;
     private BooleanSupplier externalShellActivation = () -> false;
     private BooleanSupplier externalExecutionActivation = () -> false;
+    private BooleanSupplier externalPackageChildrenActivation = () -> false;
     private ExternalStorageRegistrationStore externalRegistrations;
     private ManagedAgentSettings properties;
 
@@ -63,10 +66,17 @@ public class JdbcManagedWorkspaceRegistry
         this.externalExecutionActivation = () -> {
             var harness = harnesses.getIfAvailable();
             var warmer = warmers.getIfAvailable();
-            String profile = com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.SHELL;
+            String profile = WorkspaceToolProfiles.SHELL;
             return settings.isExternalWorkspaceExecutionConfigured() && harness != null && warmer != null
                     && harness.supportsLifecycle(profile) && harness.supportsSessionExtensions()
                     && warmer.supportsWorkspaceClose(profile);
+        };
+        this.externalPackageChildrenActivation = () -> {
+            if (!settings.admitsExternalPackageChildAgents() || !externalExtensionsAvailable()) {
+                return false;
+            }
+            var harness = harnesses.getIfAvailable();
+            return harness != null && harness.supportsExternalPackageChildAgents();
         };
         this.externalFilesActivation = () -> {
             if (!settings.isExternalWorkspaceFilesConfigured()) {
@@ -87,7 +97,7 @@ public class JdbcManagedWorkspaceRegistry
             }
             var harness = harnesses.getIfAvailable();
             var warmer = warmers.getIfAvailable();
-            String profile = com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.EXTERNAL_SHELL;
+            String profile = WorkspaceToolProfiles.EXTERNAL_SHELL;
             return harness != null && warmer != null && harness.supportsLifecycle(profile)
                     && warmer.supportsWorkspaceClose(profile);
         };
@@ -106,7 +116,107 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     public boolean externalExtensionsAllowed(ContextBinding binding) {
-        return externalExtensionsAvailable() && externalBindingCurrent(binding, false);
+        return externalExtensionsAvailable() && externalBindingCurrent(binding, WorkspaceToolProfiles.SHELL);
+    }
+
+    public boolean externalPackageChildrenAllowed(ContextBinding binding) {
+        return externalPackageChildrenActivation.getAsBoolean() && isExternalPackageWorkspace(binding);
+    }
+
+    @Override
+    public Map<ContextBinding, Boolean> externalPackageChildrenAllowed(
+            Collection<ContextBinding> bindings) {
+        if (bindings.isEmpty()) {
+            return Map.of();
+        }
+        Map<ContextBinding, Boolean> allowed = new HashMap<>(bindings.size() * 2);
+        boolean active = externalPackageChildrenActivation.getAsBoolean()
+                && properties != null && externalRegistrations != null;
+        Map<String, List<ContextBinding>> byTenant = new HashMap<>();
+        for (ContextBinding binding : bindings) {
+            if (binding == null) {
+                continue;
+            }
+            allowed.put(binding, false);
+            if (active && WorkspaceExecutionProfile.CONTEXT_CONFIG_REF
+                    .equals(binding.getContextConfigRef())) {
+                byTenant.computeIfAbsent(binding.getTenantId(), ignored -> new ArrayList<>())
+                        .add(binding);
+            }
+        }
+        if (byTenant.isEmpty()) {
+            return allowed;
+        }
+        record WorkspaceScope(String workspaceId, long workspaceGeneration, String storageId) {
+        }
+        for (Map.Entry<String, List<ContextBinding>> tenantEntry : byTenant.entrySet()) {
+            String tenantId = tenantEntry.getKey();
+            List<ContextBinding> tenantBindings = tenantEntry.getValue();
+            Map<WorkspaceScope, ContextBinding> scopes = new HashMap<>();
+            for (ContextBinding binding : tenantBindings) {
+                scopes.putIfAbsent(new WorkspaceScope(binding.getWorkspaceId(),
+                        binding.getWorkspaceGeneration(), binding.getStorageId()), binding);
+            }
+            List<WorkspaceScope> pending = new ArrayList<>(scopes.keySet());
+            Map<WorkspaceScope, Integer> rowCounts = new HashMap<>();
+            Map<WorkspaceScope, Boolean> rowValid = new HashMap<>();
+            for (int from = 0; from < pending.size(); from += WORKSPACE_LOOKUP_BATCH) {
+                List<WorkspaceScope> batch = pending.subList(from,
+                        Math.min(pending.size(), from + WORKSPACE_LOOKUP_BATCH));
+                List<Object> arguments = new ArrayList<>(batch.size() * 3 + 1);
+                arguments.add(tenantId);
+                for (WorkspaceScope scope : batch) {
+                    arguments.add(scope.workspaceId());
+                    arguments.add(scope.workspaceGeneration());
+                    arguments.add(scope.storageId());
+                }
+                jdbc.query("SELECT workspace_id, workspace_generation, storage_id, config_ref, policy_ref"
+                                + " FROM ma_workspace WHERE tenant_id = ? AND workspace_kind = 'ROOT'"
+                                + " AND state = 'ACTIVE' AND ("
+                                + String.join(" OR ", Collections.nCopies(batch.size(),
+                                        "(workspace_id = ? AND workspace_generation = ? AND storage_id = ?)"))
+                                + ")",
+                        row -> {
+                            WorkspaceScope scope = new WorkspaceScope(row.getString("workspace_id"),
+                                    row.getLong("workspace_generation"), row.getString("storage_id"));
+                            rowCounts.merge(scope, 1, Integer::sum);
+                            rowValid.merge(scope,
+                                    WorkspaceExecutionProfile.CONFIG_REF.equals(row.getString("config_ref"))
+                                            && WorkspaceExecutionProfile.POLICY_REF.equals(
+                                                    row.getString("policy_ref")),
+                                    Boolean::logicalAnd);
+                        }, arguments.toArray());
+            }
+            Set<String> storageIds = new HashSet<>();
+            for (WorkspaceScope scope : scopes.keySet()) {
+                if (rowCounts.getOrDefault(scope, 0) == 1
+                        && Boolean.TRUE.equals(rowValid.get(scope))) {
+                    storageIds.add(scope.storageId());
+                }
+            }
+            if (storageIds.isEmpty()) {
+                continue;
+            }
+            Map<String, RegisteredExternalStorage> registrations =
+                    externalRegistrations.findAll(tenantId, storageIds);
+            for (ContextBinding binding : tenantBindings) {
+                WorkspaceScope scope = new WorkspaceScope(binding.getWorkspaceId(),
+                        binding.getWorkspaceGeneration(), binding.getStorageId());
+                if (rowCounts.getOrDefault(scope, 0) != 1
+                        || !Boolean.TRUE.equals(rowValid.get(scope))) {
+                    continue;
+                }
+                if (registrationCurrent(binding, registrations.get(binding.getStorageId()),
+                        WorkspaceToolProfiles.SHELL, true)) {
+                    allowed.put(binding, true);
+                }
+            }
+        }
+        return allowed;
+    }
+
+    public boolean isExternalPackageWorkspace(ContextBinding binding) {
+        return externalBindingCurrent(binding, WorkspaceToolProfiles.SHELL, true);
     }
 
     public boolean isExternal(ContextBinding binding) {
@@ -114,27 +224,35 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     public boolean externalFilesAllowed(ContextBinding binding) {
-        return externalFilesAvailable() && externalBindingCurrent(binding, false);
+        return externalFilesAvailable() && externalBindingCurrent(binding, WorkspaceToolProfiles.EXTERNAL_FILES);
     }
 
     public boolean externalShellAllowed(ContextBinding binding) {
-        return externalShellAvailable() && externalBindingCurrent(binding, true);
+        return externalShellAvailable() && externalBindingCurrent(binding, WorkspaceToolProfiles.EXTERNAL_SHELL);
     }
 
     /**
-     * Execution eligibility for a registered external binding. The binding
-     * carries no tool profile, so this admits either negotiated profile and
-     * the Session-level admission decides which one this Session may use.
-     * Shell still requires its own flag and negotiation.
+     * A binding carries no tool profile. Workspace resolution accepts any
+     * negotiated profile, and Session admission checks the chosen profile.
      */
     public boolean externalExecutionAllowed(ContextBinding binding) {
         return externalFilesAllowed(binding) || externalShellAllowed(binding)
                 || externalExtensionsAllowed(binding);
     }
 
-    private boolean externalBindingCurrent(ContextBinding binding, boolean requireDurableStorage) {
+    public boolean externalWarmAllowed(ContextBinding binding) {
+        if (properties != null && properties.isExternalWorkspaceExecutionConfigured()) {
+            return externalExtensionsAllowed(binding);
+        }
+        return externalFilesAllowed(binding);
+    }
+
+    private boolean externalBindingCurrent(ContextBinding binding, String profile) {
+        return externalBindingCurrent(binding, profile, false);
+    }
+
+    private boolean externalBindingCurrent(ContextBinding binding, String profile, boolean requireSharedExternal) {
         if (binding == null || properties == null || externalRegistrations == null
-                || !".".equals(binding.getCwdRelative())
                 || !WorkspaceExecutionProfile.CONTEXT_CONFIG_REF.equals(binding.getContextConfigRef())) {
             return false;
         }
@@ -147,9 +265,19 @@ public class JdbcManagedWorkspaceRegistry
             return false;
         }
         var registered = externalRegistrations.find(binding.getTenantId(), binding.getStorageId()).orElse(null);
+        return registrationCurrent(binding, registered, profile, requireSharedExternal);
+    }
+
+    private boolean registrationCurrent(ContextBinding binding, RegisteredExternalStorage registered,
+            String profile, boolean requireSharedExternal) {
         return registered != null && binding.getWorkspaceId().equals(registered.tenantWorkspaceId())
-                && (!requireDurableStorage || !registered.ephemeral())
-                && properties.getRuntimeBroker().getExternalProviderId().equals(registered.providerId());
+                && (!requireSharedExternal || !registered.ephemeral() && "workspace".equals(registered.isolationClass()))
+                && (!WorkspaceToolProfiles.isExternalShell(profile) || !registered.ephemeral())
+                && properties.getRuntimeBroker().getExternalProviderId().equals(registered.providerId())
+                && ("workspace".equals(registered.isolationClass())
+                        ? WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)
+                                || WorkspaceToolProfiles.isPublicShell(profile)
+                        : ".".equals(binding.getCwdRelative()));
     }
 
     @Autowired(required = false)
@@ -411,8 +539,10 @@ public class JdbcManagedWorkspaceRegistry
         if (external.isEmpty()) {
             return result;
         }
-        boolean admitsEphemeral = externalFilesAvailable() || externalExtensionsAvailable();
-        if (!admitsEphemeral && !externalShellAvailable()) {
+        boolean files = externalFilesAvailable();
+        boolean shell = externalShellAvailable();
+        boolean extensions = externalExtensionsAvailable();
+        if (!files && !shell && !extensions) {
             return result;
         }
         Map<String, ExternalStorageRegistrationStore.RegistrationState> states =
@@ -421,12 +551,17 @@ public class JdbcManagedWorkspaceRegistry
         for (int index : external) {
             WorkspaceRow row = rows.get(index);
             var state = states.get(row.storageId());
-            result[index] = (admitsEphemeral || "EXTERNAL".equals(row.storageKind()))
-                    && "ACTIVE".equals(row.state())
+            result[index] = "ACTIVE".equals(row.state())
                     && "ROOT".equals(row.workspaceKind())
                     && WorkspaceExecutionProfile.CONTEXT_CONFIG_REF
                             .equals(descriptorRef(row.configRef(), row.policyRef()))
                     && state != null && state.current()
+                    // managedExternal() already restricted rows to EXTERNAL/EPHEMERAL;
+                    // extensions (like files) support both session and workspace isolation,
+                    // while external foreground-Shell stays session-isolated EXTERNAL only.
+                    && (files || extensions
+                            || !"workspace".equals(state.isolationClass())
+                                    && shell && "EXTERNAL".equals(row.storageKind()))
                     && row.workspaceId().equals(state.tenantWorkspaceId())
                     && properties.getRuntimeBroker().getExternalProviderId().equals(state.providerId());
         }
@@ -565,9 +700,7 @@ public class JdbcManagedWorkspaceRegistry
                 || !"ROOT".equals(records.getFirst().kind()))) {
             throw new ManagedAgentException(404, "workspace_not_found", "Workspace not found.");
         }
-        if (isExternal(binding)
-                && (!ExternalWorkspaceSessionPolicies.externalExecutionAllowedOrRefuse(this, binding)
-                        || !".".equals(binding.getCwdRelative()))) {
+        if (isExternal(binding) && !ExternalWorkspaceSessionPolicies.externalExecutionAllowedOrRefuse(this, binding)) {
             throw new ManagedAgentException(HttpStatus.CONFLICT.value(), "workspace_unavailable", "External Workspace execution is unavailable.");
         }
         return new ResolvedBinding(binding, record.getConfigRef(),

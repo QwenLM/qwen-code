@@ -49,6 +49,7 @@ export function bootstrapRemoteOAuthRuntime(
           config: resolved,
           runtimeDir: path.dirname(input.daemonLogBaseDir),
           daemonLog: input.daemonLog,
+          env: input.env,
         });
       }
     }

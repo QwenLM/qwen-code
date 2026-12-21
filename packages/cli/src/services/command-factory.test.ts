@@ -6,7 +6,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { createMockCommandContext } from '../test-utils/mockCommandContext.js';
 import { setLanguageAsync } from '../i18n/index.js';
 import { createSlashCommandFromDefinition } from './command-factory.js';
@@ -17,23 +17,18 @@ const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const { checkArgumentSafety, escapeShellArg, getShellConfiguration } =
-    await import('@qwen-code/qwen-code-core/utils/shell-utils.js');
-  return {
-    ...(await import('@qwen-code/qwen-code-core/config/approval-mode.js')),
-    checkArgumentSafety,
-    escapeShellArg,
-    getShellConfiguration,
-    ...(await import('@qwen-code/qwen-code-core/utils/debugLogger.js')),
-    ...(await import('@qwen-code/qwen-code-core/utils/partUtils.js')),
-    ...(await import(
-      '@qwen-code/qwen-code-core/services/shellExecutionService.js'
-    )),
-    readPathFromWorkspace: mocks.read,
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/shell-utils.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/shell-utils.js')
+    >()),
     checkCommandPermissions: mocks.permissions,
-  };
-});
+  }),
+);
+vi.mock('@qwen-code/qwen-code-core/utils/pathReader.js', () => ({
+  readPathFromWorkspace: mocks.read,
+}));
 vi.mock('@qwen-code/qwen-code-core/sandbox/runtime-shell.js', () => ({
   executeRuntimeShell: mocks.execute,
 }));

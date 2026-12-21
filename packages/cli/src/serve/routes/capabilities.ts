@@ -9,6 +9,7 @@ import { lstatSync } from 'node:fs';
 import { constants as zlibConstants, gzipSync } from 'node:zlib';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { Application } from 'express';
+import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   getServeProtocolVersions,
@@ -55,7 +56,9 @@ interface RegisterCapabilitiesRoutesDeps {
   sessionRestoreTimeoutMs: number;
   languageCodes: string[];
   daemonEnv: Readonly<NodeJS.ProcessEnv>;
-  agentCollaborationEnabledFor?: (workspaceCwd: string) => boolean;
+  agentCollaborationEnabledFor?: ((workspaceCwd: string) => boolean) & {
+    forPass?: () => (workspaceCwd: string) => boolean;
+  };
   hostedHarness?: HostedHarnessCapabilities;
 }
 
@@ -124,6 +127,11 @@ export function registerCapabilitiesRoutes(
     );
     const permissionPolicy =
       activePrimary?.bridge.permissionPolicy ?? deps.permissionPolicy;
+    const agentCollaborationEnabledFor =
+      agentCollaborationFeature && deps.agentCollaborationEnabledFor
+        ? (deps.agentCollaborationEnabledFor.forPass?.() ??
+          deps.agentCollaborationEnabledFor)
+        : undefined;
     const workspaceSnapshots = entries.map((entry) => {
       const activeRuntime =
         entry.state === 'active' ? entry.current?.runtime : undefined;
@@ -135,7 +143,7 @@ export function registerCapabilitiesRoutes(
         workspaceGeneration: activeRuntime?.generationGuard?.id,
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
-            deps.agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
+            agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
           : undefined,
         workflowsEnabled: workflowsEnabledForRuntime(
           activeRuntime,
@@ -148,6 +156,7 @@ export function registerCapabilitiesRoutes(
       };
     });
 
+    const shell = getShellConfiguration().shell;
     let firstTaskAvailable = false;
     if (
       checkFirstTask &&
@@ -174,6 +183,7 @@ export function registerCapabilitiesRoutes(
       deps.workspaceRegistry.revision ?? null,
       features,
       permissionPolicy ?? null,
+      shell,
       workspaceSnapshots.map((snapshot) => [
         snapshot.entry.workspaceId,
         snapshot.entry.workspaceCwd,
@@ -199,6 +209,7 @@ export function registerCapabilitiesRoutes(
         ...(deps.qwenCodeVersion
           ? { qwenCodeVersion: deps.qwenCodeVersion }
           : {}),
+        shell,
         mode: deps.mode,
         features,
         sessionLiveStatePollIntervalMs,

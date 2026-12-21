@@ -9,12 +9,18 @@ export type PrWatchAuditPhase =
   | 'queued'
   | 'open_ended'
   | 'adversarial'
+  | 'real_verification'
   | 'findings_dispatched'
   | 'clean'
   | 'needs_human'
   | 'error';
 
 export interface AutofixFleetAuditEntry {
+  strict?: boolean;
+  realEnv?: {
+    status: 'passed' | 'failed' | 'blocked' | 'not_applicable' | 'inconclusive';
+    evidence: string;
+  };
   prKey: string;
   prNumber?: number;
   prUrl?: string;

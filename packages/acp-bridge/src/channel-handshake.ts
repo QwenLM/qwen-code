@@ -21,6 +21,7 @@ import {
   CHANNEL_STARTUP_PROFILE_META_KEY,
   CHANNEL_STARTUP_PROFILE_VERSION,
   clampActiveWorkIntervalMs,
+  MODEL_ROUTE_HEALTH_META_KEY,
   type ActiveWorkHoldCategory,
 } from './bridgeTypes.js';
 import {
@@ -69,6 +70,7 @@ export function createChannelInitializeRequest(
       [CHANNEL_LIVENESS_META_KEY]: {
         v: CHANNEL_LIVENESS_VERSION,
       },
+      [MODEL_ROUTE_HEALTH_META_KEY]: 1,
       [PRIVATE_PARENT_CAPABILITY_META_KEY]: privateParentCapability,
     },
     clientCapabilities: {

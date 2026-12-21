@@ -25,20 +25,15 @@ import {
   canonicalPrKey,
   type AutofixCentralDriver,
 } from './autofix-central-driver.js';
-import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
-import {
-  prWatchFilePath,
-  readPrWatchState,
-  type PrWatchAuditState,
-  type PrWatchIdentity,
-  type PrWatchState,
+import type {
+  PrWatchAuditState,
+  PrWatchIdentity,
+  PrWatchState,
 } from './pr-watch-store.js';
 
 export interface AutofixFleetAuditBridgeDeps {
   workspaceRegistry: WorkspaceRegistry;
   getCentralDriver: () => AutofixCentralDriver | undefined;
-  getWatchDir?: () => string | undefined;
-  getLocks?: () => PathMutexRegistry | undefined;
 }
 
 const HOST_REPO_PR_RE = /^([^/#\s]+)\/([^/#\s]+\/[^#\s]+)#([1-9]\d*)$/;
@@ -264,10 +259,15 @@ export function buildFleetAuditSnapshotFromDriver(
       ...(state.targetHeadSha ? { targetHeadSha: state.targetHeadSha } : {}),
       ...(state.auditedHeadSha ? { auditedHeadSha: state.auditedHeadSha } : {}),
       openEndedCleanRounds: state.openEndedCleanRounds,
-      requiredCleanRounds: snap.requiredCleanRounds,
+      ...(state.strict ? { strict: true } : {}),
+      ...(state.realEnv ? { realEnv: { ...state.realEnv } } : {}),
+      requiredCleanRounds: state.strict
+        ? Math.max(2, snap.requiredCleanRounds)
+        : snap.requiredCleanRounds,
       totalRounds: state.totalRounds,
       maxAuditRounds: snap.maxAuditRounds,
-      adversarialPassed: state.phase === 'clean',
+      adversarialPassed:
+        state.phase === 'clean' || state.phase === 'real_verification',
       ...(meta?.auditSessionId ? { auditSessionId: meta.auditSessionId } : {}),
       ...(state.lastModelServiceId
         ? { modelServiceId: state.lastModelServiceId }
@@ -284,38 +284,32 @@ export function buildFleetAuditSnapshotFromDriver(
     }
   }
 
-  return { auditing, auditStates };
+  return {
+    auditing,
+    auditStates,
+    ...(driver.isEnabled() ? { strictSupported: true } : {}),
+  };
 }
 
-async function loadWatchStateForManualAudit(
+function loadWatchStateForManualAudit(
   driver: AutofixCentralDriver,
   prKey: string,
-  identity: PrWatchIdentity,
-  watchDir: string | undefined,
-  locks: PathMutexRegistry | undefined,
-): Promise<{
+): {
   state: PrWatchState;
   workspaceCwd?: string;
   worktreePath?: string;
-} | null> {
+  strict?: boolean;
+} | null {
   const cached = driver.getObservedPrWatch(prKey);
-  if (cached) {
-    return {
-      state: cached.state,
-      workspaceCwd: cached.recipient.workspaceCwd,
-      ...(cached.recipient.worktreePath
-        ? { worktreePath: cached.recipient.worktreePath }
-        : {}),
-    };
-  }
-  if (!watchDir) return null;
-  const read = locks
-    ? await locks.runExclusive(prWatchFilePath(watchDir, identity), () =>
-        readPrWatchState(watchDir, identity),
-      )
-    : await readPrWatchState(watchDir, identity);
-  if (read.kind !== 'state') return null;
-  return { state: read.state };
+  if (!cached) return null;
+  return {
+    state: cached.state,
+    workspaceCwd: cached.recipient.workspaceCwd,
+    ...(cached.recipient.worktreePath
+      ? { worktreePath: cached.recipient.worktreePath }
+      : {}),
+    ...(cached.strict ? { strict: true } : {}),
+  };
 }
 
 /**
@@ -353,13 +347,39 @@ export function createAutofixFleetAuditRouteDeps(
         };
       }
 
-      const loaded = await loadWatchStateForManualAudit(
-        driver,
-        parsed.prKey,
-        parsed.identity,
-        deps.getWatchDir?.(),
-        deps.getLocks?.(),
-      );
+      const observed = driver.getObservedPrWatch(parsed.prKey);
+      if (
+        observed &&
+        observed.recipient.sessionId !== input.sessionId &&
+        isSameWorkspaceCwd(observed.recipient.workspaceCwd, input.workspaceCwd)
+      ) {
+        const snapshot = driver.getAuditSnapshot();
+        const metadata = snapshot.metadata[parsed.prKey];
+        if (
+          metadata?.sessionId === observed.recipient.sessionId &&
+          (snapshot.activePrKeys.includes(parsed.prKey) ||
+            snapshot.queuedPrKeys.includes(parsed.prKey))
+        ) {
+          return {
+            ok: true,
+            response: {
+              ok: true,
+              status: 'already_running',
+              ...(metadata.auditSessionId
+                ? { auditSessionId: metadata.auditSessionId }
+                : {}),
+              prKey: parsed.prKey,
+            },
+          };
+        }
+        return {
+          ok: false,
+          code: 'watch_not_found',
+          error: `No active PR watch found for ${parsed.prKey}`,
+        };
+      }
+
+      const loaded = loadWatchStateForManualAudit(driver, parsed.prKey);
       if (!loaded) {
         return {
           ok: false,
@@ -400,6 +420,9 @@ export function createAutofixFleetAuditRouteDeps(
         prKey: parsed.prKey,
         identity: loaded.state.pr,
         headSha,
+        ...(loaded.state.audit?.strict === true || loaded.strict === true
+          ? { strict: true }
+          : {}),
         recipient: {
           sessionId: input.sessionId,
           workspaceCwd: input.workspaceCwd,

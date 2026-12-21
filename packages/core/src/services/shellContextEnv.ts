@@ -32,7 +32,10 @@ import {
   statSync,
 } from 'node:fs';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
-import { promptIdContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  toolCallIdContext,
+} from '../utils/promptIdContext.js';
 import {
   sessionIdContext,
   getSessionProjectDir,
@@ -229,6 +232,16 @@ export function getShellContextEnvVars(): Record<string, string> {
 
   const promptId = promptIdContext.getStore();
   env['QWEN_CODE_PROMPT_ID'] = promptId ?? '';
+
+  // Omit when no tool call is active and nothing stale sits in process.env;
+  // blank when absent but inherited so `{ ...process.env, ...env }` cannot leak
+  // a parent tool call ID into nested subprocesses.
+  const toolCallId = toolCallIdContext.getStore();
+  if (toolCallId) {
+    env['QWEN_CODE_TOOL_CALL_ID'] = toolCallId;
+  } else if (process.env['QWEN_CODE_TOOL_CALL_ID']) {
+    env['QWEN_CODE_TOOL_CALL_ID'] = '';
+  }
 
   if (isShellTracePropagationEnabled()) {
     const ctx = getTraceContext();

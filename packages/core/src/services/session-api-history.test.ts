@@ -44,7 +44,10 @@ import {
   RETAINED_COMPACTION_TAIL_REMINDER,
 } from '../core/environmentContext.js';
 import { isApiHistoryDeliveredNotificationTurn } from '../utils/api-history-metadata.js';
-import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../memory/request-context.js';
+import {
+  AUTO_MEMORY_SNAPSHOT_METADATA,
+  getAutoMemorySnapshot,
+} from '../memory/request-context.js';
 import {
   isTypedPrompt,
   markTypedPrompt,
@@ -145,7 +148,7 @@ describe('compressed recovery boundaries', () => {
         getSessionId: () => 'session',
         getProjectRoot: () => dir,
         getCliVersion: () => 'test',
-        storage: { getProjectDir: () => dir },
+        storage: { getProjectDir: () => dir, getRuntimeBaseDir: () => dir },
         getClearContextOnIdle: () => ({ toolResultsNumToKeep: 1 }),
         getToolRegistry: () => undefined,
         getUsageStatisticsEnabled: () => false,
@@ -991,6 +994,43 @@ describe('trailingSystemNotifications provenance signal', () => {
       },
     };
   }
+
+  it('resumes catalog updates once and discards an orphan after deleting its baseline', () => {
+    const initial =
+      '## /project/MEMORY.md\n\n' +
+      Array.from({ length: 30 }, (_, i) => `- [Entry ${i}](${i}.md)`).join(
+        '\n',
+      );
+    const current = initial.replace('Entry 0', 'Updated');
+    const base = getAutoMemorySnapshot([], initial)!;
+    const update = getAutoMemorySnapshot(
+      [{ role: 'user', parts: [base] }],
+      current,
+    )!;
+    expect(update.text).toContain('update v1');
+    const messages = [
+      userRecord('question'),
+      snapshotRecord(base.text!),
+      modelRecord('answer'),
+      userRecord('next'),
+      snapshotRecord(update.text!),
+      snapshotRecord(update.text!),
+    ];
+    const { apiHistory } = buildSessionHistoryFromConversation({ messages });
+    expect(
+      apiHistory.at(-1)?.parts?.filter((p) => p.text === update.text),
+    ).toHaveLength(1);
+    expect(getAutoMemorySnapshot(apiHistory, current)).toBeUndefined();
+    const rewound = buildSessionHistoryFromConversation({
+      messages: messages.slice(3),
+    }).apiHistory;
+    expect(rewound.flatMap((c) => c.parts?.map((p) => p.text))).toEqual([
+      'next',
+    ]);
+    expect(getAutoMemorySnapshot(rewound, current)).toEqual(
+      getAutoMemorySnapshot([], current),
+    );
+  });
 
   it('reports 0 for a real user prompt even when its text is a bare envelope', () => {
     // The whole point of the signal: this record is shape-identical to a cold

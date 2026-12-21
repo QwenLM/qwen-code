@@ -398,6 +398,74 @@ describe('runPrWatchDrainTick', () => {
     };
   }
 
+  it('observes a quiet Strict watch in its owning checkout, never a review session', async () => {
+    await writePrWatchState(dir, identity, pendingState({ pending: [] }));
+    const handlePrWatchState = vi.fn(async () => ({
+      handledPendingKeys: new Set<string>(),
+    }));
+    const strictCheckout = vi.fn(
+      async ({ sessionId }: { sessionId: string }) =>
+        sessionId === 'owner' ? '/ws/checkout' : undefined,
+    );
+    const deps = makeDeps({
+      scanBindings: async () => ({
+        bindings: [
+          summary('review', { role: 'review' }),
+          summary('other'),
+          summary('owner', { role: 'fix' }),
+        ],
+        partial: false,
+      }),
+      strictCheckout,
+      autofixCentralDriver: { isEnabled: () => true, handlePrWatchState },
+    });
+    await runPrWatchDrainTick([runtime()], deps, state);
+    expect(strictCheckout).not.toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'review' }),
+    );
+    expect(handlePrWatchState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        strict: true,
+        pending: [],
+        recipient: expect.objectContaining({
+          sessionId: 'owner',
+          worktreePath: '/ws/checkout',
+        }),
+      }),
+    );
+  });
+
+  it('preserves verified Strict worktree checkout over resolveSessionWorktreePath', async () => {
+    const pending = pendingState();
+    Object.assign(pending.pending![0]!, {
+      type: 'state_change',
+      summary: 'merged',
+    });
+    await writePrWatchState(dir, identity, pending);
+    const handlePrWatchState = vi.fn(async () => ({
+      handledPendingKeys: new Set<string>(),
+    }));
+    const deps = makeDeps({
+      scanBindings: async () => ({
+        bindings: [summary('owner', { role: 'fix' })],
+        partial: false,
+      }),
+      strictCheckout: async () => '/ws/.qwen/tmp/autofix-pr-42',
+      resolveSessionWorktreePath: async () => '/ws',
+      autofixCentralDriver: { isEnabled: () => true, handlePrWatchState },
+    });
+    await runPrWatchDrainTick([runtime()], deps, state);
+    expect(handlePrWatchState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        strict: true,
+        recipient: expect.objectContaining({
+          sessionId: 'owner',
+          worktreePath: '/ws/.qwen/tmp/autofix-pr-42',
+        }),
+      }),
+    );
+  });
+
   it.each([
     [true, 'github.com', true],
     [false, 'github.com', true],

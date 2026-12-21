@@ -7,13 +7,13 @@
 import { useState, useCallback } from 'react';
 import type { WorkflowModeSnapshot } from '@qwen-code/qwen-code-core/core/workflow-mode.js';
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
-import {
-  SessionService,
-  buildSessionRecoveryPlan,
-  type Config,
-  type ResumedSessionData,
-  type SessionListItem,
+import type {
+  Config,
+  ResumedSessionData,
+  SessionListItem,
 } from '@qwen-code/qwen-code-core';
+import { buildSessionRecoveryPlan } from '@qwen-code/qwen-code-core/core/session-recovery.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   buildResumedHistoryItems,
   applyCollapsePolicyAndSummary,

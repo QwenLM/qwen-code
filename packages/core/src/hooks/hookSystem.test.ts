@@ -249,6 +249,31 @@ describe('HookSystem', () => {
       expect(recordCustomTitle).toHaveBeenCalledWith('T', 'manual');
       expect(nextSessionTitle).not.toHaveBeenCalled();
     });
+
+    it('hands out the first message once and keeps it through a later start', async () => {
+      const opening: HookOutput = {
+        hookSpecificOutput: {
+          hookEventName: 'SessionStart',
+          initialUserMessage: 'Check the build',
+        },
+      };
+      await fire('fireSessionStartEvent', [SessionStartSource.Startup, 'm'], {
+        ...aggregated(),
+        allOutputs: [opening],
+      });
+      await fire('fireSessionStartEvent', [SessionStartSource.Compact, 'm'], {
+        ...aggregated(),
+        allOutputs: [],
+      });
+      expect(hookSystem.takeInitialUserMessage()).toBe('Check the build');
+      expect(hookSystem.takeInitialUserMessage()).toBeUndefined();
+
+      await fire('fireSessionStartEvent', [SessionStartSource.Clear, 'm'], {
+        ...aggregated(),
+        allOutputs: [opening],
+      });
+      expect(hookSystem.takeInitialUserMessage()).toBeUndefined();
+    });
   });
 
   describe('FileChanged registration', () => {
