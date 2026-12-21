@@ -239,6 +239,10 @@ export interface GoalStateResponse {
   snapshot: GoalSnapshotV2;
 }
 
+export interface DaemonWorkspaceSessionGoal extends GoalStateResponse {
+  source: 'live' | 'persisted';
+}
+
 export interface DaemonProtocolVersions {
   current: string;
   supported: string[];
