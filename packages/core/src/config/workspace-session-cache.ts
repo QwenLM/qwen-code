@@ -1,0 +1,236 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { ExtensionManager } from '../extension/extensionManager.js';
+import type { ExtensionManagerCacheSnapshot } from '../extension/workspace-extension-cache.js';
+import {
+  getAutoMemoryIndexPath,
+  getAutoMemoryRoot,
+  getUserAutoMemoryIndexPath,
+  type ProjectMemoryOwner,
+} from '../memory/paths.js';
+import {
+  readAutoMemoryIndexWithStats,
+  readUserAutoMemoryIndexWithStats,
+  type AutoMemoryIndexRead,
+  type LegacyProjectMemoryNoticeSlot,
+} from '../memory/store.js';
+import type { SkillWatcherAcquirer } from '../skills/shared-skill-watcher.js';
+
+export interface WorkspaceSessionCacheKeyDimensions {
+  readonly cwd: string;
+  readonly safeMode: boolean;
+  readonly bareMode: boolean;
+  readonly runtimeBaseDir: string;
+  readonly isTrustedFolder: boolean;
+}
+
+export interface WorkspaceAutoMemoryIndexSnapshot {
+  readonly watchedStamps: ReadonlyArray<readonly [string, string]>;
+  readonly read: AutoMemoryIndexRead;
+}
+
+export interface WorkspaceSessionCache {
+  getExtensionSnapshot(
+    dimensions: WorkspaceSessionCacheKeyDimensions,
+  ): ExtensionManagerCacheSnapshot | undefined;
+  setExtensionSnapshot(
+    dimensions: WorkspaceSessionCacheKeyDimensions,
+    snapshot: ExtensionManagerCacheSnapshot,
+  ): void;
+  getAutoMemoryIndexSnapshot?(
+    key: string,
+  ): WorkspaceAutoMemoryIndexSnapshot | undefined;
+  setAutoMemoryIndexSnapshot?(
+    key: string,
+    snapshot: WorkspaceAutoMemoryIndexSnapshot,
+  ): void;
+  acquireSkillWatcher?: SkillWatcherAcquirer;
+}
+
+function statAutoMemoryPath(targetPath: string): string | undefined {
+  try {
+    const st = fs.statSync(targetPath, { bigint: true });
+    if (typeof st.ctimeNs !== 'bigint') {
+      return undefined;
+    }
+    return `${st.isDirectory() ? 'd' : 'f'}:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return 'missing';
+    }
+    return undefined;
+  }
+}
+
+export function collectAutoMemoryPathStamps(
+  targetPaths: readonly string[],
+): Array<[string, string]> | null {
+  const stamps: Array<[string, string]> = [];
+  const seen = new Set<string>();
+  for (const targetPath of targetPaths) {
+    const resolved = path.resolve(targetPath);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    const stamp = statAutoMemoryPath(resolved);
+    if (stamp === undefined) return null;
+    stamps.push([resolved, stamp]);
+  }
+  return stamps;
+}
+
+export function verifyAutoMemoryPathStamps(
+  stamps: ReadonlyArray<readonly [string, string]>,
+): boolean {
+  for (const [targetPath, expected] of stamps) {
+    if (statAutoMemoryPath(targetPath) !== expected) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function initializeExtensionsWithWorkspaceCache(params: {
+  extensionManager: ExtensionManager;
+  workspaceSessionCache: WorkspaceSessionCache | undefined;
+  dimensions: WorkspaceSessionCacheKeyDimensions;
+}): Promise<void> {
+  const { extensionManager, workspaceSessionCache, dimensions } = params;
+  const cachedExtensions =
+    workspaceSessionCache?.getExtensionSnapshot(dimensions);
+  const hydrated =
+    cachedExtensions !== undefined &&
+    extensionManager.hydrateFromCacheSnapshot(cachedExtensions);
+  if (hydrated) {
+    return;
+  }
+  await extensionManager.refreshCache();
+  if (workspaceSessionCache) {
+    const exported = extensionManager.exportCacheSnapshot();
+    if (exported) {
+      workspaceSessionCache.setExtensionSnapshot(dimensions, exported);
+    }
+  }
+}
+
+export interface CachedAutoMemoryIndexReadsResult {
+  readonly projectIndexPath: string;
+  readonly userIndexPath: string;
+  readonly managedAutoMemoryIndexRead: AutoMemoryIndexRead | null;
+  readonly userAutoMemoryIndexRead: AutoMemoryIndexRead | null;
+}
+
+export async function readAutoMemoryIndicesWithWorkspaceCache(params: {
+  projectRoot: string;
+  owner: ProjectMemoryOwner;
+  runtimeBaseDir: string;
+  loadReason: string;
+  legacyNotice: LegacyProjectMemoryNoticeSlot;
+  workspaceSessionCache: WorkspaceSessionCache | undefined;
+  onProjectReadError: (error: unknown) => void;
+}): Promise<CachedAutoMemoryIndexReadsResult> {
+  const {
+    projectRoot,
+    owner,
+    runtimeBaseDir,
+    loadReason,
+    legacyNotice,
+    workspaceSessionCache,
+    onProjectReadError,
+  } = params;
+  const projectIndexPath = getAutoMemoryIndexPath(projectRoot, owner);
+  const projectMemoryRoot = getAutoMemoryRoot(projectRoot, owner);
+  const userIndexPath = getUserAutoMemoryIndexPath();
+  const autoMemoryCache =
+    loadReason === 'session_start' && legacyNotice.warnings.length === 0
+      ? workspaceSessionCache
+      : undefined;
+  const projectMemoryCacheKey = `project|${path.resolve(projectIndexPath)}|${runtimeBaseDir}|${process.env['QWEN_CODE_MEMORY_LOCAL'] ?? ''}`;
+  const userMemoryCacheKey = `user|${path.resolve(userIndexPath)}`;
+
+  const cachedProjectRead = autoMemoryCache?.getAutoMemoryIndexSnapshot?.(
+    projectMemoryCacheKey,
+  );
+  const validProjectRead =
+    cachedProjectRead &&
+    verifyAutoMemoryPathStamps(cachedProjectRead.watchedStamps)
+      ? cachedProjectRead.read
+      : undefined;
+  const cachedUserRead =
+    autoMemoryCache?.getAutoMemoryIndexSnapshot?.(userMemoryCacheKey);
+  const validUserRead =
+    cachedUserRead && verifyAutoMemoryPathStamps(cachedUserRead.watchedStamps)
+      ? cachedUserRead.read
+      : undefined;
+
+  const [managedAutoMemoryIndexRead, userAutoMemoryIndexRead] =
+    await Promise.all([
+      validProjectRead !== undefined
+        ? Promise.resolve(validProjectRead)
+        : readAutoMemoryIndexWithStats(projectRoot, owner, legacyNotice).catch(
+            (error) => {
+              onProjectReadError(error);
+              return null;
+            },
+          ),
+      validUserRead !== undefined
+        ? Promise.resolve(validUserRead)
+        : readUserAutoMemoryIndexWithStats().catch(() => null),
+    ]);
+
+  if (
+    autoMemoryCache?.setAutoMemoryIndexSnapshot &&
+    validProjectRead === undefined &&
+    managedAutoMemoryIndexRead !== null &&
+    legacyNotice.warnings.length === 0
+  ) {
+    const metaPath = path.join(projectMemoryRoot, 'meta.json');
+    const projectStamps = collectAutoMemoryPathStamps([
+      projectIndexPath,
+      projectMemoryRoot,
+      metaPath,
+    ]);
+    const metaStamp = projectStamps?.find(
+      ([p]) => p === path.resolve(metaPath),
+    )?.[1];
+    if (
+      projectStamps &&
+      (process.env['QWEN_CODE_MEMORY_LOCAL'] === '1' ||
+        (metaStamp !== undefined && metaStamp !== 'missing'))
+    ) {
+      autoMemoryCache.setAutoMemoryIndexSnapshot(projectMemoryCacheKey, {
+        watchedStamps: projectStamps,
+        read: managedAutoMemoryIndexRead,
+      });
+    }
+  }
+  if (
+    autoMemoryCache?.setAutoMemoryIndexSnapshot &&
+    validUserRead === undefined &&
+    userAutoMemoryIndexRead !== null
+  ) {
+    const userStamps = collectAutoMemoryPathStamps([
+      userIndexPath,
+      path.dirname(userIndexPath),
+    ]);
+    if (userStamps) {
+      autoMemoryCache.setAutoMemoryIndexSnapshot(userMemoryCacheKey, {
+        watchedStamps: userStamps,
+        read: userAutoMemoryIndexRead,
+      });
+    }
+  }
+
+  return {
+    projectIndexPath,
+    userIndexPath,
+    managedAutoMemoryIndexRead,
+    userAutoMemoryIndexRead,
+  };
+}

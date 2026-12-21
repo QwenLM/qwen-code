@@ -12,6 +12,7 @@ import { watch as watchFs } from 'chokidar';
 import {
   acquireSharedSkillWatcher,
   type SharedSkillWatcherLease,
+  type SkillWatcherAcquirer,
 } from './shared-skill-watcher.js';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { parse as parseYaml } from '../utils/yaml-parser.js';
@@ -122,7 +123,10 @@ export class SkillManager {
   private readonly bundledSkillsDir: string;
   private activationRegistry: SkillActivationRegistry | null = null;
 
-  constructor(private readonly config: Config) {
+  constructor(
+    private readonly config: Config,
+    private readonly acquireWatcher: SkillWatcherAcquirer = acquireSharedSkillWatcher,
+  ) {
     // Anchor the bundled skills directory at the on-disk sibling of
     // `cli.js` (i.e. `dist/bundled/`, populated by `copy_bundle_assets.js`).
     // See `resolveBundleDir` for the rationale behind stripping a trailing
@@ -1218,16 +1222,26 @@ export class SkillManager {
       ) {
         return this.loadSkillsFromDir(dir, level, onDiscoveryError);
       }
-      const key = JSON.stringify([
-        this.config.getWorkingDir(),
-        projectRoot,
-        this.config.getSessionRuntimeBaseDir(),
-        this.config.getCustomSkillDirs(),
-        [...this.config.getDisabledSkillLevels()],
-        this.config.isSafeMode(),
-        level,
-        dir,
-      ]);
+      const key =
+        level === 'project'
+          ? JSON.stringify([
+              this.config.getWorkingDir(),
+              projectRoot,
+              this.config.getSessionRuntimeBaseDir(),
+              this.config.getCustomSkillDirs(),
+              [...this.config.getDisabledSkillLevels()],
+              this.config.isSafeMode(),
+              level,
+              dir,
+            ])
+          : JSON.stringify([
+              this.config.getSessionRuntimeBaseDir(),
+              ...(level === 'user' ? [this.config.getCustomSkillDirs()] : []),
+              [...this.config.getDisabledSkillLevels()],
+              this.config.isSafeMode(),
+              level,
+              dir,
+            ]);
       return discoverWorkspaceSkills(
         key,
         dir,
@@ -1467,7 +1481,7 @@ export class SkillManager {
         continue;
       }
 
-      const lease = acquireSharedSkillWatcher(
+      const lease = this.acquireWatcher(
         watchPath,
         () => {
           this.scheduleRefresh();
@@ -1499,7 +1513,9 @@ export class SkillManager {
         return;
       }
       const generation = this.watchGeneration;
-      void this.refreshCache().then(() => {
+      // Stat-validated reuse keeps unchanged provider/bundled dirs from being
+      // re-parsed across every live session watching the same root.
+      void this.refreshCache({ reuseDiscovery: true }).then(() => {
         if (this.watchStarted && this.watchGeneration === generation) {
           this.updateWatchersFromCache();
         }
@@ -1509,6 +1525,9 @@ export class SkillManager {
 
   private async ensureUserSkillsDir(): Promise<void> {
     const baseDir = path.join(Storage.getGlobalQwenDir(), SKILLS_CONFIG_DIR);
+    if (fsSync.existsSync(baseDir)) {
+      return;
+    }
     try {
       await fs.mkdir(baseDir, { recursive: true });
     } catch (error) {

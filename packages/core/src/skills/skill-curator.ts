@@ -21,8 +21,29 @@ import type { SkillConfig } from './types.js';
 import { SKILL_NAME_PATTERN, validateSkillName } from './types.js';
 
 export const AUTO_SKILL_CURATOR_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+export const AUTO_SKILL_CURATOR_PROCESS_COOLDOWN_MS = 60 * 60 * 1000;
 export const AUTO_SKILL_STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 export const AUTO_SKILL_ARCHIVE_AFTER_MS = 90 * 24 * 60 * 60 * 1000;
+
+const MAX_CURATOR_COOLDOWN_ENTRIES = 256;
+const curatorCooldownByProjectRoot = new Map<string, number>();
+const inFlightAutoCuratorRuns = new Set<string>();
+
+function recordCuratorCooldown(projectRoot: string, checkedAtMs: number): void {
+  const key = path.resolve(projectRoot);
+  curatorCooldownByProjectRoot.delete(key);
+  curatorCooldownByProjectRoot.set(key, checkedAtMs);
+  while (curatorCooldownByProjectRoot.size > MAX_CURATOR_COOLDOWN_ENTRIES) {
+    const oldest = curatorCooldownByProjectRoot.keys().next().value;
+    if (oldest === undefined) break;
+    curatorCooldownByProjectRoot.delete(oldest);
+  }
+}
+
+export function resetAutoSkillCuratorCooldownForTesting(): void {
+  curatorCooldownByProjectRoot.clear();
+  inFlightAutoCuratorRuns.clear();
+}
 
 const debugLogger = createDebugLogger('SKILL_CURATOR');
 
@@ -713,68 +734,103 @@ export async function runAutoSkillCurator(
 ): Promise<AutoSkillCuratorRunResult> {
   const now = options.now ?? new Date();
   if (options.dryRun) return previewRun(projectRoot, now);
-  return withCuratorLock(projectRoot, async (paths) =>
+  const result = await withCuratorLock(projectRoot, async (paths) =>
     runLocked(paths, await readState(paths.statePath), now),
   );
+  recordCuratorCooldown(projectRoot, now.getTime());
+  return result;
 }
 
 export async function maybeRunAutoSkillCurator(
   projectRoot: string,
   now: Date = new Date(),
 ): Promise<AutoSkillCuratorAutomaticResult> {
-  const paths = getCuratorPaths(projectRoot);
-  // Fast path: readState is safe unlocked (atomic-rename writes prevent torn
-  // reads), so most boots return not_due without paying for the lock.
-  const unlocked = await readState(paths.statePath);
-  if (unlocked.lastRunAt) {
-    const lastRunMs = parseTimestamp(unlocked.lastRunAt)!;
-    if (now.getTime() - lastRunMs < AUTO_SKILL_CURATOR_INTERVAL_MS) {
-      return { status: 'not_due' };
-    }
+  const normalizedRoot = path.resolve(projectRoot);
+  const nowMs = now.getTime();
+  const lastCheckedMs = curatorCooldownByProjectRoot.get(normalizedRoot);
+  if (
+    lastCheckedMs !== undefined &&
+    nowMs >= lastCheckedMs &&
+    nowMs - lastCheckedMs < AUTO_SKILL_CURATOR_PROCESS_COOLDOWN_MS
+  ) {
+    return { status: 'not_due' };
   }
-  return withCuratorLock(projectRoot, async (lockedPaths) => {
-    const state = await readState(lockedPaths.statePath);
-    if (!state.lastRunAt) {
-      const nowIso = now.toISOString();
-      const skills = await scanManagedSkills(lockedPaths.skillsRoot);
-      if (skills.length === 0 && Object.keys(state.skills).length === 0) {
+  if (inFlightAutoCuratorRuns.has(normalizedRoot)) {
+    return { status: 'not_due' };
+  }
+
+  inFlightAutoCuratorRuns.add(normalizedRoot);
+  try {
+    const paths = getCuratorPaths(projectRoot);
+    // Fast path: readState is safe unlocked (atomic-rename writes prevent torn
+    // reads), so most boots return not_due without paying for the lock.
+    const unlocked = await readState(paths.statePath);
+    if (unlocked.lastRunAt) {
+      const lastRunMs = parseTimestamp(unlocked.lastRunAt)!;
+      if (nowMs - lastRunMs < AUTO_SKILL_CURATOR_INTERVAL_MS) {
+        recordCuratorCooldown(normalizedRoot, nowMs);
+        return { status: 'not_due' };
+      }
+    } else if (Object.keys(unlocked.skills).length === 0) {
+      const unlockedSkills = await scanManagedSkills(paths.skillsRoot);
+      if (unlockedSkills.length === 0) {
+        recordCuratorCooldown(normalizedRoot, nowMs);
         return { status: 'seeded', checked: 0 };
       }
-      for (const skill of skills) {
-        const existing = state.skills[skill.directoryName];
-        state.skills[skill.directoryName] = {
-          skillName: skill.skillName,
-          // Preserve an existing baseline the way useCount/pinned/lastUsedAt are
-          // preserved below: if recordAutoSkillUsage already created a record
-          // before this first curator run, overwriting firstSeenAt/
-          // lastActivityAt with `now` would reset the inactivity clock and delay
-          // the stale transition. A brand-new skill still gets a fresh `now`
-          // baseline (never the old manifest mtime), keeping first-sight grace.
-          firstSeenAt: existing?.firstSeenAt ?? nowIso,
-          lastActivityAt: existing?.lastActivityAt ?? nowIso,
-          useCount: existing?.useCount ?? 0,
-          state: 'active',
-          pinned: existing?.pinned ?? false,
-          ...(existing?.lastUsedAt ? { lastUsedAt: existing.lastUsedAt } : {}),
+    }
+    const result = await withCuratorLock<AutoSkillCuratorAutomaticResult>(
+      projectRoot,
+      async (lockedPaths) => {
+        const state = await readState(lockedPaths.statePath);
+        if (!state.lastRunAt) {
+          const nowIso = now.toISOString();
+          const skills = await scanManagedSkills(lockedPaths.skillsRoot);
+          if (skills.length === 0 && Object.keys(state.skills).length === 0) {
+            return { status: 'seeded', checked: 0 };
+          }
+          for (const skill of skills) {
+            const existing = state.skills[skill.directoryName];
+            state.skills[skill.directoryName] = {
+              skillName: skill.skillName,
+              // Preserve an existing baseline the way useCount/pinned/lastUsedAt are
+              // preserved below: if recordAutoSkillUsage already created a record
+              // before this first curator run, overwriting firstSeenAt/
+              // lastActivityAt with `now` would reset the inactivity clock and delay
+              // the stale transition. A brand-new skill still gets a fresh `now`
+              // baseline (never the old manifest mtime), keeping first-sight grace.
+              firstSeenAt: existing?.firstSeenAt ?? nowIso,
+              lastActivityAt: existing?.lastActivityAt ?? nowIso,
+              useCount: existing?.useCount ?? 0,
+              state: 'active',
+              pinned: existing?.pinned ?? false,
+              ...(existing?.lastUsedAt
+                ? { lastUsedAt: existing.lastUsedAt }
+                : {}),
+            };
+          }
+          state.lastRunAt = nowIso;
+          await atomicWriteJSON(lockedPaths.statePath, state, {
+            mode: 0o600,
+            noFollow: true,
+          });
+          return { status: 'seeded', checked: skills.length };
+        }
+        // Re-check under lock: another process may have run while we waited.
+        const lastRunMs = parseTimestamp(state.lastRunAt)!;
+        if (nowMs - lastRunMs < AUTO_SKILL_CURATOR_INTERVAL_MS) {
+          return { status: 'not_due' };
+        }
+        return {
+          status: 'ran',
+          result: await runLocked(lockedPaths, state, now),
         };
-      }
-      state.lastRunAt = nowIso;
-      await atomicWriteJSON(lockedPaths.statePath, state, {
-        mode: 0o600,
-        noFollow: true,
-      });
-      return { status: 'seeded', checked: skills.length };
-    }
-    // Re-check under lock: another process may have run while we waited.
-    const lastRunMs = parseTimestamp(state.lastRunAt)!;
-    if (now.getTime() - lastRunMs < AUTO_SKILL_CURATOR_INTERVAL_MS) {
-      return { status: 'not_due' };
-    }
-    return {
-      status: 'ran',
-      result: await runLocked(lockedPaths, state, now),
-    };
-  });
+      },
+    );
+    recordCuratorCooldown(normalizedRoot, nowMs);
+    return result;
+  } finally {
+    inFlightAutoCuratorRuns.delete(normalizedRoot);
+  }
 }
 
 export async function recordAutoSkillUsage(

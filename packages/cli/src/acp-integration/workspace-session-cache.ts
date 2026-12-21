@@ -1,0 +1,643 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import type {
+  WorkspaceAutoMemoryIndexSnapshot,
+  WorkspaceSessionCache,
+  WorkspaceSessionCacheKeyDimensions,
+} from '@qwen-code/qwen-code-core/config/workspace-session-cache.js';
+import type { ExtensionManagerCacheSnapshot } from '@qwen-code/qwen-code-core/extension/workspace-extension-cache.js';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
+import {
+  acquireSharedSkillWatcher,
+  type SharedSkillWatcherLease,
+  type SkillWatcherAcquirer,
+} from '@qwen-code/qwen-code-core/skills/shared-skill-watcher.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { findEnvFiles } from '../config/environment.js';
+import { isGeneratedUiSettingEnabled } from '../config/generated-ui-settings.js';
+import { applyHooksReload } from '../config/hot-reload.js';
+import { LoadedSettings, SettingScope } from '../config/settings.js';
+import {
+  canonicalWorkspacePath,
+  isDaemonOwnWorkspace,
+  loadRequestSettings,
+  reloadWorkspaceEnvironment,
+  sessionWorkspaceRoot,
+} from './workspace-settings.js';
+
+const debugLogger = createDebugLogger('ACP_AGENT');
+
+const MAX_EXTENSION_CACHE_ENTRIES = 32;
+const MAX_AUTO_MEMORY_CACHE_ENTRIES = 64;
+const MAX_ENV_STAMP_ENTRIES = 32;
+
+export interface SessionSettingsReloadRevisions {
+  readonly providerReloadRevision: number;
+  readonly generatedUiReloadRevision: number;
+  readonly hooksReloadRevision: number;
+  readonly modelPreferencesReloadRevision: number;
+}
+
+export interface SessionSettingsSnapshotState
+  extends SessionSettingsReloadRevisions {
+  readonly settingsLoadDir: string;
+  readonly settingsFilesStamp: string | undefined;
+}
+
+function statPathStamp(targetPath: string): string | undefined {
+  try {
+    const st = fs.statSync(targetPath, { bigint: true });
+    if (typeof st.ctimeNs !== 'bigint') {
+      return undefined;
+    }
+    return `${st.isDirectory() ? 'd' : 'f'}:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return 'missing';
+    }
+    return undefined;
+  }
+}
+
+function isRealLoadedSettings(settings: LoadedSettings): boolean {
+  return (
+    typeof LoadedSettings === 'function' && settings instanceof LoadedSettings
+  );
+}
+
+function computeSettingsFilesStamp(
+  settings: LoadedSettings,
+): string | undefined {
+  if (!isRealLoadedSettings(settings)) {
+    return undefined;
+  }
+  const paths = [
+    settings.system.path,
+    settings.systemDefaults.path,
+    settings.user.path,
+    settings.workspace.path,
+  ];
+  const parts: string[] = [];
+  for (const filePath of paths) {
+    const stamp = statPathStamp(filePath);
+    if (stamp === undefined) {
+      return undefined;
+    }
+    parts.push(`${path.resolve(filePath)}=${stamp}`);
+  }
+  const ideTrust = ideContextStore.get()?.workspaceState?.isTrusted;
+  parts.push(
+    `trusted=${String(settings.isTrusted)}`,
+    `ideTrust=${String(ideTrust)}`,
+  );
+  return parts.join('|');
+}
+
+function setBoundedLru<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxSize: number,
+): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/**
+ * Per-`AcpAgent` coordinator for workspace-scoped cross-session reuse:
+ * - Stat-validated ExtensionManager snapshots partitioned by canonical cwd and
+ *   security dimensions (safeMode, bareMode, runtimeBaseDir, isTrustedFolder).
+ * - Stat-validated auto-memory index snapshots (project & user `MEMORY.md`).
+ * - Ref-counted skill watcher leases delegating to the canonical shared skill
+ *   watcher registry, with deterministic teardown on agent disposal.
+ * - Lightweight stat stamps for settings and `.env` files so `session_register`
+ *   skips redundant disk reloads and hook re-initialization when nothing moved.
+ */
+export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
+  private readonly extensionSnapshots = new Map<
+    string,
+    ExtensionManagerCacheSnapshot
+  >();
+  private readonly autoMemorySnapshots = new Map<
+    string,
+    WorkspaceAutoMemoryIndexSnapshot
+  >();
+  private readonly appliedOwnWorkspaceEnvStamps = new Map<string, string>();
+  private readonly activeWatcherLeases = new Set<SharedSkillWatcherLease>();
+  private readonly watcherAcquirer: SkillWatcherAcquirer;
+
+  constructor(
+    watcherAcquirer: SkillWatcherAcquirer = acquireSharedSkillWatcher,
+  ) {
+    this.watcherAcquirer = watcherAcquirer;
+  }
+
+  private buildExtensionKey(
+    dimensions: WorkspaceSessionCacheKeyDimensions,
+  ): string {
+    return JSON.stringify([
+      canonicalWorkspacePath(dimensions.cwd),
+      dimensions.safeMode,
+      dimensions.bareMode,
+      path.resolve(dimensions.runtimeBaseDir),
+      dimensions.isTrustedFolder,
+    ]);
+  }
+
+  getExtensionSnapshot(
+    dimensions: WorkspaceSessionCacheKeyDimensions,
+  ): ExtensionManagerCacheSnapshot | undefined {
+    const key = this.buildExtensionKey(dimensions);
+    const snapshot = this.extensionSnapshots.get(key);
+    if (!snapshot) return undefined;
+    setBoundedLru(
+      this.extensionSnapshots,
+      key,
+      snapshot,
+      MAX_EXTENSION_CACHE_ENTRIES,
+    );
+    return snapshot;
+  }
+
+  setExtensionSnapshot(
+    dimensions: WorkspaceSessionCacheKeyDimensions,
+    snapshot: ExtensionManagerCacheSnapshot,
+  ): void {
+    setBoundedLru(
+      this.extensionSnapshots,
+      this.buildExtensionKey(dimensions),
+      snapshot,
+      MAX_EXTENSION_CACHE_ENTRIES,
+    );
+  }
+
+  getAutoMemoryIndexSnapshot(
+    key: string,
+  ): WorkspaceAutoMemoryIndexSnapshot | undefined {
+    const snapshot = this.autoMemorySnapshots.get(key);
+    if (!snapshot) return undefined;
+    setBoundedLru(
+      this.autoMemorySnapshots,
+      key,
+      snapshot,
+      MAX_AUTO_MEMORY_CACHE_ENTRIES,
+    );
+    return snapshot;
+  }
+
+  setAutoMemoryIndexSnapshot(
+    key: string,
+    snapshot: WorkspaceAutoMemoryIndexSnapshot,
+  ): void {
+    setBoundedLru(
+      this.autoMemorySnapshots,
+      key,
+      snapshot,
+      MAX_AUTO_MEMORY_CACHE_ENTRIES,
+    );
+  }
+
+  readonly acquireSkillWatcher: SkillWatcherAcquirer = (
+    watchPath,
+    onChange,
+    createWatcher,
+  ) => {
+    const inner = this.watcherAcquirer(watchPath, onChange, createWatcher);
+    if (!inner) return undefined;
+    let released = false;
+    const tracked: SharedSkillWatcherLease = {
+      release: () => {
+        if (released) return;
+        released = true;
+        this.activeWatcherLeases.delete(tracked);
+        inner.release();
+      },
+    };
+    this.activeWatcherLeases.add(tracked);
+    return tracked;
+  };
+
+  getActiveSkillWatcherLeaseCount(): number {
+    return this.activeWatcherLeases.size;
+  }
+
+  captureSettingsSnapshot(
+    settings: LoadedSettings,
+    settingsLoadDir: string,
+    revisions: SessionSettingsReloadRevisions,
+  ): SessionSettingsSnapshotState {
+    return {
+      ...revisions,
+      settingsLoadDir: path.resolve(settingsLoadDir),
+      settingsFilesStamp: computeSettingsFilesStamp(settings),
+    };
+  }
+
+  isSettingsFilesUnchanged(
+    settings: LoadedSettings,
+    snapshot: SessionSettingsSnapshotState | undefined,
+  ): boolean {
+    if (!snapshot || snapshot.settingsFilesStamp === undefined) {
+      return false;
+    }
+    return computeSettingsFilesStamp(settings) === snapshot.settingsFilesStamp;
+  }
+
+  computeOwnWorkspaceEnvStamp(
+    workspaceDir: string,
+    settings: LoadedSettings,
+  ): string | undefined {
+    if (!isRealLoadedSettings(settings)) {
+      return undefined;
+    }
+    let envFiles: string[];
+    try {
+      envFiles = findEnvFiles(settings.merged, workspaceDir);
+    } catch {
+      return undefined;
+    }
+    const parts: string[] = [];
+    for (const filePath of envFiles) {
+      const stamp = statPathStamp(filePath);
+      if (stamp === undefined) {
+        return undefined;
+      }
+      parts.push(`${path.resolve(filePath)}=${stamp}`);
+    }
+    parts.push(
+      `trusted=${String(settings.isTrusted)}`,
+      `mergedEnv=${JSON.stringify(settings.merged.env ?? null)}`,
+      `workspaceEnv=${JSON.stringify(settings.isTrusted ? (settings.workspace.settings?.env ?? null) : null)}`,
+    );
+    return parts.join('|');
+  }
+
+  isOwnWorkspaceEnvApplied(workspaceDir: string, stamp: string): boolean {
+    const key = canonicalWorkspacePath(workspaceDir);
+    const current = this.appliedOwnWorkspaceEnvStamps.get(key);
+    if (current !== stamp) return false;
+    setBoundedLru(
+      this.appliedOwnWorkspaceEnvStamps,
+      key,
+      current,
+      MAX_ENV_STAMP_ENTRIES,
+    );
+    return true;
+  }
+
+  markOwnWorkspaceEnvApplied(workspaceDir: string, stamp: string): void {
+    setBoundedLru(
+      this.appliedOwnWorkspaceEnvStamps,
+      canonicalWorkspacePath(workspaceDir),
+      stamp,
+      MAX_ENV_STAMP_ENTRIES,
+    );
+  }
+
+  invalidateExtensions(): void {
+    this.extensionSnapshots.clear();
+  }
+
+  invalidateMemory(): void {
+    this.autoMemorySnapshots.clear();
+  }
+
+  invalidateOwnWorkspaceEnv(): void {
+    this.appliedOwnWorkspaceEnvStamps.clear();
+  }
+
+  invalidateAll(): void {
+    this.invalidateExtensions();
+    this.invalidateMemory();
+    this.invalidateOwnWorkspaceEnv();
+  }
+
+  dispose(): void {
+    this.invalidateAll();
+    for (const lease of [...this.activeWatcherLeases]) {
+      lease.release();
+    }
+    this.activeWatcherLeases.clear();
+  }
+}
+
+export function readGeneratedUiStartupSettingWithCache(params: {
+  cwd: string;
+  workspaceTrusted: boolean;
+  settings: LoadedSettings;
+  mergedGeneratedUi: unknown;
+  settingsSnapshot: SessionSettingsSnapshotState | undefined;
+  currentGeneratedUiReloadRevision: number;
+  workspaceSessionCache: AcpWorkspaceSessionCache;
+  readFromDisk: (cwd: string, workspaceTrusted: boolean) => unknown;
+}): unknown {
+  const {
+    cwd,
+    workspaceTrusted,
+    settings,
+    mergedGeneratedUi,
+    settingsSnapshot,
+    currentGeneratedUiReloadRevision,
+    workspaceSessionCache,
+    readFromDisk,
+  } = params;
+  if (
+    settingsSnapshot !== undefined &&
+    currentGeneratedUiReloadRevision ===
+      settingsSnapshot.generatedUiReloadRevision &&
+    workspaceTrusted === settings.isTrusted &&
+    canonicalWorkspacePath(cwd) ===
+      canonicalWorkspacePath(settingsSnapshot.settingsLoadDir) &&
+    workspaceSessionCache.isSettingsFilesUnchanged(settings, settingsSnapshot)
+  ) {
+    return mergedGeneratedUi;
+  }
+  try {
+    return readFromDisk(cwd, workspaceTrusted);
+  } catch {
+    return mergedGeneratedUi;
+  }
+}
+
+export interface ReconcileSessionSettingsParams {
+  readonly daemonRoot: string;
+  readonly config: Config;
+  readonly settings: LoadedSettings;
+  readonly workspaceSessionCache: AcpWorkspaceSessionCache;
+  readonly settingsSnapshot: SessionSettingsSnapshotState | undefined;
+  readonly configProviderRevision: number | undefined;
+  readonly deferWorkspaceActivation: boolean;
+  readonly signal: AbortSignal | undefined;
+  readonly getProviderReloadRevision: () => number;
+  readonly getGeneratedUiReloadRevision: () => number;
+  readonly syncHostBaseUrlLayers: () => void;
+  readonly ensureAuthenticated: () => Promise<void>;
+}
+
+export async function reconcileSessionSettingsBeforePublish(
+  params: ReconcileSessionSettingsParams,
+): Promise<void> {
+  const {
+    daemonRoot,
+    config,
+    settings,
+    workspaceSessionCache,
+    settingsSnapshot,
+    configProviderRevision,
+    deferWorkspaceActivation,
+    signal,
+    getProviderReloadRevision,
+    getGeneratedUiReloadRevision,
+    syncHostBaseUrlLayers,
+    ensureAuthenticated,
+  } = params;
+  let forceAuthenticationRefresh =
+    !deferWorkspaceActivation &&
+    configProviderRevision !== getProviderReloadRevision();
+  const generatedUiStartedEnabled =
+    config.getBundledGeneratedUiStatus?.().enabled === true;
+
+  while (true) {
+    const providerReloadRevision = getProviderReloadRevision();
+    const generatedUiReloadRevision = getGeneratedUiReloadRevision();
+    const canReuseRequestSettings =
+      settingsSnapshot !== undefined &&
+      providerReloadRevision === settingsSnapshot.providerReloadRevision &&
+      generatedUiReloadRevision ===
+        settingsSnapshot.generatedUiReloadRevision &&
+      workspaceSessionCache.isSettingsFilesUnchanged(
+        settings,
+        settingsSnapshot,
+      );
+    if (canReuseRequestSettings) {
+      syncHostBaseUrlLayers();
+      if (!deferWorkspaceActivation) {
+        let envChanged = false;
+        if (isDaemonOwnWorkspace(daemonRoot, config.getTargetDir())) {
+          const ownEnvStamp = workspaceSessionCache.computeOwnWorkspaceEnvStamp(
+            config.getTargetDir(),
+            settings,
+          );
+          if (
+            ownEnvStamp === undefined ||
+            !workspaceSessionCache.isOwnWorkspaceEnvApplied(
+              config.getTargetDir(),
+              ownEnvStamp,
+            )
+          ) {
+            const envReload = reloadWorkspaceEnvironment(
+              daemonRoot,
+              config.getTargetDir(),
+              settings.merged,
+              settings.isTrusted
+                ? settings.workspace?.settings?.env
+                : undefined,
+            );
+            if (ownEnvStamp !== undefined) {
+              workspaceSessionCache.markOwnWorkspaceEnvApplied(
+                config.getTargetDir(),
+                ownEnvStamp,
+              );
+            }
+            envChanged =
+              envReload.updatedKeys.length > 0 ||
+              envReload.removedKeys.length > 0;
+            if (envChanged) {
+              workspaceSessionCache.invalidateExtensions();
+            }
+          }
+        }
+        if (forceAuthenticationRefresh || envChanged) {
+          await ensureAuthenticated();
+        }
+      }
+      if (providerReloadRevision !== getProviderReloadRevision()) {
+        forceAuthenticationRefresh = true;
+        continue;
+      }
+      if (
+        !generatedUiStartedEnabled ||
+        generatedUiReloadRevision === getGeneratedUiReloadRevision()
+      ) {
+        break;
+      }
+      continue;
+    }
+
+    const previousModelProviders = settings.merged.modelProviders;
+    const previousProviderProtocol = settings.merged.providerProtocol;
+    const settingsReloaded =
+      settings.reloadScopesFromDiskAtomically?.([
+        SettingScope.User,
+        SettingScope.Workspace,
+      ]) !== false;
+    if (!settingsReloaded) {
+      if (providerReloadRevision !== configProviderRevision) {
+        throw new Error('Unable to reload model-provider settings from disk.');
+      }
+      debugLogger.warn(
+        'Final model-provider settings reload failed; keeping current settings',
+      );
+    }
+    config.reloadModelProvidersConfig?.(
+      settings.merged.modelProviders,
+      settings.merged.providerProtocol ?? {},
+    );
+    syncHostBaseUrlLayers();
+    config.setFastModel?.(settings.merged.fastModel);
+    config.setCompactionModel?.(settings.merged.compactionModel);
+    await config.setImageModel(settings.merged.imageModel);
+    if (!deferWorkspaceActivation) {
+      const ownEnvStamp = isDaemonOwnWorkspace(
+        daemonRoot,
+        config.getTargetDir(),
+      )
+        ? workspaceSessionCache.computeOwnWorkspaceEnvStamp(
+            config.getTargetDir(),
+            settings,
+          )
+        : undefined;
+      const envReload = reloadWorkspaceEnvironment(
+        daemonRoot,
+        config.getTargetDir(),
+        settings.merged,
+        settings.isTrusted ? settings.workspace?.settings?.env : undefined,
+      );
+      if (ownEnvStamp !== undefined) {
+        workspaceSessionCache.markOwnWorkspaceEnvApplied(
+          config.getTargetDir(),
+          ownEnvStamp,
+        );
+      }
+      if (
+        envReload.updatedKeys.length > 0 ||
+        envReload.removedKeys.length > 0
+      ) {
+        workspaceSessionCache.invalidateExtensions();
+      }
+      const providerSettingsChanged =
+        !isDeepStrictEqual(
+          previousModelProviders,
+          settings.merged.modelProviders,
+        ) ||
+        !isDeepStrictEqual(
+          previousProviderProtocol,
+          settings.merged.providerProtocol,
+        );
+      if (
+        forceAuthenticationRefresh ||
+        providerSettingsChanged ||
+        envReload.updatedKeys.length > 0 ||
+        envReload.removedKeys.length > 0
+      ) {
+        await ensureAuthenticated();
+      }
+    }
+    if (generatedUiStartedEnabled && settingsReloaded) {
+      const enabled = isGeneratedUiSettingEnabled(
+        settings.merged.experimental?.generatedUi,
+      );
+      if (config.getBundledGeneratedUiStatus().enabled !== enabled) {
+        // Publish without waiting for unrelated MCP servers to finish discovery.
+        const { changed } = await config.applyGeneratedUiSetting(enabled, {
+          deferMcpReconcile: true,
+        });
+        if (changed) await config.getLlmClient().setTools();
+        signal?.throwIfAborted();
+      }
+    }
+    if (providerReloadRevision !== getProviderReloadRevision()) {
+      forceAuthenticationRefresh = true;
+      continue;
+    }
+    // A concurrent reload cannot update this session until it is published.
+    if (
+      !generatedUiStartedEnabled ||
+      generatedUiReloadRevision === getGeneratedUiReloadRevision()
+    ) {
+      break;
+    }
+  }
+}
+
+export interface PostConfigSessionSettingsHandle {
+  readonly applyModelPreferences: (
+    reloadPreferences: (model: LoadedSettings['merged']['model']) => void,
+  ) => void;
+}
+
+export async function reconcileSessionHooksBeforePublish(params: {
+  config: Config;
+  settings: LoadedSettings;
+  workspaceSessionCache: AcpWorkspaceSessionCache;
+  settingsSnapshot: SessionSettingsSnapshotState | undefined;
+  currentHooksReloadRevision: number;
+  getModelPreferencesReloadRevision: () => number;
+}): Promise<PostConfigSessionSettingsHandle> {
+  const {
+    config,
+    settings,
+    workspaceSessionCache,
+    settingsSnapshot,
+    currentHooksReloadRevision,
+    getModelPreferencesReloadRevision,
+  } = params;
+  const workspaceRoot = sessionWorkspaceRoot(config);
+  const canReusePostConfigSettings =
+    settingsSnapshot !== undefined &&
+    canonicalWorkspacePath(workspaceRoot) ===
+      canonicalWorkspacePath(settingsSnapshot.settingsLoadDir) &&
+    workspaceSessionCache.isSettingsFilesUnchanged(settings, settingsSnapshot);
+  let postConfigRequestSettings: LoadedSettings | undefined;
+  const getPostConfigRequestSettings = (): LoadedSettings => {
+    postConfigRequestSettings ??= loadRequestSettings(workspaceRoot);
+    return postConfigRequestSettings;
+  };
+  const hooksUnchanged =
+    canReusePostConfigSettings &&
+    currentHooksReloadRevision === settingsSnapshot.hooksReloadRevision;
+  const desiredDisableAllHooks = settings.merged.disableAllHooks ?? false;
+  const hooksAlreadyInitializedWithSameSettings =
+    hooksUnchanged &&
+    config.getDisableAllHooks?.() === desiredDisableAllHooks &&
+    (Boolean(config.getHookSystem?.()) ||
+      config.isHookSystemInitializing?.() === true ||
+      desiredDisableAllHooks ||
+      config.getBareMode?.() === true ||
+      config.isSafeMode?.() === true ||
+      config.getShellExecutionSandbox?.() !== undefined);
+  if (!hooksAlreadyInitializedWithSameSettings) {
+    await applyHooksReload(
+      config,
+      hooksUnchanged ? settings : getPostConfigRequestSettings(),
+    );
+  }
+  return {
+    applyModelPreferences: (reloadPreferences) => {
+      if (!config.usesWorkspaceModelPreferences?.()) {
+        return;
+      }
+      const modelSettings =
+        canReusePostConfigSettings &&
+        getModelPreferencesReloadRevision() ===
+          settingsSnapshot.modelPreferencesReloadRevision
+          ? settings
+          : getPostConfigRequestSettings();
+      reloadPreferences(modelSettings.merged.model);
+    },
+  };
+}

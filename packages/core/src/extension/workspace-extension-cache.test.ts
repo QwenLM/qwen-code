@@ -1,0 +1,386 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Config } from '../config/config.js';
+import { MCPServerConfig } from '../config/mcp-server-config.js';
+import { Storage } from '../config/storage.js';
+import type {
+  WorkspaceAutoMemoryIndexSnapshot,
+  WorkspaceSessionCache,
+  WorkspaceSessionCacheKeyDimensions,
+} from '../config/workspace-session-cache.js';
+import { getAutoMemoryIndexPath, getAutoMemoryRoot } from '../memory/paths.js';
+import { getSharedSkillWatcherCountForTesting } from '../skills/shared-skill-watcher.js';
+import { SubagentError, SubagentErrorCode } from '../subagents/types.js';
+import { ExtensionManager } from './extensionManager.js';
+import {
+  cloneExtensionForSnapshot,
+  type ExtensionManagerCacheSnapshot,
+} from './workspace-extension-cache.js';
+
+function createTempExtension(
+  qwenHome: string,
+  name: string,
+  options: {
+    version?: string;
+    skillBody?: string;
+    contextContent?: string;
+    hookCommand?: string;
+  } = {},
+): string {
+  const extDir = path.join(qwenHome, 'extensions', name);
+  fs.mkdirSync(path.join(extDir, 'skills', `${name}-skill`), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(extDir, 'qwen-extension.json'),
+    JSON.stringify({
+      name,
+      version: options.version ?? '1.0.0',
+      contextFileName: 'QWEN.md',
+      mcpServers: {
+        demo: {
+          command: 'node',
+          args: ['server.js'],
+        },
+      },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(extDir, 'skills', `${name}-skill`, 'SKILL.md'),
+    `---\nname: ${name}-skill\ndescription: demo\n---\n${options.skillBody ?? 'v1'}\n`,
+  );
+  fs.writeFileSync(
+    path.join(extDir, 'QWEN.md'),
+    options.contextContent ?? 'context v1',
+  );
+  if (options.hookCommand) {
+    fs.mkdirSync(path.join(extDir, 'hooks'), { recursive: true });
+    fs.writeFileSync(
+      path.join(extDir, 'hooks', 'hooks.json'),
+      JSON.stringify({
+        hooks: {
+          SessionStart: [
+            {
+              hooks: [{ type: 'command', command: options.hookCommand }],
+            },
+          ],
+        },
+      }),
+    );
+  }
+  return extDir;
+}
+
+describe('workspace extension cache & Config workspaceSessionCache integration', () => {
+  let root: string;
+  let qwenHome: string;
+  let workspaceA: string;
+  let workspaceB: string;
+  let prevQwenHome: string | undefined;
+  let prevRuntimeBaseDir: string;
+  const activeConfigs: Config[] = [];
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-ext-cache-'));
+    qwenHome = path.join(root, 'qwen-home');
+    workspaceA = path.join(root, 'ws-a');
+    workspaceB = path.join(root, 'ws-b');
+    fs.mkdirSync(qwenHome, { recursive: true });
+    fs.mkdirSync(workspaceA, { recursive: true });
+    fs.mkdirSync(workspaceB, { recursive: true });
+    prevQwenHome = process.env['QWEN_HOME'];
+    prevRuntimeBaseDir = Storage.getRuntimeBaseDir();
+    process.env['QWEN_HOME'] = qwenHome;
+    Storage.setRuntimeBaseDir(qwenHome);
+  });
+
+  afterEach(async () => {
+    for (const cfg of activeConfigs.splice(0)) {
+      await cfg.shutdown({ shutdownTelemetry: false }).catch(() => {});
+    }
+    Storage.setRuntimeBaseDir(prevRuntimeBaseDir);
+    if (prevQwenHome === undefined) {
+      delete process.env['QWEN_HOME'];
+    } else {
+      process.env['QWEN_HOME'] = prevQwenHome;
+    }
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('hydrates a second ExtensionManager in the same workspace and invalidates on manifest, subresource, and mutation changes', async () => {
+    const extDir = createTempExtension(qwenHome, 'alpha', {
+      hookCommand: 'echo v1',
+    });
+
+    const mgr1 = new ExtensionManager({
+      workspaceDir: workspaceA,
+      isWorkspaceTrusted: true,
+    });
+    await mgr1.refreshCache();
+    const snapshot = mgr1.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+
+    // Same workspace hydrates cleanly without calling refreshCache.
+    const mgr2 = new ExtensionManager({
+      workspaceDir: workspaceA,
+      isWorkspaceTrusted: true,
+    });
+    expect(mgr2.hydrateFromCacheSnapshot(snapshot!)).toBe(true);
+    const loaded2 = mgr2.getLoadedExtensions();
+    expect(loaded2).toHaveLength(1);
+    expect(loaded2[0]!.name).toBe('alpha');
+    expect(loaded2[0]!.skills?.[0]?.body.trim()).toBe('v1');
+    expect(loaded2[0]!.contextFiles).toEqual([path.join(extDir, 'QWEN.md')]);
+
+    // Different worktree cwd or untrusted workspace must NOT reuse snapshot.
+    const mgrOtherCwd = new ExtensionManager({
+      workspaceDir: workspaceB,
+      isWorkspaceTrusted: true,
+    });
+    expect(mgrOtherCwd.hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+
+    const mgrUntrusted = new ExtensionManager({
+      workspaceDir: workspaceA,
+      isWorkspaceTrusted: false,
+    });
+    expect(mgrUntrusted.hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+
+    // Editing an extension SKILL.md invalidates the snapshot.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    fs.writeFileSync(
+      path.join(extDir, 'skills', 'alpha-skill', 'SKILL.md'),
+      '---\nname: alpha-skill\ndescription: demo\n---\nv2 updated\n',
+    );
+    const mgrAfterSkillEdit = new ExtensionManager({
+      workspaceDir: workspaceA,
+      isWorkspaceTrusted: true,
+    });
+    expect(mgrAfterSkillEdit.hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+
+    // Refresh & re-export, then edit hooks.json -> invalidates.
+    await mgrAfterSkillEdit.refreshCache();
+    const snapshot2 = mgrAfterSkillEdit.exportCacheSnapshot()!;
+    expect(snapshot2).not.toBeNull();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    fs.writeFileSync(
+      path.join(extDir, 'hooks', 'hooks.json'),
+      JSON.stringify({
+        hooks: {
+          SessionStart: [{ hooks: [{ type: 'command', command: 'echo v2' }] }],
+        },
+      }),
+    );
+    const mgrAfterHookEdit = new ExtensionManager({
+      workspaceDir: workspaceA,
+      isWorkspaceTrusted: true,
+    });
+    expect(mgrAfterHookEdit.hydrateFromCacheSnapshot(snapshot2)).toBe(false);
+
+    // Refresh & re-export, then edit manifest -> invalidates.
+    await mgrAfterHookEdit.refreshCache();
+    const snapshot3 = mgrAfterHookEdit.exportCacheSnapshot()!;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    fs.writeFileSync(
+      path.join(extDir, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'alpha',
+        version: '1.1.0',
+        contextFileName: 'QWEN.md',
+      }),
+    );
+    const mgrAfterManifestEdit = new ExtensionManager({
+      workspaceDir: workspaceA,
+      isWorkspaceTrusted: true,
+    });
+    expect(mgrAfterManifestEdit.hydrateFromCacheSnapshot(snapshot3)).toBe(
+      false,
+    );
+
+    // Refresh & re-export, then trigger an in-process mutation -> epoch invalidates.
+    await mgrAfterManifestEdit.refreshCache();
+    const snapshot4 = mgrAfterManifestEdit.exportCacheSnapshot()!;
+    mgrAfterManifestEdit.setExtensionScope('alpha', 'user');
+    const mgrAfterMutation = new ExtensionManager({
+      workspaceDir: workspaceA,
+      isWorkspaceTrusted: true,
+    });
+    expect(mgrAfterMutation.hydrateFromCacheSnapshot(snapshot4)).toBe(false);
+  });
+
+  it('clones Extension snapshots with MCPServerConfig prototype and SubagentError preservation', () => {
+    const mcp = new MCPServerConfig('node', ['index.js']);
+    const refusal = new SubagentError(
+      'blocked',
+      SubagentErrorCode.INVALID_CONFIG,
+      'demo-agent',
+    );
+    const original = {
+      id: 'ext-1',
+      name: 'demo',
+      version: '1.0.0',
+      isActive: true,
+      path: '/tmp/ext',
+      config: { name: 'demo', version: '1.0.0' },
+      contextFiles: ['/tmp/ext/QWEN.md'],
+      mcpServers: { demo: mcp },
+      agentExecutorRefusals: new Map([['demo-agent', refusal]]),
+      skills: [
+        {
+          name: 's1',
+          description: 'd1',
+          level: 'extension' as const,
+          filePath: '/tmp/ext/skills/s1/SKILL.md',
+          body: 'immutable body',
+        },
+      ],
+    };
+
+    const cloned = cloneExtensionForSnapshot(original);
+    expect(cloned).not.toBe(original);
+    expect(cloned.mcpServers?.['demo']).toBeInstanceOf(MCPServerConfig);
+    expect(cloned.mcpServers?.['demo']).not.toBe(mcp);
+    expect(cloned.agentExecutorRefusals?.get('demo-agent')).toBeInstanceOf(
+      SubagentError,
+    );
+    expect(cloned.agentExecutorRefusals?.get('demo-agent')?.code).toBe(
+      SubagentErrorCode.INVALID_CONFIG,
+    );
+    // Mutating the clone does not affect the original.
+    cloned.isActive = false;
+    cloned.contextFiles.push('/tmp/other');
+    expect(original.isActive).toBe(true);
+    expect(original.contextFiles).toEqual(['/tmp/ext/QWEN.md']);
+  });
+
+  it('reuses extensions and auto-memory index snapshots across Config.initialize calls and cleans watchers on abort', async () => {
+    createTempExtension(qwenHome, 'beta');
+    // Pre-populate project & user auto-memory indices with settled meta.json.
+    const probeCfg = new Config({
+      sessionId: 'probe-mem',
+      targetDir: workspaceA,
+      cwd: workspaceA,
+      debugMode: false,
+      model: 'qwen3-coder-plus',
+      trustedFolder: true,
+      chatRecording: false,
+    });
+    const owner = probeCfg.getProjectMemoryOwner();
+    const projectMemoryRoot = getAutoMemoryRoot(workspaceA, owner);
+    const projectIndexPath = getAutoMemoryIndexPath(workspaceA, owner);
+    fs.mkdirSync(projectMemoryRoot, { recursive: true });
+    fs.writeFileSync(projectIndexPath, '- [Fact](fact.md) — initial\n');
+    fs.writeFileSync(
+      path.join(projectMemoryRoot, 'meta.json'),
+      JSON.stringify({ version: 1, legacyMemoryImport: { status: 'none' } }),
+    );
+
+    const extMap = new Map<string, ExtensionManagerCacheSnapshot>();
+    const memMap = new Map<string, WorkspaceAutoMemoryIndexSnapshot>();
+    const dimKey = (d: WorkspaceSessionCacheKeyDimensions) =>
+      JSON.stringify([
+        path.resolve(d.cwd),
+        d.safeMode,
+        d.bareMode,
+        path.resolve(d.runtimeBaseDir),
+        d.isTrustedFolder,
+      ]);
+    const sharedCache: WorkspaceSessionCache = {
+      getExtensionSnapshot: (d) => extMap.get(dimKey(d)),
+      setExtensionSnapshot: (d, s) => {
+        extMap.set(dimKey(d), s);
+      },
+      getAutoMemoryIndexSnapshot: (k) => memMap.get(k),
+      setAutoMemoryIndexSnapshot: (k, s) => {
+        memMap.set(k, s);
+      },
+    };
+
+    const refreshSpy = vi.spyOn(ExtensionManager.prototype, 'refreshCache');
+
+    const initSession = async (sessionId: string, cwd = workspaceA) => {
+      const cfg = new Config({
+        sessionId,
+        targetDir: cwd,
+        cwd,
+        debugMode: false,
+        model: 'qwen3-coder-plus',
+        trustedFolder: true,
+        chatRecording: false,
+        usageStatisticsEnabled: false,
+      });
+      await cfg.initialize({
+        skipLlmInitialization: true,
+        skipMcpDiscovery: true,
+        disableBundledGeneratedUi: true,
+        workspaceSessionCache: sharedCache,
+      });
+      activeConfigs.push(cfg);
+      return cfg;
+    };
+
+    const cfg1 = await initSession('cfg-cache-1', workspaceA);
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(cfg1.getExtensions().map((e) => e.name)).toEqual(['beta']);
+    expect(cfg1.getAutoMemoryContext()).toContain('initial');
+
+    // Second session in same cwd hydrates extensions from cache (no 2nd refreshCache).
+    const cfg2 = await initSession('cfg-cache-2', workspaceA);
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(cfg2.getExtensions().map((e) => e.name)).toEqual(['beta']);
+    expect(cfg2.getAutoMemoryContext()).toContain('initial');
+
+    // Editing project MEMORY.md invalidates the cached auto-memory snapshot.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    fs.writeFileSync(projectIndexPath, '- [Fact](fact.md) — updated\n');
+    const cfg3 = await initSession('cfg-cache-3', workspaceA);
+    expect(cfg3.getAutoMemoryContext()).toContain('updated');
+
+    // Different worktree cwd misses workspaceA's extension snapshot.
+    await initSession('cfg-cache-b', workspaceB);
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+
+    // Shutdown all sessions and verify zero leaked shared skill watchers.
+    for (const cfg of activeConfigs.splice(0)) {
+      await cfg.shutdown({ shutdownTelemetry: false });
+    }
+    expect(getSharedSkillWatcherCountForTesting()).toBe(0);
+
+    // Aborting mid-initialize after skill watchers started must clean up leases.
+    const abortController = new AbortController();
+    const cfgAbort = new Config({
+      sessionId: 'cfg-abort',
+      targetDir: workspaceA,
+      cwd: workspaceA,
+      debugMode: false,
+      model: 'qwen3-coder-plus',
+      trustedFolder: true,
+      chatRecording: false,
+      usageStatisticsEnabled: false,
+    });
+    vi.spyOn(cfgAbort, 'refreshHierarchicalMemory').mockImplementation(
+      async () => {
+        abortController.abort(new Error('cancelled'));
+        abortController.signal.throwIfAborted();
+      },
+    );
+    await expect(
+      cfgAbort.initialize({
+        skipLlmInitialization: true,
+        skipMcpDiscovery: true,
+        disableBundledGeneratedUi: true,
+        workspaceSessionCache: sharedCache,
+        signal: abortController.signal,
+      }),
+    ).rejects.toThrow('cancelled');
+    expect(getSharedSkillWatcherCountForTesting()).toBe(0);
+  });
+});

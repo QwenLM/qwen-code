@@ -12,7 +12,10 @@ import { Storage } from '../config/storage.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
 import { SkillManager } from './skill-manager.js';
-import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
+import {
+  discoverWorkspaceSkills,
+  invalidateWorkspaceSkillDir,
+} from './workspace-discovery-cache.js';
 
 let root: string;
 let dir: string;
@@ -238,4 +241,153 @@ it('notices a skipped symlink whose target becomes a skill directory', async () 
     'one',
     'two',
   ]);
+});
+it('coalesces concurrent reusable scans for the same key into a single scan', async () => {
+  let releaseScan!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseScan = resolve;
+  });
+  const scan = vi.fn(async () => {
+    await gate;
+    return [
+      {
+        name: 'shared-one',
+        description: 'first',
+        level: 'project' as const,
+        filePath: path.join(dir, 'one', 'SKILL.md'),
+        body: 'hello',
+      },
+    ];
+  });
+  const key = `coalesce:${dir}`;
+  const first = discoverWorkspaceSkills(key, dir, true, scan, vi.fn());
+  const second = discoverWorkspaceSkills(key, dir, true, scan, vi.fn());
+  releaseScan();
+  const [a, b] = await Promise.all([first, second]);
+  expect(scan).toHaveBeenCalledTimes(1);
+  expect(a[0]?.name).toBe('shared-one');
+  expect(b[0]?.name).toBe('shared-one');
+  expect(a[0]).not.toBe(b[0]);
+});
+it('does not coalesce onto or publish a scan invalidated while in flight', async () => {
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let call = 0;
+  const scan = vi.fn(async () => {
+    call += 1;
+    if (call === 1) {
+      await firstGate;
+      return [
+        {
+          name: 'stale-one',
+          description: 'first',
+          level: 'project' as const,
+          filePath: path.join(dir, 'one', 'SKILL.md'),
+          body: 'v1',
+        },
+      ];
+    }
+    return [
+      {
+        name: 'fresh-two',
+        description: 'second',
+        level: 'project' as const,
+        filePath: path.join(dir, 'one', 'SKILL.md'),
+        body: 'v2',
+      },
+    ];
+  });
+  const key = `in-flight-invalidate:${dir}`;
+  const firstPromise = discoverWorkspaceSkills(key, dir, true, scan, vi.fn());
+  invalidateWorkspaceSkillDir(dir);
+  const secondResult = await discoverWorkspaceSkills(
+    key,
+    dir,
+    true,
+    scan,
+    vi.fn(),
+  );
+  releaseFirst();
+  await firstPromise;
+  expect(scan).toHaveBeenCalledTimes(2);
+  expect(secondResult[0]?.name).toBe('fresh-two');
+  // Subsequent call reuses the fresh snapshot, not the stale invalidated one.
+  const thirdResult = await discoverWorkspaceSkills(
+    key,
+    dir,
+    true,
+    scan,
+    vi.fn(),
+  );
+  expect(scan).toHaveBeenCalledTimes(2);
+  expect(thirdResult[0]?.name).toBe('fresh-two');
+});
+it('shares user-level skill discovery across different worktree cwds while isolating project skills', async () => {
+  const userHome = path.join(root, 'global-qwen');
+  const prevQwenHome = process.env['QWEN_HOME'];
+  process.env['QWEN_HOME'] = userHome;
+  const userSkillsDir = path.join(userHome, 'skills');
+  fs.mkdirSync(path.join(userSkillsDir, 'user-shared'), { recursive: true });
+  fs.writeFileSync(
+    path.join(userSkillsDir, 'user-shared', 'SKILL.md'),
+    '---\nname: user-shared\ndescription: User skill\n---\nuser body',
+  );
+  const wtA = path.join(root, 'wt-a');
+  const wtB = path.join(root, 'wt-b');
+  fs.mkdirSync(path.join(wtA, '.qwen', 'skills', 'only-a'), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(wtA, '.qwen', 'skills', 'only-a', 'SKILL.md'),
+    '---\nname: only-a\ndescription: A\n---\na body',
+  );
+  fs.mkdirSync(path.join(wtB, '.qwen', 'skills', 'only-b'), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(wtB, '.qwen', 'skills', 'only-b', 'SKILL.md'),
+    '---\nname: only-b\ndescription: B\n---\nb body',
+  );
+  try {
+    const mk = (cwd: string) => {
+      const cfg = makeFakeConfig({
+        cwd,
+        targetDir: cwd,
+        disabledSkillLevels: ['bundled', 'extension'],
+      });
+      const mgr = new SkillManager(cfg);
+      const spy = vi.spyOn(mgr, 'loadSkillsFromDir');
+      return { cfg, mgr, spy };
+    };
+    const a = mk(wtA);
+    const b = mk(wtB);
+    const skillsA = await sessionIdContext.run(a.cfg.getSessionId(), () =>
+      a.mgr.listSkills(),
+    );
+    const skillsB = await sessionIdContext.run(b.cfg.getSessionId(), () =>
+      b.mgr.listSkills(),
+    );
+    expect(skillsA.map((s) => s.name).sort()).toEqual([
+      'only-a',
+      'user-shared',
+    ]);
+    expect(skillsB.map((s) => s.name).sort()).toEqual([
+      'only-b',
+      'user-shared',
+    ]);
+    expect(a.spy.mock.calls.filter(([d]) => d === userSkillsDir).length).toBe(
+      1,
+    );
+    expect(b.spy.mock.calls.filter(([d]) => d === userSkillsDir).length).toBe(
+      0,
+    );
+  } finally {
+    if (prevQwenHome === undefined) {
+      delete process.env['QWEN_HOME'];
+    } else {
+      process.env['QWEN_HOME'] = prevQwenHome;
+    }
+  }
 });
