@@ -15,7 +15,7 @@
 /.github/workflows/finalize-release.yml @pomelo-nwu @wenshao @yiliang114 @qqqys
 
 # --- Security gate workflows require core maintainer approval ---
-/.github/workflows/security-checks.yml  @pomelo-nwu @wenshao
+/.github/workflows/security-checks.yml  @pomelo-nwu @wenshao @yiliang114 @qqqys
 
 # --- Core package ---
 /packages/core/        @wenshao @tanzhenxin @yiliang114 @LaZzyMan @doudouOUC @qqqys
