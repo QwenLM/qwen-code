@@ -5173,7 +5173,12 @@ describe('checkout self-heal', () => {
     expect(first.with.ref).toBe(
       "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}",
     );
-    expect(first.with['fetch-depth']).toBe(0);
+    expect(first.with['fetch-depth']).toBe(
+      "${{ needs.review-trust.outputs.untrusted == 'true' && 500 || 0 }}",
+    );
+    expect(first.with['fetch-tags']).toBe(
+      "${{ needs.review-trust.outputs.untrusted != 'true' }}",
+    );
   });
 
   it('wipes the whole workspace, hidden entries included', () => {
