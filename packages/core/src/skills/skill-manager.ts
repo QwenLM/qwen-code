@@ -1427,6 +1427,7 @@ export class SkillManager {
     } catch {
       return null;
     }
+    await observe?.(manifestPath);
 
     const manifest = parseBundledSkillsManifest(raw);
     if (!manifest) {
@@ -1435,8 +1436,6 @@ export class SkillManager {
       );
       return null;
     }
-
-    await observe?.(manifestPath);
 
     for (const err of manifest.parseErrors) {
       const absFilePath = path.join(

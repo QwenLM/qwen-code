@@ -12,6 +12,10 @@ import path from 'path';
 import type { ToolResultDisplay } from './tools.js';
 import type { Config } from '../config/config.js';
 import { SkillManager } from '../skills/skill-manager.js';
+import {
+  hasUnloadedSkillBody,
+  materializeBundledSkillFromManifest,
+} from '../skills/bundled-skills-manifest.js';
 import type { SkillConfig } from '../skills/types.js';
 import type { ToolResult } from './tools.js';
 import { partToString } from '../utils/partUtils.js';
@@ -1334,6 +1338,30 @@ describe('SkillTool', () => {
       await restore(skillPair('skill-call', 'code-review', output));
       expectLoadedNames('code-review');
       expectLoadedContents(output);
+    });
+
+    it('does not read lazy manifest-backed bundled skills while restoring history', async () => {
+      const lazy = materializeBundledSkillFromManifest(
+        {
+          dirName: 'missing-on-resume',
+          relativeFilePath: 'missing-on-resume/SKILL.md',
+          name: 'missing-on-resume',
+          description: 'Unavailable on resume',
+        },
+        '/nonexistent-bundled-root',
+      );
+      setSkills([lazy]);
+
+      await expect(restore([])).resolves.toBeUndefined();
+      expect(hasUnloadedSkillBody(lazy)).toBe(true);
+
+      await expect(
+        restore(skillPair('missing-call', 'missing-on-resume', 'saved body')),
+      ).resolves.toBeUndefined();
+      expect(hasUnloadedSkillBody(lazy)).toBe(true);
+      expectLoadedNames();
+      expectLoadedContents();
+      expectNoSideEffects();
     });
 
     it('restores loaded Skill state requested under a pre-rename authored name', async () => {
