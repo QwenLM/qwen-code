@@ -39,7 +39,7 @@ const makeStatus = (over: Partial<DaemonAutofixCiStatus> = {}) =>
   }) as DaemonAutofixCiStatus;
 
 describe('mapCiGuardStatusToAlert', () => {
-  it('returns null when repo is unavailable, disabled, or healthy with no open fix PR', () => {
+  it('returns null for unavailable/disabled/healthy states and emits p0/p1 alerts on failures', () => {
     for (const status of [
       makeStatus({
         available: false,
@@ -57,41 +57,37 @@ describe('mapCiGuardStatusToAlert', () => {
     ]) {
       expect(mapCiGuardStatusToAlert('/repo', status)).toBeNull();
     }
-  });
 
-  it('emits p0 when main is failing without an open fix PR and p1 once a Draft PR exists', () => {
     const base = {
       owner: 'acme',
       repo: 'app',
       branch: 'main',
       health: 'failing' as const,
     };
+    const probeFailure = {
+      action: 'fix' as const,
+      actionable: true,
+      branch: 'main',
+      tipSha: 'abc123',
+      lastGreenSha: 'def456',
+      checkedAt: '2026-12-19T06:00:00Z',
+      reason: 'Unit tests failed',
+      failure: {
+        runId: 10,
+        runAttempt: 1,
+        runUrl: 'https://github.com/acme/app/actions/runs/10',
+        workflowName: 'CI',
+        headSha: 'abc123',
+        signatureKey: 'ci::unit::test:foo',
+        sig12: 'deadbeef1234',
+        allInfra: false,
+        failedJobs: [],
+      },
+    };
     expect(
       mapCiGuardStatusToAlert(
         '/repo/app',
-        makeStatus({
-          ...base,
-          lastProbe: {
-            action: 'fix',
-            actionable: true,
-            branch: 'main',
-            tipSha: 'abc123',
-            lastGreenSha: 'def456',
-            checkedAt: '2026-12-19T06:00:00Z',
-            reason: 'Unit tests failed',
-            failure: {
-              runId: 10,
-              runAttempt: 1,
-              runUrl: 'https://github.com/acme/app/actions/runs/10',
-              workflowName: 'CI',
-              headSha: 'abc123',
-              signatureKey: 'ci::unit::test:foo',
-              sig12: 'deadbeef1234',
-              allInfra: false,
-              failedJobs: [],
-            },
-          },
-        }),
+        makeStatus({ ...base, lastProbe: probeFailure }),
       ),
     ).toMatchObject({
       workspaceCwd: '/repo/app',
@@ -102,24 +98,20 @@ describe('mapCiGuardStatusToAlert', () => {
       runUrl: 'https://github.com/acme/app/actions/runs/10',
     });
 
+    const openPr = {
+      number: 77,
+      url: 'https://github.com/acme/app/pull/77',
+      headRefName: 'autofix-ci/main-deadbeef-abc1234',
+      sig12: 'deadbeef1234',
+      runId: 10,
+      baseSha: 'abc123',
+      createdAt: '2026-12-19T06:05:00Z',
+      strategy: 'fix' as const,
+    };
     expect(
       mapCiGuardStatusToAlert(
         '/repo/app',
-        makeStatus({
-          ...base,
-          openFixPrs: [
-            {
-              number: 77,
-              url: 'https://github.com/acme/app/pull/77',
-              headRefName: 'autofix-ci/main-deadbeef-abc1234',
-              sig12: 'deadbeef1234',
-              runId: 10,
-              baseSha: 'abc123',
-              createdAt: '2026-12-19T06:05:00Z',
-              strategy: 'fix',
-            },
-          ],
-        }),
+        makeStatus({ ...base, openFixPrs: [openPr] }),
       ),
     ).toMatchObject({
       severity: 'p1',

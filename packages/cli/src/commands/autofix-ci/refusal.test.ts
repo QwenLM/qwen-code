@@ -25,45 +25,41 @@ afterEach(() => {
 });
 
 describe('autofix-ci refusal reporting', () => {
-  it('bounds huge messages inside the stderr cap and strips control characters', () => {
-    const line = ciRefusalLine(
+  it('bounds messages, strips controls, maps refusal codes, masks gh auth errors, and reports via exitCode', async () => {
+    const capped = ciRefusalLine(
       new AutofixCiRefusal(
         'failed',
         `\u0007\u200b\u202e${'a'.repeat(100_000)}`,
       ),
     );
-    expect(JSON.stringify(line).length).toBeLessThanOrEqual(
+    expect(JSON.stringify(capped).length).toBeLessThanOrEqual(
       MAX_REFUSAL_MESSAGE + 128,
     );
     expect(
-      [...line.message].some((ch) => {
+      [...capped.message].some((ch) => {
         const c = ch.codePointAt(0)!;
         return c < 0x20 || c === 0x200b || c === 0x202e;
       }),
     ).toBe(false);
-    expect(line.message.length).toBeLessThanOrEqual(MAX_REFUSAL_MESSAGE);
-  });
+    expect(capped.message.length).toBeLessThanOrEqual(MAX_REFUSAL_MESSAGE);
 
-  it('maps every refusal code to a non-empty next step and masks gh auth errors', () => {
     for (const code of CI_REFUSAL_CODES) {
       expect(ciNextStep(code).length).toBeGreaterThan(0);
     }
-    expect(ciNextStep('worktree_dirty')).toBe('report');
-    expect(ciNextStep('worktree_untrusted')).toBe('cleanup');
-    expect(
+    expect([
+      ciNextStep('worktree_dirty'),
+      ciNextStep('worktree_untrusted'),
       ciRefusalLine(
         new AutofixCiRefusal('invalid_config', 'triage', 'triage_only'),
       ).next,
-    ).toBe('triage_only');
+    ]).toEqual(['report', 'cleanup', 'triage_only']);
 
     const err = { stderr: 'gh: Bad credentials token=ghs_secret' };
     expect(isGhAuthError(err)).toBe(true);
     const line = ciRefusalLine(err);
     expect(line.message).toBe(GH_NOT_AUTHENTICATED_MESSAGE);
     expect(line.message).not.toContain('ghs_secret');
-  });
 
-  it('reports refusals via process.exitCode and converts handler throws to exitCode 1', async () => {
     const write = vi
       .spyOn(process.stderr, 'write')
       .mockImplementation(() => true);
@@ -71,8 +67,7 @@ describe('autofix-ci refusal reporting', () => {
       .spyOn(process, 'exit')
       .mockImplementation((() => undefined) as never);
     reportCiRefusal(new AutofixCiRefusal('busy', 'locked'));
-    expect(exit).not.toHaveBeenCalled();
-    expect(process.exitCode).toBe(1);
+    expect([exit.mock.calls.length, process.exitCode]).toEqual([0, 1]);
     expect(String(write.mock.calls[0]?.[0])).toContain('"refused":"busy"');
 
     process.exitCode = undefined;

@@ -322,7 +322,7 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     );
   });
 
-  it('reconciles only stale autofix-ci Draft PRs when main is green and preserves ready PRs', async () => {
+  it('reconciles stale Draft PRs using latest run per watched workflow, preserves ready PRs, and respects ignoreWorkflows', async () => {
     const closePrSpy = vi.fn();
     const provider = makeFailingProvider({
       tipConclusion: 'success',
@@ -340,30 +340,31 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     expect(reconciled.closedPrs.map((p) => p.number)).toEqual([10]);
     expect(reconciled.skippedPrs.map((p) => p.number)).toEqual([11]);
     expect(closePrSpy).toHaveBeenCalledTimes(1);
-  });
 
-  it('reconciles using latest run per watched workflow and respects ignoreWorkflows', async () => {
-    const closePrSpy = vi.fn();
-    const provider: CiGuardProvider = {
-      ...makeFailingProvider({ closePrSpy, openPrs: [fixPr(55, 200)] }),
-      listBranchRuns: async () => [
-        ciRun(200, { conclusion: 'failure' }),
-        ciRun(201, { runAttempt: 2, createdAt: '2026-12-19T05:10:00Z' }),
-        ciRun(202, {
-          name: 'Nightly Bench',
-          conclusion: 'failure',
-          createdAt: '2026-12-19T05:11:00Z',
+    const closePrSpy2 = vi.fn();
+    const r2 = await reconcile(
+      {
+        ...makeFailingProvider({
+          closePrSpy: closePrSpy2,
+          openPrs: [fixPr(55, 200)],
         }),
-      ],
-    };
-    const reconciled = await reconcile(provider, {
-      configOverrides: { ignoreWorkflows: ['Nightly Bench'] },
-    });
-    expect(reconciled.closedPrs.map((p) => p.number)).toEqual([55]);
-    expect(closePrSpy).toHaveBeenCalledTimes(1);
+        listBranchRuns: async () => [
+          ciRun(200, { conclusion: 'failure' }),
+          ciRun(201, { runAttempt: 2, createdAt: '2026-12-19T05:10:00Z' }),
+          ciRun(202, {
+            name: 'Nightly Bench',
+            conclusion: 'failure',
+            createdAt: '2026-12-19T05:11:00Z',
+          }),
+        ],
+      },
+      { configOverrides: { ignoreWorkflows: ['Nightly Bench'] } },
+    );
+    expect(r2.closedPrs.map((p) => p.number)).toEqual([55]);
+    expect(closePrSpy2).toHaveBeenCalledTimes(1);
   });
 
-  it('auto-detects non-main local default branch in runStatus without network', async () => {
+  it('auto-detects local default branch without network and blocks protectedPaths rename bypass', async () => {
     gitIn(
       cloneDir,
       'symbolic-ref',
@@ -373,9 +374,6 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     expect((await runStatus({ cwd: cloneDir, repo: 'acme/demo' })).branch).toBe(
       'master',
     );
-  });
-
-  it('blocks protectedPaths bypass via git mv rename into .github/workflows/**', async () => {
     const provider = makeFailingProvider();
     const prepared = await prepare(provider);
     mkdirSync(join(prepared.worktreePath, '.github', 'workflows'), {
@@ -386,7 +384,7 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     await expectRefusal(publish(provider), { code: 'protected_path_touched' });
   });
 
-  it('enforces ciGuard.mode=triage_only in runPublish and prevents workspace from loosening user limits', async () => {
+  it('enforces triage_only, operator limit clamps, and runCleanup worktree boundary', async () => {
     const provider = makeFailingProvider();
     const prepared = await prepare(provider);
     writeCalc(prepared.worktreePath, ADD, 'fix add');
@@ -395,9 +393,12 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
       { code: 'invalid_config', next: 'triage_only' },
     );
     const fakeHome = join(rootDir, 'qwen-home');
-    writeJson(join(fakeHome, 'settings.json'), {
-      ciGuard: { maxChangedFiles: 2, maxNetLines: 50, pollIntervalMinutes: 30 },
-    });
+    const limits = {
+      maxChangedFiles: 2,
+      maxNetLines: 50,
+      pollIntervalMinutes: 30,
+    };
+    writeJson(join(fakeHome, 'settings.json'), { ciGuard: limits });
     writeJson(join(cloneDir, '.qwen', 'settings.json'), {
       ciGuard: {
         maxChangedFiles: 50,
@@ -406,19 +407,11 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
       },
     });
     vi.stubEnv('QWEN_HOME', fakeHome);
-    expect(loadCiGuardConfig(cloneDir)).toMatchObject({
-      maxChangedFiles: 2,
-      maxNetLines: 50,
-      pollIntervalMinutes: 30,
-    });
+    expect(loadCiGuardConfig(cloneDir)).toMatchObject(limits);
     vi.unstubAllEnvs();
-  });
 
-  it('refuses runCleanup when persisted state points activeWorktree.path outside .qwen/tmp/autofix-ci-*', async () => {
     const outsideDir = join(rootDir, 'innocent-user-dir');
-    mkdirSync(outsideDir, { recursive: true });
-    writeFileSync(join(outsideDir, 'keep.txt'), 'precious\n');
-    await prepare(makeFailingProvider());
+    writeJson(join(outsideDir, 'keep.txt'), 'precious\n');
     const paths = autofixCiPaths(cloneDir, 'main');
     const state = readCiState(paths.statePath)!;
     state.activeWorktree!.path = outsideDir;
@@ -480,6 +473,24 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
         expect(blocked.closedPrs).toEqual([]);
         expect(closePrSpy).not.toHaveBeenCalled();
       }
+      const readySkip = await reconcile({
+        ...provider,
+        listBranchRuns: async () => [ciFailure, docsGreen, ciGreen],
+        getPullRequest: async () => fixPr(66, 101, { isDraft: false }),
+      });
+      expect(readySkip.closedPrs).toEqual([]);
+      let tipLookups = 0;
+      const tipMovedSkip = await reconcile({
+        ...provider,
+        getBranchTipSha: async () =>
+          ++tipLookups === 1
+            ? tipSha
+            : 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+        listBranchRuns: async () => [ciFailure, docsGreen, ciGreen],
+      });
+      expect(tipMovedSkip.closedPrs).toEqual([]);
+      expect(closePrSpy).not.toHaveBeenCalled();
+
       const green = await reconcile({
         ...provider,
         listBranchRuns: async () => [ciFailure, docsGreen, ciGreen],

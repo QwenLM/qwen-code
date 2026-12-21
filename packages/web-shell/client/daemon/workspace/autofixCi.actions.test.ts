@@ -57,19 +57,19 @@ describe('autofix-ci workspace actions', () => {
       expect(headers.get('authorization')).toBe('Bearer tok');
       if (i >= 2) expect(headers.get('content-type')).toBe('application/json');
     }
-  });
 
-  it('propagates daemon error text and status on non-ok responses', async () => {
     fetchMock.mockResolvedValue({
       ok: false,
       status: 503,
       json: async () => ({ error: 'workspace is draining' }),
     });
-    const actions = makeActions();
-    await expect(actions.getAutofixCiStatus!()).rejects.toThrow(/draining/);
-    await expect(actions.probeAutofixCi!({})).rejects.toThrow(/draining/);
-    await expect(
-      actions.updateAutofixCiConfig!({ enabled: true }),
-    ).rejects.toThrow(/draining/);
+    const errActions = makeActions();
+    for (const call of [
+      () => errActions.getAutofixCiStatus!(),
+      () => errActions.probeAutofixCi!({}),
+      () => errActions.updateAutofixCiConfig!({ enabled: true }),
+    ]) {
+      await expect(call()).rejects.toThrow(/draining/);
+    }
   });
 });

@@ -68,18 +68,15 @@ describe('autofix_ci on-demand tool activation', () => {
     return { config, registry, client, setTools };
   }
 
-  it('recognizes /autofix-ci prompts including scheduled ticks', () => {
-    expect(shouldAutoEnableAutofixCiTool('/autofix-ci --once')).toBe(true);
-    expect(
+  it('recognizes /autofix-ci prompts, activates/rotates cleanly, and guards skill side effects', async () => {
+    expect([
+      shouldAutoEnableAutofixCiTool('/autofix-ci --once'),
       shouldAutoEnableAutofixCiTool('Run /autofix-ci tick --branch main'),
-    ).toBe(true);
-    expect(shouldAutoEnableAutofixCiTool('fix the autofix-ci bug')).toBe(false);
-    expect(shouldAutoEnableAutofixCiTool('/autofix-pr 42')).toBe(false);
-  });
+      shouldAutoEnableAutofixCiTool('fix the autofix-ci bug'),
+      shouldAutoEnableAutofixCiTool('/autofix-pr 42'),
+    ]).toEqual([true, true, false, false]);
 
-  it('activates the deferred tool and session flag from a prompt, then clears on rotation', async () => {
     const { config, registry, client, setTools } = await setupSession();
-
     await client.setTools();
     const before = JSON.stringify(setTools.mock.lastCall?.[0]);
     expect(registry.getAllToolNames()).not.toContain(ToolNames.AUTOFIX_CI);
@@ -90,34 +87,27 @@ describe('autofix_ci on-demand tool activation', () => {
     expect(registry.getAllToolNames()).not.toContain(ToolNames.AUTOFIX_CI);
 
     await config.enableAutofixCiTool('/autofix-ci --once');
-
     expect(config.isAutofixCiSessionActive()).toBe(true);
     expect(registry.getAllToolNames()).toContain(ToolNames.AUTOFIX_CI);
     expect(
       registry
         .getDeferredToolSummary()
-        .some((entry) => entry.name === ToolNames.AUTOFIX_CI),
+        .some((e) => e.name === ToolNames.AUTOFIX_CI),
     ).toBe(true);
     expect(JSON.stringify(setTools.mock.lastCall?.[0])).toBe(before);
     const calls = setTools.mock.calls.length;
     await config.enableAutofixCiTool('/autofix-ci tick');
     expect(setTools).toHaveBeenCalledTimes(calls);
 
-    const tool = registry.getTool(ToolNames.AUTOFIX_CI)!;
-    expect((tool as unknown as { shouldDefer: boolean }).shouldDefer).toBe(
-      true,
-    );
-    expect(
-      (tool as unknown as { isOutputMarkdown: boolean }).isOutputMarkdown,
-    ).toBe(false);
+    const tool = registry.getTool(ToolNames.AUTOFIX_CI) as unknown as {
+      shouldDefer: boolean;
+      isOutputMarkdown: boolean;
+    };
+    expect([tool.shouldDefer, tool.isOutputMarkdown]).toEqual([true, false]);
 
     config.startNewSession('next-session');
     expect(registry.getAllToolNames()).not.toContain(ToolNames.AUTOFIX_CI);
     expect(config.isAutofixCiSessionActive()).toBe(false);
-  });
-
-  it('activates through the bundled skill side effect but not a project skill of the same name', async () => {
-    const { config, registry } = await setupSession();
 
     await applySkillSideEffects(
       config,
@@ -133,10 +123,8 @@ describe('autofix_ci on-demand tool activation', () => {
     await applySkillSideEffects(config, skill());
     expect(registry.getAllToolNames()).toContain(ToolNames.AUTOFIX_CI);
     expect(config.isAutofixCiSessionActive()).toBe(true);
-  });
 
-  it('wraps activation failures in AutofixCiActivationError', async () => {
-    const config = {
+    const failingConfig = {
       getHookSystem: () => undefined,
       getSessionId: () => 's',
       getPermissionManager: () => undefined,
@@ -148,7 +136,7 @@ describe('autofix_ci on-demand tool activation', () => {
         throw new Error('boom');
       },
     } as unknown as Config;
-    await expect(applySkillSideEffects(config, skill())).rejects.toThrow(
+    await expect(applySkillSideEffects(failingConfig, skill())).rejects.toThrow(
       /boom/,
     );
   });

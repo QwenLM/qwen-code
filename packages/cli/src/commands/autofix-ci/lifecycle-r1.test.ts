@@ -258,13 +258,19 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(existsSync(prepared.worktreePath)).toBe(true);
   });
 
-  it('auto pushRemote picks fork, prefers canonical over mirror/other-host, and refuses ambiguous forks', async () => {
+  it('auto pushRemote picks confirmed fork, checks pushurl, avoids unverified fork fallback, and refuses ambiguous destinations', async () => {
     const forkBare = initBare(repo, 'fork.git');
     gitIn(repo.cloneDir, 'remote', 'rename', 'origin', 'upstream');
     pointRemote(repo, 'upstream', repo.bareDir, GITHUB_URL);
     addRemote(repo, 'origin', 'https://github.com/alice/demo.git', forkBare);
     await prepareFix(repo, makeProvider(repo.brokenSha));
-    const r1 = draftSetup(90);
+    const r0 = draftSetup(89, { getAuthenticatedUser: async () => null });
+    const p0 = await r0.publish();
+    expect(p0.pushRemote).toBe('upstream');
+    expectNoRefs(forkBare);
+    gitIn(repo.bareDir, 'update-ref', '-d', `refs/heads/${p0.branchName}`);
+
+    const r1 = draftSetup(90, { getAuthenticatedUser: async () => 'alice' });
     const p1 = await r1.publish();
     expect(p1.pushRemote).toBe('origin');
     expect(r1.createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
@@ -289,7 +295,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       'https://github.com/bob/demo.git',
       reviewerBare,
     );
-    const r2 = draftSetup(91);
+    const r2 = draftSetup(91, { getAuthenticatedUser: async () => 'alice' });
     const p2 = await r2.publish();
     expect(p2.pushRemote).toBe('origin');
     expect(r2.createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(p2.branchName);
@@ -297,18 +303,58 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expectNoRefs(otherBare);
     expectNoRefs(reviewerBare);
 
-    const forkOne = initBare(repo, 'fork-one.git');
-    const forkTwo = initBare(repo, 'fork-two.git');
-    gitIn(repo.cloneDir, 'remote', 'rename', 'origin', 'upstream');
-    addRemote(repo, 'origin', 'https://github.com/bob/demo.git', forkOne);
-    addRemote(repo, 'fork', 'https://github.com/carol/demo.git', forkTwo);
-    const r3 = draftSetup(93);
-    await expect(r3.publish()).rejects.toMatchObject({ code: 'push_failed' });
-    expect(r3.createDraftPr).not.toHaveBeenCalled();
-    expectNoRefs(forkOne);
-    expectNoRefs(forkTwo);
+    const pushA = initBare(repo, 'push-a.git');
+    const pushB = initBare(repo, 'push-b.git');
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'set-url',
+      '--add',
+      '--push',
+      'origin',
+      pushA,
+    );
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'set-url',
+      '--add',
+      '--push',
+      'origin',
+      pushB,
+    );
+    await expect(draftSetup(92).publish()).rejects.toMatchObject({
+      code: 'push_failed',
+    });
+    expectNoRefs(pushA);
+    expectNoRefs(pushB);
 
-    for (const rem of ['origin', 'fork', 'upstream', 'reviewer', 'backup']) {
+    const forkPushBare = initBare(repo, 'fork-push.git');
+    gitIn(repo.cloneDir, 'config', '--unset-all', 'remote.origin.pushurl');
+    gitIn(
+      repo.cloneDir,
+      'remote',
+      'set-url',
+      '--push',
+      'origin',
+      'https://github.com/alice/demo.git',
+    );
+    gitIn(
+      repo.cloneDir,
+      'config',
+      `url.${forkPushBare}.insteadOf`,
+      'https://github.com/alice/demo.git',
+    );
+    const rPush = draftSetup(921, {
+      getAuthenticatedUser: async () => 'alice',
+    });
+    const pPush = await rPush.publish();
+    expect(pPush.pushRemote).toBe('origin');
+    expect(rPush.createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
+      `alice:${pPush.branchName}`,
+    );
+
+    for (const rem of ['origin', 'reviewer', 'backup']) {
       gitIn(repo.cloneDir, 'remote', 'remove', rem);
     }
     gitIn(repo.cloneDir, 'remote', 'rename', 'review', 'origin');
@@ -382,6 +428,13 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       code: 'worktree_dirty',
       next: 'report',
     });
+    await expect(
+      runCleanup({ cwd: repo.cloneDir, branch: 'main' }),
+    ).rejects.toMatchObject({ code: 'worktree_dirty', next: 'report' });
+    expect(
+      readCiState(autofixCiPaths(repo.cloneDir, 'main').statePath)
+        ?.activeWorktree?.path,
+    ).toBe(first.worktreePath);
     const lintProvider = makeProvider(repo.brokenSha, {
       listBranchRuns: async () => [{ ...oldFailure(), id: 602, name: 'Lint' }],
       fetchJobLog: async () => 'lint\tFAIL src/other.ts > unused',
@@ -578,9 +631,27 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(attempts[0]?.status).toBe('published');
   });
 
-  it('rejects decoupled repro, amended history, and empty commits before pushing', async () => {
-    const provider = makeProvider(repo.brokenSha);
-    const prepared = await prepareFix(repo, provider);
+  it('rejects decoupled repro, stale ignored artifacts, amended history, and empty commits before pushing', async () => {
+    writeFileSync(join(repo.cloneDir, '.gitignore'), 'dist/\n');
+    gitIn(repo.cloneDir, 'add', '.gitignore');
+    gitIn(repo.cloneDir, 'commit', '-m', 'ignore dist');
+    const baseSha = gitIn(repo.cloneDir, 'rev-parse', 'HEAD');
+    gitIn(repo.cloneDir, 'push', 'origin', 'main');
+    const provider = makeProvider(baseSha);
+    const prepared = await prepare(repo, provider);
+    mkdirSync(join(prepared.worktreePath, 'dist'), { recursive: true });
+    writeFileSync(join(prepared.worktreePath, 'dist', 'ok.txt'), 'stale\n');
+    writeFileSync(join(prepared.worktreePath, 'README.md'), 'doc only\n');
+    gitIn(prepared.worktreePath, 'add', 'README.md');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'readme only');
+    const staleCmd =
+      "node -e \"process.exit(require('fs').existsSync('dist/ok.txt')?0:1)\"";
+    await expect(
+      publishFix(repo, provider, {
+        reproCommand: staleCmd,
+        verifyCommand: staleCmd,
+      }),
+    ).rejects.toMatchObject({ code: 'verification_failed' });
     await expect(
       publishFix(repo, provider, {
         reproCommand: 'node -e "process.exit(1)"',
@@ -588,13 +659,13 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       }),
     ).rejects.toMatchObject({ code: 'verification_failed' });
 
-    gitIn(prepared.worktreePath, 'reset', '--hard', repo.brokenSha);
+    gitIn(prepared.worktreePath, 'reset', '--hard', baseSha);
     gitIn(prepared.worktreePath, 'commit', '--allow-empty', '-m', 'empty');
     await expect(publishFix(repo, provider)).rejects.toMatchObject({
       code: 'no_commits',
     });
 
-    gitIn(prepared.worktreePath, 'reset', '--hard', repo.brokenSha);
+    gitIn(prepared.worktreePath, 'reset', '--hard', baseSha);
     writeFileSync(
       join(prepared.worktreePath, 'calc.js'),
       'export const add = (a, b) => a + b + 0;\n',

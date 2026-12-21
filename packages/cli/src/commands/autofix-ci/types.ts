@@ -67,6 +67,8 @@ export const CI_GUARD_LIMITS = {
 export interface CiWorkflowRun {
   id: number;
   name: string;
+  workflowId?: number;
+  workflowPath?: string;
   headSha: string;
   headBranch: string;
   event: string;
@@ -112,6 +114,8 @@ export interface CiFailureSummary {
   runAttempt: number;
   runUrl: string;
   workflowName: string;
+  workflowId?: number;
+  workflowPath?: string;
   headSha: string;
   failedJobs: Array<{
     id: number;
@@ -188,6 +192,8 @@ export interface RecordedOpenFixPr {
   createdAt: string;
   strategy: 'fix' | 'revert';
   workflowName?: string;
+  workflowId?: number;
+  workflowPath?: string;
 }
 
 export interface AutofixCiState {
@@ -206,6 +212,8 @@ export interface AutofixCiState {
     runId: number;
     runUrl: string;
     workflowName: string;
+    workflowId?: number;
+    workflowPath?: string;
     baseSha: string;
     lastGreenSha: string | null;
     briefPath: string;

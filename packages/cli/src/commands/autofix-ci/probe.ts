@@ -100,67 +100,188 @@ export function isSettledFailedRun(run: CiWorkflowRun | undefined): boolean {
   );
 }
 
+export function workflowGroupKey(
+  run: Pick<CiWorkflowRun, 'workflowId' | 'workflowPath' | 'name'>,
+): string {
+  if (
+    typeof run.workflowId === 'number' &&
+    Number.isSafeInteger(run.workflowId) &&
+    run.workflowId > 0
+  ) {
+    return `id:${run.workflowId}`;
+  }
+  const path = run.workflowPath?.trim();
+  if (path) {
+    return `path:${path.toLowerCase()}`;
+  }
+  return `name:${run.name}`;
+}
+
+export async function fetchTipAndBranchRuns(input: {
+  provider: CiGuardProvider;
+  host: string;
+  owner: string;
+  repo: string;
+  branch: string;
+  tipSha: string;
+  perPage?: number;
+}): Promise<{ runs: CiWorkflowRun[]; tipComplete: boolean }> {
+  const history = await input.provider.listBranchRuns({
+    host: input.host,
+    owner: input.owner,
+    repo: input.repo,
+    branch: input.branch,
+    perPage: input.perPage ?? 40,
+  });
+  let tipRuns: CiWorkflowRun[] = [];
+  let tipComplete = true;
+  if (input.provider.listTipRuns) {
+    const res = await input.provider.listTipRuns({
+      host: input.host,
+      owner: input.owner,
+      repo: input.repo,
+      branch: input.branch,
+      headSha: input.tipSha,
+    });
+    tipRuns = res.runs;
+    tipComplete = res.complete;
+  }
+  const byId = new Map<number, CiWorkflowRun>();
+  for (const run of history) byId.set(run.id, run);
+  for (const run of tipRuns) byId.set(run.id, run);
+  return { runs: sortRunsNewestFirst([...byId.values()]), tipComplete };
+}
+
+export function findMatchingTipRunsForWorkflow(
+  runs: readonly CiWorkflowRun[],
+  tipSha: string,
+  target: string | { name: string; workflowId?: number; workflowPath?: string },
+): CiWorkflowRun[] {
+  const name = typeof target === 'string' ? target : target.name;
+  const workflowId = typeof target === 'string' ? undefined : target.workflowId;
+  const workflowPath =
+    typeof target === 'string' ? undefined : target.workflowPath?.trim();
+  const latestByGroup = new Map<string, CiWorkflowRun>();
+  for (const run of sortRunsNewestFirst(runs)) {
+    if (run.headSha !== tipSha) continue;
+    const key = workflowGroupKey(run);
+    if (!latestByGroup.has(key)) latestByGroup.set(key, run);
+  }
+  const tipEntries = [...latestByGroup.values()];
+  if (workflowId !== undefined) {
+    const anyHasId = tipEntries.some((r) => r.workflowId !== undefined);
+    if (anyHasId) {
+      return tipEntries.filter((r) => r.workflowId === workflowId);
+    }
+  }
+  if (workflowPath) {
+    const anyHasPath = tipEntries.some((r) => Boolean(r.workflowPath?.trim()));
+    if (anyHasPath) {
+      const targetPath = workflowPath.toLowerCase();
+      return tipEntries.filter(
+        (r) => r.workflowPath?.trim().toLowerCase() === targetPath,
+      );
+    }
+  }
+  return tipEntries.filter((r) => r.name === name);
+}
+
 export function findNewestTipRunForWorkflow(
   runs: readonly CiWorkflowRun[],
   tipSha: string,
-  workflowName: string,
+  target: string | { name: string; workflowId?: number; workflowPath?: string },
 ): CiWorkflowRun | undefined {
-  return sortRunsNewestFirst(runs).find(
-    (run) => run.headSha === tipSha && run.name === workflowName,
-  );
+  return findMatchingTipRunsForWorkflow(runs, tipSha, target)[0];
+}
+
+export interface WorkflowIdentity {
+  name: string;
+  workflowId?: number;
+  workflowPath?: string;
 }
 
 export function resolveDraftOriginatingWorkflow(input: {
   pr: Pick<CiOpenPr, 'number' | 'body'>;
   openFixPrs: readonly RecordedOpenFixPr[];
   runs: readonly CiWorkflowRun[];
-  workflowNamesByRunId?: ReadonlyMap<number, string>;
-}): string | null {
+  workflowByRunId?: ReadonlyMap<number, WorkflowIdentity>;
+}): WorkflowIdentity | null {
   const marker = parseAutofixCiMarker(input.pr.body);
-  const fromMarker = marker?.workflowName?.trim();
-  if (fromMarker) return fromMarker;
   const stateEntry = input.openFixPrs.find(
     (entry) => entry.number === input.pr.number,
   );
-  const fromState = stateEntry?.workflowName?.trim();
-  if (fromState) return fromState;
   const runId = marker?.runId ?? stateEntry?.runId ?? null;
-  if (runId !== null) {
-    const fromLookup = input.workflowNamesByRunId?.get(runId)?.trim();
-    if (fromLookup) return fromLookup;
-    const run = input.runs.find((entry) => entry.id === runId);
-    if (run?.name) return run.name;
-  }
-  return null;
+  const fromLookup =
+    runId !== null ? input.workflowByRunId?.get(runId) : undefined;
+  const fromRuns =
+    runId !== null ? input.runs.find((entry) => entry.id === runId) : undefined;
+  const name =
+    marker?.workflowName?.trim() ||
+    stateEntry?.workflowName?.trim() ||
+    fromLookup?.name?.trim() ||
+    fromRuns?.name?.trim() ||
+    '';
+  if (!name) return null;
+  const workflowId =
+    marker?.workflowId ??
+    stateEntry?.workflowId ??
+    fromLookup?.workflowId ??
+    fromRuns?.workflowId;
+  const workflowPath =
+    stateEntry?.workflowPath?.trim() ||
+    fromLookup?.workflowPath?.trim() ||
+    fromRuns?.workflowPath?.trim() ||
+    undefined;
+  return {
+    name,
+    ...(workflowId !== undefined ? { workflowId } : {}),
+    ...(workflowPath ? { workflowPath } : {}),
+  };
 }
 
 /**
- * Resolves originating workflow names for draft PRs whose runId aged out of
- * the recent branch-run window. Returns a `runId -> workflowName` map only so
- * fetched runs can never pollute tip-recovery evaluation.
+ * Resolves originating workflow identities for draft PRs whose runId aged out
+ * of the recent branch-run window or needs disambiguation across same-name
+ * workflows. Returns a `runId -> WorkflowIdentity` map only so fetched runs
+ * can never pollute tip-recovery evaluation.
  */
 export async function resolveMissingDraftWorkflowNames(input: {
   prs: ReadonlyArray<Pick<CiOpenPr, 'number' | 'body'>>;
   openFixPrs: readonly RecordedOpenFixPr[];
   runs: readonly CiWorkflowRun[];
+  tipSha?: string;
   provider: CiGuardProvider;
   host: string;
   owner: string;
   repo: string;
-}): Promise<Map<number, string>> {
-  const names = new Map<number, string>();
-  if (!input.provider.getWorkflowRun) return names;
+}): Promise<Map<number, WorkflowIdentity>> {
+  const resolved = new Map<number, WorkflowIdentity>();
+  if (!input.provider.getWorkflowRun) return resolved;
+  const ambiguousNames = new Set<string>();
+  if (input.tipSha) {
+    const groupsByName = new Map<string, Set<string>>();
+    for (const run of input.runs) {
+      if (run.headSha !== input.tipSha) continue;
+      const set = groupsByName.get(run.name) ?? new Set<string>();
+      set.add(workflowGroupKey(run));
+      groupsByName.set(run.name, set);
+    }
+    for (const [name, groups] of groupsByName) {
+      if (groups.size > 1) ambiguousNames.add(name);
+    }
+  }
   const missingIds = new Set<number>();
   for (const pr of input.prs) {
-    if (
-      resolveDraftOriginatingWorkflow({
-        pr,
-        openFixPrs: input.openFixPrs,
-        runs: input.runs,
-      })
-    ) {
-      continue;
-    }
+    const identity = resolveDraftOriginatingWorkflow({
+      pr,
+      openFixPrs: input.openFixPrs,
+      runs: input.runs,
+    });
+    const needsDisambiguation =
+      identity !== null &&
+      identity.workflowId === undefined &&
+      ambiguousNames.has(identity.name);
+    if (identity && !needsDisambiguation) continue;
     const stateEntry = input.openFixPrs.find((e) => e.number === pr.number);
     const runId = parseAutofixCiMarker(pr.body)?.runId ?? stateEntry?.runId;
     if (runId && Number.isSafeInteger(runId) && runId > 0) {
@@ -175,12 +296,20 @@ export async function resolveMissingDraftWorkflowNames(input: {
         repo: input.repo,
         runId,
       });
-      if (run?.name) names.set(runId, run.name);
+      if (run?.name) {
+        resolved.set(runId, {
+          name: run.name,
+          ...(run.workflowId !== undefined
+            ? { workflowId: run.workflowId }
+            : {}),
+          ...(run.workflowPath ? { workflowPath: run.workflowPath } : {}),
+        });
+      }
     } catch {
       // Leave unresolved so caller skips closing unverified drafts.
     }
   }
-  return names;
+  return resolved;
 }
 
 export function evaluateDraftRecovery(input: {
@@ -188,22 +317,23 @@ export function evaluateDraftRecovery(input: {
   openFixPrs: readonly RecordedOpenFixPr[];
   runs: readonly CiWorkflowRun[];
   tipSha: string;
-  workflowNamesByRunId?: ReadonlyMap<number, string>;
+  workflowByRunId?: ReadonlyMap<number, WorkflowIdentity>;
   workflowFilter?: {
     workflows: readonly string[];
     ignoreWorkflows: readonly string[];
   };
 }):
-  | { ok: true; workflowName: string }
+  | { ok: true; workflowName: string; workflowId?: number }
   | { ok: false; reason: string; excluded?: true } {
-  const workflowName = resolveDraftOriginatingWorkflow(input);
-  if (!workflowName) {
+  const identity = resolveDraftOriginatingWorkflow(input);
+  if (!identity) {
     return {
       ok: false,
       reason:
         'cannot resolve the originating workflow from the marker run id or persisted metadata',
     };
   }
+  const { name: workflowName, workflowId } = identity;
   if (
     input.workflowFilter &&
     !matchesWorkflowFilter(
@@ -219,30 +349,36 @@ export function evaluateDraftRecovery(input: {
     };
   }
   const shortTip = input.tipSha.slice(0, 12);
-  const tipRun = findNewestTipRunForWorkflow(
+  const matchingRuns = findMatchingTipRunsForWorkflow(
     input.runs,
     input.tipSha,
-    workflowName,
+    identity,
   );
-  if (!tipRun) {
+  if (matchingRuns.length === 0) {
     return {
       ok: false,
       reason: `originating workflow "${workflowName}" has no run on tip ${shortTip}`,
     };
   }
-  if (tipRun.status !== 'completed') {
+  const pending = matchingRuns.find((run) => run.status !== 'completed');
+  if (pending) {
     return {
       ok: false,
-      reason: `originating workflow "${workflowName}" is still ${tipRun.status} on tip ${shortTip}`,
+      reason: `originating workflow "${workflowName}" is still ${pending.status} on tip ${shortTip}`,
     };
   }
-  if (!isSettledGreenRun(tipRun)) {
+  const notGreen = matchingRuns.find((run) => !isSettledGreenRun(run));
+  if (notGreen) {
     return {
       ok: false,
-      reason: `originating workflow "${workflowName}" concluded ${tipRun.conclusion ?? 'unknown'} on tip ${shortTip}`,
+      reason: `originating workflow "${workflowName}" concluded ${notGreen.conclusion ?? 'unknown'} on tip ${shortTip}`,
     };
   }
-  return { ok: true, workflowName };
+  return {
+    ok: true,
+    workflowName,
+    ...(workflowId !== undefined ? { workflowId } : {}),
+  };
 }
 
 function failedStepNameOf(job: CiRunJob): string {
@@ -369,6 +505,12 @@ export async function analyzeFailedRun(input: {
       runAttempt: input.run.runAttempt,
       runUrl: input.run.htmlUrl,
       workflowName: input.run.name,
+      ...(input.run.workflowId !== undefined
+        ? { workflowId: input.run.workflowId }
+        : {}),
+      ...(input.run.workflowPath
+        ? { workflowPath: input.run.workflowPath }
+        : {}),
       headSha: input.run.headSha,
       failedJobs: jobLogs.map((entry) => ({
         id: entry.job.id,
@@ -398,8 +540,9 @@ function findLastGreenSha(runs: readonly CiWorkflowRun[]): string | null {
   for (const [sha, shaRuns] of bySha) {
     const latestPerWorkflow = new Map<string, CiWorkflowRun>();
     for (const run of sortRunsNewestFirst(shaRuns)) {
-      if (!latestPerWorkflow.has(run.name)) {
-        latestPerWorkflow.set(run.name, run);
+      const key = workflowGroupKey(run);
+      if (!latestPerWorkflow.has(key)) {
+        latestPerWorkflow.set(key, run);
       }
     }
     const entries = [...latestPerWorkflow.values()];
@@ -525,15 +668,15 @@ export async function runProbe(
       repo: repoInfo.repo,
       branch,
     });
-    const allRuns = sortRunsNewestFirst(
-      await provider.listBranchRuns({
-        host: repoInfo.host,
-        owner: repoInfo.owner,
-        repo: repoInfo.repo,
-        branch,
-        perPage: 40,
-      }),
-    );
+    const { runs: allRuns, tipComplete } = await fetchTipAndBranchRuns({
+      provider,
+      host: repoInfo.host,
+      owner: repoInfo.owner,
+      repo: repoInfo.repo,
+      branch,
+      tipSha,
+      perPage: 40,
+    });
     const filteredRuns = allRuns.filter((run) =>
       matchesWorkflowFilter(run.name, config.workflows, config.ignoreWorkflows),
     );
@@ -561,11 +704,12 @@ export async function runProbe(
     );
 
     const tipRuns = filteredRuns.filter((run) => run.headSha === tipSha);
-    // Latest run per workflow on the branch tip.
+    // Latest run per distinct workflow on the branch tip.
     const tipByWorkflow = new Map<string, CiWorkflowRun>();
     for (const run of tipRuns) {
-      if (!tipByWorkflow.has(run.name)) {
-        tipByWorkflow.set(run.name, run);
+      const key = workflowGroupKey(run);
+      if (!tipByWorkflow.has(key)) {
+        tipByWorkflow.set(key, run);
       }
     }
 
@@ -626,6 +770,21 @@ export async function runProbe(
         });
       }
 
+      if (!tipComplete) {
+        return persistAndReturn({
+          action: 'waiting',
+          actionable: false,
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          branch,
+          tipSha,
+          lastGreenSha,
+          checkedAt,
+          reason: `Workflow run listing for ${branch} tip ${tipSha.slice(0, 12)} is incomplete; deferring green/recovery declaration.`,
+        });
+      }
+
       // Every watched workflow on the tip passed (cancelled mixes are handled
       // by the waiting branch below instead of being certified green).
       if (tipGreen.length > 0 && tipGreen.length === tipEntries.length) {
@@ -641,10 +800,11 @@ export async function runProbe(
           sig12: string | null;
         }> = [];
         const blockedDrafts: string[] = [];
-        const workflowNamesByRunId = await resolveMissingDraftWorkflowNames({
+        const workflowByRunId = await resolveMissingDraftWorkflowNames({
           prs: draftCandidates,
           openFixPrs: existingState.openFixPrs,
           runs: filteredRuns,
+          tipSha,
           provider,
           host: repoInfo.host,
           owner: repoInfo.owner,
@@ -656,7 +816,7 @@ export async function runProbe(
             openFixPrs: existingState.openFixPrs,
             runs: filteredRuns,
             tipSha,
-            workflowNamesByRunId,
+            workflowByRunId,
             workflowFilter: {
               workflows: config.workflows,
               ignoreWorkflows: config.ignoreWorkflows,

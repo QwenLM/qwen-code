@@ -47,7 +47,7 @@ Run each helper with the `autofix_ci` tool (find it with `tool_search` when it i
    - Inspect suspect commits from the brief. Choose the smallest safe forward fix or a clean single-commit `git revert --no-edit <sha>`.
    - Re-run the exact reproduction command plus any fast affected checks (`pass-after`) and commit cleanly inside `worktreePath`.
 5. **Publish Draft PR**:
-   - Call `autofix_ci(command:"publish", branch, strategy, title, summary, repro_cmd, verify_cmd)`.
+   - Call `autofix_ci(command:"publish", branch, strategy, title, summary, repro_cmd, verify_cmd)`. Both `repro_cmd` and `verify_cmd` run in fresh clean checkouts of the prepared base and candidate commits, so include any required build or setup step in those commands.
    - If refused (`diff_budget_exceeded`, `protected_path_touched`, `test_skip_detected`, `verification_failed`, `invalid_revert`, `superseded`, `already_green`, `duplicate_remote_pr`, `max_open_prs_reached`, or any other code), obey its `next` field (`reconcile`, `triage_only`, `cleanup`, `retry`, or `report`), clean up the temporary worktree with `autofix_ci(command:"cleanup", branch: <branch>)` unless `next` is `report` (preserve the worktree and its uncommitted changes), and report the refusal verbatim without retrying blindly.
    - On success, clean up the temporary worktree with `autofix_ci(command:"cleanup", branch: <branch>)`.
    - If `publish` returns `handoffCommand` (for example `/autofix-pr <prNumber>`), report it clearly and hand off follow-up watching when requested.

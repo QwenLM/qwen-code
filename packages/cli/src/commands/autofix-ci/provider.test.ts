@@ -78,15 +78,35 @@ describe('GitHubActionsCiProvider', () => {
     );
   });
 
-  it('paginates open PRs with authorAssociation, fetches single runs, and never retries rerun POST', async () => {
+  it('paginates open PRs/tip runs, fetches single runs/PRs, and never retries rerun POST', async () => {
+    const mkRun = (id: number, wfId: number, concl: string) => ({
+      id,
+      workflow_id: wfId,
+      path: `.github/workflows/${wfId}.yml`,
+      name: 'CI',
+      head_sha: 'abcd1234',
+      head_branch: 'main',
+      event: 'push',
+      status: 'completed',
+      conclusion: concl,
+      run_attempt: 1,
+      html_url: `https://x/${id}`,
+      created_at: '2026-12-19T00:00:00Z',
+      updated_at: '2026-12-19T00:01:00Z',
+    });
+    const page = (r: ReturnType<typeof mkRun>) =>
+      JSON.stringify({ total_count: 2, workflow_runs: [r] });
     execGh
       .mockResolvedValueOnce(
         '{"number":12,"title":"fix","url":"https://x/12","isDraft":true,"headRefName":"autofix-ci/main-deadbeef-1234567","baseRefName":"main","headRefOid":"abc","body":"","authorLogin":"alice","authorAssociation":"MEMBER"}',
       )
-      .mockResolvedValueOnce(
-        '{"id":77,"name":"CI","head_sha":"abcd1234","head_branch":"main","event":"push","status":"completed","conclusion":"failure","run_attempt":1,"html_url":"https://x/77","created_at":"2026-12-19T00:00:00Z","updated_at":"2026-12-19T00:01:00Z"}',
-      )
+      .mockResolvedValueOnce(JSON.stringify(mkRun(77, 901, 'failure')))
       .mockResolvedValueOnce('alice_corp\n')
+      .mockResolvedValueOnce(page(mkRun(1, 10, 'success')))
+      .mockResolvedValueOnce(page(mkRun(2, 20, 'failure')))
+      .mockResolvedValueOnce(
+        '{"number":12,"state":"open","draft":false,"title":"fix","html_url":"https://x/12","head":{"ref":"autofix-ci/main-1","sha":"abc"},"base":{"ref":"main"},"body":"","author_association":"MEMBER","user":{"login":"alice"}}',
+      )
       .mockResolvedValueOnce('');
 
     const provider = new GitHubActionsCiProvider(execGh);
@@ -97,12 +117,27 @@ describe('GitHubActionsCiProvider', () => {
       authorAssociation: 'MEMBER',
     });
     expect(execGh.mock.calls[0]?.[0]).toContain('--paginate');
-
-    const run = await provider.getWorkflowRun({ ...BASE, runId: 77 });
-    expect(run?.name).toBe('CI');
+    expect(await provider.getWorkflowRun({ ...BASE, runId: 77 })).toMatchObject(
+      { name: 'CI', workflowId: 901 },
+    );
     expect(await provider.getAuthenticatedUser({ host: 'github.com' })).toBe(
       'alice_corp',
     );
+    const tip = await provider.listTipRuns({
+      ...BASE,
+      branch: 'main',
+      headSha: 'abcd1234',
+    });
+    expect([tip.complete, tip.runs.map((r) => [r.id, r.workflowId])]).toEqual([
+      true,
+      [
+        [1, 10],
+        [2, 20],
+      ],
+    ]);
+    expect(
+      await provider.getPullRequest({ ...BASE, prNumber: 12 }),
+    ).toMatchObject({ number: 12, isDraft: false });
 
     await provider.rerunFailedJobs({ ...BASE, runId: 77 });
     expect(execGh).toHaveBeenLastCalledWith(

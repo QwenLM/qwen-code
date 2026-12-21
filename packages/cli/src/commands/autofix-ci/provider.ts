@@ -33,7 +33,15 @@ export interface CiGuardProvider {
     repo: string;
     branch: string;
     perPage?: number;
+    headSha?: string;
   }): Promise<CiWorkflowRun[]>;
+  listTipRuns?(repo: {
+    host: string;
+    owner: string;
+    repo: string;
+    branch: string;
+    headSha: string;
+  }): Promise<{ runs: CiWorkflowRun[]; complete: boolean }>;
   getWorkflowRun?(repo: {
     host: string;
     owner: string;
@@ -60,6 +68,12 @@ export interface CiGuardProvider {
     repo: string;
     baseBranch: string;
   }): Promise<CiOpenPr[]>;
+  getPullRequest?(repo: {
+    host: string;
+    owner: string;
+    repo: string;
+    prNumber: number;
+  }): Promise<CiOpenPr | null>;
   rerunFailedJobs(repo: {
     host: string;
     owner: string;
@@ -201,11 +215,21 @@ function asNumber(v: unknown, fallback = 0): number {
 
 const GIT_HEX_SHA_RE = /^[0-9a-f]{4,40}$/i;
 
+const MAX_TIP_RUN_PAGES = 10;
+
 function parseWorkflowRun(r: Record<string, unknown>): CiWorkflowRun {
   const rawSha = asString(r['head_sha']);
+  const rawWorkflowId = asNumber(r['workflow_id']);
+  const workflowId =
+    Number.isSafeInteger(rawWorkflowId) && rawWorkflowId > 0
+      ? rawWorkflowId
+      : undefined;
+  const workflowPath = asString(r['path']).trim() || undefined;
   return {
     id: asNumber(r['id']),
     name: asString(r['name'], 'workflow'),
+    ...(workflowId !== undefined ? { workflowId } : {}),
+    ...(workflowPath ? { workflowPath } : {}),
     headSha: GIT_HEX_SHA_RE.test(rawSha) ? rawSha : '',
     headBranch: asString(r['head_branch']),
     event: asString(r['event']),
@@ -277,7 +301,19 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
     repo: string;
     branch: string;
     perPage?: number;
+    headSha?: string;
   }): Promise<CiWorkflowRun[]> {
+    if (repo.headSha) {
+      return (
+        await this.listTipRuns({
+          host: repo.host,
+          owner: repo.owner,
+          repo: repo.repo,
+          branch: repo.branch,
+          headSha: repo.headSha,
+        })
+      ).runs;
+    }
     const perPage = Math.max(1, Math.min(100, repo.perPage ?? 30));
     const encodedBranch = encodeURIComponent(repo.branch);
     const out = await this.execGh(
@@ -297,6 +333,76 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
       .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
       .map(parseWorkflowRun)
       .filter((r) => r.id > 0 && r.headSha.length > 0);
+  }
+
+  async listTipRuns(repo: {
+    host: string;
+    owner: string;
+    repo: string;
+    branch: string;
+    headSha: string;
+  }): Promise<{ runs: CiWorkflowRun[]; complete: boolean }> {
+    const encodedBranch = encodeURIComponent(repo.branch);
+    const encodedSha = encodeURIComponent(repo.headSha);
+    const byId = new Map<number, CiWorkflowRun>();
+    let totalCount: number | null = null;
+    let seenRaw = 0;
+    let complete = false;
+    for (let page = 1; page <= MAX_TIP_RUN_PAGES; page++) {
+      const pageParam = page > 1 ? `&page=${page}` : '';
+      const out = await this.execGh(
+        [
+          'api',
+          `repos/${repo.owner}/${repo.repo}/actions/runs?branch=${encodedBranch}&event=push&head_sha=${encodedSha}&per_page=100${pageParam}`,
+        ],
+        { host: repo.host, retry: true },
+      );
+      const data = out
+        ? (JSON.parse(out) as {
+            total_count?: unknown;
+            workflow_runs?: unknown[];
+          })
+        : null;
+      if (
+        typeof data?.total_count === 'number' &&
+        Number.isFinite(data.total_count) &&
+        data.total_count >= 0
+      ) {
+        totalCount = data.total_count;
+      }
+      const rawRuns = Array.isArray(data?.workflow_runs)
+        ? data.workflow_runs
+        : [];
+      seenRaw += rawRuns.length;
+      let added = 0;
+      for (const item of rawRuns) {
+        if (!item || typeof item !== 'object') continue;
+        const parsed = parseWorkflowRun(item as Record<string, unknown>);
+        if (parsed.id > 0 && parsed.headSha.length > 0) {
+          if (!byId.has(parsed.id)) added++;
+          byId.set(parsed.id, parsed);
+        }
+      }
+      if (rawRuns.length === 0) {
+        complete = totalCount === null || seenRaw >= totalCount;
+        break;
+      }
+      if (totalCount !== null && seenRaw >= totalCount) {
+        complete = byId.size >= totalCount || seenRaw >= totalCount;
+        // Guard against servers returning the same page repeatedly with total_count > unique ids.
+        if (added === 0 && byId.size < totalCount) complete = false;
+        break;
+      }
+      if (totalCount === null && rawRuns.length < 100) {
+        complete = true;
+        break;
+      }
+      if (added === 0) {
+        complete = false;
+        break;
+      }
+    }
+    return { runs: [...byId.values()], complete };
   }
 
   async getWorkflowRun(repo: {
@@ -453,6 +559,54 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
         };
       })
       .filter((p) => p.number > 0);
+  }
+
+  async getPullRequest(repo: {
+    host: string;
+    owner: string;
+    repo: string;
+    prNumber: number;
+  }): Promise<CiOpenPr | null> {
+    try {
+      const out = await this.execGh(
+        ['api', `repos/${repo.owner}/${repo.repo}/pulls/${repo.prNumber}`],
+        { host: repo.host, retry: true },
+      );
+      if (!out) return null;
+      const p = JSON.parse(out) as Record<string, unknown>;
+      if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+      if (asString(p['state']).toLowerCase() !== 'open') return null;
+      const head =
+        p['head'] && typeof p['head'] === 'object'
+          ? (p['head'] as Record<string, unknown>)
+          : {};
+      const base =
+        p['base'] && typeof p['base'] === 'object'
+          ? (p['base'] as Record<string, unknown>)
+          : {};
+      const user =
+        p['user'] && typeof p['user'] === 'object'
+          ? (p['user'] as Record<string, unknown>)
+          : {};
+      const number = asNumber(p['number']);
+      if (number <= 0) return null;
+      const authorLogin = asString(user['login']);
+      const authorAssociation = asString(p['author_association']);
+      return {
+        number,
+        title: asString(p['title']),
+        url: asString(p['html_url']),
+        isDraft: Boolean(p['draft']),
+        headRefName: asString(head['ref']),
+        baseRefName: asString(base['ref']),
+        headRefOid: asString(head['sha']),
+        body: asString(p['body']),
+        ...(authorLogin ? { authorLogin } : {}),
+        ...(authorAssociation ? { authorAssociation } : {}),
+      };
+    } catch {
+      return null;
+    }
   }
 
   async rerunFailedJobs(repo: {

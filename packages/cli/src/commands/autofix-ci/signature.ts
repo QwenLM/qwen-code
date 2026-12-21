@@ -28,6 +28,7 @@ export interface ParsedAutofixCiMarker {
   sig12: string;
   runId: number | null;
   workflowName?: string;
+  workflowId?: number;
 }
 
 export interface DiffGuardrailInput {
@@ -913,6 +914,7 @@ export function formatAutofixCiMarker(input: {
   sig12: string;
   runId: number;
   workflowName?: string;
+  workflowId?: number;
 }): string {
   const escapeHyphenRuns = (s: string) =>
     s.replace(/--+/g, (run) => '%2D'.repeat(run.length));
@@ -922,11 +924,17 @@ export function formatAutofixCiMarker(input: {
   const wf = input.workflowName?.trim()
     ? ` wf=${escapeHyphenRuns(encodeURIComponent(input.workflowName.trim()))}`
     : '';
-  return `<!-- qwen-autofix-ci:${AUTOFIX_CI_MARKER_VERSION} branch=${safeBranch} sig=${input.sig12} run=${input.runId}${wf} -->`;
+  const wfid =
+    typeof input.workflowId === 'number' &&
+    Number.isSafeInteger(input.workflowId) &&
+    input.workflowId > 0
+      ? ` wfid=${input.workflowId}`
+      : '';
+  return `<!-- qwen-autofix-ci:${AUTOFIX_CI_MARKER_VERSION} branch=${safeBranch} sig=${input.sig12} run=${input.runId}${wf}${wfid} -->`;
 }
 
 const MARKER_GLOBAL_RE =
-  /<!--\s*qwen-autofix-ci:(v\d+)\s+branch=([^\s>]+)\s+sig=([0-9a-f]{8,16})(?:\s+run=(\d+))?(?:\s+wf=([^\s>]+))?\s*-->/gi;
+  /<!--\s*qwen-autofix-ci:(v\d+)\s+branch=([^\s>]+)\s+sig=([0-9a-f]{8,16})(?:\s+run=(\d+))?(?:\s+wf=([^\s>]+))?(?:\s+wfid=(\d+))?\s*-->/gi;
 
 export function stripAutofixCiMarkers(text: string): string {
   return text.replace(/<!--[^>\n]{0,300}qwen-autofix-ci[^>\n]{0,300}-->/gi, '');
@@ -963,12 +971,20 @@ export function parseAutofixCiMarker(
       workflowName = last[5].trim() || undefined;
     }
   }
+  const parsedWorkflowId = last[6] ? Number.parseInt(last[6], 10) : null;
+  const workflowId =
+    parsedWorkflowId !== null &&
+    Number.isSafeInteger(parsedWorkflowId) &&
+    parsedWorkflowId > 0
+      ? parsedWorkflowId
+      : undefined;
   return {
     version: last[1]!,
     branch,
     sig12: last[3]!.toLowerCase(),
     runId: runId !== null && Number.isSafeInteger(runId) ? runId : null,
     ...(workflowName ? { workflowName } : {}),
+    ...(workflowId !== undefined ? { workflowId } : {}),
   };
 }
 

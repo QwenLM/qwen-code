@@ -73,18 +73,34 @@ describe('MainCiGuardSection', () => {
       expect(screen.getByTestId('main-ci-guard-health').textContent).toBe(text),
     );
 
-  it('renders nothing when autofix_ci_guard capability is absent', () => {
-    const { container } = render(
+  it('renders nothing when autofix_ci_guard capability is absent and blocks non-http(s) PR links', async () => {
+    const noopActions = {
+      getAutofixCiStatus: vi.fn(),
+      probeAutofixCi: vi.fn(),
+      updateAutofixCiConfig: vi.fn(),
+    };
+    const { container, unmount } = render(
+      <MainCiGuardSection enabledCapability={false} actions={noopActions} />,
+    );
+    expect(container.firstChild).toBeNull();
+    unmount();
+
+    const poisoned = makeStatus({
+      health: 'failing',
+      openFixPrs: [makePr({ number: 99, url: 'javascript:alert(1)' })],
+    });
+    render(
       <MainCiGuardSection
-        enabledCapability={false}
+        enabledCapability={true}
+        locale="en"
         actions={{
-          getAutofixCiStatus: vi.fn(),
-          probeAutofixCi: vi.fn(),
-          updateAutofixCiConfig: vi.fn(),
+          ...noopActions,
+          getAutofixCiStatus: vi.fn().mockResolvedValue(poisoned),
         }}
       />,
     );
-    expect(container.firstChild).toBeNull();
+    await expectHealth('Failing');
+    expect(screen.queryByText('Draft PR #99')).toBeNull();
   });
 
   it('loads workspace status, toggles enabled state, triggers probe, and exposes compact settings', async () => {
@@ -98,7 +114,6 @@ describe('MainCiGuardSection', () => {
       health: 'healthy',
       openFixPrs: [],
     });
-
     const getAutofixCiStatus = vi.fn().mockResolvedValue(initial);
     const updateAutofixCiConfig = vi.fn().mockResolvedValue(enabledStatus);
     const probeAutofixCi = vi.fn().mockResolvedValue({
@@ -120,26 +135,18 @@ describe('MainCiGuardSection', () => {
         enabledCapability={true}
         workspaceId="ws-1"
         locale="en"
-        actions={{
-          getAutofixCiStatus,
-          probeAutofixCi,
-          updateAutofixCiConfig,
-        }}
+        actions={{ getAutofixCiStatus, probeAutofixCi, updateAutofixCiConfig }}
       />,
     );
-
     await expectHealth('Failing');
     expect(getAutofixCiStatus).toHaveBeenCalledWith('ws-1');
     expect(screen.getByText('Draft PR #42').getAttribute('href')).toBe(
       'https://github.com/acme/demo/pull/42',
     );
-
-    // Check now stays disabled while guard is turned off.
     expect(
       (screen.getByTestId('main-ci-guard-probe') as HTMLButtonElement).disabled,
     ).toBe(true);
 
-    // Toggle on.
     fireEvent.click(screen.getByTestId('main-ci-guard-toggle'));
     await waitFor(() =>
       expect(updateAutofixCiConfig).toHaveBeenCalledWith(
@@ -148,37 +155,15 @@ describe('MainCiGuardSection', () => {
       ),
     );
 
-    // Expand compact settings panel.
     expect(screen.queryByTestId('main-ci-guard-settings')).toBeNull();
     fireEvent.click(screen.getByTestId('main-ci-guard-expand'));
     expect(screen.getByTestId('main-ci-guard-settings')).not.toBeNull();
 
-    // Run manual probe (read-only: applyRerun false).
     fireEvent.click(screen.getByTestId('main-ci-guard-probe'));
     await expectHealth('Healthy');
     expect(probeAutofixCi).toHaveBeenCalledWith(
       { branch: 'main', applyRerun: false },
       'ws-1',
     );
-  });
-
-  it('refuses rendering non-http(s) PR links (blocks javascript: URI)', async () => {
-    const poisoned = makeStatus({
-      health: 'failing',
-      openFixPrs: [makePr({ number: 99, url: 'javascript:alert(1)' })],
-    });
-    render(
-      <MainCiGuardSection
-        enabledCapability={true}
-        locale="en"
-        actions={{
-          getAutofixCiStatus: vi.fn().mockResolvedValue(poisoned),
-          probeAutofixCi: vi.fn(),
-          updateAutofixCiConfig: vi.fn(),
-        }}
-      />,
-    );
-    await expectHealth('Failing');
-    expect(screen.queryByText('Draft PR #99')).toBeNull();
   });
 });
