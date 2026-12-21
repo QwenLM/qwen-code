@@ -46,16 +46,19 @@ vi.mock('../extensions/utils.js', () => ({
   },
 }));
 
-vi.mock('./channel-registry.js', () => ({
-  getPlugin: async (type: string) =>
-    type === 'telegram'
-      ? { channelType: 'telegram', requiredConfigFields: ['token'] }
-      : undefined,
-  supportedTypes: async () => ['telegram'],
-  registerPlugin: (plugin: unknown) => {
-    extensionHarness.registered.push(plugin);
-  },
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/channel-registry.js',
+  () => ({
+    getPlugin: async (type: string) =>
+      type === 'telegram'
+        ? { channelType: 'telegram', requiredConfigFields: ['token'] }
+        : undefined,
+    supportedTypes: async () => ['telegram'],
+    registerPlugin: (plugin: unknown) => {
+      extensionHarness.registered.push(plugin);
+    },
+  }),
+);
 
 describe('resolveChannelLocale', () => {
   it.each([

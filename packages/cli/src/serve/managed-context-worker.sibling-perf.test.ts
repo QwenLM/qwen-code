@@ -399,7 +399,62 @@ describe('ManagedContextWorker sibling ownership optimization & safety', () => {
       )
     ).json();
     expect(blockedGlob.result.executionStatus).toBe('error');
+    expect(blockedGlob.result.error?.message).toBe(
+      'Glob results must stay within the Session working directory.',
+    );
     expect(JSON.stringify(blockedGlob)).not.toContain('private.ts');
+  });
+
+  it('refuses mixed-hit glob batches regardless of which hit appears first in collectedFilePaths', async () => {
+    // Symmetric pair guarantees that under any filesystem readdir order, one
+    // of the two '**/*.ts' batches places the caller's own file at targets[0]
+    // and the sibling file at targets[1].
+    const root = makeWorkspace([
+      'case-a/alpha',
+      'case-a/beta',
+      'case-b/alpha',
+      'case-b/beta',
+    ]);
+    fs.writeFileSync(path.join(root, 'case-a/alpha/file.ts'), 'sib-a');
+    fs.writeFileSync(path.join(root, 'case-a/beta/file.ts'), 'own-a');
+    fs.writeFileSync(path.join(root, 'case-b/alpha/file.ts'), 'own-b');
+    fs.writeFileSync(path.join(root, 'case-b/beta/file.ts'), 'sib-b');
+
+    const worker = await startCustomWorker(root);
+    for (const [callerId, callerCwd, sibId, sibCwd] of [
+      ['caller-a', 'case-a', 'sib-a', 'case-a/alpha'],
+      ['caller-b', 'case-b', 'sib-b', 'case-b/beta'],
+    ] as const) {
+      const caller = installBody(worker.boot, callerId, callerCwd);
+      expect((await post(worker.origin, CONTEXT, caller)).status).toBe(200);
+      expect(
+        (await post(worker.origin, ACTIVATION, activationBody(caller))).status,
+      ).toBe(200);
+      expect(
+        (
+          await post(
+            worker.origin,
+            CONTEXT,
+            installBody(worker.boot, sibId, sibCwd),
+          )
+        ).status,
+      ).toBe(200);
+
+      const res = await (
+        await post(
+          worker.origin,
+          EXECUTE,
+          executeBody(callerId, `mixed-${callerId}`, 'glob', {
+            pattern: '**/*.ts',
+          }),
+        )
+      ).json();
+      expect(res.result.executionStatus).toBe('error');
+      expect(res.result.error?.message).toBe(
+        'Glob results must stay within the Session working directory.',
+      );
+      expect(JSON.stringify(res)).not.toContain('file.ts');
+    }
   });
 
   it('fails closed when mount verification breaks between initial root check and tail check on the fast path', async () => {
@@ -738,21 +793,37 @@ describe('ManagedContextWorker sibling ownership optimization & safety', () => {
       'solo-secret',
     );
 
-    // Fault arm: call #1 (caller mount.resolve) passes, call #2+ (isSiblingOwned
-    // mount.rootDirectory) throws — must fail closed even with zero siblings.
+    // Fault arm A: call #1 (caller mount.resolve) passes, call #2+ (initial
+    // isSiblingOwned mount.rootDirectory) throws — must fail closed.
     verifyCalls = 0;
     failFromCall = 2;
-    const fenced = await (
+    const fencedAtEntry = await (
       await post(
         worker.origin,
         EXECUTE,
-        executeBody('solo-session', 'solo-fenced', 'read_file', {
+        executeBody('solo-session', 'solo-fenced-2', 'read_file', {
           file_path: 'solo.txt',
         }),
       )
     ).json();
-    expect(fenced.result.executionStatus).toBe('error');
-    expect(JSON.stringify(fenced)).not.toContain('solo-secret');
+    expect(fencedAtEntry.result.executionStatus).toBe('error');
+    expect(JSON.stringify(fencedAtEntry)).not.toContain('solo-secret');
+
+    // Fault arm B: calls #1 and #2 pass, call #3+ (trailing mount.rootDirectory
+    // recheck) throws — must also fail closed when there are zero siblings.
+    verifyCalls = 0;
+    failFromCall = 3;
+    const fencedAtTail = await (
+      await post(
+        worker.origin,
+        EXECUTE,
+        executeBody('solo-session', 'solo-fenced-3', 'read_file', {
+          file_path: 'solo.txt',
+        }),
+      )
+    ).json();
+    expect(fencedAtTail.result.executionStatus).toBe('error');
+    expect(JSON.stringify(fencedAtTail)).not.toContain('solo-secret');
   });
 
   it.skipIf(!['darwin', 'linux'].includes(process.platform))(
