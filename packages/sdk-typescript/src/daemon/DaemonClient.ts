@@ -37,6 +37,7 @@ import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as InboxAgent from './inbox-agent.js';
+import * as Scheduler from './inbox-scheduler.js';
 import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
@@ -1786,6 +1787,112 @@ export class DaemonClient {
     const is409 = (e: unknown) =>
       e instanceof DaemonHttpError && e.status === 409;
     return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
+  }
+
+  private inboxRequest<T>(
+    path: string,
+    validate: (value: unknown) => T,
+    signal?: AbortSignal,
+    method = 'GET',
+    body?: unknown,
+  ): Promise<T> {
+    return this.jsonRequest(
+      `/daemon/inbox/agent/${path}`,
+      `${method} /daemon/inbox/agent/${path.split('?')[0]}`,
+      { mode: 'rest', method, body, signal, validate },
+    );
+  }
+
+  getInboxAgentSettings(
+    signal?: AbortSignal,
+  ): Promise<Scheduler.DaemonInboxAgentSettingsView> {
+    return this.inboxRequest('settings', Scheduler.validators().view, signal);
+  }
+
+  updateInboxAgentSettings(
+    request: Pick<
+      Scheduler.DaemonInboxAgentSettingsView,
+      'revision' | 'settings'
+    >,
+    signal?: AbortSignal,
+  ): Promise<Scheduler.DaemonInboxAgentSettingsView> {
+    return this.inboxRequest(
+      'settings',
+      Scheduler.validators().view,
+      signal,
+      'PATCH',
+      request,
+    );
+  }
+
+  getInboxAgentStatus(
+    signal?: AbortSignal,
+  ): Promise<Scheduler.DaemonInboxAgentStatus> {
+    return this.inboxRequest('status', Scheduler.validators().status, signal);
+  }
+
+  listInboxCases(
+    {
+      state,
+      cursor,
+      limit,
+    }: {
+      state?: Scheduler.DaemonInboxCase['state'];
+      cursor?: string;
+      limit?: number;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<Scheduler.DaemonInboxCasePage> {
+    const query = new URLSearchParams();
+    if (state) query.set('state', state);
+    if (cursor !== undefined) query.set('cursor', cursor);
+    if (limit !== undefined) query.set('limit', String(limit));
+    return this.inboxRequest(
+      query.size ? `cases?${query}` : 'cases',
+      Scheduler.validators().page,
+      signal,
+    );
+  }
+
+  async getInboxCase(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<Scheduler.DaemonInboxCaseDetail> {
+    return this.inboxRequest(
+      Scheduler.casePath(id),
+      Scheduler.validators().caseDetail(id),
+      signal,
+    );
+  }
+
+  async decideInboxCase(
+    id: string,
+    request: Scheduler.DaemonInboxCaseChoice,
+    signal?: AbortSignal,
+  ): Promise<Scheduler.DaemonInboxCase> {
+    return this.inboxRequest(
+      `${Scheduler.casePath(id)}/decision`,
+      Scheduler.validators().updatedCase(id),
+      signal,
+      'POST',
+      request,
+    );
+  }
+
+  previewInboxAgent(
+    request: {
+      settings: Scheduler.DaemonInboxAgentSettings;
+      eventRefs: Scheduler.DaemonInboxCase['eventRefs'];
+    },
+    signal?: AbortSignal,
+  ): Promise<Scheduler.DaemonInboxAgentPreview> {
+    return this.inboxRequest(
+      'preview',
+      Scheduler.validators().preview,
+      signal,
+      'POST',
+      request,
+    );
   }
 
   getInboxAgent(
