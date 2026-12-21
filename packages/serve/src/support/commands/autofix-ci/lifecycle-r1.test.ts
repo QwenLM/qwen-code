@@ -18,7 +18,12 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runCleanup, runPrepare, runPublish } from './lifecycle.js';
+import {
+  computeRevertTreeInDisposableWorktree,
+  runCleanup,
+  runPrepare,
+  runPublish,
+} from './lifecycle.js';
 import type { CiGuardProvider } from './provider.js';
 import { autofixCiPaths, readCiState } from './state.js';
 import type { CiWorkflowRun } from './types.js';
@@ -509,6 +514,17 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(published.published).toBe(true);
     expect(published.strategy).toBe('revert');
     expect(createDraftPr).toHaveBeenCalledTimes(1);
+  });
+  it('computes revert trees via disposable worktree fallback', async () => {
+    const prepared = await prepare(repo, makeProvider(repo.brokenSha));
+    gitIn(prepared.worktreePath, 'revert', '--no-edit', repo.brokenSha);
+    expect(
+      computeRevertTreeInDisposableWorktree(
+        prepared.worktreePath,
+        repo.brokenSha,
+        repo.brokenSha,
+      ),
+    ).toBe(gitIn(prepared.worktreePath, 'rev-parse', 'HEAD^{tree}'));
   });
   it('refuses publish when the moved tip is unrecovered, pending, or already green, or same tip is pending', async () => {
     const newTip = 'abcdef1234567890abcdef1234567890abcdef12';

@@ -32,7 +32,6 @@ import type {
   CiRunJob,
   CiWorkflowRun,
 } from './types.js';
-
 function setCiGuardSettings(
   repoDir: string,
   ciGuard: Record<string, unknown>,
@@ -43,7 +42,6 @@ function setCiGuardSettings(
     JSON.stringify({ ciGuard }),
   );
 }
-
 function createTempRepo(): string {
   const dir = mkdtempSync(join(tmpdir(), 'autofix-ci-probe-'));
   const git = (...args: string[]) =>
@@ -59,7 +57,6 @@ function createTempRepo(): string {
   git('commit', '-m', 'init');
   return dir;
 }
-
 function makeProvider(
   overrides: {
     tipSha?: string;
@@ -85,7 +82,6 @@ function makeProvider(
     commentAndClosePr: async () => undefined,
   };
 }
-
 function ciRun(
   over: Partial<CiWorkflowRun> & { id: number; headSha: string },
 ): CiWorkflowRun {
@@ -102,7 +98,6 @@ function ciRun(
     ...over,
   };
 }
-
 function ciJob(over: Partial<CiRunJob> & { id: number }): CiRunJob {
   return {
     name: 'unit',
@@ -120,21 +115,16 @@ function ciJob(over: Partial<CiRunJob> & { id: number }): CiRunJob {
     ...over,
   };
 }
-
 describe('autofix-ci probe funnel', () => {
   let repoDir: string;
-
   const probe = (
     provider: CiGuardProvider,
     over: Partial<Parameters<typeof runProbe>[0]> = {},
   ) => runProbe({ cwd: repoDir, branch: 'main', provider, ...over });
-
   const ciLog = (runId: number, provider: CiGuardProvider) =>
     runCiLog({ cwd: repoDir, branch: 'main', runId, provider });
-
   const ciRerun = (runId: number, provider: CiGuardProvider) =>
     runRerunCi({ cwd: repoDir, branch: 'main', runId, provider });
-
   const openPr = (number: number, over: Partial<CiOpenPr> = {}): CiOpenPr => ({
     number,
     title: 'fix(ci): restore main CI',
@@ -147,16 +137,13 @@ describe('autofix-ci probe funnel', () => {
     authorAssociation: 'COLLABORATOR',
     ...over,
   });
-
   beforeEach(() => {
     repoDir = createTempRepo();
   });
-
   afterEach(() => {
     rmSync(repoDir, { recursive: true, force: true });
     vi.restoreAllMocks();
   });
-
   it('handles healthy, waiting, superseded, and rerun_infra states', async () => {
     const tip = '111111111111111111111111';
     expect(
@@ -168,7 +155,6 @@ describe('autofix-ci probe funnel', () => {
       actionable: false,
       lastGreenSha: tip,
     });
-
     const tip3 = '333333333333333333333333';
     expect(
       await probe(
@@ -187,7 +173,6 @@ describe('autofix-ci probe funnel', () => {
         }),
       ),
     ).toMatchObject({ action: 'waiting', actionable: false });
-
     expect(
       await probe(
         makeProvider({
@@ -196,7 +181,6 @@ describe('autofix-ci probe funnel', () => {
         }),
       ),
     ).toMatchObject({ action: 'superseded', actionable: false });
-
     expect(
       await probe(
         makeProvider({
@@ -211,7 +195,6 @@ describe('autofix-ci probe funnel', () => {
       actionable: true,
       rerunApplied: false,
     });
-
     const marker = formatAutofixCiMarker({
       branch: 'main',
       sig12: 'deadbeef1234',
@@ -227,7 +210,6 @@ describe('autofix-ci probe funnel', () => {
     expect(rec).toMatchObject({ action: 'reconcile', actionable: true });
     expect(rec.staleDraftPrs?.map((p) => p.number)).toEqual([42]);
   });
-
   it('keeps workspace-scoped probe state inside the selected linked worktree', async () => {
     const linkedDir = `${repoDir}-linked`;
     execFileSync('git', ['worktree', 'add', '-b', 'release', linkedDir], {
@@ -258,7 +240,6 @@ describe('autofix-ci probe funnel', () => {
       rmSync(linkedDir, { recursive: true, force: true });
     }
   });
-
   it('classifies attempt-1 infrastructure failures as rerun_infra and executes rerun when --apply-rerun is set', async () => {
     const rerunSpy = vi.fn(async () => undefined);
     const tip = '555555555555555555555555';
@@ -280,7 +261,6 @@ describe('autofix-ci probe funnel', () => {
     });
     expect(rerunSpy).toHaveBeenCalledTimes(1);
   });
-
   it('deduplicates against remote open autofix-ci PR matching signature and enforces maxOpenFixPrs', async () => {
     const tip = '666666666666666666666666';
     const failingProvider = (openPrs: CiOpenPr[] = []) =>
@@ -291,7 +271,6 @@ describe('autofix-ci probe funnel', () => {
         log: 'Unit\tFAIL src/calc.test.ts > adds two numbers',
         openPrs,
       });
-
     const actionable = await probe(failingProvider());
     expect(actionable).toMatchObject({ action: 'fix', actionable: true });
     const sig12 = actionable.failure!.sig12;
@@ -309,7 +288,6 @@ describe('autofix-ci probe funnel', () => {
       await probe(failingProvider([mkPr(88, '000000000000', 49)])),
     ).toMatchObject({ action: 'deduped_max_open_prs', actionable: false });
   });
-
   it('rejects flag-like or invalid branch names before invoking provider', async () => {
     for (const branch of ['--upload-pack=evil', 'main..other']) {
       await expect(probe(makeProvider(), { branch })).rejects.toThrow(
@@ -317,7 +295,6 @@ describe('autofix-ci probe funnel', () => {
       );
     }
   });
-
   it('does not starve a second failing workflow on tipSha when the newest failed workflow is already deduped', async () => {
     const tipSha = '777777777777777777777777';
     const runs: CiWorkflowRun[] = [
@@ -348,7 +325,6 @@ describe('autofix-ci probe funnel', () => {
           ? 'eslint\tFAIL src/lint.test.ts > lint rule'
           : 'vitest\tFAIL src/unit.test.ts > math',
     };
-
     const lintProbe = await probe(provider);
     expect(lintProbe.failure?.workflowName).toBe('Lint');
     const lintSig = lintProbe.failure!.sig12;
@@ -373,7 +349,6 @@ describe('autofix-ci probe funnel', () => {
       failure: { workflowName: 'Unit' },
     });
   });
-
   it('skips remediation when ciGuard.enabled is false without network or locks', async () => {
     const getBranchTipSha = vi.fn(async () => '111111111111111111111111');
     const getDefaultBranch = vi.fn(async () => 'main');

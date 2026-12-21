@@ -165,5 +165,33 @@ describe('GitHubActionsCiProvider', () => {
       headSha: 'abcd1234',
     });
     expect(incomplete.complete).toBe(false);
+
+    const paged = (ids: number[], total: number) =>
+      JSON.stringify({
+        total_count: total,
+        workflow_runs: ids.map((id) => mkRun(id, 1, 'success')),
+      });
+    execGh
+      .mockResolvedValueOnce(
+        paged(
+          Array.from({ length: 100 }, (_, i) => i + 1),
+          140,
+        ),
+      )
+      .mockResolvedValueOnce(
+        paged(
+          Array.from({ length: 41 }, (_, i) => i + 100),
+          141,
+        ),
+      );
+    const overlap = await provider.listTipRuns({
+      ...BASE,
+      branch: 'main',
+      headSha: 'abcd1234',
+    });
+    expect([
+      overlap.complete,
+      new Set(overlap.runs.map((r) => r.id)).size,
+    ]).toEqual([false, 140]);
   });
 });

@@ -92,7 +92,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
      1. worktree gitfile 完整性、工作树干净、存在非空文件改动，且 `HEAD` 严格继承自基准提交并领先至少 1 笔提交。
      2. Diff 预算：变更文件数 `<= maxChangedFiles`（默认 `10`）、净增减行数 `<= maxNetLines`（默认 `300`）。
      3. 受保护路径护栏：拒绝触碰 `protectedPaths`（默认 `['.github/workflows/**']`）中任意 glob 的改动，除非操作者显式清空配置。
-     4. 反投机静态 diff 护栏：拒绝新增跳过测试标记（`it.skip`、`it.skipIf`、`describe.skip`、`test.skip`、`xit`、`xdescribe`、`@pytest.mark.skip`、`@Disabled`、`#[ignore]`、`t.Skip`），除非经 `validateRevertCandidate` 证明为基准祖先单提交的干净树/权限逆向回滚。
+     4. 反投机静态 diff 护栏：拒绝新增跳过测试标记（`it.skip`、`it.skipIf`、`describe.skip`、`test.skip`、`xit`、`xdescribe`、`@pytest.mark.skip`、`@Disabled`、`#[ignore]`、`t.Skip`），除非经 `validateRevertCandidate` 证明为基准祖先单提交的干净树/权限逆向回滚。回滚树隔离优先使用 `git merge-tree --write-tree --merge-base`；在 Git < 2.40（不支持 `--merge-base`）上回退到基于 `baseSha` 的一次性 detached worktree 执行 `git revert -n` + `git write-tree`，并在用后强制清理。
      5. 独立 fail-before / pass-after 实跑校验：在一次性 detached 基准 worktree（`baseSha`）运行 `reproCommand`（必须非零且非 126/127），再在签出候选提交的第二套全新一次性 detached worktree 中复跑 `reproCommand`（若与 `verifyCommand` 不同）和 `verifyCommand`（均须退出 0），且每次命令后校验准备的候选 worktree 仍保持同一 `HEAD` 与干净状态。
      6. 验证前与推送前两次竞态复查：要求 tip run 列表完整，确认受守护分支尖端未移动、未转绿、无在途 run，且远端未出现同 `sig12` 的 open PR；远端解析后再复查候选 `HEAD` 与干净状态。
    - 推送分支 `autofix-ci/<branchSlug>-<sig8>-<shortBaseSha>` 到唯一已确认的推送目标。`pushRemote: auto` 仅选择已认证用户的 fork 或精确匹配目标 `host/owner/repo` 的 canonical remote（忽略带 `-` 前缀的非法 remote 名，并拒绝存在多个有效 push URL 的 remote），无确认目标时拒绝而非猜测；显式 remote 名同样校验，多 pushurl 直接拒绝。

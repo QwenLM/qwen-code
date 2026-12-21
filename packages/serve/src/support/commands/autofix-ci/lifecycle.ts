@@ -780,9 +780,55 @@ function changedPathsBetween(
     .sort();
 }
 
+export function computeRevertTreeInDisposableWorktree(
+  worktreePath: string,
+  baseSha: string,
+  revertedSha: string,
+  tempNamePrefix = 'autofix-ci-revert-tree',
+): string | null {
+  const tempPath = join(
+    dirname(worktreePath),
+    `${tempNamePrefix}-${randomUUID().slice(0, 8)}`,
+  );
+  try {
+    if (
+      gitOpt(
+        '-C',
+        worktreePath,
+        'worktree',
+        'add',
+        '--detach',
+        tempPath,
+        baseSha,
+      ) === null
+    ) {
+      return null;
+    }
+    if (
+      gitOpt(
+        '-C',
+        tempPath,
+        '-c',
+        'rerere.enabled=false',
+        'revert',
+        '-n',
+        revertedSha,
+      ) === null
+    ) {
+      return null;
+    }
+    return gitOpt('-C', tempPath, 'write-tree');
+  } finally {
+    gitOpt('-C', worktreePath, 'worktree', 'remove', '--force', tempPath);
+    gitOpt('-C', worktreePath, 'worktree', 'prune');
+    rmSync(tempPath, { recursive: true, force: true });
+  }
+}
+
 function validateRevertCandidate(
   worktreePath: string,
   baseSha: string,
+  branchSlug: string,
 ): { ok: boolean; revertedSha?: string; reason?: string } {
   if (
     gitOpt(
@@ -916,7 +962,7 @@ function validateRevertCandidate(
   // onto baseSha in isolation (3-way merge with merge-base=revertedSha,
   // ours=baseSha, theirs=revertedParent) so later unrelated edits survive
   // while any extra edits, mode drift, or conflict edits are rejected.
-  const expectedTreeRaw = gitOpt(
+  let expectedTreeRaw = gitOpt(
     '-C',
     worktreePath,
     'merge-tree',
@@ -925,6 +971,16 @@ function validateRevertCandidate(
     baseSha,
     revertedParent,
   );
+  if (expectedTreeRaw === null) {
+    // Git < 2.40 (e.g. Debian bookworm / node:22-slim) rejects
+    // --merge-base; reproduce the isolated inverse in a disposable worktree.
+    expectedTreeRaw = computeRevertTreeInDisposableWorktree(
+      worktreePath,
+      baseSha,
+      revertedSha,
+      `autofix-ci-${branchSlug}-revert-tree`,
+    );
+  }
   const expectedTree =
     expectedTreeRaw?.split('\n')[0]?.trim().toLowerCase() ?? '';
   if (!/^[0-9a-f]{40,64}$/i.test(expectedTree)) {
@@ -1180,7 +1236,7 @@ export async function runPublish(options: {
     );
     const revertValidation =
       strategy === 'revert'
-        ? validateRevertCandidate(safeWorktreePath, active.baseSha)
+        ? validateRevertCandidate(safeWorktreePath, active.baseSha, paths.slug)
         : null;
     const verdict = evaluateDiffGuardrails({
       files,
