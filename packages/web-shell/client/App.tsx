@@ -31291,18 +31291,6 @@ export function App({
                             />
                           )}
                         </div>
-                        {logicalSessionKey && connection.sessionId && (
-                          <DaemonModelHistory
-                            key={logicalSessionKey}
-                            connection={connection}
-                            models={availableModels}
-                            keepStaleTail={modelActionBusy}
-                            disabled={sessionWriteBlocked || modelActionBusy || modelRefresh.refreshing || Boolean(modelRefresh.error) || connection.status !== 'connected'}
-                            onBack={(id) => {
-                              if (connectionRef.current === connection) handleModelSelect(id, true);
-                            }}
-                          />
-                        )}
                         {prBar}
                         {(queuedPrompts.length > 0 ||
                           queuedShellCommands.length > 0 ||
@@ -31568,7 +31556,18 @@ export function App({
                           unavailableModels,
                           mountUnavailableModelTooltip,
                           onSelectMode: handleSetMode,
+                          modelControlsDisabled: modelActionBusy,
                           onSelectModel: handleModelSelect,
+                          modelHistory: logicalSessionKey && connection.sessionId ? (
+                            <DaemonModelHistory
+                              key={logicalSessionKey}
+                              connection={connection}
+                              models={availableModels}
+                              keepStaleTail={modelActionBusy}
+                              disabled={sessionWriteBlocked || modelActionBusy || modelRefresh.refreshing || Boolean(modelRefresh.error)}
+                              onBack={(id) => (connectionRef.current === connection ? handleModelSelect(id, true) : false)}
+                            />
+                          ) : undefined,
                           workflowMode: connection.workflowMode,
                           workflowModeStatus: managedMode
                             ? undefined

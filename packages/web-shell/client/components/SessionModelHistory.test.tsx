@@ -3,7 +3,12 @@ import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
-import { DaemonModelHistory, ManagedModelHistory } from './SessionModelHistory';
+import {
+  DaemonModelHistory,
+  ManagedModelHistory,
+  ModelHistoryPickerSlot,
+  useObservedManagedModelSelections,
+} from './SessionModelHistory';
 import { projectJavaAgentEvent } from './managed/java-managed-agent-event-projector';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -308,6 +313,129 @@ it('accumulates observed Managed selections without bridging revision gaps', () 
     <ManagedModelHistory
       {...props}
       selection={{ modelId: 'gamma', revision: 4 }}
+    />,
+  );
+  expect(toggle()).toBeNull();
+});
+
+it('styles and dismisses via ModelHistoryPickerSlot for popover vs sheet', () => {
+  const dismiss = vi.fn();
+  const handleBack = vi.fn<() => boolean>(() => false);
+  const historyNode = (
+    <DaemonModelHistory
+      connection={{
+        status: 'connected',
+        sessionId: 's',
+        currentModel: b.id,
+        context: {
+          v: 1,
+          sessionId: 's',
+          workspaceCwd: '/demo',
+          state: {
+            models: { _meta: { modelHistory: [{ id: a.id }, { id: b.id }] } },
+          },
+        },
+      }}
+      models={[a, b]}
+      onBack={handleBack}
+    />
+  );
+  render(
+    <ModelHistoryPickerSlot placement="popover" dismiss={dismiss}>
+      {historyNode}
+    </ModelHistoryPickerSlot>,
+  );
+  const rootEl = container.querySelector(
+    '[data-testid="session-model-history"]',
+  );
+  expect(rootEl?.className).toContain('w-0');
+  expect(rootEl?.className).toContain('border-t');
+  act(() => back().click());
+  expect(handleBack).toHaveBeenCalledWith(a.id);
+  expect(dismiss).not.toHaveBeenCalled();
+
+  handleBack.mockReturnValue(true);
+  act(() => back().click());
+  expect(dismiss).toHaveBeenCalledTimes(1);
+
+  render(
+    <ModelHistoryPickerSlot placement="sheet" busy>
+      {historyNode}
+    </ModelHistoryPickerSlot>,
+  );
+  const sheetEl = container.querySelector(
+    '[data-testid="session-model-history"]',
+  );
+  expect(sheetEl?.getAttribute('data-vaul-no-drag')).toBe('');
+  expect(sheetEl?.className).toContain('mx-3');
+  expect(back().disabled).toBe(false);
+  expect(back().getAttribute('aria-disabled')).toBe('true');
+  handleBack.mockClear();
+  act(() => back().click());
+  expect(handleBack).not.toHaveBeenCalled();
+});
+
+it('retains hoisted Managed observed selections across unmount and resets on scope change', () => {
+  const models = [
+    { modelId: 'alpha', label: 'Alpha' },
+    { modelId: 'beta', label: 'Beta' },
+  ];
+  function Host({
+    scopeKey,
+    open,
+    selection,
+  }: {
+    scopeKey: string;
+    open: boolean;
+    selection: { modelId: string; revision: number };
+  }) {
+    const observed = useObservedManagedModelSelections(scopeKey, selection);
+    return open ? (
+      <ManagedModelHistory
+        sessionId={scopeKey}
+        events={[]}
+        selection={selection}
+        observed={observed}
+        models={models}
+        onBack={vi.fn()}
+      />
+    ) : null;
+  }
+  render(
+    <Host
+      scopeKey="s1"
+      open={false}
+      selection={{ modelId: 'alpha', revision: 1 }}
+    />,
+  );
+  render(
+    <Host
+      scopeKey="s1"
+      open={true}
+      selection={{ modelId: 'beta', revision: 2 }}
+    />,
+  );
+  expect(toggle().textContent).toContain('Alpha → Beta');
+  render(
+    <Host
+      scopeKey="s1"
+      open={false}
+      selection={{ modelId: 'beta', revision: 2 }}
+    />,
+  );
+  render(
+    <Host
+      scopeKey="s1"
+      open={true}
+      selection={{ modelId: 'beta', revision: 2 }}
+    />,
+  );
+  expect(toggle().textContent).toContain('Alpha → Beta');
+  render(
+    <Host
+      scopeKey="s2"
+      open={true}
+      selection={{ modelId: 'beta', revision: 2 }}
     />,
   );
   expect(toggle()).toBeNull();

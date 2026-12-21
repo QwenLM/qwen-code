@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import { HistoryIcon } from 'lucide-react';
 import { isSafeModelHistoryName } from '@qwen-code/acp-bridge/modelHistoryDisplayName';
 import type { DaemonConnectionState } from '../daemon/session/types';
@@ -9,8 +16,71 @@ import type {
 } from './managed/managed-agent-provider';
 import { Button } from './ui/button';
 
+const ModelHistoryPickerContext = createContext<{
+  busy?: boolean;
+  dismiss?: () => void;
+  onInteract?: () => void;
+  placement?: 'popover' | 'sheet';
+}>({});
+
+export function ModelHistoryPickerSlot({
+  placement,
+  busy,
+  dismiss,
+  onInteract,
+  children,
+}: {
+  placement: 'popover' | 'sheet';
+  busy?: boolean;
+  dismiss?: () => void;
+  onInteract?: () => void;
+  children?: ReactNode;
+}) {
+  const value = useMemo(
+    () => ({ placement, busy, dismiss, onInteract }),
+    [placement, busy, dismiss, onInteract],
+  );
+  if (!children) return null;
+  return (
+    <ModelHistoryPickerContext.Provider value={value}>
+      {children}
+    </ModelHistoryPickerContext.Provider>
+  );
+}
+
+export function useObservedManagedModelSelections(
+  scopeKey: string | undefined,
+  selection?: ManagedModelSelection,
+): readonly ManagedModelSelection[] {
+  const [state, setState] = useState<{
+    scopeKey: string | undefined;
+    items: ManagedModelSelection[];
+  }>({ scopeKey, items: [] });
+  useEffect(() => {
+    if (!scopeKey) {
+      setState((old) =>
+        old.scopeKey === undefined && old.items.length === 0
+          ? old
+          : { scopeKey: undefined, items: [] },
+      );
+      return;
+    }
+    setState((old) => {
+      const base = old.scopeKey === scopeKey ? old.items : [];
+      if (!selection?.modelId) {
+        return old.scopeKey === scopeKey ? old : { scopeKey, items: [] };
+      }
+      if (base[base.length - 1]?.revision === selection.revision) {
+        return old.scopeKey === scopeKey ? old : { scopeKey, items: base };
+      }
+      return { scopeKey, items: [...base.slice(-19), selection] };
+    });
+  }, [scopeKey, selection]);
+  return state.scopeKey === scopeKey ? state.items : [];
+}
+
 type Entry = { id?: string; at?: number };
-type Controls = { disabled?: boolean; onBack: (id: string) => void };
+type Controls = { disabled?: boolean; onBack: (id: string) => unknown };
 
 function SessionModelHistory({
   rows,
@@ -24,6 +94,7 @@ function SessionModelHistory({
   softDisabled?: boolean;
 }) {
   const { t } = useI18n();
+  const picker = useContext(ModelHistoryPickerContext);
   const [open, setOpen] = useState(false);
   const previous = rows[rows.length - 2];
   const current = rows[rows.length - 1];
@@ -33,7 +104,8 @@ function SessionModelHistory({
     target &&
     target !== current.id &&
     models.filter((model) => model.id === target).length === 1;
-  const backBlocked = Boolean(disabled) || !available;
+  const backBlocked = Boolean(disabled) || Boolean(picker.busy) || !available;
+  const keepFocusable = softDisabled || Boolean(picker.busy);
   const names = rows.map(({ id }) => {
     const matches = id
       ? models.filter((model) => model.id === id)
@@ -49,20 +121,32 @@ function SessionModelHistory({
     return peers.length > 1 ? `${name} #${peers.indexOf(id) + 1}` : name;
   });
   const summary = labels.slice(-2).join(' → ');
+  const containerClassName =
+    picker.placement === 'sheet'
+      ? 'mx-3 mt-1 shrink-0 border-t border-border pt-1.5 text-xs text-muted-foreground'
+      : picker.placement === 'popover'
+        ? 'mt-1.5 w-0 min-w-full shrink-0 border-t border-border pt-1.5 text-xs text-muted-foreground'
+        : 'min-w-0 text-xs text-muted-foreground';
   return (
     <div
-      className="min-w-0 text-xs text-muted-foreground"
+      className={containerClassName}
+      data-vaul-no-drag={picker.placement === 'sheet' ? '' : undefined}
       data-testid="session-model-history"
+      onPointerEnter={picker.onInteract}
+      onFocusCapture={picker.onInteract}
     >
-      <div className="flex min-w-0 items-center justify-center gap-1">
+      <div className="flex min-w-0 items-center justify-between gap-1">
         <Button
           type="button"
           size="sm"
           variant="ghost"
-          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 min-w-0 shrink"
+          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 min-w-0 shrink justify-start px-1.5"
           aria-label={`${t('model.history')}: ${summary}`}
           aria-expanded={open}
-          onClick={() => setOpen(!open)}
+          onClick={() => {
+            picker.onInteract?.();
+            setOpen(!open);
+          }}
         >
           <HistoryIcon aria-hidden="true" />
           <bdi dir="ltr" className="min-w-0 truncate">
@@ -73,13 +157,13 @@ function SessionModelHistory({
           type="button"
           variant="ghost"
           size="sm"
-          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0 aria-disabled:opacity-50"
-          disabled={backBlocked && !softDisabled}
+          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0 px-2 aria-disabled:opacity-50"
+          disabled={backBlocked && !keepFocusable}
           aria-disabled={backBlocked || undefined}
           title={t('model.backHint')}
           onClick={() => {
-            if (backBlocked) return;
-            if (target) onBack(target);
+            if (backBlocked || !target) return;
+            if (onBack(target) !== false) picker.dismiss?.();
           }}
         >
           {available ? t('model.back') : t('model.historyUnavailable')}
@@ -87,7 +171,11 @@ function SessionModelHistory({
       </div>
       {open && (
         <ol
-          className="mx-auto max-h-[20dvh] max-w-md overflow-y-auto px-2"
+          className={
+            picker.placement === 'sheet'
+              ? 'mt-1 max-h-[min(14dvh,112px)] overflow-y-auto px-1.5'
+              : 'mt-1 max-h-[min(20dvh,160px)] overflow-y-auto px-1.5'
+          }
           aria-label={t('model.history')}
         >
           {rows
@@ -149,7 +237,11 @@ export function DaemonModelHistory({
   return (
     <SessionModelHistory
       {...controls}
-      disabled={Boolean(controls.disabled) || !tailMatches}
+      disabled={
+        Boolean(controls.disabled) ||
+        connection.status !== 'connected' ||
+        !tailMatches
+      }
       softDisabled={keepStaleTail}
       models={models}
       rows={rows}
@@ -161,6 +253,7 @@ export function ManagedModelHistory({
   sessionId,
   events,
   selection,
+  observed: observedProp,
   models,
   softDisabled = false,
   ...controls
@@ -168,18 +261,15 @@ export function ManagedModelHistory({
   sessionId: string;
   events: readonly ManagedAgentSessionEvent[];
   selection?: ManagedModelSelection;
+  observed?: readonly ManagedModelSelection[];
   models?: readonly { modelId: string; label: string }[];
   softDisabled?: boolean;
 }) {
-  const [observed, setObserved] = useState<ManagedModelSelection[]>([]);
-  useEffect(() => {
-    if (selection?.modelId)
-      setObserved((old) =>
-        old[old.length - 1]?.revision === selection.revision
-          ? old
-          : [...old.slice(-19), selection],
-      );
-  }, [selection]);
+  const localObserved = useObservedManagedModelSelections(
+    observedProp ? undefined : sessionId,
+    observedProp ? undefined : selection,
+  );
+  const observed = observedProp ?? localObserved;
   const revisions = useMemo(() => {
     const result = new Map<number, Entry>();
     for (const { modelId, revision } of observed)

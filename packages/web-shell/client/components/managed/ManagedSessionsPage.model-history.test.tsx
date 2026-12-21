@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -11,7 +11,21 @@ import type {
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 
-vi.mock('../ChatEditor', () => ({ ChatEditor: () => null }));
+const chatEditorMock = vi.hoisted(() => ({
+  latestModelHistory: undefined as ReactNode,
+  latestOnSelectModel: undefined as ((modelId: string) => unknown) | undefined,
+}));
+
+vi.mock('../ChatEditor', () => ({
+  ChatEditor: (props: {
+    modelHistory?: ReactNode;
+    onSelectModel?: (modelId: string) => unknown;
+  }) => {
+    chatEditorMock.latestModelHistory = props.modelHistory;
+    chatEditorMock.latestOnSelectModel = props.onSelectModel;
+    return null;
+  },
+}));
 vi.mock('../MessageList', () => ({ MessageList: () => null }));
 
 function summary(
@@ -65,11 +79,15 @@ async function flush() {
 describe('ManagedSessionsPage model history', () => {
   let container: HTMLDivElement;
   let root: Root;
+  let pickerHost: HTMLDivElement;
+  let pickerRoot: Root;
   let provider: ManagedAgentProvider;
   let session: ManagedAgentSessionSummary;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    chatEditorMock.latestModelHistory = undefined;
+    chatEditorMock.latestOnSelectModel = undefined;
     sessionStorage.clear();
     session = summary();
     provider = {
@@ -120,12 +138,32 @@ describe('ManagedSessionsPage model history', () => {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
+    pickerHost = document.createElement('div');
+    document.body.appendChild(pickerHost);
+    pickerRoot = createRoot(pickerHost);
   });
 
   afterEach(async () => {
-    await act(async () => root.unmount());
+    await act(async () => {
+      pickerRoot.unmount();
+      root.unmount();
+    });
+    pickerHost.remove();
     container.remove();
   });
+
+  function renderPickerHistory(open = true) {
+    act(() => {
+      pickerRoot.render(
+        open ? (
+          <I18nProvider language="en">
+            {chatEditorMock.latestModelHistory ?? null}
+          </I18nProvider>
+        ) : null,
+      );
+    });
+    return pickerHost.querySelector('[data-testid="session-model-history"]');
+  }
 
   async function render() {
     await act(async () => {
@@ -143,11 +181,12 @@ describe('ManagedSessionsPage model history', () => {
     });
   }
 
-  it('renders Managed model history and routes switch-back through modelChange.submit', async () => {
+  it('renders Managed model history inside the model picker and routes switch-back through modelChange.submit', async () => {
     await render();
-    const history = container.querySelector(
-      '[data-testid="session-model-history"]',
-    );
+    expect(
+      container.querySelector('[data-testid="session-model-history"]'),
+    ).toBeNull();
+    const history = renderPickerHistory();
     expect(history?.textContent).toContain('Published A → Published B');
     const back = history!.querySelectorAll('button')[1] as HTMLButtonElement;
     expect(back.disabled).toBe(false);
@@ -159,6 +198,25 @@ describe('ManagedSessionsPage model history', () => {
       's1',
       { modelId: 'A', expectedRevision: 2 },
       expect.anything(),
+    );
+  });
+
+  it('retains observed Managed model history across picker close and reopen without transcript events', async () => {
+    session = summary({ modelSelection: { modelId: 'A', revision: 1 } });
+    provider.getTranscript = vi
+      .fn()
+      .mockResolvedValue({ events: [], lastEventId: 0 });
+    await render();
+    expect(renderPickerHistory(false)).toBeNull();
+    await act(async () => {
+      chatEditorMock.latestOnSelectModel?.('B');
+      await flush();
+    });
+    const history = renderPickerHistory(true);
+    expect(history?.textContent).toContain('Published A → Published B');
+    renderPickerHistory(false);
+    expect(renderPickerHistory(true)?.textContent).toContain(
+      'Published A → Published B',
     );
   });
 
@@ -204,9 +262,10 @@ describe('ManagedSessionsPage model history', () => {
         );
       }
       await render();
-      const history = container.querySelector(
-        '[data-testid="session-model-history"]',
-      );
+      expect(
+        container.querySelector('[data-testid="session-model-history"]'),
+      ).toBeNull();
+      const history = renderPickerHistory();
       const back = history!.querySelectorAll('button')[1] as HTMLButtonElement;
       expect(back.disabled).toBe(true);
       const click = reactOnClick(back);

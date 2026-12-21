@@ -420,6 +420,7 @@ type ChatEditorTestProps = {
     canDisable?: boolean;
   };
   onSelectModel?: (modelId: string) => void;
+  modelHistory?: ReactNode;
   currentModel?: string;
   availableModels?: Array<{ id: string; label: string }>;
   onConnectModel?: () => void;

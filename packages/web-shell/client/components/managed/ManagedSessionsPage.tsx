@@ -89,7 +89,10 @@ import {
 } from './managed-question-response';
 import { useManagedContextCompression } from './use-managed-context-compression';
 import { useManagedModelChange } from './use-managed-model-change';
-import { ManagedModelHistory } from '../SessionModelHistory';
+import {
+  ManagedModelHistory,
+  useObservedManagedModelSelections,
+} from '../SessionModelHistory';
 import { useManagedApprovalChange } from './use-managed-approval-change';
 import { ManagedPermissionRulesDialog } from './ManagedPermissionRulesDialog';
 import { useManagedSkills } from './use-managed-skills';
@@ -2716,12 +2719,22 @@ function ManagedSessionsContent({
     approvalChange.blocked ||
     compression.blocked;
   const selectModel = (modelId: string) => {
-    if (!interactive || approvalChange.isBlocked() || compression.isBlocked())
-      return;
+    if (
+      !interactive ||
+      modelChange.isBlocked() ||
+      approvalChange.isBlocked() ||
+      compression.isBlocked()
+    )
+      return false;
     void modelChange.submit(modelId).then((success) => {
       if (success) recordModelSwitch(modelShortcutsKey, modelId);
     });
+    return true;
   };
+  const observedModelSelections = useObservedManagedModelSelections(
+    sessionId ? `${provider.storageKey}:${sessionId}` : undefined,
+    modelChange.selection,
+  );
   const displayedModel =
     hostSessionOnly && !modelChange.supported
       ? ''
@@ -4192,6 +4205,26 @@ function ManagedSessionsContent({
                   onSelectModel: modelChange.supported
                     ? selectModel
                     : undefined,
+                  modelHistory:
+                    sessionId && modelChange.supported ? (
+                      <ManagedModelHistory
+                        key={`${provider.storageKey}:${sessionId}`}
+                        sessionId={sessionId}
+                        events={detail.events}
+                        selection={modelChange.selection}
+                        observed={observedModelSelections}
+                        models={modelChange.options?.models}
+                        softDisabled={
+                          modelChange.busy || modelChange.optionsLoading
+                        }
+                        disabled={
+                          modelControlsDisabled ||
+                          modelChange.optionsLoading ||
+                          modelChange.optionsError
+                        }
+                        onBack={selectModel}
+                      />
+                    ) : undefined,
                   tokenCount: contextUsageKnown ? modelContext!.inputTokens : 0,
                   contextWindow: contextUsageKnown
                     ? modelContext!.contextWindowSize
@@ -4380,24 +4413,6 @@ function ManagedSessionsContent({
                             : ''}
                         </p>
                       )}
-                    {sessionId && modelChange.supported && (
-                      <ManagedModelHistory
-                        key={`${provider.storageKey}:${sessionId}`}
-                        sessionId={sessionId}
-                        events={detail.events}
-                        selection={modelChange.selection}
-                        models={modelChange.options?.models}
-                        softDisabled={
-                          modelChange.busy || modelChange.optionsLoading
-                        }
-                        disabled={
-                          modelControlsDisabled ||
-                          modelChange.optionsLoading ||
-                          modelChange.optionsError
-                        }
-                        onBack={selectModel}
-                      />
-                    )}
                     {interactive &&
                       (modelChange.busy ||
                         modelChange.optionsLoading ||

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it } from 'vitest';
+import { I18nProvider } from './i18n';
 import {
   deferred,
   flush,
@@ -11,6 +13,33 @@ import {
 } from './test/app-fixture';
 
 describe('composer selection receipts', () => {
+  let pickerHost: HTMLDivElement | undefined;
+  let pickerRoot: Root | undefined;
+
+  afterEach(async () => {
+    if (pickerRoot) {
+      await act(async () => pickerRoot?.unmount());
+      pickerRoot = undefined;
+    }
+    pickerHost?.remove();
+    pickerHost = undefined;
+  });
+
+  function renderPickerModelHistory() {
+    if (!pickerHost) {
+      pickerHost = document.createElement('div');
+      document.body.appendChild(pickerHost);
+      pickerRoot = createRoot(pickerHost);
+    }
+    act(() => {
+      pickerRoot!.render(
+        <I18nProvider language="en">
+          {testState.latestChatEditorProps?.modelHistory ?? null}
+        </I18nProvider>,
+      );
+    });
+    return pickerHost.querySelector('[data-testid="session-model-history"]');
+  }
   function setupSwitchBackHistory() {
     mockConnection.sessionId = 'session-1';
     mockConnection.currentModel = 'qwen';
@@ -220,9 +249,10 @@ describe('composer selection receipts', () => {
     };
     const { container } = renderApp();
     await flush();
-    const history = container.querySelector(
-      '[data-testid="session-model-history"]',
-    );
+    expect(
+      container.querySelector('[data-testid="session-model-history"]'),
+    ).toBeNull();
+    const history = renderPickerModelHistory();
     expect(history).not.toBeNull();
     const switchBack = history!.querySelectorAll('button')[1]!;
     expect(switchBack.disabled).toBe(false);
@@ -250,9 +280,11 @@ describe('composer selection receipts', () => {
     setupSwitchBackHistory();
     const { container, rerender } = renderApp();
     await flush();
-    const switchBack = container
-      .querySelector('[data-testid="session-model-history"]')!
-      .querySelectorAll('button')[1]!;
+    expect(
+      container.querySelector('[data-testid="session-model-history"]'),
+    ).toBeNull();
+    const switchBack =
+      renderPickerModelHistory()!.querySelectorAll('button')[1]!;
     const staleClick = reactOnClick(switchBack);
     expect(staleClick).toBeTypeOf('function');
     testState.connectionOverride = {
@@ -278,10 +310,13 @@ describe('composer selection receipts', () => {
     mockConnection.capabilities.features = ['workspace_model_reload'];
     const { container, rerender } = renderApp();
     await flush();
+    expect(
+      container.querySelector('[data-testid="session-model-history"]'),
+    ).toBeNull();
     const switchBack = () =>
-      container
-        .querySelector('[data-testid="session-model-history"]')
-        ?.querySelectorAll('button')[1] as HTMLButtonElement | undefined;
+      renderPickerModelHistory()?.querySelectorAll('button')[1] as
+        | HTMLButtonElement
+        | undefined;
     expect(switchBack()?.disabled).toBe(false);
     const refresh = (
       testState.latestChatEditorProps as unknown as

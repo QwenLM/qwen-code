@@ -137,6 +137,7 @@ import type {
 } from '../unavailableModels';
 import { useModelShortcuts } from './model-shortcuts';
 import { ModelShortcutRow, ModelShortcutRows } from './ModelShortcuts';
+import { ModelHistoryPickerSlot } from './SessionModelHistory';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   VoiceStatusRevision,
@@ -423,6 +424,7 @@ interface ChatEditorProps {
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   onSelectMode?: (mode: string) => void;
   onSelectModel?: (model: string) => SelectionResult;
+  modelHistory?: ReactNode;
   workflowMode?: DaemonWorkflowMode;
   workflowModeStatus?: DaemonWorkflowModeStatus;
   workflowModePending?: boolean;
@@ -845,6 +847,7 @@ function ToolbarPopover({
   modelHealthById,
   onConnectModel,
   recentChoices,
+  modelHistory,
   reasoningControls,
   currentReasoning,
   effortBusy = false,
@@ -869,6 +872,7 @@ function ToolbarPopover({
   modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
   onConnectModel?: () => void;
   recentChoices?: ReactNode;
+  modelHistory?: ReactNode;
   reasoningControls?: ReactNode;
   currentReasoning?: DaemonReasoningControls;
   effortBusy?: boolean;
@@ -1184,9 +1188,19 @@ function ToolbarPopover({
             className="shrink-0 outline-none"
             data-web-shell-model-sheet-footer={modePopover ? undefined : ''}
           >
-            {reasoningControls && (
-              <div className={styles.sheetSectionRow} data-vaul-no-drag>
-                {reasoningControls}
+            {(modelHistory || reasoningControls) && (
+              <div
+                className="max-h-[min(45dvh,calc((100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px)*0.45))] overflow-y-auto"
+                data-vaul-no-drag
+              >
+                <ModelHistoryPickerSlot placement="sheet" busy={effortBusy}>
+                  {modelHistory}
+                </ModelHistoryPickerSlot>
+                {reasoningControls && (
+                  <div className={styles.sheetSectionRow}>
+                    {reasoningControls}
+                  </div>
+                )}
               </div>
             )}
             <div className="px-3 pt-2">
@@ -1322,6 +1336,19 @@ function ToolbarPopover({
         }}
       >
         {list}
+        <ModelHistoryPickerSlot
+          placement="popover"
+          busy={effortBusy}
+          onInteract={hoverCard.dismissHoverCard}
+          dismiss={() => {
+            selectionRef.current = true;
+            hoverCard.dismissHoverCard();
+            onOpenChange(false);
+            onSelectCloseAutoFocus?.();
+          }}
+        >
+          {modelHistory}
+        </ModelHistoryPickerSlot>
         {hoverCard.hoverCard}
       </PopoverContent>
     </Popover>
@@ -1960,6 +1987,7 @@ export const ChatEditor = memo(
       mountUnavailableModelTooltip,
       onSelectMode,
       onSelectModel,
+      modelHistory,
       workflowMode,
       workflowModeStatus,
       workflowModePending,
@@ -4281,6 +4309,7 @@ export const ChatEditor = memo(
                 }
               }}
               onSelect={handleModelSelect}
+              onSelectCloseAutoFocus={core.focus}
               itemTooltipMount={mountUnavailableModelTooltip}
               modelPicker={modelPicker}
               pickerContext={pickerContext}
@@ -4290,6 +4319,7 @@ export const ChatEditor = memo(
                 language,
               )}
               recentChoices={recent.length > 0 ? recent : null}
+              modelHistory={modelHistory}
               reasoningControls={reasoningControls}
               currentReasoning={reasoning}
               effortBusy={choices.busy || modelControlsDisabled}
