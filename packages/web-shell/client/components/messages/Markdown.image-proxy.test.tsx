@@ -15,7 +15,11 @@ import {
   TranscriptRenderModeProvider,
   type TranscriptRenderMode,
 } from '../../transcriptRenderMode';
-import { ImageProxyContext, type ImageProxyConfig } from './image-proxy-auth';
+import {
+  ImageProxyContext,
+  isSameSiteOrigin,
+  type ImageProxyConfig,
+} from './image-proxy-auth';
 import { Markdown } from './Markdown';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -423,6 +427,119 @@ it('keeps target daemon /image-proxy for same-site cross-port native browser con
   );
   unmount();
   expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-1');
+});
+
+it('classifies registrable-domain same-site vs public-suffix, IP, and localhost cross-site pairs', () => {
+  // Same-site sibling subdomains (ICANN, multi-label public suffix, private PSL, non-ICANN TLD)
+  expect(
+    isSameSiteOrigin(
+      'https://shell.example.test/session/1',
+      'https://daemon.example.test',
+    ),
+  ).toBe(true);
+  expect(
+    isSameSiteOrigin(
+      'https://a.sub.example.co.uk/',
+      'https://b.example.co.uk:8443',
+    ),
+  ).toBe(true);
+  expect(
+    isSameSiteOrigin('https://x.team.github.io/', 'https://y.team.github.io'),
+  ).toBe(true);
+  expect(
+    isSameSiteOrigin('http://127.0.0.1:4170/', 'http://127.0.0.1:4171'),
+  ).toBe(true);
+  expect(isSameSiteOrigin('http://[::1]:4170/', 'http://[::1]:4171')).toBe(
+    true,
+  );
+  expect(
+    isSameSiteOrigin('http://localhost:4170/', 'http://localhost:4171'),
+  ).toBe(true);
+
+  // Cross-site: public suffix boundaries, private PSL boundaries, IP/localhost, scheme & trailing-dot mismatch
+  expect(isSameSiteOrigin('https://a.co.uk/', 'https://b.co.uk')).toBe(false);
+  expect(isSameSiteOrigin('https://a.github.io/', 'https://b.github.io')).toBe(
+    false,
+  );
+  expect(
+    isSameSiteOrigin('http://localhost:4170/', 'http://127.0.0.1:4171'),
+  ).toBe(false);
+  expect(
+    isSameSiteOrigin('http://127.0.0.1:4170/', 'http://127.0.0.2:4170'),
+  ).toBe(false);
+  expect(
+    isSameSiteOrigin('http://a.localhost:4170/', 'http://b.localhost:4170'),
+  ).toBe(false);
+  expect(
+    isSameSiteOrigin('http://a.localhost:4170/', 'http://localhost:4170'),
+  ).toBe(false);
+  expect(
+    isSameSiteOrigin(
+      'https://shell.example.test/',
+      'http://daemon.example.test',
+    ),
+  ).toBe(false);
+  expect(
+    isSameSiteOrigin(
+      'https://shell.example.test./',
+      'https://daemon.example.test',
+    ),
+  ).toBe(false);
+});
+
+it('uses the sibling-subdomain daemon /image-proxy even when the page origin has no /image-proxy route', async () => {
+  const { revokeObjectURL } = stubObjectUrls();
+  const originalLocation = window.location;
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: new URL('https://shell.example.test/session/s1'),
+  });
+  try {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.startsWith('https://daemon.example.test/image-proxy?url=')) {
+          return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+            status: 200,
+            headers: { 'content-type': 'image/png' },
+          });
+        }
+        return new Response('Not Found', { status: 404 });
+      });
+
+    const { container, unmount } = renderMd(
+      '![sibling](https://example.com/sibling.png)',
+      'interactive',
+      {
+        baseUrl: 'https://daemon.example.test',
+        token: 'daemon-subdomain-token',
+      },
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0]!;
+    expect(url).toBe(
+      `https://daemon.example.test/image-proxy?url=${encodeURIComponent('https://example.com/sibling.png')}`,
+    );
+    expect(new Headers(init?.headers).get('Authorization')).toBe(
+      'Bearer daemon-subdomain-token',
+    );
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(
+      'blob:test-image-1',
+    );
+
+    unmount();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-1');
+  } finally {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: originalLocation,
+    });
+  }
 });
 
 it('recovers from an image decode onError when host replaces fetch for the same URL and token', async () => {

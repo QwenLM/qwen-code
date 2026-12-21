@@ -207,11 +207,15 @@ test('cross-site daemon connection falls back to page-origin /image-proxy with p
       'https://example.com/cross-site.png',
     );
     expect(remote.requests).toEqual([]);
-    expect(pageProxyRequests).toHaveLength(1);
-    expect(pageProxyRequests[0]?.url).toBe(
-      `${pageOrigin}/image-proxy?url=${encodeURIComponent('https://example.com/cross-site.png')}`,
-    );
-    expect(pageProxyRequests[0]?.authorization).toBe(`Bearer ${PAGE_TOKEN}`);
+    // React StrictMode in Vite dev may mount, abort, and re-run the effect on
+    // initial render, so assert at least one request and validate every call.
+    expect(pageProxyRequests.length).toBeGreaterThanOrEqual(1);
+    for (const req of pageProxyRequests) {
+      expect(req.url).toBe(
+        `${pageOrigin}/image-proxy?url=${encodeURIComponent('https://example.com/cross-site.png')}`,
+      );
+      expect(req.authorization).toBe(`Bearer ${PAGE_TOKEN}`);
+    }
 
     // Negative control: a direct browser fetch from the page to the cross-site
     // daemon's /image-proxy genuinely carries Sec-Fetch-Site: cross-site and is
@@ -316,10 +320,157 @@ test('same-site cross-port daemon connection uses the target daemon /image-proxy
 
     expect(await img.getAttribute('src')).toMatch(/^blob:/);
     expect(pageProxyRequests).toEqual([]);
-    expect(remote.requests).toHaveLength(1);
-    expect(remote.requests[0]?.secFetchSite).toBe('same-site');
-    expect(remote.requests[0]?.authorization).toBe(`Bearer ${REMOTE_TOKEN}`);
+    expect(remote.requests.length).toBeGreaterThanOrEqual(1);
+    for (const req of remote.requests) {
+      expect(req.url).toBe(
+        `/image-proxy?url=${encodeURIComponent('https://example.com/same-site.png')}`,
+      );
+      expect(req.secFetchSite).toBe('same-site');
+      expect(req.authorization).toBe(`Bearer ${REMOTE_TOKEN}`);
+    }
   } finally {
     await remote.close();
+  }
+});
+
+test('same-site sibling subdomain connection routes /image-proxy to the daemon when the page host has no /image-proxy route', async ({
+  page,
+}, info) => {
+  const devBaseUrl = String(info.project.use.baseURL).replace(/\/$/, '');
+  const shellOrigin = 'https://shell.example.test';
+  const daemonOrigin = 'https://daemon.example.test';
+  const pageProxyRequests: ObservedProxyRequest[] = [];
+  const daemonProxyRequests: ObservedProxyRequest[] = [];
+
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent('Show sibling-subdomain image.', { id: 1 }),
+      assistantTextEvent(
+        '![sibling-shot](https://example.com/sibling-subdomain.png)',
+        { id: 2 },
+      ),
+      turnCompleteEvent('sibling-subdomain-img', { id: 3 }),
+    ],
+  });
+
+  await page.addInitScript(
+    ({ targetOrigin, remoteTok }) => {
+      window.sessionStorage.setItem(
+        'qwen-daemon-target-confirmed',
+        targetOrigin,
+      );
+      window.sessionStorage.setItem(
+        `qwen-daemon-token:${targetOrigin}`,
+        remoteTok,
+      );
+    },
+    { targetOrigin: daemonOrigin, remoteTok: REMOTE_TOKEN },
+  );
+
+  // Serve Web Shell assets under the embedded sibling subdomain host, while
+  // returning 404 for /image-proxy (modeling a host without an image proxy).
+  await page.route(`${shellOrigin}/**`, async (route) => {
+    const reqUrl = new URL(route.request().url());
+    if (reqUrl.pathname === '/image-proxy') {
+      const headers = await route.request().allHeaders();
+      pageProxyRequests.push({
+        secFetchSite: headers['sec-fetch-site'],
+        authorization: headers['authorization'],
+        url: route.request().url(),
+      });
+      await route.fulfill({ status: 404, body: 'Not Found' });
+      return;
+    }
+    const upstreamPath = route.request().isNavigationRequest()
+      ? `/${reqUrl.search}`
+      : `${reqUrl.pathname}${reqUrl.search}`;
+    const upstream = await page.request.fetch(`${devBaseUrl}${upstreamPath}`, {
+      headers: { accept: route.request().headers()['accept'] ?? '*/*' },
+    });
+    await route.fulfill({
+      status: upstream.status(),
+      headers: upstream.headers(),
+      body: await upstream.body(),
+    });
+  });
+
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: daemonOrigin,
+  });
+
+  await page.route(`${daemonOrigin}/**`, async (route) => {
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': shellOrigin,
+          'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+          'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+        },
+      });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.route(`${daemonOrigin}/image-proxy*`, async (route) => {
+    const headers = await route.request().allHeaders();
+    daemonProxyRequests.push({
+      secFetchSite: headers['sec-fetch-site'],
+      authorization: headers['authorization'],
+      url: route.request().url(),
+    });
+    if (headers['authorization'] !== `Bearer ${REMOTE_TOKEN}`) {
+      await route.fulfill({
+        status: 401,
+        headers: { 'Access-Control-Allow-Origin': shellOrigin },
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Unauthorized' }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      headers: {
+        'Access-Control-Allow-Origin': shellOrigin,
+        'Content-Type': 'image/png',
+      },
+      body: PNG_1PX,
+    });
+  });
+
+  await page.goto(
+    `${shellOrigin}/session/${scenario.sessionId}?daemon=${encodeURIComponent(daemonOrigin)}&lang=en`,
+  );
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: scenario.events.length,
+    }),
+  );
+
+  await expect(page.getByText('Show sibling-subdomain image.')).toBeVisible();
+
+  const img = page.locator('img[alt="sibling-shot"]');
+  await expect(img).toBeVisible();
+  await page.waitForFunction(() => {
+    const el = document.querySelector<HTMLImageElement>(
+      'img[alt="sibling-shot"]',
+    );
+    return Boolean(el && el.complete && el.naturalWidth === 1);
+  });
+
+  expect(await img.getAttribute('src')).toMatch(/^blob:/);
+  expect(await img.getAttribute('data-markdown-image-src')).toBe(
+    'https://example.com/sibling-subdomain.png',
+  );
+  expect(pageProxyRequests).toEqual([]);
+  expect(daemonProxyRequests.length).toBeGreaterThanOrEqual(1);
+  for (const req of daemonProxyRequests) {
+    expect(req.url).toBe(
+      `${daemonOrigin}/image-proxy?url=${encodeURIComponent('https://example.com/sibling-subdomain.png')}`,
+    );
+    expect(req.authorization).toBe(`Bearer ${REMOTE_TOKEN}`);
   }
 });

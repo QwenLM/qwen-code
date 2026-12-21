@@ -5,6 +5,12 @@
  */
 
 import { createContext, useContext, useMemo } from 'react';
+import { getDomain } from 'tldts';
+
+const PSL_OPTIONS = {
+  allowPrivateDomains: true,
+  allowIcannDomains: true,
+} as const;
 
 export interface ImageProxyConfig {
   /**
@@ -66,13 +72,35 @@ function isSameOriginAsPage(baseUrl: string | undefined): boolean {
   return pair.targetUrl.origin === pair.pageUrl.origin;
 }
 
+export function isSameSiteOrigin(
+  pageHref: string,
+  baseUrl: string | undefined,
+): boolean {
+  const trimmed = baseUrl?.trim();
+  if (!trimmed) return true;
+  let pageUrl: URL;
+  let targetUrl: URL;
+  try {
+    pageUrl = new URL(pageHref);
+    targetUrl = new URL(trimmed, pageUrl.href);
+  } catch {
+    return true;
+  }
+  if (targetUrl.protocol !== pageUrl.protocol) return false;
+  if (targetUrl.hostname === pageUrl.hostname) return true;
+  // Trailing dots form a distinct site in browsers (`shell.example.test.` vs
+  // `daemon.example.test` sends `Sec-Fetch-Site: cross-site`).
+  if (targetUrl.hostname.endsWith('.') !== pageUrl.hostname.endsWith('.')) {
+    return false;
+  }
+  const pageDomain = getDomain(pageUrl.hostname, PSL_OPTIONS);
+  const targetDomain = getDomain(targetUrl.hostname, PSL_OPTIONS);
+  return Boolean(pageDomain && targetDomain && pageDomain === targetDomain);
+}
+
 function isSameSiteAsPage(baseUrl: string | undefined): boolean {
-  const pair = resolveAgainstPage(baseUrl);
-  if (!pair) return true;
-  return (
-    pair.targetUrl.protocol === pair.pageUrl.protocol &&
-    pair.targetUrl.hostname === pair.pageUrl.hostname
-  );
+  if (typeof window === 'undefined') return true;
+  return isSameSiteOrigin(window.location.href, baseUrl);
 }
 
 function extractInheritedPageOriginToken(
