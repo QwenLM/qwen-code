@@ -66,7 +66,7 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
     public SshRuntimeProvisioner(Function<String, SshRuntimeNode> nodes,
             Function<RuntimeScope, SshRuntimeStorage> storages, SshConnections connections,
             HttpRuntimeTransport transport) {
-        this(nodes, storages, connections, transport, 16);
+        this(nodes, storages, connections, transport, 4);
     }
 
     public SshRuntimeProvisioner(Function<String, SshRuntimeNode> nodes,
