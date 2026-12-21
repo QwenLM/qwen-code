@@ -1,0 +1,48 @@
+package com.alibaba.qwen.code.managedagent.config;
+
+import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.Map;
+
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.COMPATIBLE_V8;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.REQUIRED_COLUMN_SQL;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.REQUIRED_COLUMN_V8;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.V8_SQL;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.applyNewer;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.assertRequiredColumnRefused;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.assertWritesStillSucceed;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.history;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.startShipped;
+import static org.assertj.core.api.Assertions.assertThat;
+
+class ManagedSchemaCompatibleMigrationMySqlIT {
+    @Test
+    void shippedDistributionStartsOnACompatibleNewerSchemaWithoutMigrating(@TempDir Path tempDir)
+            throws Exception {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var source = database.source();
+            applyNewer(source, tempDir, Map.of(COMPATIBLE_V8, V8_SQL));
+            var history = history(source);
+
+            startShipped(source);
+            ManagedSchema.initialize(source);
+
+            assertThat(history(source)).isEqualTo(history);
+            assertWritesStillSucceed(source);
+        }
+    }
+
+    @Test
+    void refusesACompatibleMigrationThatAddsARequiredColumnWithoutADefault(@TempDir Path tempDir)
+            throws Exception {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            applyNewer(database.source(), tempDir, Map.of(REQUIRED_COLUMN_V8, REQUIRED_COLUMN_SQL));
+
+            assertRequiredColumnRefused(database.source());
+        }
+    }
+}

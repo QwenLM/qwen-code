@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.runtimebroker.managedschema;
 
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
@@ -24,6 +26,7 @@ import java.util.regex.Pattern;
 
 /** Explicit initializer and migration-chain validator for the Managed database. */
 public final class ManagedSchema {
+    private static final Logger LOG = LoggerFactory.getLogger(ManagedSchema.class);
     public static final String FLYWAY_LOCATION = "classpath:db/managed-schema";
     public static final String RESOURCE = "/db/managed-schema/V1__managed_schema.sql";
     // V1 changes in place until the first formal release; re-pin with every change (#21129).
@@ -78,7 +81,7 @@ public final class ManagedSchema {
             var parsed = parseScripts(ordered);
             var tables = ManagedSchemaCatalog.tables(connection);
             if (!tables.isEmpty()) {
-                ManagedSchemaCatalog.validate(connection, parsed, expectedTables);
+                validateCatalog(connection, ordered, parsed, expectedTables);
                 return;
             }
             if (ManagedSchemaCatalog.hasHistory(connection)) {
@@ -87,7 +90,7 @@ public final class ManagedSchema {
             for (MigrationScript script : ordered) {
                 execute(connection, script.sql());
             }
-            ManagedSchemaCatalog.validate(connection, parsed, expectedTables);
+            ManagedSchemaCatalog.validate(connection, parsed, expectedTables, false);
         } catch (SQLException exception) {
             throw new IllegalStateException(
                     "Fresh Managed schema initialization failed", exception);
@@ -120,16 +123,28 @@ public final class ManagedSchema {
         Objects.requireNonNull(connection, "connection");
         List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
         Objects.requireNonNull(expectedTables, "expectedTables");
-        ManagedSchemaCatalog.validate(connection, parseScripts(ordered), expectedTables);
+        validateCatalog(connection, ordered, parseScripts(ordered), expectedTables);
     }
 
-    public static void validatePreMigrationCatalog(
+    /**
+     * Whether history records migrations newer than {@code latestVersion} and every one of them
+     * succeeded and is marked compatible ({@code V<n>__compat_<description>.sql}).
+     */
+    public static boolean newerMigrationsCompatible(Connection connection, String latestVersion)
+            throws SQLException {
+        return ManagedSchemaCatalog.newerMigrationsCompatible(
+                Objects.requireNonNull(connection, "connection"),
+                Objects.requireNonNull(latestVersion, "latestVersion"));
+    }
+
+    /** Returns whether newer compatible migrations were admitted. */
+    public static boolean validatePreMigrationCatalog(
             Connection connection,
             Set<String> allowedTables,
             Set<String> knownVersions,
             String latestVersion)
             throws SQLException {
-        ManagedSchemaCatalog.validatePreMigrationCatalog(
+        return ManagedSchemaCatalog.validatePreMigrationCatalog(
                 Objects.requireNonNull(connection, "connection"),
                 Objects.requireNonNull(allowedTables, "allowedTables"),
                 Objects.requireNonNull(knownVersions, "knownVersions"),
@@ -255,6 +270,26 @@ public final class ManagedSchema {
             }
         }
         return 0;
+    }
+
+    private static void validateCatalog(
+            Connection connection,
+            List<MigrationScript> ordered,
+            ManagedSchemaDdlParser.ParsedDdl parsed,
+            Set<String> expectedTables)
+            throws SQLException {
+        // Exact validation first keeps the usual path free of history lookups.
+        try {
+            ManagedSchemaCatalog.validate(connection, parsed, expectedTables, false);
+        } catch (SQLException exact) {
+            String latest = latestVersion(ordered);
+            if (!ManagedSchemaCatalog.newerMigrationsCompatible(connection, latest)) {
+                throw exact;
+            }
+            ManagedSchemaCatalog.validate(connection, parsed, expectedTables, true);
+            LOG.warn("Managed schema has compatible migrations newer than {}; validated only the"
+                    + " schema this distribution ships", latest);
+        }
     }
 
     private static ManagedSchemaDdlParser.ParsedDdl parseScripts(List<MigrationScript> scripts)

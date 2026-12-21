@@ -1487,21 +1487,39 @@ class ManagedAgentPreflightTest {
         for (String[] same : new String[][] {
                 {"2", "2"}, {null, "2"}, {"2", null}, {"1.0", "1"}}) {
             assertEquals(ManagedAgentPreflight.Status.PASS,
-                    ManagedAgentPreflight.schemaCheck(same[0], same[1], valid)
+                    ManagedAgentPreflight.schemaCheck(same[0], same[1], false, valid)
                             .status(), same[0] + "/" + same[1]);
         }
         // Flyway order, not text order: 1.9 comes before 1.10.
         ManagedAgentPreflight.Check older =
-                ManagedAgentPreflight.schemaCheck("1.9", "1.10", valid);
+                ManagedAgentPreflight.schemaCheck("1.9", "1.10", false, valid);
         assertEquals(ManagedAgentPreflight.Status.WARN, older.status());
         assertEquals("schema=1.9; the first start migrates it to 1.10,"
                 + " which only a database backup undoes", older.detail());
         ManagedAgentPreflight.Check newer =
-                ManagedAgentPreflight.schemaCheck("10", "9", valid);
+                ManagedAgentPreflight.schemaCheck("10", "9", false, valid);
         assertEquals(ManagedAgentPreflight.Status.FAIL, newer.status());
         assertEquals("schema=10 but the manifest expects 9", newer.detail());
         assertEquals(ManagedAgentPreflight.Status.FAIL,
-                ManagedAgentPreflight.schemaCheck("2a", "2", valid).status());
+                ManagedAgentPreflight.schemaCheck("2a", "2", false, valid).status());
+    }
+
+    @Test
+    void servesANewerSchemaOnlyWhenItsNewerMigrationsAreCompatible() {
+        int[] runs = {0};
+        ManagedAgentPreflight.SchemaValidation counted = () -> runs[0]++;
+        ManagedAgentPreflight.Check compatible =
+                ManagedAgentPreflight.schemaCheck("10", "9", true, counted);
+        assertEquals(ManagedAgentPreflight.Status.WARN, compatible.status());
+        assertEquals("schema=10 is newer than the manifest's 9; every newer migration is"
+                + " marked compatible, so this distribution starts without migrating",
+                compatible.detail());
+        assertEquals(1, runs[0]);
+        ManagedAgentPreflight.SchemaValidation drifted = () -> {
+            throw new SQLException("Managed schema column is missing: ma_session.x");
+        };
+        assertEquals(ManagedAgentPreflight.Status.FAIL,
+                ManagedAgentPreflight.schemaCheck("10", "9", true, drifted).status());
     }
 
     @Test
@@ -1513,17 +1531,17 @@ class ManagedAgentPreflightTest {
                     "Managed schema column is missing: ma_session.x");
         };
         ManagedAgentPreflight.Check check =
-                ManagedAgentPreflight.schemaCheck("1", "1", rewritten);
+                ManagedAgentPreflight.schemaCheck("1", "1", false, rewritten);
         assertEquals(ManagedAgentPreflight.Status.FAIL, check.status());
         assertEquals("schema=1 does not match this distribution: Managed"
                 + " schema column is missing: ma_session.x", check.detail());
         // Neither a fresh database nor one an upgrade has yet to migrate is
         // held to this release's baseline.
         assertEquals(ManagedAgentPreflight.Status.PASS,
-                ManagedAgentPreflight.schemaCheck(null, "1", rewritten)
+                ManagedAgentPreflight.schemaCheck(null, "1", false, rewritten)
                         .status());
         assertEquals(ManagedAgentPreflight.Status.WARN,
-                ManagedAgentPreflight.schemaCheck("1", "2", rewritten)
+                ManagedAgentPreflight.schemaCheck("1", "2", false, rewritten)
                         .status());
         assertEquals(1, runs[0]);
     }
@@ -1559,6 +1577,31 @@ class ManagedAgentPreflightTest {
                     "schema=" + ManagedSchema.latestVersion()
                             + " does not match this distribution: "),
                     rewritten.detail());
+        }
+    }
+
+    @Test
+    void servesAMigratedDatabaseWhoseNewerMigrationsAreAllCompatible() throws Exception {
+        JdbcDataSource source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:preflight-compatible-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        Flyway.configure().dataSource(source)
+                .locations(ManagedSchema.FLYWAY_LOCATION).load().migrate();
+        try (Connection connection = source.getConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE ma_turn ADD COLUMN turn_note VARCHAR(64) NULL");
+            statement.execute("INSERT INTO flyway_schema_history (installed_rank, version,"
+                    + " description, type, script, checksum, installed_by, execution_time,"
+                    + " success) VALUES (999, '999', 'compat add turn note', 'SQL',"
+                    + " 'V999__compat_add_turn_note.sql', 0, 'test', 0, TRUE)");
+            assertEquals(ManagedAgentPreflight.Status.WARN,
+                    ManagedAgentPreflight.schemaCheck(
+                            connection, ManagedSchema.latestVersion()).status());
+            statement.execute("UPDATE flyway_schema_history"
+                    + " SET description = 'add turn note' WHERE installed_rank = 999");
+            assertEquals(ManagedAgentPreflight.Status.FAIL,
+                    ManagedAgentPreflight.schemaCheck(
+                            connection, ManagedSchema.latestVersion()).status());
         }
     }
 

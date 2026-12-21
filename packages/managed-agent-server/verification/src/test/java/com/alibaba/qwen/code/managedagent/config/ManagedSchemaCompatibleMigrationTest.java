@@ -1,0 +1,207 @@
+package com.alibaba.qwen.code.managedagent.config;
+
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import org.flywaydb.core.Flyway;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import javax.sql.DataSource;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** The shipped distribution stands in for an older build facing a database a newer build migrated. */
+class ManagedSchemaCompatibleMigrationTest {
+    static final String COMPATIBLE_V8 = "V8__compat_add_turn_note.sql";
+    static final String V8_SQL =
+            """
+            ALTER TABLE ma_turn ADD COLUMN turn_note VARCHAR(64) NULL;
+
+            ALTER TABLE ma_turn ADD COLUMN note_revision BIGINT NOT NULL DEFAULT 0;
+
+            CREATE INDEX idx_ma_turn_turn_note ON ma_turn (tenant_id, turn_note);
+
+            CREATE TABLE ma_turn_note (
+                note_id VARCHAR(64) NOT NULL,
+                gmt_create BIGINT UNSIGNED NOT NULL,
+                PRIMARY KEY (note_id)
+            ) ENGINE=InnoDB;
+            """;
+    static final String REQUIRED_COLUMN_V8 = "V8__compat_add_required_note.sql";
+    static final String REQUIRED_COLUMN_SQL =
+            "ALTER TABLE ma_turn ADD COLUMN required_note VARCHAR(64) NOT NULL;\n";
+
+    @Test
+    void shippedDistributionStartsOnACompatibleNewerSchemaWithoutMigrating(@TempDir Path tempDir)
+            throws Exception {
+        DataSource source = source();
+        applyNewer(source, tempDir, Map.of(COMPATIBLE_V8, V8_SQL));
+        var history = history(source);
+
+        startShipped(source);
+        ManagedSchema.initialize(source);
+        ManagedSchema.validate(source);
+
+        assertThat(history(source)).isEqualTo(history);
+        assertWritesStillSucceed(source);
+    }
+
+    @Test
+    void refusesTheSameNewerMigrationWithoutTheCompatibleMarker(@TempDir Path tempDir)
+            throws Exception {
+        DataSource source = source();
+        applyNewer(source, tempDir, Map.of("V8__add_turn_note.sql", V8_SQL));
+
+        assertThatThrownBy(() -> startShipped(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Database schema version 8 is newer than or unsupported");
+        assertThatThrownBy(() -> ManagedSchema.validate(source))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void refusesACompatibleMigrationThatDidNotSucceed(@TempDir Path tempDir) throws Exception {
+        DataSource source = source();
+        applyNewer(source, tempDir, Map.of(COMPATIBLE_V8, V8_SQL));
+        new JdbcTemplate(source).update(
+                "UPDATE flyway_schema_history SET success = FALSE WHERE version = '8'");
+
+        assertThatThrownBy(() -> startShipped(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema validation failed");
+        assertThatThrownBy(() -> ManagedSchema.validate(source))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void refusesACompatibleMigrationFollowedByAnUnmarkedOne(@TempDir Path tempDir)
+            throws Exception {
+        DataSource source = source();
+        var migrations = new LinkedHashMap<String, String>();
+        migrations.put(COMPATIBLE_V8, V8_SQL);
+        migrations.put("V9__add_turn_flag.sql", "ALTER TABLE ma_turn ADD COLUMN turn_flag INT NULL;\n");
+        applyNewer(source, tempDir, migrations);
+
+        assertThatThrownBy(() -> startShipped(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Database schema version 8 is newer than or unsupported")
+                .hasMessageContaining("only when every newer migration is marked compatible");
+    }
+
+    @Test
+    void refusesACompatibleMigrationThatAddsARequiredColumnWithoutADefault(@TempDir Path tempDir)
+            throws Exception {
+        DataSource source = source();
+        applyNewer(source, tempDir, Map.of(REQUIRED_COLUMN_V8, REQUIRED_COLUMN_SQL));
+
+        assertRequiredColumnRefused(source);
+    }
+
+    @Test
+    void refusesACompatibleNewerCatalogWithoutFlywayHistory() {
+        DataSource source = source();
+        List<ManagedSchema.MigrationScript> chain = newerChain(Map.of(COMPATIBLE_V8, V8_SQL));
+        ManagedSchema.initialize(source, chain, ManagedSchema.canonicalTargetTables(chain));
+
+        assertThatThrownBy(() -> startShipped(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema validation failed");
+        assertThatThrownBy(() -> ManagedSchema.initialize(source))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void everyShippedCompatibleMigrationKeepsThePreviousDistributionValid() {
+        List<ManagedSchema.MigrationScript> shipped = ManagedSchema.migrations();
+        for (int i = 1; i < shipped.size(); i++) {
+            ManagedSchema.MigrationScript migration = shipped.get(i);
+            if (!migration.fileName().contains("__compat_")) {
+                continue;
+            }
+            DataSource source = source();
+            Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
+                    .target(migration.version()).load().migrate();
+            List<ManagedSchema.MigrationScript> previous = shipped.subList(0, i);
+            assertThatCode(() -> ManagedSchema.validate(
+                            source, previous, ManagedSchema.canonicalTargetTables(previous)))
+                    .as(migration.fileName())
+                    .doesNotThrowAnyException();
+        }
+    }
+
+    static void applyNewer(DataSource source, Path tempDir, Map<String, String> migrations)
+            throws Exception {
+        List<ManagedSchema.MigrationScript> chain = newerChain(migrations);
+        Path dir = Files.createDirectories(tempDir.resolve("newer-migrations"));
+        for (ManagedSchema.MigrationScript script : chain) {
+            Files.writeString(dir.resolve(script.fileName()), script.sql(), StandardCharsets.UTF_8);
+        }
+        Flyway flyway = Flyway.configure().dataSource(source)
+                .locations("filesystem:" + dir.toAbsolutePath()).load();
+        new ManagedSchemaConfiguration()
+                .migrationStrategy(source, chain, ManagedSchema.canonicalTargetTables(chain))
+                .migrate(flyway);
+    }
+
+    static void startShipped(DataSource source) {
+        Flyway flyway = Flyway.configure().dataSource(source)
+                .locations(ManagedSchema.FLYWAY_LOCATION).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
+    }
+
+    static List<Map<String, Object>> history(DataSource source) {
+        return new JdbcTemplate(source).queryForList(
+                "SELECT installed_rank, version, description, checksum, success"
+                        + " FROM flyway_schema_history ORDER BY installed_rank");
+    }
+
+    static void assertWritesStillSucceed(DataSource source) {
+        JdbcTemplate jdbc = new JdbcTemplate(source);
+        jdbc.update(
+                "INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
+                        + " payload_digest, status, gmt_create, gmt_modified)"
+                        + " VALUES ('local', 'sess-1', 'turn-1', 'prompt-1', '[]', 'digest-1',"
+                        + " 'COMPLETED', 1000, 1000)");
+        assertThat(jdbc.queryForMap("SELECT turn_note, note_revision FROM ma_turn"))
+                .containsEntry("turn_note", null)
+                .containsEntry("note_revision", 0L);
+    }
+
+    static void assertRequiredColumnRefused(DataSource source) {
+        String refusal = "Managed schema column added by a newer migration must be nullable or have"
+                + " a default: ma_turn.required_note";
+        assertThatThrownBy(() -> startShipped(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema validation failed")
+                .hasRootCauseMessage(refusal);
+        assertThatThrownBy(() -> ManagedSchema.initialize(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage(refusal);
+    }
+
+    private static List<ManagedSchema.MigrationScript> newerChain(Map<String, String> migrations) {
+        List<ManagedSchema.MigrationScript> chain = new ArrayList<>(ManagedSchema.migrations());
+        migrations.forEach((file, sql) -> chain.add(
+                new ManagedSchema.MigrationScript(file.substring(1, file.indexOf("__")), file, sql)));
+        return chain;
+    }
+
+    private static DataSource source() {
+        JdbcDataSource source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:managed-schema-compatible-" + UUID.randomUUID()
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        return source;
+    }
+}

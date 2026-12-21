@@ -1924,21 +1924,21 @@ public final class ManagedAgentPreflight {
     }
 
     // An older schema is what an upgrade looks like until its first start,
-    // which migrates it forward; only a newer one cannot be served. A schema at
-    // this release's version is held to the same validation the server runs
-    // at startup: until the first formal release, a release may change its
-    // baseline in place.
+    // which migrates it forward; a newer one can be served only when every
+    // newer migration is marked compatible. A schema at this release's version
+    // is held to the same validation the server runs at startup: until the
+    // first formal release, a release may change its baseline in place.
     static Check schemaCheck(String schema, String expected,
-            SchemaValidation validation) {
+            boolean newerCompatible, SchemaValidation validation) {
+        int order = 0;
         if (expected != null && schema != null && !expected.equals(schema)) {
-            int order;
             try {
                 order = MigrationVersion.fromVersion(schema)
                         .compareTo(MigrationVersion.fromVersion(expected));
             } catch (FlywayException error) {
                 order = 1;
             }
-            if (order > 0) {
+            if (order > 0 && !newerCompatible) {
                 return new Check("database", Status.FAIL,
                         "schema=" + schema + " but the manifest expects "
                                 + expected,
@@ -1965,6 +1965,15 @@ public final class ManagedAgentPreflight {
                                 + " keep the release that created this one");
             }
         }
+        if (order > 0) {
+            return new Check("database", Status.WARN,
+                    "schema=" + schema + " is newer than the manifest's "
+                            + expected + "; every newer migration is marked"
+                            + " compatible, so this distribution starts"
+                            + " without migrating",
+                    "this distribution ignores what the newer release keeps"
+                            + " only in its new tables and columns");
+        }
         return new Check("database", Status.PASS,
                 "schema=" + (schema == null ? "not migrated yet" : schema)
                         + "; performance_schema grant ok",
@@ -1973,7 +1982,14 @@ public final class ManagedAgentPreflight {
 
     /** The database row for a reachable database: its schema, held to the server's validation. */
     static Check schemaCheck(Connection connection, String expected) {
-        return schemaCheck(schemaVersion(connection), expected,
+        boolean newerCompatible;
+        try {
+            newerCompatible = expected != null
+                    && ManagedSchema.newerMigrationsCompatible(connection, expected);
+        } catch (SQLException error) {
+            newerCompatible = false;
+        }
+        return schemaCheck(schemaVersion(connection), expected, newerCompatible,
                 () -> ManagedSchema.validate(connection));
     }
 

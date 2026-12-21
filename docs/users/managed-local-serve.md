@@ -410,9 +410,10 @@ scrubbed so unrelated Spring projects never redirect Managed local storage.
   in H2 mode, or switch MySQL catalogs in the same `--managed-data-dir` fails
   closed so workspaces, `state.json`, and durable workers stay consistent.
 - **Backups and schema upgrades**: Flyway automatically initializes an empty
-  catalog and applies incremental schema upgrades on startup (downgrades are
-  unsupported). Automatic H2 file snapshots are skipped in MySQL mode; back up
-  the MySQL catalog with `mysqldump` alongside the Managed data directory.
+  catalog and applies incremental schema upgrades on startup (a downgrade starts
+  only when every newer migration is marked compatible). Automatic H2 file
+  snapshots are skipped in MySQL mode; back up the MySQL catalog with
+  `mysqldump` alongside the Managed data directory.
 - **No automatic H2 → MySQL migration**: Existing H2 data stays untouched in
   its own data directory; MySQL starts against its own catalog and data
   directory.

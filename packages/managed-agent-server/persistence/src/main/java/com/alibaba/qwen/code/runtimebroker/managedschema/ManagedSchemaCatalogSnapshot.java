@@ -55,7 +55,8 @@ final class ManagedSchemaCatalogSnapshot {
             "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS"
                     + " WHERE TABLE_SCHEMA = ? AND CONSTRAINT_TYPE = 'FOREIGN KEY'";
 
-    record ColumnMeta(int size, int dataType, String typeName, boolean notNull, boolean autoIncrement) {}
+    record ColumnMeta(
+            int size, int dataType, String typeName, boolean notNull, boolean autoIncrement, boolean hasDefault) {}
 
     record TableKeys(
             List<String> primaryKey,
@@ -178,7 +179,8 @@ final class ManagedSchemaCatalogSnapshot {
                         rows.getInt("DATA_TYPE"),
                         rows.getString("TYPE_NAME"),
                         rows.getInt("NULLABLE") == DatabaseMetaData.columnNoNulls,
-                        "YES".equals(rows.getString("IS_AUTOINCREMENT")));
+                        "YES".equals(rows.getString("IS_AUTOINCREMENT")),
+                        rows.getString("COLUMN_DEF") != null);
                 result.computeIfAbsent(table, ignored -> new HashMap<>()).put(column, meta);
             }
         }

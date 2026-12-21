@@ -212,6 +212,16 @@ adding modules.
   of legacy, partial, foreign, history-only, tampered-V1, and unsupported future
   catalogs; do not revive archived migrations or use Flyway repair/history edits
   to bypass that refusal.
+- Older builds start without migrating on a database whose newer migrations
+  are all named `V<n>__compat_<description>.sql`; any unmarked one keeps the
+  future-catalog refusal. Mark a migration only when every build that ran before
+  it still runs after it: it only adds tables, nullable or defaulted columns, or
+  non-unique indexes; it adds no `UNIQUE` key or CHECK on existing columns; older
+  builds can safely ignore what the newer build writes (fence columns, for
+  example, disqualify it); and the newer build accepts rows older builds write
+  with the new columns at NULL or their defaults. Never rename an applied
+  migration to add or remove the marker. See the
+  [compatible migrations design](../../docs/design/2026-12-21-managed-schema-compatible-migrations.md).
 - Public, WebShell, and ACP API changes must keep the
   [OpenAPI contract](contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json),
   mapped HTTP/WebSocket routes, `SurfaceRegistry`, `capability-parity` fixtures

@@ -33,6 +33,8 @@ final class ManagedSchemaCatalog {
     private static final Pattern PORTABLE_LITERAL = Pattern.compile(
             "(?i)x'([0-9a-f]*)'|0x([0-9a-f]+)|'(?:[^']|'')*'|_[a-zA-Z0-9]+(?=')");
 
+    private static final String COMPATIBLE_DESCRIPTION = "compat ";
+
     private ManagedSchemaCatalog() {}
 
     static void requireApplicationCatalog(Connection connection) throws SQLException {
@@ -156,7 +158,40 @@ final class ManagedSchemaCatalog {
         return versions;
     }
 
-    static void validatePreMigrationCatalog(
+    static boolean newerMigrationsCompatible(Connection connection, String latestVersion)
+            throws SQLException {
+        if (!hasHistory(connection)) {
+            return false;
+        }
+        boolean newer = false;
+        try (var statement =
+                        connection.prepareStatement(
+                                "SELECT version, description, success FROM flyway_schema_history"
+                                        + " WHERE version IS NOT NULL");
+                var rows = statement.executeQuery()) {
+            while (rows.next()) {
+                int order;
+                try {
+                    order = ManagedSchema.compareVersionStrings(rows.getString(1), latestVersion);
+                } catch (IllegalArgumentException invalid) {
+                    return false;
+                }
+                if (order <= 0) {
+                    continue;
+                }
+                String description = rows.getString(2);
+                if (!rows.getBoolean(3)
+                        || description == null
+                        || !description.startsWith(COMPATIBLE_DESCRIPTION)) {
+                    return false;
+                }
+                newer = true;
+            }
+        }
+        return newer;
+    }
+
+    static boolean validatePreMigrationCatalog(
             Connection connection,
             Set<String> allowedTables,
             Set<String> knownVersions,
@@ -186,6 +221,7 @@ final class ManagedSchemaCatalog {
             throw new SQLException(
                     "Managed schema history has no successfully applied migration version");
         }
+        boolean compatibleNewer = newerMigrationsCompatible(connection, latestVersion);
         for (String rawVersion : applied) {
             String normalized;
             try {
@@ -194,34 +230,50 @@ final class ManagedSchemaCatalog {
                 throw new SQLException(
                         "Managed schema history contains invalid version: " + rawVersion, error);
             }
-            if (!knownVersions.contains(normalized)
-                    || ManagedSchema.compareVersionStrings(normalized, latestVersion) > 0) {
+            boolean newer = ManagedSchema.compareVersionStrings(normalized, latestVersion) > 0;
+            if (newer && compatibleNewer) {
+                continue;
+            }
+            if (!knownVersions.contains(normalized) || newer) {
                 throw new IllegalStateException(
                         "Database schema version "
                                 + normalized
                                 + " is newer than or unsupported by this server distribution"
                                 + " (latest supported: "
                                 + latestVersion
-                                + ")");
+                                + ")"
+                                + (newer
+                                        ? "; an older distribution starts only when every newer"
+                                                + " migration is marked compatible"
+                                        : ""));
             }
         }
-        if (!unexpected.isEmpty()) {
+        if (!unexpected.isEmpty() && !compatibleNewer) {
             throw new SQLException(
                     "Managed schema contains unexpected tables before migration: " + unexpected);
         }
+        return compatibleNewer;
     }
 
     static void validate(Connection connection, String ddl) throws SQLException {
-        validate(connection, ManagedSchemaDdlParser.parse(ddl), ManagedSchemaContract.TABLES);
+        validate(connection, ManagedSchemaDdlParser.parse(ddl), ManagedSchemaContract.TABLES, false);
     }
 
     static void validate(
-            Connection connection, ParsedDdl parsed, Set<String> expectedTables)
+            Connection connection, ParsedDdl parsed, Set<String> expectedTables, boolean allowNewer)
             throws SQLException {
         Map<String, String> actual = tables(connection);
-        if (!actual.keySet().equals(expectedTables)
-                || actual.values().stream()
-                        .anyMatch(type -> type.toUpperCase(Locale.ROOT).contains("VIEW"))) {
+        boolean views = actual.values().stream()
+                .anyMatch(type -> type.toUpperCase(Locale.ROOT).contains("VIEW"));
+        if (allowNewer) {
+            if (views || !actual.keySet().containsAll(expectedTables)
+                    || actual.keySet().stream()
+                            .anyMatch(table -> !expectedTables.contains(table) && !table.startsWith("ma_"))) {
+                throw new SQLException(
+                        "Managed schema must contain the " + expectedTables.size()
+                                + " target tables and only newer ma_ tables: " + actual.keySet());
+            }
+        } else if (views || !actual.keySet().equals(expectedTables)) {
             throw new SQLException(
                     "Managed schema must contain exactly the " + expectedTables.size()
                             + " target tables: " + actual.keySet());
@@ -257,7 +309,7 @@ final class ManagedSchemaCatalog {
         ManagedSchemaCatalogSnapshot snapshot = ManagedSchemaCatalogSnapshot.load(
                 connection, expectedTables, schema, product, mariaDb);
         for (TableSpec table : parsed.tables().values()) {
-            validateColumns(snapshot, table);
+            validateColumns(snapshot, table, allowNewer);
             verifyGeneratedColumns(table.name(), table.columns(), snapshot.generatedExpressions(table.name()));
             validateKeys(snapshot, table, externalIndexes.getOrDefault(table.name(), List.of()));
             verifyChecks(product, table.name(), table.checks(), snapshot.checks(table.name()));
@@ -267,7 +319,8 @@ final class ManagedSchemaCatalog {
         }
     }
 
-    private static void validateColumns(ManagedSchemaCatalogSnapshot snapshot, TableSpec table)
+    private static void validateColumns(
+            ManagedSchemaCatalogSnapshot snapshot, TableSpec table, boolean allowNewer)
             throws SQLException {
         String name = table.name();
         Map<String, ColumnMeta> actual = snapshot.columns(name);
@@ -330,14 +383,24 @@ final class ManagedSchemaCatalog {
                         "Managed schema identity width differs: " + name + "." + key);
             }
         }
-        if (!actual.keySet().equals(expected)) {
-            throw new SQLException(
-                    "Managed schema columns differ: "
-                            + name
-                            + " expected="
-                            + expected
-                            + " actual="
-                            + actual.keySet());
+        for (Map.Entry<String, ColumnMeta> column : actual.entrySet()) {
+            if (expected.contains(column.getKey())) {
+                continue;
+            }
+            if (!allowNewer) {
+                throw new SQLException(
+                        "Managed schema columns differ: "
+                                + name
+                                + " expected="
+                                + expected
+                                + " actual="
+                                + actual.keySet());
+            }
+            if (column.getValue().notNull() && !column.getValue().hasDefault()) {
+                throw new SQLException(
+                        "Managed schema column added by a newer migration must be nullable or have"
+                                + " a default: " + name + "." + column.getKey());
+            }
         }
     }
 
