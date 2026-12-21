@@ -275,6 +275,11 @@ describe('extractShellOperations', () => {
       [web('api.example.com')],
     ],
     [
+      'curl: normalizes trailing root dot in FQDN domain',
+      'curl http://poc.test.:8765/data',
+      [web('poc.test')],
+    ],
+    [
       'wget: extracts domain',
       'wget https://example.com/file.tar.gz',
       [web('example.com')],

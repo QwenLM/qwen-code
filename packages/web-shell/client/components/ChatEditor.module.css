@@ -253,7 +253,8 @@
   }
 }
 
-.container[data-image-drag-active] .content {
+.container[data-image-drag-active] .content,
+.container[data-session-drag-active] .content {
   border-color: var(--primary);
   background: color-mix(
     in srgb,

@@ -21,7 +21,10 @@ import type {
   ToolConfirmationPayload,
 } from '../tools/tools.js';
 import { ToolConfirmationOutcome } from '../tools/tools.js';
-import { buildPermissionRules } from '../permissions/rule-parser.js';
+import {
+  buildPermissionRules,
+  normalizeDomainHostname,
+} from '../permissions/rule-parser.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('PERMISSIONS');
@@ -77,7 +80,10 @@ export function buildPermissionCheckContext(
   let domain: string | undefined;
   if (typeof toolParams['url'] === 'string') {
     try {
-      domain = new URL(toolParams['url']).hostname;
+      const normalizedDomain = normalizeDomainHostname(
+        new URL(toolParams['url']).hostname,
+      );
+      domain = normalizedDomain || undefined;
     } catch {
       // malformed URL — leave domain undefined
     }

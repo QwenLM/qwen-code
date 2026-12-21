@@ -22,7 +22,7 @@ import {
   registerPlugin,
   supportedChannelCatalog,
   UNSAFE_OBJECT_KEYS,
-} from '../commands/channel/channel-registry.js';
+} from '@qwen-code/serve/support/commands/channel/channel-registry.js';
 import {
   loadSettings,
   resetHomeEnvBootstrapForTesting,

@@ -336,7 +336,7 @@ describe('checkAndReport', () => {
 function registryChannelEntries() {
   const registryPath = fileURLToPath(
     new URL(
-      '../../packages/cli/src/commands/channel/channel-registry.ts',
+      '../../packages/serve/src/support/commands/channel/channel-registry.ts',
       import.meta.url,
     ),
   );
