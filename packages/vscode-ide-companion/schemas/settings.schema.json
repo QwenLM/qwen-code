@@ -477,7 +477,7 @@
           "default": false
         },
         "language": {
-          "description": "The language for the user interface. Use \"auto\" to detect from system settings. You can also use custom language codes (e.g., \"es\", \"fr\") by placing JS language files in ~/.qwen/locales/ (e.g., ~/.qwen/locales/es.js). Options: auto, en, zh-TW, zh, ru, de, ja, pt, fr, ca, ar",
+          "description": "The language for the user interface. Use \"auto\" to detect from system settings. You can also use custom language codes (e.g., \"es\", \"fr\") by placing JS language files in ~/.qwen/locales/ (e.g., ~/.qwen/locales/es.js). Options: auto, en, zh-TW, zh, ru, de, ja, ko, pt, fr, ca, ar",
           "enum": [
             "auto",
             "en",
@@ -486,6 +486,7 @@
             "ru",
             "de",
             "ja",
+            "ko",
             "pt",
             "fr",
             "ca",
@@ -499,11 +500,12 @@
           "default": "auto"
         },
         "displayLanguage": {
-          "description": "Show the model's replies and opened thoughts translated into this language in the terminal and the Web Shell. The model answers as usual; the stored conversation, what the model reads and copied text keep the original. Each translated block costs one call to the fast model, or the session model when none is set. Works without installing anything or turning on experimental features. Options: off, zh-CN, en",
+          "description": "Show the model's replies and opened thoughts translated into this language in the terminal and the Web Shell. The model answers as usual; the stored conversation, what the model reads and copied text keep the original. Each translated block costs one call to the fast model, or the session model when none is set. Works without installing anything or turning on experimental features. Options: off, zh-CN, en, ru",
           "enum": [
             "off",
             "zh-CN",
-            "en"
+            "en",
+            "ru"
           ],
           "default": "off"
         },
