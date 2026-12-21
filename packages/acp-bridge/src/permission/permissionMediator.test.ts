@@ -145,7 +145,17 @@ it('enforces designated local Desktop originator approval even under first-respo
       kind: 'forbidden',
       reason: 'designated_mismatch',
     });
+    expect(
+      mediator.vote({
+        ...makeVote({ clientId: 'client_B', optionId: CANCEL_VOTE_SENTINEL }),
+        localDesktopRequest: true,
+      }),
+    ).toMatchObject({
+      kind: 'forbidden',
+      reason: 'designated_mismatch',
+    });
     expect(events.map(({ event }) => event.type)).toEqual([
+      'permission_forbidden',
       'permission_forbidden',
       'permission_forbidden',
     ]);

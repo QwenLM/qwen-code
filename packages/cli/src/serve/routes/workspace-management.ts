@@ -1984,6 +1984,17 @@ export function registerWorkspaceManagementRoutes(
               }
             } else {
               await restorePersistedDisplayName(runtime, canonical);
+              if (
+                desktop &&
+                displayName !== undefined &&
+                runtime.displayName !== displayName
+              ) {
+                throw new Error(
+                  runtime.displayName !== undefined
+                    ? `Workspace is already registered as "${runtime.displayName}". Retry without a conflicting name to restore it.`
+                    : 'Workspace already has a persisted registration without a custom name. Retry without a name to restore it.',
+                );
+              }
             }
           } catch (err) {
             persistenceFailed = true;
@@ -2965,13 +2976,19 @@ export function registerWorkspaceManagementRoutes(
               {
                 status: (code) => ({
                   json: (body) => {
-                    if (code < 400 && body['cwd'] === cwd)
+                    if (code < 400 && body['cwd'] === cwd) {
+                      const effectiveDisplayName =
+                        typeof body['displayName'] === 'string' &&
+                        body['displayName'].length > 0
+                          ? body['displayName']
+                          : undefined;
                       result =
-                        name !== undefined
-                          ? { cwd, displayName: name }
+                        effectiveDisplayName !== undefined
+                          ? { cwd, displayName: effectiveDisplayName }
                           : { cwd };
-                    else if (typeof body['error'] === 'string')
+                    } else if (typeof body['error'] === 'string') {
                       result = { error: body['error'] };
+                    }
                   },
                 }),
               },

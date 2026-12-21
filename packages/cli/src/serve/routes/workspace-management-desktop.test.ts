@@ -171,4 +171,47 @@ describe('Desktop project registration', () => {
       (await store.read()).displayNames?.[workspaceRegistrationId(path)],
     ).toBe('Reading List');
   });
+
+  it('restores effective displayName and rejects conflicting names for a previously persisted inactive workspace', async () => {
+    const primary = join(root, 'primary');
+    const path = join(root, 'Recovered Project');
+    await mkdir(primary);
+    await mkdir(path);
+    const store = new WorkspaceRegistrationStore(primary, join(root, 'qwen'));
+    // Simulate a workspace persisted before startup that was skipped because the folder was unavailable.
+    await store.add(path, 'Saved Name');
+    const registry = createMockRegistry([
+      makeRuntime(primary, { primary: true }),
+    ]);
+    const { handle } = createApp({
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: store,
+    });
+
+    // Conflicting requested name must not falsely claim success or overwrite/delete the persisted entry.
+    const conflictProposal = handle.previewDesktopProject({
+      kind: 'existing',
+      path,
+      name: 'Different Name',
+    });
+    const conflictResult = await conflictProposal.commit(() => undefined);
+    expect('error' in conflictResult && conflictResult.error).toContain(
+      'Saved Name',
+    );
+    expect(registry.getByWorkspaceCwd(path)).toBeUndefined();
+    expect(
+      (await store.read()).displayNames?.[workspaceRegistrationId(path)],
+    ).toBe('Saved Name');
+
+    // Recovering without a conflicting name succeeds and reports the restored effective displayName.
+    const recoverProposal = handle.previewDesktopProject({
+      kind: 'existing',
+      path,
+    });
+    await expect(recoverProposal.commit(() => undefined)).resolves.toEqual({
+      cwd: path,
+      displayName: 'Saved Name',
+    });
+    expect(registry.getByWorkspaceCwd(path)?.displayName).toBe('Saved Name');
+  });
 });

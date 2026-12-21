@@ -608,6 +608,21 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       );
     }
 
+    // Desktop project approvals also enforce originator-only cancellation so
+    // another attached local client cannot dismiss the originator's prompt.
+    if (
+      pending.desktopProject &&
+      pending.originatorClientId !== undefined &&
+      vote.clientId !== pending.originatorClientId
+    ) {
+      return this.rejectForbidden(
+        pending,
+        vote,
+        'designated_mismatch',
+        'designated_mismatch (voter is not the prompt originator)',
+      );
+    }
+
     // Voter cancel — bypasses policy dispatch; resolves cancelled
     // regardless of who voted (the bridge already validated `clientId`).
     if (vote.optionId === CANCEL_VOTE_SENTINEL) {
