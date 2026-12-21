@@ -116,6 +116,16 @@ describe('workspace live-state catalog verification freshness', () => {
     expect(
       store.getFreshWorkspacePage('/work', activeQuery.options, 1_500),
     ).toBeDefined();
+    // Even with continuous catalogVersion-matched live polls, the extension
+    // is bounded so a periodic RecentSessions refresh eventually revalidates
+    // external disk changes.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000);
+      await flush();
+    });
+    expect(
+      store.getFreshWorkspacePage('/work', activeQuery.options, 1_500),
+    ).toBeUndefined();
     unsubscribe();
   });
 

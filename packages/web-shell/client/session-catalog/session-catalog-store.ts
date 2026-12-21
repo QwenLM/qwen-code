@@ -26,6 +26,11 @@ import { sessionFamilyEntries } from '../components/sidebar/session-family-time.
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
+// Bound how long a live-state catalogVersion confirmation may extend a page's
+// freshness past its fetch time so periodic catalog refreshes still detect
+// external disk changes that never advance the bridge revision.
+const LIVE_STATE_CATALOG_VERIFIED_MAX_AGE_MS = 25_000;
+
 export function resolveSessionCatalogRouteKind(
   client: Pick<DaemonClient, 'workspaceByCwd'> | undefined,
   capabilities?: { features?: readonly string[] },
@@ -2592,14 +2597,18 @@ export class SessionCatalogStore {
       ) {
         continue;
       }
-      const freshnessAt =
+      const liveVerifiedAt =
         entry.liveStateCatalogVerifiedAt !== undefined &&
         entry.liveStateCatalogVerifiedAt > snapshot.updatedAt &&
         entry.query.options.archiveState !== 'archived' &&
         this.isWorkspaceLiveStateEnabled(workspaceCwd) &&
         this.liveSessionsByWorkspace.has(workspaceCwd)
-          ? entry.liveStateCatalogVerifiedAt
+          ? Math.min(
+              entry.liveStateCatalogVerifiedAt,
+              snapshot.updatedAt + LIVE_STATE_CATALOG_VERIFIED_MAX_AGE_MS,
+            )
           : snapshot.updatedAt;
+      const freshnessAt = Math.max(snapshot.updatedAt, liveVerifiedAt);
       const ageMs = now - freshnessAt;
       if (ageMs < 0 || ageMs > maxAgeMs) continue;
       if (freshnessAt > bestUpdatedAt) {
