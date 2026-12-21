@@ -66,9 +66,12 @@ export interface BundledSkillsManifest {
   parseErrors: BundledSkillManifestParseError[];
 }
 
+type SkillBodyLoadErrorHandler = (filePath: string, error: SkillError) => void;
+
 interface LazyBodyState {
   filePath: string;
   inFlight?: Promise<string>;
+  onLoadError?: SkillBodyLoadErrorHandler;
 }
 
 const LAZY_BODY_STATE = new WeakMap<SkillConfig, LazyBodyState>();
@@ -384,22 +387,58 @@ function defineConcreteBody(skill: SkillConfig, body: string): void {
   });
 }
 
-function attachLazySkillBody(skill: SkillConfig, filePath: string): void {
-  LAZY_BODY_STATE.set(skill, { filePath });
+function readSkillBodySync(filePath: string): string {
+  let raw: string;
+  try {
+    raw = fsSync.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    const errorMessage =
+      error instanceof Error ? error.message : 'Unknown error';
+    throw new SkillError(
+      `Failed to read skill file: ${errorMessage}`,
+      SkillErrorCode.FILE_ERROR,
+    );
+  }
+
+  try {
+    return extractSkillBody(raw);
+  } catch (error) {
+    const errorMessage =
+      error instanceof Error ? error.message : 'Unknown error';
+    throw new SkillError(
+      `Failed to parse skill file: ${errorMessage}`,
+      SkillErrorCode.PARSE_ERROR,
+    );
+  }
+}
+
+function attachLazySkillBody(
+  skill: SkillConfig,
+  filePath: string,
+  onLoadError?: SkillBodyLoadErrorHandler,
+): void {
+  LAZY_BODY_STATE.set(skill, { filePath, onLoadError });
   Object.defineProperty(skill, 'body', {
     enumerable: true,
     configurable: true,
     get(): string {
       try {
-        const raw = fsSync.readFileSync(filePath, 'utf8');
-        const body = extractSkillBody(raw);
+        const body = readSkillBodySync(filePath);
         defineConcreteBody(skill, body);
         return body;
       } catch (error) {
+        const skillError =
+          error instanceof SkillError
+            ? error
+            : new SkillError(
+                `Failed to load skill file: ${error instanceof Error ? error.message : 'Unknown error'}`,
+                SkillErrorCode.FILE_ERROR,
+              );
         debugLogger.error(
-          `Failed to load bundled skill body from ${filePath}: ${error instanceof Error ? error.message : 'Unknown error'}`,
+          `Failed to load bundled skill body from ${filePath}: ${skillError.message}`,
         );
-        return '';
+        onLoadError?.(filePath, skillError);
+        throw skillError;
       }
     },
     set(value: string): void {
@@ -416,6 +455,7 @@ function attachLazySkillBody(skill: SkillConfig, filePath: string): void {
 export function materializeBundledSkillFromManifest(
   entry: BundledSkillManifestEntry,
   baseDir: string,
+  onLoadError?: SkillBodyLoadErrorHandler,
 ): SkillConfig {
   const filePath = path.join(baseDir, entry.dirName, 'SKILL.md');
   const skillRoot = path.dirname(filePath);
@@ -436,7 +476,7 @@ export function materializeBundledSkillFromManifest(
     paths: entry.paths ? [...entry.paths] : undefined,
     priority: entry.priority,
   };
-  attachLazySkillBody(config, filePath);
+  attachLazySkillBody(config, filePath, onLoadError);
   return config;
 }
 
@@ -520,6 +560,6 @@ export function cloneSkillConfig(skill: SkillConfig): SkillConfig {
     metadata[key] = (skill as unknown as Record<string, unknown>)[key];
   }
   const cloned = structuredClone(metadata) as unknown as SkillConfig;
-  attachLazySkillBody(cloned, state.filePath);
+  attachLazySkillBody(cloned, state.filePath, state.onLoadError);
   return cloned;
 }

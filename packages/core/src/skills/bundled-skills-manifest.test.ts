@@ -271,6 +271,22 @@ describe('bundled-skills-manifest unit helpers', () => {
       ]),
       makeManifest([
         {
+          dirName: '.',
+          relativeFilePath: './SKILL.md',
+          name: 'dot',
+          description: 'dot dir',
+        },
+      ]),
+      makeManifest([
+        {
+          dirName: '..',
+          relativeFilePath: '../SKILL.md',
+          name: 'dotdot',
+          description: 'dotdot dir',
+        },
+      ]),
+      makeManifest([
+        {
           dirName: 'alpha',
           relativeFilePath: 'beta/SKILL.md',
           name: 'alpha',
@@ -459,6 +475,47 @@ describe('bundled-skills-manifest unit helpers', () => {
     await expect(ensureSkillBodyLoaded(corrupt)).rejects.toMatchObject({
       code: SkillErrorCode.PARSE_ERROR,
     });
+  });
+
+  it('throws typed SkillError on synchronous body access for missing or corrupt installed files', () => {
+    const missing = materializeBundledSkillFromManifest(
+      {
+        dirName: 'missing',
+        relativeFilePath: 'missing/SKILL.md',
+        name: 'missing',
+        description: 'Missing file',
+      },
+      tempRoot,
+    );
+    let missingError: unknown;
+    try {
+      void missing.body;
+    } catch (error) {
+      missingError = error;
+    }
+    expect(missingError).toBeInstanceOf(SkillError);
+    expect((missingError as SkillError).code).toBe(SkillErrorCode.FILE_ERROR);
+    expect(hasUnloadedSkillBody(missing)).toBe(true);
+
+    writeSkill(tempRoot, 'corrupt-sync', 'no frontmatter at all');
+    const corrupt = materializeBundledSkillFromManifest(
+      {
+        dirName: 'corrupt-sync',
+        relativeFilePath: 'corrupt-sync/SKILL.md',
+        name: 'corrupt-sync',
+        description: 'Corrupt file',
+      },
+      tempRoot,
+    );
+    let corruptError: unknown;
+    try {
+      void corrupt.body;
+    } catch (error) {
+      corruptError = error;
+    }
+    expect(corruptError).toBeInstanceOf(SkillError);
+    expect((corruptError as SkillError).code).toBe(SkillErrorCode.PARSE_ERROR);
+    expect(hasUnloadedSkillBody(corrupt)).toBe(true);
   });
 });
 
@@ -662,6 +719,42 @@ describe('SkillManager bundled manifest integration', () => {
     ).toBe(SkillErrorCode.FILE_ERROR);
   });
 
+  it('surfaces damaged installed bundled files after manifest discovery on sync body access', async () => {
+    writeSkill(
+      bundledDir,
+      'deleted-after-build',
+      '---\nname: deleted-after-build\ndescription: Deleted\n---\n\nBody.\n',
+    );
+    writeSkill(
+      bundledDir,
+      'corrupted-after-build',
+      '---\nname: corrupted-after-build\ndescription: Corrupted\n---\n\nBody.\n',
+    );
+
+    const { manager } = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+    writeManifestForDir(bundledDir, manager);
+    const skills = await manager.listSkills({ level: 'bundled', force: true });
+    const deleted = skills.find((s) => s.name === 'deleted-after-build')!;
+    const corrupted = skills.find((s) => s.name === 'corrupted-after-build')!;
+    expect(hasUnloadedSkillBody(deleted)).toBe(true);
+    expect(hasUnloadedSkillBody(corrupted)).toBe(true);
+    expect(manager.getParseErrors().size).toBe(0);
+
+    fsSync.rmSync(deleted.filePath);
+    fsSync.writeFileSync(corrupted.filePath, 'no frontmatter', 'utf8');
+
+    expect(() => deleted.body).toThrow(SkillError);
+    expect(manager.getParseErrors().get(deleted.filePath)?.code).toBe(
+      SkillErrorCode.FILE_ERROR,
+    );
+    expect(() => corrupted.body).toThrow(SkillError);
+    expect(manager.getParseErrors().get(corrupted.filePath)?.code).toBe(
+      SkillErrorCode.PARSE_ERROR,
+    );
+  });
+
   it('preserves safe mode, precedence (project > user > extension > bundled), and generated-ui discovery', async () => {
     writeSkill(
       bundledDir,
@@ -796,5 +889,43 @@ describe('SkillManager bundled manifest integration', () => {
     // Warm workspace discovery cache hit reads neither manifest nor SKILL.md.
     expect(readFileSpy).not.toHaveBeenCalled();
     expect(secondList[0].body).toBe('Cached body.');
+  });
+
+  it('invalidates the session-scoped workspace discovery cache when the manifest is rewritten in place', async () => {
+    writeSkill(
+      bundledDir,
+      'observed-bundled',
+      '---\nname: observed-bundled\ndescription: Observed\n---\n\nObserved body.\n',
+    );
+    const first = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+    writeManifestForDir(bundledDir, first.manager);
+    const second = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+
+    const firstList = await sessionIdContext.run('sess-rewrite-1', () =>
+      first.manager.listSkills({ level: 'bundled' }),
+    );
+    expect(firstList.map((s) => s.name)).toEqual(['observed-bundled']);
+
+    const manifestPath = path.join(
+      bundledDir,
+      BUNDLED_SKILLS_MANIFEST_FILENAME,
+    );
+    fsSync.writeFileSync(
+      manifestPath,
+      `${JSON.stringify(makeManifest([]))}\n`,
+      'utf8',
+    );
+
+    readFileSpy.mockClear();
+    const secondList = await sessionIdContext.run('sess-rewrite-2', () =>
+      second.manager.listSkills({ level: 'bundled' }),
+    );
+    expect(secondList).toEqual([]);
+    expect(readFileSpy).toHaveBeenCalledTimes(1);
+    expect(String(readFileSpy.mock.calls[0][0])).toBe(manifestPath);
   });
 });

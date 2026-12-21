@@ -1454,7 +1454,13 @@ export class SkillManager {
           `Bundled skill "${entry.name}" warnings: ${entry.warnings.join(', ')}`,
         );
       }
-      return materializeBundledSkillFromManifest(entry, baseDir);
+      return materializeBundledSkillFromManifest(
+        entry,
+        baseDir,
+        (filePath, error) => {
+          this.parseErrors.set(filePath, error);
+        },
+      );
     });
     debugLogger.debug(
       `Loaded ${skills.length} bundled skills from manifest: ${manifestPath}`,
