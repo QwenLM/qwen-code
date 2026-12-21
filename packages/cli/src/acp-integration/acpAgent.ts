@@ -397,7 +397,7 @@ import {
   isSameConversationPath,
   isSameDirectoryIdentity,
 } from '../utils/conversation-directory-identity.js';
-import { OverlayDirectoryPin } from '../utils/overlay-directory-pin.js';
+import { OverlayDirectoryPin } from '@qwen-code/serve/support/utils/overlay-directory-pin.js';
 import type { ApprovalModeValue } from './session/types.js';
 import { z } from 'zod';
 import type { CliArgs } from '../config/config.js';

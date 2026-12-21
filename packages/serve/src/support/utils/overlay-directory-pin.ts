@@ -12,7 +12,7 @@ import {
   statfs,
   type FileHandle,
 } from 'node:fs/promises';
-import { hasVerifiableInode } from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
+import { hasVerifiableInode } from './conversation-directory-identity.js';
 
 const OVERLAYFS_SUPER_MAGIC = 0x794c7630;
 const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;

@@ -120,7 +120,7 @@ import {
   ConversationRuntimeOwnershipError,
   conversationRootCompromisedError,
 } from './conversation-runtime-errors.js';
-import { OverlayDirectoryPin } from '../../utils/overlay-directory-pin.js';
+import { OverlayDirectoryPin } from '@qwen-code/serve/support/utils/overlay-directory-pin.js';
 import {
   StandaloneDeletionJournalError,
   type StandaloneDeletionJournal,
