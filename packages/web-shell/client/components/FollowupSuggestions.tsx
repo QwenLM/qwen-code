@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ArrowUpRightIcon } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -14,29 +14,39 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { useI18n } from '../i18n';
 import { followupKey } from '../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../hooks/useComposerCore';
-import { Button } from './ui/button';
-import { FollowupEditor } from './FollowupEditor';
+import {
+  FollowupButton,
+  FollowupSuggestionList,
+  type FollowupSuggestionListEntry,
+} from './FollowupSuggestionList';
+
+export { FollowupButton };
 
 export interface FollowupSuggestionsProps {
+  readonly icon?: LucideIcon;
   readonly suggestions:
     | readonly string[]
     | readonly { label: string; prompt: string }[];
   readonly disabled?: boolean;
+  readonly showSendControls?: boolean;
+  readonly onDismiss?: () => void;
+  readonly groupSource?: readonly string[];
+  readonly primaryHidden?: boolean;
   readonly onSelect: (label: string, edited?: string) => boolean | void;
 }
 
-/**
- * Clickable follow-up prompt list rendered directly beneath the latest
- * completed assistant turn (inside the transcript tail). Clicking an option
- * submits it immediately while leaving any unsent composer draft intact; the
- * list clears as soon as a follow-up is clicked or a new turn begins.
- */
 export const FollowupSuggestions = memo(function FollowupSuggestions({
   suggestions,
+  icon,
   disabled = false,
+  showSendControls = false,
+  groupSource,
+  primaryHidden = false,
+  onDismiss,
   onSelect,
 }: FollowupSuggestionsProps) {
   const { t } = useI18n();
@@ -48,20 +58,23 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
 
   const items = useMemo(() => {
     const seen = new Set<string>();
-    const out: Array<{ key: string; text: string; prompt: string }> = [];
+    const out: FollowupSuggestionListEntry[] = [];
     for (const item of suggestions) {
       const text = typeof item === 'string' ? item : item.label;
       const key = followupKey(text);
       if (!key || seen.has(key)) continue;
       seen.add(key);
+      const prompt = typeof item === 'string' ? item : item.prompt;
       out.push({
         key,
         text,
-        prompt: typeof item === 'string' ? item : item.prompt,
+        prompt,
+        editorSource:
+          typeof item === 'string' ? (groupSource ?? suggestions) : prompt,
       });
     }
     return out;
-  }, [suggestions]);
+  }, [suggestions, groupSource]);
 
   function select(label: string, edited?: string) {
     if (disabled || firingRef.current) return false;
@@ -87,44 +100,44 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
       role="group"
       aria-label={t('chat.followupSuggestions')}
     >
-      <ul role="list" className="m-0 flex list-none flex-col gap-0.5 p-0">
-        {items.map(({ key, text, prompt }) => (
-          <li key={key} className="flex min-w-0 items-center">
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={disabled}
-              title={text}
-              data-web-shell-followup-chip
-              className="h-auto min-w-0 shrink cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 py-1 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:bg-[#f3f4f6] hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:bg-accent dark:hover:text-foreground"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.stopPropagation();
-                select(text);
-              }}
-            >
-              <span className="line-clamp-2 min-w-0 break-words">{text}</span>
-              <ArrowUpRightIcon
-                size={16}
-                strokeWidth={1.8}
-                aria-hidden="true"
-                className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
-              />
-            </Button>
-            <FollowupEditor
-              key={prompt}
-              label={text}
-              prompt={prompt}
-              disabled={disabled}
-              source={typeof suggestions[0] === 'string' ? suggestions : prompt}
-              onSend={(edited) => select(text, edited)}
-            />
-          </li>
-        ))}
-      </ul>
+      <FollowupSuggestionList
+        icon={icon}
+        items={items}
+        source={groupSource ?? suggestions}
+        collapsible={typeof suggestions[0] === 'string' && !primaryHidden}
+        showSendControls={showSendControls}
+        disabled={disabled}
+        onDismiss={onDismiss}
+        onSelect={select}
+      />
     </div>
   );
 });
+
+export function useFillFollowup(
+  editorRef: RefObject<EditorHandle | null>,
+  expand?: () => void,
+) {
+  return useCallback(
+    (text: string) => {
+      const editor = editorRef.current;
+      if (!editor || editor.isShellMode()) return false;
+      const draft = editor.getText();
+      // The submit path also treats command prefixes in prompt mode specially.
+      if (/^\s*[!/]/.test(draft)) return false;
+      // The hidden textarea must be visible before insertText focuses it.
+      if (expand) flushSync(expand);
+      if (draft === text || draft.endsWith('\n' + text)) {
+        editor.focus();
+        return true;
+      }
+      const prefix = draft && !draft.endsWith('\n') ? '\n' : '';
+      editor.insertText(prefix + text, { position: 'end' });
+      return true;
+    },
+    [editorRef, expand],
+  );
+}
 
 export interface UseFollowupTranscriptTailOptions {
   readonly leadingTail?: ReactNode;
@@ -132,7 +145,10 @@ export interface UseFollowupTranscriptTailOptions {
   readonly suggestions: readonly string[] | undefined;
   readonly hidden?: boolean;
   readonly disabled?: boolean;
-  readonly editorRef: RefObject<EditorHandle | null>;
+  readonly onDismiss?: () => void;
+  readonly groupSource?: readonly string[];
+  readonly primaryHidden?: boolean;
+  readonly onFill: (text: string) => boolean;
   readonly onCommitFollowup: () => void;
 }
 
@@ -148,7 +164,10 @@ export function useFollowupTranscriptTail({
   suggestions,
   hidden = false,
   disabled = false,
-  editorRef,
+  groupSource,
+  primaryHidden = false,
+  onDismiss,
+  onFill,
   onCommitFollowup,
 }: UseFollowupTranscriptTailOptions): {
   tailContent: ReactNode | undefined;
@@ -156,19 +175,10 @@ export function useFollowupTranscriptTail({
 } {
   const hasFollowups = !hidden && (suggestions?.length ?? 0) > 0;
   const onSelect = useCallback(
-    (text: string, edited?: string) => {
-      const fromKeyboardFocus = Boolean(
-        typeof document !== 'undefined' &&
-          document.activeElement?.closest?.('[data-web-shell-followup-chip]'),
-      );
-      const submitted = editorRef.current?.selectFollowupChip(
-        edited ?? text,
-        onCommitFollowup,
-      );
-      if (fromKeyboardFocus && submitted) editorRef.current?.focus();
-      return submitted ?? false;
+    (text: string) => {
+      if (onFill(text)) onCommitFollowup();
     },
-    [editorRef, onCommitFollowup],
+    [onFill, onCommitFollowup],
   );
   const effectiveDisabled = hasFollowups && disabled;
   const tailContent = useMemo(() => {
@@ -178,11 +188,23 @@ export function useFollowupTranscriptTail({
         {leadingTail}
         <FollowupSuggestions
           suggestions={suggestions ?? []}
+          groupSource={groupSource}
+          primaryHidden={primaryHidden}
           disabled={effectiveDisabled}
+          onDismiss={onDismiss}
           onSelect={onSelect}
         />
       </>
     );
-  }, [leadingTail, hasFollowups, suggestions, effectiveDisabled, onSelect]);
+  }, [
+    leadingTail,
+    hasFollowups,
+    groupSource,
+    primaryHidden,
+    suggestions,
+    effectiveDisabled,
+    onSelect,
+    onDismiss,
+  ]);
   return { tailContent, tailKey: leadingTailKey };
 }

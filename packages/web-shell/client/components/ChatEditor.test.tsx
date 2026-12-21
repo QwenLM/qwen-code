@@ -544,7 +544,6 @@ interface ChatEditorRenderProps
     | 'contextUsageAlwaysVisible'
     | 'contextUsageControls'
     | 'onOpenContextUsage'
-    | 'onOpenCompactionSettings'
     | 'workflowMode'
     | 'workflowModeStatus'
     | 'workflowModePending'
@@ -976,6 +975,32 @@ describe('ChatEditor simple composer', () => {
     expect(container.textContent).toContain('Host start action');
     expect(container.textContent).toContain('Host end action');
     expect(container.textContent).toContain('Host right action');
+  });
+
+  it('exposes the context ring in simple mode only at high watermark or while compressing', () => {
+    const base: ChatEditorRenderProps = {
+      customization: simple,
+      visibleToolbarActions: ['contextUsage'],
+      tokenCount: 79_000,
+      contextWindow: 100_000,
+      contextUsageKnown: true,
+      onShowContextUsage: vi.fn(),
+    };
+    const container = renderChatEditor(base);
+    const ring = () =>
+      container.querySelector('[data-web-shell-context-usage]');
+    expect(ring()).toBeNull();
+    rerenderChatEditor(container, { ...base, tokenCount: 84_200 });
+    expect(ring()?.getAttribute('aria-label')).toBe('84.2% context used');
+    const compress = vi.fn().mockResolvedValue(undefined);
+    rerenderChatEditor(container, {
+      ...base,
+      tokenCount: 0,
+      contextWindow: 0,
+      contextUsageKnown: false,
+      contextUsageControls: { canCompress: false, compressing: true, compress },
+    });
+    expect(ring()?.getAttribute('data-compressing')).toBe('true');
   });
 
   it('keeps excluded optional actions out of the simple input and menu', async () => {
@@ -1907,25 +1932,6 @@ describe('ChatEditor context usage ring', () => {
     expect(onOpenContextUsage).toHaveBeenCalledOnce();
     expect(onShowContextUsage).not.toHaveBeenCalled();
     expect(getContextUsage).not.toHaveBeenCalled();
-  });
-
-  it('opens compaction settings from the usage popover', async () => {
-    const onOpenContextUsage = vi.fn();
-    const onOpenCompactionSettings = vi.fn();
-    const container = renderChatEditor({
-      contextUsageAlwaysVisible: true,
-      onOpenContextUsage,
-      onOpenCompactionSettings,
-    });
-    await act(async () => ring(container)!.focus());
-    const popover = document.querySelector('[data-web-shell-context-popover]')!;
-    const settings = Array.from(popover.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Compaction settings',
-    );
-    expect(settings).toBeDefined();
-    await act(async () => settings!.click());
-    expect(onOpenCompactionSettings).toHaveBeenCalledOnce();
-    expect(onOpenContextUsage).not.toHaveBeenCalled();
   });
 
   it('opens the popover on a ring click and reaches the details panel from its button', async () => {
@@ -3865,7 +3871,9 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-mode-button]',
     )!;
-    expect(trigger.textContent).toContain('Full Access');
+    expect(trigger.textContent).toBe('');
+    expect(trigger.getAttribute('aria-description')).toBe('Full Access');
+    expect(trigger.querySelector('[class*="toolBtnArrow"]')).toBeNull();
     act(() => trigger.click());
     const labels = Array.from(
       document.querySelectorAll('[data-web-shell-toolbar-popover] button'),
@@ -4467,9 +4475,10 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     rerenderChatEditor(container, { ...props, planMode: false });
     expect(button.getAttribute('aria-checked')).toBe('false');
     expect(
-      container.querySelector('[data-toolbar-measure="mode:expanded"]')
-        ?.textContent,
-    ).toContain('Full Access');
+      container
+        .querySelector('[data-web-shell-mode-button]')
+        ?.getAttribute('aria-description'),
+    ).toBe('Full Access');
   });
 
   it.each([
@@ -4653,10 +4662,10 @@ describe('ChatEditor toolbar popovers', () => {
     const bounds = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function () {
-        if (this.matches('[data-toolbar-measure="mode:expanded"]')) {
+        if (this.matches('[data-toolbar-measure="plan:expanded"]')) {
           return { width: 50 } as DOMRect;
         }
-        if (this.matches('[data-toolbar-measure="mode:collapsed"]')) {
+        if (this.matches('[data-toolbar-measure="plan:collapsed"]')) {
           return { width: 10 } as DOMRect;
         }
         if (
@@ -4672,16 +4681,17 @@ describe('ChatEditor toolbar popovers', () => {
       .mockImplementation(function () {
         if (!this.hasAttribute('data-web-shell-toolbar-leading')) return 0;
         leadingWidthReads += 1;
-        const modeButton = this.querySelector('[data-web-shell-mode-button]');
-        const expanded = Array.from(
-          modeButton?.querySelectorAll('span') ?? [],
-        ).some((span) => Boolean(span.textContent?.trim()));
-        return expanded ? 101 : 50;
+        return this.querySelector('[data-web-shell-plan-control]')?.textContent
+          ? 101
+          : 50;
       });
 
     try {
       expect(() =>
-        renderChatEditor({ visibleToolbarActions: ['approvalMode'] }),
+        renderChatEditor({
+          visibleToolbarActions: ['approvalMode', 'plan'],
+          onTogglePlan: vi.fn(),
+        }),
       ).not.toThrow();
       expect(leadingWidthReads).toBe(1);
     } finally {
@@ -4690,8 +4700,8 @@ describe('ChatEditor toolbar popovers', () => {
     }
   });
 
-  it('gives the approval label first use of the width toggle space', () => {
-    const mode = '[data-web-shell-mode-button]';
+  it('gives the Plan label first use of the width toggle space', () => {
+    const mode = '[data-web-shell-plan-control]';
     const toggle = 'button[aria-label="Ultra wide"]';
     let toolbarWidth = 213;
     const resizeCallbacks = new Map<Element, () => void>();
@@ -4710,10 +4720,10 @@ describe('ChatEditor toolbar popovers', () => {
     const bounds = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function () {
-        if (this.matches('[data-toolbar-measure="mode:expanded"]')) {
+        if (this.matches('[data-toolbar-measure="plan:expanded"]')) {
           return { width: 68 } as DOMRect;
         }
-        if (this.matches('[data-toolbar-measure="mode:collapsed"]')) {
+        if (this.matches('[data-toolbar-measure="plan:collapsed"]')) {
           return { width: 20 } as DOMRect;
         }
         if (this.querySelector(':scope > [data-web-shell-toolbar-leading]')) {
@@ -4733,7 +4743,8 @@ describe('ChatEditor toolbar popovers', () => {
     try {
       const container = renderChatEditor({
         showChatWidthToggle: true,
-        visibleToolbarActions: ['approvalMode', 'widthMode'],
+        visibleToolbarActions: ['approvalMode', 'plan', 'widthMode'],
+        onTogglePlan: vi.fn(),
         onChatWidthModeChange: vi.fn(),
       });
       const toolbar = container.querySelector(
@@ -7758,8 +7769,9 @@ describe('ChatEditor mobile composer actions', () => {
       const modelButton = controlsRow.querySelector<HTMLButtonElement>(
         '[data-web-shell-model-button]',
       )!;
-      expect(modeButton.textContent).toContain('Full Access');
-      expect(modeButton.className).not.toContain('toolBtnCompact');
+      expect(modeButton.textContent).toBe('');
+      expect(modeButton.getAttribute('aria-description')).toBe('Full Access');
+      expect(modeButton.className).toContain('toolBtnCompact');
       expect(planButton.textContent).toContain('Plan');
       expect(modelButton.textContent).toContain('qwen3.5-plus');
       expect(modelButton.className).not.toContain('toolBtnCompact');

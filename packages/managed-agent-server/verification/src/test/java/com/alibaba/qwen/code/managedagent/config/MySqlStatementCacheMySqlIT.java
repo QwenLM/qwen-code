@@ -35,18 +35,23 @@ class MySqlStatementCacheMySqlIT {
             assertThat(properties.getBooleanProperty(PropertyKey.cachePrepStmts).getValue()).isTrue();
             assertThat(properties.getIntegerProperty(PropertyKey.prepStmtCacheSize).getValue()).isEqualTo(64);
             assertThat(properties.getIntegerProperty(PropertyKey.prepStmtCacheSqlLimit).getValue()).isEqualTo(8192);
+            assertThat(properties.getBooleanProperty(PropertyKey.rewriteBatchedStatements).getValue()).isTrue();
             assertThat(properties.getIntegerProperty(PropertyKey.connectTimeout).getValue()).isEqualTo(5000);
             assertThat(reusesParse(connection)).isTrue();
+            assertThat(serverInsertsForBatchOfFive(connection)).isEqualTo(1L);
         }
     }
 
     @Test
     void theServerPoolKeepsACacheTheUrlTurnsOff() throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase();
-                var context = server(withParameter(database.url(), "cachePrepStmts=false"));
+                var context = server(withParameter(database.url(), "cachePrepStmts=false&rewriteBatchedStatements=false"));
                 Connection connection = context.getBean("managedAgentDataSource", DruidDataSource.class).getConnection()) {
-            assertThat(properties(connection).getBooleanProperty(PropertyKey.cachePrepStmts).getValue()).isFalse();
+            PropertySet properties = properties(connection);
+            assertThat(properties.getBooleanProperty(PropertyKey.cachePrepStmts).getValue()).isFalse();
+            assertThat(properties.getBooleanProperty(PropertyKey.rewriteBatchedStatements).getValue()).isFalse();
             assertThat(reusesParse(connection)).isFalse();
+            assertThat(serverInsertsForBatchOfFive(connection)).isEqualTo(5L);
         }
     }
 
@@ -57,11 +62,15 @@ class MySqlStatementCacheMySqlIT {
                 PropertySet properties = properties(connection);
                 assertThat(properties.getBooleanProperty(PropertyKey.cachePrepStmts).getValue()).isTrue();
                 assertThat(properties.getIntegerProperty(PropertyKey.prepStmtCacheSize).getValue()).isEqualTo(512);
+                assertThat(properties.getBooleanProperty(PropertyKey.rewriteBatchedStatements).getValue()).isTrue();
                 assertThat(reusesParse(connection)).isTrue();
+                assertThat(serverInsertsForBatchOfFive(connection)).isEqualTo(1L);
             }
             try (DruidDataSource source = embedded(withParameter(database.url(), "useServerPrepStmts=true"));
                     Connection connection = source.getConnection()) {
-                assertThat(properties(connection).getBooleanProperty(PropertyKey.cachePrepStmts).getValue()).isFalse();
+                PropertySet properties = properties(connection);
+                assertThat(properties.getBooleanProperty(PropertyKey.cachePrepStmts).getValue()).isFalse();
+                assertThat(properties.getBooleanProperty(PropertyKey.rewriteBatchedStatements).getValue()).isFalse();
             }
         }
     }
@@ -102,6 +111,37 @@ class MySqlStatementCacheMySqlIT {
         try (var first = connection.prepareStatement(sql); var second = connection.prepareStatement(sql)) {
             return first.unwrap(ClientPreparedStatement.class).getQueryInfo()
                     == second.unwrap(ClientPreparedStatement.class).getQueryInfo();
+        }
+    }
+
+    /** Counts MySQL server-side INSERT executions for a five-row JDBC batch. */
+    private static long serverInsertsForBatchOfFive(Connection connection) throws SQLException {
+        try (var ddl = connection.createStatement()) {
+            ddl.execute("CREATE TEMPORARY TABLE batch_probe (id INT PRIMARY KEY, body VARCHAR(16))");
+        }
+        try {
+            long before = sessionInsertCount(connection);
+            try (var batch = connection.prepareStatement("INSERT INTO batch_probe (id, body) VALUES (?, ?)")) {
+                for (int index = 0; index < 5; index++) {
+                    batch.setInt(1, index);
+                    batch.setString(2, "row-" + index);
+                    batch.addBatch();
+                }
+                batch.executeBatch();
+            }
+            return sessionInsertCount(connection) - before;
+        } finally {
+            try (var ddl = connection.createStatement()) {
+                ddl.execute("DROP TEMPORARY TABLE batch_probe");
+            }
+        }
+    }
+
+    private static long sessionInsertCount(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement();
+                var rows = statement.executeQuery("SHOW SESSION STATUS LIKE 'Com_insert'")) {
+            assertThat(rows.next()).isTrue();
+            return rows.getLong(2);
         }
     }
 }

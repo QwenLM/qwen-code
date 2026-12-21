@@ -180,6 +180,7 @@ const persistedSessionListCache = new PersistedSessionListCache(
       }
     },
     onSidecarMaskDirty: (snapshot, sessionId) => {
+      sidecarMaskDirtyEpoch += 1;
       if (sessionId === null) {
         for (const summary of snapshot.summaryById?.values() ??
           snapshot.sessions) {
@@ -226,6 +227,10 @@ const persistedSidecarMasks = new WeakMap<
   Readonly<BridgeSessionSummary>,
   number
 >();
+const sidecarMaskEligibleSessions = new WeakSet<
+  Readonly<BridgeSessionSummary>
+>();
+let sidecarMaskDirtyEpoch = 0;
 
 export type SessionListSortBy =
   | 'updatedAt'
@@ -306,6 +311,8 @@ export interface ListWorkspaceSessionsReadOptions {
   isSessionRetirementFenced?: (sessionId: string) => boolean;
   /** Internal observer for ETag memoization without re-querying the bridge. */
   onLiveSessionsObserved?: (sessions: readonly BridgeSessionSummary[]) => void;
+  /** Reference searches need all owner IDs but only matching timeline rows. */
+  referenceSearch?: { needle: string; sessionIds: Set<string> };
   /** Internal observer capturing the exact persisted snapshot versions rendered. */
   onCatalogVersionsObserved?: (
     versions: { contentVersion: number; sidecarVersion: number } | undefined,
@@ -313,6 +320,7 @@ export interface ListWorkspaceSessionsReadOptions {
 }
 
 interface ResolvedListWorkspaceSessionsReadOptions {
+  referenceSearch?: ListWorkspaceSessionsReadOptions['referenceSearch'];
   mergeLive?: boolean;
   allowSidecarWrite?: boolean;
   paginateMerged?: boolean;
@@ -856,6 +864,7 @@ export async function enrichWorktreeSidecars(
   signal?: AbortSignal,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
   sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
+  onObservedFile?: (sessionId: string) => void,
 ): Promise<void> {
   const getRuntimeRoots =
     sharedGetRuntimeRoots ?? createRuntimeRootsLoader(sessionService);
@@ -881,6 +890,7 @@ export async function enrichWorktreeSidecars(
     }
     if (!sidecar) {
       if (readFailed) {
+        onObservedFile?.(sessionId);
         if (summary.worktree?.worktreeRemoved) {
           bySessionId.set(sessionId, {
             ...summary,
@@ -897,6 +907,7 @@ export async function enrichWorktreeSidecars(
       }
       continue;
     }
+    onObservedFile?.(sessionId);
     let removed = sidecar.worktreeRemoved;
     if (
       !removed &&
@@ -1062,6 +1073,7 @@ async function enrichPrSidecars(
   // the wrong chats dir and drop every binding.
   archiveState: SessionArchiveState,
   signal?: AbortSignal,
+  onObservedFile?: (sessionId: string) => void,
 ): Promise<void> {
   for (const [sessionId, summary] of bySessionId) {
     signal?.throwIfAborted();
@@ -1077,6 +1089,9 @@ async function enrichPrSidecars(
     } catch {
       signal?.throwIfAborted();
       result = { status: 'invalid' };
+    }
+    if (result.status !== 'absent') {
+      onObservedFile?.(sessionId);
     }
     if (result.status === 'ok') {
       bySessionId.set(sessionId, {
@@ -1132,6 +1147,7 @@ async function markPendingTaskSessions(
   sessions: BridgeSessionSummary[],
   workspaceCwd: string,
   runtimeBaseDir: string,
+  onReadFailed?: () => void,
 ): Promise<void> {
   const controllers = sessions.filter(
     (session) =>
@@ -1146,7 +1162,11 @@ async function markPendingTaskSessions(
   // Creation and resume both seed lastFiredAt. Only run history proves a fire.
   const tasks = await Storage.runWithResolvedRuntimeBaseDir(
     runtimeBaseDir,
-    () => readCronTasks(workspaceCwd).catch(() => []),
+    () =>
+      readCronTasks(workspaceCwd).catch(() => {
+        onReadFailed?.();
+        return [];
+      }),
   );
   for (const session of controllers) {
     const task = tasks.find(
@@ -1411,6 +1431,7 @@ async function enrichSingleRowSidecars(
   isSessionRetirementFenced?: (sessionId: string) => boolean,
   sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
   sidecarMask?: number,
+  observedMaskOut?: { mask: number },
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const checkLedger =
@@ -1454,11 +1475,23 @@ async function enrichSingleRowSidecars(
     ? new Map([[session.sessionId, { ...session }]])
     : undefined;
 
+  let observedMask = 0;
+  const markBit = (bit: number) =>
+    observedMaskOut
+      ? () => {
+          observedMask |= bit;
+        }
+      : undefined;
   const tasks: Array<Promise<void>> = [];
-  if (continuationRows) {
-    tasks.push(
-      enrichPromptContinuation(continuationRows, service, archiveState, signal),
-    );
+  for (const [rows, enrich, bit] of [
+    [continuationRows, enrichPromptContinuation, CATALOG_SIDECAR_BIT_LEDGER],
+    [prRows, enrichPrSidecars, CATALOG_SIDECAR_BIT_PR],
+    [artifactRows, enrichArtifactSummaries, CATALOG_SIDECAR_BIT_ARTIFACTS],
+    [goalRows, enrichGoalSidecars, CATALOG_SIDECAR_BIT_GOAL],
+  ] as const) {
+    if (rows) {
+      tasks.push(enrich(rows, service, archiveState, signal, markBit(bit)));
+    }
   }
   if (worktreeRows) {
     tasks.push(
@@ -1469,22 +1502,15 @@ async function enrichSingleRowSidecars(
         signal,
         isSessionRetirementFenced,
         sharedGetRuntimeRoots,
+        markBit(CATALOG_SIDECAR_BIT_WORKTREE),
       ),
     );
   }
-  if (prRows) {
-    tasks.push(enrichPrSidecars(prRows, service, archiveState, signal));
-  }
-  if (artifactRows) {
-    tasks.push(
-      enrichArtifactSummaries(artifactRows, service, archiveState, signal),
-    );
-  }
-  if (goalRows) {
-    tasks.push(enrichGoalSidecars(goalRows, service, archiveState, signal));
-  }
   await Promise.all(tasks);
   signal?.throwIfAborted();
+  if (observedMaskOut !== undefined && sidecarMask === undefined) {
+    observedMaskOut.mask = observedMask;
+  }
   const merged: BridgeSessionSummary = { ...session };
   const continuation = continuationRows?.get(session.sessionId);
   if (continuation?.needsContinuation !== undefined) {
@@ -1584,6 +1610,8 @@ function readPersistedSidecars(
     const controller = new AbortController();
     // A silently missed create must still be discovered by the 15s watchdog.
     if (sidecarExpired) persistedSidecarMasks.delete(session);
+    const maskEpochBefore = sidecarMaskDirtyEpoch;
+    let observedMask: number | undefined;
     const previousSummary =
       cachedLoad?.settled && !cachedLoad.controller.signal.aborted
         ? cachedLoad.promise.catch(() => undefined)
@@ -1604,15 +1632,27 @@ function readPersistedSidecars(
                 : {}),
             }
           : session;
-      return enrichSingleRowSidecars(
+      const activeMask = isWatcherHealthy()
+        ? persistedSidecarMasks.get(session)
+        : undefined;
+      const maskOut =
+        activeMask === undefined && sidecarMaskEligibleSessions.has(session)
+          ? { mask: 0 }
+          : undefined;
+      const enriched = await enrichSingleRowSidecars(
         seeded,
         service,
         archiveState,
         controller.signal,
         isSessionRetirementFenced,
         sharedGetRuntimeRoots,
-        isWatcherHealthy() ? persistedSidecarMasks.get(session) : undefined,
+        activeMask,
+        maskOut,
       );
+      if (maskOut !== undefined) {
+        observedMask = maskOut.mask;
+      }
+      return enriched;
     };
     const started: PersistedSidecarLoad = {
       controller,
@@ -1622,6 +1662,14 @@ function readPersistedSidecars(
         .then(read)
         .then((result) => {
           started.completedAt = Date.now();
+          if (
+            observedMask !== undefined &&
+            isWatcherHealthy() &&
+            persistedSidecarLoads.get(session) === started &&
+            sidecarMaskDirtyEpoch === maskEpochBefore
+          ) {
+            persistedSidecarMasks.set(session, observedMask);
+          }
           return result;
         })
         .catch((error: unknown) => {
@@ -2306,6 +2354,7 @@ async function loadAllPersistedSummaries(
       const summary = toSummary(item, workspaceCwd);
       if (item.sidecarMask !== undefined) {
         persistedSidecarMasks.set(summary, item.sidecarMask);
+        sidecarMaskEligibleSessions.add(summary);
       }
       const fileName = path.basename(item.filePath);
       const prevMeta = storageMetaById.get(summary.sessionId);
@@ -3742,8 +3791,16 @@ async function listWorkspaceSessionsByMetadataForResponse(
     }
   }
 
+  const reference = readOptions.referenceSearch;
+  if (reference && !options.cursor) {
+    for (const id of bySessionId.keys())
+      reference.sessionIds.add(id.toLowerCase());
+  }
   const matches = [...bySessionId.values()].filter(
     (session) =>
+      (!reference ||
+        session.displayName?.toLowerCase().includes(reference.needle) ||
+        session.sessionId.toLowerCase().includes(reference.needle)) &&
       !isHiddenCatalogSource(session.sourceType) &&
       (filter.parentSessionId === undefined ||
         session.parentSessionId === filter.parentSessionId) &&
@@ -3917,6 +3974,7 @@ export async function listWorkspaceSessionsForResponse(
     runtimeBaseDir,
     () =>
       listWorkspaceSessionsForResponseInRuntime(bridge, workspaceCwd, options, {
+        referenceSearch: readOptions.referenceSearch,
         ...(readOptions.mergeLive !== undefined
           ? { mergeLive: readOptions.mergeLive }
           : {}),
@@ -4014,7 +4072,12 @@ export async function listWorkspaceSessionsForResponse(
       }
     }
   }
-  await markPendingTaskSessions(result.sessions, workspaceCwd, runtimeBaseDir);
+  await markPendingTaskSessions(
+    result.sessions,
+    workspaceCwd,
+    runtimeBaseDir,
+    () => readOptions.onCatalogVersionsObserved?.(undefined),
+  );
   return result;
 }
 

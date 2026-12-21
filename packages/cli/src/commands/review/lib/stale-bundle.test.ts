@@ -484,7 +484,11 @@ describe('the bundled skill stops on what this module prints', () => {
       const utils = join(root, 'packages', 'cli', 'src', 'utils');
       mkdirSync(utils, { recursive: true });
       writeFileSync(join(utils, 'shell-args.ts'), 'tokenizes');
-      writeFileSync(join(utils, 'paths.ts'), 'flattens');
+      const support = join(root, 'packages', 'serve', 'src', 'support');
+      mkdirSync(join(support, 'commands', 'review'), { recursive: true });
+      writeFileSync(join(support, 'commands', 'review', 'git.ts'), 'runs git');
+      mkdirSync(join(support, 'utils'), { recursive: true });
+      writeFileSync(join(support, 'utils', 'paths.ts'), 'flattens');
       const skillDir = join(
         root,
         'packages',
@@ -532,6 +536,7 @@ describe('the bundled skill stops on what this module prints', () => {
       rmSync(join(commands, 'review', 'drive.ts'));
       rmSync(join(services, 'review-worktree-lease.ts'));
       rmSync(utils, { recursive: true, force: true });
+      rmSync(support, { recursive: true, force: true });
       writeFileSync(join(commands, 'review', 'keep.test.ts'), 'a test');
       rmSync(skillDir, { recursive: true, force: true });
       emit();
@@ -561,7 +566,7 @@ describe('the bundled skill stops on what this module prints', () => {
 });
 
 describe('reviewSourceRoots', () => {
-  it('covers the directory, the registration file beside it, the lease and lifted helpers outside it, and the skill', () => {
+  it('covers the directory, the registration file beside it, the lease, the serve package review modules and lifted helpers outside it, and the skill', () => {
     // Built with the platform's `join`, so the expectation is too — a literal
     // with forward slashes passes on Linux and fails every element on the
     // Windows leg of the merge queue, which the PR event never runs.
@@ -589,15 +594,37 @@ describe('reviewSourceRoots', () => {
         ),
         kind: 'code',
       },
-      // The helpers of the findings validator live in `utils/`, outside the
-      // `review/` directory root; the validator itself lives back under
+      // The review modules that moved to the serve package, which the
+      // `review/` root sees only as re-exports.
+      {
+        path: join(
+          '/w',
+          'packages',
+          'serve',
+          'src',
+          'support',
+          'commands',
+          'review',
+        ),
+        kind: 'code',
+      },
+      // The helpers of the findings validator live outside the `review/`
+      // directory root; the validator itself lives back under
       // `commands/review/` (#9146), which the directory root covers.
       {
         path: join('/w', 'packages', 'cli', 'src', 'utils', 'shell-args.ts'),
         kind: 'code',
       },
       {
-        path: join('/w', 'packages', 'cli', 'src', 'utils', 'paths.ts'),
+        path: join(
+          '/w',
+          'packages',
+          'serve',
+          'src',
+          'support',
+          'utils',
+          'paths.ts',
+        ),
         kind: 'code',
       },
       {

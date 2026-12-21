@@ -183,9 +183,10 @@ export function createPrWatchEvalState(
         : endedWatch.checksPending !== undefined
           ? { checksPending: endedWatch.checksPending }
           : {}),
-      ...(endedWatch.checksAwaitedSince !== undefined
-        ? { checksAwaitedSince: endedWatch.checksAwaitedSince }
-        : {}),
+      checksAwaitedSince:
+        typeof endedWatch.checksAwaitedSince === 'string'
+          ? endedWatch.checksAwaitedSince
+          : startedAt,
       conflicting: endedWatch.conflicting,
       ...(endedWatch.mergeQueueRemovalId !== undefined
         ? { mergeQueueRemovalId: endedWatch.mergeQueueRemovalId }
@@ -437,10 +438,14 @@ export function evaluatePrWatch(
       Number.isFinite(awaitedMs) &&
       nowMs - awaitedMs >= PR_WATCH_NO_CHECKS_MS
     ) {
-      if (detail.checksAlwaysReport === true && !checksBaseline) {
+      if (detail.checksAlwaysReport !== true) {
+        nextChecksAwaitedSince = null;
+      } else if (checksBaseline) {
+        nextChecksAwaitedSince = watch.checksAwaitedSince;
+      } else {
         changes.push({ kind: 'no-checks' });
+        nextChecksAwaitedSince = null;
       }
-      nextChecksAwaitedSince = null;
     } else {
       nextChecksAwaitedSince = watch.checksAwaitedSince;
     }

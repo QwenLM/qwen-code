@@ -57,7 +57,7 @@ import {
   SettingScope,
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/settings.js';
-import { WorkspaceVoiceError } from '../../services/voice-service.js';
+import { WorkspaceVoiceError } from '@qwen-code/serve/support/services/voice-service.js';
 import {
   clearPersistedSessionListCacheForTest,
   listWorkspaceSessionsForResponse,

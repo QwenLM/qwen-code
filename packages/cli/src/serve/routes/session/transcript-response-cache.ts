@@ -121,13 +121,18 @@ export class TranscriptSingleFlight<T> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     let task = this.tasks.get(key);
     if (task === undefined || task.aborted()) {
+      const owner: { task?: SharedAbortableTask<T> } = {};
+      const clear = (): void => {
+        if (owner.task && this.tasks.get(key) === owner.task) {
+          this.tasks.delete(key);
+        }
+      };
       const created = createSharedAbortableTask<T>(
         async (sharedSignal) => await runner(sharedSignal),
+        clear,
       );
+      owner.task = created;
       this.tasks.set(key, created);
-      const clear = (): void => {
-        if (this.tasks.get(key) === created) this.tasks.delete(key);
-      };
       void created.promise.then(clear, clear);
       task = created;
     }

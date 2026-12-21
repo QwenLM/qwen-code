@@ -83,6 +83,67 @@ it('hides hourly usage for older daemons and multi-day ranges', () => {
   expect(render(hourly, 'month')).toBeNull();
 });
 
+it('renders all 24 idle hours without a peak or bar fills for either metric', () => {
+  const panel = render({
+    ...hourly,
+    partial: false,
+    hours: hourly.hours.map(({ hour }) => ({ ...hourly.hours[0]!, hour })),
+  })!;
+  const metrics = panel.querySelectorAll<HTMLButtonElement>(
+    '[role="group"] button',
+  );
+  expect(metrics).toHaveLength(2);
+  for (const metric of metrics) {
+    act(() => metric.click());
+    expect(panel.querySelectorAll('button[data-status="past"]')).toHaveLength(
+      24,
+    );
+    expect(panel.textContent).not.toContain('peak');
+    expect(panel.querySelector('button[data-status] span')).toBeNull();
+  }
+});
+
+it('caps cache reads at 100% and keeps missing input distinct from zero', () => {
+  const panel = render({
+    ...hourly,
+    hours: hourly.hours.map((h) =>
+      h.hour === 1
+        ? { ...h, cachedTokens: 120 }
+        : h.hour === 3
+          ? { ...h, cachedTokens: -10 }
+          : h,
+    ),
+  })!;
+  act(() =>
+    panel.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click(),
+  );
+  const rates = Array.from(
+    panel.querySelectorAll('time'),
+    (time) => time.closest('button')!.lastElementChild!.textContent,
+  );
+  expect([rates[0], rates[1], rates[3]]).toEqual(['—', '100%', '0%']);
+});
+
+it('renders an exact zero cache rate as 0% rather than missing', () => {
+  const panel = render({
+    ...hourly,
+    hours: hourly.hours.map((h) =>
+      h.hour === 1 ? { ...h, cachedTokens: 0 } : h,
+    ),
+  })!;
+  act(() =>
+    panel.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click(),
+  );
+  const row = panel.querySelectorAll('time')[1]!.closest('button')!;
+  expect(Array.from(row.children, (cell) => cell.textContent)).toEqual([
+    '01:00',
+    '90',
+    '1',
+    '1',
+    '0%',
+  ]);
+});
+
 it('distinguishes zero, skipped and future hours, and switches the peak and scale', () => {
   const panel = render(hourly)!;
   expect(panel.textContent).toContain('Partial history');

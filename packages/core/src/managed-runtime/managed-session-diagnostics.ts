@@ -27,6 +27,7 @@ import {
   MANAGED_MODEL_STATISTICS_KINDS,
   parseManagedStatisticsEnvelope,
   recordManagedModelObservation,
+  validateManagedStatisticsEnvelope,
   type ManagedCommittedContext,
   type ManagedStatisticsBudget,
 } from './managed-model-statistics.js';
@@ -328,13 +329,14 @@ export class ManagedSessionDiagnostics {
         this.session.authority.sessionHeader.sessionKey.sessionId,
       );
     this.statistics = boundManagedModelStatistics(this.statistics);
-    const envelope = parseManagedStatisticsEnvelope(kind, {
+    const envelope = {
       version: kind === MANAGED_MODEL_STATISTICS_KINDS.snapshot ? 1 : 2,
       ...route,
       budget,
       statistics: this.statistics,
       context: context ? boundManagedCommittedContext(context) : null,
-    });
+    };
+    validateManagedStatisticsEnvelope(kind, envelope);
     const ref = await this.session.resources.publish(
       kind,
       Buffer.from(JSON.stringify(envelope)),

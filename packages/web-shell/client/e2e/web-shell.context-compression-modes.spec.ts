@@ -195,7 +195,7 @@ test('focus instructions pin the form, submit one /compress line, and slash hint
     turnCompleteEvent('compression-1', { sessionId: scenario.sessionId }),
   );
   await expect(popover.getByRole('status')).toHaveText(
-    'Compression completed. Context usage refreshed.',
+    'Compressed: 64.0% → 20.0% (released 44.0k tokens)',
   );
   await expect(textarea).toBeHidden();
   await expect(ring).toHaveAttribute('aria-label', '20.0% context used');
@@ -257,7 +257,7 @@ test('failed compression keeps the focus instructions and open form @smoke', asy
   await textarea.press('Enter');
   await expect.poll(() => submitted.length).toBe(1);
   await expect(popover.getByRole('alert')).toHaveText(
-    'Compression failed. You can try again.',
+    'Compression failed: Compression route failed',
   );
   await expect(textarea).toBeVisible();
   await expect(textarea).toHaveValue('Keep the API notes');

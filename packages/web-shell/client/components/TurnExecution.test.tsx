@@ -209,10 +209,9 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     const action = container.querySelector<HTMLElement>(
       '[data-turn-execution]',
     )!;
-    expect(action.getAttribute('data-turn-execution-mode')).toBe('icons');
-    expect(action.textContent).toBe('report.md');
-    expect(action.getAttribute('aria-label')).toBe('编辑文件 report.md');
-    expect(action.querySelector('svg')).not.toBeNull();
+    expect(action.getAttribute('data-turn-execution-mode')).toBe('prose');
+    expect(action.textContent).toBe('编辑文件 report.md');
+    expect(action.querySelector('svg')).toBeNull();
     expect(action.getAttribute('title')).toBeNull();
     const row = action.closest('[aria-expanded]')!;
     expect(row.getAttribute('title')).toBeNull();
@@ -244,7 +243,70 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(stat.querySelector('svg')).not.toBeNull();
   });
 
-  it('uses compact single-row icons on desktop and reveals full text metrics only on hover', () => {
+  it.each([
+    [false, '已运行 4 条命令，已读取文件 3 次'],
+    [true, '命令 4 · 读取 3'],
+  ] as const)(
+    'summarizes calls, not distinct files (compact=%s)',
+    (compact, text) => {
+      const tools = Array.from({ length: 7 }, (_, i) =>
+        i < 4
+          ? makeTool(String(i), 'run_shell_command')
+          : makeTool(String(i), 'read_file', 'completed', {
+              args: { file_path: '/work/report.md' },
+            }),
+      );
+      const row = renderNode(
+        <TurnCollapseLabel
+          tools={tools}
+          turnCollapse={{ toolCallCount: 7 }}
+          displayElapsedMs={61_000}
+          isLive={false}
+          compact={compact}
+        />,
+        'zh-CN',
+      );
+      expect(row.querySelector('[data-turn-execution]')?.textContent).toBe(
+        text,
+      );
+      expect(row.querySelector('[data-turn-duration]')?.textContent).toBe(
+        '1分1秒',
+      );
+    },
+  );
+
+  it.each([
+    ['ru', 'Правки 1'],
+    ['ar', 'تعديلات 1'],
+    ['en', 'Task list updates 1'],
+  ] as const)(
+    'avoids success wording for failed actions in %s',
+    (language, expected) => {
+      const row = renderNode(
+        <TurnCollapseLabel
+          tools={[
+            makeTool(
+              'failed',
+              language === 'en' ? 'todo_write' : 'edit',
+              'failed',
+            ),
+          ]}
+          turnCollapse={{}}
+          displayElapsedMs={undefined}
+          isLive={false}
+        />,
+        language,
+      );
+      expect(row.textContent).toBe(expected);
+      expect(
+        row
+          .querySelector('[data-turn-summary-trigger]')
+          ?.getAttribute('aria-description'),
+      ).toBe(expected);
+    },
+  );
+
+  it('keeps failed activity neutral in desktop prose and reveals all categories on hover', () => {
     vi.useFakeTimers();
     const messages: Message[] = [
       { id: 'u1', role: 'user', content: 'Audit PR', timestamp: 1_000_000 },
@@ -287,7 +349,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     )!;
     expect(label.getAttribute('title')).toBeNull();
     const execution = label.querySelector<HTMLElement>(
-      '[data-turn-execution-mode="icons"]',
+      '[data-turn-execution-mode="prose"]',
     )!;
     expect(execution).not.toBeNull();
     expect(execution.querySelector('[data-turn-stat="failed"]')).toBeNull();
@@ -310,7 +372,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(
       label.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
     ).toBeNull();
-    expect(label.textContent).not.toContain('编辑文件');
+    expect(execution.textContent).toBe('编辑文件 2 次，执行命令 1 次 +1');
     expect(label.textContent).not.toContain('↑337.4M');
     expect(label.textContent).not.toContain('思考');
 
@@ -473,7 +535,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     }
   });
 
-  it('switches MessageList turn headers to compact icon-plus-count + right duration + cache-percent layout below 640px', () => {
+  it('inlines compact token metrics on the narrow header first line and never renders a thoughts row', () => {
     const originalClientWidth = Object.getOwnPropertyDescriptor(
       HTMLElement.prototype,
       'clientWidth',
@@ -519,24 +581,140 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
         <MessageList messages={messages} isResponding={false} />,
         'zh-CN',
       );
+      const toggleRow = container.querySelector<HTMLElement>(
+        '[role="button"][aria-expanded]',
+      )!;
       const label = container.querySelector<HTMLElement>(
         `.${turnCollapseStyles.processedLabel}`,
       )!;
+      expect(toggleRow.getAttribute('aria-expanded')).toBe('false');
       expect(
         label.querySelector('[data-turn-execution-mode="icons"]'),
       ).not.toBeNull();
       expect(label.querySelector('[data-turn-duration]')?.textContent).toBe(
         '6小时11分',
       );
-      const metrics = label.querySelector(
-        `.${turnCollapseStyles.summaryMetrics}`,
+      expect(
+        label.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
+      ).toBeNull();
+      const collapsedToken = label.querySelector<HTMLElement>(
+        '[data-turn-token-metric]',
       )!;
-      expect(metrics.textContent).toBe(
-        '↑337.4M (98% 缓存) ↓921.5k · 思考 1 次',
-      );
-      expect(metrics.textContent).not.toContain('331.0M');
+      expect(collapsedToken.textContent).toBe('↑337.4M (98%) ↓921.5k');
+      expect(collapsedToken.textContent).not.toContain('缓存');
+      expect(collapsedToken.textContent).not.toContain('331.0M');
+      expect(
+        collapsedToken.closest(`.${turnCollapseStyles.narrowPrimaryRow}`),
+      ).not.toBeNull();
+      expect(
+        collapsedToken
+          .closest(`.${turnCollapseStyles.narrowPrimaryRow}`)
+          ?.querySelector('[data-turn-duration]'),
+      ).not.toBeNull();
+      expect(label.textContent).not.toContain('思考');
       expect(label.title).toContain('6小时11分22秒');
       expect(label.title).toContain('331.0M 缓存, 98%');
+      expect(label.title).toContain('思考 1 次');
+      expect(toggleRow.getAttribute('aria-description')).toContain(
+        '6小时11分22秒',
+      );
+      expect(toggleRow.getAttribute('aria-description')).toContain(
+        '↑337.4M (331.0M 缓存, 98%) ↓921.5k',
+      );
+      expect(toggleRow.getAttribute('aria-description')).toContain('思考 1 次');
+
+      act(() => toggleRow.click());
+      expect(toggleRow.getAttribute('aria-expanded')).toBe('true');
+      expect(
+        label.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
+      ).toBeNull();
+      expect(label.querySelector('[data-turn-token-metric]')?.textContent).toBe(
+        '↑337.4M (98%) ↓921.5k',
+      );
+
+      act(() => toggleRow.click());
+      expect(toggleRow.getAttribute('aria-expanded')).toBe('false');
+      expect(
+        label.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
+      ).toBeNull();
+      expect(label.querySelector('[data-turn-token-metric]')?.textContent).toBe(
+        '↑337.4M (98%) ↓921.5k',
+      );
+
+      // Live and thought-only turns without token usage stay single-row even when expanded.
+      const liveContainer = renderNode(
+        <MessageList
+          messages={[
+            { id: 'u2', role: 'user', content: 'Run checks', timestamp: 1_000 },
+            {
+              id: 'th2',
+              role: 'thinking',
+              content: 'First check',
+              timestamp: 2_000,
+            },
+            {
+              id: 'g2',
+              role: 'tool_group',
+              content: '',
+              timestamp: 3_000,
+              tools: [makeTool('s1', 'run_shell_command', 'completed')],
+            },
+            {
+              id: 'th3',
+              role: 'thinking',
+              content: 'Second check',
+              timestamp: 4_000,
+            },
+          ]}
+          isResponding={true}
+        />,
+        'en',
+      );
+      const liveToggle = liveContainer.querySelector<HTMLElement>(
+        '[role="button"][aria-expanded]',
+      )!;
+      const liveLabel = liveContainer.querySelector<HTMLElement>(
+        `.${turnCollapseStyles.processedLabel}`,
+      )!;
+      expect(liveToggle.getAttribute('aria-expanded')).toBe('true');
+      expect(
+        liveLabel.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
+      ).toBeNull();
+      expect(liveLabel.querySelector('[data-turn-token-metric]')).toBeNull();
+      expect(liveLabel.textContent).not.toContain('thought');
+      expect(liveLabel.title).toContain('2 thoughts');
+      expect(liveToggle.getAttribute('aria-description')).toContain(
+        '2 thoughts',
+      );
+
+      // Step-less turns have no expand control, so their token usage must be
+      // visible inline on the first line rather than title-only.
+      const stepLessContainer = renderNode(
+        <MessageList
+          messages={[
+            { id: 'u3', role: 'user', content: 'Hi', timestamp: 1_000 },
+            {
+              id: 'a3',
+              role: 'assistant',
+              content: 'Hello',
+              timestamp: 2_000,
+              usage: { inputTokens: 1_200, outputTokens: 45 },
+            },
+          ]}
+          isResponding={false}
+        />,
+        'en',
+      );
+      const stepLessLabel = stepLessContainer.querySelector<HTMLElement>(
+        `.${turnCollapseStyles.processedLabel}`,
+      )!;
+      expect(
+        stepLessLabel.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
+      ).toBeNull();
+      expect(
+        stepLessLabel.querySelector('[data-turn-token-metric]')?.textContent,
+      ).toBe('↑1.2k ↓45');
+      expect(stepLessLabel.title).toContain('↑1.2k ↓45');
     } finally {
       if (originalClientWidth) {
         Object.defineProperty(

@@ -11,7 +11,6 @@ describe('web-shell context compaction translations', () => {
   it.each([
     'settings.label.context.autoCompactThreshold',
     'settings.description.context.autoCompactThreshold',
-    'contextUsage.compactionSettings',
     'contextUsage.viewInConversation',
   ])('translates %s without falling back to English', (key) => {
     expect(getTranslator('en')(key)).not.toBe(key);

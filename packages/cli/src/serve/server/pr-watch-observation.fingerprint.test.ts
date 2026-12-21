@@ -336,6 +336,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
           approvalChecks: [],
           unfinishedChecks: [],
           approvalLookupFailed: false,
+          unfinishedLookupFailed: false,
         },
       }),
     );
@@ -382,6 +383,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
         ],
         unfinishedChecks: [],
         approvalLookupFailed: false,
+        unfinishedLookupFailed: false,
       },
     });
     clock = T0_MS + PR_WATCH_FINGERPRINT_REREAD_MS + 60_000;
@@ -451,6 +453,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
           approvalChecks,
           unfinishedChecks,
           approvalLookupFailed: false,
+          unfinishedLookupFailed: false,
         },
       }),
     );
@@ -572,6 +575,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
           ],
           unfinishedChecks: [],
           approvalLookupFailed: true,
+          unfinishedLookupFailed: false,
         },
       }),
     );
@@ -859,6 +863,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
           approvalChecks: [],
           unfinishedChecks: [],
           approvalLookupFailed: false,
+          unfinishedLookupFailed: false,
         },
       }),
     );
@@ -902,6 +907,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
         ],
         unfinishedChecks: [],
         approvalLookupFailed: false,
+        unfinishedLookupFailed: false,
       },
     });
     await observeWorkspacePrBindings([binding(11)], deps);
@@ -923,41 +929,86 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
     // Same-repo steady green PR does not spend any REST supplement call.
     const greenUrl = prUrl(12);
     const greenSha = 'e'.repeat(40);
+    let greenView = makeView(12, {
+      headSha: greenSha,
+      checks: 'passing',
+      isCrossRepository: false,
+    });
     const greenViewBatch = vi.fn(
       async () =>
-        new Map([
-          [
-            greenUrl,
-            {
-              kind: 'ok' as const,
-              view: makeView(12, {
-                headSha: greenSha,
-                checks: 'passing',
-                isCrossRepository: false,
-              }),
-            },
-          ],
-        ]),
+        new Map([[greenUrl, { kind: 'ok' as const, view: greenView }]]),
     );
     const steadySupplements = vi.fn(
-      async (): Promise<FetchGitHubWorkflowRunSupplementsResult> => ({
+      async (
+        _input: unknown,
+      ): Promise<FetchGitHubWorkflowRunSupplementsResult> => ({
         kind: 'ok',
         supplements: {
           approvalChecks: [],
           unfinishedChecks: [],
           approvalLookupFailed: false,
+          unfinishedLookupFailed: false,
         },
       }),
     );
-    await observeWorkspacePrBindings([binding(12)], {
+    const sameRepoDeps = {
       watchDir,
       locks,
       allowedHosts: new Set(['github.com']),
+      events: new Set<PrTransitionType>(['no_checks']),
       viewPullRequestsBatch: greenViewBatch,
       viewWorkflowRunSupplements: steadySupplements,
       now: () => clock,
-    });
+    };
+    await observeWorkspacePrBindings([binding(12)], sameRepoDeps);
     expect(steadySupplements).not.toHaveBeenCalled();
+
+    // Moving headSha on that same-repo PR inside 30m still queries unfinished runs.
+    clock += 60_000;
+    greenView = makeView(12, {
+      headSha: 'f'.repeat(40),
+      checks: 'passing',
+      isCrossRepository: false,
+    });
+    await observeWorkspacePrBindings([binding(12)], sameRepoDeps);
+    expect(steadySupplements).toHaveBeenCalledTimes(1);
+    expect(steadySupplements.mock.calls[0]?.[0]).toMatchObject({
+      checkApprovals: false,
+      checkUnfinished: true,
+    });
+
+    // Unfinished-run lookup failure on `checks: 'none'` fails closed via placeholder.
+    clock += 60_000;
+    greenView = makeView(12, {
+      headSha: '9'.repeat(40),
+      checks: 'none',
+      checkEntries: [],
+      isCrossRepository: false,
+    });
+    steadySupplements.mockResolvedValue({
+      kind: 'ok',
+      supplements: {
+        approvalChecks: [],
+        unfinishedChecks: [
+          { name: 'Workflow run status', status: 'pending', placeholder: true },
+        ],
+        approvalLookupFailed: false,
+        unfinishedLookupFailed: true,
+      },
+    });
+    await observeWorkspacePrBindings([binding(12)], sameRepoDeps);
+    clock += 16 * 60_000;
+    await observeWorkspacePrBindings([binding(12)], sameRepoDeps);
+    const failedState = await readPrWatchState(
+      watchDir,
+      prWatchIdentityFromUrl(greenUrl)!,
+    );
+    expect(failedState.kind).toBe('state');
+    if (failedState.kind === 'state') {
+      expect(failedState.state.checks).toBe('pending');
+      expect(failedState.state.evalState?.checksPending).toBe(true);
+      expect(failedState.state.pending ?? []).toEqual([]);
+    }
   });
 
   it('ignores evaluator transitions and preserves evalState for partial listing observations', () => {
@@ -1043,6 +1094,40 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
     ]);
     expect(after15m.transitions[0]?.summary).toContain('15 分钟');
     expect(after15m.transitions[1]?.summary).toContain('合并队列');
+
+    // Reopening a closed PR on the same head re-seeds checksAwaitedSince so no_checks fires again after 15m.
+    const emptyObs = {
+      headSha: 'a'.repeat(40),
+      checks: 'none' as const,
+      checkEntries: [],
+      checksAlwaysReport: true,
+    };
+    const closed = detectPrTransitions(
+      id,
+      base,
+      { ...emptyObs, state: 'closed' },
+      '2026-12-16T00:01:00.000Z',
+      allEvents,
+    ).state;
+    const reopenAt = '2026-12-16T00:02:00.000Z';
+    const reopened = detectPrTransitions(
+      id,
+      closed,
+      { ...emptyObs, state: 'open' },
+      reopenAt,
+      allEvents,
+    ).state;
+    expect(closed.endedWatch?.checksAwaitedSince).toBeNull();
+    expect(reopened.evalState?.checksAwaitedSince).toBe(reopenAt);
+    expect(
+      detectPrTransitions(
+        id,
+        reopened,
+        { ...emptyObs, state: 'open' },
+        '2026-12-16T00:17:00.000Z',
+        allEvents,
+      ).transitions.map((t) => t.type),
+    ).toEqual(['no_checks']);
 
     // AutofixCentralDriver suppresses informational transitions and only dispatches merge_queue_removed.
     const gate = new AutofixConcurrencyGate({ maxConcurrentRounds: 2 });

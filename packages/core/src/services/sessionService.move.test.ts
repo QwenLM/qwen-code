@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatRecord } from './chatRecordingService.js';
+import { writeRuntimeStatus } from '../utils/runtimeStatus.js';
 import {
   readArtifactSnapshot,
   saveArtifactSnapshot,
@@ -39,6 +40,11 @@ import {
   sessionCwdSidecarPath,
   writeSessionCwdSidecar,
 } from './session-cwd-sidecar.js';
+import {
+  addSessionBookmark,
+  readSessionBookmarksSidecar,
+  sessionBookmarksSidecarPath,
+} from './session-bookmarks-sidecar.js';
 import {
   getSessionWriterLockPath,
   SessionTranscriptIdentityUnavailableError,
@@ -155,6 +161,147 @@ describe('SessionService.moveSessionToProject', () => {
     expect(existsSync(subagentDir)).toBe(false);
   });
 
+  describe('workspaces sharing a legacy chats directory', () => {
+    beforeEach(() => {
+      sourceRoot = path.join(root, '星河');
+      targetRoot = path.join(root, '月海');
+      source = new SessionService(sourceRoot, { runtimeBaseDir });
+      target = new SessionService(targetRoot, { runtimeBaseDir });
+      expect(source.getSessionTranscriptPath(SESSION_ID)).toBe(
+        target.getSessionTranscriptPath(SESSION_ID),
+      );
+    });
+
+    it('moves an existing session in place and preserves its history and sidecars', async () => {
+      const file = writeTranscript();
+      const original = readFileSync(file, 'utf8');
+      const generation = readSessionArchiveGeneration(file);
+      const chats = path.dirname(file);
+      const marker = sessionCwdSidecarPath(chats, SESSION_ID);
+      writeSessionCwdSidecar(marker, sourceRoot);
+      await writeRuntimeStatus(path.join(chats, `${SESSION_ID}.runtime.json`), {
+        sessionId: SESSION_ID,
+        workDir: sourceRoot,
+      });
+      writeSessionTitleSidecar(
+        sessionTitleSidecarPath(chats, SESSION_ID),
+        '旧会话',
+        'manual',
+      );
+      const ledger = source.getPromptLedgerPath(SESSION_ID);
+      writeFileSync(ledger, '{"prompt":"old"}\n');
+      const agents = path.join(path.dirname(chats), 'subagents', SESSION_ID);
+      mkdirSync(agents, { recursive: true });
+      const child = path.join(agents, 'agent-x.jsonl');
+      writeFileSync(child, 'child\n');
+
+      expect(await listedIds(source)).toEqual([SESSION_ID]);
+      expect(await listedIds(target)).toEqual([]);
+      source.assertSessionMoveStorageCompatible(SESSION_ID, target);
+      await source.moveSessionToProject(SESSION_ID, target);
+
+      expect(await listedIds(source)).toEqual([]);
+      expect((await target.listSessions()).items).toMatchObject([
+        { sessionId: SESSION_ID, customTitle: '旧会话' },
+      ]);
+      expect(readSessionCwdSidecar(marker)?.cwd).toBe(targetRoot);
+      expect(readFileSync(ledger, 'utf8')).toBe('{"prompt":"old"}\n');
+      expect(readFileSync(child, 'utf8')).toBe('child\n');
+      expect(readFileSync(file, 'utf8')).toBe(
+        original.replace(
+          JSON.stringify(sourceRoot),
+          JSON.stringify(targetRoot),
+        ),
+      );
+      expect(() => assertSessionArchiveGeneration(file, generation)).toThrow();
+
+      await target.moveSessionToProject(SESSION_ID, source);
+      expect(readFileSync(file, 'utf8')).toBe(original);
+      expect(await listedIds(source)).toEqual([SESSION_ID]);
+      expect(await listedIds(target)).toEqual([]);
+    });
+
+    it.each(['replacement', 'status cleanup'])(
+      'keeps a relocated session discoverable when %s fails',
+      async (failure) => {
+        const file = writeTranscript();
+        const original = readFileSync(file, 'utf8').replace(
+          JSON.stringify(sourceRoot),
+          JSON.stringify(path.join(root, 'previous')),
+        );
+        writeFileSync(file, original);
+        const status = await writeRuntimeStatus(
+          path.join(path.dirname(file), `${SESSION_ID}.runtime.json`),
+          {
+            sessionId: SESSION_ID,
+            workDir: sourceRoot,
+          },
+        );
+        expect(await listedIds(source)).toEqual([SESSION_ID]);
+        if (failure === 'replacement') {
+          vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+            if (to === file) throw new Error('replacement failed');
+            renameSync(from, to);
+          });
+        } else {
+          vi.spyOn(fs, 'rmSync').mockImplementation((filePath, options) => {
+            if (filePath === status) throw new Error('status cleanup failed');
+            rmSync(filePath, options);
+          });
+        }
+        await expect(
+          source.moveSessionToProject(SESSION_ID, target),
+        ).rejects.toThrow(`${failure} failed`);
+        expect(readFileSync(file, 'utf8')).toBe(original);
+        expect(await listedIds(source)).toEqual([SESSION_ID]);
+        expect(await listedIds(target)).toEqual([]);
+      },
+    );
+
+    it('keeps the move committed if the optional cwd marker cannot be written', async () => {
+      const file = writeTranscript();
+      mkdirSync(sessionCwdSidecarPath(path.dirname(file), SESSION_ID));
+      await source.moveSessionToProject(SESSION_ID, target);
+      expect(await listedIds(target)).toEqual([SESSION_ID]);
+      expect(await listedIds(source)).toEqual([]);
+    });
+
+    it('never adopts a foreign transcript or ignores an archived duplicate', async () => {
+      const file = writeTranscript();
+      const original = readFileSync(file, 'utf8');
+      await expect(
+        target.moveSessionToProject(SESSION_ID, source),
+      ).rejects.toMatchObject({
+        reason: 'foreign_project',
+      });
+      const archive = path.join(path.dirname(file), 'archive');
+      mkdirSync(archive);
+      const duplicate = path.join(archive, `${SESSION_ID.toUpperCase()}.jsonl`);
+      writeFileSync(duplicate, 'existing\n');
+      expect(() =>
+        source.assertSessionMoveStorageCompatible(SESSION_ID, target),
+      ).toThrow(expect.objectContaining({ reason: 'target_exists' }));
+      await expect(
+        source.moveSessionToProject(SESSION_ID, target),
+      ).rejects.toThrow();
+      expect(readFileSync(file, 'utf8')).toBe(original);
+      expect(readFileSync(duplicate, 'utf8')).toBe('existing\n');
+    });
+
+    it('does not overwrite a concurrent change to the shared transcript', async () => {
+      const file = writeTranscript();
+      const original = readFileSync(file, 'utf8');
+      await expect(
+        source.moveSessionToProject(SESSION_ID, target, {
+          assertStorageUnchanged: async () => {
+            appendFileSync(file, 'new record\n');
+          },
+        }),
+      ).rejects.toThrow();
+      expect(readFileSync(file, 'utf8')).toBe(`${original}new record\n`);
+    });
+  });
+
   it('rewrites the cwd sidecar to the target project root on a cross-project move', async () => {
     const sourcePath = writeTranscript();
     const sourceMarker = sessionCwdSidecarPath(
@@ -174,6 +321,28 @@ describe('SessionService.moveSessionToProject', () => {
       version: 1,
       cwd: targetRoot,
     });
+  });
+
+  it('moves the bookmark sidecar to the target chats directory', async () => {
+    const sourcePath = writeTranscript();
+    const sourceBookmarks = sessionBookmarksSidecarPath(
+      path.dirname(sourcePath),
+      SESSION_ID,
+    );
+    addSessionBookmark(sourceBookmarks, 'u1', {
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    const targetBookmarks = sessionBookmarksSidecarPath(
+      path.dirname(target.getSessionTranscriptPath(SESSION_ID)),
+      SESSION_ID,
+    );
+    expect(existsSync(sourceBookmarks)).toBe(false);
+    expect(readSessionBookmarksSidecar(targetBookmarks)).toEqual([
+      { turnId: 'u1', createdAt: '2026-01-01T00:00:00.000Z' },
+    ]);
   });
 
   it('rewrites the first recoverable object and preserves every surrounding byte', async () => {

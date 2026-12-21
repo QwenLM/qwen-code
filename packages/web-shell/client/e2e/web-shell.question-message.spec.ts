@@ -208,13 +208,13 @@ test('completed questions stay visible outside Processed after reload', async ({
       .locator('[data-turn-execution]');
     await expect(execution).toHaveAttribute(
       'data-turn-execution-mode',
-      'icons',
+      'prose',
     );
     await expect(
       execution.locator('[data-turn-stat="searched"]'),
     ).toHaveAttribute('aria-label', '2 searches');
     await expect(execution.locator('[data-turn-stat="searched"]')).toHaveText(
-      '2',
+      'Searched 2 times',
     );
     await execution.hover();
     const turnTooltip = page.locator('[data-turn-summary-tooltip]');

@@ -15,10 +15,11 @@ import type {
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { canonicalizeWorkspace } from '@qwen-code/acp-bridge/workspacePaths';
-import * as qwenCore from '@qwen-code/qwen-code-core';
+import * as telemetryConfig from '@qwen-code/qwen-code-core/telemetry/config.js';
 import { runQwenServe } from './run-qwen-serve.js';
 import * as createSubSessionModule from './create-sub-session.js';
 import type { SubSessionLauncher } from './create-sub-session.js';
+import * as sessionReferences from './workspace-session-reference.js';
 import * as serverModule from './server.js';
 import { INVALID_WORKTREE_ROOT_SENTINEL } from './server/worktree-root.js';
 import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
@@ -116,7 +117,7 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
       path.join(primary, '.qwen', 'settings.json'),
       JSON.stringify({ worktree: { root: '../escape' } }),
     );
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(telemetryConfig, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });
@@ -197,6 +198,21 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
       expect(dynamicOpts.onQuerySubSessions).not.toBe(
         primaryOpts!.onQuerySubSessions,
       );
+      const readReference = vi
+        .spyOn(sessionReferences, 'readWorkspaceSessionReference')
+        .mockResolvedValue(undefined);
+      for (const [options] of createBridge.mock.calls) {
+        const request = { sessionId: '1fdc767e-b05f-4035-94bb-bfbad07d45d1' };
+        await options.onSessionReference!(request);
+        expect(readReference).toHaveBeenLastCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            workspaceCwd: options.boundWorkspace,
+            crossWorkspaceSessionReferences: true,
+          }),
+          request,
+        );
+      }
       expect([...launchers.keys()].sort()).toEqual(
         [primary, secondary, tertiary].map(canonicalizeWorkspace).sort(),
       );
@@ -218,7 +234,7 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
     const root = tmpDir!;
     const primary = path.join(root, 'ws-primary');
     fs.mkdirSync(primary, { recursive: true });
-    vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+    vi.spyOn(telemetryConfig, 'resolveTelemetrySettings').mockResolvedValue({
       enabled: false,
       sensitiveSpanAttributeMaxLength: 1024 * 1024,
     });

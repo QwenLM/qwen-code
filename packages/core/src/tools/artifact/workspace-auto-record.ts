@@ -49,18 +49,67 @@ export type WorkspaceToolArtifact = ToolArtifact & {
   workspacePath: string;
 };
 
+export const WRITE_FILE_ARTIFACT_DESCRIPTION =
+  'By default, HTML, PDF, images, notebooks, office documents, CSV, Markdown, JSON, SQL, and Python files are automatically registered as session artifacts only inside the current workspace. Files under .qwen/tmp/ are not registered. Delete intermediates when done.';
+
+export const ARTIFACT_REGISTRATION_UNAVAILABLE =
+  'Automatic session artifact registration is unavailable in this session. Omit record_as_artifact.';
+
+export const RECORD_AS_ARTIFACT_DESCRIPTION =
+  'When supported, set true for requested deliverables of any file type. Set false for intermediates and project code or config changes that are not deliverables. Omit to use extension defaults. Existing artifacts still refresh.';
+
 /**
- * Builds the session-artifact candidate for a file a built-in tool just wrote.
- * Artifact-like extensions yield a normal candidate; any other workspace file,
- * or one written with `recordAsArtifact: false`, yields an `updateOnly`
- * candidate that only refreshes an artifact the session already has.
+ * An explicit choice overrides the extension default for eligible files.
+ * Update-only candidates can refresh an existing artifact but never create one.
  */
 export function buildWorkspaceArtifactCandidate(
   config: Config,
   filePath: string,
-  options: { recordAsArtifact?: boolean; sizeBytes?: number } = {},
+  options: {
+    recordAsArtifact?: boolean;
+    sizeBytes?: number;
+    onOutsideWorkspace?: () => void;
+  } = {},
 ): WorkspaceToolArtifact | null {
-  const recorded = resolveRecordedWorkspaceFile(config, filePath);
+  if (!config.isRecordArtifactEnabled()) {
+    return null;
+  }
+  return buildWorkspaceArtifactCandidateForDir(
+    config.getTargetDir(),
+    filePath,
+    {
+      ...options,
+      worktreeRoot: config.getWorktreeRoot?.(),
+      skipRealpath: Boolean(config.getFileSystemService().textFileIo),
+    },
+  );
+}
+
+/**
+ * Pure directory-scoped variant of {@link buildWorkspaceArtifactCandidate} for
+ * hosts (such as the Managed Runtime Worker) that keep tool-level
+ * `record_artifact` reminders disabled while still emitting canonical workspace
+ * artifact candidates on file mutations.
+ */
+export function buildWorkspaceArtifactCandidateForDir(
+  targetDir: string,
+  filePath: string,
+  options: {
+    recordAsArtifact?: boolean;
+    sizeBytes?: number;
+    worktreeRoot?: string;
+    skipRealpath?: boolean;
+    onOutsideWorkspace?: () => void;
+  } = {},
+): WorkspaceToolArtifact | null {
+  const recorded = resolveRecordedWorkspaceFileForDir(
+    targetDir,
+    filePath,
+    options.worktreeRoot,
+    options.skipRealpath === true,
+    options.recordAsArtifact,
+    options.onOutsideWorkspace,
+  );
   if (!recorded) {
     return null;
   }
@@ -84,6 +133,7 @@ export function buildWorkspaceArtifactCandidate(
   const kind = ARTIFACT_KIND_BY_EXTENSION.get(
     path.extname(recorded.filePath).toLowerCase(),
   );
+  const shouldCreate = options.recordAsArtifact ?? kind !== undefined;
   return {
     title,
     kind: kind ?? 'file',
@@ -95,9 +145,7 @@ export function buildWorkspaceArtifactCandidate(
         ? 'application/x-ipynb+json'
         : undefined),
     sizeBytes: options.sizeBytes,
-    ...(kind === undefined || options.recordAsArtifact === false
-      ? { updateOnly: true }
-      : {}),
+    ...(shouldCreate ? {} : { updateOnly: true }),
   };
 }
 
@@ -128,36 +176,42 @@ export function buildRecordArtifactReminder(
 
 export function formatRecordArtifactReminder(workspacePath: string): string {
   return (
-    `This file was automatically recorded as a workspace artifact with ` +
+    `This file was submitted to be automatically recorded as a workspace artifact with ` +
     `workspacePath "${workspacePath}". No extra artifact registration step ` +
     `is needed.`
   );
 }
 
-function resolveRecordedWorkspaceFile(
-  config: Config,
+function resolveRecordedWorkspaceFileForDir(
+  targetDir: string,
   filePath: string,
+  worktreeRoot: string | undefined,
+  skipRealpath: boolean,
+  recordAsArtifact: boolean | undefined,
+  onOutsideWorkspace?: () => void,
 ): { filePath: string; workspacePath: string } | null {
-  if (!config.isRecordArtifactEnabled()) {
-    return null;
-  }
   let resolvedFile = filePath;
-  let resolvedRoot = config.getTargetDir();
+  let resolvedRoot = targetDir;
   try {
-    if (!config.getFileSystemService().textFileIo) {
+    if (!skipRealpath) {
       resolvedFile = fs.realpathSync(filePath);
       resolvedRoot = fs.realpathSync(resolvedRoot);
     }
   } catch {
     // Keep the lexical path when the file or root cannot be realpath'd yet.
   }
-  const worktreeRoot = config.getWorktreeRoot?.();
   const workspacePath = toCanonicalWorkspaceArtifactPath(
     resolvedFile,
     resolvedRoot,
     worktreeRoot,
   );
   if (!workspacePath) {
+    if (
+      recordAsArtifact ??
+      ARTIFACT_KIND_BY_EXTENSION.has(path.extname(resolvedFile).toLowerCase())
+    ) {
+      onOutsideWorkspace?.();
+    }
     return null;
   }
   if (pathHasSkippedDirectoryComponent(workspacePath, worktreeRoot)) {

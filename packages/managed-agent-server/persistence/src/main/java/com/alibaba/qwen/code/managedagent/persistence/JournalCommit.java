@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
@@ -64,13 +65,22 @@ final class JournalCommit {
 
     CommitReceipt commit(String tenantId, String sessionId, String writerToken,
             CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
+        return commit(tenantId, sessionId, writerToken, request, authority, Map.of());
+    }
+
+    CommitReceipt commit(String tenantId, String sessionId, String writerToken,
+            CommitTransactionRequest request, RuntimeLifecycleAuthority authority,
+            Map<String, byte[]> prefetchedExternalBodies) {
+        Map<String, byte[]> externalBodies = prefetchedExternalBodies == null
+                ? Map.of() : prefetchedExternalBodies;
         return JournalFencing.normalizeDeadlock(
                 "Session journal commit transaction was selected as a deadlock victim.",
-                () -> doCommit(tenantId, sessionId, writerToken, request, authority));
+                () -> doCommit(tenantId, sessionId, writerToken, request, authority, externalBodies));
     }
 
     private CommitReceipt doCommit(String tenantId, String sessionId, String writerToken,
-            CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
+            CommitTransactionRequest request, RuntimeLifecycleAuthority authority,
+            Map<String, byte[]> prefetchedExternalBodies) {
         JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
         fencing.requireCredential(tenantId, request.workspaceId(), sessionId,
                 writerToken);
@@ -136,8 +146,20 @@ final class JournalCommit {
         var resourceCache = new HashMap<String, StoredResource>();
         var hostedReferences = new HashMap<String, JsonNode>();
         Function<String, StoredResource> reader = resourceId -> resourceCache.computeIfAbsent(resourceId,
-                id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id,
-                        heldResources.get(id)));
+                id -> {
+                    StoredResource resolved = storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id,
+                            heldResources.get(id));
+                    if (resolved.bytes() == null) {
+                        byte[] cached = prefetchedExternalBodies.get(id);
+                        if (cached != null && cached.length == resolved.byteLength()
+                                && JournalStoreRows.sha256(cached).equals(resolved.digest())) {
+                            return new StoredResource(resolved.resourceId(), resolved.kind(),
+                                    resolved.schemaVersion(), resolved.byteLength(),
+                                    resolved.digest(), cached);
+                        }
+                    }
+                    return resolved;
+                });
         ManagedHostedRecoveryRecords.HistoricalResources closureReader = new ManagedHostedRecoveryRecords.HistoricalResources() {
             @Override
             public StoredResource apply(String resourceId) {
@@ -219,6 +241,8 @@ final class JournalCommit {
                     records,
                     reader, hostedReferences);
         }
+        ActivationLeaseRows.CommitMetadata activationMetadata =
+                ActivationLeaseRows.extractCommitMetadata(request.operation(), records);
         jdbc.update("INSERT INTO ma_session_journal_tx"
                         + " (tenant_id, workspace_id, session_id,"
                         + " journal_revision, command_ref,"
@@ -230,10 +254,12 @@ final class JournalCommit {
                         + " writer_token_hash, activation_epoch,"
                         + " latest_checkpoint_resource_id,"
                         + " record_encoding, record_bytes, byte_length,"
-                        + " record_digest, gmt_create) VALUES (?, ?, ?, ?,"
+                        + " record_digest, activation_id, activation_event_epoch,"
+                        + " activation_worker_id, activation_initial_renewal_seq,"
+                        + " activation_initial_expires_at, gmt_create) VALUES (?, ?, ?, ?,"
                         + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
                         + " ?,"
-                        + " 'identity', ?, ?, ?, ?)",
+                        + " 'identity', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tenantId, request.workspaceId(), sessionId, revision,
                 ManagedSchemaKeys.identity(JournalStoreRows.commandKeyHash(request.operation(), request.commandId())),
                 request.transactionId(), request.operation(),
@@ -245,7 +271,13 @@ final class JournalCommit {
                 JournalFencing.tokenHash(writerToken), request.activationEpoch(),
                 request.latestCheckpointResourceId(),
                 validated.recordBytes(), validated.recordBytes().length,
-                validated.recordDigest(), now.getTime());
+                validated.recordDigest(),
+                activationMetadata == null ? null : activationMetadata.activationId(),
+                activationMetadata == null ? null : activationMetadata.eventEpoch(),
+                activationMetadata == null ? null : activationMetadata.workerId(),
+                activationMetadata == null ? null : activationMetadata.initialRenewalSeq(),
+                activationMetadata == null ? null : activationMetadata.initialExpiresAt(),
+                now.getTime());
         var activation = JournalStoreRows.activationChange(
                 applied.lastActivation());
         if (placement != null && "QUIESCING".equals(placement.state()) && activation != null

@@ -284,6 +284,14 @@ describe('createPatchAndDiffStat', () => {
         newHeader: 'Proposed',
       },
       {
+        name: 'two-stage whitespace-only reindent',
+        oldStr: '        foo();\n',
+        aiStr: '    foo();\n',
+        userStr: 'foo();\n',
+        oldHeader: 'Current',
+        newHeader: 'Proposed',
+      },
+      {
         name: 'empty to new file',
         oldStr: '',
         aiStr: 'new content\nsecond line\n',
@@ -417,6 +425,25 @@ describe('createPatchAndDiffStat', () => {
       user_removed_lines: 0,
       user_added_chars: 0,
       user_removed_chars: 0,
+    });
+  });
+
+  it('keeps a two-stage whitespace-only delta visible and counted', () => {
+    const combined = createPatchAndDiffStat(
+      'test.java',
+      '        foo();\n',
+      '    foo();\n',
+      'foo();\n',
+      'Current',
+      'Proposed',
+    );
+    expect(combined.fileDiff).toContain('-        foo();');
+    expect(combined.fileDiff).toContain('+foo();');
+    expect(combined.diffStat).toMatchObject({
+      model_added_lines: 1,
+      model_removed_lines: 1,
+      user_added_lines: 1,
+      user_removed_lines: 1,
     });
   });
 });

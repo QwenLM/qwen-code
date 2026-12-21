@@ -2156,6 +2156,7 @@ describe('App session callbacks', () => {
     expect(sessionCatalogController.sessionCreated).toHaveBeenCalledWith(
       '/workspace',
       'session-created',
+      { displayName: 'first prompt' },
     );
   });
 

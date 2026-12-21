@@ -44,6 +44,18 @@ public interface ChildResultRelayStore {
         }
     }
 
+    record BootstrapAdmission(TurnLine turn, String promptId, String workspaceId, long workspaceGeneration, boolean soleTurn) {}
+
+    record DispatchRuntime(String bindingId, long generation) {}
+
+    void recordDispatchRuntime(String tenant, String child, String promptId, String workspaceId,
+            long workspaceGeneration, DispatchRuntime runtime);
+
+    DispatchRuntime dispatchRuntime(String tenant, String child, String promptId);
+
+    BootstrapAdmission bootstrapAdmission(String tenantId, String parentSessionId, String childRunId,
+            String creationKey, String childSessionId);
+
     public List<PendingChild> findPendingChildren(String workerId, int limit);
 
     public List<PendingChild> findPendingChildren(String workerId, long now,
