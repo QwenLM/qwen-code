@@ -611,6 +611,20 @@ function PrPanelChangesFileList({
     [filesHeadSha],
   );
 
+  const loadOnDemand = useCallback(
+    (filePath: string) => {
+      const current = diffByPathRef.current.get(filePath);
+      const consumeRefresh = pendingServerRefreshRef.current;
+      if (consumeRefresh) pendingServerRefreshRef.current = false;
+      loadFileDiff(
+        filePath,
+        consumeRefresh || current?.kind === 'error',
+        consumeRefresh,
+      );
+    },
+    [loadFileDiff],
+  );
+
   const handleToggleFile = useCallback(
     (filePath: string) => {
       if (!fetchFileDiffRef.current) return;
@@ -644,16 +658,10 @@ function PrPanelChangesFileList({
       });
       const current = diffByPathRef.current.get(filePath);
       if (!current || current.kind === 'error') {
-        const consumeRefresh = pendingServerRefreshRef.current;
-        if (consumeRefresh) pendingServerRefreshRef.current = false;
-        loadFileDiff(
-          filePath,
-          consumeRefresh || current?.kind === 'error',
-          consumeRefresh,
-        );
+        loadOnDemand(filePath);
       }
     },
-    [expandedPaths, loadFileDiff],
+    [expandedPaths, loadOnDemand],
   );
 
   if (files.length === 0) {
@@ -755,7 +763,7 @@ function PrPanelChangesFileList({
                 filePath={file.path}
                 prUrl={prUrl}
                 state={diffState ?? { kind: 'loading' }}
-                onRetry={() => loadFileDiff(file.path, true)}
+                onRetry={() => loadOnDemand(file.path)}
                 onRefreshPr={onRefreshPr}
               />
             )}

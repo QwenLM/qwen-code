@@ -357,6 +357,44 @@ describe('PrPanelView S3 per-file unified diff', () => {
     );
   });
 
+  it('consumes the pending server refresh on a successful inline retry so the next file reuses cache', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
+
+    const fetchFileDiff = vi
+      .fn<PrFileDiffFetcher>()
+      .mockRejectedValueOnce(new Error('Temporary upstream timeout'))
+      .mockResolvedValueOnce(
+        makeSampleFileDiffResponse({ path: 'packages/web-shell/new-file.ts' }),
+      )
+      .mockResolvedValue(
+        makeSampleFileDiffResponse({ path: 'packages/web-shell/modified.ts' }),
+      );
+
+    mount({ fetchFileDiff });
+    await flush();
+    await click(byId('pr-panel-tab-changes')!);
+
+    // Manual refresh arms refresh=1 for the first subsequent diff load.
+    await click(byId('pr-panel-refresh')!);
+    const toggles = allById<HTMLButtonElement>('pr-panel-file-toggle');
+    await click(toggles[0]!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(1);
+    expect(fetchFileDiff.mock.calls[0]?.[1]?.refresh).toBe(true);
+    expect(byId('pr-panel-file-diff-error')).not.toBeNull();
+
+    // Inline retry succeeds; its refresh fulfils the manual refresh.
+    await click(byId('pr-panel-file-diff-retry')!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(2);
+    expect(fetchFileDiff.mock.calls[1]?.[1]?.refresh).toBe(true);
+    expect(byId('pr-panel-file-diff')).not.toBeNull();
+
+    // Expanding another file must reuse the freshly populated server cache.
+    await click(allById<HTMLButtonElement>('pr-panel-file-toggle')[1]!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(3);
+    expect(fetchFileDiff.mock.calls[2]?.[1]?.refresh).toBeUndefined();
+  });
+
   it('handles retry on failure and blocks stale head mismatches until refreshed', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
