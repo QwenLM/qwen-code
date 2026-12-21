@@ -45,6 +45,7 @@ vi.mock('./managed-local-runtime.js', () => ({
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
+  resetManagedLocalStorageBeforeStartup: vi.fn(),
 }));
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: () => ({}),
