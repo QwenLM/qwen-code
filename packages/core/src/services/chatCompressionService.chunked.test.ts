@@ -17,7 +17,6 @@ import * as sideQueryModule from '../utils/sideQuery.js';
 import {
   CHUNK_NOTES_MAX_ATTEMPTS,
   CHUNK_NOTES_MAX_OUTPUT_TOKENS,
-  CHUNK_NOTES_SYSTEM_PROMPT,
   CHUNK_NOTES_TRUNCATED_MARKER,
 } from './chunked-compaction.js';
 
@@ -33,6 +32,12 @@ const usage = (promptTokenCount: number, candidatesTokenCount: number) => ({
   candidatesTokenCount,
   totalTokenCount: promptTokenCount + candidatesTokenCount,
 });
+
+/** A notes pass ends with the segment directive; the snapshot pass does not. */
+function isNotesPass(options: unknown): boolean {
+  const last = (options as { contents: Content[] }).contents.at(-1);
+  return !!last?.parts?.[0]?.text?.startsWith('That was segment');
+}
 
 function expectNoNewHistory(result: CompressResult, status: CompressionStatus) {
   expect(result.info.compressionStatus).toBe(status);
@@ -121,9 +126,9 @@ describe('staged compaction (#21805)', () => {
     let notesCalls = 0;
     return vi.spyOn(sideQueryModule, 'runSideQuery').mockImplementation((async (
       _config: Config,
-      options: { systemInstruction?: unknown },
+      options: { contents: Content[] },
     ) =>
-      String(options.systemInstruction).startsWith(CHUNK_NOTES_SYSTEM_PROMPT)
+      isNotesPass(options)
         ? {
             text: `notes ${++notesCalls}`,
             usage: usage(15_000, notesOutputTokens),
@@ -179,13 +184,9 @@ describe('staged compaction (#21805)', () => {
       .spyOn(sideQueryModule, 'runSideQuery')
       .mockImplementation((async (
         _config: Config,
-        options: { systemInstruction?: unknown },
+        options: { contents: Content[] },
       ) => {
-        if (
-          !String(options.systemInstruction).startsWith(
-            CHUNK_NOTES_SYSTEM_PROMPT,
-          )
-        ) {
+        if (!isNotesPass(options)) {
           return {
             text: '<state_snapshot>final</state_snapshot>',
             usage: usage(16_000, 400),
@@ -312,9 +313,7 @@ describe('staged compaction (#21805)', () => {
     await run({ force: true, originalTokenCount: 40_000 });
 
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(String(spy.mock.calls[0][1].systemInstruction)).not.toContain(
-      CHUNK_NOTES_SYSTEM_PROMPT,
-    );
+    expect(isNotesPass(spy.mock.calls[0][1])).toBe(false);
     // The reduced request cuts the 12K-character turns.
     expect(sentTexts(spy).some((t) => t.length > 12_000)).toBe(false);
     expect(sentTexts(spy).some((t) => t.startsWith('turn-0 xxxx'))).toBe(true);
@@ -331,9 +330,47 @@ describe('staged compaction (#21805)', () => {
 
     expectCompressed(result);
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(String(spy.mock.calls[0][1].systemInstruction)).not.toContain(
-      CHUNK_NOTES_SYSTEM_PROMPT,
+    expect(isNotesPass(spy.mock.calls[0][1])).toBe(false);
+  });
+
+  it('stages instead of cutting when the server rejects a request the estimate fit', async () => {
+    // The estimate fits the window, but the server counts more tokens than
+    // it (dense logs): the one retry is staged, so no text part is cut.
+    const history = arrangeMainRoute(200_000, 15_500);
+    let onePass = 0;
+    const spy = vi
+      .spyOn(sideQueryModule, 'runSideQuery')
+      .mockImplementation((async (
+        _config: Config,
+        options: { contents: Content[] },
+      ) => {
+        if (isNotesPass(options)) {
+          return { text: 'notes', usage: usage(15_000, 300) };
+        }
+        if (onePass++ === 0) {
+          throw new Error(
+            '400 request (251774 tokens) exceeds the available context ' +
+              'size (200000 tokens), try increasing it',
+          );
+        }
+        return {
+          text: '<state_snapshot>final</state_snapshot>',
+          usage: usage(16_000, 400),
+        };
+      }) as never);
+
+    const result = await run({ force: true, originalTokenCount: 40_000 });
+
+    expectCompressed(result);
+    // Rejected one-pass request, three notes passes, the snapshot.
+    expect(spy).toHaveBeenCalledTimes(5);
+    const calls = spy.mock.calls.map(
+      ([, options]) => options as { contents: Content[] },
     );
+    expect(calls.slice(1, 4).every(isNotesPass)).toBe(true);
+    expect(calls[1].contents.slice(0, -1)).toEqual(history.slice(0, 5));
+    expect(JSON.stringify(calls[4].contents)).toContain('<segment_notes');
+    expect(calls[4].contents.slice(-2, -1)).toEqual(history.slice(11));
   });
 
   it('continues on the one-pass path when the notes are too large for the snapshot', async () => {
@@ -344,9 +381,9 @@ describe('staged compaction (#21805)', () => {
       .spyOn(sideQueryModule, 'runSideQuery')
       .mockImplementation((async (
         _config: Config,
-        options: { systemInstruction?: unknown },
+        options: { contents: Content[] },
       ) =>
-        String(options.systemInstruction).startsWith(CHUNK_NOTES_SYSTEM_PROMPT)
+        isNotesPass(options)
           ? { text: 'n'.repeat(40_000), usage: usage(15_000, 300) }
           : {
               text: '<state_snapshot>final</state_snapshot>',
@@ -361,9 +398,7 @@ describe('staged compaction (#21805)', () => {
       systemInstruction: unknown;
       contents: Content[];
     };
-    expect(String(last.systemInstruction)).not.toContain(
-      CHUNK_NOTES_SYSTEM_PROMPT,
-    );
+    expect(isNotesPass(last)).toBe(false);
     expect(JSON.stringify(last.contents)).not.toContain('<segment_notes');
   });
 });

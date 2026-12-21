@@ -145,6 +145,21 @@ describe('salvageTruncatedNotes', () => {
         CHUNK_NOTES_TRUNCATED_MARKER,
     );
   });
+
+  it('cuts a phrase looped inside a line but keeps digits and layout', () => {
+    const looped =
+      '- Key: ' +
+      'Key'.repeat(400) +
+      '\n' +
+      '- seq=1000000000000\n' +
+      '        indented\n' +
+      '----------------';
+    expect(salvageTruncatedNotes(looped)).toBe(
+      '- Key: Key\n- seq=1000000000000\n        indented\n' +
+        '----------------\n' +
+        CHUNK_NOTES_TRUNCATED_MARKER,
+    );
+  });
 });
 
 describe('splitVerbatimTail', () => {

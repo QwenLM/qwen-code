@@ -63,8 +63,8 @@ import {
   estimatePromptTokens,
 } from './tokenEstimation.js';
 import {
-  buildChunkedSnapshotHistory,
   buildChunkNotesSystemPrompt,
+  buildChunkedSnapshotHistory,
 } from './chunked-compaction.js';
 import {
   ChunkedCompactionStageError,
@@ -1478,6 +1478,47 @@ export class ChatCompressionService {
         );
       return snapshot;
     };
+    // Runs a staged plan and maps a failed stage to the result to return; a
+    // cancellation propagates. `summary` is undefined when the notes are too
+    // large for the snapshot request and the one-pass path should continue.
+    const runStagedOrFail = async (
+      plan: ChunkedCompactionPlan,
+      window: number,
+    ): Promise<{
+      summary?: GenerateTextResult;
+      failed?: { newHistory: null; info: ChatCompressionInfo };
+    }> => {
+      abortSignal.throwIfAborted();
+      try {
+        return { summary: await runChunkedCompression(plan, window) };
+      } catch (error) {
+        if (abortSignal.aborted) throw error;
+        const stageError = error instanceof ChunkedCompactionStageError;
+        const apiErrorDetail = stageError
+          ? undefined
+          : formatCompressionApiErrorDetail(error, compactionErrorContext);
+        config
+          .getDebugLogger()
+          .warn(
+            stageError
+              ? `[chat-compression] ${(error as Error).message}`
+              : `[chat-compression] chunked compaction side-query failed: ${String(error)}`,
+          );
+        return {
+          failed: {
+            newHistory: null,
+            info: {
+              originalTokenCount: originalHistoryTokenCount,
+              newTokenCount: originalHistoryTokenCount,
+              compressionStatus: stageError
+                ? CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY
+                : CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+              ...(apiErrorDetail !== undefined ? { apiErrorDetail } : {}),
+            },
+          },
+        };
+      }
+    };
 
     let summaryResult: GenerateTextResult | undefined;
     let usedCacheSharing = false;
@@ -1738,46 +1779,15 @@ export class ChatCompressionService {
           );
       }
     }
+    let stagedAttempted = false;
     if (!summaryResult && compactionChunkPlan) {
-      abortSignal.throwIfAborted();
-      try {
-        summaryResult = await runChunkedCompression(
-          compactionChunkPlan,
-          compactionChunkWindow,
-        );
-      } catch (error) {
-        if (abortSignal.aborted) throw error;
-        if (error instanceof ChunkedCompactionStageError) {
-          config.getDebugLogger().warn(`[chat-compression] ${error.message}`);
-          return {
-            newHistory: null,
-            info: {
-              originalTokenCount: originalHistoryTokenCount,
-              newTokenCount: originalHistoryTokenCount,
-              compressionStatus:
-                CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
-            },
-          };
-        }
-        const apiErrorDetail = formatCompressionApiErrorDetail(
-          error,
-          compactionErrorContext,
-        );
-        config
-          .getDebugLogger()
-          .warn(
-            `[chat-compression] chunked compaction side-query failed: ${String(error)}`,
-          );
-        return {
-          newHistory: null,
-          info: {
-            originalTokenCount: originalHistoryTokenCount,
-            newTokenCount: originalHistoryTokenCount,
-            compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
-            ...(apiErrorDetail !== undefined ? { apiErrorDetail } : {}),
-          },
-        };
-      }
+      stagedAttempted = true;
+      const staged = await runStagedOrFail(
+        compactionChunkPlan,
+        compactionChunkWindow,
+      );
+      if (staged.failed) return staged.failed;
+      summaryResult = staged.summary;
     }
     if (!summaryResult) {
       abortSignal.throwIfAborted();
@@ -1877,6 +1887,40 @@ export class ChatCompressionService {
               coldHistory = folded.slimmedHistory;
               coldSizing = initialSizing;
               continue;
+            }
+          }
+          // The estimate ran low for this history (dense logs, numbers or
+          // non-Latin text count more tokens per character than it assumes).
+          // Stage it before cutting every text part, when no staged attempt
+          // ran yet: chunks of at most half the window leave the notes
+          // requests room for an estimate that low.
+          if (
+            attempt === 0 &&
+            !stagedAttempted &&
+            isContextLengthExceededError(error)
+          ) {
+            stagedAttempted = true;
+            const window = Math.min(
+              budgetWindow,
+              ...statedContextWindows(error),
+            );
+            const plan = planChunksFor(window);
+            if (plan && plan.chunks.length > 1) {
+              config
+                .getDebugLogger()
+                .warn(
+                  `[chat-compression] compression side-query exceeded the ` +
+                    `context window; retrying once in stages ` +
+                    `(${plan.chunks.length} chunk(s) of <= ` +
+                    `${plan.chunkTokens} tokens, window ${window}): ` +
+                    String(error),
+                );
+              const staged = await runStagedOrFail(plan, window);
+              if (staged.failed) return staged.failed;
+              if (staged.summary) {
+                summaryResult = staged.summary;
+                continue;
+              }
             }
           }
           const retry: OverflowRetry =
