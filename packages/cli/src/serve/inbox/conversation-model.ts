@@ -87,6 +87,7 @@ interface CompletionOptions {
   allowAnthropicThinking?: boolean;
   requireAnthropicEndTurn?: boolean;
   requireGeminiStop?: boolean;
+  requireExplicitStop?: boolean;
 }
 
 const SUPERVISOR_COMPLETION: CompletionOptions = {
@@ -303,12 +304,14 @@ const geminiCandidate = z.object({
   }),
 });
 
-function geminiReplySchema(requireStop: boolean) {
+function geminiReplySchema(options: CompletionOptions) {
   return z.object({
     candidates: z.tuple([
-      requireStop
+      options.requireGeminiStop || options.requireExplicitStop
         ? geminiCandidate.extend({
-            finishReason: z.literal('STOP').optional(),
+            finishReason: options.requireExplicitStop
+              ? z.literal('STOP')
+              : z.literal('STOP').optional(),
           })
         : geminiCandidate,
     ]),
@@ -425,7 +428,10 @@ function parseResponse(
   switch (protocol) {
     case 'openai': {
       const parsed = openaiReply.safeParse(payload);
-      if (!parsed.success)
+      if (
+        !parsed.success ||
+        (options.requireExplicitStop && !parsed.data.choices[0].finish_reason)
+      )
         throw new CompletionError('invalid', 'Invalid inbox response');
       return parsed.data.choices[0].message.content;
     }
@@ -446,9 +452,7 @@ function parseResponse(
       return validated.data;
     }
     case 'gemini': {
-      const parsed = geminiReplySchema(
-        options.requireGeminiStop === true,
-      ).safeParse(payload);
+      const parsed = geminiReplySchema(options).safeParse(payload);
       if (!parsed.success)
         throw new CompletionError('invalid', 'Invalid inbox response');
       const joined = parsed.data.candidates[0].content.parts
@@ -532,6 +536,22 @@ export async function complete(
   signal: AbortSignal,
 ): Promise<string> {
   return completeWithOptions(route, messages, signal, {});
+}
+
+export function completeInboxDecision(
+  route: InboxModelRoute,
+  prompt: string,
+  signal: AbortSignal,
+): Promise<string> {
+  return completeWithOptions(
+    route,
+    [{ role: 'user', content: prompt }],
+    signal,
+    {
+      requireAnthropicEndTurn: true,
+      requireExplicitStop: true,
+    },
+  );
 }
 
 export async function completeSupervisor(

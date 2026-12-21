@@ -85,7 +85,7 @@ const MAX_CONCURRENT_BATCHES = 3;
 const MAX_PROMPT_PRS = 8;
 const MAX_REPLY_CHARS = 64_000;
 
-const playbookIdSchema = z.enum([
+export const playbookIdSchema = z.enum([
   'resolve_pr_conflict',
   'investigate_pr_ci',
   'address_pr_review',
