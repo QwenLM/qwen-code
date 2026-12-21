@@ -331,3 +331,65 @@ it('serializes optional modelServiceId on executeInboxActions', async () => {
   });
   client.dispose();
 });
+
+it('validates autopilot state, audit entry source, and setInboxAutopilot PATCH contract', async () => {
+  const autopilot: Sdk.DaemonInboxAutopilotStatus = {
+    enabled: false,
+    running: false,
+    intervalMs: 60_000,
+    settleMs: 120_000,
+    maxActionsPerTick: 10,
+    autoArchivedCount: 3,
+    lastTickAt: 1_700_000_000_000,
+  };
+  const updated = { ...autopilot, enabled: true };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(
+      Response.json({
+        models: [{ id: 'm', label: 'M' }],
+        messages: [],
+        audit: [mkAudit({ source: 'autopilot' })],
+        autopilot,
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ autopilot: updated }));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon',
+    token: 'test',
+    fetch,
+  });
+  const state = await client.getInboxAgent();
+  expect(state.autopilot).toEqual(autopilot);
+  expect(state.audit?.[0]?.source).toBe('autopilot');
+
+  const ctrl = new AbortController();
+  const res = await client.setInboxAutopilot({ enabled: true }, ctrl.signal);
+  expect(res).toEqual({ autopilot: updated });
+  expect(fetch.mock.calls[1]?.[0]).toBe(
+    'http://daemon/daemon/inbox/agent/autopilot',
+  );
+  expect(fetch.mock.calls[1]?.[1]).toMatchObject({
+    method: 'PATCH',
+    body: JSON.stringify({ enabled: true }),
+  });
+
+  expect(() =>
+    val.validateInboxState({
+      models: [{ id: 'm', label: 'M' }],
+      messages: [],
+      audit: [mkAudit({ source: 'robot' as never })],
+    }),
+  ).toThrow('Invalid inbox agent state');
+  expect(() =>
+    val.validateInboxState({
+      models: [{ id: 'm', label: 'M' }],
+      messages: [],
+      autopilot: { ...autopilot, enabled: 'yes' },
+    }),
+  ).toThrow('Invalid inbox agent state');
+  expect(() =>
+    val.validateInboxAutopilotResult({ autopilot: { enabled: true } }),
+  ).toThrow('Invalid inbox autopilot result');
+  client.dispose();
+});
