@@ -77,10 +77,13 @@ test('sidebar session drag appends a reference and waits for explicit send', asy
   await editor.fill('Continue from');
   await recent.getByText(displayName).dragTo(editor);
   await expect(editor).toHaveText('Continue from');
-  await recent.getByText('Prior research').dragTo(editor);
-  await expect(
-    editor.getByRole('button', { name: 'Remove Prior research' }),
-  ).toBeVisible();
+  const source = recent.getByText('Prior research');
+  const remove = editor.getByRole('button', { name: 'Remove Prior research' });
+  await source.dragTo(editor);
+  await remove.click();
+  expect(await editor.textContent()).toBe('Continue from');
+  await source.dragTo(editor);
+  await expect(remove).toBeVisible();
   expect(daemon.promptRequests()).toHaveLength(0);
   await editor.press('Enter');
   await expect.poll(() => daemon.promptRequests().length).toBe(1);

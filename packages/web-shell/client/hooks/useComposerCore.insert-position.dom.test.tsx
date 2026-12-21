@@ -11,6 +11,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { WebShellComposerTag } from '../customization';
 import { I18nProvider } from '../i18n';
+import { createSessionReferenceTag } from './useAtMentionSources';
 import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
 import {
   getInlineComposerTags,
@@ -121,6 +122,64 @@ afterEach(async () => {
       originalMaxTouchPoints,
     );
   }
+});
+
+describe('removing an appended session reference', () => {
+  it.each(['draft', 'draft  ', 'draft\n', '  '])(
+    'restores the exact draft %j',
+    async (draft) => {
+      await mount(false);
+      const tag = createSessionReferenceTag('source', 'Research');
+      const { handle } = latest!;
+      act(() => {
+        handle.setText(draft);
+        handle.addTags([tag], { placement: 'inline', position: 'end' });
+      });
+      act(() => handle.removeTag(tag.id));
+      expect(handle.getText()).toBe(draft);
+    },
+  );
+
+  it('keeps a separator before text typed after the reference', async () => {
+    await mount(false);
+    const tag = createSessionReferenceTag('source', 'Research');
+    const { handle } = latest!;
+    act(() => {
+      handle.setText('draft');
+      handle.addTags([tag], { placement: 'inline', position: 'end' });
+      handle.insertText('new ', { position: 'start' });
+      handle.insertText('continued', { position: 'end' });
+    });
+    act(() => handle.removeTag(tag.id));
+    expect(handle.getText()).toBe('new draft continued');
+  });
+
+  it.each([
+    ['draft', 'draft '],
+    ['draft  ', 'draft  '],
+  ])(
+    'restores %j after removing consecutive references in either order',
+    async (draft, prefix) => {
+      await mount(false);
+      const { handle } = latest!;
+      const a = createSessionReferenceTag('a');
+      const b = createSessionReferenceTag('b');
+      for (const [first, last] of [
+        [a, b],
+        [b, a],
+      ]) {
+        act(() => {
+          handle.setText(draft);
+          handle.addTags([a], { placement: 'inline', position: 'end' });
+          handle.addTags([b], { placement: 'inline', position: 'end' });
+          handle.removeTag(first.id);
+        });
+        expect(handle.getText()).toBe(`${prefix}${last.serialized} `);
+        act(() => handle.removeTag(last.id));
+        expect(handle.getText()).toBe(draft);
+      }
+    },
+  );
 });
 
 describe('useComposerCore insertText position & getText (#20858)', () => {
