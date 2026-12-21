@@ -22696,6 +22696,54 @@ export function App({
     [hiddenSlashCommands],
   );
 
+  const renameCurrentSession = useCallback(
+    async (name: string, source: 'command' | 'header') => {
+      const { sessionId, workspaceCwd } = connectionRef.current;
+      if (!sessionId) return;
+      const owner = sessionOwnerGuard.capture();
+      try {
+        const result = sessionIsStandalone
+          ? await workspace.client.renameStandaloneSession(sessionId, name)
+          : await sessionActions.renameSession(name);
+        const savedName = result?.displayName || name;
+        reconcileCatalogRename(
+          workspaceContextActive ? workspaceCwd : undefined,
+          sessionId,
+          savedName,
+        );
+        if (sessionIsStandalone) {
+          setStandaloneSessionsReloadToken((value) => value + 1);
+        }
+        if (source === 'command' && owner.isCurrent()) {
+          store.dispatch([
+            {
+              type: 'status',
+              promptId: `local-command:${randomUUID()}`,
+              text: t('rename.success', { name: savedName }),
+            },
+          ]);
+        }
+      } catch (error) {
+        if (workspaceContextActive && workspaceCwd) {
+          sessionCatalogController.invalidateWorkspace(workspaceCwd);
+        }
+        if (owner.isCurrent()) reportError(error, t('sidebar.renameFailed'));
+      }
+    },
+    [
+      reconcileCatalogRename,
+      reportError,
+      sessionActions,
+      sessionCatalogController,
+      sessionIsStandalone,
+      sessionOwnerGuard,
+      store,
+      t,
+      workspace.client,
+      workspaceContextActive,
+    ],
+  );
+
   const handleSubmit = useCallback(
     (
       submittedText: string,
@@ -23878,43 +23926,7 @@ export function App({
               return true;
             }
             if (!requireActiveSessionForLocalCommand()) return false;
-            const renamedSessionId = connectionRef.current.sessionId;
-            const renamedWorkspaceCwd = connectionRef.current.workspaceCwd;
-            const owner = sessionOwnerGuard.capture();
-            const renamePromise =
-              effectiveSessionContext?.kind === 'standalone' && renamedSessionId
-                ? workspace.client.renameStandaloneSession(
-                    renamedSessionId,
-                    displayName,
-                  )
-                : sessionActions.renameSession(displayName);
-            renamePromise
-              .then(() => {
-                if (renamedSessionId) {
-                  reconcileCatalogRename(
-                    workspaceContextActive ? renamedWorkspaceCwd : undefined,
-                    renamedSessionId,
-                    displayName,
-                  );
-                }
-                if (!owner.isCurrent()) return;
-                store.dispatch([
-                  {
-                    type: 'status',
-                    promptId: `local-command:${randomUUID()}`,
-                    text: t('rename.success', { name: displayName }),
-                  },
-                ]);
-              })
-              .catch((error: unknown) => {
-                if (workspaceContextActive && renamedWorkspaceCwd) {
-                  sessionCatalogController.invalidateWorkspace(
-                    renamedWorkspaceCwd,
-                  );
-                }
-                if (!owner.isCurrent()) return;
-                reportError(error, 'Failed to rename session');
-              });
+            void renameCurrentSession(displayName, 'command');
             return true;
           }
           if (cmd === 'resume') {
@@ -24376,7 +24388,7 @@ export function App({
       runVisibleBtw,
       runSendCommand,
       sendCommandAvailable,
-      reconcileCatalogRename,
+      renameCurrentSession,
       requireActiveSessionForLocalCommand,
       selectedLanguage,
       modelShortcutsKey,
@@ -27199,6 +27211,18 @@ export function App({
     closeArtifactPanel,
     openArtifactsListPanel,
   });
+  const sessionActionItems =
+    sidebarOptions.sessionActions?.items ?? DEFAULT_SESSION_ACTION_ITEMS;
+  const canRenameHeader =
+    chatActive &&
+    connected &&
+    connection.sessionId &&
+    !sessionWriteBlocked &&
+    !standaloneInteractionBlocked &&
+    !connection.catchingUp &&
+    !pendingSessionContext &&
+    !sidebarSwitchingSessionId &&
+    sessionActionItems.includes('rename');
   const headerParentSession = useHeaderParentSession({
     enabled: mainView === 'chat' && !isChatEmptyState && titleHeaderItemVisible,
     connection,
@@ -29522,8 +29546,13 @@ export function App({
                           />
                         ) : titleHeaderItemVisible && !isChatEmptyState ? (
                           <SessionHeaderTitle
+                            key={canRenameHeader ? logicalSessionKey : undefined}
                             title={chatHeaderTitle}
-                            loadingLabel={t('session.resolving')}
+                            onRename={
+                              canRenameHeader
+                                ? (name) => renameCurrentSession(name, 'header')
+                                : undefined
+                            }
                           />
                         ) : null
                       }
@@ -30334,10 +30363,7 @@ export function App({
                       <SplitView
                         {...embeddedChatPaneProps}
                         sessionIds={splitSessionIds}
-                        showSessionDetails={
-                          (sidebarOptions.sessionActions?.items ??
-                            DEFAULT_SESSION_ACTION_ITEMS).includes('details')
-                        }
+                        showSessionDetails={sessionActionItems.includes('details')}
                         // Mirror live pane add/remove back up so switching away
                         // and re-entering restores the same panes. Keep this
                         // callback stable to avoid looping SplitView's reporting
