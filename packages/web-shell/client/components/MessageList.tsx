@@ -72,6 +72,7 @@ import {
   useSessionReading,
   type SessionReading,
 } from './session-reading';
+import { useTranscriptRowMeasurements } from './useTranscriptRowMeasurements';
 import { useTranscriptBottomScrollSettle } from './message-list-restore-scroll';
 import { Checkbox } from './ui/checkbox';
 import { streamingTailUpdatePosition } from './streaming-tail';
@@ -6465,19 +6466,8 @@ export const MessageList = memo(
       syncNarrowTurnHeader(getScrollElement());
     }, [getScrollElement, syncNarrowTurnHeader]);
 
-    useEffect(() => {
-      const el = getScrollElement();
-      if (!el || typeof ResizeObserver === 'undefined') return;
-      const observer = new ResizeObserver((entries) => {
-        if (!virtualScrollActive.current) {
-          for (const entry of entries) {
-            const key = entry.target.getAttribute('data-message-row-key');
-            const height = entry.borderBoxSize?.[0]?.blockSize;
-            if (key && height !== undefined) {
-              plainRowHeights.current.set(key, height);
-            }
-          }
-        }
+    const handleTranscriptResize = useCallback(
+      (el: HTMLElement, entries: ResizeObserverEntry[]) => {
         if (entries.some((entry) => entry.target === el)) {
           syncNarrowTurnHeader(el);
           scheduleSessionTimelineRangeUpdate();
@@ -6497,42 +6487,25 @@ export const MessageList = memo(
         }
         setShouldFollow(true);
         scrollToBottom();
-      });
-      observer.observe(el);
-      for (const child of Array.from(el.children)) {
-        observer.observe(child);
-      }
-      const mutationObserver = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-          for (const node of Array.from(mutation.addedNodes)) {
-            if (node instanceof HTMLElement) observer.observe(node);
-          }
-          for (const node of Array.from(mutation.removedNodes)) {
-            if (!(node instanceof HTMLElement)) continue;
-            observer.unobserve(node);
-            const key = node.dataset.messageRowKey;
-            if (key && !virtualScrollActive.current) {
-              plainRowHeights.current.delete(key);
-            }
-          }
-        }
-        scheduleScrollOverflowReport();
-      });
-      mutationObserver.observe(el, { childList: true });
-      scheduleScrollOverflowReport();
-      return () => {
-        observer.disconnect();
-        mutationObserver.disconnect();
-      };
-    }, [
+      },
+      [
+        loadOlderHistoryIfUnderfilled,
+        scheduleScrollOverflowReport,
+        scheduleSessionTimelineRangeUpdate,
+        scrollToBottom,
+        setShouldFollow,
+        syncNarrowTurnHeader,
+      ],
+    );
+    useTranscriptRowMeasurements({
       getScrollElement,
-      loadOlderHistoryIfUnderfilled,
+      virtual: useVirtualScroll,
+      virtualScrollActive,
+      interactive: transcriptRenderMode === 'interactive',
+      plainRowHeights,
+      onResize: handleTranscriptResize,
       scheduleScrollOverflowReport,
-      scheduleSessionTimelineRangeUpdate,
-      scrollToBottom,
-      setShouldFollow,
-      syncNarrowTurnHeader,
-    ]);
+    });
 
     // Clear screen (e.g. /clear) → reset to follow mode, drop stale per-turn
     // collapse overrides, and disarm any deferred scroll so it can't fire

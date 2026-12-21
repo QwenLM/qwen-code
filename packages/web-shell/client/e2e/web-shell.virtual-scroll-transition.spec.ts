@@ -15,9 +15,14 @@ for (const reading of [false, true]) {
     baseURL,
   }) => {
     let id = 1;
+    const table = [
+      '| Item | Count |',
+      '| --- | --- |',
+      ...Array.from({ length: 16 }, (_, n) => `| Item ${n} | ${n} |`),
+    ].join('\n');
     const history = Array.from({ length: 99 }, (_, i) => [
       userTextEvent(`Question ${i}`, { id: id++ }),
-      assistantTextEvent(`Answer ${i}\n\n${'Long paragraph. '.repeat(40)}`, {
+      assistantTextEvent(`Answer ${i}\n\n${table}`, {
         id: id++,
       }),
       turnCompleteEvent(`prompt-${i}`, { id: id++ }),
@@ -47,8 +52,15 @@ for (const reading of [false, true]) {
     await page.mouse.wheel(0, -1500);
     await expect.poll(gap).toBeGreaterThan(1000);
     if (!reading) {
-      await page.mouse.wheel(0, 1500);
-      await expect.poll(gap).toBeLessThanOrEqual(1);
+      // A nested table may consume a wheel event. Establish the bottom
+      // position before sending the event that enables virtualization.
+      await expect
+        .poll(async () => {
+          const remaining = await gap();
+          if (remaining > 1) await page.mouse.wheel(0, 1500);
+          return remaining;
+        })
+        .toBeLessThanOrEqual(1);
     }
     const anchor = await list.evaluate((el) => {
       const top = el.getBoundingClientRect().top;
