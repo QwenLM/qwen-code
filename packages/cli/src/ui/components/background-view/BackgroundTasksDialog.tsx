@@ -1090,7 +1090,7 @@ const MonitorDetailBody: React.FC<{
   maxHeight: number;
   maxWidth: number;
 }> = ({ entry, maxHeight, maxWidth }) => {
-  const title = `${t('Monitor')} › ${entry.description}`;
+  const title = `${entry.source ? 'MCP events' : t('Monitor')} › ${entry.description}`;
 
   const presentation = statusPresentation(entry.status);
   const dimSubtitleParts: string[] = [elapsedFor(entry)];

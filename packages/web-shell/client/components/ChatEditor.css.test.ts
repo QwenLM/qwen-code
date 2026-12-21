@@ -652,7 +652,20 @@ describe('Composer shell alignment and compact icon contrast', () => {
       {
         at: '@container (min-width: 270px)',
         selectors: ['& ~ .inputRow .editorArea'],
-        decls: ['margin-inline-end: 88px', '<nested rule>'],
+        decls: ['margin-inline-end: 88px'],
+      },
+    ]);
+
+    const idlePlaceholder = entries((selector) =>
+      selector.endsWith('.editorArea .mobileTextarea::placeholder'),
+    );
+    expect(idlePlaceholder).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: [
+          ".editorShell .mobileEditingActions[data-idle='true']:not(:has(:focus-visible)) ~ .inputRow .editorArea .mobileTextarea::placeholder",
+        ],
+        decls: ['white-space: nowrap', 'text-overflow: ellipsis'],
       },
     ]);
 
