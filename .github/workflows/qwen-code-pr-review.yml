@@ -985,7 +985,11 @@ jobs:
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           ref: "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}"
-          fetch-depth: 0
+          # Full history stays on persistent ecs-review (reused workspace);
+          # disposable ephemeral containers use a bounded single-branch fetch
+          # so each fork review does not pull all branches and tags over proxy.
+          fetch-depth: "${{ needs.review-trust.outputs.untrusted == 'true' && 500 || 0 }}"
+          fetch-tags: "${{ needs.review-trust.outputs.untrusted != 'true' }}"
           persist-credentials: false
 
       - name: 'Reset workspace after failed checkout'
@@ -1028,7 +1032,8 @@ jobs:
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           ref: "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}"
-          fetch-depth: 0
+          fetch-depth: "${{ needs.review-trust.outputs.untrusted == 'true' && 500 || 0 }}"
+          fetch-tags: "${{ needs.review-trust.outputs.untrusted != 'true' }}"
           persist-credentials: false
 
       - name: 'Resolve PR context'
@@ -1607,8 +1612,12 @@ jobs:
           # On disposable container runners (uid=1000 with passwordless sudo),
           # elevate this trusted step shell to root so the loopback model proxy
           # stays root-owned and runuser drops to unprivileged review-agent.
+          # Linux sudo strips TMPDIR even under --preserve-env, so pass it
+          # explicitly alongside PATH.
           if [ "${UNTRUSTED_PR:-false}" = 'true' ] && [ "$(id -u)" -ne 0 ] && [ -f "$0" ]; then
-            exec /usr/bin/sudo -n --preserve-env env "PATH=$PATH" /bin/bash --noprofile --norc -e -o pipefail "$0" "$@"
+            reexec_env=("PATH=$PATH")
+            [ -n "${TMPDIR:-}" ] && reexec_env+=("TMPDIR=$TMPDIR")
+            exec /usr/bin/sudo -n --preserve-env env "${reexec_env[@]}" /bin/bash --noprofile --norc -e -o pipefail "$0" "$@"
           fi
           set -euo pipefail
           fail() {
@@ -1710,6 +1719,10 @@ jobs:
             if [ -z "$openai_host" ]; then
               fail "Could not parse a hostname from OPENAI_BASE_URL."
             fi
+            # Capture the runner's ambient NO_PROXY before appending openai_host
+            # so the loopback model proxy honors host-level bypass rules without
+            # unconditionally bypassing egress proxies for openai_host.
+            RUNNER_NO_PROXY="${NO_PROXY:-${no_proxy:-}}"
             export NO_PROXY="${NO_PROXY:+$NO_PROXY,}${openai_host}"
             export no_proxy="${no_proxy:+$no_proxy,}${openai_host}"
 
@@ -2388,16 +2401,17 @@ jobs:
             unset OPENAI_API_KEY
             PROXY_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             proxy_port_file="$PROXY_STATE/port"
-            # The proxy keeps the literal loopback NO_PROXY: the ambient one
-            # already carries the model host (configure_qwen_network appends
-            # it), so inheriting it here would send the upstream fetch direct
-            # instead of through the runner's egress proxy.
+            # Forward the runner's pre-configure_qwen_network NO_PROXY (plus
+            # loopback) to both NO_PROXY and no_proxy so host bypass rules
+            # (e.g. direct domestic endpoints) hold without inheriting the
+            # openai_host entry configure_qwen_network appended for qwen.
+            proxy_no_proxy="${RUNNER_NO_PROXY:+${RUNNER_NO_PROXY},}127.0.0.1,localhost"
             PROXY_TOKEN="$PROXY_TOKEN" UPSTREAM_API_KEY_FILE="$proxy_key" \
               UPSTREAM_BASE_URL="$OPENAI_BASE_URL" OPENAI_PROXY_PORT=0 \
               OPENAI_PROXY_PORT_FILE="$proxy_port_file" \
               HTTPS_PROXY="${QWEN_CI_HTTPS_PROXY:-${QWEN_CI_https_proxy:-}}" \
               HTTP_PROXY="${QWEN_CI_HTTP_PROXY:-${QWEN_CI_http_proxy:-}}" \
-              NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
+              NO_PROXY="$proxy_no_proxy" no_proxy="$proxy_no_proxy" \
               NODE_USE_ENV_PROXY=1 \
               node .github/scripts/ci/review-openai-proxy.cjs &
             OPENAI_PROXY_PID="$!"

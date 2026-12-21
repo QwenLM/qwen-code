@@ -155,8 +155,6 @@ describe('SessionPrHeaderStatus in-app console entry', () => {
       number: 42,
       url: pr.url,
       workspaceCwd: '/repo/demo',
-      gitCwd: undefined,
-      gitSessionId: undefined,
     });
     expect(openerState.calls).toHaveLength(0);
     expect(onOpen).not.toHaveBeenCalled();
@@ -353,11 +351,28 @@ describe('SessionPrHeaderStatus in-app console entry', () => {
       number: 42,
       url: pr.url,
       workspaceCwd: '/repo/demo',
-      gitCwd: undefined,
-      gitSessionId: undefined,
     });
     expect(openerState.calls).toHaveLength(0);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(dialogFocusTarget);
+  });
+
+  it('omits worktree gitCwd when opening the PR console from a worktree session header', () => {
+    const contextOpener = vi.fn(() => true);
+    const worktreeSession = {
+      ...session,
+      worktree: { path: '/repo/demo/.qwen/worktrees/bold-pine-e7c34d' },
+    } as DaemonSessionSummary;
+    const { container } = renderStatus(
+      { session: worktreeSession },
+      contextOpener,
+    );
+
+    act(() => summary(container).click());
+    expect(contextOpener).toHaveBeenCalledWith({
+      number: 42,
+      url: pr.url,
+      workspaceCwd: '/repo/demo',
+    });
   });
 });
