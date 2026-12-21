@@ -162,7 +162,7 @@ async function migrateWorktree(
 /**
  * Prints the combined memory the session actually carries: hierarchical
  * context files plus the auto-memory prompt and context. Mirrors what the
- * system prompt assembles (client.ts contextFiles + autoMemory layers).
+ * model's request assembles (client.ts contextFiles + autoMemory layers).
  */
 function showMemoryAction(config: Config | null): SlashCommandActionReturn {
   if (!config) {
