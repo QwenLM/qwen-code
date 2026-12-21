@@ -30,14 +30,17 @@ const settings = (general: unknown, experimental: unknown = {}) =>
   ({ merged: { general, experimental } }) as unknown as LoadedSettings;
 
 describe('display translation settings', () => {
-  it('reads the two targets and nothing else', () => {
+  it('reads the three targets and nothing else', () => {
     expect(
       displayTranslationTarget(settings({ displayLanguage: 'zh-CN' })),
     ).toBe('zh-CN');
     expect(displayTranslationTarget(settings({ displayLanguage: 'en' }))).toBe(
       'en',
     );
-    for (const displayLanguage of ['off', 'fr', 'zh', undefined]) {
+    expect(displayTranslationTarget(settings({ displayLanguage: 'ru' }))).toBe(
+      'ru',
+    );
+    for (const displayLanguage of ['off', 'fr', 'zh', 'ru-RU', undefined]) {
       expect(
         displayTranslationTarget(settings({ displayLanguage })),
       ).toBeUndefined();
@@ -303,6 +306,21 @@ describe('translateDisplayText', () => {
         signal,
       ),
     ).resolves.toBe('Run the tests.');
+  });
+
+  it('translates English into Russian and leaves Russian alone', async () => {
+    const complete = answer('Запустите тесты.');
+    await expect(
+      translateDisplayText('Run the tests.', 'ru', complete, signal),
+    ).resolves.toBe('Запустите тесты.');
+    await expect(
+      translateDisplayText('Запустите тесты.', 'ru', complete, signal),
+    ).resolves.toBeUndefined();
+    await expect(
+      translateDisplayText('先看看这个文件。', 'ru', complete, signal),
+    ).resolves.toBe('Запустите тесты.');
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(complete.mock.calls[0][0].system).toContain('into Russian');
   });
 
   it.each([
