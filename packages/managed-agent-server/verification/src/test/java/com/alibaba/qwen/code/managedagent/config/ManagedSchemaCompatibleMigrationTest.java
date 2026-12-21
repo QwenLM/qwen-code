@@ -45,6 +45,9 @@ class ManagedSchemaCompatibleMigrationTest {
     static final String LITERAL_NULL_DEFAULT_V8 = "V8__compat_add_literal_null_note.sql";
     static final String LITERAL_NULL_DEFAULT_SQL =
             "ALTER TABLE ma_turn ADD COLUMN literal_note VARCHAR(64) NOT NULL DEFAULT 'NULL';\n";
+    static final String DROPPED_COLUMN_V8 = "V8__compat_drop_turn_column.sql";
+    static final String DROPPED_COLUMN_SQL =
+            "ALTER TABLE ma_turn DROP COLUMN payload_digest;\n";
 
     @Test
     void shippedDistributionStartsOnACompatibleNewerSchemaWithoutMigrating(@TempDir Path tempDir)
@@ -210,6 +213,104 @@ class ManagedSchemaCompatibleMigrationTest {
     }
 
     @Test
+    void refusesACompatibleMigrationThatDamagesShippedStructure(@TempDir Path tempDir)
+            throws Exception {
+        DataSource droppedColumnSource = source();
+        applyNewerWithFlywayOnly(
+                droppedColumnSource,
+                tempDir.resolve("drop-column"),
+                Map.of(DROPPED_COLUMN_V8, DROPPED_COLUMN_SQL));
+        assertDroppedColumnRefused(droppedColumnSource);
+
+        DataSource droppedTableSource = source();
+        applyNewerWithFlywayOnly(
+                droppedTableSource,
+                tempDir.resolve("drop-table"),
+                Map.of("V8__compat_drop_public_event.sql", "DROP TABLE ma_public_event;\n"));
+        assertThatThrownBy(() -> startShipped(droppedTableSource))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema validation failed")
+                .rootCause()
+                .hasMessageContaining("target tables and only newer ma_ tables");
+        assertThatThrownBy(() -> ManagedSchema.initialize(droppedTableSource))
+                .isInstanceOf(IllegalStateException.class)
+                .rootCause()
+                .hasMessageContaining("target tables and only newer ma_ tables");
+        assertThatThrownBy(() -> ManagedSchema.validate(droppedTableSource))
+                .isInstanceOf(IllegalStateException.class)
+                .rootCause()
+                .hasMessageContaining("target tables and only newer ma_ tables");
+    }
+
+    @Test
+    void ignoresFlywaySchemaCreationRowAndRefusesUnrecognizedRepeatableMigration(
+            @TempDir Path tempDir) throws Exception {
+        DataSource source = source();
+        applyNewer(source, tempDir, Map.of(COMPATIBLE_V8, V8_SQL));
+        JdbcTemplate jdbc = new JdbcTemplate(source);
+        jdbc.update(
+                "INSERT INTO flyway_schema_history (installed_rank, version, description, type,"
+                        + " script, checksum, installed_by, execution_time, success)"
+                        + " VALUES (0, NULL, '<< Flyway Schema Creation >>', 'SCHEMA', 'PUBLIC',"
+                        + " NULL, 'test', 0, TRUE)");
+
+        startShipped(source);
+        ManagedSchema.initialize(source);
+        ManagedSchema.validate(source);
+
+        jdbc.update(
+                "INSERT INTO flyway_schema_history (installed_rank, version, description, type,"
+                        + " script, checksum, installed_by, execution_time, success)"
+                        + " VALUES (99, NULL, 'compat add extra view', 'SQL',"
+                        + " 'R__compat_add_extra_view.sql', 0, 'test', 0, TRUE)");
+
+        assertThatThrownBy(() -> startShipped(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema validation failed")
+                .rootCause()
+                .hasMessageContaining("unsupported versionless migration");
+        assertThatThrownBy(() -> ManagedSchema.initialize(source))
+                .isInstanceOf(IllegalStateException.class)
+                .rootCause()
+                .hasMessageContaining("unsupported versionless migration");
+        assertThatThrownBy(() -> ManagedSchema.validate(source))
+                .isInstanceOf(IllegalStateException.class)
+                .rootCause()
+                .hasMessageContaining("unsupported versionless migration");
+    }
+
+    @Test
+    void refusesMissingShippedMigrationEvenWhenNewerMigrationIsCompatible(@TempDir Path tempDir)
+            throws Exception {
+        DataSource source = source();
+        applyNewer(source, tempDir.resolve("applied"), Map.of(COMPATIBLE_V8, V8_SQL));
+
+        List<ManagedSchema.MigrationScript> shipped = ManagedSchema.migrations();
+        ManagedSchema.MigrationScript omitted = shipped.get(shipped.size() - 2);
+        Path partialDir = Files.createDirectories(tempDir.resolve("missing-shipped"));
+        for (ManagedSchema.MigrationScript script : shipped) {
+            if (!script.equals(omitted)) {
+                Files.writeString(
+                        partialDir.resolve(script.fileName()),
+                        script.sql(),
+                        StandardCharsets.UTF_8);
+            }
+        }
+        Flyway flyway =
+                Flyway.configure()
+                        .dataSource(source)
+                        .locations("filesystem:" + partialDir.toAbsolutePath())
+                        .load();
+
+        assertThatThrownBy(() -> new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(
+                        "Database schema version "
+                                + omitted.normalizedVersion()
+                                + " is newer than or unsupported");
+    }
+
+    @Test
     void refusesACompatibleNewerCatalogWithoutFlywayHistory() {
         DataSource source = source();
         List<ManagedSchema.MigrationScript> chain = newerChain(Map.of(COMPATIBLE_V8, V8_SQL));
@@ -253,6 +354,20 @@ class ManagedSchemaCompatibleMigrationTest {
         new ManagedSchemaConfiguration()
                 .migrationStrategy(source, chain, ManagedSchema.canonicalTargetTables(chain))
                 .migrate(flyway);
+    }
+
+    static void applyNewerWithFlywayOnly(
+            DataSource source, Path tempDir, Map<String, String> migrations) throws Exception {
+        List<ManagedSchema.MigrationScript> chain = newerChain(migrations);
+        Path dir = Files.createDirectories(tempDir.resolve("newer-migrations"));
+        for (ManagedSchema.MigrationScript script : chain) {
+            Files.writeString(dir.resolve(script.fileName()), script.sql(), StandardCharsets.UTF_8);
+        }
+        Flyway.configure()
+                .dataSource(source)
+                .locations("filesystem:" + dir.toAbsolutePath())
+                .load()
+                .migrate();
     }
 
     static void startShipped(DataSource source) {
@@ -304,6 +419,20 @@ class ManagedSchemaCompatibleMigrationTest {
                 .hasMessage("Managed schema validation failed")
                 .hasRootCauseMessage(refusal);
         assertThatThrownBy(() -> ManagedSchema.initialize(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage(refusal);
+    }
+
+    static void assertDroppedColumnRefused(DataSource source) {
+        String refusal = "Managed schema column is missing: ma_turn.payload_digest";
+        assertThatThrownBy(() -> startShipped(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema validation failed")
+                .hasRootCauseMessage(refusal);
+        assertThatThrownBy(() -> ManagedSchema.initialize(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage(refusal);
+        assertThatThrownBy(() -> ManagedSchema.validate(source))
                 .isInstanceOf(IllegalStateException.class)
                 .hasRootCauseMessage(refusal);
     }

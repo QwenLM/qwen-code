@@ -1657,6 +1657,46 @@ class ManagedAgentPreflightTest {
     }
 
     @Test
+    void failsPreflightWhenUnrecognizedRepeatableMigrationExistsInHistory() throws Exception {
+        JdbcDataSource source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:preflight-repeatable-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        Flyway.configure().dataSource(source)
+                .locations(ManagedSchema.FLYWAY_LOCATION).load().migrate();
+        String latest = ManagedSchema.latestVersion();
+        try (Connection connection = source.getConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO flyway_schema_history (installed_rank, version,"
+                    + " description, type, script, checksum, installed_by, execution_time,"
+                    + " success) VALUES (0, NULL, '<< Flyway Schema Creation >>', 'SCHEMA',"
+                    + " 'PUBLIC', NULL, 'test', 0, TRUE)");
+            assertEquals(ManagedAgentPreflight.Status.PASS,
+                    ManagedAgentPreflight.schemaCheck(connection, latest).status());
+
+            statement.execute("INSERT INTO flyway_schema_history (installed_rank, version,"
+                    + " description, type, script, checksum, installed_by, execution_time,"
+                    + " success) VALUES (998, NULL, 'compat repeatable', 'SQL',"
+                    + " 'R__compat_repeatable.sql', 0, 'test', 0, TRUE)");
+            ManagedAgentPreflight.Check atLatest =
+                    ManagedAgentPreflight.schemaCheck(connection, latest);
+            assertEquals(ManagedAgentPreflight.Status.FAIL, atLatest.status());
+            assertTrue(atLatest.detail().contains("Flyway migration validation failed"),
+                    atLatest.detail());
+
+            statement.execute("ALTER TABLE ma_turn ADD COLUMN turn_note VARCHAR(64) NULL");
+            statement.execute("INSERT INTO flyway_schema_history (installed_rank, version,"
+                    + " description, type, script, checksum, installed_by, execution_time,"
+                    + " success) VALUES (999, '999', 'compat add turn note', 'SQL',"
+                    + " 'V999__compat_add_turn_note.sql', 0, 'test', 0, TRUE)");
+            ManagedAgentPreflight.Check withCompatibleNewer =
+                    ManagedAgentPreflight.schemaCheck(connection, latest);
+            assertEquals(ManagedAgentPreflight.Status.FAIL, withCompatibleNewer.status());
+            assertTrue(withCompatibleNewer.detail().contains("schema=999"),
+                    withCompatibleNewer.detail());
+        }
+    }
+
+    @Test
     void rejectsOpenModeOnANonLoopbackBind() {
         MockEnvironment environment = new MockEnvironment();
         environment.setProperty("server.address", "0.0.0.0");

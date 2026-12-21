@@ -2020,6 +2020,7 @@ public final class ManagedAgentPreflight {
         try (Statement statement = connection.createStatement();
                 ResultSet result = statement.executeQuery(
                         "SELECT version FROM flyway_schema_history "
+                                + "WHERE version IS NOT NULL "
                                 + "ORDER BY installed_rank DESC LIMIT 1")) {
             return result.next() ? result.getString(1) : null;
         } catch (SQLException error) {

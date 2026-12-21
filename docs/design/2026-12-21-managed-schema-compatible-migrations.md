@@ -79,9 +79,11 @@ true only when:
   migration, and
 - every such row succeeded and has a description starting with `compat `.
 
-Any newer row that failed, is a baseline, or lacks the marker — or any
-unparsable version in history — makes it false. Versionless rows and baseline
-rows at or below the distribution's latest version are ignored.
+Any newer row that failed, is a baseline, or lacks the marker — as well as any
+unparsable version or unrecognized versionless row (such as a repeatable
+migration) in history — makes it false. Flyway's own successful `SCHEMA` /
+`TABLE` metadata rows and baseline rows at or below the distribution's latest
+version are ignored.
 
 | Database state seen by a build            | Result                                                            |
 | ----------------------------------------- | ----------------------------------------------------------------- |
@@ -146,8 +148,11 @@ A migration may be marked only when all of these hold:
   before it still refuses any newer database.
 - Existing migration files cannot be renamed, because Flyway validation would
   report a description mismatch on databases that already applied them.
-- The structural part of a wrong marker is caught by the contract test and at
-  startup. The semantic part (older builds ignoring new data) depends on review.
+- Startup validation (and the contract test once marked migrations ship) catches
+  dropped or missing tables/columns, retyped or nullability-changed shipped
+  columns, non-`ma_` tables, and added `NOT NULL` columns without a usable
+  default. Extra `UNIQUE` keys or `CHECK` constraints on existing columns and
+  the semantic part (older builds ignoring new data) depend on review.
 - Running old replicas are still not rechecked. Marked migrations are exactly
   the ones those replicas can keep running against.
 
@@ -163,8 +168,14 @@ A migration may be marked only when all of these hold:
   - a marked `V8` adding a `NOT NULL` column without a default (or with
     `DEFAULT NULL` on H2) is refused, while `DEFAULT 'NULL'` is admitted;
   - a marked `V8` adding a non-`ma_` table is refused;
+  - a marked `V8` that drops a shipped column or table is refused;
   - an unmarked index-only (or `UNIQUE`-index-only) `V8` is refused on the
     embedded `ManagedSchema.initialize` / `validate` paths as well;
+  - Flyway's `SCHEMA` creation row is ignored alongside a compatible `V8`, while
+    an unrecognized versionless/repeatable row is refused across startup,
+    embedded validation, and preflight;
+  - a missing shipped migration (`MISSING_SUCCESS`) is still refused even when
+    a newer migration is marked compatible;
   - the same marked `V8` applied without Flyway history is refused.
 - A contract test applies each shipped marked migration with Flyway and validates
   the previous prefix against it.

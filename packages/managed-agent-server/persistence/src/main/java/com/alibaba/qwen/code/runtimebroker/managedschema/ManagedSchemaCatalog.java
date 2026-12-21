@@ -173,6 +173,9 @@ final class ManagedSchemaCatalog {
         return versions;
     }
 
+    private record HistoryReport(
+            List<String> applied, FutureHistory future, String unsupportedVersionless) {}
+
     static boolean newerMigrationsCompatible(Connection connection, String latestVersion)
             throws SQLException {
         return hasHistory(connection) && inspectFutureHistory(connection, latestVersion).compatible();
@@ -180,50 +183,95 @@ final class ManagedSchemaCatalog {
 
     static FutureHistory inspectFutureHistory(Connection connection, String latestVersion)
             throws SQLException {
+        return readHistory(connection, latestVersion).future();
+    }
+
+    private static HistoryReport readHistory(Connection connection, String latestVersion)
+            throws SQLException {
+        List<String> applied = new ArrayList<>();
         boolean newer = false;
+        String incompatibleMessage = null;
+        String unsupportedVersionless = null;
         try (var statement =
                         connection.prepareStatement(
-                                "SELECT version, description, success FROM flyway_schema_history"
-                                        + " WHERE version IS NOT NULL ORDER BY installed_rank");
+                                "SELECT version, description, type, success"
+                                        + " FROM flyway_schema_history ORDER BY installed_rank");
                 var rows = statement.executeQuery()) {
             while (rows.next()) {
                 String rawVersion = rows.getString(1);
+                String description = rows.getString(2);
+                String type = rows.getString(3);
+                boolean success = rows.getBoolean(4);
+                if (rawVersion == null) {
+                    if (success
+                            && ("SCHEMA".equalsIgnoreCase(type) || "TABLE".equalsIgnoreCase(type))) {
+                        continue;
+                    }
+                    String message =
+                            "Managed schema history contains unsupported versionless migration: "
+                                    + (type == null ? "unknown" : type)
+                                    + (description == null ? "" : " (" + description + ")");
+                    unsupportedVersionless = firstMessage(unsupportedVersionless, message);
+                    incompatibleMessage = firstMessage(incompatibleMessage, message);
+                    continue;
+                }
+                if (!rawVersion.isBlank() && success) {
+                    applied.add(rawVersion.trim());
+                }
                 String normalized;
                 int order;
                 try {
                     normalized = ManagedSchema.normalizeVersion(rawVersion);
                     order = ManagedSchema.compareVersionStrings(normalized, latestVersion);
                 } catch (IllegalArgumentException invalid) {
-                    return FutureHistory.incompatible(
-                            "Managed schema history contains invalid version: " + rawVersion);
+                    incompatibleMessage =
+                            firstMessage(
+                                    incompatibleMessage,
+                                    "Managed schema history contains invalid version: " + rawVersion);
+                    continue;
                 }
                 if (order <= 0) {
                     continue;
                 }
-                String description = rows.getString(2);
-                if (!rows.getBoolean(3)) {
-                    return FutureHistory.incompatible(
-                            "Database schema version "
-                                    + normalized
-                                    + " failed and cannot be served by this distribution"
-                                    + " (latest supported: "
-                                    + latestVersion
-                                    + ")");
+                if (!success) {
+                    incompatibleMessage =
+                            firstMessage(
+                                    incompatibleMessage,
+                                    "Database schema version "
+                                            + normalized
+                                            + " failed and cannot be served by this distribution"
+                                            + " (latest supported: "
+                                            + latestVersion
+                                            + ")");
+                    continue;
                 }
-                if (description == null || !description.startsWith(COMPATIBLE_DESCRIPTION)) {
-                    return FutureHistory.incompatible(
-                            "Database schema version "
-                                    + normalized
-                                    + " is newer than or unsupported by this server distribution"
-                                    + " (latest supported: "
-                                    + latestVersion
-                                    + "); an older distribution starts only when every newer"
-                                    + " migration is marked compatible");
+                if (!"SQL".equalsIgnoreCase(type)
+                        || description == null
+                        || !description.startsWith(COMPATIBLE_DESCRIPTION)) {
+                    incompatibleMessage =
+                            firstMessage(
+                                    incompatibleMessage,
+                                    "Database schema version "
+                                            + normalized
+                                            + " is newer than or unsupported by this server"
+                                            + " distribution (latest supported: "
+                                            + latestVersion
+                                            + "); an older distribution starts only when every"
+                                            + " newer migration is marked compatible");
+                    continue;
                 }
                 newer = true;
             }
         }
-        return newer ? FutureHistory.COMPATIBLE : FutureHistory.NONE;
+        FutureHistory future =
+                incompatibleMessage != null
+                        ? FutureHistory.incompatible(incompatibleMessage)
+                        : (newer ? FutureHistory.COMPATIBLE : FutureHistory.NONE);
+        return new HistoryReport(applied, future, unsupportedVersionless);
+    }
+
+    private static String firstMessage(String existing, String candidate) {
+        return existing != null ? existing : candidate;
     }
 
     static boolean validatePreMigrationCatalog(
@@ -256,44 +304,16 @@ final class ManagedSchemaCatalog {
             throw new SQLException(
                     "Managed schema history has no successfully applied migration version");
         }
-        List<String> applied = new ArrayList<>();
-        boolean hasNewer = false;
-        boolean allNewerCompatible = true;
-        try (var statement =
-                        connection.prepareStatement(
-                                "SELECT version, description, success FROM flyway_schema_history"
-                                        + " WHERE version IS NOT NULL ORDER BY installed_rank");
-                var rows = statement.executeQuery()) {
-            while (rows.next()) {
-                String rawVersion = rows.getString(1);
-                String description = rows.getString(2);
-                boolean success = rows.getBoolean(3);
-                if (rawVersion != null && !rawVersion.isBlank() && success) {
-                    applied.add(rawVersion.trim());
-                }
-                int order;
-                try {
-                    order = ManagedSchema.compareVersionStrings(rawVersion, latestVersion);
-                } catch (IllegalArgumentException invalid) {
-                    allNewerCompatible = false;
-                    continue;
-                }
-                if (order <= 0) {
-                    continue;
-                }
-                if (!success || description == null || !description.startsWith(COMPATIBLE_DESCRIPTION)) {
-                    allNewerCompatible = false;
-                } else {
-                    hasNewer = true;
-                }
-            }
-        }
-        if (applied.isEmpty()) {
+        HistoryReport report = readHistory(connection, latestVersion);
+        if (report.applied().isEmpty()) {
             throw new SQLException(
                     "Managed schema history has no successfully applied migration version");
         }
-        boolean compatibleNewer = hasNewer && allNewerCompatible;
-        for (String rawVersion : applied) {
+        if (report.unsupportedVersionless() != null) {
+            throw new SQLException(report.unsupportedVersionless());
+        }
+        boolean compatibleNewer = report.future().compatible();
+        for (String rawVersion : report.applied()) {
             String normalized;
             try {
                 normalized = ManagedSchema.normalizeVersion(rawVersion);
@@ -322,6 +342,9 @@ final class ManagedSchemaCatalog {
         if (!unexpected.isEmpty() && !compatibleNewer) {
             throw new SQLException(
                     "Managed schema contains unexpected tables before migration: " + unexpected);
+        }
+        if (report.future().incompatible()) {
+            throw new SQLException(report.future().message());
         }
         return compatibleNewer;
     }

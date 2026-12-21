@@ -9,12 +9,16 @@ import java.nio.file.Path;
 import java.util.Map;
 
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.COMPATIBLE_V8;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.DROPPED_COLUMN_SQL;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.DROPPED_COLUMN_V8;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.LITERAL_NULL_DEFAULT_SQL;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.LITERAL_NULL_DEFAULT_V8;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.REQUIRED_COLUMN_SQL;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.REQUIRED_COLUMN_V8;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.V8_SQL;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.applyNewer;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.applyNewerWithFlywayOnly;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.assertDroppedColumnRefused;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.assertLiteralNullDefaultAdmitted;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.assertRequiredColumnRefused;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.assertWritesStillSucceed;
@@ -59,6 +63,19 @@ class ManagedSchemaCompatibleMigrationMySqlIT {
                     Map.of(LITERAL_NULL_DEFAULT_V8, LITERAL_NULL_DEFAULT_SQL));
 
             assertLiteralNullDefaultAdmitted(database.source());
+        }
+    }
+
+    @Test
+    void refusesACompatibleMigrationThatDropsAShippedColumn(@TempDir Path tempDir)
+            throws Exception {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            applyNewerWithFlywayOnly(
+                    database.source(),
+                    tempDir,
+                    Map.of(DROPPED_COLUMN_V8, DROPPED_COLUMN_SQL));
+
+            assertDroppedColumnRefused(database.source());
         }
     }
 }
