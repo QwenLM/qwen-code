@@ -1114,7 +1114,7 @@ describe('registerDaemonLogsRoutes', () => {
       `Authorization: Digest ${'a=b, '.repeat(10_000)}`,
       `Bearer${' '.repeat(50_000)}!`,
       `Cookie: ${'a=1; '.repeat(10_000)}b="quoted \\"val\\""`,
-      `headers="Cookie: ${'\\'.repeat(50_000)}" status=502`,
+      `headers="Cookie: ${'\\'.repeat(50_000)}x" status=502`,
       String.raw`headers="Cookie: sid=fixture" note="host=\"billing.example\"" status=502 header example`,
       `token=${'a'.repeat(50_000)}`,
       `"api_key":${' '.repeat(50_000)}"val"`,

@@ -99,6 +99,12 @@ describe('daemon log redaction escape boundaries', () => {
       String.raw`headers="Cookie: a=\"unclosedFieldCookieSecret\" note=status`,
     );
     expect(unclosedCookieField).not.toContain('unclosedFieldCookieSecret');
+    const multiCookie = redactDaemonLogText(
+      String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
+    );
+    expect(multiCookie).not.toContain('secondCookieSecret');
+    expect(multiCookie).toContain('Cookie: [REDACTED]');
+    expect(multiCookie).toContain('status=502');
     const legacyRawRun3 = redactDaemonLogText(
       String.raw`{\"password\":\"legacyPrefix${rq(3)},\"user\":\"BENIGN\"}`,
     );

@@ -529,19 +529,37 @@ function hasCookieEscapedQuote(
 // field, only that field is inspected and redacted so later note/status fields
 // and the message survive; when the field boundary is unknown, redact through
 // end of line.
+const COOKIE_HEADER_PREFIX_RE = /((?<![A-Za-z0-9])(?:set-)?cookie\s*:\s*)/gi;
+
 function redactEscapedCookieHeaders(line: string): string {
-  const match = /((?<![A-Za-z0-9])(?:set-)?cookie\s*:\s*)/i.exec(line);
-  if (!match || match.index === undefined) return line;
-  const end = match.index + match[0].length;
-  const fieldEnd = findQuotedFieldEnd(line, match.index);
-  if (fieldEnd >= 0) {
-    return hasCookieEscapedQuote(line, end, fieldEnd)
-      ? line.slice(0, end) + '[REDACTED]' + line.slice(fieldEnd)
-      : line;
+  let out = '';
+  let cursor = 0;
+  COOKIE_HEADER_PREFIX_RE.lastIndex = 0;
+  for (
+    let match = COOKIE_HEADER_PREFIX_RE.exec(line);
+    match;
+    match = COOKIE_HEADER_PREFIX_RE.exec(line)
+  ) {
+    if (match.index < cursor) continue;
+    const end = match.index + match[0].length;
+    const fieldEnd = findQuotedFieldEnd(line, match.index);
+    if (fieldEnd >= 0) {
+      if (!hasCookieEscapedQuote(line, end, fieldEnd)) {
+        COOKIE_HEADER_PREFIX_RE.lastIndex = fieldEnd;
+        continue;
+      }
+      out += line.slice(cursor, end) + '[REDACTED]';
+      cursor = fieldEnd;
+      COOKIE_HEADER_PREFIX_RE.lastIndex = cursor;
+      continue;
+    }
+    if (hasCookieEscapedQuote(line, end, line.length)) {
+      out += line.slice(cursor, end) + '[REDACTED]';
+      cursor = line.length;
+    }
+    break;
   }
-  return hasCookieEscapedQuote(line, end, line.length)
-    ? line.slice(0, end) + '[REDACTED]'
-    : line;
+  return out ? out + line.slice(cursor) : line;
 }
 
 function redactSingleLogLine(line: string): string {
