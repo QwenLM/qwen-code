@@ -1220,6 +1220,16 @@ const SETTINGS_SCHEMA = {
           'Show recent model health metrics in the Web Shell model picker.',
         showInDialog: true,
       },
+      showModelChannels: {
+        type: 'boolean',
+        label: 'Show Model Channels',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show channel fingerprints, local aliases, and recent observations in the Web Shell model picker.',
+        showInDialog: true,
+      },
       autoModeAcknowledged: {
         type: 'boolean',
         label: 'Auto Mode Acknowledged',

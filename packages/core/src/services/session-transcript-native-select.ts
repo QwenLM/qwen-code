@@ -291,8 +291,8 @@ let modeHookForTest:
   | ((event: NativeTranscriptSelectModeEvent) => void)
   | undefined;
 const failedBinaryPaths = new Set<string>();
-// `no_binary` is the expected permanent state on targets that ship ripgrep only
-// (darwin-x64/win32-x64) and for a retired helper; `unsupported_subcommand` is the
+// `no_binary` is the expected permanent state on targets outside the native
+// platform matrix and for a retired helper; `unsupported_subcommand` is the
 // one-time retirement event, logged where the helper is retired. Neither is a
 // per-request fault, so they are excluded from the fallback warn to keep it a
 // usable signal.
