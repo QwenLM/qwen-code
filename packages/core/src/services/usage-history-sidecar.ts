@@ -30,6 +30,10 @@ const debugLogger = createDebugLogger('USAGE_HISTORY');
 const realDateNow = Date.now;
 const MAX_CACHED_SIDECAR_DIRS = 8_192;
 const RACY_DIR_MTIME_GUARD_MS = 2_000;
+// For tiny directory slices a per-file sidecar lstat is cheaper than listing
+// the directory, and avoids touching chatsDir for scoped workspace reads that
+// expect direct transcript checks only.
+const MIN_PATHS_FOR_DIRECTORY_SIDECAR_INDEX = 8;
 
 export interface SidecarProbeResult {
   exists: boolean;
@@ -378,8 +382,21 @@ export function createPassSidecarTracker(): PassSidecarTracker {
         else pathsByDir.set(dir, [filePath]);
       }
       if (pathsByDir.size === 0) return;
-      const dirEntries = [...pathsByDir.entries()];
+      const dirEntries: Array<[string, string[]]> = [];
       const pathsToStat: string[] = [];
+      for (const [chatsDir, paths] of pathsByDir) {
+        if (paths.length <= MIN_PATHS_FOR_DIRECTORY_SIDECAR_INDEX) {
+          for (const fp of paths) {
+            if (!path.basename(fp).endsWith('.jsonl')) {
+              byPath.set(fp, ABSENT_SIDECAR_PROBE);
+            } else {
+              pathsToStat.push(fp);
+            }
+          }
+          continue;
+        }
+        dirEntries.push([chatsDir, paths]);
+      }
       let dirCursor = 0;
       const dirWorker = async (): Promise<void> => {
         while (dirCursor < dirEntries.length) {
