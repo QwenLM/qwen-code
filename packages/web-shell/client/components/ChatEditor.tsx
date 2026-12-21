@@ -3144,6 +3144,8 @@ export const ChatEditor = memo(
     // (queue) the dictation, not cancel the turn. The separate stop button
     // below stays reachable during dictation, and desktop keeps Escape.
     const stopAffordance = showCancelButton && !voiceActive;
+    const showMobileStopButton =
+      (isMobile || isSimple) && isRunning && (core.hasContent || voiceActive);
     // Stopping a running agent is unrelated to submit finalization: a voice
     // flush may hold submitPreparing for up to a minute, and the stop buttons
     // must stay usable throughout (mobile/simple have no other composer exit).
@@ -3813,7 +3815,9 @@ export const ChatEditor = memo(
       observeCustomToolbarContent();
       const mutationObserver = new MutationObserver(() => {
         observeCustomToolbarContent();
-        update();
+        // Re-measure after layout without forcing sync reflow per mutation.
+        resizeObserver.unobserve(toolbar);
+        resizeObserver.observe(toolbar);
       });
       for (const root of customToolbarRoots) {
         mutationObserver.observe(root, {
@@ -3831,16 +3835,14 @@ export const ChatEditor = memo(
       ToolbarEnd,
       ToolbarRight,
       ToolbarStart,
-      disabled,
       gitBranch,
       gitChipInToolbar,
       gitModeIntent,
       gitWorktreeRoot,
       gitStatus,
-      isRunning,
-      core.hasContent,
       voiceActive,
       mobileVoiceActive,
+      showMobileStopButton,
       voiceBridge.liveVoiceSupported,
       voiceBridge.liveVoiceActive,
       modelLabelReady,
@@ -4688,24 +4690,22 @@ export const ChatEditor = memo(
                   onInsertVoice={voiceBridge.onInsertVoice}
                 />
               )}
-            {(isMobile || isSimple) &&
-              isRunning &&
-              (core.hasContent || voiceActive) && (
-                <button
-                  type="button"
-                  className={`${styles.sendBtn} ${styles.sendBtnRunning}`}
-                  disabled={cancelPreparing || !onCancel}
-                  data-web-shell-composer-stop
-                  {...touchDownGuard}
-                  aria-label={t('composerMobile.stop')}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onCancel?.();
-                  }}
-                >
-                  <StopIcon />
-                </button>
-              )}
+            {showMobileStopButton && (
+              <button
+                type="button"
+                className={`${styles.sendBtn} ${styles.sendBtnRunning}`}
+                disabled={cancelPreparing || !onCancel}
+                data-web-shell-composer-stop
+                {...touchDownGuard}
+                aria-label={t('composerMobile.stop')}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onCancel?.();
+                }}
+              >
+                <StopIcon />
+              </button>
+            )}
             <button
               className={
                 submitLoading || stopAffordance
