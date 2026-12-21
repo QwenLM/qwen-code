@@ -2017,6 +2017,19 @@ public class SurfaceAdmissionAcceptanceTest {
         if (entry == SurfaceRegistry.INTERNAL_RESOURCE_READ_BATCH) {
             return "{\"workspaceId\":\"ws\",\"resourceIds\":[\"resource-probe\"]}";
         }
+        if (entry == SurfaceRegistry.INTERNAL_TRANSACTION_COMMIT_BATCH) {
+            return "{\"transactions\":[{\"workspaceId\":\"ws\","
+                    + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
+                    + "\"expectedJournalRevision\":0,"
+                    + "\"expectedCommittedSequence\":0,\"transactionId\":"
+                    + "\"tx-probe\",\"operation\":\"probe\",\"commandId\":"
+                    + "\"cmd-probe\",\"contentDigest\":\"" + digest()
+                    + "\",\"firstSequence\":0,\"lastSequence\":0,"
+                    + "\"eventCount\":0,\"eventsDigest\":\"" + digest()
+                    + "\",\"activationEpoch\":0,\"recordCount\":1,"
+                    + "\"recordBytesBase64\":\"eA==\",\"recordDigest\":\""
+                    + digest() + "\"}]}";
+        }
         if (entry == SurfaceRegistry.INTERNAL_WRITER_QUIESCE_OWNERSHIP
                 || entry == SurfaceRegistry.INTERNAL_WRITER_RELEASE_OWNERSHIP) {
             String scope = "\"workspaceId\":\"ws\",\"writerId\":\"boot-probe\",\"writerGeneration\":1,"
