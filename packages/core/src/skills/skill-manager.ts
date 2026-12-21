@@ -50,6 +50,12 @@ import { expandHomeDir } from '../utils/paths.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
 import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
 import {
+  BUNDLED_SKILLS_MANIFEST_FILENAME,
+  ensureSkillBodyLoaded,
+  materializeBundledSkillFromManifest,
+  parseBundledSkillsManifest,
+} from './bundled-skills-manifest.js';
+import {
   QWEN_DIR,
   SKILL_PROVIDER_CONFIG_DIRS,
   Storage,
@@ -1286,6 +1292,16 @@ export class SkillManager {
     observe?: (file: string) => Promise<void>,
   ): Promise<SkillConfig[]> {
     debugLogger.debug(`Loading skills from directory: ${baseDir}`);
+    if (level === 'bundled') {
+      const manifestSkills = await this.tryLoadBundledSkillsFromManifest(
+        baseDir,
+        onDiscoveryError,
+        observe,
+      );
+      if (manifestSkills !== null) {
+        return manifestSkills;
+      }
+    }
     try {
       const entries = await fs.readdir(baseDir, { withFileTypes: true });
       debugLogger.debug(`Found ${entries.length} entries in ${baseDir}`);
@@ -1399,6 +1415,53 @@ export class SkillManager {
     }
   }
 
+  private async tryLoadBundledSkillsFromManifest(
+    baseDir: string,
+    onDiscoveryError?: (error?: unknown) => void,
+    observe?: (file: string) => Promise<void>,
+  ): Promise<SkillConfig[] | null> {
+    const manifestPath = path.join(baseDir, BUNDLED_SKILLS_MANIFEST_FILENAME);
+    let raw: string;
+    try {
+      raw = await fs.readFile(manifestPath, 'utf8');
+    } catch {
+      return null;
+    }
+
+    const manifest = parseBundledSkillsManifest(raw);
+    if (!manifest) {
+      debugLogger.warn(
+        `Invalid or incompatible bundled skills manifest at ${manifestPath}; falling back to directory scan`,
+      );
+      return null;
+    }
+
+    await observe?.(manifestPath);
+
+    for (const err of manifest.parseErrors) {
+      const absFilePath = path.join(
+        baseDir,
+        ...err.relativeFilePath.split('/'),
+      );
+      const skillError = new SkillError(err.message, err.code);
+      this.parseErrors.set(absFilePath, skillError);
+      onDiscoveryError?.(skillError);
+    }
+
+    const skills = manifest.skills.map((entry) => {
+      if (entry.warnings?.length) {
+        debugLogger.warn(
+          `Bundled skill "${entry.name}" warnings: ${entry.warnings.join(', ')}`,
+        );
+      }
+      return materializeBundledSkillFromManifest(entry, baseDir);
+    });
+    debugLogger.debug(
+      `Loaded ${skills.length} bundled skills from manifest: ${manifestPath}`,
+    );
+    return skills;
+  }
+
   /**
    * Finds a skill by name at a specific level.
    *
@@ -1415,15 +1478,35 @@ export class SkillManager {
     const levelSkills = this.skillsCache?.get(level) || [];
 
     // Find the skill with matching name
-    return (
+    const skill =
       levelSkills.find(
-        (skill) =>
-          skill.name === name &&
+        (candidate) =>
+          candidate.name === name &&
           (level !== 'bundled' ||
             name !== 'generated-ui' ||
-            this.config.isSkillEnabled(skill)),
-      ) || null
-    );
+            this.config.isSkillEnabled(candidate)),
+      ) || null;
+
+    if (!skill) {
+      return null;
+    }
+
+    try {
+      return await ensureSkillBodyLoaded(skill);
+    } catch (error) {
+      const skillError =
+        error instanceof SkillError
+          ? error
+          : new SkillError(
+              `Failed to load skill file: ${error instanceof Error ? error.message : 'Unknown error'}`,
+              SkillErrorCode.FILE_ERROR,
+            );
+      this.parseErrors.set(skill.filePath, skillError);
+      debugLogger.error(
+        `Failed to load body for skill ${skill.name} at ${skill.filePath}: ${skillError.message}`,
+      );
+      return null;
+    }
   }
 
   /**
