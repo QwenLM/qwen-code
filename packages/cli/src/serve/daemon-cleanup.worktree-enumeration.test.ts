@@ -42,11 +42,6 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
     worktreesDir = path.join(workspace, '.qwen', 'worktrees');
     fs.mkdirSync(worktreesDir, { recursive: true });
     vi.stubEnv('QWEN_HOME', qwenHome);
-    vi.stubEnv(
-      'QWEN_CODE_MANAGED_NPM_ROOT',
-      path.join(qwenHome, 'updates/npm'),
-    );
-    vi.stubEnv('QWEN_CODE_MANAGED_NPM_PIN', '');
     Storage.setRuntimeBaseDir(qwenHome);
   });
 
@@ -316,11 +311,6 @@ describe('daemon cleanup agent-worktrees repository anchor', () => {
       cwd: repo,
     });
     vi.stubEnv('QWEN_HOME', qwenHome);
-    vi.stubEnv(
-      'QWEN_CODE_MANAGED_NPM_ROOT',
-      path.join(qwenHome, 'updates/npm'),
-    );
-    vi.stubEnv('QWEN_CODE_MANAGED_NPM_PIN', '');
     Storage.setRuntimeBaseDir(qwenHome);
   });
 
