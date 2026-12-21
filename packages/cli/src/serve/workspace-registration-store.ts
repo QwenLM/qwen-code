@@ -637,6 +637,7 @@ export class WorkspaceRegistrationStore {
     workspace: string,
     displayName?: string,
     maxRegisteredWorkspaces = MAX_REGISTERED_WORKSPACES,
+    assertCanCommit?: () => void,
   ): Promise<boolean> {
     const maxSecondaries =
       resolveMaxRegisteredWorkspaces(maxRegisteredWorkspaces, {}) - 1;
@@ -653,28 +654,32 @@ export class WorkspaceRegistrationStore {
         'Primary workspace cannot be stored as a secondary registration',
       );
     }
-    return this.update((snapshot) => {
-      const normalizedWorkspace = normalizedScopePath(workspace);
-      if (
-        snapshot.workspaces.some(
-          (stored) => normalizedScopePath(stored) === normalizedWorkspace,
-        )
-      ) {
-        return false;
-      }
-      if (snapshot.workspaces.length >= maxSecondaries) {
-        throw new WorkspaceRegistrationStoreLimitError(
-          `Workspace registration store limit of ${maxSecondaries} reached`,
-        );
-      }
-      snapshot.workspaces.push(workspace);
-      if (normalizedDisplayName !== undefined) {
-        snapshot.displayNames ??= {};
-        snapshot.displayNames[workspaceRegistrationId(workspace)] =
-          normalizedDisplayName;
-      }
-      return true;
-    });
+    return this.update(
+      (snapshot) => {
+        const normalizedWorkspace = normalizedScopePath(workspace);
+        if (
+          snapshot.workspaces.some(
+            (stored) => normalizedScopePath(stored) === normalizedWorkspace,
+          )
+        ) {
+          return false;
+        }
+        if (snapshot.workspaces.length >= maxSecondaries) {
+          throw new WorkspaceRegistrationStoreLimitError(
+            `Workspace registration store limit of ${maxSecondaries} reached`,
+          );
+        }
+        snapshot.workspaces.push(workspace);
+        if (normalizedDisplayName !== undefined) {
+          snapshot.displayNames ??= {};
+          snapshot.displayNames[workspaceRegistrationId(workspace)] =
+            normalizedDisplayName;
+        }
+        return true;
+      },
+      false,
+      assertCanCommit,
+    );
   }
 
   async removeById(id: string): Promise<boolean> {
@@ -764,6 +769,7 @@ export class WorkspaceRegistrationStore {
   async setDisplayNameByIds(
     ids: readonly string[],
     displayName?: string,
+    assertCanCommit?: () => void,
   ): Promise<number> {
     const normalizedDisplayName =
       displayName === undefined
@@ -772,44 +778,55 @@ export class WorkspaceRegistrationStore {
     const requested = new Set(ids);
     if (requested.size === 0) return 0;
     let matched = 0;
-    await this.update((snapshot) => {
-      let changed = false;
-      for (const workspace of snapshot.workspaces) {
-        const registrationId = workspaceRegistrationId(workspace);
-        if (!requested.has(registrationId)) continue;
-        matched++;
-        changed =
-          setSnapshotDisplayName(
-            snapshot,
-            registrationId,
-            normalizedDisplayName,
-          ) || changed;
-      }
-      return changed;
-    });
+    await this.update(
+      (snapshot) => {
+        let changed = false;
+        for (const workspace of snapshot.workspaces) {
+          const registrationId = workspaceRegistrationId(workspace);
+          if (!requested.has(registrationId)) continue;
+          matched++;
+          changed =
+            setSnapshotDisplayName(
+              snapshot,
+              registrationId,
+              normalizedDisplayName,
+            ) || changed;
+        }
+        return changed;
+      },
+      false,
+      assertCanCommit,
+    );
     return matched;
   }
 
-  async removeByIds(ids: readonly string[]): Promise<number> {
+  async removeByIds(
+    ids: readonly string[],
+    assertCanCommit?: () => void,
+  ): Promise<number> {
     const requested = new Set(ids);
     if (requested.size === 0) return 0;
     let removed = 0;
-    await this.update((snapshot) => {
-      const removedIds = new Set<string>();
-      const retained = snapshot.workspaces.filter((workspace) => {
-        const registrationId = workspaceRegistrationId(workspace);
-        if (!requested.has(registrationId)) return true;
-        removed++;
-        removedIds.add(registrationId);
-        return false;
-      });
-      if (removed === 0) return false;
-      snapshot.workspaces.splice(0, snapshot.workspaces.length, ...retained);
-      for (const registrationId of removedIds) {
-        setSnapshotDisplayName(snapshot, registrationId, undefined);
-      }
-      return true;
-    });
+    await this.update(
+      (snapshot) => {
+        const removedIds = new Set<string>();
+        const retained = snapshot.workspaces.filter((workspace) => {
+          const registrationId = workspaceRegistrationId(workspace);
+          if (!requested.has(registrationId)) return true;
+          removed++;
+          removedIds.add(registrationId);
+          return false;
+        });
+        if (removed === 0) return false;
+        snapshot.workspaces.splice(0, snapshot.workspaces.length, ...retained);
+        for (const registrationId of removedIds) {
+          setSnapshotDisplayName(snapshot, registrationId, undefined);
+        }
+        return true;
+      },
+      false,
+      assertCanCommit,
+    );
     return removed;
   }
 
@@ -829,6 +846,7 @@ export class WorkspaceRegistrationStore {
       context: { freshStore: boolean; initializeConsumerHistory: boolean },
     ) => boolean,
     retireConsumerHistoryPending = false,
+    assertCanCommit?: () => void,
   ): Promise<boolean> {
     const { atomicWriteFile } = await import(
       '@qwen-code/qwen-code-core/atomicFileWrite'
@@ -862,6 +880,7 @@ export class WorkspaceRegistrationStore {
               (!freshStore && snapshot.snapshotConsumerHistory === undefined),
           ));
         lock.assertOwned();
+        assertCanCommit?.();
         changed = mutate(snapshot, { freshStore, initializeConsumerHistory });
         if (changed) {
           const serialized = `${JSON.stringify(snapshot, null, 2)}\n`;
@@ -875,6 +894,12 @@ export class WorkspaceRegistrationStore {
             mode: 0o600,
             forceMode: true,
             noFollow: true,
+            ...(assertCanCommit && {
+              assertCanCommit: () => {
+                lock.assertOwned();
+                assertCanCommit();
+              },
+            }),
           });
           committed = true;
           if (initializeConsumerHistory) {

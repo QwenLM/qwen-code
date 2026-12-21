@@ -30,6 +30,7 @@ import {
 } from '../permission/externalToolGuard.js';
 import {
   MOD_ROWS_CLIENT_CAPABILITY,
+  PROJECT_MANAGEMENT_META_KEY,
   WEB_SHELL_MOD_ROW_SITES,
 } from '../status.js';
 import {
@@ -54,6 +55,7 @@ export function createChannelInitializeRequest(
   privateParentCapability: string,
   delegateReadTextFileToClient: boolean,
   sameHostStaging?: SameHostStagingCapability,
+  projectManagement = false,
 ): InitializeRequest {
   return {
     protocolVersion: PROTOCOL_VERSION,
@@ -76,6 +78,7 @@ export function createChannelInitializeRequest(
     clientCapabilities: {
       _meta: {
         'qwen.goalProposals': true,
+        ...(projectManagement ? { [PROJECT_MANAGEMENT_META_KEY]: true } : {}),
         'qwen.asyncUserQuestions': true,
         'qwen.mcpAppHost': true,
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,

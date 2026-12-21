@@ -11,6 +11,16 @@ import { homedir } from 'node:os';
 import { dirname, basename, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { MAX_WORKSPACE_PATH_LENGTH } from '@qwen-code/acp-bridge/workspacePaths';
+import {
+  extractGitCredentials,
+  type GitCloneCredentials,
+} from '../runtime/git-url-credentials.js';
+
+export {
+  extractGitCredentials,
+  hasGitUrlCredentials,
+  type GitCloneCredentials,
+} from '../runtime/git-url-credentials.js';
 
 const MAX_CLONE_URL_LENGTH = 2048;
 const MAX_MESSAGE_LENGTH = 240;
@@ -87,6 +97,8 @@ export interface GitCloneRequest {
   reserveTarget?: (canonicalTarget: string) => void;
   /** Releases the reservation after the job and its cleanup settle. */
   releaseTarget?: (canonicalTarget: string) => void;
+  /** Rechecks the caller and destination immediately before claiming the path. */
+  assertCanClaim?: () => void;
 }
 
 export interface TargetRejection {
@@ -104,11 +116,6 @@ export class GitCloneRequestError extends Error {
     super(message);
     this.name = 'GitCloneRequestError';
   }
-}
-
-export interface GitCloneCredentials {
-  username: string;
-  password: string;
 }
 
 export interface GitCloneProcess {
@@ -129,6 +136,10 @@ export interface GitCloneProcess {
 export interface WorkspaceGitCloner {
   start(request: GitCloneRequest): Promise<{ jobId: string }>;
   get(jobId: string): GitCloneJobSnapshot | undefined;
+  wait(
+    jobId: string,
+    signal?: AbortSignal,
+  ): Promise<GitCloneJobSnapshot | undefined>;
   cancel(jobId: string): Promise<GitCloneJobSnapshot | undefined>;
   sealAndWait(): Promise<void>;
 }
@@ -253,39 +264,6 @@ function parsePercent(line: string): number | undefined {
   if (!last) return undefined;
   const value = Number(last[1]);
   return Number.isFinite(value) && value <= 100 ? value : undefined;
-}
-
-/** Removes credential userinfo before the URL becomes a git argv entry. */
-export function extractGitCredentials(raw: string): {
-  url: string;
-  credentials?: GitCloneCredentials;
-} {
-  // A hand-pasted userinfo often keeps a literal `%` that is not an escape;
-  // git decodes such values literally, so a decode failure must not fall
-  // through to returning the credential-bearing URL.
-  const safeDecode = (value: string): string => {
-    try {
-      return decodeURIComponent(value);
-    } catch {
-      return value;
-    }
-  };
-  try {
-    const parsed = new URL(raw);
-    const isHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:';
-    if (!parsed.password && !(isHttp && parsed.username)) {
-      return { url: raw };
-    }
-    const credentials = {
-      username: safeDecode(parsed.username),
-      password: safeDecode(parsed.password),
-    };
-    parsed.username = '';
-    parsed.password = '';
-    return { url: parsed.toString(), credentials };
-  } catch {
-    return { url: raw };
-  }
 }
 
 function killProcessTree(pid: number | undefined): void {
@@ -491,6 +469,7 @@ export async function claimCloneTarget(
   reserveTarget?: (canonicalTarget: string) => void,
   releaseTarget?: (canonicalTarget: string) => void,
   resolveTarget: (target: string) => Promise<string> = realpath,
+  assertCanClaim?: () => void,
 ): Promise<string> {
   const parent = dirname(absoluteTarget);
   let parentStats;
@@ -544,6 +523,7 @@ export async function claimCloneTarget(
         );
       }
     }
+    assertCanClaim?.();
     try {
       await mkdir(target);
     } catch (error) {
@@ -649,6 +629,7 @@ export function createWorkspaceGitCloner(
       request.reserveTarget,
       request.releaseTarget,
       resolveClaimedTarget,
+      request.assertCanClaim,
     );
     if (sealed) {
       await rm(claimed, { recursive: true, force: true }).catch(
@@ -732,6 +713,7 @@ export function createWorkspaceGitCloner(
         // Resolve the result before publishing the terminal state: a reader
         // must never observe `succeeded` without the `cwd` it registers.
         const cwd = await resolveCwd(claimed).catch(() => claimed);
+        if (controller.signal.aborted) throw abortError();
         job.snapshot.cwd = cwd;
         job.snapshot.percent = 100;
         job.snapshot.status = 'succeeded';
@@ -771,6 +753,19 @@ export function createWorkspaceGitCloner(
     get(jobId) {
       prune();
       return jobs.get(jobId)?.snapshot;
+    },
+    async wait(jobId, signal) {
+      const job = jobs.get(jobId);
+      if (!job) return undefined;
+      const abort = () => job.controller.abort();
+      if (signal?.aborted) abort();
+      signal?.addEventListener('abort', abort, { once: true });
+      try {
+        await job.settled;
+        return job.snapshot;
+      } finally {
+        signal?.removeEventListener('abort', abort);
+      }
     },
     async cancel(jobId) {
       prune();

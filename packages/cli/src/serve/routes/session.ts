@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { listenerIdentityOf } from '../local-control/listener-identity.js';
+import { isLoopbackAddress } from '../loopback-binds.js';
 import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import {
   getServeSandboxSessionRequestError,
@@ -7313,6 +7315,12 @@ export function registerSessionRoutes(
                   idempotencyKey,
                   requestDeadlineMs,
                   clientId,
+                  ...(listenerIdentityOf(req).kind === 'primary' &&
+                  isLoopbackAddress(
+                    req.socket.remoteAddress?.replace(/^::ffff:/, '') ?? '',
+                  )
+                    ? { localProjectOperator: true as const }
+                    : {}),
                   delivery,
                   signal: abort.signal,
                   onPromptId: (promptId) =>

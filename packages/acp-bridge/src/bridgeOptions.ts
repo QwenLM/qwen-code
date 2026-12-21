@@ -266,6 +266,37 @@ export interface BridgeTelemetry {
  * tuning knobs with sensible defaults; `boundWorkspace` is the only
  * strictly-required field. See per-field JSDoc for caller contract.
  */
+export type ProjectOperation =
+  | { action: 'list' }
+  | {
+      action: 'create';
+      kind: 'empty' | 'existing' | 'git';
+      path: string;
+      name?: string;
+      url?: string;
+    }
+  | { action: 'rename'; id: string; name: string }
+  | { action: 'remove'; id: string };
+
+export interface ProjectInfo {
+  id: string;
+  path: string;
+  name: string;
+  trusted: boolean;
+  removable: boolean;
+}
+
+export interface ProjectOperationResult {
+  projects?: ProjectInfo[];
+  project?: ProjectInfo;
+  changed?: boolean;
+  persisted?: boolean;
+  jobId?: string;
+  path?: string;
+  code?: string;
+  message?: string;
+}
+
 export interface BridgeOptions {
   /** Captured owner runtime for saved webpage bytes and references. */
   artifactSnapshotRuntimeBaseDir?: string;
@@ -821,6 +852,15 @@ export interface BridgeOptions {
   >;
   /** Resolve the destination shown in the caller's one-time approval. */
   onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler;
+  projectManagement?: {
+    available: () => boolean;
+    bindRemovalTarget: (id: string) => (() => boolean) | undefined;
+    execute: (
+      operation: ProjectOperation,
+      assertCurrent: () => void,
+      signal: AbortSignal,
+    ) => Promise<ProjectOperationResult>;
+  };
   /** Handles a trusted `cron_create` request to bind a durable task to the
    * caller's currently executing daemon session. */
   onCreateCurrentSessionScheduledTask?: CurrentSessionScheduledTaskCreateHandler;

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { WorkspaceManagementHandle } from './routes/workspace-management.js';
 import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
   readOperatorSandboxSettings,
@@ -6358,6 +6359,60 @@ async function runQwenServeImpl(
         );
       };
     };
+    const bindProjectManagement = (receiver: {
+      current?: WorkspaceRuntime;
+    }): BridgeOptions['projectManagement'] => {
+      if (
+        !isLoopbackBind(opts.hostname) ||
+        opts.profile === 'hosted-harness' ||
+        pinnedExecutionSandbox ||
+        opts.experimentalPairedEngines
+      )
+        return;
+      const getManagement = () =>
+        (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
+          'workspaceManagementHandle'
+        ] as WorkspaceManagementHandle | undefined;
+      const available = () => {
+        const runtime = receiver.current;
+        if (
+          !runtime?.trusted ||
+          runtime.generationGuard?.closed ||
+          runtime.routeFileSystemFactory.sshWorkspace ||
+          !getManagement()
+        )
+          return false;
+        const entry =
+          workspaceRegistryForPersistence.current?.getManagedEntryByWorkspaceCwd(
+            runtime.workspaceCwd,
+          );
+        return entry?.state === 'active' && entry.current?.runtime === runtime;
+      };
+      return {
+        available,
+        bindRemovalTarget(id) {
+          const registry = workspaceRegistryForPersistence.current;
+          const target = registry?.getByWorkspaceId(id);
+          if (
+            !target?.removable ||
+            target.primary ||
+            target === receiver.current
+          )
+            return;
+          const name = target.displayName;
+          return () =>
+            registry?.getManagedByWorkspaceId(id) === target &&
+            target.displayName === name;
+        },
+        async execute(operation, assertCurrent, signal) {
+          assertCurrent();
+          const management = getManagement();
+          if (!management)
+            throw new Error('Project management is unavailable.');
+          return management.projectOperation(operation, assertCurrent, signal);
+        },
+      };
+    };
     const createCurrentSessionScheduledTaskHandler =
       (
         workspaceCwd: string,
@@ -6498,6 +6553,7 @@ async function runQwenServeImpl(
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
         onSessionReference: bindSessionReference(primaryRef),
+        projectManagement: bindProjectManagement(primaryRef),
         onUpdateAutofixWatch: watch.bind(
           () => bridgeRef,
           primaryGenerationGuard,
@@ -7154,6 +7210,7 @@ async function runQwenServeImpl(
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
         onSessionReference: bindSessionReference(secondaryRef),
+        projectManagement: bindProjectManagement(secondaryRef),
         onUpdateAutofixWatch: watch.bind(
           () => secondaryBridgeRef,
           secondaryGenerationGuard,
@@ -7939,6 +7996,7 @@ async function runQwenServeImpl(
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
           onSessionReference: bindSessionReference(wsRef),
+          projectManagement: bindProjectManagement(wsRef),
           onUpdateAutofixWatch: watch.bind(() => wsBridgeRef, generationGuard),
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(

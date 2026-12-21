@@ -1732,6 +1732,7 @@ export interface BridgeClientRequestContext {
    * launch that names its sending session.
    */
   userPrompt?: true;
+  localProjectOperator?: true;
   /** The session that sent this prompt from another session. */
   promptSource?: { sessionId: string; workspaceCwd: string };
   /**

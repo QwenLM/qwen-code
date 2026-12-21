@@ -4,6 +4,12 @@
 
 How a [daemon](./qwen-serve.md) hosts several sessions and workspaces, how clients load and resume persisted sessions, what survives a crash or restart, and how to sign in to a model provider on a remote daemon.
 
+## Manage projects from chat
+
+In Qwen Code Desktop or Web Shell connected to a local loopback daemon, ask a project or **No workspace** chat to list the sidebar projects, register an existing folder, create an empty project, clone a Git repository into a new project, or rename a project. Provide the absolute local folder path for creation and the repository URL for cloning. The sidebar updates while the current chat stays open. A newly registered folder follows the normal trust flow before it can run work.
+
+To remove a project, ask the chat and approve that specific removal. The sidebar entry is removed and its files stay on disk. Busy and pinned projects must be handled separately. Plan mode allows listing only. If creation was interrupted, check the sidebar and destination path before asking to create again.
+
 ## Sub-session depth
 
 By default only a top-level session can call `create_sub_session`. To let a child create a grandchild in the same project workspace, set `"serve": { "maxSubSessionDepth": 2 }` in `~/.qwen/settings.json` and restart `qwen serve`. The root is level 0. Values must be integers from 1 to 100. Project settings cannot change this limit. If the daemon cannot verify the parent chain locally, it refuses further delegation. The existing concurrency limits still apply. Live and standalone conversations remain limited to one level.

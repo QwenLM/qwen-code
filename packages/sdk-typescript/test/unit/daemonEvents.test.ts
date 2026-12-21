@@ -20,6 +20,7 @@ import {
   reduceDaemonAuthEvents,
   reduceDaemonSessionEvent,
   reduceDaemonSessionEvents,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
 } from '../../src/daemon/events.js';
 import type {
   DaemonGithubSetupCompletedData,
@@ -82,6 +83,25 @@ describe('MID_TURN_MESSAGE_INJECTED_EVENT (shared wire constant)', () => {
 });
 
 describe('daemon event schema', () => {
+  it('requires the originator, prompt, session and cursor for workspace registration changes', () => {
+    const event: DaemonEvent = {
+      v: 1,
+      id: 1,
+      type: WORKSPACE_REGISTRATION_CHANGED_EVENT,
+      promptId: 'prompt-1',
+      originatorClientId: 'client-1',
+      data: { sessionId: 'session-1' },
+    };
+
+    expect(asKnownDaemonEvent(event)).toBe(event);
+    expect(
+      asKnownDaemonEvent({ ...event, originatorClientId: '' }),
+    ).toBeUndefined();
+    expect(asKnownDaemonEvent({ ...event, promptId: '' })).toBeUndefined();
+    expect(asKnownDaemonEvent({ ...event, data: {} })).toBeUndefined();
+    expect(asKnownDaemonEvent({ ...event, id: undefined })).toBeUndefined();
+  });
+
   it('recognizes sanitized channel delivery result events', () => {
     const delivered = {
       id: 1,
