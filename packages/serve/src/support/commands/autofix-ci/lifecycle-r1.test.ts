@@ -730,6 +730,13 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       base: "test('root', () => {});\n",
       candidate: "test.skip('root', () => {});\n",
     },
+    {
+      name: 'a skip key added over an unchanged truthy value',
+      n: 111,
+      file: 'keyline.test.js',
+      base: "test(\n 'a',\n {\n  foo:\n   true,\n },\n () => {},\n);\n",
+      candidate: "test(\n 'a',\n {\n  skip:\n   true,\n },\n () => {},\n);\n",
+    },
   ])('rejects $name through publish', async ({ n, file, base, candidate }) => {
     writeFileSync(join(repo.cloneDir, file), base);
     gitIn(repo.cloneDir, 'add', file);

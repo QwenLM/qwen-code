@@ -17,14 +17,11 @@ describe('bundled autofix-ci skill', () => {
     const content = readFileSync(SKILL_PATH, 'utf8');
     const config = parseSkillContent(content, SKILL_PATH);
     expect(config.name).toBe('autofix-ci');
-    // Must be model-invocable so cron ticks (plain prompts) can load the
-    // skill body; SkillManager gates listing on session activation.
+    // Model-invocable for cron ticks; SkillManager gates listing on activation.
     expect(config.disableModelInvocation).toBeFalsy();
     expect(config.description.length).toBeGreaterThan(20);
     expect(config.description.length).toBeLessThanOrEqual(160);
-    // Only read-only helpers are pre-granted; mutating helpers and cron_create
-    // stay governed by normal approval / gate confirmation (pre-granting bare
-    // cron_create would cause assertGateApproved to reject gated --watch tasks).
+    // Pre-grant only read-only helpers; mutating helpers and cron_create stay approval-gated.
     expect(config.allowedTools).toContain('autofix_ci(command:status)');
     expect(config.allowedTools).toContain('autofix_ci(command:ci-log)');
     expect(config.allowedTools).toContain('cron_list');
@@ -43,8 +40,7 @@ describe('bundled autofix-ci skill', () => {
     expect(config.body).toContain('Fail-before reproduction is mandatory');
     expect(config.body).toContain('Draft PR');
     expect(config.body).toContain('command:"status", branch: <name>');
-    // Every cleanup call must forward the selected/prepared branch so cleanup
-    // never falls back to the configured default branch's worktree.
+    // Cleanup must forward the selected/prepared branch, never the default worktree.
     const cleanupCalls = [
       ...content.matchAll(/autofix_ci\(command:"cleanup"([^)]*)\)/g),
     ];
@@ -63,7 +59,6 @@ describe('bundled autofix-ci skill', () => {
     expect(config.body).toContain(
       '/autofix-ci tick --branch <resolved-branch>',
     );
-    // Must remain repository-agnostic.
     expect(content).not.toMatch(/QwenLM\/qwen-code/i);
   });
 });

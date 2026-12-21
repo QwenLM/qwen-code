@@ -1475,6 +1475,7 @@ interface TestCallOptionTracker {
   inOptionsObject: boolean;
   isEachDataTable: boolean;
   optionText: string;
+  optionAddedByChar: boolean[];
 }
 
 const JS_SKIP_OPTION_RE =
@@ -1495,6 +1496,7 @@ function scanJsTestCallsOnLine(
     awaitingEachTemplateClose: boolean;
   },
   sanitized: string,
+  lineIsAdded?: boolean,
 ): boolean {
   let foundSkip = false;
   let i = 0;
@@ -1506,6 +1508,7 @@ function scanJsTestCallsOnLine(
       inOptionsObject: false,
       isEachDataTable,
       optionText: '',
+      optionAddedByChar: [],
     });
   };
   while (i < sanitized.length) {
@@ -1591,6 +1594,7 @@ function scanJsTestCallsOnLine(
         top.inOptionsObject = top.atArgStart;
         top.atArgStart = false;
         top.optionText = '';
+        top.optionAddedByChar.length = 0;
         i++;
         continue;
       }
@@ -1634,6 +1638,7 @@ function scanJsTestCallsOnLine(
       if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
         top.inOptionsObject = false;
         top.optionText = '';
+        top.optionAddedByChar.length = 0;
       }
       if (top.braceDepth > 0) top.braceDepth--;
       i++;
@@ -1642,8 +1647,23 @@ function scanJsTestCallsOnLine(
     if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
       const wasMatching = JS_SKIP_OPTION_RE.test(top.optionText);
       top.optionText += ch;
-      if (!wasMatching && JS_SKIP_OPTION_RE.test(top.optionText)) {
-        foundSkip = true;
+      top.optionAddedByChar.push(lineIsAdded === true);
+      if (!wasMatching) {
+        const match = JS_SKIP_OPTION_RE.exec(top.optionText);
+        if (match) {
+          if (lineIsAdded === undefined) {
+            foundSkip = true;
+          } else {
+            const end = match.index + match[0].length;
+            let start = match.index;
+            while (start < end && /[,\s]/.test(top.optionText[start]!)) {
+              start++;
+            }
+            if (top.optionAddedByChar.slice(start, end).some(Boolean)) {
+              foundSkip = true;
+            }
+          }
+        }
       }
     }
     i++;
@@ -1674,7 +1694,14 @@ function detectJsTestSkipsInSource(
   let templateBraceDepths: number[] = [];
   let inBlockComment = false;
   const lines = source.split('\n');
-  for (let idx = 0; idx < lines.length && idx + 1 <= maxAdded; idx++) {
+  for (
+    let idx = 0;
+    idx < lines.length &&
+    (idx + 1 <= maxAdded ||
+      jsCallState.callStack.length > 0 ||
+      pendingTestRoot);
+    idx++
+  ) {
     const lineNo = idx + 1;
     const isAdded = addedLineNumbers.has(lineNo);
     const sanitizedState = stripCommentsAndMaskStrings(lines[idx]!, {
@@ -1706,7 +1733,7 @@ function detectJsTestSkipsInSource(
       /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/.test(
         sanitized,
       );
-    if (scanJsTestCallsOnLine(jsCallState, sanitized) && isAdded) {
+    if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
     }
     if (isAdded) {
@@ -1881,7 +1908,7 @@ export function detectAddedTestSkips(
         /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/.test(
           sanitized,
         );
-      if (scanJsTestCallsOnLine(jsCallState, sanitized) && isAdded) {
+      if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
       }
     }

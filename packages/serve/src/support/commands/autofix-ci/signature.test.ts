@@ -298,6 +298,7 @@ describe('autofix-ci signature & guardrails', () => {
       'diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1,4 +1,5 @@\n it(\n   "works",\n+  { skip: true },\n   () => {',
       '--- a/foo.test.ts\n+++ b/foo.test.ts\n+it("w", { \'skip\': true }, () => {})',
       '--- a/foo.test.ts\n+++ b/foo.test.ts\n+it("w", { [\'skip\']: true }, () => {})',
+      "--- a/foo.test.ts\n+++ b/foo.test.ts\n@@ -1,5 +1,6 @@\n test(\n   'adds',\n   {\n+    skip:\n       true,\n   },",
     ]) {
       expect(detectAddedTestSkips(diff)).toEqual(['js_ts_test_skip']);
     }
@@ -308,6 +309,9 @@ describe('autofix-ci signature & guardrails', () => {
       `  retry: 1,|it("works", {\n  skip: true,\n  retry: 1,\n}, () => {});\n|3|`,
       `      true,|test(\n  'adds',\n  {\n    skip:\n      true,\n  },\n  () => {},\n);\n|5|js_ts_test_skip`,
       `  { skip: 'flaky on macOS' },|test(\n  'adds',\n  { skip: 'flaky on macOS' },\n  () => {},\n);\n|3|js_ts_test_skip`,
+      `    skip:,|test(\n  'adds',\n  {\n    skip:\n      true,\n  },\n  () => {},\n);\n|4|js_ts_test_skip`,
+      `    ['skip']:|test(\n  'adds',\n  {\n    ['skip']:\n      true,\n  },\n  () => {},\n);\n|4|js_ts_test_skip`,
+      `    skip:|test(\n  'adds',\n  {\n    skip:\n      'flaky',\n  },\n  () => {},\n);\n|4|js_ts_test_skip`,
     ];
     for (const row of sourceCases) {
       const [line, source, lineNo, expected] = row.split('|');
