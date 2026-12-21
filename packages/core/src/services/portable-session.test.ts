@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Storage } from '../config/storage.js';
+import { detectTurnInterruption } from '../core/turn-interruption.js';
 import { getApiHistoryPromptId } from './session-api-history.js';
 import {
   type PersistedSessionArtifact,
@@ -167,6 +168,108 @@ async function readBack(destination: string, jsonl: string) {
 const temp = () => mkdtemp(join(tmpdir(), 'portable-session-'));
 
 describe('preparePortableSession', () => {
+  it('rejects side tasks instead of exposing inherited messages', () => {
+    const rows = history(
+      {
+        ...system('source', '', 'session_source', {
+          sourceType: 'side_task',
+          sourceId: target,
+        }),
+        parentUuid: null,
+      },
+      {
+        ...user,
+        parentUuid: 'source',
+        forkedFrom: { sessionId: target, messageUuid: user.uuid },
+      },
+      { ...user, uuid: 'child', parentUuid: user.uuid },
+    );
+    expect(() => preparePortableSession(rows, source)).toThrow(
+      'Only ordinary local sessions',
+    );
+  });
+
+  it('recovers a notification delivered after compaction without its source task', async () => {
+    const taskId = 'original-task';
+    const message = {
+      role: 'user',
+      parts: [{ text: '<task-notification>done</task-notification>' }],
+    };
+    const summary = [
+      { role: 'user', parts: [{ text: 'summary' }] },
+      { role: 'model', parts: [{ text: 'ack' }] },
+    ];
+    const rows = history(
+      user,
+      {
+        type: 'user',
+        subtype: 'notification',
+        uuid: 'notice',
+        parentUuid: user.uuid,
+        provenance: 'system',
+        notificationAwaitingDelivery: true,
+        message,
+        systemPayload: {
+          displayText: 'done',
+          backgroundTask: { taskId, kind: 'agent', status: 'completed' },
+        },
+      },
+      system('compact', 'notice', 'chat_compression', {
+        compressedHistory: summary,
+      }),
+      system('delivery', 'compact', 'background_notification_delivery', {
+        taskId,
+        deliveredTurn: true,
+      }),
+    );
+    const destination = await temp();
+    const exported = preparePortableSession(rows, source);
+    expect(exported.jsonl).not.toContain(taskId);
+    const imported = preparePortableSession(exported.jsonl, source, {
+      sessionId: target,
+      cwd: destination,
+    });
+    const { runtime } = await readBack(destination, imported.jsonl);
+    expect(runtime.apiHistory).toMatchObject([...summary, message]);
+    expect(runtime.pendingBackgroundNotificationTaskIds).toEqual([]);
+    expect(detectTurnInterruption(runtime.apiHistory).kind).toBe(
+      'interrupted_prompt',
+    );
+  });
+
+  it.each([true, false])(
+    'preserves only a verified Goal ending (matching permit: %s)',
+    async (matches) => {
+      const goalContext = { goalId: 'goal', revision: 1, turnId: 'turn' };
+      const rows = history(
+        user,
+        model,
+        { ...tool, goalContext },
+        {
+          ...system('end', tool.uuid, 'goal_turn_end', {
+            toolCallId: 'writer',
+          }),
+          goalContext: { ...goalContext, revision: matches ? 1 : 2 },
+        },
+      );
+      const destination = await temp();
+      const exported = preparePortableSession(rows, source);
+      expect(exported.jsonl).not.toContain('goalContext');
+      const imported = preparePortableSession(exported.jsonl, source, {
+        sessionId: target,
+        cwd: destination,
+      });
+      const { runtime } = await readBack(destination, imported.jsonl);
+      expect(runtime.completedToolCallIds ?? []).toEqual(
+        matches ? ['writer'] : [],
+      );
+      expect(
+        detectTurnInterruption(runtime.apiHistory, runtime.completedToolCallIds)
+          .kind,
+      ).toBe(matches ? 'none' : 'interrupted_prompt');
+    },
+  );
+
   it('keeps history, title and tool identities without restoring an artifact registration', async () => {
     const exported = preparePortableSession(example, source);
     expect(exported.title).toBe('Analysis');
@@ -253,8 +356,14 @@ describe('preparePortableSession', () => {
       _portableArtifacts: [{ title: file.title, reason: 'excluded' }],
     });
   });
-  it.each(['replace', 'WriteFile', 'RecordArtifact'])(
-    'clears replay locators for legacy %s calls when keeping the original ID',
+  it.each([
+    'replace',
+    'WriteFile',
+    'RecordArtifact',
+    'notebook_edit',
+    'display_image',
+  ])(
+    'clears replay locators for %s calls without an artifact journal',
     (name) => {
       const args =
         name === 'RecordArtifact'
@@ -264,7 +373,23 @@ describe('preparePortableSession', () => {
               url: 'https://example.org/?token=private',
               managedId: 'local',
             }
-          : { file_path: cwd + '/' + workspacePath };
+          : name === 'notebook_edit'
+            ? { notebook_path: cwd + '/analysis.ipynb' }
+            : { file_path: cwd + '/' + workspacePath };
+      const resultDisplay =
+        name === 'notebook_edit'
+          ? {
+              filePath: args.notebook_path,
+              fileName: 'analysis.ipynb',
+              newContent: '{}',
+            }
+          : name === 'display_image'
+            ? {
+                type: 'terminal_image',
+                filePath: args.file_path,
+                mimeType: 'image/png',
+              }
+            : args;
       const rows = history(
         user,
         {
@@ -288,7 +413,7 @@ describe('preparePortableSession', () => {
               },
             ],
           },
-          toolCallResult: { callId: 'writer', resultDisplay: args },
+          toolCallResult: { callId: 'writer', resultDisplay },
         },
       );
       const { jsonl } = preparePortableSession(rows, source, {
@@ -296,7 +421,7 @@ describe('preparePortableSession', () => {
         cwd: '/target',
       });
       expect(jsonl).not.toMatch(
-        /workspacePath|file_path|managedId|private|\/origin/,
+        /workspacePath|file_path|notebook_path|filePath|fileName|managedId|private|\/origin/,
       );
       expect(jsonl).toContain(turnId);
       expect(jsonl).toContain('"cwd":"/target"');

@@ -12,17 +12,20 @@ import {
   isToolResultDisplayEnvelope,
 } from '../utils/tool-result-display-envelope.js';
 import {
+  isInternalCodeModeToolResult,
   MANAGED_SESSION_RECORD_SUBTYPES,
   prepareTranscriptRecords,
   projectUserTranscriptForDisplay,
 } from '../utils/transcript-records.js';
 import { parseBranchCheckpointPayload } from './branch-points.js';
 import {
+  type BackgroundNotificationDeliveryRecordPayload,
   type ChatCompressionRecordPayload,
   type ChatRecord,
   type CustomTitleRecordPayload,
   isTurnResultRecordPayload,
   type MicrocompactionRecordPayload,
+  type NotificationRecordPayload,
   type SlashCommandRecordPayload,
   type UserPromptRecordPayload,
 } from './chatRecordingService.js';
@@ -31,7 +34,10 @@ import {
   PortableArtifactReferences,
   type PortableSessionTarget,
 } from './portable-session-artifacts.js';
-import { buildApiHistoryFromConversation } from './session-api-history.js';
+import {
+  buildApiHistoryFromConversation,
+  SessionApiHistoryAccumulator,
+} from './session-api-history.js';
 import { SESSION_ARTIFACT_PERSISTENCE_VERSION } from './session-artifact-persistence.js';
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
 import { remapForkPromptId } from './session-fork-record-remap.js';
@@ -74,6 +80,10 @@ function parseRecords(jsonl: string): ChatRecord[] {
     if (
       record.isSidechain ||
       record.subtype === 'parent_session' ||
+      (record.subtype === 'session_source' &&
+        record.systemPayload &&
+        'sourceType' in record.systemPayload &&
+        record.systemPayload.sourceType === 'side_task') ||
       (record.subtype && MANAGED_SESSION_RECORD_SUBTYPES.has(record.subtype)) ||
       (record.subtype === 'session_execution_engine' &&
         (record.type !== 'system' ||
@@ -250,9 +260,18 @@ function portableSystemRecord(
   record: ChatRecord,
   remap: (id: string) => string,
   refs: PortableArtifactReferences,
+  taskIdFor: (id: string) => string,
 ): Pick<ChatRecord, 'subtype' | 'systemPayload'> {
   const { subtype, systemPayload } = record;
   switch (subtype) {
+    case 'background_notification_delivery': {
+      const { taskId, deliveredTurn } =
+        systemPayload as BackgroundNotificationDeliveryRecordPayload;
+      return {
+        subtype,
+        systemPayload: { taskId: taskIdFor(taskId), deliveredTurn },
+      };
+    }
     case 'branch_checkpoint':
       return {
         subtype,
@@ -391,6 +410,7 @@ function portableRecord(
   sessionId: string,
   refs: PortableArtifactReferences,
   cwd: string,
+  taskIdFor: (id: string) => string,
 ): ChatRecord {
   const { type, promptId, daemonPromptId, subtype } = record;
   const remap = (id: string) =>
@@ -404,7 +424,7 @@ function portableRecord(
     daemonPromptId: daemonPromptId && remap(daemonPromptId),
   };
   if (type === 'system')
-    return { ...base, ...portableSystemRecord(record, remap, refs) };
+    return { ...base, ...portableSystemRecord(record, remap, refs, taskIdFor) };
   if (!record.message && type !== 'assistant')
     throw new Error('Missing session message.');
   if (
@@ -426,6 +446,24 @@ function portableRecord(
       : undefined;
   const omittedArtifacts =
     type === 'user' && !subtype ? refs.omittedForPrompt(record) : [];
+  let systemPayload: ChatRecord['systemPayload'] = omittedArtifacts.length
+    ? { ...display, omittedArtifacts }
+    : display;
+  if (subtype === 'notification' && display) {
+    const task = (record.systemPayload as NotificationRecordPayload)
+      .backgroundTask;
+    if (task) {
+      base.notificationAwaitingDelivery = record.notificationAwaitingDelivery;
+      systemPayload = {
+        displayText: display.displayText,
+        backgroundTask: {
+          taskId: taskIdFor(task.taskId),
+          kind: task.kind,
+          status: task.status,
+        },
+      };
+    }
+  }
   return {
     ...base,
     subtype,
@@ -434,9 +472,7 @@ function portableRecord(
     message:
       record.message &&
       portableMessage(record.message, record.cwd, refs, remap),
-    systemPayload: omittedArtifacts.length
-      ? { ...display, omittedArtifacts }
-      : display,
+    systemPayload,
     toolCallResult:
       type === 'tool_result'
         ? portableToolResult(record, refs, remap)
@@ -490,9 +526,50 @@ export function preparePortableSession(
     options?.skippedReasons,
   );
   const cwd = options?.cwd ?? '.';
+  const taskIds = new Map<string, string>();
+  const taskIdFor = (id: string) => {
+    if (typeof id !== 'string' || !id)
+      throw new Error('Invalid background notification task ID.');
+    const local = taskIds.get(id) ?? `portable-task-${taskIds.size}`;
+    taskIds.set(id, local);
+    return local;
+  };
   const messages = active.map((record) =>
-    portableRecord(record, sessionId, refs, cwd),
+    portableRecord(record, sessionId, refs, cwd, taskIdFor),
   );
+  // Let the native reader verify the Goal permit and result before replacing
+  // the boundary with a tool-loop end that needs no Goal runtime state.
+  if (active.some((record) => record.subtype === 'goal_turn_end')) {
+    const reader = new SessionApiHistoryAccumulator();
+    let resultIndex = -1;
+    for (const [index, record] of active.entries()) {
+      reader.add(record);
+      if (
+        record.type === 'tool_result' &&
+        !isInternalCodeModeToolResult(record)
+      )
+        resultIndex = index;
+      if (record.subtype !== 'goal_turn_end' || resultIndex < 0) continue;
+      const payload = record.systemPayload;
+      const id = payload && 'toolCallId' in payload && payload.toolCallId;
+      if (
+        id &&
+        active[resultIndex]!.message?.parts?.some(
+          (part) => part.functionResponse?.id === id,
+        ) &&
+        reader.getCompletedToolCallIds().includes(id)
+      ) {
+        const result = messages[resultIndex]!;
+        result.subtype = 'tool_loop_end';
+        result.toolCallResult ??= {};
+        result.toolCallResult.callId = remapForkPromptId(
+          id,
+          sourceSessionId,
+          sessionId,
+        );
+      }
+    }
+  }
   const history = buildApiHistoryFromConversation({ messages });
   if (!history.length || history[0]?.role !== 'user') {
     throw new Error('Session has no restorable model history.');
@@ -516,7 +593,7 @@ export function preparePortableSession(
   );
   if (latestTitle && !messages.some((m) => m.uuid === latestTitle.uuid)) {
     messages.push({
-      ...portableRecord(latestTitle, sessionId, refs, cwd),
+      ...portableRecord(latestTitle, sessionId, refs, cwd, taskIdFor),
       parentUuid: messages.at(-1)!.uuid,
     });
   }

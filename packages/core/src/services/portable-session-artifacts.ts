@@ -178,11 +178,14 @@ export class PortableArtifactReferences {
       for (const key of ['workspacePath', 'managedId', 'url', 'metadata'])
         delete next[key];
     }
+    if (tool === ToolNames.NOTEBOOK_EDIT) delete next['notebook_path'];
     for (const key of ['file_path', 'filePath', 'path', 'fileName']) {
       const path = fields[key];
       if (
         tool === ToolNames.EDIT ||
         tool === ToolNames.WRITE_FILE ||
+        tool === ToolNames.NOTEBOOK_EDIT ||
+        tool === ToolNames.DISPLAY_IMAGE ||
         tool === ToolNames.ARTIFACT ||
         (typeof path === 'string' &&
           this.byKey.has('workspace:' + pathKey(path, cwd)))
