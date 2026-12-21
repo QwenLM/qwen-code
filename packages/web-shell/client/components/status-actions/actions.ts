@@ -18,6 +18,7 @@ export interface StatusInput {
   git?: DaemonWorkspaceGitStatus;
   checkout?: string;
   tasks?: readonly DaemonSessionSubSessionTaskStatus[];
+  skipPrNumbers?: ReadonlySet<number>;
 }
 
 export type StatusActionKind =
@@ -66,7 +67,15 @@ function taskLabel(task: DaemonSessionSubSessionTaskStatus): string {
 }
 
 export function statusActions(
-  { sessionId, workspaceCwd, summary, git, checkout, tasks }: StatusInput,
+  {
+    sessionId,
+    workspaceCwd,
+    summary,
+    git,
+    checkout,
+    tasks,
+    skipPrNumbers,
+  }: StatusInput,
   now: number,
 ): StatusAction[] {
   if (!sessionId || !workspaceCwd) return [];
@@ -80,8 +89,9 @@ export function statusActions(
   ) {
     const prs = openableSessionPrs(summary.prs ?? []).reverse();
     for (const kind of ['review', 'checks', 'conflict'] as const) {
-      const pr = prs.find(({ state, activity: a }) => {
+      const pr = prs.find(({ number, state, activity: a }) => {
         if (
+          skipPrNumbers?.has(number) ||
           state !== 'open' ||
           !a?.headSha?.trim() ||
           !fresh(Date.parse(a.observedAt))

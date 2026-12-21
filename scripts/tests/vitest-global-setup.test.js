@@ -20,6 +20,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import cliConfig from '../../packages/cli/vitest.config.js';
 import coreConfig from '../../packages/core/vitest.config.js';
+import serveConfig from '../../packages/serve/vitest.config.js';
 import checkUnitTestPrerequisites, {
   DIST_PREREQUISITES,
   GENERATED_PREREQUISITES,
@@ -336,7 +337,7 @@ describe('checkAndReport', () => {
 function registryChannelEntries() {
   const registryPath = fileURLToPath(
     new URL(
-      '../../packages/cli/src/commands/channel/channel-registry.ts',
+      '../../packages/serve/src/support/commands/channel/channel-registry.ts',
       import.meta.url,
     ),
   );
@@ -421,10 +422,13 @@ describe('vitest configs stay wired to the guard', () => {
   it('checks CLI prerequisites before reaping stale homes once per project', () => {
     expect(cliConfig.test.globalSetup).toEqual([
       fileURLToPath(guardUrl),
-      fileURLToPath(
-        new URL('../../packages/cli/vitest-global-setup.ts', import.meta.url),
-      ),
+      fileURLToPath(new URL('../vitest-qwen-home-pin.ts', import.meta.url)),
     ]);
+  });
+
+  it('wires serve to the same guard and QWEN_HOME pin as the CLI', () => {
+    expect(serveConfig.test.globalSetup).toEqual(cliConfig.test.globalSetup);
+    expect(serveConfig.test.setupFiles).toEqual(['./test-setup.ts']);
   });
 
   it('checks core prerequisites independently of the working directory', () => {
