@@ -330,11 +330,67 @@ query_managed_agent_gate_runs() {
   query_github_api_json "$1" 'type == "object" and (.workflow_runs | type == "array")'
 }
 
-managed_agent_gate_run_executed_java() {
+classify_managed_agent_gate_run() {
   local run_id="$1"
   local jobs_json
-  jobs_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" 'type == "object" and (.jobs | type == "array")')"
-  jq -e '[(.jobs // [])[] | select((.name | test("^SDK Java \\((fast|full)\\)")) and (.conclusion != "skipped"))] | length > 0' <<< "${jobs_json}" >/dev/null
+  # Command substitutions reset `errexit` in Bash unless `inherit_errexit` is
+  # set, so handle API query failure explicitly instead of relying on `set -e`.
+  if ! jobs_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" 'type == "object" and (.jobs | type == "array")')"; then
+    printf 'error\n'
+    return 1
+  fi
+  if jq -e '[(.jobs // [])[] | select((.name | test("^SDK Java \\((fast|full)\\)")) and (.conclusion != "skipped"))] | length > 0' <<< "${jobs_json}" >/dev/null; then
+    printf 'executed\n'
+  else
+    printf 'skipped\n'
+  fi
+}
+
+verify_no_uncovered_java_diff() {
+  local ancestor_sha="$1"
+  local release_sha="$2"
+  local scope_script
+  scope_script="$(dirname "$0")/managed-agent-gate-scope.mjs"
+  if [[ ! -f "${scope_script}" ]]; then
+    echo "::error::Managed Agent gate scope helper missing at ${scope_script}; cannot verify coverage between ${ancestor_sha} and ${release_sha}."
+    exit 1
+  fi
+
+  local compare_json compare_status file_count coverage
+  compare_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/compare/${ancestor_sha}...${release_sha}" 'type == "object" and (.files | type == "array")')"
+  compare_status="$(jq -r '.status // ""' <<< "${compare_json}")"
+  if [[ "${compare_status}" != "ahead" && "${compare_status}" != "identical" ]]; then
+    echo "::error::Unexpected compare status '${compare_status}' for ${ancestor_sha}...${release_sha}; cannot verify ancestor coverage."
+    exit 1
+  fi
+  file_count="$(jq -r '.files | length' <<< "${compare_json}")"
+  if [[ "${file_count}" -ge 300 ]]; then
+    echo "::error::Compare ${ancestor_sha}...${release_sha} returned ${file_count} files (GitHub API 300-file truncation cap); cannot guarantee no uncovered Java changes exist."
+    exit 1
+  fi
+
+  coverage="$(
+    jq -j '.files[] | (.filename // empty), "\u0000", (if .previous_filename then (.previous_filename + "\u0000") else "" end)' <<< "${compare_json}" \
+      | GATE_SCOPE_SCRIPT="${scope_script}" node --input-type=module -e '
+          import { readFileSync } from "node:fs";
+          import { pathToFileURL } from "node:url";
+          const { managedAgentCoverage } = await import(pathToFileURL(process.env.GATE_SCOPE_SCRIPT).href);
+          process.stdout.write(`${managedAgentCoverage(readFileSync(0, "utf8").split("\0"))}\n`);
+        '
+  )"
+  case "${coverage}" in
+    none | daemon | background)
+      return 0
+      ;;
+    java | both)
+      echo "::error::Uncovered Java-affecting changes (coverage=${coverage}) exist between ancestor ${ancestor_sha} and ${release_sha} with no passing Managed Agent Java gate covering them."
+      exit 1
+      ;;
+    *)
+      echo "::error::Unexpected Managed Agent scope coverage '${coverage}' for ${ancestor_sha}...${release_sha}."
+      exit 1
+      ;;
+  esac
 }
 
 verify_inherited_java_gate_on_first_parent() {
@@ -342,91 +398,96 @@ verify_inherited_java_gate_on_first_parent() {
   local is_main_ref="$2"
   local reason="$3"
 
-  local commits_json main_runs_json first_parent_shas
-  commits_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/commits?sha=${release_sha}&per_page=30" 'type == "array"')"
+  local main_runs_json main_runs_count
   main_runs_json="$(query_managed_agent_gate_runs "repos/${GITHUB_REPOSITORY}/actions/workflows/managed-agent-gate.yml/runs?branch=main&event=push&per_page=30")"
-  first_parent_shas="$(
-    jq -r --arg start "${release_sha}" '
-      (map({(.sha): ((.parents[0].sha) // "")}) | add // {}) as $pmap
-      | def walk($sha; $seen):
-          if ($sha == "" or ($seen[$sha] // false) or ($pmap | has($sha) | not)) then []
-          else [$sha] + walk($pmap[$sha]; $seen + {($sha): true})
-          end;
-      walk($start; {}) | .[1:][]
-    ' <<< "${commits_json}"
-  )"
+  main_runs_count="$(jq -r '.workflow_runs | length' <<< "${main_runs_json}")"
 
-  local ancestor_sha cand_run cand_id cand_status cand_conclusion cand_url
-  while IFS= read -r ancestor_sha; do
-    [[ -n "${ancestor_sha}" ]] || continue
-    cand_run="$(
-      jq -c --arg sha "${ancestor_sha}" '
-        [(.workflow_runs // [])[] | select(.head_sha == $sha)]
-        | sort_by(.created_at) | reverse | .[0] // empty
-      ' <<< "${main_runs_json}"
+  local max_pages="${GATE_FIRST_PARENT_MAX_PAGES:-4}"
+  local cursor="${release_sha}"
+  local seen_shas=" ${release_sha} "
+  local page commits_json chain_lines ancestor_sha parent_sha last_parent_sha
+  local cand_run cand_runs_json cand_id cand_status cand_conclusion cand_url cand_java_state
+
+  for (( page = 1; page <= max_pages; page++ )); do
+    [[ -n "${cursor}" ]] || break
+    commits_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/commits?sha=${cursor}&per_page=30" 'type == "array"')"
+    chain_lines="$(
+      jq -r --arg start "${cursor}" '
+        (map({(.sha): ((.parents[0].sha) // "")}) | add // {}) as $pmap
+        | def walk($sha; $seen):
+            if ($sha == "" or ($seen[$sha] // false) or ($pmap | has($sha) | not)) then []
+            else [{sha: $sha, parent: $pmap[$sha]}] + walk($pmap[$sha]; $seen + {($sha): true})
+            end;
+        walk($start; {})[] | "\(.sha)\t\(.parent)"
+      ' <<< "${commits_json}"
     )"
-    [[ -n "${cand_run}" ]] || continue
-    cand_id="$(jq -r '.id' <<< "${cand_run}")"
-    cand_status="$(jq -r '.status // "unknown"' <<< "${cand_run}")"
-    cand_conclusion="$(jq -r '.conclusion // "null"' <<< "${cand_run}")"
-    cand_url="$(jq -r '.html_url // ""' <<< "${cand_run}")"
+    [[ -n "${chain_lines}" ]] || break
 
-    if [[ "${cand_status}" != "completed" || "${cand_conclusion}" != "success" ]]; then
-      echo "::error::${reason}; inherited main Managed Agent gate run ${cand_id} on first-parent ancestor ${ancestor_sha} is not green (status=${cand_status}, conclusion=${cand_conclusion}, url=${cand_url}). Wait for it to pass or fix main before cutting a release (or pass force_skip_tests=true for an emergency override)."
-      exit 1
-    fi
-    if managed_agent_gate_run_executed_java "${cand_id}"; then
-      echo "${reason}; inherited Managed Agent Java gate passed on first-parent ancestor ${ancestor_sha} (run ${cand_id}: ${cand_url})."
-      return 0
-    fi
-  done <<< "${first_parent_shas}"
-
-  # All commits in the 30-commit first-parent window either skipped CI or chose
-  # tier=none. Fall back to the latest commit touching Java/Managed sources.
-  local srv_json sdk_json fallback_sha
-  srv_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/commits?sha=${release_sha}&path=packages/managed-agent-server&per_page=1" 'type == "array"')"
-  sdk_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/commits?sha=${release_sha}&path=packages/sdk-java&per_page=1" 'type == "array"')"
-  fallback_sha="$(
-    jq -rn --argjson a "${srv_json}" --argjson b "${sdk_json}" '
-      ($a + $b)
-      | map(select(.sha != null))
-      | sort_by(.commit.committer.date // "")
-      | reverse
-      | .[0].sha // ""
-    '
-  )"
-
-  if [[ -n "${fallback_sha}" ]]; then
-    local fb_runs_json fb_run fb_id fb_status fb_conclusion fb_url
-    fb_runs_json="$(query_managed_agent_gate_runs "repos/${GITHUB_REPOSITORY}/actions/workflows/managed-agent-gate.yml/runs?head_sha=${fallback_sha}&per_page=10")"
-    fb_run="$(
-      jq -c '
-        (.workflow_runs // []) as $runs
-        | ([ $runs[] | select(.event == "push" and .head_branch == "main") ] | sort_by(.created_at) | reverse | .[0])
-          // ($runs | sort_by(.created_at) | reverse | .[0])
-          // empty
-      ' <<< "${fb_runs_json}"
-    )"
-    if [[ -n "${fb_run}" ]]; then
-      fb_id="$(jq -r '.id' <<< "${fb_run}")"
-      fb_status="$(jq -r '.status // "unknown"' <<< "${fb_run}")"
-      fb_conclusion="$(jq -r '.conclusion // "null"' <<< "${fb_run}")"
-      fb_url="$(jq -r '.html_url // ""' <<< "${fb_run}")"
-      if [[ "${fb_status}" == "completed" && "${fb_conclusion}" == "success" ]]; then
-        echo "${reason}; latest Java-path commit ${fallback_sha} Managed Agent gate run ${fb_id} passed (${fb_url})."
-        return 0
+    last_parent_sha=""
+    while IFS=$'\t' read -r ancestor_sha parent_sha; do
+      [[ -n "${ancestor_sha}" ]] || continue
+      last_parent_sha="${parent_sha}"
+      if [[ "${page}" -eq 1 && "${ancestor_sha}" == "${release_sha}" ]]; then
+        continue
       fi
-      echo "::error::${reason}; latest Java-path commit ${fallback_sha} Managed Agent gate run ${fb_id} is not green (status=${fb_status}, conclusion=${fb_conclusion}, url=${fb_url})."
-      exit 1
-    fi
-  fi
+      if [[ "${seen_shas}" == *" ${ancestor_sha} "* ]]; then
+        last_parent_sha=""
+        break
+      fi
+      seen_shas+="${ancestor_sha} "
+
+      cand_run="$(
+        jq -c --arg sha "${ancestor_sha}" '
+          [(.workflow_runs // [])[] | select(.head_sha == $sha and .event == "push" and .head_branch == "main")]
+          | sort_by(.created_at) | reverse | .[0] // empty
+        ' <<< "${main_runs_json}"
+      )"
+      if [[ -z "${cand_run}" && ( "${main_runs_count}" -ge 30 || "${GATE_ALWAYS_QUERY_ANCESTOR_RUNS:-false}" == "true" ) ]]; then
+        cand_runs_json="$(query_managed_agent_gate_runs "repos/${GITHUB_REPOSITORY}/actions/workflows/managed-agent-gate.yml/runs?head_sha=${ancestor_sha}&event=push&per_page=10")"
+        cand_run="$(
+          jq -c '
+            [(.workflow_runs // [])[] | select(.event == "push" and .head_branch == "main")]
+            | sort_by(.created_at) | reverse | .[0] // empty
+          ' <<< "${cand_runs_json}"
+        )"
+      fi
+      [[ -n "${cand_run}" ]] || continue
+
+      cand_id="$(jq -r '.id' <<< "${cand_run}")"
+      cand_status="$(jq -r '.status // "unknown"' <<< "${cand_run}")"
+      cand_conclusion="$(jq -r '.conclusion // "null"' <<< "${cand_run}")"
+      cand_url="$(jq -r '.html_url // ""' <<< "${cand_run}")"
+
+      if [[ "${cand_status}" != "completed" || "${cand_conclusion}" != "success" ]]; then
+        echo "::error::${reason}; inherited main Managed Agent gate run ${cand_id} on first-parent ancestor ${ancestor_sha} is not green (status=${cand_status}, conclusion=${cand_conclusion}, url=${cand_url}). Wait for it to pass or fix main before cutting a release (or pass force_skip_tests=true for an emergency override)."
+        exit 1
+      fi
+
+      cand_java_state="$(classify_managed_agent_gate_run "${cand_id}")"
+      case "${cand_java_state}" in
+        executed)
+          verify_no_uncovered_java_diff "${ancestor_sha}" "${release_sha}"
+          echo "${reason}; inherited Managed Agent Java gate passed on first-parent ancestor ${ancestor_sha} (run ${cand_id}: ${cand_url}) with no uncovered Java changes."
+          return 0
+          ;;
+        skipped)
+          ;;
+        *)
+          echo "::error::Could not determine Java job execution state for Managed Agent gate run ${cand_id}."
+          exit 1
+          ;;
+      esac
+    done <<< "${chain_lines}"
+
+    cursor="${last_parent_sha}"
+  done
 
   if [[ "${is_main_ref}" != "true" ]]; then
     echo "::notice::${reason}; no inherited main Managed Agent Java gate run found for non-main ref (${release_sha}); build_managed_runtime will verify packaging and surface parity."
     return 0
   fi
 
-  echo "::error::${reason}, but no completed main Managed Agent Java gate run could be verified on the first-parent history of ${release_sha}."
+  echo "::error::${reason}, but no completed main Managed Agent Java gate run executing SDK Java (fast|full) could be verified on the first-parent history of ${release_sha}."
   exit 1
 }
 
@@ -1350,11 +1411,15 @@ BODY
 
     sha_runs_json="$(query_managed_agent_gate_runs "repos/${GITHUB_REPOSITORY}/actions/workflows/managed-agent-gate.yml/runs?head_sha=${release_sha}&per_page=20")"
     selected_run="$(
-      jq -c '
+      jq -c --arg is_main "${is_main_ref}" '
         (.workflow_runs // []) as $runs
-        | ([ $runs[] | select(.event == "push" and .head_branch == "main") ] | sort_by(.created_at) | reverse | .[0])
-          // ($runs | sort_by(.created_at) | reverse | .[0])
-          // empty
+        | if $is_main == "true" then
+            ([ $runs[] | select(.event == "push" and .head_branch == "main") ] | sort_by(.created_at) | reverse | .[0]) // empty
+          else
+            ([ $runs[] | select(.event == "push" and .head_branch == "main") ] | sort_by(.created_at) | reverse | .[0])
+              // ($runs | sort_by(.created_at) | reverse | .[0])
+              // empty
+          end
       ' <<< "${sha_runs_json}"
     )"
 
@@ -1367,15 +1432,24 @@ BODY
         echo "::error::Managed Agent gate is not green for ${release_sha} (run ${run_id}: status=${run_status}, conclusion=${run_conclusion}, url=${run_url}). Wait for it to pass or fix main before cutting a release (or pass force_skip_tests=true for an emergency override)."
         exit 1
       fi
-      if managed_agent_gate_run_executed_java "${run_id}"; then
-        echo "Managed Agent Java gate passed for ${release_sha} (run ${run_id}: ${run_url})."
-        exit 0
-      fi
-      verify_inherited_java_gate_on_first_parent \
-        "${release_sha}" \
-        "${is_main_ref}" \
-        "Managed Agent gate run ${run_id} for ${release_sha} skipped Java checks (tier=none)"
-      exit 0
+      run_java_state="$(classify_managed_agent_gate_run "${run_id}")"
+      case "${run_java_state}" in
+        executed)
+          echo "Managed Agent Java gate passed for ${release_sha} (run ${run_id}: ${run_url})."
+          exit 0
+          ;;
+        skipped)
+          verify_inherited_java_gate_on_first_parent \
+            "${release_sha}" \
+            "${is_main_ref}" \
+            "Managed Agent gate run ${run_id} for ${release_sha} skipped Java checks (tier=none)"
+          exit 0
+          ;;
+        *)
+          echo "::error::Could not determine Java job execution state for Managed Agent gate run ${run_id}."
+          exit 1
+          ;;
+      esac
     fi
 
     if [[ "${is_main_ref}" != "true" ]]; then

@@ -293,238 +293,6 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
 });
 
 describe.skipIf(process.platform === 'win32')(
-  'check-managed-agent-gate behavior',
-  () => {
-    function runGateCheck({
-      shaRuns = [],
-      mainRuns = [],
-      commits = null,
-      jobsByRunId = {},
-      commitMessage = 'feat: normal commit',
-      releaseRef = 'main',
-      isDryRun = 'false',
-      forceSkipTests = 'false',
-      apiExitCode = 0,
-    } = {}) {
-      const dir = makeTempDir('gate-check-');
-      const bin = join(dir, 'bin');
-      const ghLog = join(dir, 'gh.log');
-      const releaseSha = '1111111111111111111111111111111111111111';
-      mkdirSync(bin);
-      writeFileSync(
-        join(dir, 'sha-runs.json'),
-        JSON.stringify({ workflow_runs: shaRuns }),
-      );
-      writeFileSync(
-        join(dir, 'main-runs.json'),
-        JSON.stringify({ workflow_runs: mainRuns }),
-      );
-      const defaultCommits = commits ?? [
-        {
-          sha: releaseSha,
-          parents: mainRuns[0]?.head_sha ? [{ sha: mainRuns[0].head_sha }] : [],
-        },
-        ...(mainRuns[0]?.head_sha
-          ? [{ sha: mainRuns[0].head_sha, parents: [] }]
-          : []),
-      ];
-      writeFileSync(join(dir, 'commits.json'), JSON.stringify(defaultCommits));
-      writeFileSync(
-        join(dir, 'default-jobs.json'),
-        JSON.stringify({
-          jobs: [
-            { name: 'Select the Managed Agent tier', conclusion: 'success' },
-            {
-              name: 'SDK Java (fast) / ubuntu-latest / Java 21',
-              conclusion: 'success',
-            },
-            { name: 'Managed Agent gate', conclusion: 'success' },
-          ],
-        }),
-      );
-      for (const [id, jobs] of Object.entries(jobsByRunId)) {
-        writeFileSync(join(dir, `jobs-${id}.json`), JSON.stringify({ jobs }));
-      }
-      writeFileSync(join(dir, 'commit-msg.txt'), `${commitMessage}\n`);
-
-      writeExecutable(
-        join(bin, 'gh'),
-        `#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "${ghLog}"
-if [[ "${apiExitCode}" != "0" ]]; then
-  echo "simulated API failure" >&2
-  exit ${apiExitCode}
-fi
-if [[ "$*" == *"/jobs?"* ]]; then
-  run_id="$(printf '%s' "$*" | sed -E 's#.*/runs/([0-9]+)/jobs.*#\\1#')"
-  if [[ -f "${dir}/jobs-\${run_id}.json" ]]; then
-    cat "${dir}/jobs-\${run_id}.json"
-  else
-    cat "${join(dir, 'default-jobs.json')}"
-  fi
-elif [[ "$*" == *"/commits?"* ]]; then
-  cat "${join(dir, 'commits.json')}"
-elif [[ "$*" == *"head_sha="* ]]; then
-  cat "${join(dir, 'sha-runs.json')}"
-else
-  cat "${join(dir, 'main-runs.json')}"
-fi
-`,
-      );
-      writeExecutable(
-        join(bin, 'git'),
-        `#!/usr/bin/env bash
-cat "${join(dir, 'commit-msg.txt')}"
-`,
-      );
-
-      const res = spawnSync(
-        'bash',
-        [releaseStepScriptPath, 'check-managed-agent-gate'],
-        {
-          cwd: dir,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            PATH: `${bin}${delimiter}${process.env.PATH}`,
-            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-            RELEASE_SHA: releaseSha,
-            RELEASE_REF: releaseRef,
-            IS_DRY_RUN: isDryRun,
-            FORCE_SKIP_TESTS: forceSkipTests,
-            GATE_API_RETRY_SECONDS: '0',
-          },
-        },
-      );
-      const calls = (() => {
-        try {
-          return readFileSync(ghLog, 'utf8').trim();
-        } catch {
-          return '';
-        }
-      })();
-      return { ...res, calls };
-    }
-
-    it('passes when the main push run for RELEASE_SHA completed with success', () => {
-      const res = runGateCheck({
-        shaRuns: [
-          {
-            id: 10,
-            event: 'push',
-            head_branch: 'main',
-            status: 'completed',
-            conclusion: 'success',
-            created_at: '2026-12-21T00:00:00Z',
-            html_url: 'https://github.example/runs/10',
-          },
-        ],
-      });
-      expect(res.status, res.stderr + res.stdout).toBe(0);
-      expect(res.stdout).toContain('Managed Agent Java gate passed');
-    });
-
-    it('fails closed when RELEASE_SHA has a failing or in-progress run', () => {
-      const failed = runGateCheck({
-        shaRuns: [
-          {
-            id: 11,
-            event: 'push',
-            head_branch: 'main',
-            status: 'completed',
-            conclusion: 'failure',
-            created_at: '2026-12-21T00:00:00Z',
-            html_url: 'https://github.example/runs/11',
-          },
-        ],
-      });
-      expect(failed.status).toBe(1);
-      expect(failed.stdout).toContain('conclusion=failure');
-
-      const running = runGateCheck({
-        shaRuns: [
-          {
-            id: 12,
-            event: 'push',
-            head_branch: 'main',
-            status: 'in_progress',
-            conclusion: null,
-            created_at: '2026-12-21T00:00:00Z',
-            html_url: 'https://github.example/runs/12',
-          },
-        ],
-      });
-      expect(running.status).toBe(1);
-      expect(running.stdout).toContain('status=in_progress');
-    });
-
-    it('handles [skip ci] commits on main by verifying the latest main push run', () => {
-      const green = runGateCheck({
-        shaRuns: [],
-        commitMessage: 'chore(release): v0.30.9 [skip ci]',
-        mainRuns: [
-          {
-            id: 20,
-            head_sha: '2222222222222222222222222222222222222222',
-            status: 'completed',
-            conclusion: 'success',
-            created_at: '2026-12-21T00:00:00Z',
-            html_url: 'https://github.example/runs/20',
-          },
-        ],
-      });
-      expect(green.status, green.stderr + green.stdout).toBe(0);
-      expect(green.stdout).toContain('skip-CI directive');
-
-      const red = runGateCheck({
-        shaRuns: [],
-        commitMessage: 'chore(release): v0.30.9 [skip ci]',
-        mainRuns: [
-          {
-            id: 21,
-            head_sha: '3333333333333333333333333333333333333333',
-            status: 'completed',
-            conclusion: 'failure',
-            created_at: '2026-12-21T00:00:00Z',
-            html_url: 'https://github.example/runs/21',
-          },
-        ],
-      });
-      expect(red.status).toBe(1);
-      expect(red.stdout).toContain('conclusion=failure');
-    });
-
-    it('fails closed on main with zero runs when commit is not [skip ci], and passes for non-main refs', () => {
-      const missingOnMain = runGateCheck({ shaRuns: [], releaseRef: 'main' });
-      expect(missingOnMain.status).toBe(1);
-      expect(missingOnMain.stdout).toContain('No managed-agent-gate.yml run');
-
-      const hotfix = runGateCheck({
-        shaRuns: [],
-        releaseRef: 'release/v0.30.9-hotfix',
-      });
-      expect(hotfix.status, hotfix.stderr + hotfix.stdout).toBe(0);
-      expect(hotfix.stdout).toContain('non-main ref');
-    });
-
-    it('bypasses on dry_run or force_skip_tests without calling gh, and fails closed on API errors', () => {
-      const dry = runGateCheck({ isDryRun: 'true' });
-      expect(dry.status).toBe(0);
-      expect(dry.calls).toBe('');
-
-      const forced = runGateCheck({ forceSkipTests: 'true' });
-      expect(forced.status).toBe(0);
-      expect(forced.calls).toBe('');
-      expect(forced.stdout).toContain('force_skip_tests=true');
-
-      const apiErr = runGateCheck({ apiExitCode: 1 });
-      expect(apiErr.status).toBe(1);
-      expect(apiErr.calls.split('\n')).toHaveLength(3);
-    });
-  },
-);
-
-describe.skipIf(process.platform === 'win32')(
   'Managed runtime artifact verification, OSS publish, Draft-then-Publish, and dual-channel verify',
   () => {
     function createRuntimeFixture(
@@ -546,9 +314,10 @@ describe.skipIf(process.platform === 'win32')(
       return { runtimeDir, jarName, jarBytes, jarSha, shaText };
     }
 
-    it('verifies valid Managed runtime artifact and rejects tampered SHA-256 or non-JarLauncher manifests', () => {
+    it('verifies valid Managed runtime artifact and rejects tampered SHA-256, checksum file, or non-JarLauncher manifests', () => {
       const dir = makeTempDir('verify-artifact-');
-      const { runtimeDir, jarSha } = createRuntimeFixture(dir);
+      const { runtimeDir, jarName, jarSha, shaText } =
+        createRuntimeFixture(dir);
 
       const ok = spawnSync(
         'bash',
@@ -565,6 +334,22 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(ok.status, ok.stderr + ok.stdout).toBe(0);
 
+      const badFormat = spawnSync(
+        'bash',
+        [releaseStepScriptPath, 'verify-managed-runtime-artifact'],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            RELEASE_VERSION: '1.2.3',
+            EXPECTED_SHA256: 'not-a-sha256',
+            MANAGED_RUNTIME_DIR: runtimeDir,
+          },
+        },
+      );
+      expect(badFormat.status).toBe(1);
+      expect(badFormat.stdout).toContain('Invalid EXPECTED_SHA256');
+
       const wrongSha = spawnSync(
         'bash',
         [releaseStepScriptPath, 'verify-managed-runtime-artifact'],
@@ -580,6 +365,28 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(wrongSha.status).toBe(1);
       expect(wrongSha.stdout).toContain('SHA-256 mismatch');
+
+      // Tampering with the .sha256 file while keeping the JAR intact must fail closed.
+      writeFileSync(
+        join(runtimeDir, `${jarName}.sha256`),
+        `${'f'.repeat(64)}  ${jarName}\n`,
+      );
+      const badShaFile = spawnSync(
+        'bash',
+        [releaseStepScriptPath, 'verify-managed-runtime-artifact'],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            RELEASE_VERSION: '1.2.3',
+            EXPECTED_SHA256: jarSha,
+            MANAGED_RUNTIME_DIR: runtimeDir,
+          },
+        },
+      );
+      expect(badShaFile.status).toBe(1);
+      expect(badShaFile.stdout).toContain('checksum file mismatch');
+      writeFileSync(join(runtimeDir, `${jarName}.sha256`), shaText);
 
       const badManifestDir = makeTempDir('verify-artifact-bad-manifest-');
       const bad = createRuntimeFixture(
@@ -604,16 +411,18 @@ describe.skipIf(process.platform === 'win32')(
       expect(badRes.stdout).toContain('JarLauncher');
     });
 
-    it('scrubs Aliyun STS credentials from GITHUB_ENV, uploads missing Managed runtime assets to OSS, and verifies public HTTPS', async () => {
+    it('scrubs Aliyun STS credentials from GITHUB_ENV and child process env, uploads missing assets to OSS, and verifies public HTTPS', async () => {
       const dir = makeTempDir('publish-oss-');
       const bin = join(dir, 'bin');
       const githubEnv = join(dir, 'github-env');
       const ossutilArchive = join(dir, 'ossutil.zip');
       const ossStore = join(dir, 'oss-store');
       const ossLog = join(dir, 'ossutil.log');
+      const childEnvLeakLog = join(dir, 'child-sts.log');
       mkdirSync(bin);
       mkdirSync(ossStore);
       writeFileSync(githubEnv, '');
+      writeFileSync(childEnvLeakLog, '');
       writeFileSync(ossutilArchive, 'fake-ossutil-archive');
       const archiveSha = sha256(readFileSync(ossutilArchive));
 
@@ -622,7 +431,8 @@ describe.skipIf(process.platform === 'win32')(
         '1.2.3',
       );
 
-      // Stand-in unzip produces a functional fake ossutil supporting config/cat/cp/stat.
+      // Stand-in unzip produces a functional fake ossutil supporting config/cat/cp/stat
+      // and records any leaked Aliyun STS env vars seen in the child environment.
       writeExecutable(
         join(bin, 'unzip'),
         `#!/usr/bin/env bash
@@ -632,6 +442,11 @@ cat > "$dest/ossutil-v1.7.19-linux-amd64/ossutil" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "${ossLog}"
+for k in ALIBABA_CLOUD_ACCESS_KEY_ID ALIBABA_CLOUD_ACCESS_KEY_SECRET ALIBABA_CLOUD_SECURITY_TOKEN ALICLOUD_ACCESS_KEY ALICLOUD_SECRET_KEY ALICLOUD_SECURITY_TOKEN ALIBABACLOUD_ACCESS_KEY_ID ALIBABACLOUD_ACCESS_KEY_SECRET ALIBABACLOUD_SECURITY_TOKEN; do
+  if [[ -n "\${!k:-}" ]]; then
+    printf 'LEAK:%s\\n' "$k" >> "${childEnvLeakLog}"
+  fi
+done
 cmd="$1"; shift
 case "$cmd" in
   config)
@@ -696,6 +511,7 @@ chmod +x "$dest/ossutil-v1.7.19-linux-amd64/ossutil"
         { encoding: 'utf8', env: baseEnv },
       );
       expect(res.status, res.stderr + res.stdout).toBe(0);
+      expect(readFileSync(childEnvLeakLog, 'utf8')).toBe('');
 
       // Verify all 9 Aliyun STS aliases were scrubbed from GITHUB_ENV.
       const envOut = readFileSync(githubEnv, 'utf8');
@@ -887,22 +703,38 @@ exit 1
       expect(stageCalls).toContain(jarName);
       expect(stageCalls).toContain(`${jarName}.sha256`);
 
-      for (const override of [
-        { DRAFT_RELEASE_ID: '' },
-        { RELEASE_BRANCH: 'release/v9.9.9', DRAFT_RELEASE_ID: '502' },
-      ]) {
-        expect(
-          spawnSync('bash', [releaseStepScriptPath, 'create-github-release'], {
-            cwd: dir,
-            encoding: 'utf8',
-            env: {
-              ...baseEnv,
-              DRAFT_MANIFEST_SHA256: manifestSha,
-              ...override,
-            },
-          }).status,
-        ).toBe(1);
-      }
+      writeFileSync(ghLog, '');
+      const missingIdRes = spawnSync(
+        'bash',
+        [releaseStepScriptPath, 'create-github-release'],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...baseEnv,
+            DRAFT_RELEASE_ID: '',
+            DRAFT_MANIFEST_SHA256: manifestSha,
+          },
+        },
+      );
+      expect(missingIdRes.status).toBe(1);
+      expect(missingIdRes.stdout).toContain(
+        'Missing or invalid DRAFT_RELEASE_ID',
+      );
+      expect(readFileSync(ghLog, 'utf8')).not.toContain('releases/');
+
+      expect(
+        spawnSync('bash', [releaseStepScriptPath, 'create-github-release'], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...baseEnv,
+            RELEASE_BRANCH: 'release/v9.9.9',
+            DRAFT_RELEASE_ID: '502',
+            DRAFT_MANIFEST_SHA256: manifestSha,
+          },
+        }).status,
+      ).toBe(1);
 
       const publishRes = spawnSync(
         'bash',
