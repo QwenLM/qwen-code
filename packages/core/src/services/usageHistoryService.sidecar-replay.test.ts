@@ -424,6 +424,66 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
     expect(totalTokensOf(aggregateUsage(afterRemoval, 'all'))).toBe(110);
   });
 
+  it('does not cache a sidecar-bearing replay entry when an existing sidecar mutates during async summarization', async () => {
+    const sessionId = 'js-async-sidecar-mutates';
+    const filePath = plantSession(sessionId);
+    writeSidecar(filePath, sessionId);
+
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(610);
+
+    // Force a transcript-stamp miss so the next pass re-summarizes.
+    fs.appendFileSync(
+      filePath,
+      JSON.stringify({
+        sessionId,
+        cwd: '/repro/project',
+        uuid: 'u4',
+        parentUuid: 'u3',
+        timestamp: '2026-06-11T00:03:00.000Z',
+        type: 'user',
+        message: { role: 'user', content: 'follow-up' },
+      }) + '\n',
+    );
+
+    let mutatedSidecar = false;
+    const origOpen = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, 'open').mockImplementation(((
+      p: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (!mutatedSidecar && String(p) === filePath) {
+        mutatedSidecar = true;
+        fs.appendFileSync(
+          sessionTelemetrySidecarPathForTranscript(filePath),
+          sidecarLine(sessionId, 300, 'sidecar-r2', 6),
+        );
+      }
+      return (origOpen as (...args: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.promises.open);
+
+    const mutated = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(mutatedSidecar).toBe(true);
+    expect(totalTokensOf(aggregateUsage(mutated, 'all'))).toBe(910);
+
+    // Pre/post sidecar stamps disagreed, so the pass must fail closed and not
+    // populate the replay cache: the next load re-reads and caches only once stable.
+    vi.restoreAllMocks();
+    const reReadSpy = vi.spyOn(fs.promises, 'open');
+    const afterMutation = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(afterMutation, 'all'))).toBe(910);
+    expect(
+      reReadSpy.mock.calls.filter(([p]) => String(p) === filePath).length,
+    ).toBeGreaterThan(0);
+
+    reReadSpy.mockClear();
+    const cachedAgain = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(cachedAgain, 'all'))).toBe(910);
+    expect(
+      reReadSpy.mock.calls.filter(([p]) => String(p) === filePath),
+    ).toHaveLength(0);
+  });
+
   it('re-probes sidecars created during awaited native discovery for covered early-exit and trailing-window checks', async () => {
     const coveredId = 'native-await-covered';
     const trailingId = 'native-await-trailing';
