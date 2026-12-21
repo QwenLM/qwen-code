@@ -6,6 +6,9 @@ import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.Arrays;
+import java.util.TreeSet;
+
 final class WorkspaceStorageKindGuard {
     private WorkspaceStorageKindGuard() {
     }
@@ -18,6 +21,12 @@ final class WorkspaceStorageKindGuard {
 
     static void lockDomain(JdbcTemplate jdbc, String tenantId) {
         lockDomain(jdbc, tenantId, 0);
+    }
+
+    static void lockDomains(JdbcTemplate jdbc, String... tenants) {
+        for (String tenant : new TreeSet<>(Arrays.asList(tenants))) {
+            lockDomain(jdbc, tenant);
+        }
     }
 
     // Bounded variant: caps each lock acquisition statement at timeoutSeconds
