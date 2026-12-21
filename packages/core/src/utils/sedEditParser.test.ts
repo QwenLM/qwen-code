@@ -214,7 +214,8 @@ describe('sedEditParser', () => {
   // (escaped or raw). Measured against GNU sed 4.9: s/\(^foo\)/Z/ on
   // "xxfoo\nfoo\n" writes "xxfoo\nZ\n", and s/\(foo$\)/Z/ writes
   // "xxZ\nZ\nfoobar\n". A live anchor that shares an alternation is declined
-  // below: JavaScript's leftmost-first choice is not POSIX leftmost-longest.
+  // below unless the branches have the same fixed length: JavaScript's
+  // leftmost-first choice is not POSIX leftmost-longest.
   it('anchors BRE ^ and $ at group boundaries', () => {
     expect(applySed("sed -i 's/\\(^foo\\)/Z/' f.txt", 'xxfoo\nfoo\n')).toBe(
       'xxfoo\nZ\n',
@@ -240,11 +241,6 @@ describe('sedEditParser', () => {
   });
 
   it('declines a live anchor inside an alternation', () => {
-    expect(
-      parseSedEditCommand("sed -i 's/\\(foo$\\|^bar\\)/Z/' f.txt"),
-    ).toBeNull();
-    expect(parseSedEditCommand("sed -i 's/foo\\|^bar/Z/' f.txt")).toBeNull();
-    expect(parseSedEditCommand("sed -i 's/foo$\\|bar/Z/' f.txt")).toBeNull();
     expect(
       parseSedEditCommand("sed -i 's/\\(^\\|TODO\\)/DONE/g' f.txt"),
     ).toBeNull();
@@ -276,6 +272,23 @@ describe('sedEditParser', () => {
       parseSedEditCommand("sed -i 's/foo\\(a\\|ab\\)/Z/' f.txt"),
     ).toBeNull();
     expect(parseSedEditCommand("sed -E -i 's/(^a(b|bc))/X/' f.txt")).toBeNull();
+
+    // A branch whose leading literal can be skipped by a zero-capable
+    // quantifier is not a safe leading literal.
+    expect(parseSedEditCommand("sed -E -i 's/(a*|bb)/X/g' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -E -i 's/(a?|bb)/X/' f.txt")).toBeNull();
+    expect(
+      parseSedEditCommand("sed -E -i 's/(a{0,2}|bb)/X/' f.txt"),
+    ).toBeNull();
+    expect(parseSedEditCommand("sed -E -i 's/(a|)/X/g' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -E -i 's/a*|b/X/g' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -E -i 's/a?|b/X/g' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -E -i 's/a{0,2}|b/X/g' f.txt")).toBeNull();
+
+    // Ungrouped (depth 0) prefix-overlapping branches.
+    expect(parseSedEditCommand("sed -i 's/a\\|ab/X/' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/foo\\|foobar/X/' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -E -i 's/x|xy/X/' f.txt")).toBeNull();
   });
 
   it('simulates equal-length alternation branches', () => {
@@ -291,6 +304,67 @@ describe('sedEditParser', () => {
     expect(
       applySed("sed -E -i 's/^foo(a|b)/Z/' f.txt", 'fooa\nfoob\nxfooa\n'),
     ).toBe('Z\nZ\nxfooa\n');
+
+    // Equal-length fixed branches also agree when they carry live anchors:
+    // both sides match the same span, so leftmost-first equals
+    // leftmost-longest. Measured against GNU sed 4.9.
+    expect(
+      applySed(
+        "sed -i 's/\\(foo$\\|^bar\\)/Z/' f.txt",
+        'xxfoo\nfoo\nbar\nxbar\n',
+      ),
+    ).toBe('xxZ\nZ\nZ\nxbar\n');
+    expect(
+      applySed("sed -i 's/foo\\|^bar/Z/' f.txt", 'foo\nbar\nxbar\nxfoo\n'),
+    ).toBe('Z\nZ\nxbar\nxZ\n');
+    expect(
+      applySed("sed -i 's/foo$\\|bar/Z/' f.txt", 'foo\nxfoo\nbar\nxbar\n'),
+    ).toBe('Z\nxZ\nZ\nxZ\n');
+    expect(applySed("sed -i 's/^abc\\|xyz/X/g' f.txt", 'abcxyz xyzabc\n')).toBe(
+      'XX Xabc\n',
+    );
+
+    // Equal-length accept arm with a shared or non-plain leading character,
+    // so only the fixed-length rule can accept these (GNU sed 4.9 verified).
+    expect(applySed("sed -i 's/\\(ab\\|ac\\)/X/g' f.txt", 'ab\nac\naa\n')).toBe(
+      'X\nX\naa\n',
+    );
+    expect(applySed("sed -E -i 's/(ab|ac)/X/g' f.txt", 'ab\nac\naa\n')).toBe(
+      'X\nX\naa\n',
+    );
+    expect(applySed("sed -E -i 's/([ab]|[cd])/X/g' f.txt", 'ab\ncd\nx\n')).toBe(
+      'XX\nXX\nx\n',
+    );
+  });
+
+  // Differing-length branches whose leading literal runs are pairwise
+  // distinct (none equal to or a prefix of another) are accepted through the
+  // distinct-leading-literal arm; GNU sed 4.9 gives the same output.
+  it('simulates alternation branches with distinct leading literal runs', () => {
+    expect(
+      parseSedEditCommand("sed -i 's/\\(foo\\|barbaz\\)/X/' f.txt"),
+    ).not.toBeNull();
+    expect(
+      applySed("sed -i 's/\\(foo\\|barbaz\\)/X/' f.txt", 'foobar\nbarbaz\n'),
+    ).toBe('Xbar\nX\n');
+    expect(applySed("sed -i 's/a\\|bc/X/g' f.txt", 'abcb\n')).toBe('XXb\n');
+    expect(applySed("sed -E -i 's/a|bc/X/g' f.txt", 'foobarbaz\n')).toBe(
+      'foobXrbXz\n',
+    );
+    expect(
+      parseSedEditCommand("sed -E -i 's/(GET|POST|PUT|DELETE)/X/g' f.txt"),
+    ).not.toBeNull();
+    expect(
+      applySed(
+        "sed -E -i 's/(GET|POST|PUT|DELETE)/X/g' f.txt",
+        'GET POST PUT DELETE\n',
+      ),
+    ).toBe('X X X X\n');
+    expect(
+      applySed("sed -E -i 's/(one|two|three)/X/g' f.txt", 'one two three\n'),
+    ).toBe('X X X\n');
+    // A branch that starts with a class has no leading run and stays declined.
+    expect(parseSedEditCommand("sed -E -i 's/([ab]|cd)/X/g' f.txt")).toBeNull();
   });
 
   // GNU sed 4.9 leaves "aa" unchanged for \{1,2\}, \{1,\}, \{0,2\}, and \+,
@@ -676,6 +750,13 @@ describe('sedEditParser', () => {
     expect(applySed("sed -i 's/[abc]/X/g' f.txt", 'a]b')).toBe('X]X');
     expect(applySed("sed -i 's/[^abc]/X/g' f.txt", 'a]b')).toBe('aXb');
     expect(applySed("sed -i 's/a\\[b/X/g' f.txt", 'a[b]c')).toBe('X]c');
+    // Metacharacters inside a bracket expression are class members, not
+    // anchors or alternation markers; the class skip keeps these simulated.
+    expect(applySed("sed -i 's/[a|]b/X/g' f.txt", 'a|b\nab\n')).toBe('aX\nX\n');
+    expect(applySed("sed -i 's/[(]a/X/g' f.txt", '(a\n')).toBe('X\n');
+    expect(applySed("sed -i 's/[a$]b\\|cd/X/g' f.txt", 'a$b\ncd\nxb\n')).toBe(
+      'aX\nX\nxb\n',
+    );
   });
 
   // A backslash inside a bracket expression is a literal member under -E
