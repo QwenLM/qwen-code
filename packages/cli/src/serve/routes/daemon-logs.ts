@@ -238,22 +238,6 @@ function isGluedToDeeperToken(
   );
 }
 
-// The one non-congruent deeper token accepted without a sensitive sibling is
-// the single-escape writer close (`abc\\\"`) at raw run 3; existing fixtures
-// keep the following sibling field intact for that form.
-function isLegacyEscapedSiblingClose(
-  open: EscapedQuoteToken,
-  token: EscapedQuoteToken,
-): boolean {
-  return (
-    !open.unicode &&
-    !token.unicode &&
-    open.run === 1 &&
-    token.run === 3 &&
-    open.char === token.char
-  );
-}
-
 // Log writers that escape quotes without doubling backslashes spell a
 // backslash-terminated value's close one level deeper (`abc\\\"`), followed by
 // a comma and a fresh quote at the opener's depth. An inner quote followed by
@@ -383,14 +367,7 @@ function findEscapedValueEnd(
       break;
     }
     if (boundary === 'none') {
-      if (closesEscapedValue(open, token)) {
-        if (closesBeforeSensitiveSiblingField(line, tokens, closing, open)) {
-          break;
-        }
-      } else if (
-        isLegacyEscapedSiblingClose(open, token) ||
-        closesBeforeSensitiveSiblingField(line, tokens, closing, open)
-      ) {
+      if (closesBeforeSensitiveSiblingField(line, tokens, closing, open)) {
         break;
       }
     }

@@ -945,12 +945,10 @@ describe('registerDaemonLogsRoutes', () => {
     // next field stays a recognizable, searchable sibling.
     for (const benign of [
       'BENIGN_BS_ALICE',
-      'BENIGN_BS_RAW',
       'BENIGN_BS_SIB',
       'BENIGN_SPACE_ALICE',
       'status=200',
       String.raw`[REDACTED]\",\"api_key\"`,
-      String.raw`\"user\":\"BENIGN_BS_RAW\"`,
       String.raw`\"user\":\"BENIGN_BS_SIB\"`,
       String.raw`benign={\"token_type\":\"opaque\",\"tokens\":1500}`,
       'BENIGN_F1_UNI',

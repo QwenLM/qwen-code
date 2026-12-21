@@ -159,7 +159,8 @@ describe('daemon log redaction escape boundaries', () => {
       String.raw`{\"password\":\"legacyPrefix${rq(3)},\"user\":\"BENIGN\"}`,
     );
     expect(legacyRawRun3).not.toContain('legacyPrefix');
-    expect(legacyRawRun3).toContain(String.raw`\"user\":\"BENIGN\"`);
+    expect(legacyRawRun3).not.toContain('BENIGN');
+    expect(legacyRawRun3).toContain('[REDACTED]');
 
     // Deeper-run trailing-backslash closes keep their delimiters.
     expect(redactDaemonLogText(String.raw`{\"password\":\"abc${rq(5)}}`)).toBe(
