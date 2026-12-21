@@ -26,6 +26,7 @@ import {
 } from './contract-version-utils.js';
 import {
   LOCATIONS,
+  compareMigrationVersions,
   migrationFiles,
   migrationVersion,
 } from './flyway-migration-utils.js';
@@ -136,16 +137,6 @@ async function pomVersion(file, artifactId) {
     ),
     `${artifactId} version`,
   );
-}
-
-function compareMigrationVersions(left, right) {
-  const a = left.split('.').map(Number);
-  const b = right.split('.').map(Number);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const difference = (a[index] ?? 0) - (b[index] ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return 0;
 }
 
 function migrationRange(root) {
