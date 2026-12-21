@@ -277,6 +277,25 @@ jobs:
           tar -xzf "${archive}" -C "${RUNNER_TEMP}"
           echo "${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
 
+      - name: 'Restore shared CI lock cache'
+        id: 'ci_lock_cache'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        continue-on-error: true
+        env: &sdk_java_lock_cache_env
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
+        run: &sdk_java_lock_cache_run |-
+          # A release can check out an immutable tag older than this helper.
+          if [ "$(git rev-parse HEAD)" = "${WORKFLOW_SHA}" ]; then
+            python3 .github/scripts/restore-ci-lock-cache.py java
+          else
+            helper="$(mktemp "${RUNNER_TEMP}/ci-lock-cache.XXXXXX")"
+            trap 'rm -f -- "$helper"' EXIT
+            curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 \
+              "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${WORKFLOW_SHA}/.github/scripts/restore-ci-lock-cache.py" \
+              -o "$helper"
+            python3 "$helper" java
+          fi
+
       - name: 'Run Java SDK tests (self-hosted)'
         id: 'sdk_java_tests_self_hosted'
         if: "${{ runner.environment == 'self-hosted' }}"
@@ -285,6 +304,7 @@ jobs:
           MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
           MATRIX_JAVA: '${{ matrix.java }}'
           TIER: '${{ inputs.tier }}'
+          CI_LOCK_CACHE_OUTCOME: '${{ steps.ci_lock_cache.outcome }}'
         run: |-
           # Shared helper rebuilds the disposable job-local repo before
           # Maven. Current callers fail closed if it is unexpectedly absent.
@@ -377,6 +397,9 @@ jobs:
             mvn_report_failed_suite
             exit "${mvn_status}"
           }
+          if [ "${CI_LOCK_CACHE_OUTCOME:-}" = 'failure' ]; then
+            lock_setup_fault 'the shared CI lock cache could not be restored'
+          fi
           cache_dir="${HOME}/.cache/qwen-code-ci"
           if [ -f "${GITHUB_WORKSPACE}/.github/scripts/sdk-java-lock.sh" ]; then
             source "${GITHUB_WORKSPACE}/.github/scripts/sdk-java-lock.sh"
@@ -934,6 +957,13 @@ jobs:
           tar -xzf "${archive}" -C "${RUNNER_TEMP}"
           echo "${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
 
+      - name: 'Restore shared CI lock cache'
+        id: 'ci_lock_cache'
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' && runner.environment == 'self-hosted' }}"
+        continue-on-error: true
+        env: *sdk_java_lock_cache_env
+        run: *sdk_java_lock_cache_run
+
       # Pool hosts share one host-wide fs.aio-nr budget across concurrent
       # jobs, and a mysqld that reserves native AIO contexts can exhaust it
       # and fail to boot with `io_setup() failed with EAGAIN` (#14416).
@@ -1039,6 +1069,7 @@ jobs:
           QWEN_O4_MYSQL_PASSWORD: 'runtime-broker'
           MYSQL_VALIDATION_MODE: '${{ steps.managed_validation.outputs.mode }}'
           MYSQL_SHARD: '${{ steps.managed_validation.outputs.shard }}'
+          CI_LOCK_CACHE_OUTCOME: '${{ steps.ci_lock_cache.outcome }}'
         run: |-
           set -o pipefail
           # Seed from the host-shared repo (cache-restored on hosted runners)
@@ -1153,6 +1184,9 @@ jobs:
             mvn_report_failed_suite
             exit "${mvn_status}"
           }
+          if [ "${CI_LOCK_CACHE_OUTCOME:-}" = 'failure' ]; then
+            lock_setup_fault 'the shared CI lock cache could not be restored'
+          fi
           cache_dir="${HOME}/.cache/qwen-code-ci"
           if [ -f "${GITHUB_WORKSPACE}/.github/scripts/sdk-java-lock.sh" ]; then
             source "${GITHUB_WORKSPACE}/.github/scripts/sdk-java-lock.sh"
