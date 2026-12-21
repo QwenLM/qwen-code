@@ -80,6 +80,25 @@ describe('daemon log redaction escape boundaries', () => {
     );
     expect(sameDepth).not.toContain('sameDepthSecret');
     expect(sameDepth).toContain('status=503');
+    const cookieWithNote = redactDaemonLogText(
+      String.raw`headers="Cookie: sid=fixture" note="host=\"billing.example\"" status=502 header example`,
+    );
+    expect(cookieWithNote).not.toContain('fixture');
+    expect(cookieWithNote).toContain('Cookie: [REDACTED]');
+    expect(cookieWithNote).toContain('status=502');
+    expect(cookieWithNote).toContain('billing.example');
+    expect(cookieWithNote).toContain('header example');
+    const escapedCookieWithNote = redactDaemonLogText(
+      String.raw`headers="Cookie: a=\"cookieWithNoteSecret\"; b=2" note="host=\"orders.example\"" status=503`,
+    );
+    expect(escapedCookieWithNote).not.toContain('cookieWithNoteSecret');
+    expect(escapedCookieWithNote).toContain('Cookie: [REDACTED]');
+    expect(escapedCookieWithNote).toContain('status=503');
+    expect(escapedCookieWithNote).toContain('orders.example');
+    const unclosedCookieField = redactDaemonLogText(
+      String.raw`headers="Cookie: a=\"unclosedFieldCookieSecret\" note=status`,
+    );
+    expect(unclosedCookieField).not.toContain('unclosedFieldCookieSecret');
     const legacyRawRun3 = redactDaemonLogText(
       String.raw`{\"password\":\"legacyPrefix${rq(3)},\"user\":\"BENIGN\"}`,
     );
@@ -131,6 +150,16 @@ describe('daemon log redaction escape boundaries', () => {
         headers: 'Cookie: a="newWriterCookieSecret"; b=2',
       });
       logger.warn('auth', { headers: 'authorization="newWriterAuthSecret"' });
+      logger.warn('header example', {
+        headers: 'Cookie: sid=fixture',
+        note: 'host="billing.example"',
+        status: 502,
+      });
+      logger.warn('escaped header example', {
+        headers: 'Cookie: a="writerCookieWithNoteSecret"; b=2',
+        note: 'host="orders.example"',
+        status: 503,
+      });
       await logger.flush();
       const logPath = logger.getLogPath();
       await logger.close();
@@ -139,11 +168,18 @@ describe('daemon log redaction escape boundaries', () => {
         'newBoundaryWriterTail',
         'newWriterCookieSecret',
         'newWriterAuthSecret',
+        'writerCookieWithNoteSecret',
+        'sid=fixture',
       ]) {
         expect(writerOut).not.toContain(secret);
       }
       expect(writerOut).toContain('Cookie: [REDACTED]');
       expect(writerOut).toContain(String.raw`authorization=\"[REDACTED]\"`);
+      expect(writerOut).toContain('status=502');
+      expect(writerOut).toContain('billing.example');
+      expect(writerOut).toContain('header example');
+      expect(writerOut).toContain('status=503');
+      expect(writerOut).toContain('orders.example');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

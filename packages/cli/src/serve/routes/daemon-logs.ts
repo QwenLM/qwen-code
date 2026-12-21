@@ -489,15 +489,57 @@ function redactEscapedJsonPairs(line: string): string {
   return out ? out + line.slice(cursor) : line;
 }
 
+const COOKIE_ESCAPED_QUOTE_TOKEN_RE = /\\["']|\\u002[27]/i;
+
+function findQuotedFieldEnd(line: string, position: number): number {
+  let open = position - 1;
+  while (open >= 0) {
+    if (line[open] === '"') {
+      let backslashes = 0;
+      for (let i = open - 1; i >= 0 && line[i] === '\\'; i -= 1) {
+        backslashes += 1;
+      }
+      if (backslashes % 2 === 0) break;
+    }
+    open -= 1;
+  }
+  if (open < 1 || line[open - 1] !== '=') return -1;
+  for (let i = position; i < line.length; i += 1) {
+    if (line[i] !== '"') continue;
+    let backslashes = 0;
+    for (let j = i - 1; j >= 0 && line[j] === '\\'; j -= 1) {
+      backslashes += 1;
+    }
+    if (backslashes % 2 === 0) return i;
+  }
+  return -1;
+}
+
+function hasCookieEscapedQuote(
+  line: string,
+  start: number,
+  end: number,
+): boolean {
+  return COOKIE_ESCAPED_QUOTE_TOKEN_RE.test(line.slice(start, end));
+}
+
 // A Cookie/Set-Cookie header value written through JSON.stringify spells its
 // inner quotes as escaped tokens; the plain pair pattern would replace only
-// the leading backslash and leave the value visible, so redact the rest of
-// that header line.
+// the leading backslash and leave the value visible. Inside a quoted writer
+// field, only that field is inspected and redacted so later note/status fields
+// and the message survive; when the field boundary is unknown, redact through
+// end of line.
 function redactEscapedCookieHeaders(line: string): string {
   const match = /((?<![A-Za-z0-9])(?:set-)?cookie\s*:\s*)/i.exec(line);
   if (!match || match.index === undefined) return line;
   const end = match.index + match[0].length;
-  return /\\+(?:["']|u002[27])/i.test(line.slice(end))
+  const fieldEnd = findQuotedFieldEnd(line, match.index);
+  if (fieldEnd >= 0) {
+    return hasCookieEscapedQuote(line, end, fieldEnd)
+      ? line.slice(0, end) + '[REDACTED]' + line.slice(fieldEnd)
+      : line;
+  }
+  return hasCookieEscapedQuote(line, end, line.length)
     ? line.slice(0, end) + '[REDACTED]'
     : line;
 }

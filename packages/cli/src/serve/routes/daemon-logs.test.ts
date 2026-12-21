@@ -1114,6 +1114,8 @@ describe('registerDaemonLogsRoutes', () => {
       `Authorization: Digest ${'a=b, '.repeat(10_000)}`,
       `Bearer${' '.repeat(50_000)}!`,
       `Cookie: ${'a=1; '.repeat(10_000)}b="quoted \\"val\\""`,
+      `headers="Cookie: ${'\\'.repeat(50_000)}" status=502`,
+      String.raw`headers="Cookie: sid=fixture" note="host=\"billing.example\"" status=502 header example`,
       `token=${'a'.repeat(50_000)}`,
       `"api_key":${' '.repeat(50_000)}"val"`,
       `{"password":"${'a\\"'.repeat(15_000)}end"}`,
@@ -1130,6 +1132,8 @@ describe('registerDaemonLogsRoutes', () => {
 
     expect(out).toContain('token=[REDACTED]');
     expect(out).toContain(backslashRun);
+    expect(out).toContain('status=502');
+    expect(out).toContain('billing.example');
     expect(elapsedMs).toBeLessThan(500);
   });
 });
