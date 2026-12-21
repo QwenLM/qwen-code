@@ -4463,9 +4463,15 @@ export class LlmChat {
 
         // Zero-count fallback ignores the conservative flag, so when nothing
         // changed since the gate estimate (no manual-plan-exit notice), reuse
-        // it instead of paying a second full shallow-history walk.
+        // it instead of paying a second full shallow-history walk. Not after a
+        // compaction in this send: the gate estimate measured the history it
+        // replaced, and a compaction whose token accounting floors at zero
+        // would otherwise size the output from that pre-compaction history,
+        // clamping `max_tokens` to as little as 1. The walk is over the
+        // compacted history, so it is cheap.
         promptTokensForClamp =
           this.lastPromptTokenCount === 0 &&
+          compressionInfo.compressionStatus !== CompressionStatus.COMPRESSED &&
           manualPlanExitNoticeVersion === undefined &&
           userContent === contentBeforeAttachmentBudget
             ? effectiveTokens

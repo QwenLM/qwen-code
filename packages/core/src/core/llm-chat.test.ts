@@ -7560,6 +7560,23 @@ describe('LlmChat', async () => {
       expect(sentMaxOutputTokens()).toBe(9_919);
     });
 
+    it('sizes the output from the compacted history when its count floors at zero', async () => {
+      // The gate estimate measured the 65K history the compaction replaced;
+      // reusing it on a 32K window would clamp max_tokens to 1.
+      mockGeneratorConfig({ contextWindowSize: 32_768 });
+      mockCompressOnce(compressed(65_000, 0));
+      mockStream(textStream('continued on the smaller model'));
+      const chatInstance = newChat({
+        history: [userText('old history'), modelText('old response')],
+      });
+      chatInstance.setLastPromptTokenCount(65_000);
+
+      await sendDrain('hi', 'prompt-zero-count-compaction', chatInstance);
+
+      expect(requestAt(0).contents).toEqual([...summaryAck(), userText('hi')]);
+      expect(sentMaxOutputTokens()).toBe(4_000);
+    });
+
     /** A fresh 40K-window chat seeded with an estimated 79-token count. */
     function estimatedSeedChat(text: string, usage: UsageMetadata) {
       mockGeneratorConfig({ contextWindowSize: 40_000 });
