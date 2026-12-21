@@ -107,9 +107,10 @@ export function modelChannelKeyForRequest(
   const sameEnv = candidates.filter(
     (route) => (route.envKey ?? undefined) === requestEnvKey,
   );
+  if (!exact && sameEndpoint.length > 1) return undefined;
   const route =
     exact ??
-    (sameEndpoint.length === 1 ? sameEndpoint[0] : undefined) ??
+    sameEndpoint[0] ??
     (sameEnv.length === 1 ? sameEnv[0] : undefined) ??
     (candidates.length === 1 ? candidates[0] : undefined);
   return route
