@@ -482,21 +482,69 @@ export function describePrAttention(
       : t('sidebar.sessionPrUnresolvedThreads', {
           count: attention.unresolvedReviewThreadsCount,
         });
-    ariaLabels.push(threadsLabel);
-    detailLines.push(threadsLabel);
+    const omittedThreadAuthors =
+      attention.unresolvedReviewThreadAuthorsCount -
+      attention.unresolvedReviewThreadAuthors.length;
+    const showPerAuthorThreadCounts =
+      attention.unresolvedReviewThreadAuthors.length > 1 ||
+      omittedThreadAuthors > 0 ||
+      attention.unresolvedReviewThreadsTruncated ||
+      (attention.unresolvedReviewThreadAuthors.length === 1 &&
+        attention.unresolvedReviewThreadAuthors[0]!.count !==
+          attention.unresolvedReviewThreadsCount);
+    const formattedThreadAuthors = attention.unresolvedReviewThreadAuthors
+      .map((entry) =>
+        showPerAuthorThreadCounts
+          ? `@${entry.author} (${entry.count})`
+          : `@${entry.author}`,
+      )
+      .join(', ');
+    const threadAuthorsSummary =
+      formattedThreadAuthors.length > 0
+        ? omittedThreadAuthors > 0
+          ? `${formattedThreadAuthors} (${t('sidebar.sessionPrApprovedMore', { count: omittedThreadAuthors })})`
+          : formattedThreadAuthors
+        : '';
+    const threadsLine = threadAuthorsSummary
+      ? `${threadsLabel}: ${threadAuthorsSummary}`
+      : threadsLabel;
+    ariaLabels.push(threadsLine);
+    detailLines.push(threadsLine);
     items.push({
       kind: 'unresolved_threads',
       tone: 'warning',
       label: threadsLabel,
+      ...(threadAuthorsSummary ? { detail: threadAuthorsSummary } : {}),
     });
   }
   if (attention.reviewDecision === 'changes_requested' && reviewLabel) {
-    ariaLabels.push(reviewLabel);
-    detailLines.push(reviewLabel);
+    const changesRequestedTitle =
+      attention.changesRequestedByCount > 1
+        ? t('sidebar.sessionPrChangesRequestedCount', {
+            count: attention.changesRequestedByCount,
+          })
+        : reviewLabel;
+    const omittedRequesters =
+      attention.changesRequestedByCount - attention.changesRequestedBy.length;
+    const formattedRequesters = attention.changesRequestedBy
+      .map((login) => `@${login}`)
+      .join(', ');
+    const requestersSummary =
+      formattedRequesters.length > 0
+        ? omittedRequesters > 0
+          ? `${formattedRequesters} (${t('sidebar.sessionPrApprovedMore', { count: omittedRequesters })})`
+          : formattedRequesters
+        : '';
+    const changesRequestedLine = requestersSummary
+      ? `${changesRequestedTitle}: ${requestersSummary}`
+      : changesRequestedTitle;
+    ariaLabels.push(changesRequestedLine);
+    detailLines.push(changesRequestedLine);
     items.push({
       kind: 'changes_requested',
       tone: 'warning',
-      label: reviewLabel,
+      label: changesRequestedTitle,
+      ...(requestersSummary ? { detail: requestersSummary } : {}),
     });
   }
   const verificationItem = buildVerificationDetailItem(attention, t);

@@ -164,6 +164,8 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrApprovedCount': (v) => `Approved (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrApprovedMore': (v) => `+${v?.['count'] ?? 0} more`,
   'sidebar.sessionPrChangesRequested': 'Changes requested',
+  'sidebar.sessionPrChangesRequestedCount': (v) =>
+    `Changes requested (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrReviewRequired': 'Review required',
   'sidebar.sessionPrNewComment': 'New comment',
   'sidebar.sessionPrNewCommentAt': (v) => `New comment · ${v?.['time'] ?? ''}`,
@@ -351,6 +353,8 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrApprovedCount': (v) => `已批准（${v?.['count'] ?? 0}）`,
   'sidebar.sessionPrApprovedMore': (v) => `另有 ${v?.['count'] ?? 0} 人`,
   'sidebar.sessionPrChangesRequested': '需要修改',
+  'sidebar.sessionPrChangesRequestedCount': (v) =>
+    `需要修改（${v?.['count'] ?? 0}）`,
   'sidebar.sessionPrReviewRequired': '待评审',
   'sidebar.sessionPrNewComment': '有新评论',
   'sidebar.sessionPrNewCommentAt': (v) => `有新评论 · ${v?.['time'] ?? ''}`,
@@ -547,6 +551,8 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionPrApprovedCount': (v) => `Одобрено (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrApprovedMore': (v) => `и ещё ${v?.['count'] ?? 0}`,
   'sidebar.sessionPrChangesRequested': 'Требуются правки',
+  'sidebar.sessionPrChangesRequestedCount': (v) =>
+    `Требуются правки (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrReviewRequired': 'Требуется ревью',
   'sidebar.sessionPrNewComment': 'Новый комментарий',
   'sidebar.sessionPrNewCommentAt': (v) =>

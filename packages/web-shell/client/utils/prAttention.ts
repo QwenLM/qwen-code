@@ -9,6 +9,7 @@ import type {
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
   DaemonSessionPrReviewDecision,
+  DaemonSessionPrUnresolvedReviewThreadAuthor,
   DaemonSessionPrVerification,
 } from '@qwen-code/sdk/daemon';
 
@@ -46,9 +47,13 @@ export interface PrAttentionState {
   isMergeBlocked: boolean;
   unresolvedReviewThreadsCount: number;
   unresolvedReviewThreadsTruncated: boolean;
+  unresolvedReviewThreadAuthorsCount: number;
+  unresolvedReviewThreadAuthors: DaemonSessionPrUnresolvedReviewThreadAuthor[];
   reviewDecision?: DaemonSessionPrReviewDecision;
   approvedByCount: number;
   approvedBy: string[];
+  changesRequestedByCount: number;
+  changesRequestedBy: string[];
   hasNewComment: boolean;
   latestComment?: DaemonSessionPrCommentActivity;
   verification?: DaemonSessionPrVerification;
@@ -557,8 +562,12 @@ export function derivePrAttention(
       isMergeBlocked: false,
       unresolvedReviewThreadsCount: 0,
       unresolvedReviewThreadsTruncated: false,
+      unresolvedReviewThreadAuthorsCount: 0,
+      unresolvedReviewThreadAuthors: [],
       approvedByCount: 0,
       approvedBy: [],
+      changesRequestedByCount: 0,
+      changesRequestedBy: [],
       hasNewComment: false,
       verificationMatchesHead: false,
       hasFailingVerification: false,
@@ -634,6 +643,20 @@ export function derivePrAttention(
     approvedBy.length > 0
       ? Math.max(activity.approvedByTotal ?? 0, approvedBy.length)
       : 0;
+  // Like `approvedBy`, `changesRequestedBy` is only replaced by a later
+  // comment read, so gate it on GitHub's current `reviewDecision` so stale
+  // blocker logins cannot linger after the decision clears.
+  const changesRequestedBy =
+    activity.reviewDecision === 'changes_requested'
+      ? (activity.changesRequestedBy ?? [])
+      : [];
+  const changesRequestedByCount =
+    changesRequestedBy.length > 0
+      ? Math.max(
+          activity.changesRequestedByTotal ?? 0,
+          changesRequestedBy.length,
+        )
+      : 0;
   const commentsStale = !isCommentActivityFresh(activity);
   // Require a fresh comment/thread observation before assuming zero unresolved
   // inline review threads (never-observed or failed-read snapshots stay
@@ -653,6 +676,17 @@ export function derivePrAttention(
   const unresolvedReviewThreadsTruncated =
     unresolvedReviewThreadsCount > 0 &&
     activity.unresolvedReviewThreadsTruncated === true;
+  const unresolvedReviewThreadAuthors =
+    unresolvedReviewThreadsCount > 0
+      ? (activity.unresolvedReviewThreadAuthors ?? [])
+      : [];
+  const unresolvedReviewThreadAuthorsCount =
+    unresolvedReviewThreadAuthors.length > 0
+      ? Math.max(
+          activity.unresolvedReviewThreadAuthorsTotal ?? 0,
+          unresolvedReviewThreadAuthors.length,
+        )
+      : 0;
   const noOtherMergeBlocker =
     !isDraft &&
     !hasConflict &&
@@ -701,11 +735,15 @@ export function derivePrAttention(
     isMergeBlocked,
     unresolvedReviewThreadsCount,
     unresolvedReviewThreadsTruncated,
+    unresolvedReviewThreadAuthorsCount,
+    unresolvedReviewThreadAuthors,
     ...(activity.reviewDecision
       ? { reviewDecision: activity.reviewDecision }
       : {}),
     approvedByCount,
     approvedBy,
+    changesRequestedByCount,
+    changesRequestedBy,
     hasNewComment: commentIsNew,
     ...(latestComment ? { latestComment } : {}),
     ...(verification ? { verification } : {}),
