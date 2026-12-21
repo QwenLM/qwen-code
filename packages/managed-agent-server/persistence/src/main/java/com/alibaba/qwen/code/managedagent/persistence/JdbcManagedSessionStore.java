@@ -315,11 +315,11 @@ public class JdbcManagedSessionStore
 
     public CommitReceipt commit(String tenantId, String sessionId, String writerToken,
             CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
+        JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
+        fencing.requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
         Map<String, byte[]> prefetched = Map.of();
-        if (publicationObjects != null && request != null
+        if (publicationObjects != null
                 && SessionResourceObjectReader.hasExternalManagedMessageCandidate(request)) {
-            JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
-            fencing.requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
             prefetched = SessionResourceObjectReader.prefetchDiagnosticMessages(
                     jdbc, publicationObjects, tenantId, request.workspaceId(), sessionId, request);
         }
