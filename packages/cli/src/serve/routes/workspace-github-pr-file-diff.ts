@@ -316,7 +316,9 @@ export function createWorkspacePrFileDiffCache(
       return;
     }
 
-    if (step.page.page <= existing.fetchedPages) return;
+    // Only append the next contiguous page: a refresh can rebuild the cache
+    // while an older request keeps paginating from an invalidated page.
+    if (step.page.page !== existing.fetchedPages + 1) return;
     let addedBytes = 0;
     for (const file of step.page.files) {
       const prev = existing.filesByPath.get(file.path);

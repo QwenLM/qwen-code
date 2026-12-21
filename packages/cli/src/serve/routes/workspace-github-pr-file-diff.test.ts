@@ -399,6 +399,68 @@ describe('workspace GitHub PR file diff route', () => {
     expect(fetchPullRequestFilesPage).toHaveBeenCalledTimes(2);
   });
 
+  it('does not let a stale paginating request skip an invalidated page when a concurrent refresh rebuilds the cache', async () => {
+    const primary = makeRuntime(tempRoot, 'primary', true, true);
+    let releasePage2!: () => void;
+    const page2Gate = new Promise<void>((resolve) => {
+      releasePage2 = resolve;
+    });
+    let page1Calls = 0;
+    let page2Calls = 0;
+    const fetchPage = vi.fn(async (_url, _cwd, opts) => {
+      if (opts.page === 1) {
+        page1Calls += 1;
+        return okPage([sampleFile({ path: 'src/p1.ts' })], {
+          page: 1,
+          hasMore: true,
+        });
+      }
+      if (opts.page === 2) {
+        page2Calls += 1;
+        if (page2Calls === 1) await page2Gate;
+        return okPage([sampleFile({ path: 'src/p2.ts' })], {
+          page: 2,
+          hasMore: true,
+        });
+      }
+      return okPage([sampleFile({ path: 'src/p3.ts' })], {
+        page: 3,
+        hasMore: false,
+      });
+    });
+    const { app } = createApp({
+      runtimes: [primary],
+      fetchPullRequestFilesPage: fetchPage,
+    });
+
+    // File on page 3: loads page 1, then suspends while fetching page 2.
+    const slowP3Promise = request(app)
+      .get('/workspaces/primary/github/prs/42/files/diff?path=src%2Fp3.ts')
+      .then((res) => res);
+    await vi.waitFor(() => expect(page2Calls).toBe(1));
+
+    // Concurrent refresh=1 on a page-1 file invalidates the old page-2 fetch
+    // and rebuilds a cache that only contains page 1.
+    const refreshed = await request(app).get(
+      '/workspaces/primary/github/prs/42/files/diff?path=src%2Fp1.ts&refresh=1',
+    );
+    expect(refreshed.status).toBe(200);
+    expect(page1Calls).toBe(2);
+
+    releasePage2();
+    const slowP3 = await slowP3Promise;
+    expect(slowP3.status).toBe(200);
+    expect(slowP3.body.file.path).toBe('src/p3.ts');
+
+    // The stale page-3 fetch must not mark the page-1-only cache complete:
+    // looking up a page-2 file must fetch page 2 instead of returning 404.
+    const p2 = await request(app).get(
+      '/workspaces/primary/github/prs/42/files/diff?path=src%2Fp2.ts',
+    );
+    expect(p2.status).toBe(200);
+    expect(p2.body.file.path).toBe('src/p2.ts');
+  });
+
   it('maps head_mismatch, rate_limited, and cli_unavailable errors accurately', async () => {
     const primary = makeRuntime(tempRoot, 'primary', true, true);
     const headMismatchApp = createApp({
