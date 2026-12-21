@@ -874,7 +874,7 @@ fn process_dir_item<W: Write>(
         };
         let ft = meta.file_type();
 
-        if ft.is_dir() && !ft.is_symlink() && !is_reparse_point(&meta) {
+        if ft.is_dir() && !ft.is_symlink() {
             if !can_descend {
                 continue;
             }
