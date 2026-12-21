@@ -121,9 +121,9 @@ final class RuntimeExecutionDispatcher {
         this.renewalScheduler = renewalScheduler;
         this.closed = closed;
         // The renewal pool also offloads the shared-dispatch occupant
-        // reconcile: it is a separate multi-thread executor, so a blocking
-        // repository read there never occupies the single-threaded
-        // coordination scheduler that must run the deadline watchdog.
+        // reconcile onto a separate multi-thread executor, so a blocking
+        // repository read there stays isolated from the coordination scheduler
+        // even when a caller or test injects a single-threaded scheduler.
         this.sharedDispatchWait = new SharedDispatchWait(bindingRegistry,
                 executionState, bindingRepository, executionRepository, scheduler,
                 renewalScheduler, this::dispatchClaimed, brokerOwnerId,
@@ -480,9 +480,10 @@ final class RuntimeExecutionDispatcher {
 
     /**
      * The v3 result-poll backoff: 100ms doubling, capped at 2s. The cap
-     * bounds the scheduled delay between rounds for one execution; rounds
-     * for all executions share the single coordination thread, so pick-up
-     * lateness under concurrency also carries that thread's queue wait.
+     * bounds the scheduled delay between rounds for one execution; the
+     * coordination timer dispatches each due round onto its own virtual
+     * thread, so slow store or transport work for one execution does not
+     * stall pick-up for others.
      */
     static long v3PollDelayMillis(int attempt) {
         return Math.min(2_000, 100L << Math.min(attempt, 6));
