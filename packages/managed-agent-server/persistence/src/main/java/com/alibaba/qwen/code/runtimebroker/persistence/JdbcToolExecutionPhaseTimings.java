@@ -34,13 +34,20 @@ final class JdbcToolExecutionPhaseTimings {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final DataSource dataSource;
+    private final boolean persistenceEnabled;
 
     JdbcToolExecutionPhaseTimings(DataSource dataSource) {
+        this(dataSource, true);
+    }
+
+    JdbcToolExecutionPhaseTimings(DataSource dataSource, boolean persistenceEnabled) {
         this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
+        this.persistenceEnabled = persistenceEnabled;
     }
 
     void mergePhaseTimings(String executionCallId, ToolPhaseTimings delta) {
-        if (executionCallId == null || executionCallId.isBlank()
+        if (!persistenceEnabled
+                || executionCallId == null || executionCallId.isBlank()
                 || delta == null || delta.isEmpty()) {
             return;
         }
@@ -103,7 +110,8 @@ final class JdbcToolExecutionPhaseTimings {
 
     int mergePhaseTimingsByToolCall(String harnessSessionId, String turnId,
             String toolCallId, ToolPhaseTimings delta) {
-        if (harnessSessionId == null || harnessSessionId.isBlank()
+        if (!persistenceEnabled
+                || harnessSessionId == null || harnessSessionId.isBlank()
                 || turnId == null || turnId.isBlank()
                 || toolCallId == null || toolCallId.isBlank()
                 || delta == null || delta.isEmpty()) {
@@ -161,7 +169,7 @@ final class JdbcToolExecutionPhaseTimings {
         }
         return JdbcRepositorySupport.read(dataSource, connection -> {
             String sql = "SELECT execution_call_id, turn_id, tool_call_id,"
-                    + " phase_timings_json, traceparent FROM ma_tool_execution"
+                    + phaseTimingsSelectSuffix("") + " FROM ma_tool_execution"
                     + " WHERE execution_call_id = ?";
             try (PreparedStatement statement = JdbcRepositorySupport.statement(connection, sql)) {
                 JdbcRepositorySupport.setIdentity(statement, 1, executionCallId);
@@ -183,7 +191,7 @@ final class JdbcToolExecutionPhaseTimings {
         }
         return JdbcRepositorySupport.read(dataSource, connection -> {
             String sql = "SELECT execution_call_id, harness_session_id, turn_id, tool_call_id,"
-                    + " phase_timings_json, traceparent FROM ma_tool_execution"
+                    + phaseTimingsSelectSuffix("") + " FROM ma_tool_execution"
                     + " WHERE harness_session_id = ? ORDER BY execution_call_id ASC";
             List<ToolExecutionPhaseDiagnostics> rows = new ArrayList<>();
             try (PreparedStatement statement = JdbcRepositorySupport.statement(connection, sql)) {
@@ -208,7 +216,7 @@ final class JdbcToolExecutionPhaseTimings {
         }
         return readInTransactionOrStandalone(connection -> {
             String sql = "SELECT e.execution_call_id, e.harness_session_id, e.turn_id,"
-                    + " e.tool_call_id, e.phase_timings_json, e.traceparent, b.tenant_id"
+                    + " e.tool_call_id," + phaseTimingsSelectSuffix("e.") + ", b.tenant_id"
                     + " FROM ma_tool_execution e"
                     + " INNER JOIN ma_runtime_binding b"
                     + " ON b.binding_id = e.binding_id"
@@ -254,7 +262,7 @@ final class JdbcToolExecutionPhaseTimings {
                 List<String> chunk = unique.subList(start, Math.min(start + BATCH_SIZE, unique.size()));
                 String placeholders = String.join(", ", Collections.nCopies(chunk.size(), "?"));
                 String sql = "SELECT execution_call_id, harness_session_id, turn_id, tool_call_id,"
-                        + " phase_timings_json, traceparent FROM ma_tool_execution"
+                        + phaseTimingsSelectSuffix("") + " FROM ma_tool_execution"
                         + " WHERE harness_session_id = ? AND tool_call_id IN ("
                         + placeholders + ") ORDER BY execution_call_id ASC";
                 try (PreparedStatement statement = JdbcRepositorySupport.statement(connection, sql)) {
@@ -300,7 +308,7 @@ final class JdbcToolExecutionPhaseTimings {
                 List<String> chunk = unique.subList(start, Math.min(start + BATCH_SIZE, unique.size()));
                 String placeholders = String.join(", ", Collections.nCopies(chunk.size(), "?"));
                 String sql = "SELECT e.execution_call_id, e.harness_session_id, e.turn_id,"
-                        + " e.tool_call_id, e.phase_timings_json, e.traceparent, b.tenant_id"
+                        + " e.tool_call_id," + phaseTimingsSelectSuffix("e.") + ", b.tenant_id"
                         + " FROM ma_tool_execution e"
                         + " INNER JOIN ma_runtime_binding b"
                         + " ON b.binding_id = e.binding_id"
@@ -405,13 +413,19 @@ final class JdbcToolExecutionPhaseTimings {
         }
     }
 
-    private static ToolExecutionPhaseDiagnostics mapDiagnostics(ResultSet result)
+    private String phaseTimingsSelectSuffix(String prefix) {
+        return persistenceEnabled
+                ? " " + prefix + "phase_timings_json, " + prefix + "traceparent"
+                : " " + prefix + "traceparent";
+    }
+
+    private ToolExecutionPhaseDiagnostics mapDiagnostics(ResultSet result)
             throws SQLException {
         return new ToolExecutionPhaseDiagnostics(
                 result.getString("execution_call_id"),
                 readIdentity(result, "turn_id"),
                 result.getString("tool_call_id"),
-                ToolPhaseTimings.parseOrNull(result.getString("phase_timings_json")),
+                persistenceEnabled ? ToolPhaseTimings.parseOrNull(result.getString("phase_timings_json")) : null,
                 TraceContext.extractTraceId(result.getString("traceparent")));
     }
 

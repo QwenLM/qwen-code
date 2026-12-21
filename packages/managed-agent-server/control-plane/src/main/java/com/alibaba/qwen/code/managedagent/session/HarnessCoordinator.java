@@ -127,6 +127,7 @@ public class HarnessCoordinator {
     private final int batchMaxEvents;
     private final int batchMaxBytes;
     private final Duration claimDeadline;
+    private final boolean phaseTimingsPersistenceEnabled;
     private final LeaseRenewalRunner runner =
             new LeaseRenewalRunner("managed-agent-dispatch-lease");
     private final String owner = runner.owner();
@@ -180,6 +181,8 @@ public class HarnessCoordinator {
         this.preparationTimeout = properties.getHarness().getLoadTimeout();
         Duration configuredClaimDeadline = properties.getHarness().getClaimDeadline();
         this.claimDeadline = configuredClaimDeadline == null ? Duration.ofSeconds(120) : configuredClaimDeadline;
+        this.phaseTimingsPersistenceEnabled = properties.getDiagnostics() == null
+                || properties.getDiagnostics().isPhaseTimingsPersistenceEnabled();
         if (claimDeadline.isNegative() || claimDeadline.isZero()) {
             throw new IllegalStateException("Hosted Harness claim deadline must be positive");
         }
@@ -367,6 +370,9 @@ public class HarnessCoordinator {
     private final ThreadLocal<DispatchSpanState> dispatchSpanState = new ThreadLocal<>();
 
     private void flushPhaseTimings(String tenantId, String sessionId, String turnId) {
+        if (!phaseTimingsPersistenceEnabled) {
+            return;
+        }
         DispatchSpanState state = dispatchSpanState.get();
         if (state == null || state.timingScope == null) {
             return;
@@ -416,9 +422,12 @@ public class HarnessCoordinator {
         AtomicBoolean recoveryPath = new AtomicBoolean();
         Throwable failure = null;
         DispatchSpanState state = new DispatchSpanState();
-        TurnPhaseTimingCollector.Scope timingScope = TurnPhaseTimingCollector.open();
+        TurnPhaseTimingCollector.Scope timingScope = phaseTimingsPersistenceEnabled
+                ? TurnPhaseTimingCollector.open() : null;
         state.timingScope = timingScope;
-        TurnPhaseTimingCollector.recordDispatchAttempts(claimed.retryCount() + 1);
+        if (timingScope != null) {
+            TurnPhaseTimingCollector.recordDispatchAttempts(claimed.retryCount() + 1);
+        }
         dispatchSpanState.set(state);
         try {
             try {
@@ -595,8 +604,10 @@ public class HarnessCoordinator {
             keepLease = transientFailure(claimed,
                     submissionAttempted.get(), error, false);
         } finally {
-            flushPhaseTimings(tenantId, sessionId, turnId);
-            timingScope.close();
+            if (timingScope != null) {
+                flushPhaseTimings(tenantId, sessionId, turnId);
+                timingScope.close();
+            }
             dispatchSpanState.remove();
             boolean isTerminal = state.outcome != null ? state.terminal : keepLease;
             String resolvedOutcome = state.outcome != null

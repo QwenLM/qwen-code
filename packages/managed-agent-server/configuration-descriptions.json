@@ -33,8 +33,8 @@
       "zh": "独立于 stdout/stderr 工具输出捕获的会话级交付产物配置：二进制上传单文件上限、对象存储键前缀以及流式内容下载限制。"
     },
     "qwen.managed-agent.diagnostics": {
-      "en": "Read-only Session diagnostics controls, including whether persisted W3C trace IDs are exposed in Turn and Tool diagnostic responses.",
-      "zh": "只读 Session 诊断接口控制项，包括是否在 Turn 与 Tool 诊断响应中暴露持久化的 W3C trace ID。"
+      "en": "Read-only Session diagnostics controls, including W3C trace ID exposure and whether Turn and Tool phase timings are persisted to the database.",
+      "zh": "只读 Session 诊断控制项，包括 W3C trace ID 暴露以及是否将 Turn 与 Tool 阶段耗时持久化到数据库。"
     },
     "qwen.managed-agent.dispatch": {
       "en": "Leases, retry backoff and retry budgets for the work the control plane hands to the Hosted Harness, such as Turns, Session lifecycle operations and Action responses.",
@@ -355,6 +355,10 @@
     "qwen.managed-agent.diagnostics.expose-trace-id": {
       "en": "Whether read-only Turn, Tool, and component-timing diagnostics responses expose the validated 32-character lowercase hexadecimal W3C `traceId` extracted from persisted `traceparent` metadata (and any `traceUrl` rendered from it). When false, `traceId` and `traceUrl` are always returned as `null`. `tracestate` and `spanId` are never exposed.",
       "zh": "只读 Turn、Tool 与组件耗时诊断响应是否暴露从持久化 `traceparent` 元数据中提取并校验过的 32 位小写十六进制 W3C `traceId`（以及据此渲染的 `traceUrl`）。设为 false 时 `traceId` 与 `traceUrl` 一律返回 `null`；`tracestate` 与 `spanId` 永远不会暴露。"
+    },
+    "qwen.managed-agent.diagnostics.phase-timings-persistence-enabled": {
+      "en": "Whether Turn and Tool phase timings (`ma_turn.phase_timings_json` and `ma_tool_execution.phase_timings_json`) are persisted on the execution path and read by Turn and Tool diagnostics APIs. Defaults to `true`. Set to `false` when an external OpenTelemetry backend already collects latency breakdowns and you want to avoid extra phase-timing SQL: OpenTelemetry spans, attributes, metrics, and persisted `traceparent` propagation remain controlled by their own settings. In disabled mode, externally managed schemas validated with `qwen.managed-agent.schema.initialize-enabled=false` may omit either or both `phase_timings_json` columns (any column that is present is still strictly validated, and unrelated schema mismatches remain rejected), V7 migration/Flyway history and existing data are preserved, Turn and Tool diagnostics return `phaseTimings: null` without querying missing columns (Turn diagnostics report `availability: \"partial\"` when visible `traceId` values exist and `\"unsupported\"` otherwise, while preserving Session authorization and `expose-trace-id`), and Web Shell Trajectory degrades to P0 coarse Turn phases plus executor-measured tool `executionDurationMs` and optional `traceId` drill-down. Before re-enabling this setting on an externally managed database, apply the V7 schema columns (`ma_turn.phase_timings_json` and `ma_tool_execution.phase_timings_json`, nullable `VARCHAR(1024)`).",
+      "zh": "是否在执行热路径持久化 Turn 与 Tool 阶段耗时（`ma_turn.phase_timings_json` 与 `ma_tool_execution.phase_timings_json`）并由 Turn 与 Tool 诊断接口读取。默认 `true`。当外部 OpenTelemetry 后端已承接耗时拆解、希望避免额外阶段耗时 SQL 时可设为 `false`：OpenTelemetry Span、属性、指标及持久化 `traceparent` 传播仍由各自配置独立控制。关闭后，在 `qwen.managed-agent.schema.initialize-enabled=false` 校验外部管理的数据库结构时允许缺失任一或全部 `phase_timings_json` 列（已存在的列仍按严格规则校验，其他无关结构不匹配仍拒绝），保留 V7 迁移、Flyway 历史与已有数据；Turn 与 Tool 诊断接口不再查询 `phase_timings_json` 并一致返回 `phaseTimings: null`（Turn 诊断在存在可见 `traceId` 时返回 `availability: \"partial\"`，否则返回 `\"unsupported\"`，同时保持会话权限校验与 `expose-trace-id` 规则）；Web Shell Trajectory 平滑降级为 P0 粗粒度 Turn 阶段、执行器实测工具 `executionDurationMs` 以及可选 `traceId` 钻取。若需在外部管理的数据库上重新启用该开关，须先补齐 V7 结构列（`ma_turn.phase_timings_json` 与 `ma_tool_execution.phase_timings_json`，可空 `VARCHAR(1024)`）。"
     },
     "qwen.managed-agent.dispatch.lease-duration": {
       "en": "How long a node's lease on dispatched work (a Turn, Session lifecycle operation, Action response, task cancel, rename or context compression) lasts before another node may take it over; Turn, lifecycle operation, Action response and task cancel holders renew it while working, but a rename or context compression does not. Startup refuses a value below twice `qwen.managed-agent.dispatch.lease-renew-interval`. A plain number is seconds.",

@@ -140,11 +140,12 @@ Session-scoped deliverable artifacts independent from stdout/stderr tool-output 
 
 ## `qwen.managed-agent.diagnostics`
 
-Read-only Session diagnostics controls, including whether persisted W3C trace IDs are exposed in Turn and Tool diagnostic responses.
+Read-only Session diagnostics controls, including W3C trace ID exposure and whether Turn and Tool phase timings are persisted to the database.
 
 | Property | Variable | Type | Default | Description |
 | --- | --- | --- | --- | --- |
 | `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | boolean | `true` | Whether read-only Turn, Tool, and component-timing diagnostics responses expose the validated 32-character lowercase hexadecimal W3C `traceId` extracted from persisted `traceparent` metadata (and any `traceUrl` rendered from it). When false, `traceId` and `traceUrl` are always returned as `null`. `tracestate` and `spanId` are never exposed. |
+| `phase-timings-persistence-enabled` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_PHASE_TIMINGS_PERSISTENCE_ENABLED` | boolean | `true` | Whether Turn and Tool phase timings (`ma_turn.phase_timings_json` and `ma_tool_execution.phase_timings_json`) are persisted on the execution path and read by Turn and Tool diagnostics APIs. Defaults to `true`. Set to `false` when an external OpenTelemetry backend already collects latency breakdowns and you want to avoid extra phase-timing SQL: OpenTelemetry spans, attributes, metrics, and persisted `traceparent` propagation remain controlled by their own settings. In disabled mode, externally managed schemas validated with `qwen.managed-agent.schema.initialize-enabled=false` may omit either or both `phase_timings_json` columns (any column that is present is still strictly validated, and unrelated schema mismatches remain rejected), V7 migration/Flyway history and existing data are preserved, Turn and Tool diagnostics return `phaseTimings: null` without querying missing columns (Turn diagnostics report `availability: "partial"` when visible `traceId` values exist and `"unsupported"` otherwise, while preserving Session authorization and `expose-trace-id`), and Web Shell Trajectory degrades to P0 coarse Turn phases plus executor-measured tool `executionDurationMs` and optional `traceId` drill-down. Before re-enabling this setting on an externally managed database, apply the V7 schema columns (`ma_turn.phase_timings_json` and `ma_tool_execution.phase_timings_json`, nullable `VARCHAR(1024)`). |
 
 ## `qwen.managed-agent.dispatch`
 

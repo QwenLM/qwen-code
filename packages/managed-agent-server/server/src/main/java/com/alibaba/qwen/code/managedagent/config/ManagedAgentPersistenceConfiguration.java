@@ -55,7 +55,10 @@ public class ManagedAgentPersistenceConfiguration {
                 ManagedSchema.initialize(source);
             }
         } else {
-            ManagedSchema.validate(source);
+            ManagedSchema.validate(
+                    source,
+                    ManagedSchema.ValidationOptions.forPhaseTimingsPersistence(
+                            properties.getDiagnostics().isPhaseTimingsPersistenceEnabled()));
         }
         return new ManagedSchemaJdbcTemplate(source);
     }

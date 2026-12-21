@@ -39,6 +39,14 @@ public final class ManagedSchema {
 
     private ManagedSchema() {}
 
+    public record ValidationOptions(boolean requirePhaseTimingsColumns) {
+        public static final ValidationOptions STRICT = new ValidationOptions(true);
+
+        public static ValidationOptions forPhaseTimingsPersistence(boolean enabled) {
+            return enabled ? STRICT : new ValidationOptions(false);
+        }
+    }
+
     public record MigrationScript(String version, String fileName, String sql) {
         public MigrationScript {
             Objects.requireNonNull(version, "version");
@@ -95,32 +103,59 @@ public final class ManagedSchema {
     }
 
     public static void validate(DataSource source) {
+        validate(source, ValidationOptions.STRICT);
+    }
+
+    public static void validate(DataSource source, ValidationOptions options) {
         List<MigrationScript> scripts = migrations();
-        validate(source, scripts, canonicalTargetTables(scripts));
+        validate(source, scripts, canonicalTargetTables(scripts), options);
     }
 
     public static void validate(
             DataSource source, List<MigrationScript> scripts, Set<String> expectedTables) {
+        validate(source, scripts, expectedTables, ValidationOptions.STRICT);
+    }
+
+    public static void validate(
+            DataSource source,
+            List<MigrationScript> scripts,
+            Set<String> expectedTables,
+            ValidationOptions options) {
         Objects.requireNonNull(source, "source");
         try (Connection connection = source.getConnection()) {
-            validate(connection, scripts, expectedTables);
+            validate(connection, scripts, expectedTables, options);
         } catch (SQLException exception) {
             throw new IllegalStateException("Managed schema validation failed", exception);
         }
     }
 
     public static void validate(Connection connection) throws SQLException {
+        validate(connection, ValidationOptions.STRICT);
+    }
+
+    public static void validate(Connection connection, ValidationOptions options)
+            throws SQLException {
         List<MigrationScript> scripts = migrations();
-        validate(connection, scripts, canonicalTargetTables(scripts));
+        validate(connection, scripts, canonicalTargetTables(scripts), options);
     }
 
     public static void validate(
             Connection connection, List<MigrationScript> scripts, Set<String> expectedTables)
             throws SQLException {
+        validate(connection, scripts, expectedTables, ValidationOptions.STRICT);
+    }
+
+    public static void validate(
+            Connection connection,
+            List<MigrationScript> scripts,
+            Set<String> expectedTables,
+            ValidationOptions options)
+            throws SQLException {
         Objects.requireNonNull(connection, "connection");
         List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
         Objects.requireNonNull(expectedTables, "expectedTables");
-        ManagedSchemaCatalog.validate(connection, parseScripts(ordered), expectedTables);
+        Objects.requireNonNull(options, "options");
+        ManagedSchemaCatalog.validate(connection, parseScripts(ordered), expectedTables, options);
     }
 
     public static void validatePreMigrationCatalog(

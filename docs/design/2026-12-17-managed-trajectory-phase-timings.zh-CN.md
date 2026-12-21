@@ -119,6 +119,12 @@ ALTER TABLE ma_tool_execution
 - **配置开关（`qwen.managed-agent.diagnostics.expose-trace-id`，默认 `true`）：**
   - 在 `ManagedAgentSettings.Diagnostics`、`ManagedAgentProperties.Diagnostics` 与 `application.yml` 中声明；同时同步 `packages/managed-agent-server/configuration-descriptions.json` 与中英文配置参考文档。
   - 为 `false` 时，Turn 与 Tool 诊断响应中的 `traceId` 一律返回 `null`，且组件耗时诊断接口（`component-timings` / `session-component-timings/query`）中的 `recentTurns[].traceId`、`recentTurns[].traceUrl` 与 `slowCalls[].traceId` 同步脱敏为 `null`（其余耗时字段保留）；对于仅记录了 `traceId` 而无阶段耗时的 Turn 页，`availability` 返回 `not_recorded` 以避免侧信道泄露隐藏的 `traceId`。为 `true` 时仅返回通过 `TraceContext.normalizeTraceId` 校验的非全零 32 位小写十六进制 `traceId`，永不返回 `tracestate` 或 `spanId`。
+- **持久化独立开关（`qwen.managed-agent.diagnostics.phase-timings-persistence-enabled`，默认 `true`，后续增量 #21706）：**
+  - 与 `expose-trace-id` 并列声明于 `ManagedAgentSettings.Diagnostics`、`ManagedAgentProperties.Diagnostics` 与 `application.yml`（环境变量 `QWEN_MANAGED_AGENT_DIAGNOSTICS_PHASE_TIMINGS_PERSISTENCE_ENABLED`），并同步 `configuration-descriptions.json` 与中英文配置参考文档。
+  - 设为 `false` 时，Turn 派发/重试（`HarnessCoordinator`、`AgentTurnPhaseTimings`）、审批落定（`JdbcManagedActionStore`）与 Tool 执行（`RuntimeExecutionDispatcher`、`JdbcToolExecutionPhaseTimings`）均不再执行任何 `phase_timings_json` 读写或审批耗时回填查询，而 OpenTelemetry Span、Span 属性、Micrometer 指标及 `traceparent` 传播继续按各自配置正常工作。
+  - 外部管理库的结构校验（`ManagedSchema.ValidationOptions.forPhaseTimingsPersistence(false)`，已接入 `schema.initialize-enabled=false` 时的 `ManagedAgentPersistenceConfiguration` 与 `ManagedAgentPreflight`）允许 `ma_turn.phase_timings_json` 与 `ma_tool_execution.phase_timings_json` 缺失任一列或两列，对已存在的列继续严格校验（可空 `VARCHAR(1024)`），且继续拒绝一切其他结构不匹配。非诊断热路径查询（`AgentStoreRows`、`JdbcToolExecutionRepository.findHarnessExecutions`、`WorkspaceRecoveryReader`）通过 `ManagedSchemaProjection.columnsWithout(...)` 排除 `phase_timings_json`，避免缺列库在运行或恢复期报错。`V7__add_phase_timings.sql`、Flyway 历史、Flyway baseline 严格校验与已有数据全部保留。
+  - 关闭持久化时，Turn 与 Tool 只读诊断接口均不在 SQL 中查询 `phase_timings_json`，统一返回 `phaseTimings: null`（绝不补零），同时保留会话权限校验与 `expose-trace-id` 规则（当持久化与 `expose-trace-id` 均关闭时，`ManagedSessionActivityService` 直接跳过 `ma_tool_execution` 查询）。`ManagedSessionTurnTimingsService` 在存在可见 `traceId` 时返回 `availability: "partial"`，否则返回 `"unsupported"`（在 `expose-trace-id=false` 时不泄露隐藏 `traceId` 的存在性）。
+  - **Web Shell 影响与重新启用前提：** Web Shell Trajectory 自动降级为 P0 粗粒度 Turn 阶段（`wallMs`、`dispatchWaitMs`、事件推导的 `environmentProvisionMs`、模型 `requestMs`）、执行器实测工具 `executionDurationMs` 及可选 `traceId` 钻取（当 `expose-trace-id=true`），无 `0 ms` 伪造占位；服务端落库的 P1 Turn/Tool 阶段拆解不可用。在外部管理的数据库上重新启用 `phase-timings-persistence-enabled=true` 前，必须先为 `ma_turn` 与 `ma_tool_execution` 补齐 V7 可空 `VARCHAR(1024)` 的 `phase_timings_json` 列。
 - **双面 Turn 阶段耗时只读接口（`Cache-Control: private, no-store`，复用 `sessions.requireReadableSession` 强隔离，跨租户/越权统一 404）：**
   - Public：`GET /v1/agents/sessions/{sessionId}/turn-timings`（支持可选 `turn_id` 单值过滤，或 subject-bound `cursor` + `limit`（1..100，默认 20）分页；`cursor` 与 `turn_id` 互斥，同时传入返回 HTTP 400 `invalid_cursor`）。
   - WebShell：`POST /api/agent/web-shell/v1/session-turn-timings/query`（`WebShellTurnTimingsQueryRequest`：`sessionId` 必填，可选 `turnIds`（最多 100 条）、与 `turnIds` 互斥的 `cursor`（同时传入返回 HTTP 400 `invalid_cursor`）、`limit`（1..100：无 `turnIds` 分页时默认 `20`；传 `turnIds` 且省去 `limit` 时返回全部匹配项，最多 100 条；同时传 `turnIds` 与 `limit` 时按 `limit` 截断、省略 `nextCursor`，且仅当匹配数超过 `limit` 时 `hasMore` 为 `true`），拒绝未知字段）。
@@ -168,6 +174,13 @@ ALTER TABLE ma_tool_execution
 3. `session-activity/query`（`kind=tools`）精确合并工具 `phaseTimings` 与 `traceId`，不破坏既有 `measurements.executionDurationMs`，无 `ToolExecutionRepository` 时优雅降级为 `null`，`kind=files|skills` 零变更。
 4. `ManagedAgentApiContractTest`、`SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`ManagedSurfaceCaptureTest`、`ModuleArchitectureTest`、`ClassSizeRatchetTest`、双套 Checkstyle、SpotBugs 与 `packages/cli` `capability-parity.test.ts` 全部通过。
 5. `packages/web-shell` 重生成 `managed-agent-api.ts` 无漂移，Provider/Client 导出契约与聚焦单测、typecheck/build 通过，且旧服务端无新字段时平滑兼容。
+
+### 后续增量 #21706 验收标准（阶段耗时持久化开关）
+
+1. 未配置 `qwen.managed-agent.diagnostics.phase-timings-persistence-enabled` 或显式设为 `true` 时，结构校验、持久化与 Turn/Tool 诊断行为与既有实现完全一致。
+2. 设为 `false` 时，Turn 派发/重试、审批落定与 Tool 执行不再发起任何阶段耗时 SQL 读写（通过捕获 SQL 验证），同时 OTel Span、Span 属性与 Micrometer 指标按各自配置继续工作（通过导出的 Span 验证）。
+3. 外部管理库的结构校验（无 Flyway 历史表调用 `ManagedSchema.validate`）在 MySQL 8.4 上完整覆盖 `ma_turn.phase_timings_json` 与 `ma_tool_execution.phase_timings_json` 四种存在/缺失组合：关闭模式下四种组合在已存在列符合 DDL 时全部通过，已存在列类型/宽度/可空性漂移或其他无关结构不匹配仍拒绝，且保留 `V7__add_phase_timings.sql`、Flyway 历史与已有数据。
+4. 关闭持久化时，Turn 与 Tool 诊断查询省略 `phase_timings_json` 列、一致返回 `phaseTimings: null` 且绝不补零（存在可见 `traceId` 时 `availability` 为 `"partial"`，否则为 `"unsupported"`），保持会话鉴权与 `expose-trace-id` 规则，并文档化 Web Shell 影响与重新启用前的结构要求。
 
 ### S1 / S3 / S5 验收标准（已本地验证）
 

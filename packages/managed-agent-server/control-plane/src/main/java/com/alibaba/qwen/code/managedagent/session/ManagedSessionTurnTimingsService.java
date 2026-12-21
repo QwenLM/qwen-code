@@ -137,6 +137,7 @@ public class ManagedSessionTurnTimingsService {
             boolean hasMore,
             String nextCursor) {
         boolean exposeTraceId = exposeTraceId();
+        boolean persistenceEnabled = phaseTimingsPersistenceEnabled();
         ObjectNode response = json.createObjectNode()
                 .put("schemaVersion", 1)
                 .put("sessionId", sessionId);
@@ -149,7 +150,7 @@ public class ManagedSessionTurnTimingsService {
             } else {
                 item.put("promptId", entry.promptId());
             }
-            ObjectNode timingsNode = toPhaseTimingsNode(entry.phaseTimings());
+            ObjectNode timingsNode = persistenceEnabled ? toPhaseTimingsNode(entry.phaseTimings()) : null;
             if (timingsNode == null) {
                 item.putNull("phaseTimings");
             } else {
@@ -167,7 +168,9 @@ public class ManagedSessionTurnTimingsService {
             items.add(item);
         }
         String availability;
-        if (withData == 0) {
+        if (!persistenceEnabled) {
+            availability = withData == 0 ? "unsupported" : "partial";
+        } else if (withData == 0) {
             availability = "not_recorded";
         } else if (withData == entries.size()) {
             availability = "available";
@@ -212,6 +215,12 @@ public class ManagedSessionTurnTimingsService {
         return settings == null
                 || settings.getDiagnostics() == null
                 || settings.getDiagnostics().isExposeTraceId();
+    }
+
+    private boolean phaseTimingsPersistenceEnabled() {
+        return settings == null
+                || settings.getDiagnostics() == null
+                || settings.getDiagnostics().isPhaseTimingsPersistenceEnabled();
     }
 
     private static Set<String> validateTurnIds(List<String> turnIds) {

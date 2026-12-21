@@ -207,7 +207,7 @@ public final class ManagedAgentPreflight {
         }));
         checks.add(workersCheck(properties, () -> ProcessHandle.allProcesses()
                 .collect(Collectors.toList()), online));
-        Check database = row("database", () -> databaseCheck(environment));
+        Check database = row("database", () -> databaseCheck(environment, properties));
         checks.add(database);
         checks.add(database.status() == Status.PASS
                 ? row("capacity", () -> capacityCheck(environment))
@@ -1776,6 +1776,11 @@ public final class ManagedAgentPreflight {
     }
 
     static Check databaseCheck(ConfigurableEnvironment environment) {
+        return databaseCheck(environment, null);
+    }
+
+    static Check databaseCheck(ConfigurableEnvironment environment,
+            ManagedAgentProperties properties) {
         String url = environment.getProperty("spring.datasource.url");
         if (StringUtils.isBlank(url)) {
             return new Check("database", Status.FAIL,
@@ -1795,7 +1800,11 @@ public final class ManagedAgentPreflight {
                                 + "performance_schema.user_variables_by_thread"
                                 + " to the datasource user");
             }
-            return schemaCheck(connection, expectedSchemaVersion());
+            ManagedSchema.ValidationOptions options = properties == null
+                    ? ManagedSchema.ValidationOptions.STRICT
+                    : ManagedSchema.ValidationOptions.forPhaseTimingsPersistence(
+                            properties.getDiagnostics().isPhaseTimingsPersistenceEnabled());
+            return schemaCheck(connection, expectedSchemaVersion(), options);
         } catch (SQLException error) {
             return new Check("database", Status.FAIL,
                     url + ": " + error.getMessage(),
@@ -1973,8 +1982,15 @@ public final class ManagedAgentPreflight {
 
     /** The database row for a reachable database: its schema, held to the server's validation. */
     static Check schemaCheck(Connection connection, String expected) {
+        return schemaCheck(connection, expected, ManagedSchema.ValidationOptions.STRICT);
+    }
+
+    static Check schemaCheck(Connection connection, String expected,
+            ManagedSchema.ValidationOptions options) {
+        ManagedSchema.ValidationOptions effective = options == null
+                ? ManagedSchema.ValidationOptions.STRICT : options;
         return schemaCheck(schemaVersion(connection), expected,
-                () -> ManagedSchema.validate(connection));
+                () -> ManagedSchema.validate(connection, effective));
     }
 
     private static String schemaVersion(Connection connection) {

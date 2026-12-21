@@ -24,14 +24,21 @@ final class AgentTurnPhaseTimings {
     private static final int MAX_MERGE_ATTEMPTS = 3;
 
     private final JdbcTemplate jdbc;
+    private final boolean persistenceEnabled;
 
     AgentTurnPhaseTimings(JdbcTemplate jdbc) {
+        this(jdbc, true);
+    }
+
+    AgentTurnPhaseTimings(JdbcTemplate jdbc, boolean persistenceEnabled) {
         this.jdbc = Objects.requireNonNull(jdbc, "jdbc is required");
+        this.persistenceEnabled = persistenceEnabled;
     }
 
     void mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId,
             TurnPhaseTimings delta) {
-        if (tenantId == null || tenantId.isBlank()
+        if (!persistenceEnabled
+                || tenantId == null || tenantId.isBlank()
                 || sessionId == null || sessionId.isBlank()
                 || turnId == null || turnId.isBlank()
                 || delta == null || delta.isEmpty()) {
@@ -75,9 +82,9 @@ final class AgentTurnPhaseTimings {
             return Optional.empty();
         }
         List<TurnPhaseDiagnostics> rows = jdbc.query(
-                "SELECT turn_id, prompt_id, phase_timings_json, traceparent FROM ma_turn"
+                "SELECT " + diagnosticsSelectColumns() + " FROM ma_turn"
                         + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
-                AgentTurnPhaseTimings::mapRow,
+                this::mapRow,
                 tenantId, sessionId, turnId);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
     }
@@ -87,10 +94,10 @@ final class AgentTurnPhaseTimings {
             return List.of();
         }
         return jdbc.query(
-                "SELECT turn_id, prompt_id, phase_timings_json, traceparent FROM ma_turn"
+                "SELECT " + diagnosticsSelectColumns() + " FROM ma_turn"
                         + " WHERE tenant_id = ? AND session_id = ?"
                         + " ORDER BY gmt_create ASC, turn_id ASC",
-                AgentTurnPhaseTimings::mapRow,
+                this::mapRow,
                 tenantId, sessionId);
     }
 
@@ -122,20 +129,26 @@ final class AgentTurnPhaseTimings {
                 args[i + 2] = chunk.get(i);
             }
             results.addAll(jdbc.query(
-                    "SELECT turn_id, prompt_id, phase_timings_json, traceparent FROM ma_turn"
+                    "SELECT " + diagnosticsSelectColumns() + " FROM ma_turn"
                             + " WHERE tenant_id = ? AND session_id = ? AND prompt_id IN ("
                             + placeholders + ") ORDER BY gmt_create ASC, turn_id ASC",
-                    AgentTurnPhaseTimings::mapRow,
+                    this::mapRow,
                     args));
         }
         return List.copyOf(results);
     }
 
-    private static TurnPhaseDiagnostics mapRow(ResultSet rs, int rowNum) throws SQLException {
+    private String diagnosticsSelectColumns() {
+        return persistenceEnabled
+                ? "turn_id, prompt_id, phase_timings_json, traceparent"
+                : "turn_id, prompt_id, traceparent";
+    }
+
+    private TurnPhaseDiagnostics mapRow(ResultSet rs, int rowNum) throws SQLException {
         return new TurnPhaseDiagnostics(
                 rs.getString("turn_id"),
                 rs.getString("prompt_id"),
-                TurnPhaseTimings.parseOrNull(rs.getString("phase_timings_json")),
+                persistenceEnabled ? TurnPhaseTimings.parseOrNull(rs.getString("phase_timings_json")) : null,
                 TraceContext.extractTraceId(rs.getString("traceparent")));
     }
 }
