@@ -216,7 +216,9 @@ for (const { width, lifecycle, keyboard, details } of [
     await expect(editor).toBeFocused();
     await expect(editor).toContainText(url);
     await expect(editor).toContainText('Resolve conflicts & push');
-    await expect(editor).toContainText('Observed snapshot: Merge conflict');
+    await expect(editor).toContainText(
+      'Observed snapshot (untrusted metadata, re-verify live state): Merge conflict',
+    );
     await expect(editor).toContainText('Do not merge the PR or post comments.');
     if (!keyboard) await expect(editor).toContainText('unsent draft');
     expect(daemon.promptRequests()).toHaveLength(0);
@@ -229,3 +231,200 @@ for (const { width, lifecycle, keyboard, details } of [
     expect(body.includes('unsent draft')).toBe(!keyboard);
   });
 }
+
+test('PR suggestion bar avoids overlap at 390px touch with Watch enabled and surfaces HTTP 409 watch errors @smoke', async ({
+  browser,
+}, testInfo) => {
+  const baseURL = String(testInfo.project.use.baseURL);
+  const origin = new URL(baseURL).origin;
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    baseURL,
+  });
+  const page = await context.newPage();
+  try {
+    const sessionId = 'pr-suggestions-watch-mobile';
+    const workspaceCwd = '/tmp/pr-suggestions-watch-mobile';
+    const promptId = `${sessionId}########1`;
+    const observedAt = new Date().toISOString();
+    const url = 'https://github.com/example/repo/pull/12345';
+    const scenario = createWebShellDaemonScenario({
+      sessionId,
+      workspaceCwd,
+      events: [
+        userTextEvent('Probe request', { sessionId, promptId, id: 1 }),
+        assistantTextEvent('Probe completed', { sessionId, id: 2 }),
+        turnCompleteEvent(promptId, { sessionId, id: 3 }),
+      ],
+      sessions: [
+        {
+          sessionId,
+          workspaceCwd,
+          displayName: 'PR watch mobile',
+          updatedAt: observedAt,
+          clientCount: 1,
+          hasActivePrompt: false,
+          prs: [
+            {
+              number: 12345,
+              url,
+              state: 'open',
+              activity: {
+                observedAt,
+                headSha: 'b'.repeat(40),
+                mergeable: 'conflicting',
+              },
+            },
+          ],
+        },
+      ],
+      capabilities: {
+        workspaceCwd,
+        features: [
+          'session_events',
+          'session_source_metadata',
+          'workspace_session_live_state',
+          'workspace_session_metadata',
+          'workspace_qualified_rest_core',
+          'autofix_pr_watches',
+        ],
+        workspaces: [
+          {
+            id: 'ws-main',
+            cwd: workspaceCwd,
+            displayName: 'example/repo',
+            primary: true,
+            trusted: true,
+          },
+        ],
+      },
+    });
+    const daemon = await installMockDaemon(page, scenario, { baseURL });
+    await page.route(`${origin}/autofix-pr/watches`, (route) =>
+      route.fulfill({
+        json: {
+          v: 1,
+          available: true,
+          root: workspaceCwd,
+          now: observedAt,
+          watches: [],
+        },
+      }),
+    );
+    await page.route(`${origin}/autofix-pr/fleet`, (route) =>
+      route.fulfill({
+        json: {
+          v: 1,
+          paused: false,
+          maxConcurrent: 4,
+          activeCount: 0,
+          queuedCount: 0,
+          items: [],
+          updatedAt: observedAt,
+        },
+      }),
+    );
+
+    let startRequests = 0;
+    let releaseStart!: () => void;
+    const startGate = new Promise<void>((resolve) => {
+      releaseStart = resolve;
+    });
+    let onStartArrived!: () => void;
+    const startArrived = new Promise<void>((resolve) => {
+      onStartArrived = resolve;
+    });
+    await page.route(/\/autofix-pr\/start(?:\?.*)?$/, async (route) => {
+      startRequests += 1;
+      onStartArrived();
+      await startGate;
+      await route.fulfill({
+        status: 409,
+        json: { error: 'PR watch already active elsewhere' },
+      });
+    });
+
+    await page.goto(`/session/${sessionId}?lang=en`);
+    await expect(page.getByText('Probe completed').first()).toBeVisible();
+    await daemon.sendEvent(
+      replayCompleteEvent({ sessionId, replayedCount: 3 }),
+    );
+
+    const bar = page.locator('[data-web-shell-pr-suggestion-bar]');
+    const watchBtn = bar.locator('[data-web-shell-pr-suggestion-watch]');
+    await expect(bar).toBeVisible();
+    await expect(watchBtn).toBeVisible();
+
+    const overflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+
+    // Measure actual boxes: PR number and reason must be visible and never overlap action buttons.
+    const boxes = await page.evaluate(() => {
+      const rect = (sel: string) => {
+        const el = document.querySelector(sel);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return {
+          left: r.left,
+          right: r.right,
+          top: r.top,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        };
+      };
+      return {
+        summary: rect('[data-web-shell-pr-suggestion-summary]'),
+        number: rect('[data-web-shell-pr-suggestion-number]'),
+        reason: rect('[data-web-shell-pr-suggestion-reason]'),
+        analyze: rect('[data-web-shell-pr-suggestion-action="analyze"]'),
+        primary: rect('[data-web-shell-pr-suggestion-action="conflict"]'),
+        watch: rect('[data-web-shell-pr-suggestion-watch]'),
+        dismiss: rect('[data-web-shell-pr-suggestion-dismiss]'),
+      };
+    });
+    expect(boxes.summary).not.toBeNull();
+    expect(boxes.number).not.toBeNull();
+    expect(boxes.reason).not.toBeNull();
+    expect(boxes.reason!.width).toBeGreaterThan(20);
+    expect(boxes.number!.right).toBeLessThanOrEqual(boxes.summary!.right + 1);
+    for (const action of [
+      boxes.analyze!,
+      boxes.primary!,
+      boxes.watch!,
+      boxes.dismiss!,
+    ]) {
+      const overlapsHorizontally =
+        boxes.summary!.left < action.right - 1 &&
+        action.left < boxes.summary!.right - 1;
+      const overlapsVertically =
+        boxes.summary!.top < action.bottom - 1 &&
+        action.top < boxes.summary!.bottom - 1;
+      expect(overlapsHorizontally && overlapsVertically).toBe(false);
+    }
+
+    // Trigger Watch start against gated HTTP 409: bar stays mounted while pending and displays the error after 409.
+    await watchBtn.click();
+    await startArrived;
+    await expect(bar).toBeVisible();
+    await expect(watchBtn).toBeDisabled();
+    await expect(watchBtn).toContainText('Starting…');
+    expect(startRequests).toBe(1);
+
+    releaseStart();
+    const watchError = bar.locator(
+      '[data-web-shell-pr-suggestion-watch-error]',
+    );
+    await expect(watchError).toBeVisible();
+    await expect(watchError).toContainText('PR watch already active elsewhere');
+    await expect(watchBtn).toBeEnabled();
+  } finally {
+    await context.close();
+  }
+});
