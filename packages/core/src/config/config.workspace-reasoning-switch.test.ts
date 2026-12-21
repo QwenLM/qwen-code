@@ -115,4 +115,53 @@ describe('Config workspace reasoning preference on model switch', () => {
     expect(config.getContentGeneratorConfig().model).toBe('model-b');
     expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
   });
+
+  it('uses the target model default on the OAuth hot switch with empty preferences', async () => {
+    let resolved: ContentGeneratorConfig = {
+      authType: AuthType.QWEN_OAUTH,
+      model: 'model-a',
+      apiKey: 'test-key',
+      reasoning: { effort: 'xhigh' },
+    };
+    vi.mocked(resolveContentGeneratorConfigWithSources).mockImplementation(
+      (_config, authType, generationConfig, sources) => ({
+        config: {
+          ...generationConfig,
+          ...resolved,
+          authType,
+        } as ContentGeneratorConfig,
+        sources: { ...sources },
+      }),
+    );
+    const config = new Config({
+      sessionId: 'workspace-reasoning-switch',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'model-a',
+      workspaceModelPreferences: true,
+      modelPreferences: {},
+    });
+
+    await config.refreshAuth(AuthType.QWEN_OAUTH);
+    expect(config.getReasoningEffort()).toBe('xhigh');
+
+    resolved = {
+      authType: AuthType.QWEN_OAUTH,
+      model: 'model-b',
+      apiKey: 'test-key',
+      reasoning: { effort: 'low' },
+    };
+    await (
+      config as unknown as {
+        handleModelChange(
+          authType: AuthType,
+          requiresRefresh: boolean,
+        ): Promise<void>;
+      }
+    ).handleModelChange(AuthType.QWEN_OAUTH, false);
+
+    expect(config.getContentGeneratorConfig().model).toBe('model-b');
+    expect(config.getReasoningEffort()).toBe('low');
+  });
 });

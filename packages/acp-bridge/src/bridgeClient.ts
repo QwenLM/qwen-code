@@ -49,11 +49,9 @@ import type { BridgeEvent, EventBus } from './eventBus.js';
 // so a rename can't silently break the protocol.
 import { MID_TURN_MESSAGE_INJECTED_EVENT } from './daemonEventTypes.js';
 import {
-  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
-  REASONING_SELECTION_PERSISTED_META_KEY,
-  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
-  type ReasoningSelectionPersistedKey,
-} from './session/session-startup-config.js';
+  publishReasoningSelectionPersistedFromUpdate,
+  type ReasoningSelectionPersistedHandler,
+} from './bridgeClient-reasoning-persistence.js';
 import {
   parseBackgroundNotificationTurn,
   ACTIVE_WORK_HEARTBEAT_VERSION,
@@ -1199,12 +1197,7 @@ export class BridgeClient implements Client {
     ) => void,
     private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
     private readonly onSessionReference?: BridgeOptions['onSessionReference'],
-    private readonly onReasoningSelectionPersisted?: (
-      sessionId: string,
-      scope: 'user' | 'workspace',
-      settingsKey: ReasoningSelectionPersistedKey,
-      originatorClientId?: string,
-    ) => void,
+    private readonly onReasoningSelectionPersisted?: ReasoningSelectionPersistedHandler,
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1426,8 +1419,6 @@ export class BridgeClient implements Client {
     ) {
       this.mediator.cancelWorkflowApproval(entry.sessionId, update.toolCallId);
     }
-    const configOptionUpdate =
-      update.sessionUpdate === 'config_option_update' ? update : undefined;
     const prepared = this.prepareSessionUpdateFrames(params, entry);
     for (const frame of prepared.frames) {
       events.publish(frame);
@@ -1442,28 +1433,12 @@ export class BridgeClient implements Client {
     } catch {
       // Metrics callback failed; artifact processing must still run.
     }
-    if (configOptionUpdate) {
-      const meta = configOptionUpdate._meta as
-        | Record<string, unknown>
-        | undefined;
-      if (meta?.[REASONING_SELECTION_PERSISTED_META_KEY] === true) {
-        const scope =
-          meta[REASONING_SELECTION_PERSISTED_SCOPE_META_KEY] === 'workspace'
-            ? 'workspace'
-            : 'user';
-        const settingsKey =
-          meta[REASONING_SELECTION_PERSISTED_KEY_META_KEY] ===
-          'model.reasoningEffort'
-            ? 'model.reasoningEffort'
-            : 'model.preferences';
-        this.onReasoningSelectionPersisted?.(
-          params.sessionId,
-          scope,
-          settingsKey,
-          prepared.turn.originatorClientId,
-        );
-      }
-    }
+    publishReasoningSelectionPersistedFromUpdate(
+      update,
+      params.sessionId,
+      prepared.turn.originatorClientId,
+      this.onReasoningSelectionPersisted,
+    );
     if (entry && prepared.artifacts.length > 0) {
       await this.upsertAndPublishArtifacts(
         entry,

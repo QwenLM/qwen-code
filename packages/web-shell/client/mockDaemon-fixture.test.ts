@@ -233,6 +233,74 @@ describe('mock daemon POST /session startupConfig validation', () => {
     expect(scenario.savedReasoningDefault).toBe(before.savedReasoningDefault);
     expect(scenario.allocatedSessions).toHaveLength(before.allocatedSessions);
   });
+
+  it('does not apply startupConfig or persist reasoning when the workspace is untrusted', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen-test',
+      state: {
+        configOptions: [
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            type: 'select',
+            currentValue: 'xhigh',
+            options: [
+              { value: 'xhigh', name: 'Extra high' },
+              { value: 'medium', name: 'Medium' },
+            ],
+          },
+        ],
+      },
+      capabilities: {
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/tmp/qwen-web-shell-e2e',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'untrusted',
+            cwd: '/untrusted-workspace',
+            primary: false,
+            trusted: false,
+          },
+        ],
+      },
+    });
+    const before = {
+      currentModel: scenario.currentModel,
+      state: structuredClone(scenario.state),
+      providers: structuredClone(scenario.providers),
+      savedReasoningDefault: scenario.savedReasoningDefault,
+      allocatedSessions: scenario.allocatedSessions.length,
+    };
+    let response: { status?: number; body?: string } | undefined;
+    const route = {
+      fulfill: async (fulfilled: { status?: number; body?: string }) => {
+        response = fulfilled;
+      },
+    } as unknown as Parameters<typeof handleDaemonRoute>[0];
+
+    await handleDaemonRoute(route, 'POST', '/session', scenario, {
+      cwd: '/untrusted-workspace',
+      startupConfig: {
+        modelServiceId: 'qwen-test-alt',
+        reasoningEffort: 'medium',
+      },
+      persistReasoningPreference: true,
+    });
+
+    expect(response?.status).toBe(403);
+    expect(JSON.parse(response?.body ?? 'null')).toMatchObject({
+      code: 'untrusted_workspace',
+    });
+    expect(scenario.currentModel).toBe(before.currentModel);
+    expect(scenario.state).toEqual(before.state);
+    expect(scenario.providers).toEqual(before.providers);
+    expect(scenario.savedReasoningDefault).toBe(before.savedReasoningDefault);
+    expect(scenario.allocatedSessions).toHaveLength(before.allocatedSessions);
+  });
 });
 
 describe('mockDaemon route scoping and reinstall cleanup', () => {
