@@ -2385,6 +2385,19 @@ function extractOperationsFromTokens(
  * @param simpleCommand - A single shell command without compound operators.
  * @param cwd           - Working directory for resolving relative paths.
  */
+/**
+ * Preserve backslash separators inside Windows drive-qualified `.exe` paths
+ * (both unquoted and double-quoted, at command start or after wrappers/env
+ * assignments) before POSIX escape decoding strips them during tokenization.
+ */
+function preserveWindowsExecutablePaths(simpleCommand: string): string {
+  return simpleCommand.replace(
+    /(^|\s)("(?:[a-z]:\\[^"<>|&;]+\.exe)"|[a-z]:\\[^\s"'<>|&;]+\.exe)(?=\s|[<>]|$)/gi,
+    (_match, lead: string, token: string) =>
+      `${lead}${token.replaceAll('\\', '/')}`,
+  );
+}
+
 export function extractShellOperations(
   simpleCommand: string,
   cwd: string,
@@ -2395,10 +2408,7 @@ export function extractShellOperations(
   const fdCloses = new Set<number>();
   const bares: string[] = [];
   // Preserve drive-path separators before shell escape decoding consumes them.
-  const command = simpleCommand.replace(
-    /^\s*[a-z]:\\[^\s"'<>|&;]+\.exe(?=\s|$)/i,
-    (executable) => executable.replaceAll('\\', '/'),
-  );
+  const command = preserveWindowsExecutablePaths(simpleCommand);
   const tokens = tokenize(command, fdRedirects, fdCloses, bares);
   if (tokens.length === 0) return [];
 

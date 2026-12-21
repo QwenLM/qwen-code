@@ -315,6 +315,21 @@ describe('extractShellOperations', () => {
       [web('poc.test')],
     ],
     [
+      'double-quoted Windows curl.exe with spaces: preserves path separators through tokenization',
+      String.raw`"C:\Program Files\Git\usr\bin\curl.exe" https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
+      'wrapper + unquoted Windows curl.exe: preserves path separators before wrapper recursion',
+      String.raw`env C:\Windows\System32\curl.exe https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
+      'wrapper + double-quoted Windows curl.exe: preserves path separators before wrapper recursion',
+      String.raw`command -p -- "C:\Program Files\Git\usr\bin\curl.exe" https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
       'path-qualified prefix wrapper + inner path-qualified command',
       '/usr/bin/sudo -u root /usr/bin/cat /etc/shadow',
       [read('/etc/shadow')],
