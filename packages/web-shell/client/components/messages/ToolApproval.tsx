@@ -852,9 +852,7 @@ export function ToolApproval({
         questionId,
         descriptionText ? descId : null,
         extraDescriptionId ?? null,
-        showsCommandBlock || isGoal || (!isExec && showsContent)
-          ? commandId
-          : null,
+        showsCommandBlock || isGoal ? commandId : null,
         execWarningsText ? contentId : null,
       ]
         .filter(Boolean)
