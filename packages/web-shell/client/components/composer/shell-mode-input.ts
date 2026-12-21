@@ -98,19 +98,26 @@ export function resolveShellPaste({
   shellModeEnabled,
   draft,
   selectionStart,
+  selectionEnd = selectionStart,
 }: {
   text: string;
   shellMode: boolean;
   shellModeEnabled: boolean;
   draft: string;
   selectionStart: number;
+  selectionEnd?: number;
 }): { text: string; enter: boolean } | null {
   if (!shellModeEnabled) return null;
   const normalized = text.replace(/\r?\n$/, '');
   if (!normalized) return null;
   if (shellMode) {
     if (!startsWithShellBang(normalized) || selectionStart !== 0) return null;
-    return { text: stripLeadingShellBang(normalized), enter: false };
+    const stripped = stripLeadingShellBang(normalized);
+    const keepNewline = text !== normalized && selectionEnd < draft.length;
+    return {
+      text: keepNewline ? `${stripped}\n` : stripped,
+      enter: false,
+    };
   }
   if (/[\r\n]/.test(normalized)) return null;
   if (draft !== '' || !startsWithShellBang(normalized)) {

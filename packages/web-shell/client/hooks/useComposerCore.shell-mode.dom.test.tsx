@@ -246,6 +246,18 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('old!git\nstatus');
   });
+  it('keeps a pasted trailing newline when draft text follows the caret', async () => {
+    const { harness, core } = await mount();
+    act(() => core().setShellMode(true));
+    act(() => core().setText('echo third'));
+    act(() => {
+      editorView(harness).dispatch({ selection: { anchor: 0, head: 0 } });
+    });
+    const event = dispatchEditorPaste(harness, '!echo first\necho second\n');
+    expect(event.defaultPrevented).toBe(true);
+    expect(core().shellMode).toBe(true);
+    expect(core().getText()).toBe('echo first\necho second\necho third');
+  });
   it('swallows a bang-only desktop paste over a selection without deleting the draft', async () => {
     const { harness, core } = await mount();
     act(() => core().setShellMode(true));
@@ -392,6 +404,24 @@ describe('useComposerCore shell mode input transitions', () => {
       expect.objectContaining({ isCurrentDraft: expect.any(Function) }),
     );
     expect(core().shellMode).toBe(false);
+  });
+  it('resubmits an edited multiline shell command in shell mode', async () => {
+    const { core, onSubmit } = await mount({ oneShotShellMode: true });
+    act(() => core().setShellMode(true));
+    act(() => core().setText('echo first\necho second'));
+    act(() => core().submitText());
+    expect(core().shellMode).toBe(false);
+    onSubmit.mockClear();
+    act(() => core().handle.editShellCommand('echo first\necho second'));
+    expect(core().shellMode).toBe(true);
+    act(() => core().submitText());
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!echo first\necho second',
+      undefined,
+      undefined,
+      expect.any(Function),
+      expect.objectContaining({ shellMode: true }),
+    );
   });
   it('keeps shell mode when one-shot mode is explicitly disabled', async () => {
     const { core } = await mount({ oneShotShellMode: false });

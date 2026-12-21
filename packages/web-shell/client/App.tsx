@@ -26668,6 +26668,7 @@ export function App({
       const text = command?.text ?? submittedText;
       if (
         !collaborationAvailable ||
+        metadata?.shellMode === true ||
         command?.text.startsWith('!') ||
         (/^\/send(?:\s|$)/i.test(text) &&
           (sendCommandAvailable ||

@@ -6,6 +6,7 @@ import { WebShellCustomizationProvider } from './customization';
 import {
   deferred,
   flush,
+  mentionApiSpy,
   mockConnection,
   mockSessionActions,
   mockWorkspace,
@@ -296,6 +297,61 @@ describe('App daemon shell capability gating', () => {
       mockConnection.capabilities.features = features;
       testState.streamingState = 'idle';
       testState.queuedPrompts = [];
+      unmount();
+    }
+  });
+  it('routes a shell-mode mention through the shell path, keeping prose mentions', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['session_shell_command', 'agent_collaboration_v1'],
+    } as typeof mockWorkspace.capabilities;
+    mockSessionActions.sendShellCommand.mockClear();
+    mockSessionActions.sendPrompt.mockClear();
+    mentionApiSpy.mockClear();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) =>
+      Response.json(
+        String(input).includes('/agent/agents')
+          ? {
+              agents: [
+                {
+                  id: 'a1',
+                  name: 'reviewer',
+                  enabled: true,
+                  status: 'idle',
+                  waiting: 0,
+                },
+              ],
+            }
+          : { squads: [] },
+      ),
+    );
+    const { unmount } = renderApp();
+    try {
+      await flush();
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit(
+          '!echo @reviewer',
+          undefined,
+          undefined,
+          undefined,
+          { shellMode: true },
+        );
+        await Promise.resolve();
+      });
+      await flush();
+      expect(mentionApiSpy).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
+        'echo @reviewer',
+      );
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit('@reviewer look');
+        await Promise.resolve();
+      });
+      await flush();
+      expect(mentionApiSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
       unmount();
     }
   });

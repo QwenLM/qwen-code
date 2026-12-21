@@ -389,6 +389,8 @@ type ChatEditorTestProps = {
       isCurrentDraft?: (options?: {
         allowSessionAssignment?: boolean;
       }) => boolean;
+      shellMode?: boolean;
+      continuationCommand?: { text: string; referenceId: string };
     },
   ) => boolean | void;
   onCancel?: () => void;
@@ -2145,6 +2147,9 @@ vi.mock('../components/ChatEditor', async () => {
                 const submitted = testState.chatEditorShellMode
                   ? `!${testState.prompt}`
                   : testState.prompt;
+                const shellMetadata = testState.chatEditorShellMode
+                  ? { shellMode: true }
+                  : undefined;
                 if (testState.inputAnnotations) {
                   props.onSubmit(
                     submitted,
@@ -2153,11 +2158,18 @@ vi.mock('../components/ChatEditor', async () => {
                     editorCommit,
                     {
                       inputAnnotations: testState.inputAnnotations,
+                      ...shellMetadata,
                     },
                   );
                   return;
                 }
-                props.onSubmit(submitted, undefined, undefined, editorCommit);
+                props.onSubmit(
+                  submitted,
+                  undefined,
+                  undefined,
+                  editorCommit,
+                  shellMetadata,
+                );
               },
               type: 'button',
             },

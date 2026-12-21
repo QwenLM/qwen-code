@@ -23,6 +23,8 @@ describe('App queued shell command panel wiring', () => {
       ...mockWorkspace.capabilities,
       features: ['session_shell_command'],
     } as typeof mockWorkspace.capabilities;
+    mockSessionActions.sendShellCommand.mockClear();
+    mockSessionActions.sendPrompt.mockClear();
   });
 
   it('renders queued shell rows and wires per-command delete and edit actions', async () => {
@@ -73,8 +75,60 @@ describe('App queued shell command panel wiring', () => {
       await Promise.resolve();
     });
     expect(rows()).toHaveLength(0);
-    expect(testState.prompt).toBe('!echo second');
+    expect(testState.chatEditorShellMode).toBe(true);
+    expect(testState.prompt).toBe('echo second');
     expect(mockSessionActions.sendShellCommand).not.toHaveBeenCalled();
+  });
+
+  it('resubmits an edited multiline queued shell command through /shell', async () => {
+    const { container, rerender } = renderApp({ language: 'en' });
+    await flush();
+
+    act(() => {
+      testState.streamingState = 'responding';
+      rerender({ language: 'en' });
+    });
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        '!echo first\necho second',
+        undefined,
+        undefined,
+        undefined,
+        { shellMode: true },
+      );
+      await Promise.resolve();
+    });
+    await flush();
+
+    const rows = () =>
+      Array.from(
+        container.querySelectorAll('[data-web-shell-queued-shell-command]'),
+      );
+    expect(rows()).toHaveLength(1);
+
+    await act(async () => {
+      rows()[0]!.querySelector<HTMLButtonElement>('button')!.click();
+      await Promise.resolve();
+    });
+    expect(rows()).toHaveLength(0);
+    expect(testState.chatEditorShellMode).toBe(true);
+    expect(testState.prompt).toBe('echo first\necho second');
+
+    act(() => {
+      testState.streamingState = 'idle';
+      rerender({ language: 'en' });
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="submit"]')!
+        .click();
+      await flush();
+    });
+
+    expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
+      'echo first\necho second',
+    );
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
   });
 
   it('clears queued shell commands and warns when the runtime stops', async () => {

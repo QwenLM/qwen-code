@@ -27,177 +27,54 @@ describe('shell-mode-input', () => {
       composing: false,
       shellMode: false,
     };
-    expect(
-      resolveMobileShellChange({ ...base, previousValue: '', nextValue: '!' }),
-    ).toEqual({ text: '', enter: true });
-    expect(
-      resolveMobileShellChange({ ...base, previousValue: '', nextValue: '！' }),
-    ).toEqual({ text: '', enter: true });
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        previousValue: '',
-        nextValue: '!git status',
-      }),
-    ).toEqual({ text: 'git status', enter: true });
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        previousValue: '',
-        nextValue: '！git status',
-      }),
-    ).toEqual({ text: 'git status', enter: true });
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        previousValue: '',
-        nextValue: '!git status\n',
-      }),
-    ).toEqual({ text: 'git status', enter: true });
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        shellMode: true,
-        previousValue: '',
-        nextValue: '!git status\r\n',
-      }),
-    ).toEqual({ text: 'git status', enter: false });
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        previousValue: 'draft',
-        nextValue: '!draft',
-      }),
-    ).toBeNull();
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        previousValue: 'draft',
-        nextValue: 'draft!',
-      }),
-    ).toBeNull();
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        shellMode: true,
-        previousValue: 'draft',
-        nextValue: '!draft',
-      }),
-    ).toEqual({ text: 'draft', enter: false });
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        shellMode: true,
-        previousValue: '',
-        nextValue: '!git',
-      }),
-    ).toEqual({ text: 'git', enter: false });
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        shellMode: true,
-        previousValue: 'cmd',
-        nextValue: 'cmd!',
-      }),
-    ).toBeNull();
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        shellMode: true,
-        previousValue: 'git status',
-        nextValue: '!',
-      }),
-    ).toBeNull();
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        shellMode: true,
-        previousValue: 'git status',
-        nextValue: '!!',
-      }),
-    ).toBeNull();
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        shellMode: true,
-        previousValue: 'git status',
-        nextValue: '！!\n',
-      }),
-    ).toBeNull();
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        shellMode: true,
-        previousValue: 'git status',
-        nextValue: '!pwd',
-      }),
-    ).toEqual({ text: 'pwd', enter: false });
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        shellMode: true,
-        previousValue: 'git status',
-        nextValue: '！pwd',
-      }),
-    ).toEqual({ text: 'pwd', enter: false });
-    for (const bang of ['!', '！']) {
+    const check = (
+      previousValue: string,
+      nextValue: string,
+      expected: { text: string; enter: boolean } | null,
+      shellMode = false,
+      overrides: Partial<typeof base> = {},
+    ) =>
       expect(
         resolveMobileShellChange({
           ...base,
-          shellMode: true,
-          previousValue: '',
-          nextValue: bang,
+          ...overrides,
+          shellMode,
+          previousValue,
+          nextValue,
         }),
-      ).toEqual({ text: '', enter: false });
+      ).toEqual(expected);
+    check('', '!', { text: '', enter: true });
+    check('', '！', { text: '', enter: true });
+    check('', '!git status', { text: 'git status', enter: true });
+    check('', '！git status', { text: 'git status', enter: true });
+    check('', '!git status\n', { text: 'git status', enter: true });
+    check('', '!git status\r\n', { text: 'git status', enter: false }, true);
+    check('draft', '!draft', null);
+    check('draft', 'draft!', null);
+    check('draft', '!draft', { text: 'draft', enter: false }, true);
+    check('', '!git', { text: 'git', enter: false }, true);
+    check('cmd', 'cmd!', null, true);
+    check('git status', '!', null, true);
+    check('git status', '!!', null, true);
+    check('git status', '！!\n', null, true);
+    check('git status', '!pwd', { text: 'pwd', enter: false }, true);
+    check('git status', '！pwd', { text: 'pwd', enter: false }, true);
+    for (const bang of ['!', '！']) {
+      check('', bang, { text: '', enter: false }, true);
     }
     for (const previousValue of ['', 'old']) {
-      expect(
-        resolveMobileShellChange({
-          ...base,
-          shellMode: true,
-          previousValue,
-          nextValue: '!git\nstatus',
-        }),
-      ).toEqual({ text: 'git\nstatus', enter: false });
+      check(
+        previousValue,
+        '!git\nstatus',
+        { text: 'git\nstatus', enter: false },
+        true,
+      );
     }
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        shellMode: true,
-        previousValue: 'git status',
-        nextValue: '!\n',
-      }),
-    ).toBeNull();
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        previousValue: '',
-        nextValue: 'hello',
-      }),
-    ).toBeNull();
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        previousValue: '',
-        nextValue: '!line\nnext',
-      }),
-    ).toBeNull();
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        shellModeEnabled: false,
-        previousValue: '',
-        nextValue: '!',
-      }),
-    ).toBeNull();
-    expect(
-      resolveMobileShellChange({
-        ...base,
-        composing: true,
-        previousValue: '',
-        nextValue: '！',
-      }),
-    ).toBeNull();
+    check('git status', '!\n', null, true);
+    check('', 'hello', null);
+    check('', '!line\nnext', null);
+    check('', '!', null, false, { shellModeEnabled: false });
+    check('', '！', null, false, { composing: true });
   });
   it('resolves CodeMirror insert transitions', () => {
     const base = {
@@ -205,129 +82,46 @@ describe('shell-mode-input', () => {
       composing: false,
       completionActive: false,
     };
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        insert: '!',
-        doc: '',
-        from: 0,
-        to: 0,
-        shellMode: false,
-      }),
-    ).toEqual({ handled: true, enter: true });
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        insert: '！',
-        doc: '',
-        from: 0,
-        to: 0,
-        shellMode: false,
-      }),
-    ).toEqual({ handled: true, enter: true });
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        insert: '!',
-        doc: '',
-        from: 0,
-        to: 0,
-        shellMode: true,
-      }),
-    ).toEqual({ handled: true, enter: false });
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        insert: '!',
-        doc: 'cmd',
-        from: 0,
-        to: 0,
-        shellMode: true,
-      }),
-    ).toEqual({ handled: true, enter: false });
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        insert: '!',
-        doc: 'cmd',
-        from: 0,
-        to: 3,
-        shellMode: true,
-      }),
-    ).toEqual({ handled: true, enter: false, collapseSelection: true });
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        insert: '！',
-        doc: 'git status',
-        from: 0,
-        to: 4,
-        shellMode: true,
-      }),
-    ).toEqual({ handled: true, enter: false, collapseSelection: true });
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        insert: '!',
-        doc: 'cmd',
-        from: 3,
-        to: 3,
-        shellMode: true,
-      }),
-    ).toEqual({ handled: false, enter: false });
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        insert: '!',
-        doc: 'draft',
-        from: 0,
-        to: 0,
-        shellMode: false,
-      }),
-    ).toEqual({ handled: false, enter: false });
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        insert: 'a',
-        doc: '',
-        from: 0,
-        to: 0,
-        shellMode: false,
-      }),
-    ).toEqual({ handled: false, enter: false });
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        composing: true,
-        insert: '！',
-        doc: '',
-        from: 0,
-        to: 0,
-        shellMode: false,
-      }),
-    ).toEqual({ handled: false, enter: false });
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        completionActive: true,
-        insert: '!',
-        doc: '',
-        from: 0,
-        to: 0,
-        shellMode: false,
-      }),
-    ).toEqual({ handled: false, enter: false });
-    expect(
-      resolveEditorShellInsert({
-        ...base,
-        shellModeEnabled: false,
-        insert: '!',
-        doc: '',
-        from: 0,
-        to: 0,
-        shellMode: false,
-      }),
-    ).toEqual({ handled: false, enter: false });
+    const check = (
+      insert: string,
+      doc: string,
+      from: number,
+      to: number,
+      shellMode: boolean,
+      expected: {
+        handled: boolean;
+        enter: boolean;
+        collapseSelection?: boolean;
+      },
+      overrides: Partial<typeof base> = {},
+    ) =>
+      expect(
+        resolveEditorShellInsert({
+          ...base,
+          ...overrides,
+          insert,
+          doc,
+          from,
+          to,
+          shellMode,
+        }),
+      ).toEqual(expected);
+    const ENTER = { handled: true, enter: true };
+    const HANDLED = { handled: true, enter: false };
+    const COLLAPSE = { handled: true, enter: false, collapseSelection: true };
+    const NONE = { handled: false, enter: false };
+    check('!', '', 0, 0, false, ENTER);
+    check('！', '', 0, 0, false, ENTER);
+    check('!', '', 0, 0, true, HANDLED);
+    check('!', 'cmd', 0, 0, true, HANDLED);
+    check('!', 'cmd', 0, 3, true, COLLAPSE);
+    check('！', 'git status', 0, 4, true, COLLAPSE);
+    check('!', 'cmd', 3, 3, true, NONE);
+    check('!', 'draft', 0, 0, false, NONE);
+    check('a', '', 0, 0, false, NONE);
+    check('！', '', 0, 0, false, NONE, { composing: true });
+    check('!', '', 0, 0, false, NONE, { completionActive: true });
+    check('!', '', 0, 0, false, NONE, { shellModeEnabled: false });
   });
   it('resolves shell paste transitions', () => {
     const base = {
@@ -386,6 +180,26 @@ describe('shell-mode-input', () => {
         shellMode: true,
         text: '!git\nstatus',
         selectionStart: 0,
+      }),
+    ).toEqual({ text: 'git\nstatus', enter: false });
+    expect(
+      resolveShellPaste({
+        ...base,
+        shellMode: true,
+        text: '!git\nstatus\n',
+        draft: 'echo third',
+        selectionStart: 0,
+        selectionEnd: 0,
+      }),
+    ).toEqual({ text: 'git\nstatus\n', enter: false });
+    expect(
+      resolveShellPaste({
+        ...base,
+        shellMode: true,
+        text: '!git\nstatus\n',
+        draft: 'echo third',
+        selectionStart: 0,
+        selectionEnd: 10,
       }),
     ).toEqual({ text: 'git\nstatus', enter: false });
     expect(
