@@ -621,9 +621,13 @@ import {
   interactionMetaFields,
   type PermissionPersistencePolicy,
   resolvePermissionOutcome,
+  stripFallbackQuestionData,
   toPermissionOptions,
 } from './permissionUtils.js';
-import { maybeAskUserViaElicitation } from './ask-user-elicitation.js';
+import {
+  hasStructuredQuestionsCapability,
+  maybeAskUserViaElicitation,
+} from './ask-user-elicitation.js';
 import { SessionPermissionQueue } from './session-permission-queue.js';
 import {
   prepareRestoredApiHistory,
@@ -946,7 +950,8 @@ const TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE =
   'User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.';
 type ManagedConversationBinding = {
   expectation: BridgeConversationDirectoryExpectation;
-  assertIdentity: () => Promise<void>;
+  assertIdentity: (released?: boolean) => Promise<void>;
+  disposePins?: () => void;
   state: 'pending' | 'committed' | 'released';
 };
 
@@ -3324,9 +3329,10 @@ export class Session implements SessionContext {
         signal,
         approval.subagentId,
       );
-      const outcome = resolvePermissionOutcome(
+      const { outcome } = resolvePermissionOutcome(
         response,
         offeredPermissionOptions,
+        confirmationDetails,
       );
       const resolved = await registry.resolvePendingApproval(
         runId,
@@ -4584,9 +4590,11 @@ export class Session implements SessionContext {
 
   installPendingManagedConversationBinding(
     expectation: BridgeConversationDirectoryExpectation,
-    assertIdentity: () => Promise<void>,
+    assertIdentity: ManagedConversationBinding['assertIdentity'],
+    disposePins?: () => void,
   ): void {
     if (
+      this.disposed ||
       !this.requiresManagedConversationBinding ||
       expectation.canonicalSessionId !== this.sessionId
     ) {
@@ -4602,9 +4610,11 @@ export class Session implements SessionContext {
     ) {
       throw managedConversationBindingError();
     }
+    this.managedConversationBinding?.disposePins?.();
     this.managedConversationBinding = {
       expectation,
       assertIdentity,
+      disposePins,
       state: 'pending',
     };
   }
@@ -4738,7 +4748,10 @@ export class Session implements SessionContext {
     ) {
       throw managedConversationBindingError();
     }
-    await binding.assertIdentity();
+    await binding.assertIdentity(true);
+    if (this.disposed || this.managedConversationBinding !== binding) {
+      throw managedConversationBindingError();
+    }
   }
 
   #isAutomaticWorkHeld(): boolean {
@@ -5182,6 +5195,7 @@ export class Session implements SessionContext {
   }
 
   dispose(): void {
+    this.managedConversationBinding?.disposePins?.();
     this.retryStatusNotifier.clear();
     disposeSessionRecap(this);
     this.disposed = true;
@@ -13098,6 +13112,10 @@ export class Session implements SessionContext {
     signal: AbortSignal,
     agentId?: string,
   ): Promise<RequestPermissionResponse> {
+    stripFallbackQuestionData(
+      params.toolCall,
+      hasStructuredQuestionsCapability(this.clientCapabilities),
+    );
     return tt.wrapUserWait(() =>
       this.permissionQueue.run(
         this.client,
@@ -16937,8 +16955,13 @@ export class Session implements SessionContext {
               }
 
               // Show permission dialog via ACP requestPermission
-              const content =
-                buildPermissionRequestContent(confirmationDetails);
+              const structuredQuestions = hasStructuredQuestionsCapability(
+                this.clientCapabilities,
+              );
+              const content = buildPermissionRequestContent(
+                confirmationDetails,
+                structuredQuestions,
+              );
 
               // Map tool kind, using switch_mode for exit_plan_mode per ACP spec
               const mappedKind = this.toolCallEmitter.mapToolKind(
@@ -16969,6 +16992,7 @@ export class Session implements SessionContext {
                 this.requiresManagedConversationBinding
                   ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
                   : undefined,
+                structuredQuestions,
               );
               const offeredPermissionOptions = permissionOptions.map(
                 (option) => ({ ...option }),
@@ -17051,6 +17075,7 @@ export class Session implements SessionContext {
                 expectedPlanExecutionMode?: string;
               };
               let outcome: ToolConfirmationOutcome;
+              let answers: Record<string, string> | undefined;
               try {
                 const elicitation = await maybeAskUserViaElicitation({
                   ctx: this,
@@ -17077,9 +17102,16 @@ export class Session implements SessionContext {
                 const staleTodoPlanApproval =
                   await cancelStaleTodoPlanApproval();
                 if (staleTodoPlanApproval) return staleTodoPlanApproval;
-                outcome =
-                  elicitation?.outcome ??
-                  resolvePermissionOutcome(output, offeredPermissionOptions);
+                if (elicitation) {
+                  outcome = elicitation.outcome;
+                  answers = elicitation.output.answers;
+                } else {
+                  ({ outcome, answers } = resolvePermissionOutcome(
+                    output,
+                    offeredPermissionOptions,
+                    confirmationDetails,
+                  ));
+                }
               } catch (error) {
                 debugLogger.error(
                   `Permission request failed for tool ${toolName}:`,
@@ -17138,7 +17170,7 @@ export class Session implements SessionContext {
               }
 
               let confirmationPayload: ToolConfirmationPayload | undefined = {
-                answers: output.answers,
+                answers,
                 ...(output.expectedPlanExecutionMode !== undefined
                   ? {
                       expectedPlanExecutionMode:
@@ -17208,7 +17240,7 @@ export class Session implements SessionContext {
                     ?.recordTrustedUserAnswers(
                       callId,
                       confirmationDetails.questions,
-                      output.answers,
+                      answers,
                     );
                 }
               } catch (error) {
