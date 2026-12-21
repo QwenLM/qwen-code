@@ -21,7 +21,9 @@ export type ManagedChannelAdapter =
   | 'wecom'
   | 'feishu'
   | 'weixin'
-  | 'qq';
+  | 'qq'
+  | 'aone'
+  | 'msteams';
 
 /**
  * What a managed adapter can render beyond plain text segments (H5e of

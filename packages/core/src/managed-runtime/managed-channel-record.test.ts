@@ -81,6 +81,8 @@ describe('managed-channel-record/1 shared contract', () => {
       'feishu',
       'weixin',
       'qq',
+      'aone',
+      'msteams',
     ]);
   });
 
