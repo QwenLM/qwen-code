@@ -3,6 +3,7 @@ import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
 import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_AR } from '../components/remote-access-approval-messages.js';
 
 /**
  * Arabic translations for interactive Web Shell surfaces (composers, panels,
@@ -13,6 +14,7 @@ import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.
  */
 export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   ...OAUTH_SESSION_MESSAGES_AR,
+  ...REMOTE_ACCESS_APPROVAL_MESSAGES_AR,
   'runningCommands.history.succeeded': (v) => `نجح: ${v?.count}`,
   'runningCommands.history.failed': (v) => `فشل: ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `أُلغي: ${v?.count}`,
@@ -251,6 +253,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.more': 'تحميل المزيد',
   'managed.titleSearch': 'البحث في عناوين الجلسات',
   'managed.titleSearchPlaceholder': 'تصفية حسب العنوان…',
+  'managed.searchTruncated': 'يتم عرض أبرز النتائج. عدّل البحث لعرض المزيد.',
   'managed.prompt': 'أرسل رسالة إلى الوكيل المُدار',
   'managed.queue.title': 'الرسائل في قائمة الانتظار',
   'managed.queue.paused': 'متوقف مؤقتًا',
@@ -2770,6 +2773,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrMergeCommitMessageLabel': 'وصف الالتزام (اختياري)',
   'sidebar.sessionPrMergeCommitMessagePlaceholder':
     'رسالة التزام إضافية اختيارية…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    'تم اقتطاع المعاينة عند 4,000 حرف؛ اتركها دون تعديل لاستخدام الرسالة الافتراضية الكاملة من GitHub.',
   'sidebar.sessionPrMergeNow': 'دمج الآن',
   'sidebar.sessionPrMerging': 'جارٍ الدمج…',
   'sidebar.sessionPrMergeSucceeded': 'تم دمج طلب السحب.',

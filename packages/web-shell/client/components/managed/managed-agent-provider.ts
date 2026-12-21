@@ -533,6 +533,8 @@ export interface ManagedAgentProvider {
   readonly canCancel: boolean;
   /** Present when the provider can filter the complete Session history by title. */
   readonly titleSearch?: boolean;
+  /** Present when the provider supports full-text Session title + message content search. */
+  readonly contentSearch?: boolean;
   readonly recovery?: {
     query(
       sessionId: string,
@@ -918,6 +920,15 @@ export interface ManagedAgentProvider {
     sessions: ManagedAgentSessionSummary[];
     nextCursor?: string;
   }>;
+  searchSessions?(
+    options: ManagedAgentRequestOptions & {
+      query: string;
+      archiveState?: 'unarchived' | 'archived' | 'all';
+      workspaceId?: string;
+      unassignedOnly?: boolean;
+      limit?: number;
+    },
+  ): Promise<ManagedSessionSearchResult>;
   getSession(
     sessionId: string,
     options: ManagedAgentRequestOptions,
@@ -975,6 +986,24 @@ export interface ManagedAgentProvider {
       onAlive?(): void;
     },
   ): AsyncIterable<ManagedAgentSessionEvent>;
+}
+
+export interface ManagedSessionSearchMatch {
+  readonly field: 'title' | 'content';
+  readonly snippet?: string;
+  readonly matchStart?: number;
+  readonly matchEnd?: number;
+  readonly role?: 'user' | 'assistant';
+}
+
+export interface ManagedSessionSearchHit {
+  readonly session: ManagedAgentSessionSummary;
+  readonly match: ManagedSessionSearchMatch;
+}
+
+export interface ManagedSessionSearchResult {
+  readonly hits: ManagedSessionSearchHit[];
+  readonly truncated: boolean;
 }
 
 export interface ManagedAgentWorkspace {

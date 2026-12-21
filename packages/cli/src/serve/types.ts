@@ -58,6 +58,10 @@ export interface ServeArgs {
   'managed-only'?: boolean;
   'managed-data-dir'?: string;
   'managed-approval-mode'?: string;
+  'managed-db-url'?: string;
+  'managed-db-username'?: string;
+  'managed-db-password'?: string;
+  'managed-db-password-file'?: string;
   'managed-web-config'?: string;
   'hosted-harness-capability-digest'?: string;
   token?: string;
