@@ -36,6 +36,10 @@ import { formatContextTokens } from '../../utils/formatTokenCount';
 import { createSentinelSerializer } from '../../utils/sentinelMessage';
 import type { ACPToolCall, TodoItem } from '../../adapters/types';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
+import {
+  resolveWebShellBackendCapabilities,
+  useWebShellCustomization,
+} from '../../customization';
 import { PlanExecutionView } from './PlanExecutionView';
 import type { OpenSubagentDetails } from '../../subagentDetailsContext';
 import { WorkflowExecutionView } from './WorkflowExecutionView';
@@ -428,6 +432,9 @@ export function TasksStatusMessage({
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
   const documentMode = useTranscriptRenderMode() === 'document';
+  const { backendCapabilities } = useWebShellCustomization();
+  const supportsTasks =
+    resolveWebShellBackendCapabilities(backendCapabilities).tasks;
   const actions = useActions();
   const shouldIncludeWorkflows =
     taskView !== 'all' ||
@@ -490,7 +497,7 @@ export function TasksStatusMessage({
       pausedRef.current = true;
       return;
     }
-    if (documentMode || !isOpen) return;
+    if (documentMode || !isOpen || !supportsTasks) return;
     const refresh = () => {
       if (
         (availability && availability.getSnapshot() !== 'available') ||
@@ -535,7 +542,15 @@ export function TasksStatusMessage({
     }
     const id = setInterval(refresh, REFRESH_INTERVAL_MS);
     return () => clearInterval(id);
-  }, [availability, available, documentMode, isOpen, loadTasks, onTasksChange]);
+  }, [
+    availability,
+    available,
+    documentMode,
+    isOpen,
+    loadTasks,
+    onTasksChange,
+    supportsTasks,
+  ]);
 
   useEffect(() => {
     if (selectedIndex >= 0) return;

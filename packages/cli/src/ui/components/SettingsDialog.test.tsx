@@ -37,7 +37,7 @@ import {
   saveModifiedSettings,
   TEST_ONLY,
 } from '@qwen-code/settings/config/settingsUtils.js';
-import { OUTPUT_LANGUAGE_AUTO } from '../../i18n/languageUtils.js';
+import { OUTPUT_LANGUAGE_AUTO } from '@qwen-code/serve/support/i18n/languageUtils.js';
 
 // Mock the VimModeContext
 const mockToggleVimEnabled = vi.fn();
@@ -148,8 +148,10 @@ vi.mock('@qwen-code/settings/config/settingsUtils.js', async () => {
   };
 });
 
-vi.mock('../../i18n/languageUtils.js', async () => {
-  const actual = await vi.importActual('../../i18n/languageUtils.js');
+vi.mock('@qwen-code/serve/support/i18n/languageUtils.js', async () => {
+  const actual = await vi.importActual(
+    '@qwen-code/serve/support/i18n/languageUtils.js',
+  );
   return {
     ...actual,
     updateOutputLanguageFile: vi.fn(),
@@ -439,33 +441,6 @@ describe('SettingsDialog', () => {
         expect(activeRow).toContain('(not set)');
         expect(activeRow).not.toContain('(not set)*');
       });
-      unmount();
-    });
-
-    it('toggles the unset unified agent loop setting on', async () => {
-      vi.mocked(saveModifiedSettings).mockClear();
-      const settings = createMockSettings();
-      const { stdin, unmount, lastFrame } = render(
-        <KeypressProvider kittyProtocolEnabled={false}>
-          <SettingsDialog settings={settings} onSelect={() => {}} />
-        </KeypressProvider>,
-      );
-      const targetIndex = getDialogSettingKeys().indexOf(
-        'experimental.unifiedAgentLoop',
-      );
-      expect(targetIndex).toBeGreaterThan(0);
-      for (let i = 0; i < targetIndex; i++) {
-        act(() => stdin.write(TerminalKeys.DOWN_ARROW));
-        await wait();
-      }
-      const activeRow = () =>
-        lastFrame()
-          ?.split('\n')
-          .find((line) => line.includes('●\uFE0E Unified Agent Loop'));
-      await waitFor(() => expect(activeRow()).toContain('(not set)'));
-
-      act(() => stdin.write(TerminalKeys.ENTER));
-      await waitFor(() => expect(activeRow()).toContain('true*'));
       unmount();
     });
 

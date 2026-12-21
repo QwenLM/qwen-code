@@ -85,7 +85,14 @@ vi.mock('@xterm/xterm', () => ({
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: vi.fn(() => ({ fit })),
 }));
-vi.mock('../../themeContext', () => ({ useTheme: () => uiMock.theme }));
+vi.mock('../../themeContext', () => ({
+  usePresetId: () =>
+    uiMock.theme === 'light'
+      ? 'graphite-light'
+      : uiMock.theme === 'ink'
+        ? 'ink-dark'
+        : 'qwen-dark',
+}));
 vi.mock('../../config/daemon', () => ({ getDaemonToken: () => '' }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => workspace,
@@ -804,6 +811,15 @@ describe('TerminalPanel', () => {
     });
     expect(terminal.options.theme).toEqual(
       expect.objectContaining({ background: '#0a0a0a' }),
+    );
+    uiMock.theme = 'ink';
+    act(() =>
+      root.render(
+        <TerminalPanel terminalId="terminal:one" cwd="/workspace" active />,
+      ),
+    );
+    expect(terminal.options.theme).toEqual(
+      expect.objectContaining({ background: '#0d1625' }),
     );
     expect(terminalInstances.length).toBe(instancesBefore);
     expect(FakeWebSocket.instances.length).toBe(socketsBefore);

@@ -15,6 +15,15 @@ import { DaemonHttpError } from './DaemonHttpError.js';
 import type { DaemonEvent, PromptResult } from './types.js';
 import type { NonBlockingPromptAccepted } from './DaemonClient.js';
 
+/** Release an unread response without masking the caller's result or error. */
+export async function discardResponseBody(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel();
+  } catch {
+    // Best effort, including when the transport has already closed the body.
+  }
+}
+
 /**
  * `AbortSignal.timeout` is in every Node version this package supports
  * (`engines.node >=22.0.0` ships it natively). The feature-detect below

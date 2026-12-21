@@ -45,12 +45,13 @@ import {
 import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
-} from '../utils/modelConfigUtils.js';
-import type { CliGenerationConfigInputs } from '../utils/modelConfigUtils.js';
+} from '@qwen-code/serve/support/utils/modelConfigUtils.js';
+import type { CliGenerationConfigInputs } from '@qwen-code/serve/support/utils/modelConfigUtils.js';
 import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
   getCurrentAcpModelId,
+  getModelConfigurationPurpose,
   parseAcpBaseModelId,
   sanitizeProviderBaseUrl,
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
@@ -58,7 +59,7 @@ import { publicAuxModelSelectorValue } from '@qwen-code/serve/support/utils/aux-
 import {
   buildModelReasoningRoutePreview,
   getGptReasoningOverrideState,
-} from '../acp-integration/model-configuration.js';
+} from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import { snapshotProcessEnv } from './env-snapshot.js';
 import { getModelConfigurationKey } from './model-configuration.js';
 
@@ -454,6 +455,7 @@ function buildWorkspaceProvidersStatus(
       );
       const providerModel: ServeWorkspaceProviderModel = {
         ...(configurationKey ? { configurationKey } : {}),
+        purpose: getModelConfigurationPurpose(model),
         ...(preferenceKey ? { preferenceKey } : {}),
         ...(registryRouteKey ? { registryRouteKey } : {}),
         ...(endpointHost ? { endpointHost } : {}),

@@ -1226,6 +1226,9 @@ export interface ToolConfirmationPayload {
   newContent?: string;
   // used to provide custom cancellation message when outcome is Cancel
   cancelMessage?: string;
+  // Set on a Cancel the user did not choose: the request expired, the system
+  // withdrew it, or it failed. Recorded as that approval decision.
+  cancelReason?: 'expired' | 'aborted' | 'error';
   // Permission rules to persist when user selects ProceedAlwaysProject/User.
   // Populated by the tool's getConfirmationDetails() and read by
   // coreToolScheduler.handleConfirmationResponse() for persistence.

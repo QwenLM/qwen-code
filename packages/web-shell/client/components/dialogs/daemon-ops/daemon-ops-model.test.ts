@@ -117,6 +117,7 @@ describe('daemon-ops-model: diagnostics sessions', () => {
       running: 1,
       evicted: 1,
       releasable: 1,
+      pending_permissions: 1,
     });
     expect(matchesDiagnosticsSessionFilter(evictedQueued, 'evicted')).toBe(
       true,
@@ -127,6 +128,12 @@ describe('daemon-ops-model: diagnostics sessions', () => {
     expect(matchesDiagnosticsSessionFilter(currentIdle, 'releasable')).toBe(
       false,
     );
+    expect(
+      matchesDiagnosticsSessionFilter(evictedQueued, 'pending_permissions'),
+    ).toBe(true);
+    expect(
+      matchesDiagnosticsSessionFilter(idleLongHeld, 'pending_permissions'),
+    ).toBe(false);
   });
 });
 

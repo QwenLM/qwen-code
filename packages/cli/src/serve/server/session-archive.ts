@@ -36,7 +36,7 @@ import {
 import {
   LOG_LINE_UNSAFE_RE,
   writeStderrLine,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import {

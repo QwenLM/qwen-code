@@ -5,7 +5,7 @@
  */
 
 import type { Application, Request, RequestHandler } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import {
   DAEMON_CLEANUP_CATEGORIES,

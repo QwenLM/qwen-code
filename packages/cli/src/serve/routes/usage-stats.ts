@@ -31,11 +31,13 @@ import type { Application } from 'express';
 import {
   buildUsageDashboard,
   loadUsageDashboardSources,
+  loadUsageHourly,
+  type UsageHourly,
   localDateKey,
   type UsageDashboard,
   type UsageDashboardSources,
 } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 const DEFAULT_HEATMAP_DAYS = 183;
 const MIN_HEATMAP_DAYS = 1;
@@ -70,6 +72,20 @@ function parseRange(raw: unknown): UsageRange {
     (USAGE_RANGES as readonly string[]).includes(raw)
     ? (raw as UsageRange)
     : 'today';
+}
+
+function isUsageDate(date: unknown, now: number): date is string {
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return false;
+  }
+  const earliest = new Date(now);
+  earliest.setHours(12, 0, 0, 0);
+  earliest.setDate(earliest.getDate() - (MAX_HEATMAP_DAYS - 1));
+  return (
+    date >= localDateKey(earliest.getTime()) &&
+    date <= localDateKey(now) &&
+    localDateKey(Date.parse(`${date}T12:00:00`)) === date
+  );
 }
 
 /** Parse + clamp `?heatmapDays=`; anything invalid falls back to the default. */
@@ -120,6 +136,7 @@ export function registerUsageStatsRoutes(
     settledAt: number;
     rootsKey: string | null;
     dashboards: Map<string, UsageDashboard>;
+    hourly: Map<string, Promise<UsageHourly>>;
   }
   interface InFlightRefresh {
     promise: Promise<SettledSources>;
@@ -147,6 +164,7 @@ export function registerUsageStatsRoutes(
         settledAt: Date.now(),
         rootsKey,
         dashboards: new Map(),
+        hourly: new Map(),
       };
       if (seq >= settledSeq) {
         settled = entry;
@@ -176,7 +194,8 @@ export function registerUsageStatsRoutes(
 
   const getSourcesEntry = (forceRefresh: boolean): Promise<SettledSources> => {
     const roots = deps.getLedgerRuntimeBaseDirs?.();
-    const rootsKey = serializeRootsKey(roots);
+    // The ledger window moves at local midnight, even while a load is in flight.
+    const rootsKey = `${localDateKey(Date.now())}:${serializeRootsKey(roots)}`;
     if (forceRefresh) {
       return startRefresh(false, roots, rootsKey);
     }
@@ -198,26 +217,84 @@ export function registerUsageStatsRoutes(
   };
 
   app.get('/usage/dashboard', async (req, res) => {
-    const range = parseRange(req.query['range']);
+    const rawRange = req.query['range'];
+    const requested = req.query['date'];
+    if (
+      requested !== undefined &&
+      ((rawRange !== undefined && rawRange !== 'today') ||
+        (requested !== 'yesterday' && !isUsageDate(requested, Date.now())))
+    ) {
+      res.status(400).json({
+        error:
+          'Expected yesterday or a local YYYY-MM-DD in the last 366 days with range=today or no range',
+        code: 'invalid_usage_date',
+      });
+      return;
+    }
+    const range = parseRange(rawRange);
     const heatmapDays = parseHeatmapDays(req.query['heatmapDays']);
     const forceRefresh = parseRefresh(req.query['refresh']);
     try {
-      const entry = await getSourcesEntry(forceRefresh);
-      const cacheKey = `${localDateKey(Date.now())}\0${range}\0${heatmapDays}`;
-      let dashboard = entry.dashboards.get(cacheKey);
-      if (!dashboard) {
-        dashboard = buildUsageDashboard(
-          entry.sources.records,
-          { range, heatmapDays },
-          entry.sources.ledgerDaily,
-          entry.sources.runtimeScopes,
-        );
-        if (entry.dashboards.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
-          entry.dashboards.clear();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const startedDay = localDateKey(Date.now());
+        const entry = await getSourcesEntry(forceRefresh && attempt === 0);
+        const now = new Date();
+        if (startedDay !== localDateKey(now.getTime())) continue;
+        if (
+          requested &&
+          requested !== 'yesterday' &&
+          !isUsageDate(requested, now.getTime())
+        ) {
+          res.status(400).json({
+            code: 'invalid_usage_date',
+            error: 'Usage date expired during load',
+          });
+          return;
         }
-        entry.dashboards.set(cacheKey, dashboard);
+        const yesterday = new Date(now);
+        yesterday.setHours(12, 0, 0, 0);
+        const date =
+          requested === 'yesterday'
+            ? localDateKey(yesterday.setDate(now.getDate() - 1))
+            : requested;
+        const today = localDateKey(now.getTime());
+        const day = date ?? today;
+        const snapshot =
+          range === 'today' && day === today
+            ? `${today}:${now.getHours()}`
+            : today;
+        const cacheKey = `${snapshot}\0${range}\0${date ?? ''}\0${heatmapDays}`;
+        let dashboard = entry.dashboards.get(cacheKey);
+        if (!dashboard) {
+          dashboard = buildUsageDashboard(
+            entry.sources.records,
+            { range, heatmapDays, date },
+            entry.sources.ledgerDaily,
+            entry.sources.runtimeScopes,
+            now,
+          );
+          if (entry.dashboards.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
+            entry.dashboards.delete(entry.dashboards.keys().next().value!);
+          }
+          entry.dashboards.set(cacheKey, dashboard);
+        }
+        if (range === 'today') {
+          const key = `${snapshot}:${day}`;
+          let hourly = entry.hourly.get(key);
+          if (!hourly) {
+            hourly = loadUsageHourly(entry.sources, dashboard);
+            if (entry.hourly.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
+              entry.hourly.delete(entry.hourly.keys().next().value!);
+            }
+            entry.hourly.set(key, hourly);
+          }
+          dashboard.hourly = await hourly;
+          if (today !== localDateKey(Date.now())) continue;
+        }
+        res.status(200).json(dashboard);
+        return;
       }
-      res.status(200).json(dashboard);
+      throw new Error('Usage day changed repeatedly during load');
     } catch (err) {
       writeStderrLine(
         `qwen serve: GET /usage/dashboard failed: ${

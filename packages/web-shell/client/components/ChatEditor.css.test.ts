@@ -255,6 +255,83 @@ describe('Model picker labels', () => {
   });
 });
 
+describe('Model picker desktop fit', () => {
+  // The formatter wraps both the :not() guard and the min() values, so compare
+  // selectors without whitespace and declarations with collapsed whitespace.
+  const squeeze = (selector: string) => selector.replace(/\s+/g, '');
+  const normalize = (entry: Entry) => ({
+    ...entry,
+    selectors: entry.selectors.map(squeeze),
+    decls: entry.decls.map((decl) =>
+      decl.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')'),
+    ),
+  });
+  const anchoredPicker = (selector: string) =>
+    selector.includes('[data-web-shell-toolbar-popover]') &&
+    selector.includes('[data-web-shell-model-picker]');
+  const desktopOnly = squeeze(
+    ':global([data-web-shell-toolbar-popover][data-web-shell-model-picker]:not([data-web-shell-compact-overlay]))',
+  );
+  const floor = squeeze(
+    ':global([data-web-shell-toolbar-popover][data-web-shell-model-picker])',
+  );
+
+  it('grows the anchored picker to its widest row inside a capped range', () => {
+    expect(
+      entries((selector) => squeeze(selector) === desktopOnly).map(normalize),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [desktopOnly],
+        decls: [
+          'width: max-content',
+          'min-width: 280px',
+          'max-width: min(500px, var(--radix-popover-content-available-width, 500px), calc(100vw - 16px))',
+        ],
+      },
+    ]);
+  });
+
+  it('lets the anchored list use the height above the trigger', () => {
+    const selector = `${desktopOnly}.dropdownCheck`;
+    expect(
+      entries((candidate) => squeeze(candidate) === selector).map(normalize),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [selector],
+        decls: [
+          'max-height: min(420px, var(--radix-popover-content-available-height, 420px))',
+        ],
+      },
+    ]);
+  });
+
+  it('keeps the compact overlay on the fixed floor', () => {
+    const anchored = entries(anchoredPicker).map(normalize);
+    expect(anchored.filter((entry) => entry.selectors.includes(floor))).toEqual(
+      [
+        {
+          at: '',
+          selectors: [floor],
+          decls: ['width: 280px', 'padding: 8px', 'gap: 0'],
+        },
+      ],
+    );
+    // Dropping the guard would widen the VS Code companion's picker too, where
+    // the shared-prefix rows are meant to wrap.
+    const widening = anchored.filter((entry) =>
+      entry.decls.includes('width: max-content'),
+    );
+    expect(widening.length).toBeGreaterThan(0);
+    for (const entry of widening) {
+      for (const selector of entry.selectors) {
+        expect(selector).toContain(':not([data-web-shell-compact-overlay])');
+      }
+    }
+  });
+});
+
 describe('Model sheet touch floor', () => {
   // The sheet also stands in for the popover in narrow desktop windows, so
   // every sizing rule it carries must stay behind the same pointer query the
@@ -281,15 +358,15 @@ describe('Model sheet touch floor', () => {
     );
   });
 
-  it('covers the rows, action buttons, effort segments and switch', () => {
+  it('covers the rows, action buttons, and effort slider controls', () => {
     const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
     for (const marker of [
       '.dropdownItem',
-      '.reasoningThinkingRow',
-      '.reasoningEffortRow',
+      '.effortSliderWrap',
+      '[data-web-shell-effort-range]',
+      '.effortStopBtn',
       '[data-web-shell-model-sheet-retry]',
       '[data-web-shell-model-sheet-done]',
-      '[data-web-shell-thinking-toggle]::after',
     ]) {
       expect(selectors).toContain(marker);
     }
@@ -543,7 +620,7 @@ describe('Composer shell alignment and compact icon contrast', () => {
       {
         at: '',
         selectors: [
-          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn) .toolBtnText",
+          ".editorShell[data-web-shell-composer-variant='default'] .modelToolBtn .toolBtnText",
           ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact",
         ],
         decls: [
@@ -671,5 +748,53 @@ describe('Composer font-scale contract', () => {
     expect(captionText).toContain('overflow: hidden');
     expect(captionText).toContain('text-overflow: ellipsis');
     expect(captionText).toContain('white-space: nowrap');
+  });
+});
+
+describe('Model picker selected row highlight', () => {
+  it('gives the active model row a subtle background tint without changing font weight', () => {
+    const activeRules = entries(
+      (selector) =>
+        selector === '.dropdownCheck .dropdownItemActive' ||
+        selector === '.dropdownCheck .dropdownItemActive:hover',
+    );
+    expect(activeRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.dropdownCheck .dropdownItemActive',
+          '.dropdownCheck .dropdownItemActive:hover',
+        ],
+        decls: [
+          'background: color-mix(in oklab, var(--accent), var(--foreground) 6%)',
+        ],
+      },
+    ]);
+
+    const indicatorRules = entries(
+      (selector) => selector === '.dropdownItemActive .modelIndicator',
+    );
+    expect(indicatorRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.dropdownItemActive .dropdownItemIcon',
+          '.dropdownItemActive .dropdownItemCheck',
+          '.dropdownItemActive .modelIndicator',
+        ],
+        decls: ['color: var(--secondary-foreground)'],
+      },
+    ]);
+
+    const allSelectors: string[] = [];
+    root.walkRules((rule) => {
+      for (const selector of rule.selectors) allSelectors.push(tidy(selector));
+    });
+    const genericHoverIndex = allSelectors.indexOf('.dropdownItem:hover');
+    const activeCheckIndex = allSelectors.indexOf(
+      '.dropdownCheck .dropdownItemActive',
+    );
+    expect(genericHoverIndex).toBeGreaterThan(-1);
+    expect(activeCheckIndex).toBeGreaterThan(genericHoverIndex);
   });
 });

@@ -53,7 +53,7 @@ import {
   hostedRuntimeSessionId,
 } from './hosted-workspace-tool-turn.js';
 import { HostedModelRoundLimitError } from './hosted-harness-model.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 describe('Hosted Harness Runtime turn takeover', () => {
   useRuntimeTakeover();

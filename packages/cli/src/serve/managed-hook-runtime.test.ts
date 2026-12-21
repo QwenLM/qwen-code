@@ -15,6 +15,12 @@ import {
   HookType,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HttpHookRunner } from '@qwen-code/qwen-code-core/hooks/httpHookRunner.js';
+import { HookRunner } from '@qwen-code/qwen-code-core/hooks/hookRunner.js';
+import {
+  promptIdContext,
+  toolCallIdContext,
+} from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
+import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import { ManagedOperationGrantGate } from '@qwen-code/qwen-code-core/managed-runtime/managed-operation-grant-gate.js';
 import type {
   ManagedHookExecute,
@@ -2022,5 +2028,87 @@ describe('ManagedHookRuntime', () => {
         targetOperationId: 'execution',
       }),
     ).toEqual({ operationId: 'execution', state: 'outcome_unknown' });
+  });
+
+  it('propagates QWEN_CODE_SESSION_ID, QWEN_CODE_PROMPT_ID, and QWEN_CODE_TOOL_CALL_ID to command hook subprocesses', async () => {
+    const observed: Array<{
+      sessionId: string | undefined;
+      promptId: string | undefined;
+      toolCallId: string | undefined;
+      env: NodeJS.ProcessEnv;
+    }> = [];
+    vi.spyOn(HookRunner.prototype, 'executeHook').mockImplementation(
+      async function (this: HookRunner, config, eventName, input, _ctx, opts) {
+        const invocation = this.commandInvocation(
+          config as Extract<typeof config, { type: HookType.Command }>,
+          input,
+          opts?.environment,
+        );
+        observed.push({
+          sessionId: sessionIdContext.getStore(),
+          promptId: promptIdContext.getStore(),
+          toolCallId: toolCallIdContext.getStore(),
+          env: invocation.env,
+        });
+        return {
+          hookConfig: config,
+          eventName,
+          success: true,
+          outcome: 'success',
+          duration: 1,
+          processTreeDrained: true,
+        };
+      },
+    );
+    const instance = runtime([
+      {
+        ...definition(),
+        config: {
+          type: HookType.Command,
+          command: 'printf ok',
+          timeout: 5000,
+        },
+      },
+    ]);
+    vi.stubEnv('QWEN_CODE_SESSION_ID', 'stale-session');
+    vi.stubEnv('QWEN_CODE_PROMPT_ID', 'stale-prompt');
+    vi.stubEnv('QWEN_CODE_TOOL_CALL_ID', 'stale-call');
+
+    const base = request('env-present');
+    await instance.control('runtime-session', {
+      ...base,
+      input: {
+        ...base.input,
+        prompt_id: 'turn-hook-1',
+        tool_use_id: 'call-hook-1',
+      } as ManagedHookExecute['input'],
+    });
+    expect((await settled(instance, 'env-present')).result?.success).toBe(true);
+
+    // When tool_use_id / prompt_id are absent, stale inherited env values are blanked.
+    await instance.control('runtime-session', request('env-absent'));
+    expect((await settled(instance, 'env-absent')).result?.success).toBe(true);
+
+    expect(observed).toHaveLength(2);
+    expect(observed[0]).toMatchObject({
+      sessionId: key.sessionId,
+      promptId: 'turn-hook-1',
+      toolCallId: 'call-hook-1',
+      env: expect.objectContaining({
+        QWEN_CODE_SESSION_ID: key.sessionId,
+        QWEN_CODE_PROMPT_ID: 'turn-hook-1',
+        QWEN_CODE_TOOL_CALL_ID: 'call-hook-1',
+      }),
+    });
+    expect(observed[1]).toMatchObject({
+      sessionId: key.sessionId,
+      promptId: undefined,
+      toolCallId: undefined,
+      env: expect.objectContaining({
+        QWEN_CODE_SESSION_ID: key.sessionId,
+        QWEN_CODE_PROMPT_ID: '',
+        QWEN_CODE_TOOL_CALL_ID: '',
+      }),
+    });
   });
 });

@@ -79,7 +79,7 @@ import type {
 import { createA2ASessionPort } from '../session-agents/a2a-sessions.js';
 import { getSessionAgentOrchestrator } from '../session-agents/orchestrator.js';
 import { requireTrustedWorkspaceRuntime } from '../workspace-route-runtime.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 const A2A_PATH = '/a2a/v1';
 const REQUEST_REFUSED = -32010;

@@ -62,6 +62,8 @@ interface TokenUsagePanelProps {
   pollIntervalMs?: number;
   /** False while a keep-alive host hides this tab; pauses polling until reactivated. */
   active?: boolean;
+  /** Optional footer rendered inside the panel container (e.g. Managed dogfooding diagnostics). */
+  footer?: ReactNode;
 }
 
 interface ModelEntry {
@@ -131,6 +133,7 @@ export function TokenUsagePanel({
   currentModel,
   pollIntervalMs = POLL_INTERVAL_MS,
   active = true,
+  footer,
 }: TokenUsagePanelProps) {
   const { t } = useI18n();
   const [status, setStatus] = useState<SessionUsagePanelSnapshot | null>(null);
@@ -237,6 +240,7 @@ export function TokenUsagePanel({
           onRefresh={() => refresh(true)}
         />
       )}
+      {footer}
     </div>
   );
 }
@@ -266,6 +270,8 @@ interface TimeBreakdown {
   legacyToolMs: number;
   /** The backend reports no tool time; only API time is known. */
   toolsUnavailable: boolean;
+  toolTimingScope?: SessionUsagePanelSnapshot['toolTimingScope'];
+  toolTimingPartial: boolean;
 }
 
 function TokenUsageBody({
@@ -424,6 +430,12 @@ function TokenUsageBody({
   );
 }
 
+const OPAQUE_HEX_TOOL_KEY_RE = /^[0-9a-f]{64}(?:#\d+)?$/i;
+
+function toolRowTitle(name: string, label?: string): string {
+  return OPAQUE_HEX_TOOL_KEY_RE.test(name) ? (label ?? name) : name;
+}
+
 function useTimeBreakdown(
   status: SessionUsagePanelSnapshot,
   entries: ModelEntry[],
@@ -453,15 +465,20 @@ function useTimeBreakdown(
     if (tool.count <= 0) continue;
     const wrapper = NESTED_RUN_TOOLS.has(name);
     const overlap = tool.timing?.overlapMs ?? 0;
-    const attributed = wrapper
+    const useAttributedTiming =
+      wrapper ||
+      (status.toolTimingScope === 'execution_only' &&
+        tool.timing !== undefined);
+    const attributed = useAttributedTiming
       ? (tool.timing?.attributedMs ?? 0)
       : tool.durationMs - overlap;
     const unallocated = Math.max(0, tool.durationMs - attributed - overlap);
     const excluded = overlap > 0 || unallocated > 0;
+    const displayTarget = tool.label ?? name;
     const row: TimeRow = {
       key: `tool:${name}`,
-      name: localizeToolDisplayName(name, t),
-      title: name,
+      name: localizeToolDisplayName(displayTarget, t),
+      title: toolRowTitle(name, tool.label),
       caption: (
         <>
           {t('tokenUsage.calls', { count: formatCount(tool.count) })}
@@ -479,7 +496,7 @@ function useTimeBreakdown(
       detail: t(
         excluded ? 'tokenUsage.fullToolDetail' : 'tokenUsage.toolDetail',
         {
-          name,
+          name: displayTarget,
           duration: formatDuration(tool.durationMs / tool.count),
           success: formatCount(tool.success),
           count: formatCount(tool.count),
@@ -508,6 +525,8 @@ function useTimeBreakdown(
     hasUnallocated,
     legacyToolMs,
     toolsUnavailable: status.tools === undefined,
+    toolTimingScope: status.toolTimingScope,
+    toolTimingPartial: status.toolTimingPartial === true,
   };
 }
 
@@ -1017,8 +1036,27 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
         </button>
       )}
       {!time.toolsUnavailable && (
-        <p className={styles.approvalNote}>
-          {t('tokenUsage.approvalTimeNote')}
+        <p
+          className={styles.approvalNote}
+          data-testid={
+            time.toolTimingScope === 'execution_only'
+              ? 'token-usage-tool-timing-scope'
+              : undefined
+          }
+        >
+          {t(
+            time.toolTimingScope === 'execution_only'
+              ? 'tokenUsage.executionOnlyTimeNote'
+              : 'tokenUsage.approvalTimeNote',
+          )}
+        </p>
+      )}
+      {!time.toolsUnavailable && time.toolTimingPartial && (
+        <p
+          className={styles.approvalNote}
+          data-testid="token-usage-tool-timing-partial"
+        >
+          {t('tokenUsage.toolTimingPartialNote')}
         </p>
       )}
       {(time.hasOverlap || time.hasUnallocated) && (
@@ -1135,8 +1173,8 @@ function ToolSection({ status }: { status: SessionUsagePanelSnapshot }) {
         {tools.map(([name, tool]) => (
           <UsageRow
             key={name}
-            name={localizeToolDisplayName(name, t)}
-            title={name}
+            name={localizeToolDisplayName(tool.label ?? name, t)}
+            title={toolRowTitle(name, tool.label)}
             caption={
               <span className={styles.toolsCaption}>
                 {t('tokenUsage.toolAverage', {

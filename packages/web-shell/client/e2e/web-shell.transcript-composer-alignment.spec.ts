@@ -167,15 +167,18 @@ for (const navigation of [true, false]) {
     await expect.soft(scrollToBottom).toHaveCSS('border-top-width', '1px');
     await expect(scrollToBottom).toHaveCSS(
       'background-color',
-      'color(srgb 1 1 1 / 0.96)',
+      'color(srgb 0.972549 0.976471 0.984314 / 0.96)',
     );
     await scrollToBottom.click();
     for (const width of [
-      1600, 1500, 1444, 1400, 1300, 1116, 1000, 802, 700, 609, 607, 599, 575,
-      390,
+      1600, 1500, 1444, 1400, 1300, 1116, 1000, 802, 700, 609, 607, 601, 600,
+      599, 575, 390,
     ]) {
       await page.setViewportSize({ width, height: 900 });
       await expectSameEdges(message, composer);
+      const padding = width <= 600 ? '12px' : '20px';
+      await expect(messageList).toHaveCSS('padding-left', padding);
+      await expect(messageList).toHaveCSS('padding-right', padding);
       await expect
         .poll(async () => {
           const scrollBox = await messageList.boundingBox();

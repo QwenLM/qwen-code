@@ -12,10 +12,17 @@ import {
   wrapSystemReminder,
 } from './environmentContext.js';
 import { CompressionStatus } from './turn.js';
-import type { Config } from '../config/config.js';
+import { Config } from '../config/config.js';
+import type { LlmPreparedRequest } from './llm-chat.js';
+import { isLiveContext } from './live-conversation-context.js';
 import { ChatCompressionService } from '../services/chatCompressionService.js';
 import { estimateContentTokens } from '../services/tokenEstimation.js';
 import { modelChunk } from '../test-utils/model-fixtures.js';
+import { buildAutoMemoryIndexContext } from '../memory/prompt.js';
+import {
+  findLatestAutoMemorySnapshot,
+  getAutoMemorySnapshot,
+} from '../memory/request-context.js';
 
 vi.mock('../services/sleepInhibitor.js', () => ({
   acquireSleepInhibitor: () => ({ release: () => {} }),
@@ -143,6 +150,195 @@ const sentInlineImages = (
     .flatMap((content) => content.parts ?? [])
     .filter((part) => part.inlineData).length;
 
+describe('Live conversation transitions', () => {
+  function setup() {
+    const generate = vi.fn().mockImplementation(answer);
+    const config = makeConfig(generate);
+    config.getLiveConversationReminder =
+      Config.prototype.getLiveConversationReminder;
+    config.setLiveAppendSystemPrompt =
+      Config.prototype.setLiveAppendSystemPrompt;
+    const chat = new LlmChat(config, { systemInstruction: 'stable' });
+    const requests: LlmPreparedRequest[] = [];
+    async function send(
+      message: string | Part[],
+      target = chat,
+      isSessionTurn = true,
+      preparedRequest?: LlmPreparedRequest,
+    ) {
+      const stream = await target.sendMessageStream(
+        'test-model',
+        { message },
+        'id',
+        undefined,
+        {
+          isSessionTurn,
+          preparedRequest,
+          onPreparedRequest: async (prepared) => {
+            requests.push(prepared);
+          },
+        },
+      );
+      for await (const event of stream) {
+        if (event.type === StreamEventType.COMPRESSED) {
+          target.setHistory(target.getHistoryShallow());
+        }
+      }
+      return generate.mock.calls.at(-1)![0].contents as Content[];
+    }
+    return { config, chat, generate, send, requests };
+  }
+
+  const reminders = (history: Content[]) =>
+    history.flatMap((entry) =>
+      (entry.parts ?? []).filter(isLiveContext).map((part) => part.text),
+    );
+
+  it('keeps configured instructions independent of the voice mode', () => {
+    const config = new Config({
+      cwd: process.cwd(),
+      targetDir: process.cwd(),
+      model: 'test-model',
+      debugMode: false,
+      appendSystemPrompt: 'static',
+      overrideExtensions: [],
+    });
+    for (const value of ['start', 'end', undefined]) {
+      config.setLiveAppendSystemPrompt(value);
+      expect(config.getAppendSystemPrompt()).toBe('static');
+      expect(config.getLiveConversationReminder()).toBe(value);
+    }
+  });
+
+  it('keeps prepared history and earlier request prefixes stable across start, end and cleanup', async () => {
+    const { config, chat, send, requests } = setup();
+    config.setLiveAppendSystemPrompt('start');
+    const first = structuredClone(await send('hello'));
+    expect(reminders(first)).toEqual([wrapSystemReminder('start')]);
+    expect(reminders(requests[0].history)).toEqual(reminders(first));
+    const second = structuredClone(await send('again'));
+    expect(second.slice(0, first.length)).toEqual(first);
+    config.setLiveAppendSystemPrompt('end');
+    const third = structuredClone(await send('typed'));
+    expect(third.slice(0, second.length)).toEqual(second);
+    config.setLiveAppendSystemPrompt(undefined);
+    const fourth = await send('typed again');
+    expect(fourth.slice(0, third.length)).toEqual(third);
+    expect(reminders(fourth)).toEqual(['start', 'end'].map(wrapSystemReminder));
+    expect(reminders(chat.getHistory())).toEqual(reminders(fourth));
+    expect(requests.map((r) => r.request.config.systemInstruction)).toEqual(
+      Array(4).fill('stable'),
+    );
+  });
+
+  it('replays the saved request verbatim before applying a new transition', async () => {
+    const { config, chat, send, requests } = setup();
+    config.setLiveAppendSystemPrompt('start');
+    const first = structuredClone(await send('hello'));
+    config.setLiveAppendSystemPrompt('end');
+    expect(await send([], chat, true, requests[0])).toEqual(first);
+    expect(reminders(await send('next'))).toEqual(
+      ['start', 'end'].map(wrapSystemReminder),
+    );
+  });
+
+  it('keeps the leading tool result and excludes inherited voice instructions from children', async () => {
+    const { config, chat, send } = setup();
+    chat.setHistory([
+      user('go'),
+      {
+        role: 'model',
+        parts: [{ functionCall: { id: '1', name: 'test', args: {} } }],
+      },
+    ]);
+    config.setLiveAppendSystemPrompt('start');
+    const result = {
+      functionResponse: { id: '1', name: 'test', response: { ok: true } },
+    };
+    const request = await send([result]);
+    expect(request.at(-1)?.parts?.[0]).toMatchObject(result);
+    expect(reminders(request)).toEqual([wrapSystemReminder('start')]);
+    for (const fork of [true, false]) {
+      const child = new LlmChat(config, {}, chat.getHistory());
+      child.isForkedChat = fork;
+      expect(reminders(await send('child', child, fork))).toEqual([]);
+    }
+    expect(reminders(chat.getHistory())).toEqual([wrapSystemReminder('start')]);
+  });
+
+  it('reannounces a dropped reminder once on reactive compression without adopting a newer state mid-retry', async () => {
+    const { config, generate, send } = setup();
+    config.setLiveAppendSystemPrompt('start');
+    vi.spyOn(ChatCompressionService.prototype, 'compress')
+      .mockResolvedValueOnce(compression(null))
+      .mockResolvedValueOnce(
+        compression([user('summary'), model('ack'), user('latest')]),
+      );
+    generate.mockImplementationOnce(async () => {
+      config.setLiveAppendSystemPrompt('end');
+      throw new Error('prompt is too long: 135000 tokens > 128000 maximum');
+    });
+    const retried = await send('latest');
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(reminders(retried)).toEqual([wrapSystemReminder('start')]);
+    expect(reminders(await send('next'))).toEqual(
+      ['start', 'end'].map(wrapSystemReminder),
+    );
+  });
+});
+
+describe('memory catalog request budgeting', () => {
+  async function send(chat: LlmChat, message: string | Part[]) {
+    for await (const _ of await chat.sendMessageStream(
+      'test-model',
+      { message },
+      'catalog-test',
+    )) {
+      // Drain the response so that the next request uses the committed history.
+    }
+  }
+
+  it('reseeds without historical catalog parts from a revoked root', async () => {
+    const rows = Array.from(
+      { length: 30 },
+      (_, i) => `- [Entry ${i}](${i}.md)`,
+    ).join('\n');
+    const team = {
+      memoryDir: '/team',
+      indexContent: '- [Private](private.md) — team-only marker',
+    };
+    let catalog = buildAutoMemoryIndexContext(
+      '/project',
+      rows,
+      undefined,
+      team,
+    );
+    const generate = vi.fn((_request: { contents: Content[] }) => answer());
+    const config = makeConfig(generate);
+    let roots = ['/project', '/team'];
+    config.getLegacyMemoryCatalogRoots = () => roots;
+    config.getAutoMemoryContext = () => catalog;
+    const chat = new LlmChat(config, {});
+    vi.spyOn(ChatCompressionService.prototype, 'compress').mockResolvedValue(
+      compression(null),
+    );
+    await send(chat, 'first');
+    roots = ['/project'];
+    catalog = buildAutoMemoryIndexContext('/project', rows);
+    await send(chat, 'second');
+    const request = generate.mock.calls[1][0].contents;
+    expect(JSON.stringify(request)).not.toContain('team-only marker');
+    expect(findLatestAutoMemorySnapshot(request)).toEqual(
+      getAutoMemorySnapshot([], catalog),
+    );
+    expect(JSON.stringify(chat.getHistory())).toContain('team-only marker');
+    await send(chat, 'third');
+    expect(generate.mock.calls[2][0].contents.slice(0, request.length)).toEqual(
+      request,
+    );
+  });
+});
+
 describe('the request sent after a compaction', () => {
   it('carries the startup context the caller restores on the compaction event', async () => {
     vi.spyOn(
@@ -200,6 +396,9 @@ describe('the request sent after a compaction', () => {
       'startup context',
     );
     expect(sentContents(generateContentStream, 1)).toContain('startup context');
+    expect(generateContentStream.mock.calls[1][0].contents.at(-1)).toEqual(
+      user('latest'),
+    );
   });
 
   it('keeps the images of the turn being sent inline in the reactive retry', async () => {
@@ -258,14 +457,50 @@ describe('the request sent after a compaction', () => {
       compactedTokens: 28_000,
       sendsStartupContext: true,
     },
+    {
+      trigger: 'context-overflow retry with no room for startup context',
+      providerError: 'prompt is too long: 35000 tokens > 32768 maximum',
+      compactedTokens: 30_500,
+      sendsStartupContext: false,
+      fillsWindow: true,
+    },
+    {
+      trigger: 'context-overflow retry reseeding the memory catalog',
+      providerError: 'prompt is too long: 35000 tokens > 32768 maximum',
+      compactedTokens: 30_000,
+      sendsStartupContext: false,
+      restoresStartupContext: false,
+      catalog: 'memory '.repeat(500),
+    },
+    {
+      trigger: 'context-overflow retry without startup context',
+      providerError: 'prompt is too long: 35000 tokens > 32768 maximum',
+      compactedTokens: 30_000,
+      sendsStartupContext: false,
+      restoresStartupContext: false,
+      fillsWindow: true,
+    },
+    {
+      trigger:
+        'context-overflow retry with a smaller reported total window and no room for startup context',
+      providerError:
+        "This model's maximum context length is 32768 tokens. However, you requested 38060 tokens.",
+      configuredWindow: 65_536,
+      compactedTokens: 30_500,
+      sendsStartupContext: false,
+      fillsWindow: true,
+    },
   ])(
-    'fits the $trigger request into the provider window after restoring startup context',
+    'fits the $trigger request into the provider window',
     async ({
       providerError,
       configuredWindow,
       compactedTokens,
       sendsStartupContext,
       systemTokens,
+      restoresStartupContext = true,
+      fillsWindow = false,
+      catalog,
     }) => {
       const contextWindowSize = 32_768;
       const reactive = providerError !== undefined;
@@ -293,6 +528,7 @@ describe('the request sent after a compaction', () => {
         };
       });
       const generateContentStream = vi.fn();
+      let sentTokens = 0;
       if (reactive) {
         generateContentStream.mockRejectedValueOnce(new Error(providerError));
       }
@@ -306,7 +542,8 @@ describe('the request sent after a compaction', () => {
             user(request.config.systemInstruction ?? ''),
           ]);
           const output = request.config.maxOutputTokens;
-          expect(input + output).toBeLessThanOrEqual(contextWindowSize);
+          sentTokens = input + output;
+          expect(sentTokens).toBeLessThanOrEqual(contextWindowSize);
           return answer();
         },
       );
@@ -314,6 +551,7 @@ describe('the request sent after a compaction', () => {
         generateContentStream,
         configuredWindow ?? contextWindowSize,
       );
+      if (catalog) config.getAutoMemoryContext = () => catalog;
       const chat = new LlmChat(
         config,
         systemTokens ? { systemInstruction: 's'.repeat(systemTokens * 4) } : {},
@@ -329,21 +567,122 @@ describe('the request sent after a compaction', () => {
         'prompt-id',
       );
       for await (const event of stream) {
-        if (event.type === StreamEventType.COMPRESSED) {
+        if (
+          event.type === StreamEventType.COMPRESSED &&
+          restoresStartupContext
+        ) {
           chat.setHistory([startupContext, ...chat.getHistoryShallow()]);
         }
       }
 
       const requestCount = reactive ? 2 : 1;
       expect(generateContentStream).toHaveBeenCalledTimes(requestCount);
+      if (catalog)
+        expect(sentContents(generateContentStream, 1)).toContain(catalog);
       expect(
         sentContents(generateContentStream, requestCount - 1).includes(
           'skills ',
         ),
       ).toBe(sendsStartupContext);
-      expect(getStartupContextLength(chat.getHistoryShallow())).toBe(1);
+      expect(getStartupContextLength(chat.getHistoryShallow())).toBe(
+        restoresStartupContext ? 1 : 0,
+      );
+      // The output cap is sized to the prompt sent, not to a larger one.
+      if (fillsWindow) expect(sentTokens).toBe(contextWindowSize);
     },
   );
+
+  it.each([false, true])(
+    'reseeds a catalog when the restored startup context is deferred (changed: %s)',
+    async (changed) => {
+      const window = 32_768;
+      const previous = buildAutoMemoryIndexContext(
+        '/project',
+        Array.from({ length: 40 }, (_, i) => `- [Entry ${i}](${i}.md)`).join(
+          '\n',
+        ),
+      );
+      const current = changed
+        ? previous.replace('Entry 0', 'New entry')
+        : previous;
+      const startup: Content = {
+        role: 'user',
+        parts: [
+          { text: wrapSystemReminder('skills '.repeat(1_143)) },
+          getAutoMemorySnapshot([], previous)!,
+        ],
+      };
+      expect(getStartupContextLength([startup])).toBe(1);
+      const compacted = [
+        user('x'.repeat(30_000 * 4)),
+        model('ack'),
+        user('go'),
+      ];
+      vi.spyOn(ChatCompressionService.prototype, 'compress')
+        .mockResolvedValueOnce(compression(null))
+        .mockImplementationOnce(async (_chat, options) => ({
+          newHistory: compacted,
+          info: {
+            compressionStatus: CompressionStatus.COMPRESSED,
+            originalTokenCount: options.originalTokenCount,
+            newTokenCount: estimateContentTokens(compacted),
+          },
+        }));
+      const generate = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new Error('prompt is too long: 35000 tokens > 32768 maximum'),
+        )
+        .mockImplementationOnce(answer);
+      const config = makeConfig(generate, window);
+      config.getAutoMemoryContext = () => current;
+      const chat = new LlmChat(config, {});
+      chat.setLastPromptTokenCount(26_000);
+      for await (const event of await chat.sendMessageStream(
+        'test-model',
+        { message: 'go', config: { maxOutputTokens: 4_000 } },
+        'catalog-deferred',
+      )) {
+        if (event.type === StreamEventType.COMPRESSED) {
+          chat.setHistory([startup, ...chat.getHistoryShallow()]);
+        }
+      }
+      expect(generate).toHaveBeenCalledTimes(2);
+      const retry = generate.mock.calls[1][0];
+      expect(JSON.stringify(retry.contents)).not.toContain('skills ');
+      expect(findLatestAutoMemorySnapshot(retry.contents)).toEqual(
+        getAutoMemorySnapshot([], current),
+      );
+      expect(
+        estimateContentTokens(retry.contents) + retry.config.maxOutputTokens,
+      ).toBeLessThanOrEqual(window);
+    },
+  );
+
+  it('keeps the original history when the recovery turn leaves no room for output', async () => {
+    const window = 32_768;
+    const history = [user('monitor progress'), model('working')];
+    const chat = new LlmChat(makeConfig(vi.fn(), window), {}, history);
+    const summary = [user('x'.repeat((window - 50) * 4)), model('ack')];
+    vi.spyOn(ChatCompressionService.prototype, 'compress').mockResolvedValue({
+      newHistory: summary,
+      info: {
+        compressionStatus: CompressionStatus.COMPRESSED,
+        originalTokenCount: estimateContentTokens(history),
+        newTokenCount: estimateContentTokens(summary),
+      },
+    });
+
+    const info = await chat.tryCompress('prompt-id', true, undefined, {
+      repetitiveToolCalls: true,
+      trailingNonToolPartsAfterRepetitiveCompaction: [],
+    });
+
+    expect(info.compressionStatus).toBe(
+      CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
+    );
+    expect(chat.getHistoryShallow()).toEqual(history);
+  });
 
   it.each([
     {
@@ -353,10 +692,11 @@ describe('the request sent after a compaction', () => {
       sendsStartupContext: true,
     },
     {
-      name: 'preserves the output budget when startup context is not restored',
+      name: 'restores the output ceiling after the initial request was clamped',
       restoreStartupContext: false,
-      compactedTokens: 28_000,
+      compactedTokens: 6_000,
       sendsStartupContext: false,
+      providerTokens: 30_000,
     },
     {
       name: 'defers startup context when it would fill the window',
@@ -364,9 +704,21 @@ describe('the request sent after a compaction', () => {
       compactedTokens: 31_500,
       sendsStartupContext: false,
     },
+    {
+      name: 'keeps the final history as a floor when local history exceeds provider usage',
+      restoreStartupContext: true,
+      compactedTokens: 31_500,
+      sendsStartupContext: false,
+      providerTokens: 25_000,
+    },
   ])(
     'fits a repetitive-tool retry in the window and $name',
-    async ({ restoreStartupContext, compactedTokens, sendsStartupContext }) => {
+    async ({
+      restoreStartupContext,
+      compactedTokens,
+      sendsStartupContext,
+      providerTokens = 26_000,
+    }) => {
       const contextWindowSize = 32_768;
       const startupContext = user(wrapSystemReminder('skills '.repeat(1_143)));
       const message = 'go';
@@ -417,12 +769,12 @@ describe('the request sent after a compaction', () => {
         {},
         [user('x'.repeat(104_000)), model('ack')],
       );
-      chat.setLastPromptTokenCount(26_000);
+      chat.setLastPromptTokenCount(providerTokens);
 
       const events: StreamEventType[] = [];
       for await (const event of await chat.sendMessageStream(
         'test-model',
-        { message },
+        { message, config: { maxOutputTokens: 4_000 } },
         'prompt-id',
       )) {
         events.push(event.type);
@@ -445,6 +797,9 @@ describe('the request sent after a compaction', () => {
       );
       expect(retry.config.maxOutputTokens).toBeGreaterThan(0);
       if (!restoreStartupContext) {
+        expect(
+          generateContentStream.mock.calls[0][0].config.maxOutputTokens,
+        ).toBeLessThan(4_000);
         expect(retry.config.maxOutputTokens).toBe(4_000);
       }
     },

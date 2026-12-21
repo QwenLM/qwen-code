@@ -1307,6 +1307,34 @@ export function transcriptBlocksToDaemonMessages(
           command: shellBlock.command,
           output: shellBlock.text,
           ...(shellBlock.cwd ? { cwd: shellBlock.cwd } : {}),
+          ...(shellBlock.status ? { status: shellBlock.status } : {}),
+          ...(shellBlock.exitCode !== undefined
+            ? { exitCode: shellBlock.exitCode }
+            : {}),
+          ...(shellBlock.signal !== undefined
+            ? { signal: shellBlock.signal }
+            : {}),
+          ...(shellBlock.aborted !== undefined
+            ? { aborted: shellBlock.aborted }
+            : {}),
+          ...(shellBlock.timedOut !== undefined
+            ? { timedOut: shellBlock.timedOut }
+            : {}),
+          ...(shellBlock.truncated !== undefined
+            ? { truncated: shellBlock.truncated }
+            : {}),
+          ...(shellBlock.error !== undefined
+            ? { error: shellBlock.error }
+            : {}),
+          ...(shellBlock.originatorClientId !== undefined
+            ? { originatorClientId: shellBlock.originatorClientId }
+            : {}),
+          ...(shellBlock.executionId !== undefined
+            ? { executionId: shellBlock.executionId }
+            : {}),
+          ...(shellBlock.durationMs !== undefined
+            ? { durationMs: shellBlock.durationMs }
+            : {}),
           timestamp: blockTime,
         });
         needsNewContentMessage = true;
@@ -1483,8 +1511,15 @@ export function transcriptBlocksToDaemonMessages(
         break;
       }
 
-      case 'prompt_cancelled':
+      case 'prompt_cancelled': {
         pendingQuestions.clear();
+        const cancelledData: Record<string, unknown> = {};
+        if (block.elapsedMs !== undefined) {
+          cancelledData['elapsedMs'] = block.elapsedMs;
+        }
+        if (block.reason) {
+          cancelledData['reason'] = block.reason;
+        }
         messages.push({
           id: block.id,
           role: 'system',
@@ -1492,14 +1527,15 @@ export function transcriptBlocksToDaemonMessages(
           variant: 'info',
           source: 'prompt_cancelled',
           ...(backgroundTurn ? { backgroundTurn } : {}),
-          ...(block.elapsedMs !== undefined
-            ? { data: { elapsedMs: block.elapsedMs } }
+          ...(Object.keys(cancelledData).length > 0
+            ? { data: cancelledData }
             : {}),
           timestamp: blockTime,
           sourceBlockIds: [block.id],
         });
         needsNewContentMessage = true;
         break;
+      }
 
       default:
         break;

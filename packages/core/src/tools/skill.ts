@@ -132,11 +132,11 @@ function autofixPrInactiveHint(config: Config): string {
 }
 
 /**
- * Decides whether a requested name belongs to an author-hidden skill, so the
- * disabled-by-user hint can be withheld for it. Suppression follows the skill
- * the name resolves to, never a flat set of spellings: an extension's authored
- * alias (`pdf` for a hidden `rust:pdf`) must not swallow the hint of a visible
- * skill that owns `pdf`, and a hidden `Deploy` must not swallow `deploy`.
+ * Decides whether to withhold the disabled-by-user hint. Suppression follows
+ * the skill the name resolves to, never a flat set of spellings: an extension's
+ * authored alias (`pdf` for a hidden `rust:pdf`) must not swallow the hint
+ * of a visible skill that owns `pdf`, and a hidden `Deploy` must not swallow
+ * `deploy`.
  *
  * The live discovery cache is consulted because the collected spellings miss
  * two states that must still answer "not found": a pinned turn snapshot admits
@@ -146,7 +146,7 @@ function autofixPrInactiveHint(config: Config): string {
  * last refresh, and carries the authored alias too — the cache can no longer
  * supply it in that state. Matching only — never display.
  */
-function authorHiddenResolver(
+function disabledHintSuppressionResolver(
   skillManager: SkillManager,
   hiddenSkillSpellings: ReadonlySet<string>,
 ): (name: string) => boolean {
@@ -172,7 +172,9 @@ function authorHiddenResolver(
     if (claimants.length > 0) {
       return claimants.every((skill) => skill.disableModelInvocation === true);
     }
-    return collected.has(lower);
+    // A read failure may have hidden the owner; settings alone cannot tell
+    // whether it was safe to disclose that the skill is disabled.
+    return collected.has(lower) || skillManager.hasDiscoveryReadErrors();
   };
 }
 
@@ -474,12 +476,12 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
     // `fileBasedSkillNames` exclusion in `refreshSkills`, a disabled skill
     // no longer shadows a same-named non-skill command, and we don't want
     // this branch to block the legitimate command path.
-    const isAuthorHidden = authorHiddenResolver(
+    const suppressDisabledHint = disabledHintSuppressionResolver(
       this.skillManager,
       this.hiddenSkillSpellings,
     )(params.skill);
     if (
-      !isAuthorHidden &&
+      !suppressDisabledHint &&
       (this.config.getDisabledSkillNames().has(params.skill.toLowerCase()) ||
         (knownSkill && !this.config.isSkillEnabled(knownSkill)))
     ) {
@@ -989,7 +991,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     if (notFound.length > 0) {
       const cachedSkills = this.skillManager.getCachedSkills?.();
       const disabledNames = this.config.getDisabledSkillNames?.();
-      const isAuthorHidden = authorHiddenResolver(
+      const suppressDisabledHint = disabledHintSuppressionResolver(
         this.skillManager,
         hiddenSkillSpellings ?? new Set<string>(),
       );
@@ -997,7 +999,7 @@ class SkillQueryInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         if (pendingConditionalSkillNames.has(name)) {
           gated.push(name);
         } else if (
-          !isAuthorHidden(name) &&
+          !suppressDisabledHint(name) &&
           (disabledNames?.has(name.toLowerCase()) ||
             cachedSkills?.some(
               (s) =>

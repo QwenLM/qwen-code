@@ -167,4 +167,68 @@ describe('managed local front-door discovery lifecycle', () => {
       await plainHandle.close();
     }
   });
+
+  it('publishes managedLocal approvalMode and managedOnly into discovery records without secrets', async () => {
+    const tmpRoot = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-managed-discovery-ext-')),
+    );
+    dirs.push(tmpRoot);
+    const runtimeDir = path.join(tmpRoot, 'runtime');
+    const workspaceDir = path.join(tmpRoot, 'workspace');
+    const dataDir = path.join(tmpRoot, 'managed-local-data');
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.mkdirSync(workspaceDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir);
+
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        workspace: workspaceDir,
+        token: 'ext_secret_token_9876543210',
+        mode: 'http-bridge',
+        requireAuth: true,
+        serveWebShell: false,
+      },
+      {
+        bridge: makeFakeBridge(),
+        installSignalHandlers: false,
+        preheatBridge: false,
+        managedLocalWeb: {
+          javaUrl: 'http://127.0.0.1:5011',
+          signingKey: 'ext_signing_key_1234567890',
+          tenantId: 'local',
+          actorId: 'owner',
+          agentId: 'qwen-code',
+          productScope: 'local:installation',
+          dataDirectory: dataDir,
+          approvalMode: 'auto-edit',
+          managedOnly: true,
+        },
+      },
+    );
+
+    const actualPort = Number(new URL(handle.url).port);
+    const discoveryDir = path.join(runtimeDir, 'daemon');
+    const discoveryPath = daemonDiscoveryFilePath(actualPort, discoveryDir);
+    try {
+      const rawJson = fs.readFileSync(discoveryPath, 'utf8');
+      expect(rawJson).not.toContain('ext_secret_token_9876543210');
+      expect(rawJson).not.toContain('ext_signing_key_1234567890');
+      const { entries, invalid } = readDaemonDiscoveries(discoveryDir);
+      expect(invalid).toEqual([]);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]!.record.managedLocal).toEqual({
+        enabled: true,
+        dataDirectory: dataDir,
+        approvalMode: 'auto-edit',
+        managedOnly: true,
+      });
+    } finally {
+      await handle.close();
+    }
+    expect(fs.existsSync(discoveryPath)).toBe(false);
+  });
 });

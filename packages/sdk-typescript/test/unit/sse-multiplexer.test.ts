@@ -299,6 +299,66 @@ class ControlledMuxServer {
 }
 
 describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
+  async function unsubscribeWith(
+    onDelete: (signal?: AbortSignal | null) => Promise<Response>,
+  ) {
+    const server = new ControlledMuxServer();
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      undefined,
+      (input, init) =>
+        init?.method === 'DELETE'
+          ? onDelete(init.signal)
+          : server.fetch(input, init),
+    );
+    transport.setMultiplexEnabled(true);
+    const ctrl = new AbortController();
+    try {
+      const events = transport.subscribeEvents('s', {
+        signal: ctrl.signal,
+        onEventStreamReady: () => ctrl.abort(),
+      });
+      await expect(events.next()).resolves.toMatchObject({ done: true });
+    } finally {
+      transport.dispose();
+    }
+  }
+
+  it.each([200, 404])(
+    'cancels the unsubscribe body on HTTP %i',
+    async (status) => {
+      const cancel = vi.fn();
+      await unsubscribeWith(
+        async () => new Response(new ReadableStream({ cancel }), { status }),
+      );
+      expect(cancel).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('finishes the iterator immediately and aborts a stalled DELETE after 5s', async () => {
+    vi.useFakeTimers();
+    try {
+      const onAbort = vi.fn();
+      await unsubscribeWith(
+        (signal) =>
+          new Promise<Response>((_, reject) => {
+            signal?.addEventListener('abort', () => {
+              onAbort(signal.reason);
+              reject(signal.reason);
+            });
+          }),
+      );
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(onAbort).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onAbort).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'TimeoutError' }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('coalesces 6 concurrent subscribeEvents calls onto a single GET /events/multiplex and forwards workspaceCwd', async () => {
     const server = new ControlledMuxServer();
     const transport = new RestSseTransport(

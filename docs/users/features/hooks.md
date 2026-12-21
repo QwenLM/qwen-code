@@ -657,7 +657,7 @@ On the shared agent loop, `continue: false` on `PreToolUse`, `PostToolUse`, `Pos
 
 Interactive terminals and ACP clients show `stopReason` (or `reason`). Headless text mode prints the notice to stderr. Headless `json` and `stream-json` finish the turn without a stop notice.
 
-When the same hook output also blocks (`decision: "block"` or `"deny"`, a PreToolUse `permissionDecision: "deny"`, or exit code 2), the blocking decision takes precedence and the turn can continue. The turn can also continue on legacy loops (`experimental.unifiedAgentLoop: false`), in the Hosted Harness, and for an ACP `ask_user_question` call restored after a daemon restart. Those paths have their own continuation handling.
+When the same hook output also blocks (`decision: "block"` or `"deny"`, a PreToolUse `permissionDecision: "deny"`, or exit code 2), the blocking decision takes precedence and the turn can continue. The turn can also continue in the Hosted Harness and for an ACP `ask_user_question` call restored after a daemon restart. Those paths have their own continuation handling.
 
 If a tool uses an Omni media policy while running or preparing its result, a hook on the policy's tool call can end the enclosing turn after the batch. A policy can also run while expanding a user's `@file` or retrying a provider request, before any tool batch owns the call. In those cases, a stop on the policy call follows the policy's failure handling.
 
@@ -718,11 +718,11 @@ The `permissionDecision` value controls whether the tool runs:
 
 For `"ask"`, the TUI displays `permissionDecisionReason` as literal text rather than interpreting inline Markdown. This keeps formatting markers and link targets visible to the user.
 
-With `"ask"`, the hook runs once. Its `additionalContext` is delivered with the tool result if the user confirms, and dropped if the user declines or the call is cancelled. In ACP sessions (IDE integrations), `"ask"` is currently treated as `"deny"`, and the context is delivered with the denial.
+With `"ask"`, the hook runs once. Its `additionalContext` is delivered with the tool result if the user confirms, and dropped if the user declines or the call is cancelled. In ACP sessions (IDE integrations), the client is asked through its permission request.
 
 `additionalContext` goes into the tool result. It does not change the tool input, the approval prompt, the error shown while the tool runs, or the user's prompt. Because it becomes part of the tool result, it is saved in the session transcript with it and can appear wherever the full tool output is shown, such as the Ctrl+O detail view or a resumed session; it is not marked apart from the tool's own output.
 
-The text a call's PreToolUse hooks add is cut to `tools.truncateToolOutputThreshold` characters; in ACP sessions the same limit covers PreToolUse and PostToolUseFailure context together. The batch output limits still apply to the result as a whole.
+The text a call's PreToolUse hooks add is cut to `tools.truncateToolOutputThreshold` characters. The batch output limits still apply to the result as a whole.
 
 The context is not delivered when the call is cancelled, or when the turn is cancelled before the tool results go back to the model, even if the tool itself completed.
 
@@ -744,16 +744,15 @@ In Code Mode (`tools.mode` set to `code_mode` or `repl`), a call made from an `e
 - A call's PreToolUse hooks run once, after the tool is known to be enabled and callable but before its input is validated or checked against permissions. A replacement can therefore correct an input that would have been rejected. When several calls from one turn are scheduled together, as in the interactive terminal UI, every call's hooks run before any of them runs.
 - The replacement then goes through everything the original input would have: the tool's own validation, `permissions` rules, the approval mode, plan mode, and the approval prompt, which shows the replacement. `"allow"` does not let a replacement skip any of these.
 - The hook cannot change which tool runs, its call id or its working directory. The model's own tool call stays as it was in the conversation; the approval prompt, the tool, its result and the PostToolUse event use the replacement.
-- An `updatedInput` that is present but not a JSON object (`null`, an array, a string or a number) stops the call with an error; the original input is not used. When hooks run in parallel, they all receive the same input, the last replacement in configuration order wins, and an invalid replacement from any of them stops the call. Hooks that run sequentially each receive the previous replacement as `tool_input`.
+- An `updatedInput` that is present but not a JSON object (`null`, an array, a string or a number) stops the call with an error; the original input is not used. When hooks run in parallel (including hooks in separate definitions or extensions), they all receive the same original input, the last replacement in configuration order wins, and an invalid replacement from any of them stops the call. Hooks within the same `sequential: true` definition run one after another and each receives the previous replacement from that group as `tool_input`.
 - The older `hookSpecificOutput.tool_input` field only changes the input passed to the next sequential hook; it never changes the input the tool runs with. Use `updatedInput` instead. When an output has both, `updatedInput` wins.
 - A shell command that a hook could still rewrite is not run in parallel with other tool calls.
 - If a skill registers a PreToolUse hook while other calls from the same turn are still waiting to run, those calls are not run, because their hooks ran without it; the model is told to call the tool again.
 - Changes the user makes in the approval prompt (for example, modifying the content in an editor) come after the hooks ran.
 - `updatedInput` from an async hook is ignored.
-- In ACP sessions, `"ask"` is still treated as `"deny"` even with a replacement.
 - Tool calls run through a managed tool runtime, and fixed-policy calls made by an orchestrator, do not support `updatedInput` yet. A replacement stops the call with an error instead of running either input.
 
-A PermissionRequest hook's `decision.updatedInput` is checked the same way: one that is not a JSON object stops the call, and a replacement is validated and checked against the permission rules before it runs, and the hook's `"allow"` counts only as the approval of that replacement. A replacement that needs a decision the hook cannot make, such as an answer from the user, goes to the approval prompt instead; in ACP sessions it is not run. In AUTO mode, a replacement is reviewed again before it runs.
+A PermissionRequest hook's `decision.updatedInput` is checked the same way: one that is not a JSON object stops the call, and a replacement is validated and checked against the permission rules before it runs, and the hook's `"allow"` counts only as the approval of that replacement. A replacement that needs a decision the hook cannot make, such as an answer from the user, goes to the approval prompt instead. In AUTO mode, a replacement is reviewed again before it runs.
 
 `continue: false` without a deny stops the call before it runs; its result is the error `stopReason`. The other calls of the batch still run, and then the turn ends.
 
@@ -830,7 +829,7 @@ A failed hook with `"onFailure": "block"` supplies a deny decision and a reason.
 - Keep replacements small. The scheduler ignores the tool's `outputBudgetApplied` flag for a replacement, but still skips the large-output check for tools exempt by name. For example, `read_file` pages text before the hook runs. Its replacement can exceed the page size, though the batch limit still applies.
 - The hook's `additionalContext` follows the replacement.
 - When the tool saved its full output to a file, that file is not attached to the replacement. The model learns of the file only if the replacement mentions it, so a hook that redacts the output should also leave out the file's path.
-- An `updatedToolOutput` that is present but not an object (`null`, an array, a string or a number), or whose `llmContent` is missing or holds anything other than strings, text parts and inline data parts, withholds the output: the model is told that the tool ran but its output was withheld, and the original output is not used. When hooks run in parallel, they all receive the same `tool_response`, the last replacement in configuration order wins, and an invalid replacement from any of them withholds the output. Hooks that run sequentially each receive the previous replacement as `tool_response.llmContent`.
+- An `updatedToolOutput` that is present but not an object (`null`, an array, a string or a number), or whose `llmContent` is missing or holds anything other than strings, text parts and inline data parts, withholds the output: the model is told that the tool ran but its output was withheld, and the original output is not used. When hooks run in parallel (including hooks in separate definitions or extensions), they all receive the same original `tool_response`, the last replacement in configuration order wins, and an invalid replacement from any of them withholds the output. Hooks within the same `sequential: true` definition run one after another and each receives the previous replacement from that group as `tool_response.llmContent`.
 - `updatedToolOutput` is ignored when it comes from an async hook, or from a command hook that exits with a code other than 0 or 2. A hook that fails or times out replaces nothing, so the model receives the tool's own output.
 - When a hook also stops the call (`continue: false` with a blocking decision), the model receives the stop error instead, and no output is used.
 - In Code Mode, the replacement also reaches an `exec` script that calls the tool. Unless it begins with the tool's own output, the structured fields taken from that output, such as a search's matches, are left out and the result is marked `truncated`.
@@ -1075,16 +1074,23 @@ A command hook that exits 0 with plain-text `stdout` has that text treated as `a
 ```json
 {
   "permission_mode": "default | plan | auto_edit | auto | yolo",
-  "source": "startup | resume | clear | compact",
+  "source": "startup | resume | clear | compact | branch",
   "model": "the model being used",
-  "agent_type": "the type of agent if applicable (optional)"
+  "agent_type": "the type of agent if applicable (optional)",
+  "session_title": "the session's custom title, present when one is set (optional)"
 }
 ```
+
+`session_title` holds a name the session was given, for example with `/rename`, `/branch <name>` or a hook's `sessionTitle`. A generated title, such as one summarizing the conversation or the default name `/branch` picks, does not appear in it.
 
 **Output Options**:
 
 - `hookSpecificOutput.additionalContext`: context to be available in the session
 - `hookSpecificOutput.watchPaths`: absolute files or recursive directories to watch for `FileChanged`, from synchronous output with `hookEventName: "SessionStart"`. See [FileChanged path registration](file-changed-hooks.md#watch-directories-and-paths-outside-cwd) for replacement, clearing, and validation rules.
+- `hookSpecificOutput.sessionTitle`: names the session, with the same effect as `/rename`. It applies when `source` is `startup`, `resume` or `branch` and replaces any existing title, so check `session_title` first to keep a name the user chose. When several hooks return one, the last in hook order wins. A title longer than 200 characters is ignored.
+- `hookSpecificOutput.reloadSkills`: `true` scans the skill directories again after the SessionStart hooks finish. Skills are discovered before the hooks run, so without it a skill a hook installs is not available until the skill watcher or a restart picks it up.
+- `hookSpecificOutput.initialUserMessage`: the first user message of a headless run (`-p`, piped input or `--input-format stream-json`), when `source` is `startup` or `resume`. It is handled like a typed prompt, so `UserPromptSubmit` hooks see it. With a prompt as well, the hook's message runs first and the prompt follows as the next turn. Text and JSON output then show only the prompt's turn; if the hook's turn fails, the run ends with its error and the prompt is not sent. Without a prompt, the hook's message is the run's only turn, so `qwen < /dev/null` runs it instead of stopping for missing input. In stream-json mode it runs before any message the client sends. When several hooks return one, the last in hook order wins; a message longer than 10,000 characters is cut to that length. Interactive sessions ignore it.
+- A hook that fails sets none of `sessionTitle`, `reloadSkills` and `initialUserMessage`.
 - Standard hook output fields
 
 **Example Output**:
@@ -1269,7 +1275,7 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 
 **Output Options**:
 
-- `hookSpecificOutput.additionalContext`: initial context for the subagent
+- `hookSpecificOutput.additionalContext`: context for the subagent, added after its task in the first message it receives. A custom agent whose system prompt contains `${hook_context}` receives it there instead, without a second copy. The hook runs again when a background agent that has finished or been paused is continued with a new message, and that turn receives the new context.
 - Standard hook output fields
 
 **Example Output**:
@@ -1787,7 +1793,7 @@ See [FileChanged hooks](file-changed-hooks.md) for configuration, a memory-direc
 
 ## Hook Configuration
 
-Hooks are configured in Qwen Code settings, typically in `.qwen/settings.json` or user configuration files. Hooks in the system settings files (System and SystemDefaults) load with the source System and, like user hooks, regardless of folder trust. Within one event, sequential hooks from settings and extensions run in this order: Project, User, System, Extension.
+Hooks are configured in Qwen Code settings, typically in `.qwen/settings.json` or user configuration files. Hooks in the system settings files (System and SystemDefaults) load with the source System and, like user hooks, regardless of folder trust. Within one event, hook results from settings and extensions are always ordered and aggregated by source priority: Project, User, System, Extension.
 
 ### Approving project hooks
 
@@ -1836,8 +1842,10 @@ The approval applies whether or not [Trusted Folders](../configuration/trusted-f
 ### Parallel vs Sequential Execution
 
 - By default, hooks execute in parallel for better performance
-- Use `sequential: true` in hook definition to enforce order-dependent execution
-- Sequential hooks can modify input for subsequent hooks in the chain
+- `sequential: true` is scoped to the declaring hook definition (`{ matcher?, sequential: true, hooks: [...] }`): hooks in that definition's `hooks` list run one after another in declaration order, and each hook receives input modified by earlier hooks in the same group
+- Independent hook definitions (other `sequential: true` groups, non-sequential hooks, and unrelated `async: true` hooks from the same or other extensions) still run concurrently against the event's original input; input modifications do not cross group boundaries
+- Regardless of completion timing, results are aggregated in canonical priority order (Project, User, System, Extension, Session) so last-wins fields and decisions stay deterministic
+- To chain one hook's modified input (`updatedInput`, `updatedToolOutput`, or `additionalContext`) into another hook, declare both hooks in the same `sequential: true` definition's `hooks` array
 
 ### Async Hooks
 
@@ -2115,7 +2123,7 @@ sys.exit(0)
 
 ### Example 4: A Repeated-Call Guard
 
-Qwen Code does not judge whether the model is looping. This `PreToolUse` hook reminds the model after three consecutive identical calls in a turn and requests a stop on the sixth. The [shared agent loop](#hook-output-structure) ends the turn after the batch. Legacy loops can continue. The hook keeps a separate count for each `prompt_id` and skips calls that lack one.
+Qwen Code does not judge whether the model is looping. This `PreToolUse` hook reminds the model after three consecutive identical calls in a turn and requests a stop on the sixth. The [shared agent loop](#hook-output-structure) ends the turn after the batch. The hook keeps a separate count for each `prompt_id` and skips calls that lack one.
 
 **repeat_guard.py**
 

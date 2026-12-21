@@ -512,7 +512,7 @@ test('reopened details yield focus when another title replaces them @smoke', asy
       .filter({
         has: page.getByRole('button', { name: 'Approve fixture', exact: true }),
       })
-      .getByRole('link', { name: /#4567/ }),
+      .getByRole('button', { name: /#4567/ }),
   ).toBeFocused();
 });
 
@@ -713,7 +713,7 @@ test.describe('shadow portal details', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(title).toBeFocused();
     await page.keyboard.press('Tab');
-    await expect(panel.getByRole('link', { name: /#4567/ })).toBeFocused();
+    await expect(panel.getByRole('button', { name: /#4567/ })).toBeFocused();
     const search = panel.getByRole('textbox', {
       name: 'Search title, branch, PR or ID…',
     });
@@ -769,49 +769,43 @@ test('overview details stay inside an embedded shell @smoke', async ({
   ).toBe(true);
 });
 
-test('attention cues stay visible in the pinned title at narrow widths @smoke', async ({
+test('compact mobile list keeps attention cues visible without horizontal scrolling at narrow widths @smoke', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 499, height: 720 });
   const panel = page.locator('[data-web-shell-session-panel]');
-  const scroller = panel.locator('[data-slot="table-container"]');
-  for (const position of ['start', 'end'] as const) {
-    await scroller.evaluate((element, position) => {
-      element.scrollLeft = position === 'start' ? 0 : element.scrollWidth;
-    }, position);
-    if (position === 'start') {
-      await expect
-        .poll(() => scroller.evaluate((element) => element.scrollLeft))
-        .toBe(0);
-    } else {
-      await expect
-        .poll(() => scroller.evaluate((element) => element.scrollLeft))
-        .toBeGreaterThan(0);
-    }
-    for (const [status, label] of [
-      ['needsApproval', 'Needs approval'],
-      ['askUserQuestion', 'User input needed'],
-      ['running', 'Running'],
-    ] as const) {
-      const cue = panel.locator(
-        `[data-web-shell-session-status-cue="${status}"]`,
-      );
-      await expect(cue).toBeVisible();
-      await expect(cue).toHaveAttribute('title', label);
-      await expect
-        .poll(() =>
-          cue.evaluate((element) => {
-            const rect = element.getBoundingClientRect();
-            return element.contains(
-              document.elementFromPoint(
-                rect.x + rect.width / 2,
-                rect.y + rect.height / 2,
-              ),
-            );
-          }),
-        )
-        .toBe(true);
-    }
+  await expect(
+    panel.locator('[data-web-shell-overview-mobile-list]'),
+  ).toBeVisible();
+  await expect(panel.locator('[data-slot="table-container"]')).toHaveCount(0);
+  expect(
+    await panel.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+  for (const [status, label] of [
+    ['needsApproval', 'Needs approval'],
+    ['askUserQuestion', 'User input needed'],
+    ['running', 'Running'],
+  ] as const) {
+    const cue = panel.locator(
+      `[data-web-shell-session-status-cue="${status}"]`,
+    );
+    await expect(cue).toBeVisible();
+    await expect(cue).toHaveAttribute('title', label);
+    await expect
+      .poll(() =>
+        cue.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          return element.contains(
+            document.elementFromPoint(
+              rect.x + rect.width / 2,
+              rect.y + rect.height / 2,
+            ),
+          );
+        }),
+      )
+      .toBe(true);
   }
   await expect(
     panel.locator('[data-web-shell-session-status-cue="idle"]'),

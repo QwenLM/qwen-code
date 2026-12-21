@@ -115,6 +115,63 @@ describe('useManagedContextCompression', () => {
     expect(sessionStorage.length).toBe(0);
   });
 
+  it('persists and exposes the real start time for a pending compression', async () => {
+    vi.useFakeTimers();
+    const start = new Date('2026-12-14T00:00:00.000Z').getTime();
+    vi.setSystemTime(start);
+    let resolve!: (value: ManagedContextCompressionOperation) => void;
+    vi.mocked(provider.contextCompression!.submit).mockImplementation(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    await render();
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = current.controls!.compress();
+    });
+    expect(current.controls?.startedAt).toBe(start);
+    expect(current.controls?.disabledReason).toBeUndefined();
+    expect(JSON.parse(sessionStorage.getItem(storageKey)!)).toMatchObject({
+      startedAt: start,
+    });
+    await act(async () => {
+      resolve(operation);
+      await pending;
+    });
+    expect(current.controls?.startedAt).toBeUndefined();
+  });
+
+  it('rehydrates the persisted start time on remount while submit is pending', async () => {
+    vi.useFakeTimers();
+    const start = new Date('2026-12-14T00:00:00.000Z').getTime();
+    vi.setSystemTime(start);
+    let resolve!: (value: ManagedContextCompressionOperation) => void;
+    vi.mocked(provider.contextCompression!.submit).mockImplementation(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    await render();
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = current.controls!.compress();
+    });
+    expect(JSON.parse(sessionStorage.getItem(storageKey)!)).toMatchObject({
+      startedAt: start,
+    });
+    await act(async () => root.unmount());
+    root = createRoot(document.createElement('div'));
+    await render();
+    expect(current.controls?.startedAt).toBe(start);
+    await act(async () => {
+      resolve(operation);
+      await pending;
+    });
+  });
+
   it('retains a lost-ACK request through refresh and reuses its key on confirmation', async () => {
     vi.mocked(provider.contextCompression!.submit).mockRejectedValueOnce(
       new TypeError('lost ACK'),
@@ -260,13 +317,18 @@ describe('useManagedContextCompression', () => {
       status: 'failed',
       outcome: undefined,
       failureCode: 'model_error',
+      apiErrorDetail: 'HTTP 429 (rate-limit)',
     });
     refresh.mockRejectedValue(new Error('offline'));
     await render();
     await act(async () => current.controls!.compress());
     expect(current.blocked).toBe(false);
     expect(current.errorCode).toBe('model_error');
-    expect(current.controls?.result).toEqual({ kind: 'failed' });
+    expect(current.errorDetail).toBe('HTTP 429 (rate-limit)');
+    expect(current.controls?.result).toEqual({
+      kind: 'failed',
+      detail: 'HTTP 429 (rate-limit)',
+    });
     expect(sessionStorage.length).toBe(0);
   });
 

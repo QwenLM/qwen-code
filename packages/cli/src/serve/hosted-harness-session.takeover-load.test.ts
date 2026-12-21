@@ -54,7 +54,7 @@ import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
 } from './hosted-workspace-broker.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { HostedMonitorSession } from './hosted-monitor-session.js';
 import { HostedMonitorWakeScheduler } from './hosted-monitor-wake.js';
 import { recoverHostedRuntimeTurn } from './hosted-runtime-recovery.js';

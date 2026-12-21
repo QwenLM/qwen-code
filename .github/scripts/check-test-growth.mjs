@@ -236,9 +236,23 @@ export async function curlJson(path, token, run = execFileAsync) {
   }
 }
 
-export async function hasBypassLabel({ fetchJson, repo, prNumber }) {
+export async function hasBypassLabel({
+  fetchJson,
+  repo,
+  prNumber,
+  retryDelayMs = 1000,
+}) {
   if (!prNumber) return false;
-  const pr = await fetchJson(`/repos/${repo}/pulls/${prNumber}`);
+  const path = `/repos/${repo}/pulls/${prNumber}`;
+  let pr;
+  try {
+    pr = await fetchJson(path);
+  } catch {
+    if (retryDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    }
+    pr = await fetchJson(path);
+  }
   if (!Array.isArray(pr?.labels)) return false;
   return pr.labels.some((label) => label?.name === BYPASS_LABEL);
 }
@@ -352,7 +366,7 @@ async function main() {
     } catch (error) {
       const reason = String(error.message).split('\n')[0];
       console.log(
-        `::warning::test growth: could not check PR labels (${reason})`,
+        `::error::test growth: could not verify '${BYPASS_LABEL}' label after retry (${reason}); failing closed`,
       );
     }
   }

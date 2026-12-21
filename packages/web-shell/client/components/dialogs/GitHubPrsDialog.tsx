@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   CheckIcon,
   ClockIcon,
@@ -24,7 +31,6 @@ import type {
   DaemonGitHubPullRequestsQuery,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
-import { getDaemonErrorCode } from '../../daemon/session/session-context';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
@@ -48,6 +54,12 @@ import {
 import { GitHubPrDetailView } from './GitHubPrDetailView';
 import { GitHubPrRowActions } from './GitHubPrRowActions';
 import { GitHubPrsFilterBar } from './GitHubPrsFilterBar';
+import {
+  GitHubPrsErrorState,
+  GitHubPrsToolbar,
+  parsePrsLoadError,
+  type PrsLoadError,
+} from './GitHubPrsToolbar';
 import styles from './GitHubPrsDialog.module.css';
 
 const SEARCH_DEBOUNCE_MS = 400;
@@ -204,6 +216,14 @@ function PullRequestRow({
       </span>
     ) : null;
   const needsAutofixAttention = isPrNeedsAttention(pr);
+  const hasReviewBadge =
+    pr.reviewDecision === 'approved' ||
+    pr.reviewDecision === 'changes_requested' ||
+    pr.reviewDecision === 'review_required';
+  const hasChecks =
+    pr.checks === 'passing' ||
+    pr.checks === 'failing' ||
+    pr.checks === 'pending';
   const branchDisplay = formatPrBranchDisplay(pr);
   const openLabel = t('githubPrs.open', { number: pr.number });
 
@@ -218,9 +238,13 @@ function PullRequestRow({
         <span className={styles.prLine}>
           <PullRequestStateIcon state={pr.state} />
           <span className={styles.prTitle}>{pr.title}</span>
-          {stateBadge}
-          <ReviewBadge decision={pr.reviewDecision} />
-          <ChecksIcon checks={pr.checks} />
+          {(stateBadge || hasReviewBadge || hasChecks) && (
+            <span className={styles.prStatus}>
+              {stateBadge}
+              <ReviewBadge decision={pr.reviewDecision} />
+              {hasChecks && <ChecksIcon checks={pr.checks} />}
+            </span>
+          )}
         </span>
         <span className={styles.prMeta}>
           #{pr.number}
@@ -288,11 +312,69 @@ function PullRequestRow({
  * Clicking a PR row opens an in-app detail view with lazy-loaded changed files;
  * each row also keeps a direct external link icon button to GitHub.
  */
+const PR_URL_PATH_PATTERN =
+  /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/.*)?$/;
+
+function extractRepoSlugFromPrUrl(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return undefined;
+    }
+    const match = PR_URL_PATH_PATTERN.exec(parsed.pathname);
+    if (!match) return undefined;
+    // `host`, not `hostname`: a non-default port names a distinct endpoint that
+    // the backend's canonicalGhRepoHost keeps, while default ports are elided.
+    const host = parsed.host.toLowerCase();
+    const ownerRepo = `${match[1]}/${match[2]}`;
+    return host === 'github.com' ? ownerRepo : `${host}/${ownerRepo}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function matchesTargetPullRequest(
+  candidate: DaemonGitHubPullRequest,
+  number: number,
+  url: string | undefined,
+): boolean {
+  if (candidate.number !== number) return false;
+  if (!url) return true;
+  const targetRepo = extractRepoSlugFromPrUrl(url)?.toLowerCase();
+  const candidateRepo = extractRepoSlugFromPrUrl(candidate.url)?.toLowerCase();
+  if (targetRepo && candidateRepo) {
+    return targetRepo === candidateRepo;
+  }
+  const normalize = (value: string) =>
+    value.split(/[?#]/, 1)[0]!.replace(/\/+$/, '').toLowerCase();
+  return normalize(candidate.url) === normalize(url);
+}
+
+function fallbackPullRequest(
+  number: number,
+  url?: string,
+): DaemonGitHubPullRequest {
+  return {
+    number,
+    title: '',
+    url: url ?? '',
+    author: '',
+    headRefName: '',
+    state: 'open',
+    reviewDecision: null,
+    checks: 'none',
+    updatedAt: 0,
+  };
+}
+
 export function GitHubPrsContent({
   workspaceCwd,
   sessionId,
   gitCwd,
   gitSessionId,
+  initialPrNumber,
+  initialPrUrl,
   onOpenSession,
   onNewWorktreeSession,
   onSubtitleChange,
@@ -303,6 +385,9 @@ export function GitHubPrsContent({
   sessionId?: string;
   gitCwd?: string;
   gitSessionId?: string;
+  /** Open this PR detail (and its decision console) once the list loads. */
+  initialPrNumber?: number;
+  initialPrUrl?: string;
   onOpenSession?: (sessionId: string) => void;
   onNewWorktreeSession?: () => void;
   onSubtitleChange?: (subtitle: string | undefined) => void;
@@ -311,7 +396,9 @@ export function GitHubPrsContent({
   /** Opens the Create PR workflow directly from the Pull Requests tab. */
   onCreatePr?: () => void;
 }) {
-  const { client } = useWorkspace();
+  const { client, capabilities } = useWorkspace();
+  const supportsRefresh =
+    capabilities?.features?.includes('workspace_github_prs_refresh') === true;
   const { t } = useI18n();
   const contentRef = useRef<HTMLDivElement | null>(null);
   const restoreRowNumberRef = useRef<number | null>(null);
@@ -322,9 +409,20 @@ export function GitHubPrsContent({
 
   const [list, setList] = useState<DaemonGitHubPullRequestList | null>(null);
   const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<PrsLoadError | null>(null);
+  const [refreshError, setRefreshError] = useState<PrsLoadError | null>(null);
   const [selectedPr, setSelectedPr] = useState<DaemonGitHubPullRequest | null>(
-    null,
+    () =>
+      initialPrNumber !== undefined
+        ? fallbackPullRequest(initialPrNumber, initialPrUrl)
+        : null,
+  );
+  const [selectedPrRepo, setSelectedPrRepo] = useState<string | undefined>(
+    () =>
+      initialPrNumber !== undefined
+        ? extractRepoSlugFromPrUrl(initialPrUrl)
+        : undefined,
   );
   const [now, setNow] = useState(Date.now() / 1000);
 
@@ -338,6 +436,15 @@ export function GitHubPrsContent({
   const committedSearchRef = useRef<string | undefined>(undefined);
   const [limit, setLimit] = useState(PR_LIST_DEFAULT_LIMIT);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listRef = useRef<DaemonGitHubPullRequestList | null>(null);
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const lastWorkspaceRef = useRef<string | null>(null);
+  const targetKey =
+    initialPrNumber !== undefined
+      ? `${initialPrNumber}:${initialPrUrl ?? ''}`
+      : undefined;
+  const resolvedTargetKeyRef = useRef<string | null>(targetKey ?? null);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now() / 1000), 60_000);
@@ -417,44 +524,130 @@ export function GitHubPrsContent({
     setLimit(PR_LIST_DEFAULT_LIMIT);
   };
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setFailure(null);
-    const hasExplicitQuery =
-      stateFilter !== 'open' ||
-      serverAuthor !== undefined ||
-      committedSearch !== undefined ||
-      limit !== PR_LIST_DEFAULT_LIMIT;
-    const query: DaemonGitHubPullRequestsQuery | undefined = hasExplicitQuery
-      ? {
-          state: stateFilter,
-          ...(serverAuthor ? { author: serverAuthor } : {}),
-          ...(committedSearch ? { search: committedSearch } : {}),
-          limit,
+  const loadPullRequests = useCallback(
+    (mode: 'query' | 'refresh') => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const seq = ++requestSeqRef.current;
+
+      if (lastWorkspaceRef.current !== workspaceCwd) {
+        lastWorkspaceRef.current = workspaceCwd;
+        listRef.current = null;
+        setList(null);
+      }
+      if (mode === 'refresh') {
+        if (listRef.current === null) {
+          setLoading(true);
+          setRefreshing(false);
+          setError(null);
+          setRefreshError(null);
+        } else {
+          setRefreshing(true);
+          setRefreshError(null);
         }
-      : undefined;
-    const ws = client.workspaceByCwd(workspaceCwd);
-    const request = query
-      ? ws.workspaceGitHubPullRequests(query)
-      : ws.workspaceGitHubPullRequests();
-    request
-      .then((result) => {
-        if (!cancelled) {
+      } else {
+        setLoading(true);
+        setRefreshing(false);
+        setError(null);
+        setRefreshError(null);
+      }
+
+      const hasExplicitQuery =
+        stateFilter !== 'open' ||
+        serverAuthor !== undefined ||
+        committedSearch !== undefined ||
+        limit !== PR_LIST_DEFAULT_LIMIT;
+      const query: DaemonGitHubPullRequestsQuery = {
+        ...(hasExplicitQuery
+          ? {
+              state: stateFilter,
+              ...(serverAuthor !== undefined ? { author: serverAuthor } : {}),
+              ...(committedSearch !== undefined
+                ? { search: committedSearch }
+                : {}),
+              limit,
+            }
+          : {}),
+        ...(mode === 'refresh' && supportsRefresh ? { refresh: true } : {}),
+        signal: controller.signal,
+      };
+
+      void client
+        .workspaceByCwd(workspaceCwd)
+        .workspaceGitHubPullRequests(query)
+        .then((result) => {
+          if (requestSeqRef.current !== seq || controller.signal.aborted) {
+            return;
+          }
+          listRef.current = result;
           setList(result);
           setNow(Date.now() / 1000);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setFailure(getDaemonErrorCode(error) ?? 'unknown');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+          setError(null);
+          setRefreshError(null);
+          setLoading(false);
+          setRefreshing(false);
+        })
+        .catch((err: unknown) => {
+          if (requestSeqRef.current !== seq || controller.signal.aborted) {
+            return;
+          }
+          const parsed = parsePrsLoadError(err);
+          if (listRef.current !== null) {
+            setRefreshError(parsed);
+          } else {
+            setError(parsed);
+          }
+          setLoading(false);
+          setRefreshing(false);
+        });
+    },
+    [
+      client,
+      committedSearch,
+      limit,
+      serverAuthor,
+      stateFilter,
+      supportsRefresh,
+      workspaceCwd,
+    ],
+  );
+
+  useEffect(() => {
+    loadPullRequests('query');
     return () => {
-      cancelled = true;
+      requestSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
     };
-  }, [client, workspaceCwd, stateFilter, serverAuthor, committedSearch, limit]);
+  }, [loadPullRequests]);
+
+  useEffect(() => {
+    if (targetKey === undefined) {
+      resolvedTargetKeyRef.current = null;
+      return;
+    }
+    if (resolvedTargetKeyRef.current === targetKey) return;
+    resolvedTargetKeyRef.current = targetKey;
+    const found = listRef.current?.available
+      ? listRef.current.pullRequests.find((candidate) =>
+          matchesTargetPullRequest(candidate, initialPrNumber!, initialPrUrl),
+        )
+      : undefined;
+    setSelectedPr(found ?? fallbackPullRequest(initialPrNumber!, initialPrUrl));
+    setSelectedPrRepo(extractRepoSlugFromPrUrl(initialPrUrl));
+  }, [initialPrNumber, initialPrUrl, targetKey]);
+
+  useEffect(() => {
+    if (initialPrNumber === undefined || !list?.available) return;
+    const found = list.pullRequests.find((candidate) =>
+      matchesTargetPullRequest(candidate, initialPrNumber, initialPrUrl),
+    );
+    if (!found) return;
+    setSelectedPr((prev) =>
+      prev && prev.number === initialPrNumber && !prev.title ? found : prev,
+    );
+  }, [initialPrNumber, initialPrUrl, list]);
 
   useEffect(() => {
     if (selectedPr) return;
@@ -524,6 +717,10 @@ export function GitHubPrsContent({
     onSubtitleChange?.(subtitle);
   }, [selectedPr, subtitle, onSubtitleChange]);
 
+  const handleRefresh = useCallback(() => {
+    loadPullRequests('refresh');
+  }, [loadPullRequests]);
+
   if (selectedPr) {
     return (
       <div className={styles.content} ref={contentRef}>
@@ -532,34 +729,32 @@ export function GitHubPrsContent({
           workspaceCwd={workspaceCwd}
           gitCwd={gitCwd}
           gitSessionId={gitSessionId}
+          repo={selectedPrRepo}
           now={now}
           onBack={() => {
             restoreRowNumberRef.current = selectedPr.number;
             setSelectedPr(null);
+            setSelectedPrRepo(undefined);
           }}
           onActionTriggered={onActionTriggered}
+          onDecisionMutated={handleRefresh}
         />
       </div>
     );
   }
 
   const showNewPrButton =
-    Boolean(onCreatePr) && failure === null && list?.available === true;
-
+    Boolean(onCreatePr) && error === null && list?.available === true;
   const showFilterBar =
-    failure !== 'github_cli_unavailable' &&
+    error?.kind !== 'cli_unavailable' &&
     !(list !== null && !list.available) &&
     (list !== null || !isDefaultView);
 
   let body: ReactNode;
   if (loading && list === null) {
     body = <div className={styles.placeholder}>{t('githubPrs.loading')}</div>;
-  } else if (failure === 'github_cli_unavailable') {
-    body = (
-      <div className={styles.placeholder}>{t('githubPrs.cliUnavailable')}</div>
-    );
-  } else if (failure !== null) {
-    body = <div className={styles.placeholder}>{t('githubPrs.error')}</div>;
+  } else if (error && list === null) {
+    body = <GitHubPrsErrorState error={error} onRetry={handleRefresh} />;
   } else if (!list || !list.available) {
     body = (
       <div className={styles.placeholder}>{t('githubPrs.unavailable')}</div>
@@ -618,7 +813,10 @@ export function GitHubPrsContent({
             onOpenSession={onOpenSession}
             onNewWorktreeSession={onNewWorktreeSession}
             onBoundToSession={recordBoundSession}
-            onOpenDetail={setSelectedPr}
+            onOpenDetail={(pr) => {
+              setSelectedPr(pr);
+              setSelectedPrRepo(undefined);
+            }}
             onActionTriggered={onActionTriggered}
           />
         ))}
@@ -628,19 +826,6 @@ export function GitHubPrsContent({
 
   return (
     <div className={styles.content} ref={contentRef}>
-      {showNewPrButton && (
-        <div className={styles.toolbar}>
-          <button
-            type="button"
-            className={styles.newPrBtn}
-            onClick={onCreatePr}
-            data-testid="prs-new-pr-button"
-          >
-            <PlusIcon size={14} aria-hidden="true" />
-            <span>{t('gitPrCreate.newPrButton')}</span>
-          </button>
-        </div>
-      )}
       {showFilterBar && (
         <GitHubPrsFilterBar
           searchInput={searchInput}
@@ -660,6 +845,28 @@ export function GitHubPrsContent({
           onLoadMore={setLimit}
         />
       )}
+      {list?.available ? (
+        <GitHubPrsToolbar
+          fetchedAt={list.fetchedAt}
+          refreshing={refreshing}
+          refreshError={refreshError}
+          canRefresh={supportsRefresh}
+          onRefresh={handleRefresh}
+          leadingAction={
+            showNewPrButton ? (
+              <button
+                type="button"
+                className={styles.newPrBtn}
+                onClick={onCreatePr}
+                data-testid="prs-new-pr-button"
+              >
+                <PlusIcon size={14} aria-hidden="true" />
+                <span>{t('gitPrCreate.newPrButton')}</span>
+              </button>
+            ) : undefined
+          }
+        />
+      ) : null}
       {body}
     </div>
   );

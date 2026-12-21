@@ -173,7 +173,6 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
   ['task_create', (c) => new TaskCreateTool(c), 650],
   ['tool_call', () => new ToolCallTool(), 650],
   ['team_plan_approval', (c) => new TeamPlanApprovalTool(c), 600],
-  ['image_gen', (c) => new ImageGenTool(c), 600],
   ['manage_memory', (c) => new ManageMemoryTool(c), 600],
   ['display_image', (c) => new DisplayImageTool(c), 550],
   ['task_list', (c) => new TaskListTool(c), 500],
@@ -184,6 +183,7 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
 /** Tools that stay out of the first request until `tool_search` loads them. */
 const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['get_goal', (c) => new GetGoalTool(c)],
+  ['image_gen', (c) => new ImageGenTool(c)],
   ['list_agents', (c) => new ListAgentsTool(c)],
   ['propose_goal', (c) => new ProposeGoalTool(c)],
   ['update_goal', (c) => new UpdateGoalTool(c)],
@@ -251,6 +251,12 @@ describe('built-in tool surface budget (#12054)', () => {
     const tool = build(minimalConfig());
     expect(tool.shouldDefer).toBe(true);
     expect(tool.alwaysLoad).toBe(false);
+  });
+
+  it('keeps the deferred image_gen declaration within 600 characters', () => {
+    expect(
+      declarationSize(new ImageGenTool(minimalConfig())),
+    ).toBeLessThanOrEqual(600);
   });
 
   it('places every built-in tool name', () => {

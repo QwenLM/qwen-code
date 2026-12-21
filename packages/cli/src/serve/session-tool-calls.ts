@@ -20,7 +20,7 @@ import {
 import type { ChatRecord } from '@qwen-code/qwen-code-core';
 import { summarizeReplay } from '@qwen-code/acp-bridge';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
-import { replayTranscriptRecordPage } from '../acp-integration/session/history-replay-page.js';
+import { replayTranscriptRecordPage } from '@qwen-code/serve/support/acp-integration/session/history-replay-page.js';
 
 export class SessionToolCallsLimitError extends Error {
   constructor(

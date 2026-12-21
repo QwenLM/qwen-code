@@ -265,6 +265,9 @@ test('transcript keeps native arrow scrolling and text selection when the host f
   const start = await scrollTop();
   await page.keyboard.press('ArrowUp');
   await expect.poll(scrollTop).toBeLessThan(start);
+  expect(await list.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe(
+    'none',
+  );
   const above = await scrollTop();
   await page.keyboard.press('ArrowDown');
   await expect.poll(scrollTop).toBeGreaterThan(above);
@@ -288,7 +291,7 @@ test('continuous history prefetches one page at a time without displaying it @sm
       /Historical snapshot|历史快照|Open earlier history|打开更早历史/,
     ),
   ).toHaveCount(0);
-  await expect.poll(() => requests).toEqual([{ anchored: false, limit: 40 }]);
+  await expect.poll(() => requests).toEqual([{ anchored: false, limit: 100 }]);
   await expect(scroll).not.toContainText('HISTORY');
   await scroll.hover();
   await page.mouse.wheel(0, -100000);

@@ -6,7 +6,7 @@ It complements, rather than replaces, these existing docs:
 
 | Existing doc                                                                         | Audience              | Source of truth for                                      |
 | ------------------------------------------------------------------------------------ | --------------------- | -------------------------------------------------------- |
-| [`../../users/qwen-serve.md`](../../users/qwen-serve.md)                             | Operators             | User quickstart, flags, threat model                     |
+| [`../../users/qwen-serve.md`](../../users/qwen-serve.md)                             | Operators             | User quickstart and links to the other daemon user pages |
 | [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md)                             | Protocol implementers | HTTP route catalog, request/response shapes, error codes |
 | [`../examples/daemon-client-quickstart.md`](../examples/daemon-client-quickstart.md) | SDK users             | End-to-end TypeScript walkthrough                        |
 | [`../daemon-client-adapters/`](../daemon-client-adapters/)                           | Adapter authors       | Legacy client adapter design docs                        |

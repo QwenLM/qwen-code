@@ -18,6 +18,7 @@ import type {
 } from './managed-agent-provider';
 
 export const MANAGED_WORKSPACE_FILTER_PREFIX = 'managed:';
+export const MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS = 300;
 
 export interface ManagedSidebarWorkspaceOption {
   readonly workspaceId: string;
@@ -37,6 +38,76 @@ export interface ManagedSidebarSearchCandidate {
 export interface ManagedSidebarSnapshot {
   readonly workspaces: readonly ManagedSidebarWorkspaceOption[];
   readonly searchCandidates: readonly ManagedSidebarSearchCandidate[];
+  readonly searchLoading?: boolean;
+  readonly searchFailed?: boolean;
+  readonly onRetrySearch?: () => void;
+  readonly activeWorkspaceId?: string;
+}
+
+export function replaceManagedSessionCatalog(
+  current: readonly ManagedAgentSessionSummary[],
+  page: readonly ManagedAgentSessionSummary[],
+): ManagedAgentSessionSummary[] {
+  const known = new Map(current.map((session) => [session.sessionId, session]));
+  return page.map((session) => {
+    const previous = known.get(session.sessionId);
+    return previous && previous.updatedAt >= session.updatedAt
+      ? previous
+      : session;
+  });
+}
+
+export const MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS =
+  MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS;
+
+export interface ManagedSessionListScope {
+  readonly provider: unknown;
+  readonly clientId: string;
+  readonly archiveState: 'unarchived' | 'archived';
+  readonly listRevision: number;
+}
+
+export function planManagedSessionListFetch(
+  prev: ManagedSessionListScope | undefined,
+  next: ManagedSessionListScope,
+  options: { gateway: boolean; home?: boolean; titleQuery: string },
+): {
+  catalogChanged: boolean;
+  preserveSessions: boolean;
+  delayMs: number;
+} {
+  const catalogChanged =
+    prev !== undefined &&
+    (prev.provider !== next.provider ||
+      prev.clientId !== next.clientId ||
+      prev.archiveState !== next.archiveState);
+  const revisionChanged =
+    prev !== undefined && prev.listRevision !== next.listRevision;
+  const debouncedSurface = options.gateway || Boolean(options.home);
+  return {
+    catalogChanged,
+    preserveSessions: debouncedSurface && !catalogChanged,
+    delayMs:
+      prev !== undefined &&
+      debouncedSurface &&
+      !catalogChanged &&
+      !revisionChanged &&
+      Boolean(options.titleQuery)
+        ? MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS
+        : 0,
+  };
+}
+
+export function syncManagedSessionSummary(
+  rows: ManagedAgentSessionSummary[],
+  summary: ManagedAgentSessionSummary,
+  allowAppend: boolean,
+): ManagedAgentSessionSummary[] {
+  const previous = rows.find((row) => row.sessionId === summary.sessionId);
+  if (previous === summary || (!allowAppend && !previous)) return rows;
+  return previous
+    ? rows.map((row) => (row.sessionId === summary.sessionId ? summary : row))
+    : [...rows, summary];
 }
 
 export interface ManagedSidebarHostFilters {
@@ -213,6 +284,10 @@ export function useManagedSidebarBridge({
   onWorkspacesChange,
   onSidebarSnapshotChange,
   onSelectSession,
+  searchLoading,
+  searchFailed,
+  onRetrySearch,
+  activeWorkspaceId,
 }: {
   sessions: readonly ManagedAgentSessionSummary[];
   unfilteredSessions: readonly ManagedAgentSessionSummary[];
@@ -223,6 +298,10 @@ export function useManagedSidebarBridge({
   onWorkspacesChange?: (workspaces: ManagedAgentWorkspace[]) => void;
   onSidebarSnapshotChange?: (snapshot: ManagedSidebarSnapshot) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
+  searchLoading?: boolean;
+  searchFailed?: boolean;
+  onRetrySearch?: () => void;
+  activeWorkspaceId?: string;
 }) {
   const [knownWorkspaces, setKnownWorkspaces] = useState<
     ManagedAgentWorkspace[]
@@ -262,6 +341,12 @@ export function useManagedSidebarBridge({
   callbackRef.current = onSidebarSnapshotChange;
   const selectRef = useRef(onSelectSession);
   selectRef.current = onSelectSession;
+  const retrySearchRef = useRef(onRetrySearch);
+  retrySearchRef.current = onRetrySearch;
+  const hasRetrySearch = onRetrySearch !== undefined;
+  const stableRetrySearch = useCallback(() => {
+    retrySearchRef.current?.();
+  }, []);
   const workspaces = useMemo(
     () =>
       knownWorkspaces.map((ws) => ({
@@ -297,8 +382,24 @@ export function useManagedSidebarBridge({
   ]);
   const hasCallback = onSidebarSnapshotChange !== undefined;
   useEffect(() => {
-    callbackRef.current?.({ workspaces, searchCandidates });
-  }, [hasCallback, workspaces, searchCandidates]);
+    callbackRef.current?.({
+      workspaces,
+      searchCandidates,
+      ...(searchLoading !== undefined ? { searchLoading } : {}),
+      ...(searchFailed !== undefined ? { searchFailed } : {}),
+      ...(hasRetrySearch ? { onRetrySearch: stableRetrySearch } : {}),
+      ...(activeWorkspaceId !== undefined ? { activeWorkspaceId } : {}),
+    });
+  }, [
+    hasCallback,
+    workspaces,
+    searchCandidates,
+    searchLoading,
+    searchFailed,
+    hasRetrySearch,
+    stableRetrySearch,
+    activeWorkspaceId,
+  ]);
   const filter = sidebarHostFilters?.workspaceFilter ?? 'all';
   const managedWorkspaceFilterId =
     filter === 'all'

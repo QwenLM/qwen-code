@@ -587,7 +587,7 @@ describe.skipIf(process.platform === 'win32')(
           );
           expect(diag!.formattedMessage).toContain('previous CLI version');
           expect(diag!.formattedMessage).toContain(
-            `move ${path.join(directory, 'database')} into ${path.join(directory, 'backups')}`,
+            `move ${path.join(directory, 'database')} and ${path.join(directory, 'workspaces')} (stale workspace storage markers block a fresh start) into ${path.join(directory, 'backups')}`,
           );
           expect(diag!.formattedMessage).toContain(
             '(created 2026-12-15T01:00:00.000Z, target CLI 0.30.0)',
@@ -851,6 +851,152 @@ describe.skipIf(process.platform === 'win32')(
         ),
       ).toBeUndefined();
       expect(await computeRuntimeFileFingerprint(undefined)).toBeUndefined();
+    });
+
+    it('diagnoses MySQL startup failures with MySQL guidance and redacts secrets', async () => {
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-mysql-diag-'),
+      );
+      const directory = path.join(temporary, 'data');
+      await mkdir(path.join(directory, 'logs'), {
+        recursive: true,
+        mode: 0o700,
+      });
+      await chmod(directory, 0o700);
+      const logPath = path.join(directory, 'logs', 'server.log');
+      const target = 'mysql://127.0.0.1:3306/qwen_managed_agent';
+
+      const cases = [
+        [
+          'mysql-auth-failed',
+          'SQLException: Access denied for user qwen (using password: YES) leak=my-secret-pw\n',
+        ],
+        [
+          'mysql-catalog-invalid',
+          "SQLSyntaxErrorException: Unknown database 'qwen_managed_agent'\n",
+        ],
+        [
+          'mysql-connection-failed',
+          'com.mysql.cj.jdbc.exceptions.CommunicationsException: Communications link failure\n',
+        ],
+        [
+          'mysql-session-requirements',
+          'IllegalStateException: Managed schema requires READ COMMITTED transaction isolation\n',
+        ],
+        [
+          'schema-version-newer',
+          'IllegalStateException: Database schema version 99 is newer than or unsupported by this build\n',
+        ],
+      ] as const;
+
+      for (const [expectedKind, logLine] of cases) {
+        await writeFile(logPath, logLine, { mode: 0o600 });
+        const diagnosis = await diagnoseManagedLocalStartupFailure({
+          dataDirectory: directory,
+          logPath,
+          databaseEngine: 'mysql',
+          databaseTarget: target,
+          redactedSecrets: ['my-secret-pw'],
+        });
+        expect(diagnosis?.kind).toBe(expectedKind);
+        expect(diagnosis?.title).not.toContain('H2');
+        expect(diagnosis?.formattedMessage).not.toContain('my-secret-pw');
+        expect(diagnosis?.formattedMessage).not.toContain('database/managed');
+        if (expectedKind === 'mysql-auth-failed') {
+          expect(diagnosis?.excerpt).toContain('[REDACTED]');
+        }
+      }
+
+      await writeFile(logPath, cases[0][1], { mode: 0o600 });
+      const withOriginal = await diagnoseManagedLocalStartupFailure({
+        dataDirectory: directory,
+        logPath,
+        databaseEngine: 'mysql',
+        databaseTarget: target,
+        originalError: 'Java exited before readiness: password=my-secret-pw',
+        redactedSecrets: ['my-secret-pw'],
+      });
+      const firstLine = withOriginal?.formattedMessage.split('\n')[0];
+      expect(firstLine).toBe(
+        'Java exited before readiness: password=[REDACTED]',
+      );
+      expect(withOriginal?.formattedMessage).not.toContain('my-secret-pw');
+    });
+
+    it('refuses H2 startup when storage metadata is corrupt and no H2 database files establish ownership', async () => {
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-corrupt-meta-'),
+      );
+      const directory = path.join(temporary, 'data');
+      await mkdir(directory, { mode: 0o700 });
+      await chmod(directory, 0o700);
+      await writeFile(
+        path.join(directory, 'storage-meta.json'),
+        '{"schemaVersion":1,"databaseEngine":"mysql"',
+        { mode: 0o600 },
+      );
+
+      await expect(
+        prepareManagedLocalStorageForStartup(directory, {
+          cliVersion: '0.31.0',
+        }),
+      ).rejects.toThrow(
+        /corrupt and no embedded H2 database files exist to establish ownership/u,
+      );
+      await expect(stat(path.join(directory, 'database'))).rejects.toThrow();
+    });
+
+    it('refuses incomplete MySQL metadata before rewriting its missing databaseTarget', async () => {
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-incomplete-meta-'),
+      );
+      const directory = path.join(temporary, 'data');
+      await mkdir(directory, { mode: 0o700 });
+      await chmod(directory, 0o700);
+      const metaPath = path.join(directory, 'storage-meta.json');
+      const original = '{"schemaVersion":1,"databaseEngine":"mysql"}\n';
+      await writeFile(metaPath, original, { mode: 0o600 });
+
+      await expect(
+        prepareManagedLocalStorageForStartup(directory, {
+          cliVersion: '0.31.0',
+          databaseEngine: 'mysql',
+          databaseTarget: 'mysql://127.0.0.1:3306/qwen_a',
+        }),
+      ).rejects.toThrow(/without a databaseTarget/u);
+      expect(await readFile(metaPath, 'utf8')).toBe(original);
+      await expect(
+        prepareManagedLocalStorageForStartup(directory, {
+          cliVersion: '0.31.0',
+        }),
+      ).rejects.toThrow(/bound to MySQL/u);
+    });
+
+    it('fails MySQL startup preparation when the durable binding cannot be written', async (ctx) => {
+      if (process.getuid?.() === 0) {
+        ctx.skip();
+        return;
+      }
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-readonly-binding-'),
+      );
+      const directory = path.join(temporary, 'data');
+      await mkdir(directory, { mode: 0o700 });
+      await chmod(directory, 0o500);
+      try {
+        await expect(
+          prepareManagedLocalStorageForStartup(directory, {
+            cliVersion: '0.31.0',
+            databaseEngine: 'mysql',
+            databaseTarget: 'mysql://127.0.0.1:3306/qwen_a',
+          }),
+        ).rejects.toThrow(/EACCES|permission denied/u);
+      } finally {
+        await chmod(directory, 0o700);
+      }
+      await expect(
+        stat(path.join(directory, 'storage-meta.json')),
+      ).rejects.toThrow();
     });
   },
 );

@@ -1034,6 +1034,20 @@ describe('DashScopeOpenAICompatibleProvider', () => {
       expect(lastMessage.content).toBe('Hello!');
     });
 
+    it('marks only the system message of a streaming request that asks for it', () => {
+      const result = provider.buildRequest(
+        { ...baseRequest, stream: true },
+        'test-prompt-id',
+        0,
+        true,
+      );
+      const [systemMessage, lastMessage] = result.messages;
+      expect(systemMessage.content).toEqual([
+        cachedText('You are a helpful assistant.'),
+      ]);
+      expect(lastMessage.content).toBe('Hello!');
+    });
+
     it('sends enable_thinking:true on a qwen model when a reasoning effort is set', () => {
       expect(wire(tier('high'))['enable_thinking']).toBe(true);
     });
