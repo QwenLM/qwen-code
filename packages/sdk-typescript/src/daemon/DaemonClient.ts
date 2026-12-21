@@ -147,6 +147,8 @@ import type {
   DaemonSessionAgentsStatus,
   DaemonAgentTrace,
   DaemonSessionContextStatus,
+  DaemonWorkspaceSessionContext,
+  DaemonArtifactLibrarySessionEnvelope,
   DaemonContinueSessionResult,
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
@@ -1767,6 +1769,15 @@ export class DaemonClient {
   ): Promise<InboxAgent.DaemonInboxUndoResult> {
     return this.jsonRequest(
       ...InboxAgent.undoInboxActionRequest(request, signal),
+    );
+  }
+
+  setInboxAutopilot(
+    request: { enabled: boolean },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxAutopilotResult> {
+    return this.jsonRequest(
+      ...InboxAgent.setInboxAutopilotRequest(request, signal),
     );
   }
 
@@ -11320,6 +11331,32 @@ export class WorkspaceDaemonClient {
       '/file/delete',
       'POST /workspaces/:workspace/file/delete',
       { method: 'POST', body: { path: filePath }, clientId, mode: 'rest' },
+    );
+  }
+
+  /** Reads live or historical context without loading the target session. */
+  sessionContext(
+    sessionId: string,
+    opts?: { signal?: AbortSignal; clientId?: string },
+  ): Promise<DaemonWorkspaceSessionContext> {
+    return this.client.workspaceJsonRequest<DaemonWorkspaceSessionContext>(
+      this.workspaceSelector,
+      `/session/${urlEncode(sessionId)}/context`,
+      'GET /workspaces/:workspace/session/:id/context',
+      { mode: 'rest', signal: opts?.signal, clientId: opts?.clientId },
+    );
+  }
+
+  /** Reads the workspace artifact library for a single live or persisted session. */
+  sessionArtifactLibrary(
+    sessionId: string,
+    opts?: { signal?: AbortSignal; clientId?: string },
+  ): Promise<DaemonArtifactLibrarySessionEnvelope> {
+    return this.client.workspaceJsonRequest<DaemonArtifactLibrarySessionEnvelope>(
+      this.workspaceSelector,
+      `/session/${urlEncode(sessionId)}/artifact-library`,
+      'GET /workspaces/:workspace/session/:id/artifact-library',
+      { mode: 'rest', signal: opts?.signal, clientId: opts?.clientId },
     );
   }
 

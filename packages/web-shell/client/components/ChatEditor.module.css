@@ -253,7 +253,8 @@
   }
 }
 
-.container[data-image-drag-active] .content {
+.container[data-image-drag-active] .content,
+.container[data-session-drag-active] .content {
   border-color: var(--primary);
   background: color-mix(
     in srgb,
@@ -4385,16 +4386,22 @@
 
     & ~ .inputRow .editorArea {
       margin-inline-end: 88px;
-
-      & .mobileTextarea::placeholder {
-        white-space: nowrap;
-        text-overflow: ellipsis;
-      }
     }
 
     &:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea {
       margin-inline-end: 132px;
     }
+  }
+
+  /* Nesting this pseudo-element under :has() broadens style invalidation
+     in Chromium even when the mobile composer is absent. */
+  .editorShell
+    .mobileEditingActions[data-idle='true']:not(:has(:focus-visible))
+    ~ .inputRow
+    .editorArea
+    .mobileTextarea::placeholder {
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 }
 
