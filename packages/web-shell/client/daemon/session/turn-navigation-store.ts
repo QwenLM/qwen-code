@@ -866,17 +866,12 @@ export function createDaemonTurnNavigationStore(
       type === 'session.rewound' ||
       type === 'session_messages_deleted';
     if (isReplaying) {
-      if (type === 'turn_complete' || type === 'turn_error') {
-        skippedInitialRefresh = false;
-      }
-      if (!isDestructive) {
-        return;
-      }
-      // A destructive event replayed during reconnect invalidates already
-      // cached local turn history; let the imminent replay_complete perform a
-      // single head refresh instead of firing a duplicate request mid-replay.
-      if (pages.size > 0 || snapshot.mode === 'ready' || tooLarge) {
+      if (isDestructive) {
+        // Always invalidate — even while the initial head read is still in
+        // flight with no cached pages yet — so a stale response cannot land
+        // after a replayed rewind/delete and replay_complete refreshes once.
         initialHeadCoversReplay = false;
+        skippedInitialRefresh = false;
         liveLocations = new Map();
         livePromptAliases = new Map();
         liveRecordIds = new Set();
@@ -888,6 +883,14 @@ export function createDaemonTurnNavigationStore(
         } else {
           publish({ mode: client ? 'loading' : snapshot.mode });
         }
+        return;
+      }
+      if (!REPLAY_PASSIVE_EVENT_TYPES.has(type)) {
+        // SSE replay starts after the snapshot's lastEventId, so index-mutating
+        // frames arriving after the initial head read began can be newer than
+        // that read; clear coverage so replay_complete runs one unified refresh.
+        initialHeadCoversReplay = false;
+        skippedInitialRefresh = false;
       }
       return;
     }

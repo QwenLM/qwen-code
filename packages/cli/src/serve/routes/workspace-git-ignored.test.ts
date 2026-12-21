@@ -1017,54 +1017,76 @@ describe('getGitIgnoredPaths caching and invalidation', () => {
     expect(exec).toHaveBeenCalledTimes(2);
   });
 
-  it('caches repos whose .git/config exceeds 64 KiB and coalesces concurrent uncached fallback probes', async () => {
+  it('caches >64 KiB .git/config repos and isolates >1 MiB fallback probes across .gitignore edits', async () => {
+    const cfgPath = path.join(repo, '.git', 'config');
+    const query = (paths: string[]) =>
+      getGitIgnoredPaths(repo, paths, process.env);
+    const stanzas = (prefix: string, n: number) =>
+      Array.from(
+        { length: n },
+        (_, i) =>
+          `[branch "${prefix}-${i}"]\n\tremote = origin\n\tmerge = refs/heads/${prefix}-${i}\n`,
+      ).join('');
     await fs.writeFile(path.join(repo, '.gitignore'), '*.log\n');
-    const branchStanzas = Array.from(
-      { length: 1200 },
-      (_, i) =>
-        `[branch "perf/branch-${i}"]\n\tremote = origin\n\tmerge = refs/heads/perf/branch-${i}\n`,
-    ).join('');
-    await fs.appendFile(path.join(repo, '.git', 'config'), branchStanzas);
-    expect(
-      (await fs.stat(path.join(repo, '.git', 'config'))).size,
-    ).toBeGreaterThan(64 * 1024);
+    await fs.appendFile(cfgPath, stanzas('p', 1200));
+    expect((await fs.stat(cfgPath)).size).toBeGreaterThan(64 * 1024);
 
     const exec = vi.mocked(execFile);
     exec.mockClear();
-    expect(
-      await getGitIgnoredPaths(repo, ['a.log', 'a.ts'], process.env),
-    ).toEqual(['a.log']);
-    expect(
-      await getGitIgnoredPaths(repo, ['a.log', 'a.ts'], process.env),
-    ).toEqual(['a.log']);
+    expect(await query(['a.log', 'a.ts'])).toEqual(['a.log']);
+    expect(await query(['a.log', 'a.ts'])).toEqual(['a.log']);
     expect(exec).toHaveBeenCalledTimes(1);
+
+    await fs.appendFile(cfgPath, stanzas('big', 15000));
+    expect((await fs.stat(cfgPath)).size).toBeGreaterThan(1024 * 1024);
 
     exec.mockClear();
     const actualCp =
       await vi.importActual<typeof import('node:child_process')>(
         'node:child_process',
       );
-    exec.mockImplementationOnce(((
-      file: string,
-      args: readonly string[] | undefined,
-      options: Parameters<typeof execFile>[2],
-      callback: (
-        error: Parameters<NonNullable<Parameters<typeof execFile>[3]>>[0],
-        stdout: string,
-        stderr: string,
-      ) => void,
-    ) =>
-      actualCp.execFile(file, args, options, (error, stdout, stderr) => {
-        setTimeout(() => callback(error, String(stdout), String(stderr)), 25);
-      })) as typeof execFile);
-    const [p1, p2] = await Promise.all([
-      getGitIgnoredPaths(directory, ['b.ts', 'a.ts'], process.env),
-      getGitIgnoredPaths(directory, ['a.ts', 'b.ts'], process.env),
+    type ExecCb = (
+      error: Parameters<NonNullable<Parameters<typeof execFile>[3]>>[0],
+      stdout: string,
+      stderr: string,
+    ) => void;
+    const interceptOnce = (wrap: (done: () => void) => void) => {
+      exec.mockImplementationOnce(((
+        file: string,
+        args: readonly string[] | undefined,
+        options: Parameters<typeof execFile>[2],
+        callback: ExecCb,
+      ) =>
+        actualCp.execFile(file, args, options, (error, stdout, stderr) =>
+          wrap(() => callback(error, String(stdout), String(stderr))),
+        )) as typeof execFile);
+    };
+    const defer = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+    const firstReady = defer();
+    const firstGate = defer();
+    interceptOnce((done) => {
+      firstReady.resolve();
+      void firstGate.promise.then(done);
+    });
+
+    const p1 = query(['a.log', 'a.tmp']);
+    await firstReady.promise;
+    await fs.writeFile(path.join(repo, '.gitignore'), '*.log\n*.tmp\n');
+    interceptOnce((done) => setTimeout(done, 25));
+    const [pAfter1, pAfter2] = await Promise.all([
+      query(['a.log', 'a.tmp']),
+      query(['a.tmp', 'a.log']),
     ]);
-    expect(p1).toEqual([]);
-    expect(p2).toEqual([]);
-    expect(exec).toHaveBeenCalledTimes(1);
-    await getGitIgnoredPaths(directory, ['a.ts', 'b.ts'], process.env);
+    firstGate.resolve();
+    expect(await p1).toEqual(['a.log']);
+    expect(pAfter1).toEqual(['a.log', 'a.tmp']);
+    expect(pAfter2).toEqual(['a.tmp', 'a.log']);
     expect(exec).toHaveBeenCalledTimes(2);
   });
 });
