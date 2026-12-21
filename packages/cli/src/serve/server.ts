@@ -460,7 +460,7 @@ import {
   parseChannelWebhookConfigLenient,
   type parseChannelWebhookConfig,
 } from '@qwen-code/serve/support/commands/channel/config-utils.js';
-import { loadChannelsConfig } from '../commands/channel/runtime.js';
+import { loadChannelsConfig } from '@qwen-code/serve/support/commands/channel/runtime.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
