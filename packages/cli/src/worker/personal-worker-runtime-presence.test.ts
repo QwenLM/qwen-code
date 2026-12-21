@@ -17,6 +17,7 @@ import {
   probeRuntimePresence,
   runtimePresenceEndpoint,
   RuntimePresenceLease,
+  stopRuntimePresence,
   type RuntimePresenceProbeResult,
 } from './personal-worker-runtime-presence.js';
 
@@ -226,6 +227,52 @@ describe('personal worker runtime presence', () => {
     expect(JSON.parse(stdout)).toMatchObject({
       state: 'unknown',
       reason: 'presence_directory_unverified',
+    });
+  });
+
+  it('forwards a stop command to the live owner and returns its receipt', async () => {
+    const runtimeInstanceId = `rt-presence-stop-${randomUUID()}`;
+    const lease = await acquireLease(runtimeInstanceId, 'inc-presence-stop');
+    let stopCalls = 0;
+    lease.setStopHandler(async () => {
+      stopCalls += 1;
+      return { stopped: true };
+    });
+    await expect(stopRuntimePresence(runtimeInstanceId)).resolves.toEqual({
+      outcome: 'stopped',
+    });
+    expect(stopCalls).toBe(1);
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const observed = await probeRuntimePresence(runtimeInstanceId);
+      if (observed.state === 'absent') {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    await expect(probeRuntimePresence(runtimeInstanceId)).resolves.toEqual({
+      state: 'absent',
+    });
+    await expect(stopRuntimePresence(runtimeInstanceId)).resolves.toEqual({
+      outcome: 'absent',
+    });
+  });
+
+  it('keeps the presence alive when the owner cannot confirm a stop', async () => {
+    const runtimeInstanceId = `rt-presence-stop-busy-${randomUUID()}`;
+    const lease = await acquireLease(runtimeInstanceId, 'inc-presence-busy');
+    lease.setStopHandler(async () => ({
+      stopped: false,
+      reason: 'runtime_busy',
+    }));
+    await expect(stopRuntimePresence(runtimeInstanceId)).resolves.toEqual({
+      outcome: 'failed',
+      reason: 'runtime_busy',
+    });
+    await expect(
+      probeRuntimePresence(runtimeInstanceId),
+    ).resolves.toMatchObject({
+      state: 'alive',
+      runtimeIncarnation: 'inc-presence-busy',
     });
   });
 });

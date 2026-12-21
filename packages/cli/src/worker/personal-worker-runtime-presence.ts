@@ -10,6 +10,8 @@ import net from 'node:net';
 import path from 'node:path';
 
 const PRESENCE_PROBE_TIMEOUT_MS = 1_000;
+const PRESENCE_STOP_TIMEOUT_MS = 5_000;
+const PRESENCE_LEGACY_PROBE_DELAY_MS = 50;
 const PRESENCE_LOCK_WAIT_MS = 2_000;
 const PRESENCE_DIRECTORY_ROOT = '/tmp';
 const MAX_UNIX_PRESENCE_PATH_BYTES = 103;
@@ -22,6 +24,11 @@ export interface RuntimePresenceOwner {
   runtimeUrl?: string;
 }
 
+export interface RuntimePresenceStopOutcome {
+  stopped: boolean;
+  reason?: string;
+}
+
 export type RuntimePresenceProbeResult =
   | {
       state: 'alive';
@@ -31,6 +38,12 @@ export type RuntimePresenceProbeResult =
     }
   | { state: 'absent' }
   | { state: 'unknown'; reason: string };
+
+export type RuntimePresenceStopResult =
+  | { outcome: 'stopped' }
+  | { outcome: 'absent' }
+  | { outcome: 'unverified'; reason: string }
+  | { outcome: 'failed'; reason: string };
 
 export function runtimePresenceEndpoint(runtimeInstanceId: string): string {
   const digest = createHash('sha256')
@@ -141,6 +154,11 @@ export async function probeRuntimePresence(
     });
     socket.once('connect', () => {
       connected = true;
+      try {
+        socket.write(JSON.stringify({ command: 'probe' }) + '\n');
+      } catch {
+        finish({ state: 'unknown', reason: 'presence_probe_write_failed' });
+      }
     });
     socket.on('data', (chunk: string) => {
       data += chunk;
@@ -213,6 +231,128 @@ export async function probeRuntimePresence(
   });
 }
 
+export async function stopRuntimePresence(
+  runtimeInstanceId: string,
+): Promise<RuntimePresenceStopResult> {
+  let endpoint: string;
+  try {
+    endpoint = runtimePresenceEndpoint(runtimeInstanceId);
+  } catch {
+    return { outcome: 'unverified', reason: 'presence_endpoint_unavailable' };
+  }
+  if (process.platform !== 'win32') {
+    const directoryState = await presenceDirectoryState(path.dirname(endpoint));
+    if (directoryState === 'missing') {
+      return { outcome: 'absent' };
+    }
+    if (directoryState !== 'ok') {
+      return { outcome: 'unverified', reason: 'presence_directory_unverified' };
+    }
+  }
+  return await new Promise<RuntimePresenceStopResult>((resolve) => {
+    const socket = net.connect(endpoint);
+    let settled = false;
+    let connected = false;
+    let data = '';
+    const finish = (result: RuntimePresenceStopResult): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      socket.destroy();
+      resolve(result);
+    };
+    socket.setEncoding('utf8');
+    socket.setTimeout(PRESENCE_STOP_TIMEOUT_MS, () => {
+      finish({ outcome: 'unverified', reason: 'presence_stop_timeout' });
+    });
+    socket.once('connect', () => {
+      connected = true;
+      try {
+        socket.write(
+          JSON.stringify({ command: 'stop', runtimeInstanceId }) + '\n',
+        );
+      } catch {
+        finish({ outcome: 'unverified', reason: 'presence_stop_write_failed' });
+      }
+    });
+    socket.on('data', (chunk: string) => {
+      data += chunk;
+    });
+    socket.once('end', () => {
+      if (settled) {
+        return;
+      }
+      try {
+        const parsed = JSON.parse(data) as {
+          type?: unknown;
+          runtimeInstanceId?: unknown;
+          stopped?: unknown;
+          reason?: unknown;
+        };
+        if (
+          parsed.type === 'stop_receipt' &&
+          parsed.runtimeInstanceId === runtimeInstanceId &&
+          typeof parsed.stopped === 'boolean'
+        ) {
+          if (parsed.stopped) {
+            finish({ outcome: 'stopped' });
+          } else {
+            finish({
+              outcome: 'failed',
+              reason:
+                typeof parsed.reason === 'string' && parsed.reason.length > 0
+                  ? parsed.reason
+                  : 'runtime_stop_failed',
+            });
+          }
+          return;
+        }
+        if (
+          parsed.runtimeInstanceId === runtimeInstanceId &&
+          typeof parsed.stopped !== 'boolean'
+        ) {
+          finish({ outcome: 'failed', reason: 'presence_stop_unsupported' });
+          return;
+        }
+        finish({
+          outcome: 'unverified',
+          reason: 'presence_stop_reply_invalid',
+        });
+      } catch {
+        finish({
+          outcome: 'unverified',
+          reason: 'presence_stop_reply_unreadable',
+        });
+      }
+    });
+    socket.once('error', (error: NodeJS.ErrnoException) => {
+      if (connected) {
+        finish({ outcome: 'unverified', reason: 'presence_stop_failed' });
+        return;
+      }
+      if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') {
+        finish({ outcome: 'absent' });
+        return;
+      }
+      finish({
+        outcome: 'unverified',
+        reason: `presence_stop_error:${error.code ?? 'unknown'}`,
+      });
+    });
+    socket.once('close', () => {
+      if (!settled) {
+        finish({
+          outcome: 'unverified',
+          reason: connected
+            ? 'presence_stop_closed_early'
+            : 'presence_stop_failed',
+        });
+      }
+    });
+  });
+}
+
 async function acquirePresenceLock(
   runtimeInstanceId: string,
   endpoint: string,
@@ -276,6 +416,8 @@ async function acquirePresenceLock(
 
 export class RuntimePresenceLease {
   #closed = false;
+  #stopHandler?: () => Promise<RuntimePresenceStopOutcome>;
+  #stopInFlight?: Promise<RuntimePresenceStopOutcome>;
   readonly #server: net.Server;
   readonly #owner: RuntimePresenceOwner;
 
@@ -297,6 +439,7 @@ export class RuntimePresenceLease {
       endpoint,
     );
     let startedServer: net.Server | undefined;
+    let lease: RuntimePresenceLease | undefined;
     try {
       const existing = await probeRuntimePresence(owner.runtimeInstanceId);
       if (existing.state === 'alive') {
@@ -309,6 +452,10 @@ export class RuntimePresenceLease {
         await fs.rm(endpoint, { force: true });
       }
       const server = net.createServer((socket) => {
+        if (lease) {
+          lease.#handleConnection(socket);
+          return;
+        }
         socket.on('error', () => {});
         socket.end(JSON.stringify(owner) + '\n');
       });
@@ -326,7 +473,7 @@ export class RuntimePresenceLease {
       if (unixSocket) {
         await fs.chmod(endpoint, 0o600);
       }
-      const lease = new RuntimePresenceLease(server, owner);
+      lease = new RuntimePresenceLease(server, owner);
       startedServer = undefined;
       return lease;
     } catch (error) {
@@ -340,6 +487,110 @@ export class RuntimePresenceLease {
     } finally {
       await releaseLock();
     }
+  }
+
+  #handleConnection(socket: net.Socket): void {
+    socket.on('error', () => {});
+    let buffer = '';
+    let responded = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const clearTimer = (): void => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    const send = (payload: unknown): void => {
+      clearTimer();
+      if (responded) {
+        return;
+      }
+      responded = true;
+      if (socket.destroyed) {
+        return;
+      }
+      try {
+        socket.end(JSON.stringify(payload) + '\n');
+      } catch {
+        socket.destroy();
+      }
+    };
+    // Legacy probe clients connect without sending a command.
+    timer = setTimeout(() => send(this.#owner), PRESENCE_LEGACY_PROBE_DELAY_MS);
+    socket.once('close', clearTimer);
+    socket.on('data', (chunk: Buffer | string) => {
+      if (responded) {
+        return;
+      }
+      buffer += chunk.toString();
+      if (buffer.length > 4096) {
+        clearTimer();
+        socket.destroy();
+        return;
+      }
+      const newline = buffer.indexOf('\n');
+      if (newline < 0) {
+        return;
+      }
+      clearTimer();
+      const line = buffer.slice(0, newline).trim();
+      let command: { command?: unknown; runtimeInstanceId?: unknown } = {};
+      try {
+        const parsed: unknown = JSON.parse(line);
+        if (typeof parsed === 'object' && parsed !== null) {
+          command = parsed as {
+            command?: unknown;
+            runtimeInstanceId?: unknown;
+          };
+        }
+      } catch {
+        send(this.#owner);
+        return;
+      }
+      if (command.command === 'stop') {
+        if (command.runtimeInstanceId !== this.#owner.runtimeInstanceId) {
+          send({
+            type: 'stop_receipt',
+            runtimeInstanceId: this.#owner.runtimeInstanceId,
+            stopped: false,
+            reason: 'runtime_identity_mismatch',
+          });
+          return;
+        }
+        void this.#handleStopRequest(send);
+        return;
+      }
+      send(this.#owner);
+    });
+  }
+
+  async #handleStopRequest(send: (payload: unknown) => void): Promise<void> {
+    let outcome: RuntimePresenceStopOutcome;
+    const handler = this.#stopHandler;
+    if (!handler) {
+      outcome = { stopped: false, reason: 'runtime_not_ready' };
+    } else {
+      this.#stopInFlight ??= Promise.resolve()
+        .then(() => handler())
+        .catch(() => ({ stopped: false, reason: 'runtime_stop_failed' }));
+      outcome = await this.#stopInFlight;
+      if (!outcome.stopped) {
+        this.#stopInFlight = undefined;
+      }
+    }
+    if (outcome.stopped) {
+      void this.close();
+    }
+    send({
+      type: 'stop_receipt',
+      runtimeInstanceId: this.#owner.runtimeInstanceId,
+      stopped: outcome.stopped,
+      ...(outcome.reason ? { reason: outcome.reason } : {}),
+    });
+  }
+
+  setStopHandler(handler: () => Promise<RuntimePresenceStopOutcome>): void {
+    this.#stopHandler = handler;
   }
 
   publishRuntimeUrl(runtimeUrl: string): void {

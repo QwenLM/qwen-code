@@ -24,6 +24,8 @@ import {
 import {
   probeRuntimePresence,
   RuntimePresenceLease,
+  stopRuntimePresence,
+  type RuntimePresenceStopOutcome,
 } from './personal-worker-runtime-presence.js';
 import { runPersonalWorkerStreamSession } from './personal-worker-stream.js';
 
@@ -340,10 +342,9 @@ export class PersonalWorkerAgent {
             this.#onLog(
               `WSS stream replaced by another worker (${wsResult.reason}); preserving ${this.#runtimes.size} local runtime(s) without reconnecting`,
             );
-            if (this.#runtimes.size === 0) {
-              return;
+            while (!signal?.aborted && this.#runtimes.size > 0) {
+              await sleep(100, signal);
             }
-            await waitForAbort(signal);
             break;
           }
           if (wsResult.outcome === 'fallback' && this.#transport === 'auto') {
@@ -552,7 +553,6 @@ export class PersonalWorkerAgent {
       await presence.close();
       throw error;
     }
-    presence.publishRuntimeUrl(handle.ready.url);
     this.#runtimes.set(parsedBoot.runtimeInstanceId, {
       runtimeInstanceId: parsedBoot.runtimeInstanceId,
       runtimeIncarnation: parsedBoot.runtimeIncarnation,
@@ -560,6 +560,20 @@ export class PersonalWorkerAgent {
       handle,
       presence,
     });
+    presence.setStopHandler(async (): Promise<RuntimePresenceStopOutcome> => {
+      const entry = this.#runtimes.get(parsedBoot.runtimeInstanceId);
+      if (!entry) {
+        return { stopped: false, reason: 'runtime_not_found' };
+      }
+      try {
+        await entry.handle.close();
+      } catch {
+        return { stopped: false, reason: 'runtime_close_failed' };
+      }
+      this.#runtimes.delete(parsedBoot.runtimeInstanceId);
+      return { stopped: true };
+    });
+    presence.publishRuntimeUrl(handle.ready.url);
     return this.#jsonReply(200, handle.ready);
   }
 
@@ -583,14 +597,28 @@ export class PersonalWorkerAgent {
       if (observed.state === 'absent') {
         return this.#jsonReply(200, { stopped: true, runtimeInstanceId });
       }
+      if (observed.state === 'alive') {
+        const stopped = await stopRuntimePresence(runtimeInstanceId);
+        if (stopped.outcome === 'stopped' || stopped.outcome === 'absent') {
+          return this.#jsonReply(200, { stopped: true, runtimeInstanceId });
+        }
+        return this.#jsonReply(
+          503,
+          {
+            code: 'runtime_presence_unverified',
+            error:
+              stopped.outcome === 'failed'
+                ? `Runtime owner did not confirm stop (${stopped.reason}).`
+                : 'Unable to confirm runtime stop on this device.',
+          },
+          'runtime_presence_unverified',
+        );
+      }
       return this.#jsonReply(
         503,
         {
           code: 'runtime_presence_unverified',
-          error:
-            observed.state === 'alive'
-              ? 'Runtime is owned by another worker process on this device.'
-              : 'Unable to verify runtime ownership on this device.',
+          error: 'Unable to verify runtime ownership on this device.',
         },
         'runtime_presence_unverified',
       );
@@ -877,18 +905,6 @@ function isShellExecutionRequest(req: RelayedWorkerRequest): boolean {
       ? payload['toolName'].toLowerCase()
       : '';
   return SHELL_TOOL_NAMES.has(toolName);
-}
-
-function waitForAbort(signal?: AbortSignal): Promise<void> {
-  if (!signal) {
-    return new Promise(() => {});
-  }
-  if (signal.aborted) {
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => {
-    signal.addEventListener('abort', () => resolve(), { once: true });
-  });
 }
 
 function isLoopbackRuntimeUrl(value: string): boolean {

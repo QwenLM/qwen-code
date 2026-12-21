@@ -173,18 +173,39 @@ describe('Personal NAT Worker same-device peers', () => {
         headers: {},
         body: JSON.stringify({ runtimeInstanceId }),
       });
-      expect(stopFromSecond.status).toBe(503);
-      expect(stopFromSecond.errorCode).toBe('runtime_presence_unverified');
+      expect(stopFromSecond.status).toBe(200);
+      expect(JSON.parse(stopFromSecond.body ?? '{}')).toMatchObject({
+        stopped: true,
+        runtimeInstanceId,
+      });
 
-      const stoppedByOwner = await first.handleRequest({
-        requestId: 'req-two-5',
+      const retryStopFromSecond = await second.handleRequest({
+        requestId: 'req-two-4b',
         kind: 'OBSERVE',
         method: 'POST',
         path: '/stop',
         headers: {},
         body: JSON.stringify({ runtimeInstanceId }),
       });
-      expect(stoppedByOwner.status).toBe(200);
+      expect(retryStopFromSecond.status).toBe(200);
+      expect(JSON.parse(retryStopFromSecond.body ?? '{}')).toMatchObject({
+        stopped: true,
+        runtimeInstanceId,
+      });
+
+      const observedByOwner = await first.handleRequest({
+        requestId: 'req-two-5',
+        kind: 'OBSERVE',
+        method: 'POST',
+        path: '/observe',
+        headers: {},
+        body: JSON.stringify({ runtimeInstanceId }),
+      });
+      expect(observedByOwner.status).toBe(200);
+      expect(JSON.parse(observedByOwner.body ?? '{}')).toMatchObject({
+        state: 'absent',
+        runtimeInstanceId,
+      });
 
       const absentAfterOwnerStop = await second.handleRequest({
         requestId: 'req-two-6',

@@ -208,8 +208,54 @@ describe('Personal NAT Worker remote runtime handling', () => {
       runtimeInstanceId,
       runtimeIncarnation,
     });
+
+    const current = new PersonalWorkerAgent({
+      config,
+      clientVersion: '0.31.0',
+    });
+    cleanups.push(() => current.close());
+    const stopFromCurrent = await current.handleRequest({
+      requestId: 'stop-after-replaced',
+      kind: 'OBSERVE',
+      method: 'POST',
+      path: '/stop',
+      headers: {},
+      body: JSON.stringify({ runtimeInstanceId }),
+    });
+    expect(stopFromCurrent.status).toBe(200);
+    expect(JSON.parse(stopFromCurrent.body ?? '{}')).toMatchObject({
+      stopped: true,
+      runtimeInstanceId,
+    });
+    await Promise.race([
+      startPromise,
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () =>
+            reject(
+              new Error(
+                'Replaced worker stayed in standby after its runtime was stopped',
+              ),
+            ),
+          3_000,
+        ),
+      ),
+    ]);
+    expect(startSettled).toBe(true);
+    const absentAfterStop = await current.handleRequest({
+      requestId: 'observe-after-replaced-stop',
+      kind: 'OBSERVE',
+      method: 'POST',
+      path: '/observe',
+      headers: {},
+      body: JSON.stringify({ runtimeInstanceId }),
+    });
+    expect(absentAfterStop.status).toBe(200);
+    expect(JSON.parse(absentAfterStop.body ?? '{}')).toMatchObject({
+      state: 'absent',
+      runtimeInstanceId,
+    });
     controller.abort();
-    await startPromise;
   });
 
   it('rejects an expired request after the async presence probe without calling the runtime', async () => {
