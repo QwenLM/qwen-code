@@ -92,6 +92,7 @@ async function setup() {
   const status = (operationId: string) =>
     request(b).get(url + '/' + operationId);
   return {
+    admission: to.requestedSessionIdAdmission,
     target,
     primary,
     dest,
@@ -184,6 +185,85 @@ describe('workspace session import', () => {
     expect(saved).not.toContain(id + '########1');
     expect(await service.getSessionLocation(id)).toBeUndefined();
   });
+  it('keeps a damaged ZIP failure queryable and rejects different input under the same key', async () => {
+    const { upload, status, download, target, service } = await setup();
+    const key = randomUUID();
+    const failed = await upload(Buffer.from('damaged'), false, key).expect(422);
+    const receipt = (await status(key).expect(200)).body;
+    expect(receipt).toMatchObject({
+      operationId: key,
+      workspaceId: target.workspaceId,
+      status: 'failed',
+      error: { code: 'invalid_session_bundle', message: failed.body.error },
+    });
+    expect(receipt).not.toHaveProperty('sessionId');
+
+    const { body } = await download().expect(200);
+    const conflict = await upload(body, false, key).expect(409);
+    expect(conflict.body.code).toBe('operation_conflict');
+    expect((await status(key).expect(200)).body).toEqual(receipt);
+    expect(await service.getSessionLocation(id)).toBeUndefined();
+    await upload(body, false, randomUUID()).expect(200);
+  });
+
+  it('reports a preserved ID collision after reconnect and keeps the original receipt', async () => {
+    const { raw, upload, status, target } = await setup();
+    const send = (key: string) =>
+      upload(Buffer.from(raw), false, key, false, id + '.jsonl');
+    const original = randomUUID();
+    const created = await send(original).expect(200);
+    const retry = randomUUID();
+    const conflict = await send(retry).expect(409);
+    expect((await status(retry).expect(200)).body).toMatchObject({
+      operationId: retry,
+      workspaceId: target.workspaceId,
+      sessionId: id,
+      status: 'failed',
+      error: { code: 'session_id_conflict', message: conflict.body.error },
+    });
+    expect((await status(original).expect(200)).body).toEqual(created.body);
+  });
+
+  it('recovers an import interrupted before the session ID was available', async () => {
+    const { target, upload, status } = await setup();
+    const key = randomUUID();
+    await upload(Buffer.from('damaged'), false, key).expect(422);
+    const file = operationPath(target, key);
+    const record = JSON.parse(await readFile(file, 'utf8'));
+    record.state.status = 'pending';
+    delete record.state.error;
+    await writeFile(file, JSON.stringify(record));
+    expect((await status(key).expect(200)).body).toMatchObject({
+      operationId: key,
+      status: 'failed',
+      error: { code: 'import_interrupted' },
+    });
+  });
+
+  it('reports a retry as pending while it waits for a previously occupied ID', async () => {
+    const { raw, target, admission, status, upload } = await setup();
+    const key = randomUUID();
+    const send = () =>
+      upload(Buffer.from(raw), false, key, false, id + '.jsonl');
+    const held = await admission.reserveCreate(id, target);
+    await send().expect(409);
+    held.release();
+
+    const reserve = admission.reserveCreate;
+    let observed: unknown;
+    vi.spyOn(admission, 'reserveCreate').mockImplementationOnce(
+      async (...args) => {
+        observed = (await status(key).expect(200)).body;
+        return reserve(...args);
+      },
+    );
+    const retried = await send().expect(200);
+    expect(observed).toMatchObject({ operationId: key, status: 'pending' });
+    expect(observed).not.toHaveProperty('error');
+    expect(retried.body.status).toBe('succeeded');
+    expect((await status(key).expect(200)).body).toEqual(retried.body);
+  });
+
   it('rejects stale workspaces and unsupported options without publishing a transcript', async () => {
     const { download, upload, service, status } = await setup();
     const { body } = await download().expect(200);

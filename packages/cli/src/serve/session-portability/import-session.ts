@@ -24,6 +24,7 @@ import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-stora
 import {
   RequestedSessionIdAdmissionError,
   type RequestedSessionIdAdmission,
+  type RequestedSessionIdReservation,
 } from '../session-id-admission.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { invalidateSessionListsAndMarkCatalog } from '../routes/session-catalog.js';
@@ -148,10 +149,17 @@ interface ImportRecord {
     operationId: string;
     workspaceId: string;
     workspaceCwd: string;
-    sessionId: string;
+    sessionId?: string;
     artifacts: Array<{ artifactId: string; title: string; status: string }>;
     error?: { code: string; message: string };
   };
+}
+
+// A rejected bundle may never have supplied a session ID.
+function importSessionId(record: ImportRecord) {
+  const id = record.state.sessionId;
+  check(id);
+  return id;
 }
 
 async function reconcile(
@@ -162,9 +170,10 @@ async function reconcile(
   if (record.state.status !== 'pending') return record;
   ctx.assertCurrent();
   const service = createWorkspaceRuntimeSessionService(ctx.runtime);
-  const { sessionId } = record.state;
-  const file = service.getSessionTranscriptPath(sessionId);
-  if (record.historyDigest && (await service.getSessionLocation(sessionId))) {
+  if (
+    record.historyDigest &&
+    (await service.getSessionLocation(importSessionId(record)))
+  ) {
     await verifyImport(ctx, record);
     record.state.status = 'succeeded';
     invalidateSessionListsAndMarkCatalog(ctx.runtime, ['active']);
@@ -177,6 +186,7 @@ async function reconcile(
     };
   }
   if (record.candidate) {
+    const file = service.getSessionTranscriptPath(importSessionId(record));
     const temp = file + '.import-' + record.candidate.suffix;
     const stat = await lstat(temp).catch(() => undefined);
     if (
@@ -208,7 +218,7 @@ export async function readImport(ctx: PortableContext, journal: string) {
 
 async function verifyImport(ctx: PortableContext, record: ImportRecord) {
   const { runtime } = ctx;
-  const { sessionId } = record.state;
+  const sessionId = importSessionId(record);
   ctx.assertCurrent();
   const service = createWorkspaceRuntimeSessionService(runtime);
   const stat = await lstat(service.getSessionTranscriptPath(sessionId)).catch(
@@ -246,7 +256,7 @@ async function publish(
   stage: string,
 ) {
   const { runtime } = ctx;
-  const { sessionId } = record.state;
+  const sessionId = importSessionId(record);
   const trial = new SessionService(runtime.workspaceCwd, {
     runtimeBaseDir: stage,
     allowPersistedIndexCache: false,
@@ -342,90 +352,91 @@ export async function importSession(
         await reconcile(ctx, journal, existing);
         if (existing.state.status === 'succeeded') return existing;
       }
-      const bundle = await readBundle(file, filename);
-      const regenerate = options.idPolicy === 'regenerate';
-      const sessionId =
-        existing?.state.sessionId ??
-        (regenerate ? randomUUID() : bundle.sourceSessionId);
-      const original = preparePortableSession(
-        bundle.history,
-        bundle.sourceSessionId,
-      );
-      const claims = new Map(
-        bundle.manifest?.artifacts.map((a) => [a.artifactId, a]) ?? [],
-      );
-      if (bundle.manifest)
-        check(
-          claims.size === original.artifacts.length &&
-            original.artifacts.every((a) => claims.has(a.id)),
-        );
-      const artifacts = original.artifacts.map(({ id, title }) => {
-        const status = claims.get(id)?.status ?? 'excluded';
-        return {
-          artifactId: id,
-          title,
-          status: status === 'included' ? 'skipped' : status,
-        };
-      });
-      const { jsonl } = preparePortableSession(
-        original.jsonl,
-        bundle.sourceSessionId,
-        {
-          cwd: runtime.workspaceCwd,
-          sessionId,
-          skippedReasons: new Map(
-            artifacts.map((item) => [item.artifactId, item.status]),
-          ),
-        },
-      );
-      const { bavail, bsize } = await statfs(stage);
-      check(
-        bavail * bsize >= 2 * Buffer.byteLength(jsonl),
-        'insufficient_space',
-        'Not enough free space.',
-        507,
-      );
-      ctx.assertCurrent();
-      const reservation = await deps.requestedSessionIdAdmission.reserveCreate(
-        sessionId,
-        runtime,
-      );
       const record: ImportRecord = {
         input,
         state: {
           operationId,
-          sessionId,
+          sessionId: existing?.state.sessionId,
           workspaceCwd: runtime.workspaceCwd,
           workspaceId: runtime.workspaceId,
           status: 'pending',
-          artifacts,
+          artifacts: [],
         },
       };
+      // A retry must stop reporting the previous failure before decoding or waiting for the ID.
+      await recordOperation(journal, record);
+      let reservation: RequestedSessionIdReservation | undefined;
       try {
-        await recordOperation(journal, record);
+        const bundle = await readBundle(file, filename);
+        const regenerate = options.idPolicy === 'regenerate';
+        const sessionId =
+          record.state.sessionId ??
+          (regenerate ? randomUUID() : bundle.sourceSessionId);
+        record.state.sessionId = sessionId;
+        const original = preparePortableSession(
+          bundle.history,
+          bundle.sourceSessionId,
+        );
+        const claims = new Map(
+          bundle.manifest?.artifacts.map((a) => [a.artifactId, a]) ?? [],
+        );
+        if (bundle.manifest)
+          check(
+            claims.size === original.artifacts.length &&
+              original.artifacts.every((a) => claims.has(a.id)),
+          );
+        const artifacts = original.artifacts.map(({ id, title }) => {
+          const status = claims.get(id)?.status ?? 'excluded';
+          return {
+            artifactId: id,
+            title,
+            status: status === 'included' ? 'skipped' : status,
+          };
+        });
+        const { jsonl } = preparePortableSession(
+          original.jsonl,
+          bundle.sourceSessionId,
+          {
+            cwd: runtime.workspaceCwd,
+            sessionId,
+            skippedReasons: new Map(
+              artifacts.map((item) => [item.artifactId, item.status]),
+            ),
+          },
+        );
+        const { bavail, bsize } = await statfs(stage);
+        check(
+          bavail * bsize >= 2 * Buffer.byteLength(jsonl),
+          'insufficient_space',
+          'Not enough free space.',
+          507,
+        );
+        ctx.assertCurrent();
+        record.state.artifacts = artifacts;
+        reservation = await deps.requestedSessionIdAdmission.reserveCreate(
+          sessionId,
+          runtime,
+        );
         return await deps.archiveCoordinator.runExclusiveMany(
           [sessionId],
           async () => {
-            try {
-              await publish(ctx, record, journal, jsonl, stage);
-            } catch (error) {
-              const mapped = portabilityError(error);
-              record.state.status = 'failed';
-              record.state.error = {
-                code: mapped.code,
-                message: mapped.message,
-              };
-              await recordOperation(journal, record);
-              throw error;
-            }
+            await publish(ctx, record, journal, jsonl, stage);
             record.state.status = 'succeeded';
             await recordOperation(journal, record);
             invalidateSessionListsAndMarkCatalog(runtime, ['active']);
             return record;
           },
         );
+      } catch (error) {
+        if (record.state.status !== 'succeeded') {
+          const { code, message } = portabilityError(error);
+          record.state.status = 'failed';
+          record.state.error = { code, message };
+          await recordOperation(journal, record);
+        }
+        throw error;
       } finally {
-        reservation.release();
+        reservation?.release();
       }
     },
     async () => {
