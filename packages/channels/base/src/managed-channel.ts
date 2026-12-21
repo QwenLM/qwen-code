@@ -20,6 +20,7 @@ export type ManagedChannelAdapter =
   | 'github'
   | 'wecom'
   | 'feishu'
+  | 'weixin'
   | 'qq'
   | 'aone'
   | 'msteams';

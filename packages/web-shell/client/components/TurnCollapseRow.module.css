@@ -268,8 +268,13 @@
 }
 
 .chevronDown {
-  transform: rotate(45deg);
-  margin-top: -3px;
+  transform: translateY(-1.5px) rotate(45deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .collapseRowClickable .collapseIcon > span {
+    transition: transform 150ms ease-out;
+  }
 }
 
 .backgroundRoundRow {

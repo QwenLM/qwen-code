@@ -5227,6 +5227,7 @@ export function createSessionControlPlane(
         telemetry?.metrics?.modelRouteHealth?.(event);
       },
       opts.onUpdateAutofixWatch,
+      opts.onSessionReference,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
