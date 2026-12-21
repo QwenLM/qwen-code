@@ -157,7 +157,33 @@ organization cleanup that loses the writer lease) returns an error for a
 move that already happened. The client refreshes both lists either way, so
 the session shows where it actually is.
 
+### Workspaces sharing a chat directory
+
+Sibling names such as `星河` and `月海` can map to the same sanitized project
+directory. Keep that directory readable without migration. For distinct
+workspaces sharing it, only the exact active source filename and its subagent
+directory are exempt from target conflicts. Archived copies and additional
+case variants still block the move.
+
+Take one archive lock per session. Verify the whole group's ownership,
+leases and file identities before publishing. For each member, advance the
+archive generation, atomically replace its transcript and clear its old
+runtime status. Keep temporary hard links to originals that may need to be
+restored. If a replacement or status cleanup fails, restore earlier changes
+in reverse order, including the runtime status used by older sessions.
+Only after the group succeeds, refresh working directory markers and clear
+source organization entries. Other sidecars and subagent transcripts stay
+in place. A process crash between replacements can leave a group split
+across workspaces.
+
+Workspace transcript reads check the current owner before reusing cached pages,
+cursors or snapshots. After a move, only the target can read and resume the
+session. Moving it back must preserve the other sessions in both workspaces.
+
 ### Recovering from an interrupted move
+
+These steps apply only when there are two distinct transcript files. If the
+workspaces share a chat directory, leave the single active transcript in place.
 
 Stop the daemon and every CLI process that can write to either workspace.
 Locate the active `<session-id>.jsonl` in each workspace's

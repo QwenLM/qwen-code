@@ -177,6 +177,7 @@ import {
   acquireSessionArchiveWriteLock,
   withSessionArchiveWriteLockSync,
   advanceSessionArchiveGeneration,
+  replaceSessionsForWorkspaceMove,
   assertSessionArchiveReadIdentity,
   readSessionArchiveReadIdentity,
   type SessionArchiveReadIdentity,
@@ -249,6 +250,7 @@ import {
   readSessionCwdSidecar,
   removeSessionCwdSidecar,
   sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
 } from './session-cwd-sidecar.js';
 import {
   moveSessionArtifactSummarySidecar,
@@ -1522,24 +1524,29 @@ export class SessionService {
    */
   async sessionPrSidecarBelongsToCurrentProject(
     sessionId: string,
-    archiveState: SessionArchiveState,
+    state: SessionArchiveState,
   ): Promise<boolean> {
-    let records: ChatRecord[];
     try {
-      records = await jsonl.readLines<ChatRecord>(
-        this.getSessionFilePath(sessionId, archiveState),
-        1,
-      );
+      return (await this.readSessionHeadOwnership(sessionId, state)) ?? true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.warn(
-          `sessionPrSidecarBelongsToCurrentProject: failed to read ${sessionId}: ${error}`,
-        );
-      }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      this.warn(
+        `sessionPrSidecarBelongsToCurrentProject: failed to read ${sessionId}: ${error}`,
+      );
       return true;
     }
-    const head = records[0];
-    if (!head || typeof head.cwd !== 'string') return true;
+  }
+
+  /** Missing or unreadable ownership evidence is inconclusive. */
+  async readSessionHeadOwnership(
+    sessionId: string,
+    archiveState: SessionArchiveState,
+  ): Promise<boolean | undefined> {
+    const [head] = await jsonl.readLines<ChatRecord>(
+      this.getSessionFilePath(sessionId, archiveState),
+      1,
+    );
+    if (typeof head?.cwd !== 'string') return undefined;
     return this.sessionBelongsToCurrentProject(sessionId, head.cwd);
   }
 
@@ -5662,17 +5669,16 @@ export class SessionService {
     sessionId: string,
     target: SessionService,
   ): void {
-    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+    const sourceName = `${sessionId}.jsonl`;
+    if (!SESSION_FILE_PATTERN.test(sourceName)) {
       throw new SessionMoveError(sessionId, 'not_found');
     }
-    const sourceSubagents = path.join(
-      this.storage.getProjectDir(),
-      'subagents',
-    );
-    const targetSubagents = path.join(
-      target.storage.getProjectDir(),
-      'subagents',
-    );
+    const sourceDir = this.storage.getProjectDir();
+    const targetDir = target.storage.getProjectDir();
+    const shared =
+      sourceDir === targetDir && this.projectHash !== target.projectHash;
+    const sourceSubagents = path.join(sourceDir, 'subagents');
+    const targetSubagents = path.join(targetDir, 'subagents');
     const hasSourceSubagents =
       fs.lstatSync(path.join(sourceSubagents, sessionId), {
         throwIfNoEntry: false,
@@ -5685,7 +5691,7 @@ export class SessionService {
       throw new SessionMoveError(sessionId, 'cross_device');
     }
 
-    const filename = `${sessionId}.jsonl`.toLowerCase();
+    const filename = sourceName.toLowerCase();
     for (const state of ['active', 'archived'] as const) {
       let entries: string[];
       try {
@@ -5694,11 +5700,14 @@ export class SessionService {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
         throw error;
       }
-      if (entries.some((entry) => entry.toLowerCase() === filename)) {
+      for (const entry of entries) {
+        if (entry.toLowerCase() !== filename) continue;
+        if (shared && state === 'active' && entry === sourceName) continue;
         throw new SessionMoveError(sessionId, 'target_exists');
       }
     }
     if (
+      !shared &&
       fs.lstatSync(path.join(targetSubagents, sessionId), {
         throwIfNoEntry: false,
       })
@@ -5793,13 +5802,17 @@ export class SessionService {
   ): Promise<void> {
     if (!sessionIds.length) return;
     const moves: Array<
-      SessionMove & { snapshot: MaintainableSessionSnapshot }
+      SessionMove & {
+        snapshot: MaintainableSessionSnapshot;
+        runtimeStatus: string;
+      }
     > = [];
     const locks: Array<
       Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
     > = [];
     const writers: SessionWriterLease[] = [];
     const targetDirectory = target.getChatsDir();
+    const shared = this.getChatsDir() === targetDirectory;
     let createdDirectory: string | undefined;
     let releaseError: unknown;
     const assertCleanupOwned = () => {
@@ -5837,7 +5850,9 @@ export class SessionService {
         if (!moves.length) {
           createdDirectory = fs.mkdirSync(targetDirectory, { recursive: true });
         }
-        locks.push(await acquireSessionArchiveWriteLock(targetPath));
+        if (!shared) {
+          locks.push(await acquireSessionArchiveWriteLock(targetPath));
+        }
         this.assertSessionMoveStorageCompatible(sessionId, target);
         if (
           !shareSessionWriterDirectory(
@@ -5855,7 +5870,14 @@ export class SessionService {
           );
         }
         const tempPath = `${targetPath}.move-${randomUUID()}.tmp`;
-        moves.push({ sessionId, sourcePath, targetPath, tempPath, snapshot });
+        moves.push({
+          sessionId,
+          sourcePath,
+          targetPath,
+          tempPath,
+          snapshot,
+          runtimeStatus: this.storage.getRuntimeStatusPath(sessionId),
+        });
       }
       for (const { sourcePath, tempPath } of moves) {
         await copyTranscriptWithCwd(sourcePath, tempPath, target.projectRoot);
@@ -5864,6 +5886,24 @@ export class SessionService {
       assertReady();
       for (const { sessionId } of moves) {
         this.assertSessionMoveStorageCompatible(sessionId, target);
+      }
+      if (shared) {
+        replaceSessionsForWorkspaceMove(moves, assertCleanupOwned);
+        // Moving sidecars onto themselves could unlink them. Only update
+        // the cwd markers once the entire group has changed ownership.
+        for (const { sessionId } of moves) {
+          this.transcriptReader.invalidateLastUserPromptAt(sessionId);
+          const marker = sessionCwdSidecarPath(targetDirectory, sessionId);
+          if (!writeSessionCwdSidecar(marker, target.projectRoot)) {
+            removeSessionCwdSidecar(marker);
+            this.warn(`Failed to update cwd marker for ${sessionId}`);
+          }
+        }
+        await fsyncDirectoryBestEffort(targetDirectory);
+        for (const { sessionId } of moves) {
+          await this.removeSessionOrganization(sessionId, assertCleanupOwned);
+        }
+        return;
       }
       await publishSessionMoves(
         moves,
@@ -5887,7 +5927,7 @@ export class SessionService {
         (message) => this.warn(message),
       );
 
-      for (const { sessionId } of moves) {
+      for (const { sessionId, runtimeStatus } of moves) {
         this.transcriptReader.invalidateLastUserPromptAt(sessionId);
 
         await this.moveSessionSidecars(
@@ -5912,7 +5952,7 @@ export class SessionService {
           );
         }
         assertCleanupOwned();
-        await clearRuntimeStatus(this.storage.getRuntimeStatusPath(sessionId));
+        await clearRuntimeStatus(runtimeStatus);
         await this.removeSessionOrganization(sessionId, assertCleanupOwned);
       }
     } finally {
