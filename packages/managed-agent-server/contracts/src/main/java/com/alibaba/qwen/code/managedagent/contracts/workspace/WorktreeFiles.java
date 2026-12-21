@@ -9,10 +9,6 @@ public interface WorktreeFiles {
     public String currentBranch(String verifiedIdentity);
     public String identity(Path path);
 
-    default boolean exists(Plan plan) {
-        return false;
-    }
-
     default Map<String, String> reattest(Plan plan, String savedIdentity, String volumeUuid) {
         throw new UnsupportedOperationException("Offline worktree re-attestation is unavailable");
     }

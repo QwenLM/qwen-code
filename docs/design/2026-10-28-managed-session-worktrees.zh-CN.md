@@ -5,8 +5,12 @@
 ## 状态与范围
 
 基于 `32f6713ce6` 实施本机首版。新建主会话可选择独立 Git worktree，默认仍为当前目录。
-支持 macOS/Linux 上 LOCAL 存储、持久化且按 Session 隔离的 local-process Runtime。
-本次不包含 SSH、CSI、重开关闭的会话、自动合并及运行中切换 worktree。
+支持 macOS/Linux 上 LOCAL 存储、持久化且按 Session 隔离的 local-process Runtime；
+SSH_LOCAL 扩展（#21766）进一步支持已配置 Linux/macOS SSH 节点上的 `SSH_LOCAL` 存储，
+配合按 Session 隔离的 `local-process` 或 `ssh-process` worker，远端操作经既有 SSH
+bootstrap 通道在 SQL 事务之外执行（见
+[managed-session-worktrees](../users/managed-session-worktrees.zh-CN.md)）。
+CSI、重开关闭的会话、自动合并及运行中切换 worktree 仍不在本次范围内。
 worktree 隔离编辑目录，不隔离主机权限及共享 Git refs。
 
 ## 所有权与持久化

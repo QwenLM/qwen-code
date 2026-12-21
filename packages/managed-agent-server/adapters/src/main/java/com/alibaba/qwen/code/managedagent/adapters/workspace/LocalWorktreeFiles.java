@@ -7,8 +7,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Map;
 
@@ -55,14 +53,6 @@ public final class LocalWorktreeFiles implements WorktreeFiles {
     @Override
     public String identity(Path path) {
         return SessionWorktreeGit.identity(path);
-    }
-
-    @Override
-    public boolean exists(Plan plan) {
-        if (plan == null || plan.isSsh()) {
-            return false;
-        }
-        return Files.exists(Path.of(plan.root()).resolve(plan.worktreeRoot()), LinkOption.NOFOLLOW_LINKS);
     }
 
     @Override

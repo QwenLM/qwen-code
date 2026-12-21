@@ -7,9 +7,14 @@
 Implementation of the local first version, based on `32f6713ce6`. New main
 Sessions may opt into a separate Git worktree. The default remains the current
 directory. Supported storage is LOCAL on macOS/Linux, with a durable,
-Session-isolated local-process Runtime. SSH, CSI, reopening closed Sessions,
-automatic merging and switching a running Session between worktrees are outside
-this change. Worktrees isolate edits, not host permissions or shared Git refs.
+Session-isolated local-process Runtime, and — added by the SSH_LOCAL extension
+(#21766) — `SSH_LOCAL` storage on configured Linux/macOS SSH nodes with
+Session-isolated `local-process` or `ssh-process` workers; the remote operations
+run over the existing SSH bootstrap channel outside SQL transactions (see
+[managed-session-worktrees](../users/managed-session-worktrees.md)). CSI,
+reopening closed Sessions, automatic merging and switching a running Session
+between worktrees remain outside this change. Worktrees isolate edits, not host
+permissions or shared Git refs.
 
 ## Ownership and persistence
 
