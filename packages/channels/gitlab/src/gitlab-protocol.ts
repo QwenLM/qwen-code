@@ -17,7 +17,8 @@ export const GITLAB_DEFAULT_ACTION_PROMPT_TEMPLATES: Readonly<
 
 /**
  * GitLab REST API v4 HTTP statuses that represent a permanent client-side
- * refusal for note creation when accompanied by a parseable JSON error body.
+ * refusal for note creation or target reads when accompanied by a parseable
+ * JSON error body.
  */
 export const GITLAB_DEFINITIVE_NOTE_HTTP_STATUSES: ReadonlySet<number> =
   new Set([400, 403, 404, 422]);
@@ -106,8 +107,8 @@ export function extractGitlabNoteIdFromUrl(url: string): number | null {
   return Number.isSafeInteger(id) && id >= 1 ? id : null;
 }
 
-export function normalizeGitlabBaseUrl(raw: string | undefined): string {
-  if (raw === undefined) return GITLAB_DEFAULT_BASE_URL;
+export function normalizeGitlabBaseUrl(raw: string | null | undefined): string {
+  if (raw == null) return GITLAB_DEFAULT_BASE_URL;
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(raw)) {
     throw new Error('GitLab channel baseUrl contains control characters.');

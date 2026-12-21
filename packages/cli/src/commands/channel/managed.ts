@@ -12,7 +12,6 @@ import {
 import {
   ManagedGitlabAdapter,
   createManagedGitlabDeps,
-  type ManagedGitlabFetchHandle,
 } from '@qwen-code/channel-gitlab';
 import {
   ManagedQqAdapter,
@@ -25,7 +24,6 @@ import {
   weixinSettings,
 } from '@qwen-code/channel-weixin';
 import { loadSettings } from '../../config/settings.js';
-import { loadUndici } from '../../utils/load-undici.js';
 import { getPlugin } from './channel-registry.js';
 import {
   createManagedChannelDispatcherCommand,
@@ -38,32 +36,6 @@ import { managedGithubSpec } from './managed-github.js';
 import { managedWecomSpec } from './managed-wecom.js';
 import { createScopedProxyFetch, resolveProxyUrl } from './proxy.js';
 import type { ParsedChannel } from './runtime.js';
-
-function createScopedProxyFetchFactory(
-  proxyUrl: string,
-): () => Promise<ManagedGitlabFetchHandle> {
-  return async () => {
-    const { EnvHttpProxyAgent, fetch: undiciFetch } = await loadUndici();
-    const dispatcher = new EnvHttpProxyAgent({
-      httpProxy: proxyUrl,
-      httpsProxy: proxyUrl,
-    });
-    const proxiedFetch: typeof fetch = (input, init) =>
-      undiciFetch(
-        input as Parameters<typeof undiciFetch>[0],
-        {
-          ...init,
-          dispatcher,
-        } as Parameters<typeof undiciFetch>[1],
-      ) as unknown as Promise<Response>;
-    return {
-      fetch: proxiedFetch,
-      close: () => {
-        void dispatcher.destroy().catch(() => undefined);
-      },
-    };
-  };
-}
 
 const managedFeishuSpec: ManagedChannelCommandSpec = {
   command: 'managed-feishu <name>',
@@ -162,7 +134,11 @@ const managedGitlabSpec: ManagedChannelCommandSpec = {
       controlPlane,
       deps: createManagedGitlabDeps(
         proxy
-          ? { createFetch: createScopedProxyFetchFactory(proxy) }
+          ? {
+              createFetch: async () => ({
+                fetch: createScopedProxyFetch(proxy),
+              }),
+            }
           : undefined,
       ),
     });

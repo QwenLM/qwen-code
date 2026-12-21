@@ -108,6 +108,7 @@ describe('gitlab-protocol pure helpers', () => {
 
   it('normalizes valid baseUrl values and rejects unsafe schemes, credentials, queries, or control chars', () => {
     expect(normalizeGitlabBaseUrl(undefined)).toBe(GITLAB_DEFAULT_BASE_URL);
+    expect(normalizeGitlabBaseUrl(null)).toBe(GITLAB_DEFAULT_BASE_URL);
     expect(normalizeGitlabBaseUrl('  ')).toBe(GITLAB_DEFAULT_BASE_URL);
     expect(normalizeGitlabBaseUrl('https://gitlab.example.com///')).toBe(
       'https://gitlab.example.com',
@@ -361,6 +362,10 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
       '/api/v4/todos?state=pending&per_page=100&page=2',
       '/api/v4/todos?state=pending&per_page=100&page=1',
       '/api/v4/todos?state=pending&per_page=100&page=1',
+      '/api/v4/todos?state=pending&per_page=100&page=1',
+      '/api/v4/todos?state=pending&per_page=100&page=2',
+      '/api/v4/todos?state=pending&per_page=100&page=1',
+      '/api/v4/todos?state=pending&per_page=100&page=1',
     ]);
   });
 
@@ -492,7 +497,7 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
       ...page1.map((todo) => todo.id),
       1,
     ]);
-    expect(page2Calls).toBe(2);
+    expect(page2Calls).toBe(3);
   });
 
   it('honors RateLimit-Reset when Retry-After is absent', async () => {
@@ -525,7 +530,7 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
     const client = await createManagedGitlabClient(settings);
     const todos = await client.listPendingTodos();
     expect(todos.map((todo) => todo.id)).toEqual([2, 1]);
-    expect(page2Calls).toBe(2);
+    expect(page2Calls).toBe(3);
   });
 
   it('gives up on persistent 429 without returning partial pages', async () => {
@@ -632,7 +637,7 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
     }
   });
 
-  it('classifies description HTTP statuses and non-JSON 2xx without wedging on transient failures', async () => {
+  it('classifies description failures like note refusals so transient interception holds the cursor', async () => {
     const replies: FakeReply[] = [
       {
         status: 404,
@@ -640,6 +645,7 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
         contentType: 'text/html',
       },
       { status: 200, rawBody: '<html>login</html>', contentType: 'text/html' },
+      { status: 403, rawBody: '' },
       {
         status: 401,
         rawBody: '<html>unauthorized</html>',
@@ -647,28 +653,125 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
       },
       { status: 429, body: { message: 'Too Many Requests' } },
       { status: 503, body: { message: 'Service Unavailable' } },
+      { status: 200, rawBody: '{"description":' },
+      { status: 400, body: { message: 'bad request' } },
+      { status: 403, body: { message: 'forbidden' } },
+      { status: 404, body: { message: 'not found' } },
+      { status: 422, body: { message: 'unprocessable' } },
       { status: 200, body: { description: 'issue body' } },
     ];
     let index = 0;
     const { settings } = await startFakeGitlab(() => replies[index++]!);
     const client = await createManagedGitlabClient(settings);
-    await expect(
-      client.getTargetDescription('owner/repo', 'issue', 1),
-    ).rejects.toMatchObject({ definitive: true, status: 404 });
-    await expect(
-      client.getTargetDescription('owner/repo', 'issue', 1),
-    ).rejects.toMatchObject({ definitive: true, status: 200 });
-    await expect(
-      client.getTargetDescription('owner/repo', 'issue', 1),
-    ).rejects.toMatchObject({ definitive: false, status: 401 });
-    await expect(
-      client.getTargetDescription('owner/repo', 'issue', 1),
-    ).rejects.toMatchObject({ definitive: false, status: 429 });
-    await expect(
-      client.getTargetDescription('owner/repo', 'issue', 1),
-    ).rejects.toMatchObject({ definitive: false, status: 503 });
+    for (const expected of [
+      { definitive: false, status: 404 },
+      { definitive: false, status: 200 },
+      { definitive: false, status: 403 },
+      { definitive: false, status: 401 },
+      { definitive: false, status: 429 },
+      { definitive: false, status: 503 },
+      { definitive: false, status: 200 },
+    ]) {
+      await expect(
+        client.getTargetDescription('owner/repo', 'issue', 1),
+      ).rejects.toMatchObject(expected);
+    }
+    for (const status of [400, 403, 404, 422]) {
+      await expect(
+        client.getTargetDescription('owner/repo', 'issue', 1),
+      ).rejects.toMatchObject({ definitive: true, status });
+    }
     expect(await client.getTargetDescription('owner/repo', 'issue', 1)).toBe(
       'issue body',
+    );
+  });
+
+  it('validates X-Total on recheck responses', async () => {
+    let page1Calls = 0;
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        page1Calls += 1;
+        return {
+          status: 200,
+          body: [{ id: 2 }],
+          headers: {
+            'x-next-page': '2',
+            'x-total': page1Calls === 1 ? '2' : '1',
+          },
+        };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        return {
+          status: 200,
+          body: [{ id: 1 }],
+          headers: { 'x-next-page': '', 'x-total': '2' },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    await expect(client.listPendingTodos()).rejects.toThrow(
+      /changing pending list/,
+    );
+    expect(page1Calls).toBe(2);
+  });
+
+  it('validates X-Total on the final page-1 recheck', async () => {
+    let page1Calls = 0;
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        page1Calls += 1;
+        return {
+          status: 200,
+          body: [{ id: 2 }],
+          headers: {
+            'x-next-page': '2',
+            'x-total': page1Calls === 3 ? '1' : '2',
+          },
+        };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        return {
+          status: 200,
+          body: [{ id: 1 }],
+          headers: { 'x-next-page': '', 'x-total': '2' },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    await expect(client.listPendingTodos()).rejects.toThrow(
+      /changing pending list/,
+    );
+    expect(page1Calls).toBe(3);
+  });
+
+  it('requires two identical scans when X-Total is unavailable', async () => {
+    let page1Calls = 0;
+    let page2Calls = 0;
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        page1Calls += 1;
+        return {
+          status: 200,
+          body:
+            page1Calls <= 3 ? [{ id: 3 }, { id: 2 }] : [{ id: 4 }, { id: 3 }],
+          headers: { 'x-next-page': '2' },
+        };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        page2Calls += 1;
+        return {
+          status: 200,
+          body: page2Calls === 1 ? [{ id: 1 }] : [{ id: 2 }, { id: 1 }],
+          headers: { 'x-next-page': '' },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    await expect(client.listPendingTodos()).rejects.toThrow(
+      /confirmation scans/,
     );
   });
 

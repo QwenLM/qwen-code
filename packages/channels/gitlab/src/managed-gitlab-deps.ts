@@ -221,6 +221,18 @@ function validGitlabNoteId(raw: unknown): string | null {
   return receiptValid ? trimmed : null;
 }
 
+function isDefinitiveGitlabJsonFailure(
+  status: number,
+  parsed: Record<string, unknown> | undefined,
+): boolean {
+  return (
+    parsed !== undefined &&
+    Object.keys(parsed).length > 0 &&
+    isDefinitiveGitlabHttpStatus(status) &&
+    GITLAB_DEFINITIVE_NOTE_HTTP_STATUSES.has(status)
+  );
+}
+
 /**
  * Native-fetch GitLab REST API v4 client for the managed adapter.
  */
@@ -310,19 +322,6 @@ export async function createManagedGitlabClient(
       if (lifecycle.signal.aborted) {
         throw new Error('GitLab client disconnected during todo poll.');
       }
-      const todos: GitlabTodo[] = [];
-      const seenIds = new Set<number>();
-      const seenPageSignatures = new Set<string>();
-      let page = 1;
-      let expectedTotal: number | undefined;
-      let firstPageSignature: string | undefined;
-      let previousPage:
-        | {
-            page: number;
-            signature: string;
-            bounds?: { readonly min: number; readonly max: number };
-          }
-        | undefined;
 
       const fetchPage = async (pageNumber: number) => {
         let retries = 0;
@@ -388,91 +387,151 @@ export async function createManagedGitlabClient(
         }
       };
 
-      while (true) {
-        const { resp, items } = await fetchPage(page);
-        const totalHeader = resp.headers.get('x-total');
-        if (totalHeader !== null && totalHeader.trim()) {
+      const scan = async (): Promise<{
+        todos: GitlabTodo[];
+        signature: string;
+        pages: number;
+        totalObservedEverywhere: boolean;
+      }> => {
+        const todos: GitlabTodo[] = [];
+        const seenIds = new Set<number>();
+        const seenPageSignatures = new Set<string>();
+        let page = 1;
+        let pages = 0;
+        let expectedTotal: number | undefined;
+        let totalObservedEverywhere = true;
+        let firstPageSignature: string | undefined;
+        let previousPage:
+          | {
+              page: number;
+              signature: string;
+              bounds?: { readonly min: number; readonly max: number };
+            }
+          | undefined;
+
+        const observeTotal = (resp: Response) => {
+          const totalHeader = resp.headers.get('x-total');
+          if (totalHeader === null || !totalHeader.trim()) {
+            totalObservedEverywhere = false;
+            return;
+          }
           const total = Number(totalHeader.trim());
-          if (Number.isSafeInteger(total) && total >= 0) {
-            if (expectedTotal === undefined) {
-              expectedTotal = total;
-            } else if (total !== expectedTotal) {
+          if (!Number.isSafeInteger(total) || total < 0) {
+            totalObservedEverywhere = false;
+            return;
+          }
+          if (expectedTotal === undefined) {
+            expectedTotal = total;
+          } else if (total !== expectedTotal) {
+            throw new Error(
+              'GitLab todo poll observed a changing pending list during pagination; retrying next poll.',
+            );
+          }
+        };
+
+        while (true) {
+          const { resp, items } = await fetchPage(page);
+          pages += 1;
+          observeTotal(resp);
+          const signature = todoPageSignature(items);
+          if (seenPageSignatures.has(signature)) {
+            throw new Error(
+              `GitLab todo poll repeated page content on page ${page}; retrying next poll.`,
+            );
+          }
+          seenPageSignatures.add(signature);
+          if (page === 1) firstPageSignature = signature;
+          if (previousPage && items.length === 0) {
+            throw new Error(
+              `GitLab todo poll encountered an empty page ${page} after a successor page was advertised; retrying next poll.`,
+            );
+          }
+          const bounds = todoPageIdBounds(items);
+          if (
+            previousPage?.bounds &&
+            bounds &&
+            bounds.max >= previousPage.bounds.min
+          ) {
+            throw new Error(
+              `GitLab todo poll observed overlapping or out-of-order pages on page ${page}; retrying next poll.`,
+            );
+          }
+          if (previousPage) {
+            const { resp: verifyResp, items: verifyItems } = await fetchPage(
+              previousPage.page,
+            );
+            observeTotal(verifyResp);
+            if (todoPageSignature(verifyItems) !== previousPage.signature) {
               throw new Error(
-                'GitLab todo poll observed a changing pending list during pagination; retrying next poll.',
+                `GitLab todo poll observed a changing pending list on page ${previousPage.page} during pagination; retrying next poll.`,
               );
             }
           }
-        }
-        const signature = todoPageSignature(items);
-        if (seenPageSignatures.has(signature)) {
-          throw new Error(
-            `GitLab todo poll repeated page content on page ${page}; retrying next poll.`,
-          );
-        }
-        seenPageSignatures.add(signature);
-        if (page === 1) firstPageSignature = signature;
-        if (previousPage && items.length === 0) {
-          throw new Error(
-            `GitLab todo poll encountered an empty page ${page} after a successor page was advertised; retrying next poll.`,
-          );
-        }
-        const bounds = todoPageIdBounds(items);
-        if (
-          previousPage?.bounds &&
-          bounds &&
-          bounds.max >= previousPage.bounds.min
-        ) {
-          throw new Error(
-            `GitLab todo poll observed overlapping or out-of-order pages on page ${page}; retrying next poll.`,
-          );
-        }
-        if (previousPage) {
-          const { items: verifyItems } = await fetchPage(previousPage.page);
-          if (todoPageSignature(verifyItems) !== previousPage.signature) {
+          let nextPage: number | null;
+          try {
+            nextPage = nextTodoPage(resp, page, items.length);
+          } catch (error) {
+            throw new Error(redactSecret(String(error), settings.token));
+          }
+          let added = 0;
+          for (const item of items) {
+            const todo = item as GitlabTodo;
+            if (
+              typeof todo?.id === 'number' &&
+              Number.isSafeInteger(todo.id) &&
+              todo.id >= 1
+            ) {
+              if (seenIds.has(todo.id)) continue;
+              seenIds.add(todo.id);
+            }
+            todos.push(todo);
+            added += 1;
+          }
+          if (nextPage !== null && added === 0) {
             throw new Error(
-              `GitLab todo poll observed a changing pending list on page ${previousPage.page} during pagination; retrying next poll.`,
+              `GitLab todo poll made no progress on page ${page}; retrying next poll.`,
+            );
+          }
+          if (nextPage === null) break;
+          previousPage = { page, signature, bounds };
+          page = nextPage;
+        }
+
+        if (previousPage) {
+          const { resp: verifyResp, items: verifyFirstItems } =
+            await fetchPage(1);
+          observeTotal(verifyResp);
+          if (todoPageSignature(verifyFirstItems) !== firstPageSignature) {
+            throw new Error(
+              'GitLab todo poll observed a changing pending list on page 1 during pagination; retrying next poll.',
             );
           }
         }
-        let nextPage: number | null;
-        try {
-          nextPage = nextTodoPage(resp, page, items.length);
-        } catch (error) {
-          throw new Error(redactSecret(String(error), settings.token));
-        }
-        let added = 0;
-        for (const item of items) {
-          const todo = item as GitlabTodo;
-          if (
-            typeof todo?.id === 'number' &&
-            Number.isSafeInteger(todo.id) &&
-            todo.id >= 1
-          ) {
-            if (seenIds.has(todo.id)) continue;
-            seenIds.add(todo.id);
-          }
-          todos.push(todo);
-          added += 1;
-        }
-        if (nextPage !== null && added === 0) {
-          throw new Error(
-            `GitLab todo poll made no progress on page ${page}; retrying next poll.`,
-          );
-        }
-        if (nextPage === null) break;
-        previousPage = { page, signature, bounds };
-        page = nextPage;
-      }
+        return {
+          todos,
+          signature: todoPageSignature(todos),
+          pages,
+          totalObservedEverywhere,
+        };
+      };
 
-      if (previousPage) {
-        const { items: verifyFirstItems } = await fetchPage(1);
-        if (todoPageSignature(verifyFirstItems) !== firstPageSignature) {
+      const firstScan = await scan();
+      // With X-Total validated on every page and recheck, a constant total
+      // means any real completion above a boundary is offset by a head
+      // insertion (which changes the first page) rather than a net up-shift
+      // into an already-read page. GitLab omits X-Total above 10,000 items,
+      // so repeat multi-page scans there and require identical results before
+      // committing the cursor.
+      if (firstScan.pages > 1 && !firstScan.totalObservedEverywhere) {
+        const confirmation = await scan();
+        if (confirmation.signature !== firstScan.signature) {
           throw new Error(
-            'GitLab todo poll observed a changing pending list on page 1 during pagination; retrying next poll.',
+            'GitLab todo poll observed a changing pending list across confirmation scans; retrying next poll.',
           );
         }
+        return confirmation.todos;
       }
-      return todos;
+      return firstScan.todos;
     },
 
     async getTargetDescription(
@@ -509,7 +568,7 @@ export async function createManagedGitlabClient(
       if (!resp.ok) {
         throw makeFailure(
           `GitLab target description answered HTTP ${resp.status}.`,
-          isDefinitiveGitlabHttpStatus(resp.status),
+          isDefinitiveGitlabJsonFailure(resp.status, parsed),
           settings.token,
           resp.status,
         );
@@ -517,7 +576,7 @@ export async function createManagedGitlabClient(
       if (!parsed) {
         throw makeFailure(
           'GitLab target description returned a non-JSON 2xx response.',
-          true,
+          false,
           settings.token,
           resp.status,
         );
@@ -571,12 +630,7 @@ export async function createManagedGitlabClient(
           resp.status,
         );
       }
-      const hasJsonError =
-        parsed !== undefined && Object.keys(parsed).length > 0;
-      const definitive =
-        hasJsonError &&
-        isDefinitiveGitlabHttpStatus(resp.status) &&
-        GITLAB_DEFINITIVE_NOTE_HTTP_STATUSES.has(resp.status);
+      const definitive = isDefinitiveGitlabJsonFailure(resp.status, parsed);
       throw makeFailure(
         `GitLab createNote answered HTTP ${resp.status}.`,
         definitive,

@@ -14,7 +14,9 @@ const mocks = vi.hoisted(() => ({
   loadSettings: vi.fn(() => ({
     merged: { proxy: 'http://proxy.internal:8080' },
   })),
-  resolveProxyUrl: vi.fn(() => 'http://proxy.internal:8080'),
+  resolveProxyUrl: vi.fn<() => string | undefined>(
+    () => 'http://proxy.internal:8080',
+  ),
   createScopedProxyFetch: vi.fn(() => vi.fn()),
   wecomConnect: vi.fn(async () => undefined),
   wecomDisconnect: vi.fn(async () => undefined),
@@ -43,7 +45,11 @@ const mocks = vi.hoisted(() => ({
   gitlabCtor: vi.fn(),
   gitlabConnect: vi.fn(async () => undefined),
   gitlabDisconnect: vi.fn(async () => undefined),
-  createManagedGitlabDeps: vi.fn(() => ({})),
+  createManagedGitlabDeps: vi.fn(
+    (_options?: {
+      createFetch?: () => Promise<{ fetch: typeof fetch }>;
+    }) => ({}),
+  ),
 }));
 
 vi.mock('./runtime.js', () => ({
@@ -236,6 +242,13 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     expect(mocks.createManagedGitlabDeps).toHaveBeenCalledWith({
       createFetch: expect.any(Function),
     });
+    const options = mocks.createManagedGitlabDeps.mock.calls[0]?.[0];
+    const handle = await options?.createFetch?.();
+    expect(mocks.createScopedProxyFetch).toHaveBeenCalledWith(
+      'http://proxy.internal:8080',
+    );
+    const proxiedFetch = mocks.createScopedProxyFetch.mock.results[0]?.value;
+    expect(handle).toEqual({ fetch: proxiedFetch });
     expect(mocks.gitlabCtor).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'gl',
