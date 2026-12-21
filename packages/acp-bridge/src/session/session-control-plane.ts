@@ -17,10 +17,8 @@ import {
   preloadRestoredSessionTimeline,
 } from './live-session-timeline.js';
 import {
-  CountTrackedMap,
-  NotifyingMap,
-  NotifyingSet,
-  trackObjectProperties,
+  createLiveSummaryVersionTracker,
+  type LiveSummaryVersionTracker,
 } from './live-summary-tracking.js';
 import {
   applySessionStartupConfig,
@@ -320,7 +318,6 @@ import {
   type SessionPrInfo,
   type BridgeTurnStatus,
   type BridgeSessionCatalogVersion,
-  type BridgeLiveSessionSummaryVersion,
   type BridgeSessionFeedbackResult,
   type BridgePendingInteraction,
   type BridgeClientRequestContext,
@@ -1219,45 +1216,6 @@ interface SessionEntry {
   /** Last-detach grace; a successful reattach cancels and restarts this claim. */
   detachedRetention?: true;
 }
-
-// Keep in lockstep with `toSessionSummary` and its helpers (`hasInFlightPromptActivity`,
-// `entryActiveWorkState`, `channelInfoForEntry`): every `SessionEntry` property whose
-// change can alter `listWorkspaceSessions` output must be listed here.
-export const LIVE_SUMMARY_ENTRY_KEYS: ReadonlySet<PropertyKey> = new Set<
-  keyof SessionEntry
->([
-  'sessionId',
-  'workspaceCwd',
-  'createdAt',
-  'lastTurnEndedAtMs',
-  'lastUserPromptAt',
-  'recencyAt',
-  'displayName',
-  'parentSessionId',
-  'sourceType',
-  'sourceId',
-  'promptActive',
-  'goalTurnActive',
-  'pendingPromptCount',
-  'pendingAgentNotificationCount',
-  'sideRequestCount',
-  'backgroundTurn',
-  'hasRunningBackgroundTasks',
-  'turnError',
-  'retryStatus',
-  'worktree',
-  'branch',
-  'baseCommit',
-  'prs',
-  'childHolds',
-  'childHoldsAt',
-  'artifacts',
-  'channel',
-  'clientIds',
-  'pendingInteractions',
-  'mcpAppCalls',
-  'deferredRestoreAskUserQuestionPrompts',
-]);
 
 function isServeDebugLoggingEnabled(): boolean {
   const value = process.env['QWEN_SERVE_DEBUG'];
@@ -2816,14 +2774,16 @@ export function createSessionControlPlane(
   const markSessionCatalogChanged = (): void => {
     sessionCatalogRevision += 1;
   };
-  let liveSummaryRevision = 0;
-  let liveSummaryExpiryScanRevision = -1;
-  let liveSummaryNextExpiryMs: number | null = null;
-  let liveSummaryExpiryCheckedAtMs = 0;
-  let liveSummaryHasStaleChildHolds = false;
-  const markLiveSummaryChanged = (): void => {
-    liveSummaryRevision += 1;
-  };
+  const liveSummary: LiveSummaryVersionTracker =
+    createLiveSummaryVersionTracker<SessionEntry>({
+      generation: sessionCatalogGeneration,
+      boundWorkspace: opts.boundWorkspace,
+      canonicalizeWorkspace,
+      getEntries: (): Iterable<SessionEntry> => byId.values(),
+      getActiveWorkIntervalMs: (e) =>
+        channelInfoForEntry(e)?.harness.activeWork?.intervalMs,
+      staleIntervals: ACTIVE_WORK_STALE_INTERVALS,
+    });
   const emitSessionLifecycle = (event: BridgeSessionLifecycleEvent): void => {
     // Membership marks advance through this single choke point — every
     // bridge map insertion, deletion, and clear emits here after the
@@ -4532,7 +4492,7 @@ export function createSessionControlPlane(
     );
   }
 
-  const byId = new NotifyingMap<string, SessionEntry>(markLiveSummaryChanged);
+  const byId: Map<string, SessionEntry> = liveSummary.createNotifyingMap();
   const { sessionReaper, capacityEviction } = createSessionIdleControls({
     maxSessions,
     sharedSessionReaper: opts.sharedSessionReaper,
@@ -4746,71 +4706,6 @@ export function createSessionControlPlane(
         : artifactCount > 0
           ? { artifactCount }
           : {}),
-    };
-  };
-
-  const syncLiveSummaryClockRevision = (now: number): void => {
-    if (liveSummaryExpiryScanRevision === liveSummaryRevision) {
-      const expired =
-        liveSummaryNextExpiryMs !== null && now > liveSummaryNextExpiryMs;
-      const clockRegressedIntoFreshness =
-        liveSummaryHasStaleChildHolds && now < liveSummaryExpiryCheckedAtMs;
-      if (!expired && !clockRegressedIntoFreshness) {
-        return;
-      }
-      liveSummaryRevision += 1;
-    }
-    let earliestExpiry: number | null = null;
-    let hasStaleChildHolds = false;
-    for (const entry of byId.values()) {
-      if (entry.workspaceCwd !== boundWorkspace) continue;
-      if (entry.childHoldsAt === null) continue;
-      const capability = channelInfoForEntry(entry)?.harness.activeWork;
-      if (!capability) continue;
-      const expiresAt =
-        entry.childHoldsAt +
-        capability.intervalMs * ACTIVE_WORK_STALE_INTERVALS;
-      if (now <= expiresAt) {
-        earliestExpiry =
-          earliestExpiry === null
-            ? expiresAt
-            : Math.min(earliestExpiry, expiresAt);
-      } else {
-        hasStaleChildHolds = true;
-      }
-    }
-    liveSummaryExpiryScanRevision = liveSummaryRevision;
-    liveSummaryNextExpiryMs = earliestExpiry;
-    liveSummaryExpiryCheckedAtMs = now;
-    liveSummaryHasStaleChildHolds = hasStaleChildHolds;
-  };
-
-  const getLiveSessionSummaryVersion = (
-    workspaceCwd: string,
-  ): BridgeLiveSessionSummaryVersion => {
-    if (!path.isAbsolute(workspaceCwd)) {
-      return {
-        generation: sessionCatalogGeneration,
-        revision: 0,
-        workspaceMatched: false,
-      };
-    }
-    const key =
-      workspaceCwd === boundWorkspace
-        ? boundWorkspace
-        : canonicalizeWorkspace(workspaceCwd);
-    if (key !== boundWorkspace) {
-      return {
-        generation: sessionCatalogGeneration,
-        revision: 0,
-        workspaceMatched: false,
-      };
-    }
-    syncLiveSummaryClockRevision(Date.now());
-    return {
-      generation: sessionCatalogGeneration,
-      revision: liveSummaryRevision,
-      workspaceMatched: true,
     };
   };
   // Pending + resolved permission state lives in
@@ -5381,7 +5276,7 @@ export function createSessionControlPlane(
       connection,
       client,
       sessionIds,
-      pendingRestoreIds: new NotifyingSet<string>(markLiveSummaryChanged),
+      pendingRestoreIds: liveSummary.createNotifyingSet<string>(),
       sessionSpawnsInFlight: 0,
       workspaceMcpDiscoveryInFlight: false,
       workspaceMcpDiscoveryRequested: false,
@@ -5404,7 +5299,7 @@ export function createSessionControlPlane(
   }
 
   function beforeChannelExit(info: ChannelInfo): void {
-    markLiveSummaryChanged();
+    liveSummary.markChanged();
     if (info.workspaceMcpDiscoveryTimer) {
       clearTimeout(info.workspaceMcpDiscoveryTimer);
       info.workspaceMcpDiscoveryTimer = undefined;
@@ -7697,7 +7592,7 @@ export function createSessionControlPlane(
         ...(opts.resolveWorktreeRoot !== undefined
           ? { worktreeRoot: opts.resolveWorktreeRoot }
           : {}),
-        onCountChange: markLiveSummaryChanged,
+        onCountChange: liveSummary.markChanged,
       }),
       artifactWorkspaceCwd: workspaceCwd,
       artifactWorkspaceReady: !isReservedStandaloneSessionSourceType(
@@ -7734,8 +7629,8 @@ export function createSessionControlPlane(
       modelPublishGeneration: 0,
       approvalModePublishGeneration: 0,
       pendingPermissionIds: new Set(),
-      pendingInteractions: new NotifyingMap(markLiveSummaryChanged),
-      clientIds: new CountTrackedMap(markLiveSummaryChanged),
+      pendingInteractions: liveSummary.createNotifyingMap(),
+      clientIds: liveSummary.createCountMap(),
       clientLastSeenAt: new Map(),
       attachCount: 0,
       attachRefs: new Map(),
@@ -7758,11 +7653,7 @@ export function createSessionControlPlane(
         ? { workspaceChangeFence: ci.workspaceChangeFence }
         : {}),
     };
-    const entry = trackObjectProperties(
-      rawEntry,
-      LIVE_SUMMARY_ENTRY_KEYS,
-      markLiveSummaryChanged,
-    );
+    const entry = liveSummary.trackEntry(rawEntry);
     if (isReservedStandaloneSessionSourceType(options.sourceType)) {
       entry.prepareArtifactWorkspace = () =>
         prepareStandaloneArtifactWorkspace(entry);
@@ -8796,9 +8687,8 @@ export function createSessionControlPlane(
       requestedClientId !== undefined &&
       options.suppressRestorePrompt !== true
     ) {
-      entry.deferredRestoreAskUserQuestionPrompts ??= new CountTrackedMap(
-        markLiveSummaryChanged,
-      );
+      entry.deferredRestoreAskUserQuestionPrompts ??=
+        liveSummary.createCountMap();
       entry.deferredRestoreAskUserQuestionPrompts.set(
         registeredClientId,
         requestedClientId,
@@ -13920,7 +13810,7 @@ export function createSessionControlPlane(
           ...(opts.resolveWorktreeRoot !== undefined
             ? { worktreeRoot: opts.resolveWorktreeRoot }
             : {}),
-          onCountChange: markLiveSummaryChanged,
+          onCountChange: liveSummary.markChanged,
         });
         const pending = entry.pendingArtifactRestore;
         if (pending) {
@@ -14717,7 +14607,7 @@ export function createSessionControlPlane(
 
     getSessionCatalogVersion,
 
-    getLiveSessionSummaryVersion,
+    getLiveSessionSummaryVersion: liveSummary.getVersion,
 
     markSessionCatalogChanged,
 
@@ -15414,9 +15304,7 @@ export function createSessionControlPlane(
       assertSessionResetNotPending(sessionId);
       signal.throwIfAborted();
       const callId = `mcp-app-${randomUUID()}`;
-      const calls = (entry.mcpAppCalls ??= new CountTrackedMap(
-        markLiveSummaryChanged,
-      ));
+      const calls = (entry.mcpAppCalls ??= liveSummary.createCountMap());
       const cancel = () => {
         calls.delete(callId);
         permissionMediator.cancelForPrompt(sessionId, callId);

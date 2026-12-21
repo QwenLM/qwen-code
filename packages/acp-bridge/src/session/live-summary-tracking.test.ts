@@ -11,11 +11,11 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import {
   CountTrackedMap,
+  LIVE_SUMMARY_ENTRY_KEYS,
   NotifyingMap,
   NotifyingSet,
   trackObjectProperties,
 } from './live-summary-tracking.js';
-import { LIVE_SUMMARY_ENTRY_KEYS } from './session-control-plane.js';
 
 describe('live-summary-tracking primitives', () => {
   it('CountTrackedMap notifies only on size changes', () => {
