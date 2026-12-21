@@ -56,4 +56,34 @@ public class ManagedMessageHandoffMySqlIT extends ManagedMessageHandoffTest {
         assertThat(row.get("key")).isEqualTo("uk_ma_public_event_business_key");
         assertThat(String.valueOf(row.get("Extra"))).doesNotContain("Using filesort");
     }
+
+    @Test
+    void activeTurnLookupWalksTheSessionTurnIndexWithoutSorting() {
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status,"
+                        + " gmt_create, gmt_modified) VALUES ('tenant-plan', 'session-plan',"
+                        + " 'qwen-code', 'ACTIVE', 1000, 1000)");
+        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id,"
+                        + " last_sequence, covered_sequence, projection_due_at, gmt_modified)"
+                        + " VALUES ('tenant-plan', 'session-plan', 'SESSION', '', 0, 0, 0, 1000)");
+        // Other Sessions' Turns keep the session index selective, as in a shared table.
+        for (int index = 1; index <= 600; index++) {
+            jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
+                            + " payload_digest, status, harness_event_epoch, dispatch_owner,"
+                            + " dispatch_lease_until, gmt_create, gmt_modified)"
+                            + " VALUES ('tenant-plan', ?, ?, ?, '[]', 'digest', 'COMPLETED',"
+                            + " 'epoch', 'owner', 0, ?, ?)",
+                    index % 3 == 0 ? "session-plan" : "session-other-" + (index % 3),
+                    "turn-" + index, "prompt-" + index, 1000L + index, 1000L + index);
+        }
+        jdbc.execute("ANALYZE TABLE ma_turn");
+
+        List<Map<String, Object>> plan = jdbc.queryForList("EXPLAIN " + MessageHandoffReader.FIRST_PAGE_PROGRESS_SQL,
+                "tenant-plan", "session-plan", "tenant-plan", "session-plan");
+        Map<String, Object> turns = plan.stream()
+                .filter(row -> "t".equals(row.get("table")))
+                .findFirst()
+                .orElseThrow();
+        assertThat(turns.get("key")).as("plan %s", plan).isEqualTo("idx_ma_turn_session_created");
+        assertThat(String.valueOf(turns.get("Extra"))).as("plan %s", plan).doesNotContain("Using filesort");
+    }
 }

@@ -7,13 +7,11 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.UnprojectedTail;
 import com.alibaba.qwen.code.managedagent.persistence.AgentMessageProjection.MessagePosition;
 import com.alibaba.qwen.code.managedagent.persistence.AgentMessageProjection.MessageSize;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
-import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,12 +31,16 @@ final class MessageHandoffReader {
     // H2 snapshots each table at first access in REPEATABLE_READ; opening
     // ma_turn, ma_public_event, ma_message, and ma_resource inside this first
     // statement aligns H2's view with MySQL InnoDB's transaction-wide snapshot.
-    private static final String FIRST_PAGE_PROGRESS_SQL =
+    // The session-turn index has no status column, so the active Turn is searched
+    // among the newest 20 only, as the ACP adapter's own lookup does; otherwise an
+    // idle Session would scan its whole Turn history on every load.
+    static final String FIRST_PAGE_PROGRESS_SQL =
             "SELECT s.covered_sequence, s.projection_version, s.last_sequence, s.replay_floor_sequence,"
-                    + " (SELECT t.turn_id FROM ma_turn t"
-                    + " WHERE t.tenant_id = s.tenant_id AND t.session_id = s.session_id"
-                    + " AND t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')"
-                    + " ORDER BY t.gmt_create DESC, t.turn_id DESC LIMIT 1) AS active_turn_id,"
+                    + " (SELECT recent.turn_id FROM (SELECT t.turn_id, t.status, t.gmt_create FROM ma_turn t"
+                    + " WHERE t.tenant_id = ? AND t.session_id = ?"
+                    + " ORDER BY t.gmt_create DESC, t.turn_id DESC LIMIT 20) recent"
+                    + " WHERE recent.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')"
+                    + " ORDER BY recent.gmt_create DESC, recent.turn_id DESC LIMIT 1) AS active_turn_id,"
                     + " (SELECT COUNT(*) FROM ma_public_event e"
                     + " WHERE e.tenant_id = s.tenant_id AND e.session_id = s.session_id AND 1 = 0)"
                     + " AS event_snapshot,"
@@ -91,9 +93,9 @@ final class MessageHandoffReader {
                     "Limit must be between 1 and 100.");
         }
         boolean firstPage = StringUtils.isBlank(cursor);
-        Map<String, Object> progress = jdbc.queryForMap(
-                firstPage ? FIRST_PAGE_PROGRESS_SQL : NEXT_PAGE_PROGRESS_SQL,
-                tenantId, sessionId);
+        Map<String, Object> progress = firstPage
+                ? jdbc.queryForMap(FIRST_PAGE_PROGRESS_SQL, tenantId, sessionId, tenantId, sessionId)
+                : jdbc.queryForMap(NEXT_PAGE_PROGRESS_SQL, tenantId, sessionId);
         long covered = ((Number) progress.get("covered_sequence")).longValue();
         int projection = ((Number) progress.get("projection_version")).intValue();
         long lastSequence = ((Number) progress.get("last_sequence")).longValue();
@@ -113,36 +115,13 @@ final class MessageHandoffReader {
                 : UnprojectedTail.EMPTY;
         List<MessageSize> candidates = MessagePageCandidates.find(jdbc, tenantId, sessionId,
                 position, false, 0L, limit);
-        long bytes = 0L;
-        List<MessageSize> selected = new ArrayList<>();
-        for (MessageSize candidate : candidates) {
-            if (selected.size() == limit
-                    || bytes + candidate.bytes() > AgentMessageProjection.MESSAGE_PAGE_BYTES) {
-                if (selected.isEmpty()) {
-                    throw AgentMessageProjection.messagePageTooLarge();
-                }
-                break;
-            }
-            if (candidate.bytes() < 0L) {
-                throw new IllegalStateException("Message byte length is invalid.");
-            }
-            bytes += candidate.bytes();
-            selected.add(candidate);
-        }
+        List<MessageSize> selected = MessagePageCandidates.select(candidates, limit);
         if (selected.isEmpty()) {
             return new MessageHandoffPage(List.of(), false, null, covered, position.through(),
                     lastSequence, activeTurnId, tail);
         }
-        List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId));
-        selected.forEach(item -> arguments.add(item.id()));
-        List<ItemRecord> rows = List.copyOf(jdbc.query(
-                "SELECT " + ManagedSchemaProjection.MESSAGE.columns() + " FROM ma_message WHERE tenant_id = ?"
-                        + " AND session_id = ? AND item_id IN (" + AgentStoreRows.placeholders(selected.size())
-                        + ") ORDER BY first_sequence ASC, item_id ASC",
-                messageProjection.itemMapper, arguments.toArray()));
-        if (rows.size() != selected.size() || rows.stream().anyMatch(item -> item.lastSequence() > covered)) {
-            throw new IllegalStateException("Message projection differs from its progress.");
-        }
+        List<ItemRecord> rows = MessagePageCandidates.rows(jdbc, messageProjection.itemMapper,
+                tenantId, sessionId, selected, covered);
         if (!firstPage) {
             rows = rewind.rewindIfNeeded(tenantId, sessionId, rows, position.through(), covered, replayFloor);
         }

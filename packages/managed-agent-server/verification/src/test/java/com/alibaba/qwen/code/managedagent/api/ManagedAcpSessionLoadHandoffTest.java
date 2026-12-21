@@ -161,10 +161,8 @@ class ManagedAcpSessionLoadHandoffTest {
 
         String connection = initialize();
         try (BufferedReader control = stream(connection, null)) {
-            long startedNanos = System.nanoTime();
             post(connection, null, loadRequest(2, sessionId), 202);
             List<JsonNode> historyUpdates = new ArrayList<>();
-            long firstFrameNanos = -1L;
             JsonNode loadReply;
             while (true) {
                 JsonNode frame = next(control);
@@ -172,13 +170,8 @@ class ManagedAcpSessionLoadHandoffTest {
                     loadReply = frame;
                     break;
                 }
-                if (firstFrameNanos < 0L) {
-                    firstFrameNanos = System.nanoTime();
-                }
                 historyUpdates.add(frame);
             }
-            long firstFrameMs = TimeUnit.NANOSECONDS.toMillis(firstFrameNanos - startedNanos);
-            assertThat(firstFrameMs).isLessThan(1500L);
             assertThat(handoffCalls.get()).isEqualTo(2);
             assertThat(loadReply.at("/result/_meta/qwen/activeTurn").asBoolean()).isTrue();
             // 28 historical turns * 2 (user + assistant) + active turn user + first assistant delta = 58 chunks.

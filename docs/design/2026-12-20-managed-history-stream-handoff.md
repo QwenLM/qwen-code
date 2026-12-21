@@ -20,7 +20,7 @@ Additionally, naively skipping the `covered_sequence < last_sequence` check on f
 
 1. **Multi-page live-body drift**: `MessagePosition` pins item membership (`first_sequence <= through`), while each page reads live `ma_message` rows in its own `REPEATABLE_READ` transaction. If background materialization runs between Page 1 (`through = C1`) and Page $k$ (`covered = C2 > C1`) and mutates an existing item (e.g., appending deltas to the active assistant message or updating an active `tool_call`), Page $k$ returns post-`C1` content while the event stream resumes after `C1`, causing duplicate text or out-of-order frames across interleaved tool calls.
 2. **ACP stream non-renderable tail events**: `ManagedAcpFrames.event(...)` does not emit `user_message_chunk` for `turn.accepted`, `item.input.added`, or `user_shell.completed`, and `serveSessionStream` forwards turn events only for a single `binding.promptTurnId()`. Handing off over an unmaterialized tail containing those events or multiple turns would silently drop history.
-3. **Active-turn completion race**: `deliverSessionLoad` previously called `findActiveTurnId` *after* replaying all history pages. If the active Turn completed between Page 1 and `bindSession`, `adoptTurnId` became `null` and `serveSessionStream` silently dropped all remaining deltas and the terminal event after `through`.
+3. **Active-turn completion race**: `deliverSessionLoad` previously called `findActiveTurnId` _after_ replaying all history pages. If the active Turn completed between Page 1 and `bindSession`, `adoptTurnId` became `null` and `serveSessionStream` silently dropped all remaining deltas and the terminal event after `through`.
 
 ## Goals
 
@@ -54,7 +54,7 @@ Keep `AgentMessageProjection` within its `ClassSizeRatchetTest` ceiling (819 lin
 #### Page 1 (`cursor == null`)
 
 - Validates session existence (`requireSession`) and `limit` (`1..100`).
-- Reads `ma_event_stream` (`covered_sequence`, `projection_version`, `last_sequence`, `replay_floor_sequence`) together with the active `turn_id` (`ma_turn.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')`) and an H2-safe `ma_public_event` snapshot fence inside the `REPEATABLE_READ` transaction.
+- Reads `ma_event_stream` (`covered_sequence`, `projection_version`, `last_sequence`, `replay_floor_sequence`) together with the active `turn_id` (the newest `ma_turn.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')` among the Session's 20 most recent Turns, the same window `findActiveTurnId` searches; `idx_ma_turn_session_created` has no status column, so an unbounded search would scan an idle Session's whole Turn history) and an H2-safe `ma_public_event` snapshot fence inside the `REPEATABLE_READ` transaction.
 - If `covered < replay_floor_sequence`, throws retryable `503 message_projection_pending`.
 - Does **not** reject `covered < last_sequence`.
 - When `covered < last_sequence`, performs one bounded lightweight scan of `(covered, last]` (`SELECT event_type, turn_id FROM ma_public_event ... LIMIT 257`, no `data_json` reads) using `uk_ma_public_event_business_key` to populate `UnprojectedTail`. When `covered == last`, skips the query and returns `UnprojectedTail.EMPTY`.
@@ -69,7 +69,7 @@ Keep `AgentMessageProjection` within its `ClassSizeRatchetTest` ceiling (819 lin
 - **Fast path**: If every selected item satisfies `item.lastSequence() <= through`, returns the rows directly with zero extra queries. Because `projection_version` is unchanged and every mutation to `ma_message` advances `last_sequence`, no item with `last_sequence <= through` could have been altered after `through`.
 - **Bounded drifted-item reconstruction** (only when one or more rows on Page $k$ satisfy `item.lastSequence() > through`):
   - Bounds the drift span to `covered - through <= 1024` and fetches `(through, covered]` from `ma_public_event` via `uk_ma_public_event_business_key` (`LIMIT 1025`). Verifies contiguous sequence numbers `through + 1 .. covered` (no permanent gap and no `stream.reconciled`); otherwise fails closed with `409 message_projection_changed`.
-  - **Assistant `message` items** (`type = "message"`, `role = "assistant"`): walks matching `item.output_text.delta`, `item.reasoning.delta`, and turn-terminal events in `(through, covered]` in reverse order, verifying `part.text().endsWith(deltaText)` before stripping each delta, removing parts created after `through` once emptied (`part.firstSequence == event.sequence`), restoring `status = "in_progress"` if settled after `through`, and clamping `lastSequence` to `<= through`. Works identically for inline `parts_json` and `>64 KiB` `ma_resource` bodies, part switches (`reasoning` → `output_text`), and `text → tool_call → text`.
+  - **Assistant `message` items** (`type = "message"`, `role = "assistant"`): walks matching `item.output_text.delta`, `item.reasoning.delta`, and turn-terminal events in `(through, covered]` in reverse order, verifying `part.text().endsWith(deltaText)` before stripping each delta, removing parts created after `through` once emptied (`part.firstSequence == event.sequence`), restoring `status = "in_progress"` if settled after `through`, and clamping `lastSequence` to `<= through`. `revision` and `updatedAt` keep their live values; ACP frames read neither. Works identically for inline `parts_json` and `>64 KiB` `ma_resource` bodies, part switches (`reasoning` → `output_text`), and `text → tool_call → text`.
   - **Non-assistant drifted items** (`tool_call`, user `message`): if `item.firstSequence() > replay_floor_sequence`, reads turn events in `[item.firstSequence(), through]` via `idx_ma_event_turn` (`LIMIT 1025`) and replays matching events in memory using the exact same projection rules as `AgentMessageProjection` (`materializeTool` / `materializeInput` / `settleTurnItems`).
   - **Fail-closed bound**: Any invariant failure (gap, `stream.reconciled`, suffix mismatch, event cap exceeded, unexpected event type, or non-assistant item with `firstSequence <= replay_floor_sequence`) throws `409 message_projection_changed`.
 
@@ -89,7 +89,7 @@ Update `deliverSessionLoad` and `loadItemsPage` to use `sessions.listPublicItems
   - Composable iff `activeTurnId != null`, `!unprojectedTail.truncated()`, `unprojectedTail.eventTypes()` contains none of `{"turn.accepted", "item.input.added", "user_shell.completed", "stream.reconciled"}`, and every entry in `unprojectedTail.turnIds()` equals `activeTurnId` (turn-less `item.*`/`turn.*` events record an empty sentinel `""` so they never match).
   - For active continuing deltas (the 2s pacing window), composability holds on attempt #1 → **0 retries, 0 sleeps**.
   - When a non-streamable or multi-turn event is unprojected (all of which reset `projection_due_at = 0` and immediately wake `MaterializePassTrigger`), `loadItemsPage` falls back to its existing bounded `50ms` retry loop (`3s` deadline) and fails closed with `503 message_projection_pending` if projection remains stuck.
-- Capture `activeTurnId` from Page 1's snapshot (falling back to `findActiveTurnId` only if Page 1 did not observe one and no unprojected suffix existed, preserving existing mock behavior where needed, while guaranteeing an active Turn seen at Page 1 is still adopted even if it settles before `bindSession`).
+- Capture `activeTurnId` from Page 1's snapshot (falling back to `findActiveTurnId` only if Page 1 did not observe one and no unprojected suffix existed, preserving existing mock behavior where needed, while guaranteeing an active Turn seen at Page 1 is still adopted even if it settles before `bindSession`). If that Turn settles and a newer Turn starts before `bindSession`, the binding still follows the Page 1 Turn: switching would drop the Page 1 Turn's post-cut events, which the handoff leaves to the stream, and a binding never follows a later Turn it did not prompt or adopt, so the newer Turn appears on the next load either way.
 
 ## Design Decisions & Rationale
 
@@ -102,7 +102,8 @@ Update `deliverSessionLoad` and `loadItemsPage` to use `sessions.listPublicItems
 
 - **H2 vs MySQL `REPEATABLE_READ`**: MySQL InnoDB snapshots all tables on the first `SELECT`; H2 snapshots each table at first access. The handoff progress query includes `ma_turn` and an always-false `ma_public_event` predicate (mirroring `MessagePageCandidates`'s `ma_resource` fence) so H2 opens consistent snapshots across tables. Real MySQL 8.4 integration tests verify actual InnoDB behavior and query plans.
 - **Bounded rewind limit (`1024` events)**: If >1024 events materialize between two consecutive pages of one load, Page $k$ fails closed with `409 message_projection_changed` instead of performing unbounded work.
-- **Class-size ratchet**: `AgentMessageProjection` stays at or below 819 lines; new handoff logic lives in `MessageHandoffReader` / `MessageHandoffRewind`.
+- **A `409` after Page 1 does not restart the load cleanly**: once ACP `session/load` has sent frames, any error ends the control stream (the existing mid-load failure path). On reconnect, `session/load` runs again from a new Page 1 cut and skips the frame offsets already delivered, so the items in those frames keep their older state. Any mid-load interruption already behaves this way; the handoff keeps its own `409` rare (a gap, a reconciliation, or more than 1024 events between two pages of one load) rather than making the resume exact.
+- **Class-size ratchet**: `AgentMessageProjection` shares page selection and row fetch with the handoff reader through `MessagePageCandidates`, lowering its ceiling from 819 to 797 lines; new handoff logic lives in `MessageHandoffReader` / `MessageHandoffRewind`.
 
 ## Validation Plan & Acceptance Criteria
 
@@ -112,10 +113,12 @@ Update `deliverSessionLoad` and `loadItemsPage` to use `sessions.listPublicItems
   - Delta commits and materializes between Page 1 and Page 2, mutating the active assistant message in place (inline and `>64 KiB` `ma_resource`, reasoning→output_text switch, `text → tool_call → text`, Turn settlement between pages) → chronological history + event suffix through terminal with zero gaps or duplicates.
   - Active `tool_call` receives `item.tool_result.updated` between Page 1 and Page 2 → reconstructed to `<= through` and completed via event suffix without gaps or duplicates.
   - Active Turn completes between Page 1 and ACP `bindSession` → still adopted at `throughSequence` so remaining deltas and `adoptedTurnSettled` are delivered.
+  - Rewind equivalence: after an assistant message (new parts, settle), a tool call (result with a skipped stale `projection_revision`), a settle-only tool call, and a redelivered user input all drift between pages, re-reading the same pages with the same cursor returns exactly the rows read at the cut.
 - **Guardrail & regression tests**:
   - `covered < replay_floor_sequence` → `503 message_projection_pending`.
   - Replay floor advances past `through` between pages → `409 message_projection_changed`.
   - Projection rebuild (`projection_version` increment) between pages → `409 message_projection_changed`.
+  - A gap, a `stream.reconciled`, or more than 1024 events inside the drift → `409 message_projection_changed`; an unprojected tail longer than 256 events is flagged `truncated`.
   - Cross-mode cursor reuse (`version = 1` vs `version = 2`) → `400 invalid_message_cursor`.
   - Forward export (`listPublicItems` / `exportPage`) still returns `503 message_projection_pending` when `covered < last`.
   - ACP blocks briefly (and bounds failure at `503`) when unprojected tail has `turn.accepted`, `item.input.added`, `user_shell.completed`, `stream.reconciled`, multiple turns, or an already-settled turn.
@@ -124,14 +127,14 @@ Update `deliverSessionLoad` and `loadItemsPage` to use `sessions.listPublicItems
 ### Local Verification Summary
 
 - **Focused H2 unit, ACP, architecture & ratchet suites (all passed)**:
-  - `ManagedMessageHandoffTest` (7/7)
+  - `ManagedMessageHandoffTest` (10/10)
   - `ManagedAcpSessionLoadHandoffTest` (4/4)
-  - `ManagedHandoffBenchmarkTest` (1/1, default compact mode `1.995s`; full 2s-pacing mode passed)
+  - `ManagedHandoffBenchmarkTest` (1/1, default compact mode; full 2s-pacing mode passed)
   - `ManagedAgentAcpIntegrationTest` (50/50), `ManagedAgentAcpMultiNodeTest` (3/3)
   - `ManagedMessagePagingTest` (10/10), `ManagedSnapshotNumericPagingTest` (7/7), `DeltaMaterializationPacingTest` (5/5)
   - `ClassSizeRatchetTest` (1/1), `ModuleArchitectureTest` (1/1)
 - **Real MySQL 8.4.13 Failsafe integration suites (all passed)**:
-  - `ManagedMessageHandoffMySqlIT` (8/8, including `EXPLAIN` confirming `uk_ma_public_event_business_key` without filesort on a 200-event multi-type session)
+  - `ManagedMessageHandoffMySqlIT` (12/12, the review-round additions on MySQL 8.4.4, including `EXPLAIN` confirming `uk_ma_public_event_business_key` without filesort on a 200-event multi-type session and the active-Turn lookup walking `idx_ma_turn_session_created` without filesort)
   - `DeltaMaterializationPacingMySqlIT` (6/6)
   - `ManagedAgentPackagingIT` (3/3)
 - **Static analysis**:

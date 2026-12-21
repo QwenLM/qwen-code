@@ -18,7 +18,10 @@ import java.util.Map;
 /**
  * Reconstructs live-mutated {@code ma_message} rows back to a handoff page's
  * fixed {@code throughSequence} cut inside the page's read-only transaction,
- * failing closed when bounded reconstruction is impossible.
+ * failing closed when bounded reconstruction is impossible. A rewound assistant
+ * message restores its parts, text, and status at the cut and clamps
+ * {@code lastSequence} to it, but keeps its live {@code revision} and
+ * {@code updatedAt}; callers that need those at the cut must not rely on it.
  */
 final class MessageHandoffRewind {
     static final int MAX_REWIND_EVENTS = 1024;

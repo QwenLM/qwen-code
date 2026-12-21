@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.MessageHandoffPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -398,6 +400,123 @@ class ManagedMessageHandoffTest {
         });
     }
 
+    @Test
+    void rewoundPagesEqualThePagesReadAtTheCut() {
+        String sessionId = "session-rewind-equivalence";
+        String turnId = "turn-mixed";
+        seedSessionWithHistoricalTurns(sessionId, 3);
+        long[] sourceId = {startRunningTurnWithFirstDelta(sessionId, turnId, "Think-1", "item.reasoning.delta")};
+        appendHarness(sessionId, turnId, List.of(
+                delta(++sourceId[0], "item.output_text.delta", "Answer-1"),
+                toolEvent(++sourceId[0], "item.tool_call.updated", "call-1", "in_progress",
+                        Map.of("name", "run_shell_command", "title", "Run tests")),
+                toolEvent(++sourceId[0], "item.tool_result.updated", "call-1", "in_progress",
+                        Map.of("result", Map.of("projection_revision", 1, "preview", Map.of("text", "partial")))),
+                // Same projection_revision: the projection skips it, so the rewind must too.
+                toolEvent(++sourceId[0], "item.tool_result.updated", "call-1", "in_progress",
+                        Map.of("result", Map.of("projection_revision", 1, "preview", Map.of("text", "stale")))),
+                toolEvent(++sourceId[0], "item.tool_call.updated", "call-2", "in_progress",
+                        Map.of("name", "read_file")),
+                inputAdded(++sourceId[0], "umsg_steer", "Steer-1")));
+        materializeAll(sessionId);
+
+        int drifted = assertRewindMatchesCut(sessionId, () -> {
+            appendHarness(sessionId, turnId, List.of(
+                    delta(++sourceId[0], "item.output_text.delta", " Answer-2"),
+                    toolEvent(++sourceId[0], "item.tool_result.updated", "call-1", "completed",
+                            Map.of("result", Map.of("projection_revision", 2, "preview", Map.of("text", "done")))),
+                    inputAdded(++sourceId[0], "umsg_steer", "Steer-1 redelivered"),
+                    delta(++sourceId[0], "item.reasoning.delta", " Think-2"),
+                    terminal(++sourceId[0], "turn.completed", "COMPLETED")));
+            materializeAll(sessionId);
+        });
+        // The assistant message, both tool calls (call-2 only by the settle), and the user input.
+        assertThat(drifted).isEqualTo(4);
+    }
+
+    @Test
+    void flagsATruncatedTailAndFailsClosedPastTheRewindBound() {
+        String sessionId = "session-long-tail";
+        String turnId = "turn-long";
+        seedSessionWithHistoricalTurns(sessionId, 3);
+        long sourceId = startRunningTurnWithFirstDelta(sessionId, turnId, "Start");
+        List<HarnessEvent> deltas = new ArrayList<>();
+        for (int index = 0; index <= MessageHandoffRewind.MAX_REWIND_EVENTS; index++) {
+            deltas.add(delta(++sourceId, "item.output_text.delta", "."));
+        }
+        appendHarness(sessionId, turnId, deltas);
+
+        MessageHandoffPage page1 = readHandoff(sessionId, null, 2);
+        assertThat(page1.lastSequence() - page1.coveredSequence())
+                .isGreaterThan(MessageHandoffReader.MAX_HANDOFF_TAIL_EVENTS);
+        assertThat(page1.unprojectedTail().truncated()).isTrue();
+        assertThat(page1.unprojectedTail().eventTypes()).containsExactly("item.output_text.delta");
+        assertThat(page1.unprojectedTail().turnIds()).containsExactly(turnId);
+
+        materializeAll(sessionId);
+        assertProjectionChanged(() -> readFrom(sessionId, page1.nextCursor()));
+    }
+
+    @Test
+    void failsClosedWhenTheDriftCrossesAStreamReconciliation() {
+        String sessionId = "session-reconciled-drift";
+        String turnId = "turn-reconciled";
+        seedSessionWithHistoricalTurns(sessionId, 3);
+        long sourceId = startRunningTurnWithFirstDelta(sessionId, turnId, "Alpha");
+        MessageHandoffPage page1 = readHandoff(sessionId, null, 2);
+
+        appendHarness(sessionId, turnId, List.of(delta(++sourceId, "item.output_text.delta", " Beta")));
+        writeTx.executeWithoutResult(status -> store.appendPublicEventIfAbsent(TENANT, sessionId, turnId,
+                "stream.reconciled", Map.of(), false, "reconciled:" + sessionId));
+        materializeAll(sessionId);
+
+        assertProjectionChanged(() -> readFrom(sessionId, page1.nextCursor()));
+    }
+
+    /**
+     * Reads every page after Page 1 at the cut, lets {@code drift} commit and materialize
+     * events past it, then reads the same pages again with the same cursor: the rewound rows
+     * must match the rows read at the cut. Returns how many listed rows drifted.
+     */
+    private int assertRewindMatchesCut(String sessionId, Runnable drift) {
+        MessageHandoffPage page1 = readHandoff(sessionId, null, 2);
+        long through = page1.throughSequence();
+        List<ItemRecord> atCut = readFrom(sessionId, page1.nextCursor());
+        drift.run();
+        Integer drifted = jdbc.queryForObject("SELECT COUNT(*) FROM ma_message WHERE tenant_id = ?"
+                        + " AND session_id = ? AND first_sequence <= ? AND last_sequence > ?",
+                Integer.class, TENANT, sessionId, through, through);
+        List<ItemRecord> rewound = readFrom(sessionId, page1.nextCursor());
+        assertThat(rewound).allSatisfy(item -> assertThat(item.lastSequence()).isLessThanOrEqualTo(through));
+        assertThat(rewound.stream().map(ManagedMessageHandoffTest::visible).toList())
+                .isEqualTo(atCut.stream().map(ManagedMessageHandoffTest::visible).toList());
+        return drifted;
+    }
+
+    private static List<Object> visible(ItemRecord item) {
+        return Arrays.asList(item.itemId(), item.type(), item.role(), item.status(), item.attributes(),
+                item.firstSequence(), item.content().stream()
+                        .map(part -> Arrays.asList(part.partId(), part.type(), part.text()))
+                        .toList());
+    }
+
+    private List<ItemRecord> readFrom(String sessionId, String cursor) {
+        List<ItemRecord> items = new ArrayList<>();
+        while (cursor != null) {
+            MessageHandoffPage page = readHandoff(sessionId, cursor, 2);
+            items.addAll(page.items());
+            cursor = page.nextCursor();
+        }
+        return items;
+    }
+
+    private static void assertProjectionChanged(ThrowingCallable read) {
+        assertThatThrownBy(read).isInstanceOfSatisfying(ManagedAgentException.class, e -> {
+            assertThat(e.getStatus()).isEqualTo(409);
+            assertThat(e.getCode()).isEqualTo("message_projection_changed");
+        });
+    }
+
     private MessageHandoffPage readHandoff(String sessionId, String cursor, int limit) {
         return readTx.execute(status -> store.findMessageHandoffPage(TENANT, sessionId, cursor, limit));
     }
@@ -473,6 +592,12 @@ class ManagedMessageHandoffTest {
         data.putAll(extra);
         return new HarnessEvent(sourceId, "boot-1:" + EPOCH + ":" + sourceId + ":" + UUID.randomUUID(),
                 new ProjectedEvent(type, Map.copyOf(data), false, null, null, null));
+    }
+
+    private static HarnessEvent inputAdded(long sourceId, String itemId, String text) {
+        return new HarnessEvent(sourceId, "boot-1:" + EPOCH + ":" + sourceId + ":" + UUID.randomUUID(),
+                new ProjectedEvent("item.input.added", Map.of("itemId", itemId,
+                        "input", List.of(Map.of("type", "text", "text", text))), false, null, null, null));
     }
 
     private static HarnessEvent terminal(long sourceId, String type, String terminalStatus) {
