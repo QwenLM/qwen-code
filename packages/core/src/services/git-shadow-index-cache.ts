@@ -1,0 +1,486 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as crypto from 'node:crypto';
+import nodeFs, { constants as fsConstants } from 'node:fs';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { isNodeError } from '../utils/errors.js';
+
+const DEFAULT_MAX_ENTRIES = 16;
+const DEFAULT_MAX_INDEX_BYTES = 64 * 1024 * 1024;
+const CACHE_DIR_PREFIX = 'qwen-shadow-index-cache-';
+const LEASE_DIR_PREFIX = 'qwen-stash-index-';
+
+export interface SourceIndexFingerprint {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+}
+
+export type ShadowIndexLeaseResult =
+  | { kind: 'hit'; tempDir: string; tempIndexPath: string }
+  | { kind: 'locked'; lockPath: string }
+  | { kind: 'miss' };
+
+export interface GitShadowIndexCacheOptions {
+  /** Maximum cached checkouts kept on disk (LRU). Default: 16. */
+  maxEntries?: number;
+  /** Maximum index size eligible for caching/fingerprinting. Default: 64 MiB. */
+  maxIndexBytes?: number;
+  /** Base directory for temp dirs. Default: os.tmpdir(). */
+  baseDir?: string;
+}
+
+interface ShadowIndexEntry {
+  readonly fingerprint: SourceIndexFingerprint;
+  readonly cachedFilePath: string;
+  readonly seq: number;
+}
+
+function normalizeCacheKey(sourceIndexPath: string): string {
+  return path.resolve(sourceIndexPath);
+}
+
+function normalizeMaxEntries(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return DEFAULT_MAX_ENTRIES;
+  }
+  return Math.max(1, Math.floor(value));
+}
+
+function normalizeMaxIndexBytes(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value < 0) {
+    return DEFAULT_MAX_INDEX_BYTES;
+  }
+  return Math.floor(value);
+}
+
+async function isLockPresent(lockPath: string): Promise<boolean> {
+  try {
+    await fs.lstat(lockPath);
+    return true;
+  } catch (error) {
+    return !(isNodeError(error) && error.code === 'ENOENT');
+  }
+}
+
+async function removeFileQuietly(filePath: string): Promise<void> {
+  try {
+    await fs.rm(filePath, { force: true });
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+async function removeDirQuietly(dirPath: string): Promise<void> {
+  try {
+    await fs.rm(dirPath, { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+async function copyFilePreferClone(src: string, dest: string): Promise<void> {
+  try {
+    await fs.copyFile(
+      src,
+      dest,
+      fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE,
+    );
+  } catch (error) {
+    if (
+      isNodeError(error) &&
+      (error.code === 'EEXIST' || error.code === 'ENOENT')
+    ) {
+      throw error;
+    }
+    await fs.copyFile(src, dest, fsConstants.COPYFILE_EXCL);
+  }
+}
+
+export async function readIndexFingerprint(
+  indexPath: string,
+  maxBytes: number = DEFAULT_MAX_INDEX_BYTES,
+): Promise<SourceIndexFingerprint | null> {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) {
+    return null;
+  }
+  const maxBytesBigInt = BigInt(Math.floor(maxBytes));
+  try {
+    const stat = await fs.lstat(indexPath, { bigint: true });
+    if (!stat.isFile() || stat.size < 0n || stat.size > maxBytesBigInt) {
+      return null;
+    }
+    return {
+      dev: stat.dev,
+      ino: stat.ino,
+      size: stat.size,
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function fingerprintEquals(
+  a: SourceIndexFingerprint,
+  b: SourceIndexFingerprint,
+): boolean {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs
+  );
+}
+
+export class GitShadowIndexCache {
+  private readonly maxEntries: number;
+  private readonly maxIndexBytes: number;
+  private readonly baseDir: string;
+  private readonly entries = new Map<string, ShadowIndexEntry>();
+  private cacheDir: string | null = null;
+  private cacheDirPromise: Promise<string> | null = null;
+  private fileCounter = 0;
+  private generation = 0;
+  private exitCleanupRegistered = false;
+
+  private readonly onExitCleanup = (): void => {
+    this.exitCleanupRegistered = false;
+    const dir = this.cacheDir;
+    this.cacheDir = null;
+    this.cacheDirPromise = null;
+    this.entries.clear();
+    if (dir) {
+      try {
+        nodeFs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup on process exit.
+      }
+    }
+  };
+
+  constructor(options?: GitShadowIndexCacheOptions) {
+    this.maxEntries = normalizeMaxEntries(options?.maxEntries);
+    this.maxIndexBytes = normalizeMaxIndexBytes(options?.maxIndexBytes);
+    this.baseDir = options?.baseDir ?? os.tmpdir();
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  async lease(
+    sourceIndexPath: string,
+    sourceLockPath: string,
+    fingerprint: SourceIndexFingerprint,
+  ): Promise<ShadowIndexLeaseResult> {
+    const key = normalizeCacheKey(sourceIndexPath);
+    const entry = this.entries.get(key);
+    if (!entry) {
+      return { kind: 'miss' };
+    }
+
+    if (!fingerprintEquals(entry.fingerprint, fingerprint)) {
+      this.entries.delete(key);
+      await removeFileQuietly(entry.cachedFilePath);
+      return { kind: 'miss' };
+    }
+
+    if (await isLockPresent(sourceLockPath)) {
+      return { kind: 'locked', lockPath: sourceLockPath };
+    }
+
+    let tempDir: string;
+    try {
+      tempDir = await fs.mkdtemp(path.join(this.baseDir, LEASE_DIR_PREFIX));
+    } catch {
+      return { kind: 'miss' };
+    }
+
+    const tempIndexPath = path.join(tempDir, 'index');
+    try {
+      await copyFilePreferClone(entry.cachedFilePath, tempIndexPath);
+    } catch {
+      await removeDirQuietly(tempDir);
+      if (this.entries.get(key) === entry) {
+        this.entries.delete(key);
+        await removeFileQuietly(entry.cachedFilePath);
+      }
+      return { kind: 'miss' };
+    }
+
+    // Re-check lock and source fingerprint after copy to guard against TOCTOU
+    // races with a concurrent git writer updating the source index.
+    if (await isLockPresent(sourceLockPath)) {
+      await removeDirQuietly(tempDir);
+      return { kind: 'locked', lockPath: sourceLockPath };
+    }
+
+    const currentFingerprint = await readIndexFingerprint(
+      sourceIndexPath,
+      this.maxIndexBytes,
+    );
+    if (
+      !currentFingerprint ||
+      !fingerprintEquals(currentFingerprint, fingerprint)
+    ) {
+      await removeDirQuietly(tempDir);
+      if (this.entries.get(key) === entry) {
+        this.entries.delete(key);
+        await removeFileQuietly(entry.cachedFilePath);
+      }
+      return { kind: 'miss' };
+    }
+
+    if (this.entries.get(key) === entry) {
+      this.entries.delete(key);
+      this.entries.set(key, entry);
+    }
+
+    return { kind: 'hit', tempDir, tempIndexPath };
+  }
+
+  async store(
+    sourceIndexPath: string,
+    fingerprint: SourceIndexFingerprint,
+    refreshedTempIndexPath: string,
+    sourceLockPath?: string,
+  ): Promise<void> {
+    const startGen = this.generation;
+    const seq = ++this.fileCounter;
+    const lockPath = sourceLockPath ?? `${sourceIndexPath}.lock`;
+
+    if (await isLockPresent(lockPath)) {
+      return;
+    }
+
+    const currentFingerprint = await readIndexFingerprint(
+      sourceIndexPath,
+      this.maxIndexBytes,
+    );
+    if (
+      !currentFingerprint ||
+      !fingerprintEquals(currentFingerprint, fingerprint)
+    ) {
+      return;
+    }
+
+    let refreshedStat: nodeFs.BigIntStats;
+    try {
+      refreshedStat = await fs.lstat(refreshedTempIndexPath, { bigint: true });
+    } catch {
+      return;
+    }
+    if (
+      !refreshedStat.isFile() ||
+      refreshedStat.size < 0n ||
+      refreshedStat.size > BigInt(this.maxIndexBytes)
+    ) {
+      return;
+    }
+
+    if (this.generation !== startGen) {
+      return;
+    }
+
+    let cacheDir: string;
+    try {
+      cacheDir = await this.ensureCacheDir(startGen);
+    } catch {
+      return;
+    }
+
+    const key = normalizeCacheKey(sourceIndexPath);
+    const keyHash = crypto
+      .createHash('sha256')
+      .update(key)
+      .digest('hex')
+      .slice(0, 16);
+    const stagingPath = path.join(cacheDir, `${keyHash}-${seq}.tmp`);
+    const finalPath = path.join(cacheDir, `${keyHash}-${seq}.index`);
+    let committed = false;
+
+    try {
+      await copyFilePreferClone(refreshedTempIndexPath, stagingPath);
+
+      if (this.generation !== startGen || (await isLockPresent(lockPath))) {
+        await removeFileQuietly(stagingPath);
+        return;
+      }
+
+      const postCopyFingerprint = await readIndexFingerprint(
+        sourceIndexPath,
+        this.maxIndexBytes,
+      );
+      if (
+        !postCopyFingerprint ||
+        !fingerprintEquals(postCopyFingerprint, fingerprint)
+      ) {
+        await removeFileQuietly(stagingPath);
+        return;
+      }
+
+      // Unique destination filenames keep concurrent readers of a previous
+      // cached snapshot safe on all platforms (including Windows) until unlinked.
+      await fs.rename(stagingPath, finalPath);
+
+      if (this.generation !== startGen) {
+        await removeFileQuietly(finalPath);
+        return;
+      }
+
+      const previous = this.entries.get(key);
+      if (previous && previous.seq > seq) {
+        await removeFileQuietly(finalPath);
+        return;
+      }
+      if (previous) {
+        this.entries.delete(key);
+      }
+      this.entries.set(key, {
+        fingerprint: {
+          dev: fingerprint.dev,
+          ino: fingerprint.ino,
+          size: fingerprint.size,
+          mtimeNs: fingerprint.mtimeNs,
+          ctimeNs: fingerprint.ctimeNs,
+        },
+        cachedFilePath: finalPath,
+        seq,
+      });
+      committed = true;
+
+      const filesToRemove: string[] = [];
+      if (previous) {
+        filesToRemove.push(previous.cachedFilePath);
+      }
+      while (this.entries.size > this.maxEntries) {
+        const oldestKey = this.entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        const evicted = this.entries.get(oldestKey);
+        this.entries.delete(oldestKey);
+        if (evicted) {
+          filesToRemove.push(evicted.cachedFilePath);
+        }
+      }
+
+      for (const filePath of filesToRemove) {
+        await removeFileQuietly(filePath);
+      }
+    } catch (error) {
+      if (!committed) {
+        await removeFileQuietly(stagingPath);
+        await removeFileQuietly(finalPath);
+        if (isNodeError(error) && error.code === 'ENOENT') {
+          await this.resetCacheDirIfMissing(cacheDir);
+        }
+      }
+    }
+  }
+
+  async invalidate(sourceIndexPath: string): Promise<void> {
+    const key = normalizeCacheKey(sourceIndexPath);
+    const existing = this.entries.get(key);
+    if (!existing) {
+      return;
+    }
+    this.entries.delete(key);
+    await removeFileQuietly(existing.cachedFilePath);
+  }
+
+  async clear(): Promise<void> {
+    this.generation += 1;
+    const existingDir = this.cacheDir;
+    const pendingDirPromise = this.cacheDirPromise;
+    this.cacheDir = null;
+    this.cacheDirPromise = null;
+    this.entries.clear();
+
+    if (this === defaultGitShadowIndexCache) {
+      this.exitCleanupRegistered = false;
+      process.removeListener('exit', this.onExitCleanup);
+    }
+
+    if (pendingDirPromise) {
+      try {
+        const createdDir = await pendingDirPromise;
+        await removeDirQuietly(createdDir);
+      } catch {
+        // Pending creation already failed or cleaned up its directory.
+      }
+    }
+
+    if (existingDir) {
+      await removeDirQuietly(existingDir);
+    }
+  }
+
+  private ensureCacheDir(expectedGen: number): Promise<string> {
+    if (this.generation !== expectedGen) {
+      return Promise.reject(new Error('Shadow index cache cleared'));
+    }
+    if (this.cacheDir !== null) {
+      return Promise.resolve(this.cacheDir);
+    }
+    if (this.cacheDirPromise === null) {
+      const creationGen = expectedGen;
+      const promise = fs
+        .mkdtemp(path.join(this.baseDir, CACHE_DIR_PREFIX))
+        .then(async (dir) => {
+          if (this.generation !== creationGen) {
+            await removeDirQuietly(dir);
+            throw new Error('Shadow index cache cleared');
+          }
+          this.cacheDir = dir;
+          if (this.cacheDirPromise === promise) {
+            this.cacheDirPromise = null;
+          }
+          if (
+            this === defaultGitShadowIndexCache &&
+            !this.exitCleanupRegistered
+          ) {
+            this.exitCleanupRegistered = true;
+            process.once('exit', this.onExitCleanup);
+          }
+          return dir;
+        })
+        .catch((error) => {
+          if (this.cacheDirPromise === promise) {
+            this.cacheDirPromise = null;
+          }
+          throw error;
+        });
+      this.cacheDirPromise = promise;
+    }
+    return this.cacheDirPromise;
+  }
+
+  private async resetCacheDirIfMissing(expectedDir: string): Promise<void> {
+    if (this.cacheDir !== expectedDir) {
+      return;
+    }
+    try {
+      await fs.lstat(expectedDir);
+    } catch (error) {
+      if (
+        isNodeError(error) &&
+        error.code === 'ENOENT' &&
+        this.cacheDir === expectedDir
+      ) {
+        this.cacheDir = null;
+      }
+    }
+  }
+}
+
+export const defaultGitShadowIndexCache = new GitShadowIndexCache();
