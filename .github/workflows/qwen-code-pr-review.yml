@@ -1607,8 +1607,12 @@ jobs:
           # On disposable container runners (uid=1000 with passwordless sudo),
           # elevate this trusted step shell to root so the loopback model proxy
           # stays root-owned and runuser drops to unprivileged review-agent.
+          # Linux sudo strips TMPDIR even under --preserve-env, so pass it
+          # explicitly alongside PATH.
           if [ "${UNTRUSTED_PR:-false}" = 'true' ] && [ "$(id -u)" -ne 0 ] && [ -f "$0" ]; then
-            exec /usr/bin/sudo -n --preserve-env env "PATH=$PATH" /bin/bash --noprofile --norc -e -o pipefail "$0" "$@"
+            reexec_env=("PATH=$PATH")
+            [ -n "${TMPDIR:-}" ] && reexec_env+=("TMPDIR=$TMPDIR")
+            exec /usr/bin/sudo -n --preserve-env env "${reexec_env[@]}" /bin/bash --noprofile --norc -e -o pipefail "$0" "$@"
           fi
           set -euo pipefail
           fail() {
