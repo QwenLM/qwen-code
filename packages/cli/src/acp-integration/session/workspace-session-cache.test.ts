@@ -266,5 +266,23 @@ describe('AcpWorkspaceSessionCache', () => {
     const envStamp2 = cache.computeOwnWorkspaceEnvStamp(workspaceA, settings)!;
     expect(envStamp2).not.toBe(envStamp1);
     expect(cache.isOwnWorkspaceEnvApplied(workspaceA, envStamp2)).toBe(false);
+
+    // reloadEnvironment owns one process-wide snapshot: applying a nested
+    // directory's env replaces the root directory's applied stamp, so returning
+    // to the root directory triggers a reload instead of reusing stale env.
+    const nestedDir = path.join(workspaceA, 'packages', 'app');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(path.join(nestedDir, '.env'), 'FOO=sub\n');
+    const nestedStamp = cache.computeOwnWorkspaceEnvStamp(nestedDir, settings)!;
+    expect(nestedStamp).toBeDefined();
+    expect(nestedStamp).not.toBe(envStamp2);
+    cache.markOwnWorkspaceEnvApplied(workspaceA, envStamp2);
+    expect(cache.isOwnWorkspaceEnvApplied(workspaceA, envStamp2)).toBe(true);
+    cache.markOwnWorkspaceEnvApplied(nestedDir, nestedStamp);
+    expect(cache.isOwnWorkspaceEnvApplied(nestedDir, nestedStamp)).toBe(true);
+    expect(cache.isOwnWorkspaceEnvApplied(workspaceA, envStamp2)).toBe(false);
+    cache.markOwnWorkspaceEnvApplied(workspaceA, envStamp2);
+    expect(cache.isOwnWorkspaceEnvApplied(workspaceA, envStamp2)).toBe(true);
+    expect(cache.isOwnWorkspaceEnvApplied(nestedDir, nestedStamp)).toBe(false);
   });
 });

@@ -393,4 +393,69 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
       await agentPromise;
     }
   });
+
+  it('reloads env when returning to the root directory after a nested own-workspace directory applied its own env', async () => {
+    const { settings } = createRealDiskSettings(tempRoot, { workspaceDir });
+    fs.writeFileSync(
+      path.join(workspaceDir, '.env'),
+      'AB_ENV_KEY=root-value\n',
+    );
+    const nestedDir = path.join(workspaceDir, 'work', 'sub');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(path.join(nestedDir, '.env'), 'AB_ENV_KEY=sub-value\n');
+    vi.mocked(loadSettings).mockReturnValue(settings);
+
+    const sRoot1 = makeSessionConfig('sess-root-1', workspaceDir);
+    const sNested = makeSessionConfig('sess-nested', nestedDir);
+    const sRoot2 = makeSessionConfig('sess-root-2', workspaceDir);
+    vi.mocked(loadCliConfig)
+      .mockResolvedValueOnce(sRoot1.config)
+      .mockResolvedValueOnce(sNested.config)
+      .mockResolvedValueOnce(sRoot2.config);
+
+    vi.mocked(Session).mockImplementation(
+      (_id, cfg) =>
+        ({
+          getId: vi.fn().mockReturnValue(cfg.getSessionId()),
+          getConfig: vi.fn().mockReturnValue(cfg),
+          isIdle: vi.fn().mockReturnValue(true),
+          getDefaultReasoningConfig: vi.fn(),
+          shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
+          sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
+          replayHistory: vi.fn().mockResolvedValue(undefined),
+          installMods: vi.fn(),
+          startCronScheduler: vi.fn(),
+          dispose: vi.fn(),
+          reloadWorkspaceModelPreferences: vi.fn(),
+          takeQueuedPeerDeliveries: () => [],
+        }) as unknown as InstanceType<typeof Session>,
+    );
+
+    const { agent, agentPromise } = await spawnAgent();
+    try {
+      await agent.loadSession({
+        sessionId: 'sess-root-1',
+        cwd: workspaceDir,
+        mcpServers: [],
+      });
+      expect(reloadEnvironment).toHaveBeenCalledTimes(1);
+
+      await agent.loadSession({
+        sessionId: 'sess-nested',
+        cwd: nestedDir,
+        mcpServers: [],
+      });
+      expect(reloadEnvironment).toHaveBeenCalledTimes(2);
+
+      await agent.loadSession({
+        sessionId: 'sess-root-2',
+        cwd: workspaceDir,
+        mcpServers: [],
+      });
+      expect(reloadEnvironment).toHaveBeenCalledTimes(3);
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
 });

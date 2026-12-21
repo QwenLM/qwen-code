@@ -37,7 +37,6 @@ const debugLogger = createDebugLogger('ACP_AGENT');
 
 const MAX_EXTENSION_CACHE_ENTRIES = 32;
 const MAX_AUTO_MEMORY_CACHE_ENTRIES = 64;
-const MAX_ENV_STAMP_ENTRIES = 32;
 
 export interface SessionSettingsReloadRevisions {
   readonly providerReloadRevision: number;
@@ -136,7 +135,7 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     string,
     WorkspaceAutoMemoryIndexSnapshot
   >();
-  private readonly appliedOwnWorkspaceEnvStamps = new Map<string, string>();
+  private appliedOwnWorkspaceEnv: { key: string; stamp: string } | undefined;
   private readonly activeWatcherLeases = new Set<SharedSkillWatcherLease>();
   private readonly watcherAcquirer: SkillWatcherAcquirer;
 
@@ -288,24 +287,19 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
 
   isOwnWorkspaceEnvApplied(workspaceDir: string, stamp: string): boolean {
     const key = canonicalWorkspacePath(workspaceDir);
-    const current = this.appliedOwnWorkspaceEnvStamps.get(key);
-    if (current !== stamp) return false;
-    setBoundedLru(
-      this.appliedOwnWorkspaceEnvStamps,
-      key,
-      current,
-      MAX_ENV_STAMP_ENTRIES,
+    return (
+      this.appliedOwnWorkspaceEnv?.key === key &&
+      this.appliedOwnWorkspaceEnv.stamp === stamp
     );
-    return true;
   }
 
   markOwnWorkspaceEnvApplied(workspaceDir: string, stamp: string): void {
-    setBoundedLru(
-      this.appliedOwnWorkspaceEnvStamps,
-      canonicalWorkspacePath(workspaceDir),
+    // reloadEnvironment owns one process-wide applied-env snapshot, so applying
+    // a workspace's env replaces every previously applied stamp.
+    this.appliedOwnWorkspaceEnv = {
+      key: canonicalWorkspacePath(workspaceDir),
       stamp,
-      MAX_ENV_STAMP_ENTRIES,
-    );
+    };
   }
 
   invalidateExtensions(): void {
@@ -317,7 +311,7 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
   }
 
   invalidateOwnWorkspaceEnv(): void {
-    this.appliedOwnWorkspaceEnvStamps.clear();
+    this.appliedOwnWorkspaceEnv = undefined;
   }
 
   invalidateAll(): void {
