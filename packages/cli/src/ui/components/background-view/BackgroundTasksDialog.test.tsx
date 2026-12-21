@@ -1356,6 +1356,14 @@ describe('BackgroundTasksDialog', () => {
       expect(f).toContain('tail -f app.log');
     });
 
+    it('titles an MCP event subscription by its source', () => {
+      const f = openMonitorDetail({
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      } as Partial<DialogEntry>);
+      expect(f).toContain('MCP events › watch app logs');
+      expect(f).not.toContain('Monitor ›');
+    });
+
     it('renders pid when defined, omits when undefined', () => {
       expect(
         openMonitorDetail({ pid: 4242 } as Partial<DialogEntry>),

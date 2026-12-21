@@ -36,9 +36,10 @@ import {
   type ServeOptions,
 } from '../types.js';
 import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
-import type {
-  WorkspaceRegistry,
-  WorkspaceRuntime,
+import {
+  canSearchSessionReferences,
+  type WorkspaceRegistry,
+  type WorkspaceRuntime,
 } from '../workspace-registry.js';
 
 interface RegisterCapabilitiesRoutesDeps {
@@ -141,6 +142,7 @@ export function registerCapabilitiesRoutes(
         ssh: entry.current?.runtime.routeFileSystemFactory.sshWorkspace,
         trusted,
         workspaceGeneration: activeRuntime?.generationGuard?.id,
+        crossWorkspaceSessionReferences: canSearchSessionReferences(entry),
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
             agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
@@ -192,6 +194,7 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.primary,
         snapshot.trusted,
         snapshot.workspaceGeneration ?? null,
+        snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
         runtimeRemoval ? snapshot.entry.removable : null,
@@ -276,6 +279,9 @@ export function registerCapabilitiesRoutes(
           trusted: snapshot.trusted,
           ...(snapshot.workspaceGeneration
             ? { workspaceGeneration: snapshot.workspaceGeneration }
+            : {}),
+          ...(snapshot.crossWorkspaceSessionReferences
+            ? { crossWorkspaceSessionReferences: true }
             : {}),
           ...(snapshot.agentCollaborationEnabled !== undefined
             ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }
