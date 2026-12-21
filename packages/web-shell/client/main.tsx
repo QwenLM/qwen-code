@@ -37,6 +37,10 @@ import {
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WorkspaceSessionProvider } from './components/WorkspaceSessionProvider';
 import {
+  ImageProxyContext,
+  type ImageProxyConfig,
+} from './components/messages/image-proxy-auth';
+import {
   getDaemonBaseUrl,
   getDaemonToken,
   hasReloadSurvivableDaemonToken,
@@ -219,16 +223,29 @@ function FocusedDaemonWorkspaceProvider({
   useFanoutUrlSync();
   const { activeOrigin, activeToken } = useDaemonTarget();
   const bootOrigin = DAEMON_BASE_URL || window.location.origin;
+  const pageOrigin = window.location.origin;
+  const pageOriginToken =
+    getDaemonToken(pageOrigin) ??
+    (bootOrigin === pageOrigin ? bootToken : undefined);
+  const pageImageProxy = useMemo<ImageProxyConfig>(
+    () => ({
+      baseUrl: pageOrigin,
+      token: pageOriginToken,
+    }),
+    [pageOrigin, pageOriginToken],
+  );
   return (
-    <DaemonWorkspaceProvider
-      key={activeOrigin}
-      baseUrl={activeOrigin}
-      token={
-        activeToken ?? (activeOrigin === bootOrigin ? bootToken : undefined)
-      }
-    >
-      {children}
-    </DaemonWorkspaceProvider>
+    <ImageProxyContext.Provider value={pageImageProxy}>
+      <DaemonWorkspaceProvider
+        key={activeOrigin}
+        baseUrl={activeOrigin}
+        token={
+          activeToken ?? (activeOrigin === bootOrigin ? bootToken : undefined)
+        }
+      >
+        {children}
+      </DaemonWorkspaceProvider>
+    </ImageProxyContext.Provider>
   );
 }
 
