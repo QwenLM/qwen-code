@@ -49,8 +49,6 @@ const DEFAULT_FILE_FILTERING = Object.freeze({
   respectGitIgnore: true,
   respectQwenIgnore: true,
   customIgnoreFiles: [...DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES],
-  enableRecursiveFileSearch: true,
-  enableFuzzySearch: true,
 });
 
 const DEFAULT_SHELL_EXECUTION_CONFIG = Object.freeze({
@@ -257,7 +255,10 @@ export class ManagedWorkerToolConfig {
   }
 
   getFileFilteringOptions() {
-    return DEFAULT_FILE_FILTERING;
+    return {
+      ...DEFAULT_FILE_FILTERING,
+      customIgnoreFiles: [...DEFAULT_FILE_FILTERING.customIgnoreFiles],
+    };
   }
 
   getFileReadCacheDisabled(): boolean {

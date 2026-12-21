@@ -30,9 +30,10 @@ export interface LazyRuntimeController<T extends ManagedLazyRuntime> {
 }
 
 /**
- * Shared load, seal-replay, pending-hold, and close state for the lazy MCP and
- * Hook runtime proxies. Keeps drain observation and close-during-load races in
- * one place while subsystem-specific state is replayed once constructed.
+ * Shared load, seal-replay, pending-hold, and close state for the lazy MCP,
+ * Hook, and Provider runtime proxies. Keeps drain observation and
+ * close-during-load races in one place while subsystem-specific state is
+ * replayed once constructed.
  */
 export function createLazyRuntimeController<
   T extends ManagedLazyRuntime,
