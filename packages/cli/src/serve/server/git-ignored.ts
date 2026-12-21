@@ -456,10 +456,10 @@ async function statPathsBounded(
   }
 }
 
-function collectRepoStatInputs(
+async function computeRepoFingerprint(
   dirs: GitRepoDirs,
   effectiveHome: string | undefined,
-): { baseStatTargets: Set<string>; rootConfigs: string[] } {
+): Promise<string | null> {
   const baseStatTargets = new Set<string>([
     path.join(dirs.gitDir, 'index'),
     // includeIf "onbranch:..." flips with HEAD even on HEAD-only updates such
@@ -490,35 +490,6 @@ function collectRepoStatInputs(
   rootConfigs.push(
     path.join(dirs.commonDir, 'config'),
     path.join(dirs.gitDir, 'config.worktree'),
-  );
-  return { baseStatTargets, rootConfigs };
-}
-
-async function computeFallbackRepoStatSig(
-  dirs: GitRepoDirs,
-  effectiveHome: string | undefined,
-): Promise<string | null> {
-  const { baseStatTargets, rootConfigs } = collectRepoStatInputs(
-    dirs,
-    effectiveHome,
-  );
-  const targets = new Set<string>(baseStatTargets);
-  for (const cfg of rootConfigs) {
-    targets.add(path.resolve(cfg));
-  }
-  const sorted = [...targets].sort();
-  const sigs = await statPathsBounded(sorted, true);
-  if (!sigs) return null;
-  return sorted.map((t) => `${t}=${sigs.get(t)}`).join('\n');
-}
-
-async function computeRepoFingerprint(
-  dirs: GitRepoDirs,
-  effectiveHome: string | undefined,
-): Promise<string | null> {
-  const { baseStatTargets, rootConfigs } = collectRepoStatInputs(
-    dirs,
-    effectiveHome,
   );
 
   // Fast path: reuse the previously parsed config/include/excludesFile graph
@@ -918,29 +889,11 @@ export async function getGitIgnoredPaths(
   ]);
   if (requestSignal.aborted) return [];
   if (!repoFingerprint || !perPathSig) {
-    if (perPathSig) {
-      const fallbackRepoSig =
-        repoFingerprint ??
-        (await computeFallbackRepoStatSig(dirs, effectiveHome));
-      if (requestSignal.aborted) return [];
-      if (fallbackRepoSig) {
-        const sortedPaths = [...uniquePaths].sort();
-        const ceiling =
-          readEnvEntry(env, 'GIT_CEILING_DIRECTORIES').value ?? '';
-        const probeKey = `uncached\0${cwd}\0${envKey}\0${ceiling}\0${fallbackRepoSig}\0${sortedPaths
-          .map((p) => `${p}\0${perPathSig.get(p)!}`)
-          .join('\0')}`;
-        const { ignored } = await runCoalescedGitIgnoreProbe(
-          probeKey,
-          cwd,
-          env,
-          sortedPaths,
-          requestSignal,
-        );
-        const ignoredSet = new Set(ignored);
-        return uniquePaths.filter((p) => ignoredSet.has(p));
-      }
-    }
+    // No fingerprint means the config parser bailed out (oversize config,
+    // include count/depth limits), so the rule sources it never reached —
+    // external core.excludesFile, included configs — cannot be keyed. Probe
+    // per call instead of coalescing: a concurrent caller must never inherit a
+    // verdict read before such a file changed.
     const query = createLocalGitIgnoreQuery(cwd, env, requestSignal);
     return collectGitIgnoredPaths(uniquePaths, query, requestSignal);
   }
