@@ -1416,7 +1416,8 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       // (before the first tool call fails with an opaque "tool not found")
       // with how to fix each. Presence check only — installing servers
       // stays a user action. Shared with the user-invoked paths (#17323 F3).
-      activationWarning += buildMcpDependencyWarning(this.config, skill);
+      const mcpWarning = buildMcpDependencyWarning(this.config, skill);
+      const warnings = activationWarning + mcpWarning;
 
       // Prevent re-invoking an already-loaded skill from appending
       // duplicate instructions to context. The first invocation
@@ -1430,7 +1431,9 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           void this.recordAutoSkillUsageBestEffort(skill);
         const msg = `Skill "${this.skillName}" is already loaded in context.${activationWarning}`;
         return {
-          llmContent: msg,
+          // The dependency warning stays model-facing here, as on the first
+          // activation.
+          llmContent: mcpWarning ? `${msg}\n${mcpWarning.trim()}` : msg,
           returnDisplay: msg,
         };
       }
@@ -1453,9 +1456,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       return {
         llmContent: [
           {
-            text: activationWarning
-              ? `${llmContent}\n${activationWarning.trim()}`
-              : llmContent,
+            text: warnings ? `${llmContent}\n${warnings.trim()}` : llmContent,
           },
         ],
         returnDisplay: skill.description,

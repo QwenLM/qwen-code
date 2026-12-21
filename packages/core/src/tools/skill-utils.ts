@@ -6,7 +6,10 @@
 
 import type { PermissionManager } from '../permissions/permission-manager.js';
 import type { Config } from '../config/config.js';
-import type { McpServerUnavailableReason } from '../config/mcp-server-config.js';
+import {
+  MCP_SERVER_COMMAND_NAME,
+  type McpServerUnavailableReason,
+} from '../config/mcp-server-config.js';
 import type { SkillManager } from '../skills/skill-manager.js';
 import {
   skillRestrictionNames,
@@ -131,6 +134,11 @@ const UNAVAILABLE_GUIDANCE: Record<McpServerUnavailableReason, string> = {
  * A name the session's map keeps that `isMcpServerDisabled()` reports is
  * one the user switched off in its extension's settings: discovery skips
  * it and no admission gate names it (#17323 R19-1).
+ * Two more facts of discovery are applied here as they are there. The
+ * server `mcp.serverCommand` starts is connected under a fixed name that
+ * neither Config list carries. And no server at all is connected in a
+ * workspace that is not trusted, so a configured name is reported as not
+ * connected there, ahead of any admission reason (#17323).
  */
 export function buildMcpDependencyWarning(
   config: Config,
@@ -139,12 +147,22 @@ export function buildMcpDependencyWarning(
   if (!skill.mcpServers || skill.mcpServers.length === 0) return '';
   const usable = new Set(Object.keys(config.getMcpServers?.() ?? {}));
   const configured = new Set(config.getMcpServerNames?.() ?? []);
+  if (config.getMcpServerCommand?.()) {
+    usable.add(MCP_SERVER_COMMAND_NAME);
+    configured.add(MCP_SERVER_COMMAND_NAME);
+  }
+  const untrustedWorkspace = config.isTrustedFolder?.() === false;
   const missing: string[] = [];
   const notLoaded: string[] = [];
+  const notConnected: string[] = [];
   const disabled: string[] = [];
   const unusable: Array<{ name: string; reason: McpServerUnavailableReason }> =
     [];
   for (const name of skill.mcpServers) {
+    if (untrustedWorkspace && configured.has(name)) {
+      notConnected.push(name);
+      continue;
+    }
     const reason = config.getMcpServerUnavailableReason?.(name);
     if (reason) {
       unusable.push({ name, reason });
@@ -161,6 +179,14 @@ export function buildMcpDependencyWarning(
       `${missing.join(', ')}. Add them to settings.json ` +
       `"mcpServers" (or the equivalent managed config) and restart, or ` +
       `skill tool calls that need them will fail.`;
+  }
+  if (notConnected.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are configured ` +
+      `but not connected in this session: ${notConnected.join(', ')}. No ` +
+      `MCP server is connected in a workspace that is not trusted — trust ` +
+      `the workspace and restart; until then, skill tool calls that need ` +
+      `them will fail.`;
   }
   if (notLoaded.length > 0) {
     warning +=

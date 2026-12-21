@@ -308,12 +308,54 @@ describe('SkillTool MCP dependencies (#17323)', () => {
     setMcpServers();
 
     await execText('mcp-needy');
-    const again = await execText('mcp-needy');
-    expect(again).toContain('already loaded in context');
-    expect(again).toContain(
+    const again = await exec('mcp-needy');
+    expect(partToString(again.llmContent)).toContain(
+      'already loaded in context',
+    );
+    expect(partToString(again.llmContent)).toContain(
       'MCP dependencies that are not configured: missing-server',
     );
-    expect(again).not.toContain('Body.');
+    expect(partToString(again.llmContent)).not.toContain('Body.');
+    // The warning stays model-facing on repeat activation, as on the first.
+    expect(String(again.returnDisplay)).not.toContain('MCP dependencies');
+  });
+
+  it('names a configured dependency an untrusted workspace keeps disconnected', async () => {
+    const skill = mcpSkill('mcp-untrusted', ['jira', 'missing-server']);
+    setSkills([skill]);
+    loads(skill);
+    // Untrusted-workspace shape: discovery connects nothing, while both
+    // Config lists still name the user's servers and no gate names one.
+    setMcpServers('jira');
+    setUnavailableReasons({});
+    Object.assign(config, {
+      getMcpServerNames: vi.fn().mockReturnValue(['jira']),
+      isTrustedFolder: vi.fn().mockReturnValue(false),
+    });
+
+    const text = await execText('mcp-untrusted');
+    expect(text).toContain(
+      'configured but not connected in this session: jira',
+    );
+    expect(text).toContain('workspace that is not trusted');
+    // A name that is missing stays missing, with its own advice.
+    expect(text).toContain('not configured: missing-server');
+    expect(text).not.toContain('not loaded');
+  });
+
+  it('counts the server mcp.serverCommand starts as available', async () => {
+    const skill = mcpSkill('mcp-command', ['mcp']);
+    setSkills([skill]);
+    loads(skill);
+    // mcp.serverCommand shape: discovery connects `mcp`, which neither
+    // Config list carries.
+    setMcpServers();
+    Object.assign(config, {
+      getMcpServerCommand: vi.fn().mockReturnValue('npx -y some-server'),
+    });
+
+    const text = await execText('mcp-command');
+    expect(text).not.toContain('MCP dependencies');
   });
 
   it('guides each unusable reason and joins two of them once (#17323 R21-3)', async () => {
