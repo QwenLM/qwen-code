@@ -318,6 +318,8 @@ export default {
   'toolDisplayName.ExitWorktree': 'toolDisplayName.ExitWorktree',
   'toolDisplayName.Workflow': 'toolDisplayName.Workflow',
   'toolDisplayName.ReadMcpResource': 'toolDisplayName.ReadMcpResource',
+  'toolDisplayName.McpEvents': 'toolDisplayName.McpEvents',
+  'toolDisplayName.SubscribeMcpEvent': 'toolDisplayName.SubscribeMcpEvent',
   'toolDisplayName.ImageGen': 'toolDisplayName.ImageGen',
   'toolDisplayName.DownsampleImage': 'toolDisplayName.DownsampleImage',
   'toolDisplayName.DownscaleVideo': 'toolDisplayName.DownscaleVideo',

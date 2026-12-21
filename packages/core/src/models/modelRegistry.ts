@@ -12,6 +12,7 @@ import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import {
   readCachedSubscriptionCatalog,
   synchronizeSubscriptionThinkingStrength,
+  type SubscriptionModelCatalog,
   type SubscriptionModelMetadata,
   type SubscriptionScene,
   type SubscriptionSceneCatalog,
@@ -198,6 +199,14 @@ export function modelRegistryKey(id: string, baseUrl?: string): string {
   return baseUrl ? `${id}\0${baseUrl}` : id;
 }
 
+export interface ModelRegistryOptions {
+  /**
+   * Pre-read subscription catalog snapshot. Pass `null` when a caller already
+   * checked disk and found no valid cache, to avoid re-reading.
+   */
+  cachedSubscriptionCatalog?: Partial<SubscriptionModelCatalog> | null;
+}
+
 /**
  * Central registry for managing model configurations.
  * Models are organized by authType.
@@ -230,12 +239,16 @@ export class ModelRegistry {
   constructor(
     modelProvidersConfig?: ModelProvidersConfig,
     providerProtocolConfig?: ProviderProtocolConfig,
+    options?: ModelRegistryOptions,
   ) {
     validateModelProvidersConfig(modelProvidersConfig, providerProtocolConfig);
     this.modelsByAuthType = new Map();
     this.providerProtocolConfig = providerProtocolConfig ?? {};
     this.modelProvidersConfig = modelProvidersConfig;
-    const cached = readCachedSubscriptionCatalog();
+    const cached =
+      options?.cachedSubscriptionCatalog !== undefined
+        ? options.cachedSubscriptionCatalog
+        : readCachedSubscriptionCatalog();
     this.subscriptionModels = cached?.models;
     this.subscriptionMetadata = cached?.modelMetadata;
     this.subscriptionScenes = cached?.scenes;
@@ -581,6 +594,15 @@ export class ModelRegistry {
   }
 
   private registerSubscriptionModels(): void {
+    const saved = this.modelProvidersConfig?.[AuthType.QWEN_SUBSCRIPTION];
+    if (
+      !this.subscriptionModels?.length &&
+      !this.subscriptionScenes &&
+      !(Array.isArray(saved) && saved.length > 0)
+    ) {
+      this.modelsByAuthType.delete(AuthType.QWEN_SUBSCRIPTION);
+      return;
+    }
     const metadataById = new Map(
       this.subscriptionMetadata?.map((entry) => [entry.id, entry]),
     );
@@ -681,7 +703,6 @@ export class ModelRegistry {
         if (scene === 'fast') config.fastOnly = true;
       }
     }
-    const saved = this.modelProvidersConfig?.[AuthType.QWEN_SUBSCRIPTION];
     if (Array.isArray(saved)) {
       for (const model of saved) {
         const discovered = configs.get(model.id);
@@ -745,11 +766,17 @@ export class ModelRegistry {
     const reloaded = new ModelRegistry(
       modelProvidersConfig,
       providerProtocolConfig ?? this.providerProtocolConfig,
+      {
+        cachedSubscriptionCatalog: {
+          models: this.subscriptionModels,
+          modelMetadata: this.subscriptionMetadata,
+          scenes: this.subscriptionScenes,
+        },
+      },
     );
     this.modelsByAuthType = reloaded.modelsByAuthType;
     this.providerProtocolConfig = reloaded.providerProtocolConfig;
     this.modelProvidersConfig = reloaded.modelProvidersConfig;
-    this.registerSubscriptionModels();
   }
 
   /** The raw providers config this registry was last built from. */

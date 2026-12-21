@@ -100,6 +100,10 @@ export interface SubscriptionModelCatalog {
   scenes?: SubscriptionSceneCatalog;
 }
 
+export type CachedSubscriptionCatalog = Partial<SubscriptionModelCatalog> & {
+  revision: string;
+};
+
 export const subscriptionCatalogFields = {
   models: z.array(subscriptionModelIdSchema).optional().catch(undefined),
   modelMetadata: z
@@ -126,8 +130,16 @@ export const subscriptionCatalogFields = {
   scenes: subscriptionScenesSchema.optional().catch(undefined),
 };
 
+const cachedSubscriptionCatalogSchema = z.object({
+  revision: z.string().min(1),
+  baseUrl: z.string(),
+  clientId: z.string(),
+  tokens: z.object({ access_token: z.string().min(1) }),
+  ...subscriptionCatalogFields,
+});
+
 export function readCachedSubscriptionCatalog():
-  | (Partial<SubscriptionModelCatalog> & { revision: string })
+  | CachedSubscriptionCatalog
   | undefined {
   let fd: number | undefined;
   try {
@@ -135,15 +147,9 @@ export function readCachedSubscriptionCatalog():
       path.join(Storage.getGlobalQwenDir(), 'subscription_credentials.json'),
       constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
     );
-    const value = z
-      .object({
-        revision: z.string().min(1),
-        baseUrl: z.string(),
-        clientId: z.string(),
-        tokens: z.object({ access_token: z.string().min(1) }),
-        ...subscriptionCatalogFields,
-      })
-      .parse(JSON.parse(readFileSync(fd, 'utf8')));
+    const value = cachedSubscriptionCatalogSchema.parse(
+      JSON.parse(readFileSync(fd, 'utf8')),
+    );
     const config = getQwenOAuthConfig();
     if (value.baseUrl !== config.baseUrl || value.clientId !== config.clientId)
       return undefined;

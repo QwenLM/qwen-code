@@ -54,7 +54,7 @@ import type {
   SessionReplaySnapshot,
   SubscribeOptions,
 } from './eventBus.js';
-import type { PermissionPolicy } from './permission.js';
+import type { PermissionPolicy } from './permission/permission.js';
 import type { BridgeChannelUnavailableReason } from './bridgeErrors.js';
 import type { BridgeExecutionEngine } from './bridgeOptions.js';
 import type {
@@ -63,11 +63,11 @@ import type {
   SessionArtifactListFilter,
   SessionArtifactMutationResult,
   SessionArtifactsEnvelope,
-} from './sessionArtifacts.js';
+} from './session/sessionArtifacts.js';
 import type {
   SessionAttachmentReference,
   SessionAttachmentUploadMetadata,
-} from './sessionAttachments.js';
+} from './session/sessionAttachments.js';
 import type {
   BridgeModRowAnswer,
   ServeSessionAgentsStatus,
@@ -95,7 +95,7 @@ import type {
 import type {
   SessionStartupConfig,
   SessionStartupConfigApplied,
-} from './session-startup-config.js';
+} from './session/session-startup-config.js';
 
 export interface RewindSnapshotInfo {
   promptId: string;
@@ -1655,11 +1655,11 @@ export interface SessionMetadataUpdate {
 export type {
   SessionRetirementIdentity,
   SessionRetirementReceipt,
-} from './session-retirement.js';
+} from './session/session-retirement.js';
 import type {
   SessionRetirementIdentity,
   SessionRetirementReceipt,
-} from './session-retirement.js';
+} from './session/session-retirement.js';
 
 export interface CloseSessionOpts {
   cause?: 'workspace_runtime_stop';

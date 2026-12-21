@@ -2493,6 +2493,8 @@ export default {
   'toolDisplayName.ExitWorktree': "Surt de l'arbre de treball",
   'toolDisplayName.Workflow': 'Flux de treball',
   'toolDisplayName.ReadMcpResource': 'Llegeix recurs MCP',
+  'toolDisplayName.McpEvents': 'Consulta esdeveniments MCP',
+  'toolDisplayName.SubscribeMcpEvent': 'Subscriu-te a un esdeveniment MCP',
 
   // ============================================================================
   // Ordres noves i noves cadenes
