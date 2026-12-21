@@ -2774,7 +2774,7 @@ export function createSessionControlPlane(
   const markSessionCatalogChanged = (): void => {
     sessionCatalogRevision += 1;
   };
-  const liveSummary: LiveSummaryVersionTracker =
+  const liveSummary: LiveSummaryVersionTracker<SessionEntry> =
     createLiveSummaryVersionTracker<SessionEntry>({
       generation: sessionCatalogGeneration,
       boundWorkspace: opts.boundWorkspace,

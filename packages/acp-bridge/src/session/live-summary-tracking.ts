@@ -64,40 +64,60 @@ export interface LiveSummaryVersionTrackerOptions<
   readonly staleIntervals: number;
 }
 
-export interface LiveSummaryVersionTracker {
+export interface LiveSummaryVersionTracker<
+  TEntry extends LiveSummaryClockEntry = LiveSummaryClockEntry,
+> {
   markChanged(): void;
   getVersion(workspaceCwd: string): BridgeLiveSessionSummaryVersion;
   createCountMap<K, V>(): Map<K, V>;
   createNotifyingMap<K, V>(): Map<K, V>;
   createNotifyingSet<T>(): Set<T>;
-  trackEntry<T extends object>(target: T): T;
+  trackEntry(target: TEntry): TEntry;
+}
+
+function sameEntrySet<T>(
+  left: ReadonlySet<T> | null,
+  right: ReadonlySet<T> | null,
+): boolean {
+  const leftSize = left?.size ?? 0;
+  const rightSize = right?.size ?? 0;
+  if (leftSize !== rightSize) return false;
+  if (leftSize === 0) return true;
+  for (const item of left!) {
+    if (!right!.has(item)) return false;
+  }
+  return true;
 }
 
 export function createLiveSummaryVersionTracker<
   TEntry extends LiveSummaryClockEntry,
->(opts: LiveSummaryVersionTrackerOptions<TEntry>): LiveSummaryVersionTracker {
+>(
+  opts: LiveSummaryVersionTrackerOptions<TEntry>,
+): LiveSummaryVersionTracker<TEntry> {
   let revision = 0;
   let expiryScanRevision = -1;
   let nextExpiryMs: number | null = null;
   let expiryCheckedAtMs = 0;
-  let hasStaleChildHolds = false;
+  let expiryCacheDirty = true;
+  let observedStaleEntries: Set<TEntry> | null = null;
 
   const markChanged = (): void => {
     revision += 1;
+    expiryCacheDirty = true;
+    observedStaleEntries = null;
   };
 
   const syncClockRevision = (now: number): void => {
-    if (expiryScanRevision === revision) {
+    if (!expiryCacheDirty && expiryScanRevision === revision) {
       const expired = nextExpiryMs !== null && now > nextExpiryMs;
       const clockRegressedIntoFreshness =
-        hasStaleChildHolds && now < expiryCheckedAtMs;
+        (observedStaleEntries?.size ?? 0) > 0 && now < expiryCheckedAtMs;
       if (!expired && !clockRegressedIntoFreshness) {
         return;
       }
-      revision += 1;
     }
     let earliestExpiry: number | null = null;
-    let sawStale = false;
+    let currentStaleEntries: Set<TEntry> | null = null;
     for (const entry of opts.getEntries()) {
       if (entry.workspaceCwd !== opts.boundWorkspace) continue;
       if (entry.childHoldsAt === null) continue;
@@ -110,13 +130,96 @@ export function createLiveSummaryVersionTracker<
             ? expiresAt
             : Math.min(earliestExpiry, expiresAt);
       } else {
-        sawStale = true;
+        (currentStaleEntries ??= new Set()).add(entry);
       }
     }
+    if (
+      expiryScanRevision === revision &&
+      !sameEntrySet(observedStaleEntries, currentStaleEntries)
+    ) {
+      revision += 1;
+    }
+    observedStaleEntries = currentStaleEntries;
     expiryScanRevision = revision;
     nextExpiryMs = earliestExpiry;
     expiryCheckedAtMs = now;
-    hasStaleChildHolds = sawStale;
+    expiryCacheDirty = false;
+  };
+
+  const trackEntry = (target: TEntry): TEntry => {
+    const proxy: TEntry = new Proxy(target, {
+      set(obj, prop, value) {
+        const had = Reflect.has(obj, prop);
+        const prev = Reflect.get(obj, prop, obj);
+        const ok = Reflect.set(obj, prop, value, obj);
+        if (!ok || !LIVE_SUMMARY_ENTRY_KEYS.has(prop)) {
+          return ok;
+        }
+        if (prop === 'childHolds') {
+          const prevMap = prev instanceof Map ? prev : null;
+          const nextMap = value instanceof Map ? value : null;
+          if (
+            !had ||
+            (prevMap === null) !== (nextMap === null) ||
+            (prevMap !== null &&
+              nextMap !== null &&
+              prevMap.size > 0 !== nextMap.size > 0)
+          ) {
+            markChanged();
+          }
+          return ok;
+        }
+        if (prop === 'childHoldsAt') {
+          if (!had) {
+            markChanged();
+            return ok;
+          }
+          if (Object.is(prev, value)) {
+            return ok;
+          }
+          if (typeof prev !== 'number' || typeof value !== 'number') {
+            markChanged();
+            return ok;
+          }
+          const intervalMs = opts.getActiveWorkIntervalMs(proxy);
+          if (intervalMs === undefined) {
+            return ok;
+          }
+          const staleWindowMs = intervalMs * opts.staleIntervals;
+          const prevExpiresAt = prev + staleWindowMs;
+          const nextExpiresAt = value + staleWindowMs;
+          const now = Date.now();
+          const prevObservedStale =
+            expiryScanRevision === revision &&
+            (observedStaleEntries?.has(proxy) === true ||
+              prevExpiresAt < expiryCheckedAtMs);
+          const wasFresh =
+            !prevObservedStale &&
+            now <= prevExpiresAt &&
+            value <= prevExpiresAt;
+          const isFresh = now <= nextExpiresAt;
+          if (wasFresh && isFresh) {
+            expiryCacheDirty = true;
+          } else {
+            markChanged();
+          }
+          return ok;
+        }
+        if (!had || !Object.is(prev, value)) {
+          markChanged();
+        }
+        return ok;
+      },
+      deleteProperty(obj, prop) {
+        const had = Reflect.has(obj, prop);
+        const ok = Reflect.deleteProperty(obj, prop);
+        if (ok && had && LIVE_SUMMARY_ENTRY_KEYS.has(prop)) {
+          markChanged();
+        }
+        return ok;
+      },
+    });
+    return proxy;
   };
 
   const getVersion = (
@@ -154,8 +257,7 @@ export function createLiveSummaryVersionTracker<
     createCountMap: <K, V>() => new CountTrackedMap<K, V>(markChanged),
     createNotifyingMap: <K, V>() => new NotifyingMap<K, V>(markChanged),
     createNotifyingSet: <T>() => new NotifyingSet<T>(markChanged),
-    trackEntry: <T extends object>(target: T) =>
-      trackLiveSummaryEntry(target, markChanged),
+    trackEntry,
   };
 }
 
@@ -246,43 +348,4 @@ export class NotifyingSet<T> extends Set<T> {
     super.clear();
     this.onChange();
   }
-}
-
-/**
- * Wraps `target` in a lightweight write-tracking Proxy that fires `onChange`
- * whenever any property in `trackedKeys` is added, deleted, or assigned a
- * different value (`!Object.is`). Reads pass straight through without a `get`
- * trap.
- */
-export function trackLiveSummaryEntry<T extends object>(
-  target: T,
-  onChange: () => void,
-): T {
-  return trackObjectProperties(target, LIVE_SUMMARY_ENTRY_KEYS, onChange);
-}
-
-export function trackObjectProperties<T extends object>(
-  target: T,
-  trackedKeys: ReadonlySet<PropertyKey>,
-  onChange: () => void,
-): T {
-  return new Proxy(target, {
-    set(obj, prop, value) {
-      const had = Reflect.has(obj, prop);
-      const prev = Reflect.get(obj, prop, obj);
-      const ok = Reflect.set(obj, prop, value, obj);
-      if (ok && trackedKeys.has(prop) && (!had || !Object.is(prev, value))) {
-        onChange();
-      }
-      return ok;
-    },
-    deleteProperty(obj, prop) {
-      const had = Reflect.has(obj, prop);
-      const ok = Reflect.deleteProperty(obj, prop);
-      if (ok && had && trackedKeys.has(prop)) {
-        onChange();
-      }
-      return ok;
-    },
-  });
 }

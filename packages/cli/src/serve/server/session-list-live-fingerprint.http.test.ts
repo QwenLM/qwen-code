@@ -12,6 +12,7 @@ import {
   type InitializeResponse,
 } from '@agentclientprotocol/sdk';
 import {
+  ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   ACTIVE_WORK_HEARTBEAT_MIN_INTERVAL_MS,
   ACTIVE_WORK_HEARTBEAT_VERSION,
@@ -388,5 +389,162 @@ describe('HTTP GET /workspaces/:cwd/sessions fast-304 live fingerprint reuse', (
     const expired = await get(url).set('If-None-Match', etag).expect(200);
     expect(expired.headers['etag']).not.toBe(etag);
     expect(expired.body.sessions[0]?.activeWorkState).toBe('unknown');
+  });
+
+  it('reuses cached HTTP 304 across 15s steady-state idle heartbeats during 30s polling, then invalidates after 45s+1ms silence and on recovery', async () => {
+    await writeTranscript(sessionA, 'steady heartbeat session');
+
+    const intervalMs = ACTIVE_WORK_HEARTBEAT_INTERVAL_MS;
+    const staleWindowMs = intervalMs * ACTIVE_WORK_STALE_INTERVALS;
+    const { bridge, getHandle, get } = makeHarness({
+      initializeImpl: () => makeActiveWorkInit(intervalMs),
+      newSessionImpl: async () => ({ sessionId: sessionA }),
+    });
+
+    await bridge.spawnOrAttach({ workspaceCwd, sessionScope: 'thread' });
+    await new Promise((r) => setTimeout(r, 80));
+    const baseTime = Date.now() + 10_000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(baseTime);
+
+    let seq = 0;
+    const sendIdleHeartbeat = async () => {
+      seq += 1;
+      await getHandle().agentConnection.extNotification(
+        ACTIVE_WORK_NOTIFICATION_METHOD,
+        {
+          v: ACTIVE_WORK_HEARTBEAT_VERSION,
+          seq,
+          sessions: [
+            {
+              sessionId: sessionA,
+              holds: [],
+              hasRunningBackgroundTasks: false,
+            },
+          ],
+        },
+      );
+      await waitForCondition(
+        () => bridge.getSessionSummary(sessionA).activeWorkState === 'idle',
+      );
+    };
+
+    await sendIdleHeartbeat();
+
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions`;
+    const first = await get(url).expect(200);
+    const etag = first.headers['etag'] as string;
+    expect(first.body.sessions[0]?.activeWorkState).toBe('idle');
+
+    // Settle watcher/sidecar state and prime the fast-304 live fingerprint cache.
+    await new Promise((r) => setTimeout(r, 80));
+    vi.setSystemTime(baseTime + 1_000);
+    await get(url).set('If-None-Match', etag).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+    vi.setSystemTime(baseTime + 1_100);
+    clearLiveFingerprintCache();
+
+    const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+    const listSpy = vi.spyOn(bridge, 'listWorkspaceSessions');
+    await get(url).set('If-None-Match', etag).expect(304);
+    expect(lookupSpy).not.toHaveBeenCalled();
+    expect(listSpy).toHaveBeenCalledTimes(1);
+
+    const revAfterPrime =
+      bridge.getLiveSessionSummaryVersion!(workspaceCwd).revision;
+
+    // Simulate default 15s ACP heartbeats with 30s Web Shell overview polling
+    // at 30s, 60s, 90s, and 120s: all 4/4 conditional polls must reuse cache
+    // with 0 additional listWorkspaceSessions scans.
+    for (let elapsed = intervalMs; elapsed <= 120_000; elapsed += intervalMs) {
+      vi.setSystemTime(baseTime + elapsed);
+      await sendIdleHeartbeat();
+      if (elapsed % 30_000 === 0) {
+        await get(url).set('If-None-Match', etag).expect(304);
+      }
+    }
+    expect(lookupSpy).not.toHaveBeenCalled();
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(bridge.getLiveSessionSummaryVersion!(workspaceCwd).revision).toBe(
+      revAfterPrime,
+    );
+
+    // Stop heartbeats after t=120s: at exact 45s boundary (165s) still 304,
+    // at 45s + 1ms (165_001ms) immediately returns 200 OK with 'unknown'.
+    vi.setSystemTime(baseTime + 120_000 + staleWindowMs);
+    await get(url).set('If-None-Match', etag).expect(304);
+    expect(listSpy).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(baseTime + 120_000 + staleWindowMs + 1);
+    const expired = await get(url).set('If-None-Match', etag).expect(200);
+    expect(expired.headers['etag']).not.toBe(etag);
+    expect(expired.body.sessions[0]?.activeWorkState).toBe('unknown');
+    const expiredEtag = expired.headers['etag'] as string;
+
+    // Resuming heartbeat recovers activeWorkState back to 'idle' -> 200 OK.
+    vi.setSystemTime(baseTime + 120_000 + staleWindowMs + 5_000);
+    await sendIdleHeartbeat();
+    const recovered = await get(url)
+      .set('If-None-Match', expiredEtag)
+      .expect(200);
+    expect(recovered.headers['etag']).not.toBe(expiredEtag);
+    expect(recovered.body.sessions[0]?.activeWorkState).toBe('idle');
+  });
+
+  it('never caches a stale summary under a newer revision when a custom bridge reuses a mutable version object', async () => {
+    await writeTranscript(sessionA, 'reused version token session');
+
+    const { bridge, get } = makeHarness({
+      newSessionImpl: async () => ({ sessionId: sessionA }),
+    });
+    const sA = await bridge.spawnOrAttach({
+      workspaceCwd,
+      sessionScope: 'thread',
+    });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const origGetVersion = bridge.getLiveSessionSummaryVersion!.bind(bridge);
+    const reusedToken = { ...origGetVersion(workspaceCwd) };
+    bridge.getLiveSessionSummaryVersion = (cwd: string) =>
+      Object.assign(reusedToken, origGetVersion(cwd));
+
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions`;
+    const first = await get(url).expect(200);
+    const etag = first.headers['etag'] as string;
+
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+    clearLiveFingerprintCache();
+
+    // Mutate PR state mid-read after capturing the stale snapshot so the
+    // reused version token advances in place between before/after checks.
+    const origList = bridge.listWorkspaceSessions.bind(bridge);
+    let injected = false;
+    bridge.listWorkspaceSessions = (cwd: string) => {
+      const staleSnapshot = origList(cwd);
+      if (!injected) {
+        injected = true;
+        bridge.reconcileSessionPrs!(sA.sessionId, [
+          {
+            number: 99,
+            url: 'https://github.com/org/repo/pull/99',
+            source: 'create',
+            state: 'open',
+          },
+        ]);
+      }
+      return staleSnapshot;
+    };
+
+    // First conditional request observes the torn read and must NOT cache it
+    // under the new revision; second request with the old ETag must return 200.
+    await get(url).set('If-None-Match', etag).expect(304);
+    const second = await get(url).set('If-None-Match', etag).expect(200);
+    expect(second.headers['etag']).not.toBe(etag);
+    const updatedRow = second.body.sessions.find(
+      (row: { sessionId: string }) => row.sessionId === sessionA,
+    );
+    expect(updatedRow?.prs?.[0]?.number).toBe(99);
   });
 });

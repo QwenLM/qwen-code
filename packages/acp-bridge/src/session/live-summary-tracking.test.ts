@@ -8,13 +8,13 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CountTrackedMap,
+  createLiveSummaryVersionTracker,
   LIVE_SUMMARY_ENTRY_KEYS,
   NotifyingMap,
   NotifyingSet,
-  trackObjectProperties,
 } from './live-summary-tracking.js';
 
 describe('live-summary-tracking primitives', () => {
@@ -78,31 +78,44 @@ describe('live-summary-tracking primitives', () => {
     expect(changes).toBe(4);
   });
 
-  it('trackObjectProperties notifies only on tracked property mutations and deletes', () => {
-    let changes = 0;
-    const tracked = new Set<PropertyKey>(['displayName', 'promptActive']);
-    const obj = trackObjectProperties<{
+  it('tracker.trackEntry notifies only on tracked property mutations and deletes', () => {
+    type SampleEntry = {
+      workspaceCwd: string;
+      childHoldsAt: number | null;
       displayName?: string;
       promptActive: boolean;
       lastSeenAt: number;
-    }>({ promptActive: false, lastSeenAt: 0 }, tracked, () => {
-      changes += 1;
+    };
+    const tracker = createLiveSummaryVersionTracker<SampleEntry>({
+      generation: 'gen-prop',
+      boundWorkspace: '/ws',
+      canonicalizeWorkspace: (p) => p,
+      getEntries: () => [],
+      getActiveWorkIntervalMs: () => undefined,
+      staleIntervals: 3,
     });
+    const obj = tracker.trackEntry({
+      workspaceCwd: '/ws',
+      childHoldsAt: null,
+      promptActive: false,
+      lastSeenAt: 0,
+    });
+    const rev = () => tracker.getVersion('/ws').revision;
 
     obj.lastSeenAt = 123;
-    expect(changes).toBe(0);
+    expect(rev()).toBe(0);
     obj.promptActive = false;
-    expect(changes).toBe(0);
+    expect(rev()).toBe(0);
     obj.promptActive = true;
-    expect(changes).toBe(1);
+    expect(rev()).toBe(1);
     obj.displayName = 'Title A';
-    expect(changes).toBe(2);
+    expect(rev()).toBe(2);
     obj.displayName = 'Title A';
-    expect(changes).toBe(2);
+    expect(rev()).toBe(2);
     delete obj.displayName;
-    expect(changes).toBe(3);
+    expect(rev()).toBe(3);
     delete obj.displayName;
-    expect(changes).toBe(3);
+    expect(rev()).toBe(3);
   });
 
   it('keeps LIVE_SUMMARY_ENTRY_KEYS aligned with every SessionEntry property read by toSessionSummary and its helpers', async () => {
@@ -223,5 +236,97 @@ describe('live-summary-tracking primitives', () => {
       (key) => !LIVE_SUMMARY_ENTRY_KEYS.has(key),
     );
     expect(untracked).toEqual([]);
+  });
+
+  describe('createLiveSummaryVersionTracker heartbeat renewal & multi-session expiry', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('renews fresh idle heartbeats without bumping revision, detects silent peer expiry, and catches hold flips and NTP regressions', () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const t0 = 1_700_000_000_000;
+      vi.setSystemTime(t0);
+
+      type FakeEntry = {
+        workspaceCwd: string;
+        childHolds: Map<string, string> | null;
+        childHoldsAt: number | null;
+      };
+      const entries = new Set<FakeEntry>();
+      const tracker = createLiveSummaryVersionTracker<FakeEntry>({
+        generation: 'gen-hb',
+        boundWorkspace: '/ws',
+        canonicalizeWorkspace: (p) => p,
+        getEntries: () => entries,
+        getActiveWorkIntervalMs: () => 15_000,
+        staleIntervals: 3,
+      });
+
+      const s1 = tracker.trackEntry({
+        workspaceCwd: '/ws',
+        childHolds: new Map(),
+        childHoldsAt: t0,
+      });
+      const s2 = tracker.trackEntry({
+        workspaceCwd: '/ws',
+        childHolds: new Map(),
+        childHoldsAt: t0,
+      });
+      entries.add(s1);
+      entries.add(s2);
+      tracker.markChanged();
+
+      const rev0 = tracker.getVersion('/ws').revision;
+
+      // Steady-state idle renewals on s1 & s2 keep revision unchanged while extending expiry.
+      vi.setSystemTime(t0 + 15_000);
+      s1.childHolds = new Map();
+      s1.childHoldsAt = t0 + 15_000;
+      s2.childHolds = new Map();
+      s2.childHoldsAt = t0 + 15_000;
+      expect(tracker.getVersion('/ws').revision).toBe(rev0);
+
+      // Now only s1 keeps renewing while s2 goes silent (s2 expires at t0 + 60_000).
+      vi.setSystemTime(t0 + 30_000);
+      s1.childHolds = new Map();
+      s1.childHoldsAt = t0 + 30_000;
+      expect(tracker.getVersion('/ws').revision).toBe(rev0);
+
+      vi.setSystemTime(t0 + 60_000);
+      s1.childHolds = new Map();
+      s1.childHoldsAt = t0 + 60_000;
+      expect(tracker.getVersion('/ws').revision).toBe(rev0);
+
+      // 1ms past s2's expiry: even though s1 renewed, s2 became stale -> revision MUST bump.
+      vi.setSystemTime(t0 + 60_001);
+      const revS2Expired = tracker.getVersion('/ws').revision;
+      expect(revS2Expired).toBeGreaterThan(rev0);
+
+      // NTP clock jump backwards + heartbeat on stale s2 MUST bump revision (recovering from observed stale).
+      vi.setSystemTime(t0 + 55_000);
+      s2.childHolds = new Map();
+      s2.childHoldsAt = t0 + 55_000;
+      const revRecovered = tracker.getVersion('/ws').revision;
+      expect(revRecovered).toBeGreaterThan(revS2Expired);
+
+      // Hold presence transition empty -> held -> empty bumps immediately,
+      // while steady held -> held renewal does not bump.
+      vi.setSystemTime(t0 + 65_000);
+      s1.childHolds = new Map([['h1', 'shell']]);
+      s1.childHoldsAt = t0 + 65_000;
+      const revHeld = tracker.getVersion('/ws').revision;
+      expect(revHeld).toBeGreaterThan(revRecovered);
+
+      vi.setSystemTime(t0 + 80_000);
+      s1.childHolds = new Map([['h1', 'shell']]);
+      s1.childHoldsAt = t0 + 80_000;
+      expect(tracker.getVersion('/ws').revision).toBe(revHeld);
+
+      vi.setSystemTime(t0 + 85_000);
+      s1.childHolds = new Map();
+      s1.childHoldsAt = t0 + 85_000;
+      expect(tracker.getVersion('/ws').revision).toBeGreaterThan(revHeld);
+    });
   });
 });
