@@ -69,13 +69,10 @@ transport === 'external' &&
 2. **根目录 `.` 处理：** 直接委托 `this.resolve('.')`。`ensureDirectory` 绝不自行创建 `mountRoot`（挂载根由 `activateManagedExternalStorage` 负责创建与校验）。
 3. **只读快路径：** 先调用 `this.resolve(cwdRelative)`；若目录已存在且通过存储校验、固定根校验、规范路径与 `R_OK | X_OK` 权限校验，则直接返回，不产生任何写系统调用。
 4. **写入前的挂载与固定根校验：** 确认 `isHostAbsolute(mountRoot)`，执行 `verifyStorage()`（核验 `privateDirectory(mountRoot)` 及 `R_OK | W_OK | X_OK`），解析 `root = realpath(mountRoot)`，确认 `stat(root)` 为目录，并在 `#root` 已固定时核对 `{ dev, ino }` 一致。任一检查失败即返回 `undefined`，不创建任何目录。
-5. **逐段校验并单层创建（不使用 `mkdir -p`）：** 从 `current = root` 开始遍历 `cwdRelative.split('/')`：
-   - 校验 `path.relative(root, next)` 非空且满足 `isContainedRelative`。
-   - 调用 `fs.lstat(next)`（不跟随符号链接）：
-     - 若 `next` 已存在，只要满足 `isSymbolicLink()`、`!isDirectory()` 或 `realpath(next) !== next` 立即拒绝。
-     - 若 `lstat` 返回 `ENOENT`，再次核对 `realpath(mountRoot) === root`、`mountRoot` 的 `{ dev, ino }` 未变化且 `realpath(current) === current`，随后单层调用 `fs.mkdir(next, { mode: 0o700 })`。若并发 `installContext` 触发 `EEXIST`，重新执行 `fs.lstat(next)` 并复核非符号链接、目录类型及 `realpath(next) === next`。
-     - 其他错误一律 fail-closed 返回 `undefined`。
+5. **通过目录描述符逐段创建：** 仅在 Linux 上通过 `/proc/self/fd` 创建缺失目录。使用 `O_DIRECTORY | O_NOFOLLOW` 打开根目录并核对描述符的设备号和 inode。逐段从已打开的父目录以相同标志打开子目录。遇到 `ENOENT` 时，重新核验挂载根和父目录描述符的路径，通过该描述符以 `0o700` 创建单层目录，然后重新打开子目录（包括并发创建返回 `EEXIST` 的情况）。无法使用描述符时拒绝创建。
 6. **最终核验：** 返回 `this.resolve(cwdRelative)`，确保新建目录满足与既有目录完全一致的存储连续性、固定根、规范路径与访问权限不变量。
+
+共享外部 Worker 串行处理安装请求，从冲突检查到记录结果，避免冲突请求创建目录。退役时先关闭准入，再等待已接收的安装完成，之后才能签发排空凭据。
 
 ### `installContext` 之外的只读不变量
 

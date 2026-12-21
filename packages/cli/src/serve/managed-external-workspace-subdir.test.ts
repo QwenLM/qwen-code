@@ -5,6 +5,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { promises as storage } from 'node:fs';
+import { ManagedToolExecutor } from './managed-runtime-tool-executor.js';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -127,6 +129,10 @@ describe.skipIf(process.platform === 'win32')(
         'cache-control': 'no-store',
         'x-qwen-managed-lease-id': currentBoot.leaseId,
         'x-qwen-managed-lease-epoch': String(currentBoot.epoch),
+        'x-qwen-managed-storage-revision': String(
+          currentBoot.storage.registrationRevision,
+        ),
+        'x-qwen-managed-runtime-incarnation': currentBoot.runtimeIncarnation,
       };
       const postRaw = (route: string, body: unknown) =>
         fetch(worker.ready.url + route, {
@@ -161,7 +167,10 @@ describe.skipIf(process.platform === 'win32')(
       return { worker, currentBoot, postRaw, installRequest };
     }
 
-    it('creates missing nested subdirectories on installContext and isolates sibling sessions', async () => {
+    it('creates missing nested subdirectories on installContext and isolates sibling sessions', async ({
+      skip,
+    }) => {
+      if (process.platform !== 'linux') skip();
       const { currentBoot, postRaw, installRequest } =
         await startExternalWorker();
 
@@ -270,7 +279,10 @@ describe.skipIf(process.platform === 'win32')(
       });
     });
 
-    it('handles concurrent installContext calls for the same missing nested subdirectory', async () => {
+    it('handles concurrent installContext calls for the same missing nested subdirectory', async ({
+      skip,
+    }) => {
+      if (process.platform !== 'linux') skip();
       const { currentBoot, postRaw, installRequest } =
         await startExternalWorker();
 
@@ -292,6 +304,99 @@ describe.skipIf(process.platform === 'win32')(
       expect(stat.isDirectory()).toBe(true);
       expect(stat.mode & 0o777).toBe(0o700);
     });
+
+    it.runIf(process.platform === 'linux')(
+      'does not redirect mkdir when the parent is replaced by a link',
+      async () => {
+        const parent = path.join(root, 'parent');
+        const outside = path.join(root, 'outside');
+        await fs.mkdir(parent);
+        await fs.mkdir(outside);
+        const mount = new ManagedContextMount(root);
+        vi.spyOn(storage, 'mkdir').mockImplementationOnce(
+          async (target, options) => {
+            await fs.rename(parent, path.join(root, 'original'));
+            await fs.symlink(outside, parent);
+            return fs.mkdir(target, options);
+          },
+        );
+        expect(await mount.ensureDirectory('parent/new')).toBeUndefined();
+        expect(await fs.readdir(outside)).toEqual([]);
+        expect(await fs.readdir(path.join(root, 'original'))).toEqual(['new']);
+      },
+    );
+
+    it.runIf(process.platform === 'linux').each([
+      ['same', 'other-op'],
+      ['other', 'same-op'],
+    ])(
+      'creates only the winning directory for session %s and operation %s',
+      async (session, operation) => {
+        const { currentBoot, postRaw, installRequest } =
+          await startExternalWorker();
+        const responses = await Promise.all([
+          postRaw(CONTEXT_ROUTE, installRequest('same', 'first', 'same-op')),
+          postRaw(CONTEXT_ROUTE, installRequest(session, 'second', operation)),
+        ]);
+        expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
+        const loser = responses.findIndex((r) => r.status === 409);
+        expect(await responses[loser].json()).toMatchObject({
+          code: 'managed_context_conflict',
+        });
+        await expect(
+          fs.stat(path.join(currentBoot.mountRoot, ['first', 'second'][loser])),
+        ).rejects.toMatchObject({ code: 'ENOENT' });
+      },
+    );
+
+    it.runIf(process.platform === 'linux')(
+      'waits for directory initialization before returning a drain proof',
+      async () => {
+        const { postRaw, installRequest } = await startExternalWorker();
+        const retire = vi.spyOn(ManagedToolExecutor.prototype, 'retireSsh');
+        const ensure = ManagedContextMount.prototype.ensureDirectory;
+        let finished = false;
+        vi.spyOn(
+          ManagedContextMount.prototype,
+          'ensureDirectory',
+        ).mockImplementationOnce(async function (
+          this: ManagedContextMount,
+          cwd,
+        ) {
+          await vi.waitFor(() => expect(retire).toHaveBeenCalled());
+          const result = await ensure.call(this, cwd);
+          finished = result !== undefined;
+          return result;
+        });
+        const installing = postRaw(
+          CONTEXT_ROUTE,
+          installRequest('pending', 'nested/new'),
+        );
+        await vi.waitFor(() =>
+          expect(
+            ManagedContextMount.prototype.ensureDirectory,
+          ).toHaveBeenCalled(),
+        );
+        const stop = await postRaw(
+          '/internal/managed-runtime/v2/publication:stop-drained',
+          { protocolVersion: 2, channel: 'all' },
+        );
+        expect(await stop.json()).toMatchObject({ state: 'drained' });
+        const finishedAtDrain = finished;
+        expect((await installing).status).toBe(409);
+        expect(finishedAtDrain).toBe(true);
+      },
+    );
+
+    it.skipIf(process.platform === 'linux')(
+      'refuses creation without descriptor-relative paths',
+      async () => {
+        expect(
+          await new ManagedContextMount(root).ensureDirectory('missing'),
+        ).toBeUndefined();
+        expect(await fs.readdir(root)).toEqual([]);
+      },
+    );
 
     it('refuses symlinks and regular files in the path without creating directories through them', async () => {
       const { currentBoot, postRaw, installRequest } =
@@ -333,7 +438,10 @@ describe.skipIf(process.platform === 'win32')(
       expect(await fs.readdir(realDir)).toStrictEqual([]);
     });
 
-    it('does not recreate a deleted session directory during tool execution', async () => {
+    it('does not recreate a deleted session directory during tool execution', async ({
+      skip,
+    }) => {
+      if (process.platform !== 'linux') skip();
       const { currentBoot, postRaw, installRequest } =
         await startExternalWorker();
       const req = installRequest('ephemeral-session', 'ephemeral/sub');

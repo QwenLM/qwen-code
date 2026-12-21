@@ -237,66 +237,49 @@ export class ManagedContextMount {
     if (existing !== undefined) {
       return existing;
     }
-    if (!isHostAbsolute(this.#mountRoot)) {
-      return undefined;
-    }
+    if (process.platform !== 'linux') return undefined;
+    const root = await this.resolve('.');
+    const pinned = this.#root;
+    if (!root || !pinned) return undefined;
+    const flags = constants.O_DIRECTORY | constants.O_NOFOLLOW;
+    let parent;
     try {
-      await this.verifyStorage?.();
-      const root = await fs.realpath(this.#mountRoot);
-      const rootStats = await fs.stat(root, { bigint: true });
-      if (!rootStats.isDirectory()) {
+      parent = await fs.open(root, flags);
+      const stats = await parent.stat({ bigint: true });
+      if (stats.dev !== pinned.dev || stats.ino !== pinned.ino)
         return undefined;
-      }
-      const pinned = this.#root;
-      if (pinned === undefined) {
-        this.#root = { dev: rootStats.dev, ino: rootStats.ino };
-      } else if (pinned.dev !== rootStats.dev || pinned.ino !== rootStats.ino) {
-        return undefined;
-      }
       let current = root;
       for (const segment of cwdRelative.split('/')) {
-        const next = path.join(current, segment);
-        const relative = path.relative(root, next);
-        if (relative === '' || !isContainedRelative(relative)) {
-          return undefined;
-        }
-        let stats;
+        // Keep the parent open so renaming an ancestor cannot redirect mkdir.
+        const address = `/proc/self/fd/${parent.fd}`;
+        const next = `${address}/${segment}`;
+        let child;
         try {
-          stats = await fs.lstat(next);
+          child = await fs.open(next, flags);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-            return undefined;
-          }
-          const liveRoot = await fs.realpath(this.#mountRoot);
-          const liveRootStats = await fs.stat(liveRoot, { bigint: true });
           if (
-            liveRoot !== root ||
-            liveRootStats.dev !== rootStats.dev ||
-            liveRootStats.ino !== rootStats.ino ||
-            (await fs.realpath(current)) !== current
-          ) {
+            (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
+            (await this.rootDirectory()) !== root ||
+            (await fs.realpath(address)) !== current
+          )
             return undefined;
-          }
           try {
             await fs.mkdir(next, { mode: 0o700 });
           } catch (mkdirError) {
-            if ((mkdirError as NodeJS.ErrnoException)?.code !== 'EEXIST') {
+            if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST')
               return undefined;
-            }
           }
-          stats = await fs.lstat(next);
+          child = await fs.open(next, flags);
         }
-        if (
-          stats.isSymbolicLink() ||
-          !stats.isDirectory() ||
-          (await fs.realpath(next)) !== next
-        ) {
-          return undefined;
-        }
-        current = next;
+        const previous = parent;
+        parent = child;
+        await previous.close();
+        current = path.join(current, segment);
       }
     } catch {
       return undefined;
+    } finally {
+      await parent?.close();
     }
     return this.resolve(cwdRelative);
   }
@@ -629,16 +612,20 @@ export function registerManagedContextRoutes(
         });
         return;
       }
-      send(
-        res,
-        await installations.install(
+      const install = () =>
+        installations.install(
           req.body,
           async (binding) =>
             (allowMissingInstallDirectory
               ? await mount.ensureDirectory(binding.cwdRelative)
               : await mount.resolve(binding.cwdRelative)) !== undefined,
           admissionOpen,
-        ),
+        );
+      send(
+        res,
+        await (allowMissingInstallDirectory
+          ? executor.serializeContextInstall(install)
+          : install()),
       );
     },
     handleManagedRuntimeJsonError,

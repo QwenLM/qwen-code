@@ -69,13 +69,10 @@ Execution steps inside `ensureDirectory(cwdRelative)`:
 2. **Root selection `.`:** Delegate directly to `this.resolve('.')`. `ensureDirectory` never creates `mountRoot` itself (which is owned and verified by `activateManagedExternalStorage`).
 3. **Read-only fast path:** Call `this.resolve(cwdRelative)`. If the directory already exists and passes storage, pinned-root, canonical-path, and `R_OK | X_OK` checks, return it without issuing any write syscall.
 4. **Pre-write mount and root-pin verification:** Confirm `isHostAbsolute(mountRoot)`, run `verifyStorage()` (which checks `privateDirectory(mountRoot)` and `R_OK | W_OK | X_OK`), resolve `root = realpath(mountRoot)`, verify `stat(root)` is a directory, and confirm `{ dev, ino }` matches the pinned `#root` when already pinned. If any check fails, return `undefined` without creating anything.
-5. **Component-by-component creation (no `mkdir -p`):** Walk `cwdRelative.split('/')` starting from `current = root`:
-   - Verify `path.relative(root, next)` is non-empty and satisfies `isContainedRelative`.
-   - Call `fs.lstat(next)` (never following symlinks):
-     - If `next` exists, reject immediately if `isSymbolicLink()`, `!isDirectory()`, or `realpath(next) !== next`.
-     - If `lstat` fails with `ENOENT`, re-verify that `realpath(mountRoot) === root`, `mountRoot` still has the same `{ dev, ino }`, and `realpath(current) === current`, then call `fs.mkdir(next, { mode: 0o700 })` (single level, non-recursive). If a concurrent `installContext` wins the race (`EEXIST`), re-run `fs.lstat(next)` and apply the same non-symlink, directory, and `realpath(next) === next` verification.
-     - Fail closed on any other error.
+5. **Descriptor-relative creation:** Creation requires Linux with `/proc/self/fd`. Open the root with `O_DIRECTORY | O_NOFOLLOW` and match its descriptor against the pinned device and inode. Open each segment through the parent descriptor with the same flags. On `ENOENT`, recheck the mount root and the parent descriptor's path, create one directory with mode `0o700` through that descriptor, then open the child again, including after a concurrent `EEXIST`. Refuse creation if descriptor addressing is unavailable.
 6. **Final verification:** Return `this.resolve(cwdRelative)` so the installed directory satisfies the exact same storage, pinned-root, canonical-path, and access invariants as every existing directory.
+
+Shared external workers serialize installations from conflict detection through recording so a conflicting request cannot create a directory. Retirement seals admission and waits for admitted installations to settle before issuing a drain receipt.
 
 ### Read-Only Invariant Outside `installContext`
 
