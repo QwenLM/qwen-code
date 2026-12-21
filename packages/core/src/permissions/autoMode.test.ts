@@ -33,7 +33,7 @@ import {
   getAllMemoryFilenames,
   setMemoryFilename,
 } from '../utils/memory-constants.js';
-import { ToolNames } from '../tools/tool-names.js';
+import { CREATE_PROJECT_TOOL_NAME, ToolNames } from '../tools/tool-names.js';
 import type { Config } from '../config/config.js';
 import type { PermissionCheckContext } from './types.js';
 
@@ -548,6 +548,17 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
 // ─── evaluateAutoMode ────────────────────────────────────────────────────
 
 describe('evaluateAutoMode', () => {
+  it('classifies the project path prepared for permission matching', async () => {
+    const prepared = { kind: 'existing', path: '/actual/project' };
+    await evaluate(
+      { toolName: CREATE_PROJECT_TOOL_NAME, toolParams: prepared },
+      { toolParams: { kind: 'existing', path: '/alias/project' } },
+    );
+    expect(classifyAction).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ toolParams: prepared }),
+    );
+  });
+
   it('auto-allows routine in-workspace non-shell tools without calling the classifier', async () => {
     const nonShellCases: PermissionCheckContext[] = [
       onFile(ToolNames.READ_FILE, `${PROJECT}/src/x.ts`),

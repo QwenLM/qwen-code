@@ -351,7 +351,6 @@ import {
   getToolApprovalMode,
   isAutoEditApproved,
 } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
-import { CREATE_PROJECT_TOOL_NAME } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   CHANNEL_OUTPUT_MODE_META_KEY,
@@ -16198,26 +16197,18 @@ export class Session implements SessionContext {
                 denialState: Parameters<typeof applyAutoModeDecision>[2];
               }
           > => {
-            const reviewParams =
-              policyToolName === CREATE_PROJECT_TOOL_NAME
-                ? (ctx.toolParams ?? params)
-                : params;
             const {
               actionFingerprint,
               fallback,
               messages,
               trustedUserAnswers,
-            } = prepareAutoModeEvaluation(
-              this.config,
-              policyToolName,
-              reviewParams,
-            );
+            } = prepareAutoModeEvaluation(this.config, policyToolName, params);
             const decision = await tt.wrapAutoReview(() =>
               evaluateAutoMode({
                 ctx,
                 pmForcedAsk: forcedAsk,
                 forceReview,
-                toolParams: reviewParams,
+                toolParams: params,
                 messages,
                 trustedUserAnswers,
                 config: this.config,
