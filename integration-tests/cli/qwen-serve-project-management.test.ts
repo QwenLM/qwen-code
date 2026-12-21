@@ -196,7 +196,9 @@ describe('project tools through local serve', () => {
         },
         { timeout: 30_000 },
       );
-      return new DaemonClient({ baseUrl, token });
+      const client = new DaemonClient({ baseUrl, token });
+      await vi.waitFor(() => client.capabilities(), { timeout: 30_000 });
+      return client;
     };
     const stopDaemon = async (daemon: ReturnType<typeof spawnDaemon>) => {
       if (daemon.exitCode !== null || daemon.signalCode !== null) return;
@@ -372,6 +374,7 @@ describe('project tools through local serve', () => {
             cwd: standaloneProject,
             displayName: 'Standalone Project',
           }),
+          expect.objectContaining({ cwd: existingProject }),
         ]),
       );
       expect(projects?.some(({ cwd }) => cwd === project)).toBe(false);
