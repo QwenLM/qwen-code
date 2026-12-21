@@ -195,22 +195,25 @@ describe('deferred-channel-webhook-auth', () => {
 
 describe('loadChannelWebhookConfigRuntime', () => {
   afterEach(() => {
-    vi.doUnmock('../commands/channel/runtime.js');
-    vi.doUnmock('../commands/channel/config-utils.js');
+    vi.doUnmock('@qwen-code/serve/support/commands/channel/runtime.js');
+    vi.doUnmock('@qwen-code/serve/support/commands/channel/config-utils.js');
     vi.resetModules();
   });
 
   it('clears a rejected load so a later webhook retries instead of pinning the failure', async () => {
     let attempts = 0;
     vi.resetModules();
-    vi.doMock('../commands/channel/runtime.js', () => {
+    vi.doMock('@qwen-code/serve/support/commands/channel/runtime.js', () => {
       attempts += 1;
       if (attempts === 1) throw new Error('chunk missing');
       return { loadChannelsConfig: () => ({ dingtalk: {} }) };
     });
-    vi.doMock('../commands/channel/config-utils.js', () => ({
-      parseChannelWebhookConfig: () => ({ sources: {} }),
-    }));
+    vi.doMock(
+      '@qwen-code/serve/support/commands/channel/config-utils.js',
+      () => ({
+        parseChannelWebhookConfig: () => ({ sources: {} }),
+      }),
+    );
     const { loadChannelWebhookConfigRuntime: load } = await import(
       './deferred-channel-webhook-auth.js'
     );
@@ -229,13 +232,16 @@ describe('loadChannelWebhookConfigRuntime', () => {
   it('shares one in-flight load across concurrent callers', async () => {
     let attempts = 0;
     vi.resetModules();
-    vi.doMock('../commands/channel/runtime.js', () => {
+    vi.doMock('@qwen-code/serve/support/commands/channel/runtime.js', () => {
       attempts += 1;
       return { loadChannelsConfig: () => ({}) };
     });
-    vi.doMock('../commands/channel/config-utils.js', () => ({
-      parseChannelWebhookConfig: () => ({ sources: {} }),
-    }));
+    vi.doMock(
+      '@qwen-code/serve/support/commands/channel/config-utils.js',
+      () => ({
+        parseChannelWebhookConfig: () => ({ sources: {} }),
+      }),
+    );
     const { loadChannelWebhookConfigRuntime: load } = await import(
       './deferred-channel-webhook-auth.js'
     );

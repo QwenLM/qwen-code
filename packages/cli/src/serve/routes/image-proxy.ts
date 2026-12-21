@@ -7,16 +7,15 @@
 import { lookup } from 'node:dns/promises';
 import type { Application, Request, Response } from 'express';
 import { isIP } from 'node:net';
-import { Agent } from 'undici';
+import { Agent, ProxyAgent, type Dispatcher } from 'undici';
 import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { normalizeProxyUrl } from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
 import {
   createPinnedLookup,
   isPrivateOutboundAddress,
   type PinnedTarget,
 } from '../outbound-address-guard.js';
-
-export { createPinnedLookup, type PinnedTarget };
 
 const debugLogger = createDebugLogger('IMAGE_PROXY');
 
@@ -33,6 +32,107 @@ const MAX_REDIRECTS = 3;
 export interface ImageProxyDeps {
   maxBytes?: number;
   timeoutMs?: number;
+  env?: Readonly<NodeJS.ProcessEnv>;
+}
+
+function readProxyEnv(
+  env: Readonly<NodeJS.ProcessEnv>,
+  lowerKey: 'http_proxy' | 'https_proxy',
+  upperKey: 'HTTP_PROXY' | 'HTTPS_PROXY',
+): string | undefined {
+  const raw = env[lowerKey] ?? env[upperKey];
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function proxyForProtocol(
+  env: Readonly<NodeJS.ProcessEnv>,
+  protocol: string,
+): string | undefined {
+  const httpProxy = readProxyEnv(env, 'http_proxy', 'HTTP_PROXY');
+  if (protocol === 'http:') return httpProxy;
+  if (protocol === 'https:') {
+    return readProxyEnv(env, 'https_proxy', 'HTTPS_PROXY') ?? httpProxy;
+  }
+  return undefined;
+}
+
+function stripIpv6Brackets(hostname: string): string {
+  return hostname.startsWith('[') && hostname.endsWith(']')
+    ? hostname.slice(1, -1)
+    : hostname;
+}
+
+function isExcludedByNoProxy(url: URL, noProxy: string): boolean {
+  const value = noProxy.trim();
+  if (value === '') return false;
+  if (value === '*') return true;
+  const hostname = stripIpv6Brackets(url.hostname.toLowerCase());
+  const port = url.port
+    ? Number.parseInt(url.port, 10)
+    : url.protocol === 'https:'
+      ? 443
+      : url.protocol === 'http:'
+        ? 80
+        : 0;
+  for (const token of value.split(/[,\s]+/)) {
+    if (token === '') continue;
+    if (token === '*') return true;
+    let hostToken = token;
+    let entryPort = 0;
+    const bracketed = /^(\[[^\]]+\])(?::(\d+))?$/.exec(token);
+    if (bracketed) {
+      hostToken = bracketed[1]!;
+      entryPort = bracketed[2] ? Number.parseInt(bracketed[2], 10) : 0;
+    } else if (token.indexOf(':') === token.lastIndexOf(':')) {
+      const match = /^(.+):(\d+)$/.exec(token);
+      if (match) {
+        hostToken = match[1]!;
+        entryPort = Number.parseInt(match[2]!, 10);
+      }
+    }
+    const entryHost = stripIpv6Brackets(hostToken)
+      .replace(/^\*?\./, '')
+      .toLowerCase();
+    if (!entryHost) continue;
+    if (entryPort && entryPort !== port) continue;
+    if (hostname === entryHost || hostname.endsWith(`.${entryHost}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveProxyUrl(
+  url: URL,
+  env: Readonly<NodeJS.ProcessEnv>,
+): string | undefined {
+  const noProxy = env['no_proxy'] ?? env['NO_PROXY'] ?? '';
+  if (isExcludedByNoProxy(url, noProxy)) return undefined;
+  const rawProxy = proxyForProtocol(env, url.protocol);
+  if (!rawProxy) return undefined;
+  return normalizeProxyUrl(rawProxy);
+}
+
+function createHopDispatcher(
+  target: URL,
+  pin: PinnedTarget,
+  env: Readonly<NodeJS.ProcessEnv>,
+): Dispatcher {
+  const proxyUrl = resolveProxyUrl(target, env);
+  if (!proxyUrl) {
+    return new Agent({
+      connect: { lookup: createPinnedLookup(pin) },
+    });
+  }
+  // Keep the validated hostname in CONNECT so domain-routing proxies and
+  // corporate ACLs can match rules and undici preserves TLS SNI. Every hop
+  // still passes assertPublicTarget before reaching the proxy.
+  return new ProxyAgent({
+    uri: proxyUrl,
+    proxyTunnel: true,
+  });
 }
 
 // node:dns/promises.lookup ignores AbortSignal on Node 22, so race it against
@@ -123,9 +223,14 @@ async function assertPublicTarget(
  * not in the pre-auth static allowlist, so it inherits the daemon's standard
  * bearer policy (loopback without a configured token is locally trusted).
  * SSRF guards: http/https on port 80/443 only, no credentials, every resolved
- * address (and every redirect hop) must be public and is pinned to the
- * upstream socket through an undici connect lookup, so validation and connect
- * share one resolution. Delegates core ssrfGuard plus loopback/reserved IPv4
+ * address (and every redirect hop) must be public. Direct fetches pin the
+ * upstream socket through an undici connect lookup so validation and connect
+ * share one resolution. When the operator configures `HTTP_PROXY`/`HTTPS_PROXY`
+ * (and `NO_PROXY` does not exclude the hop), the request tunnels through the
+ * proxy via `CONNECT <hostname>:<port>` after `assertPublicTarget` passes,
+ * keeping domain-routing proxies and TLS SNI working while delegating egress
+ * resolution past the proxy boundary to the operator's proxy. Delegates core
+ * ssrfGuard plus loopback/reserved IPv4
  * and Global Unicast `2000::/3` IPv6 excluding 6to4/Teredo/reserved ranges;
  * image content types only (SVG excluded); a byte cap (declared and streamed);
  * an absolute acquisition deadline raced
@@ -139,6 +244,7 @@ export function registerImageProxyRoutes(
 ): void {
   const maxBytes = deps.maxBytes ?? 10 * 1024 * 1024;
   const timeoutMs = deps.timeoutMs ?? 10_000;
+  const env = deps.env ?? process.env;
   app.get('/image-proxy', async (req: Request, res: Response) => {
     // A drive-by page can embed <img src=daemon/image-proxy>; image loads carry
     // no Origin, so the origin wall does not apply. Fetch metadata does.
@@ -151,7 +257,7 @@ export function registerImageProxyRoutes(
     // once 200 headers are sent, the same timer becomes an idle timeout reset
     // on each chunk/drain so slow-but-progressing links can finish large images.
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let dispatcher: Agent | undefined;
+    let dispatcher: Dispatcher | undefined;
     const resetTimer = () => {
       if (timer !== undefined) clearTimeout(timer);
       timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -181,15 +287,13 @@ export function registerImageProxyRoutes(
       let current = target;
       let upstream: globalThis.Response | undefined;
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-        // One pinned dispatcher per validated hop: undici connects to the
-        // validated address instead of resolving the hostname a second time.
-        dispatcher?.destroy();
-        dispatcher = new Agent({
-          connect: { lookup: createPinnedLookup(pin) },
-        });
+        // One dispatcher per validated hop: direct hops pin the validated
+        // address; proxied hops route through the operator's configured proxy.
+        void dispatcher?.destroy().catch(() => {});
+        dispatcher = createHopDispatcher(current, pin, env);
         // The DOM lib's RequestInit lacks `dispatcher`, but Node's fetch
         // honors an undici dispatcher at runtime.
-        const init: RequestInit & { dispatcher: Agent } = {
+        const init: RequestInit & { dispatcher: Dispatcher } = {
           redirect: 'manual',
           signal: controller.signal,
           headers: { Accept: 'image/*' },
@@ -305,7 +409,7 @@ export function registerImageProxyRoutes(
       else res.destroy();
     } finally {
       if (timer !== undefined) clearTimeout(timer);
-      void dispatcher?.destroy();
+      void dispatcher?.destroy().catch(() => {});
       res.off('close', onClose);
     }
   });

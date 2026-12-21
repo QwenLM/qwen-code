@@ -2619,6 +2619,7 @@ export async function loadCliConfig(
     modelProposedGoals: normalizeModelProposedGoals(
       settings.goals?.modelProposed,
     ),
+    mcpEvents: settings.experimental?.mcpEvents,
     shouldUseNodePtyShell:
       settings.tools?.shell?.enableInteractiveShell ??
       (isExplicitOneShotPrompt ? false : undefined),

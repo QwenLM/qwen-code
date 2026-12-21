@@ -15,7 +15,8 @@ import {
   resetDebugLoggingState,
   setDebugLogSession,
 } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { createPinnedLookup, registerImageProxyRoutes } from './image-proxy.js';
+import { createPinnedLookup } from '../outbound-address-guard.js';
+import { registerImageProxyRoutes } from './image-proxy.js';
 
 vi.mock('node:dns/promises', () => ({
   lookup: vi.fn(async (host: string, _opts?: object) => {
@@ -98,7 +99,7 @@ let base: string;
 beforeEach(async () => {
   pinnedLookups.length = 0;
   const app = express();
-  registerImageProxyRoutes(app, { maxBytes: 64, timeoutMs: 2000 });
+  registerImageProxyRoutes(app, { maxBytes: 64, timeoutMs: 2000, env: {} });
   server = createServer(app);
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
   const addr = server.address();
@@ -294,7 +295,11 @@ describe('GET /image-proxy', () => {
     // Node 22 dns.promises.lookup ignores AbortSignal; the mock mimics that
     // contract by resolving after 1200ms regardless of any signal.
     const shortApp = express();
-    registerImageProxyRoutes(shortApp, { maxBytes: 64, timeoutMs: 200 });
+    registerImageProxyRoutes(shortApp, {
+      maxBytes: 64,
+      timeoutMs: 200,
+      env: {},
+    });
     const shortServer = createServer(shortApp);
     await new Promise<void>((ok) => shortServer.listen(0, '127.0.0.1', ok));
     const addr = shortServer.address();
@@ -315,7 +320,11 @@ describe('GET /image-proxy', () => {
 
   it('aborts a stalled upstream fetch at the deadline', async () => {
     const shortApp = express();
-    registerImageProxyRoutes(shortApp, { maxBytes: 64, timeoutMs: 200 });
+    registerImageProxyRoutes(shortApp, {
+      maxBytes: 64,
+      timeoutMs: 200,
+      env: {},
+    });
     const shortServer = createServer(shortApp);
     await new Promise<void>((ok) => shortServer.listen(0, '127.0.0.1', ok));
     const addr = shortServer.address();
@@ -404,6 +413,7 @@ describe('GET /image-proxy', () => {
     registerImageProxyRoutes(bpApp, {
       maxBytes: totalBytes,
       timeoutMs: 5000,
+      env: {},
     });
     const bpServer = createServer(bpApp);
     await new Promise<void>((ok) => bpServer.listen(0, '127.0.0.1', ok));
@@ -484,6 +494,7 @@ describe('GET /image-proxy', () => {
     registerImageProxyRoutes(stallApp, {
       maxBytes: totalBytes,
       timeoutMs: 250,
+      env: {},
     });
     const stallServer = createServer(stallApp);
     await new Promise<void>((ok) => stallServer.listen(0, '127.0.0.1', ok));
@@ -545,6 +556,7 @@ describe('GET /image-proxy', () => {
     registerImageProxyRoutes(slowApp, {
       maxBytes: totalBytes,
       timeoutMs: 250,
+      env: {},
     });
     const slowServer = createServer(slowApp);
     await new Promise<void>((ok) => slowServer.listen(0, '127.0.0.1', ok));

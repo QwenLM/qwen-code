@@ -333,6 +333,36 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Deployment default approval mode for --managed Hosted Sessions: "default" (default) or "auto-edit". Hosted Workspace Shell disallows "yolo" as the deployment default; select Full Access per session in WebShell.',
       })
+      .option('reset-local-storage', {
+        type: 'boolean',
+        default: false,
+        description:
+          'Archive embedded local H2 database and workspaces into <dataDir>/backups/archived-reset-<timestamp>-<shortId>/ while keeping state.json, then initialize fresh local storage (requires --managed; incompatible with external MySQL).',
+      })
+      .option('managed-db-url', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'Optional MySQL JDBC URL for --managed (for example jdbc:mysql://127.0.0.1:3306/qwen_managed_agent). Falls back to QWEN_MANAGED_LOCAL_DB_URL and managed.database.url; when omitted, Managed local uses its embedded H2 database.',
+      })
+      .option('managed-db-username', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'MySQL username for --managed when a MySQL URL is configured. Falls back to QWEN_MANAGED_LOCAL_DB_USERNAME and managed.database.username.',
+      })
+      .option('managed-db-password', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'MySQL password for --managed. Prefer QWEN_MANAGED_LOCAL_DB_PASSWORD or --managed-db-password-file, since this option puts the password in the process list.',
+      })
+      .option('managed-db-password-file', {
+        type: 'string',
+        requiresArg: true,
+        description:
+          'Path to an owner-only file containing the MySQL password for --managed. Falls back to QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE and managed.database.passwordFile.',
+      })
       .option('managed-web-config', {
         type: 'string',
         requiresArg: true,
@@ -948,6 +978,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         if (
           argv.managed ||
           argv['managed-only'] ||
+          argv['reset-local-storage'] ||
           argv.profile !== 'default' ||
           !argv.web ||
           argv.workspace !== undefined ||
@@ -985,6 +1016,13 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           argv,
           process.env,
         );
+        if (argv['managed-db-password'] !== undefined) {
+          writeStderrLine(
+            'qwen serve: --managed-db-password is visible in the process ' +
+              'command line; prefer the QWEN_MANAGED_LOCAL_DB_PASSWORD env var ' +
+              'or --managed-db-password-file.',
+          );
+        }
         if (argv.token) {
           writeStderrLine(
             'qwen serve: --token is visible in the process command line; ' +
@@ -1025,6 +1063,21 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         'qwen serve: --managed-approval-mode requires --managed.',
       );
       process.exit(1);
+    }
+    if (argv['reset-local-storage']) {
+      writeStderrLine('qwen serve: --reset-local-storage requires --managed.');
+      process.exit(1);
+    }
+    for (const dbFlag of [
+      'managed-db-url',
+      'managed-db-username',
+      'managed-db-password',
+      'managed-db-password-file',
+    ] as const) {
+      if (argv[dbFlag] !== undefined) {
+        writeStderrLine(`qwen serve: --${dbFlag} requires --managed.`);
+        process.exit(1);
+      }
     }
     if (
       argv.profile === 'hosted-harness' &&

@@ -25,6 +25,7 @@ import type {
 } from 'react';
 import { Tooltip as TooltipPrimitive } from 'radix-ui';
 import { useOptionalComposerWorkspace } from '../hooks/useComposerWorkspace.js';
+import { useSessionReferenceDrop } from '../hooks/useSessionReferenceDrop';
 import { prefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import type { CommandInfo } from '../adapters/types';
 import type { AtMentionWorkspaceActions } from '../hooks/useAtMentionSources';
@@ -475,6 +476,9 @@ interface ChatEditorProps {
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
+  hasFollowupGroup?: boolean;
+  onFollowupCursorChange?: (atEnd: boolean) => void;
+  onShellModeChange?: (shellMode: boolean) => void;
   sessionId?: string;
   continuationDraft?: ContinuationDraft;
   sessionName?: string;
@@ -1981,6 +1985,7 @@ export const ChatEditor = memo(
       composerScopeKey,
       addMenuScopeKey,
       disableLegacyHistoryFallback,
+      onShellModeChange,
       shellModeEnabled = true,
       oneShotShellMode,
       workspaceFeaturesEnabled = true,
@@ -1995,6 +2000,8 @@ export const ChatEditor = memo(
       followupState,
       onAcceptFollowup,
       onDismissFollowup,
+      hasFollowupGroup,
+      onFollowupCursorChange,
       sessionId,
       sessionName,
       composerInput,
@@ -2192,6 +2199,8 @@ export const ChatEditor = memo(
       followupState,
       onAcceptFollowup,
       onDismissFollowup,
+      hasFollowupGroup,
+      onFollowupCursorChange,
       sessionId,
       sessionName,
       composerInput,
@@ -2220,6 +2229,12 @@ export const ChatEditor = memo(
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    useLayoutEffect(() => {
+      if (!core.shellMode) return;
+      onShellModeChange?.(true);
+      return () => onShellModeChange?.(false);
+    }, [core.shellMode, onShellModeChange]);
 
     const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
     const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);
@@ -2315,6 +2330,8 @@ export const ChatEditor = memo(
           );
       }
     };
+    const { sessionDragActive, clearSessionDrag, handleSessionDrag } =
+      useSessionReferenceDrop(core, atWorkspaceCwd);
     const [uploadDragActive, setUploadDragActive] = useState(false);
     const uploadDragDepthRef = useRef(0);
     const uploadDropEnabled =
@@ -2345,11 +2362,17 @@ export const ChatEditor = memo(
       },
       [uploadDropEnabled, disabled],
     );
-    const handleUploadDragLeave = useCallback(() => {
+    function handleDragLeave(event: ReactDragEvent<HTMLDivElement>) {
+      if (
+        !(event.relatedTarget instanceof Node) ||
+        !event.currentTarget.contains(event.relatedTarget)
+      ) {
+        clearSessionDrag();
+      }
       if (uploadDragDepthRef.current === 0) return;
       uploadDragDepthRef.current = Math.max(0, uploadDragDepthRef.current - 1);
       if (uploadDragDepthRef.current === 0) setUploadDragActive(false);
-    }, []);
+    }
     const clearUploadDragState = useCallback(() => {
       uploadDragDepthRef.current = 0;
       setUploadDragActive(false);
@@ -2576,14 +2599,23 @@ export const ChatEditor = memo(
     }, [uploadEnabled]);
 
     useEffect(() => {
-      if (!uploadDragActive) return;
-      window.addEventListener('dragend', clearUploadDragState);
-      window.addEventListener('blur', clearUploadDragState);
-      return () => {
-        window.removeEventListener('dragend', clearUploadDragState);
-        window.removeEventListener('blur', clearUploadDragState);
+      if (!uploadDragActive && !sessionDragActive) return;
+      const clearDragState = () => {
+        clearUploadDragState();
+        clearSessionDrag();
       };
-    }, [clearUploadDragState, uploadDragActive]);
+      window.addEventListener('dragend', clearDragState);
+      window.addEventListener('blur', clearDragState);
+      return () => {
+        window.removeEventListener('dragend', clearDragState);
+        window.removeEventListener('blur', clearDragState);
+      };
+    }, [
+      clearUploadDragState,
+      clearSessionDrag,
+      uploadDragActive,
+      sessionDragActive,
+    ]);
     useEffect(() => {
       if (disabled || !uploadDropEnabled) clearUploadDragState();
     }, [clearUploadDragState, disabled, uploadDropEnabled]);
@@ -3112,6 +3144,8 @@ export const ChatEditor = memo(
     // (queue) the dictation, not cancel the turn. The separate stop button
     // below stays reachable during dictation, and desktop keeps Escape.
     const stopAffordance = showCancelButton && !voiceActive;
+    const showMobileStopButton =
+      (isMobile || isSimple) && isRunning && (core.hasContent || voiceActive);
     // Stopping a running agent is unrelated to submit finalization: a voice
     // flush may hold submitPreparing for up to a minute, and the stop buttons
     // must stay usable throughout (mobile/simple have no other composer exit).
@@ -3781,7 +3815,9 @@ export const ChatEditor = memo(
       observeCustomToolbarContent();
       const mutationObserver = new MutationObserver(() => {
         observeCustomToolbarContent();
-        update();
+        // Re-measure after layout without forcing sync reflow per mutation.
+        resizeObserver.unobserve(toolbar);
+        resizeObserver.observe(toolbar);
       });
       for (const root of customToolbarRoots) {
         mutationObserver.observe(root, {
@@ -3799,16 +3835,14 @@ export const ChatEditor = memo(
       ToolbarEnd,
       ToolbarRight,
       ToolbarStart,
-      disabled,
       gitBranch,
       gitChipInToolbar,
       gitModeIntent,
       gitWorktreeRoot,
       gitStatus,
-      isRunning,
-      core.hasContent,
       voiceActive,
       mobileVoiceActive,
+      showMobileStopButton,
       voiceBridge.liveVoiceSupported,
       voiceBridge.liveVoiceActive,
       modelLabelReady,
@@ -4656,24 +4690,22 @@ export const ChatEditor = memo(
                   onInsertVoice={voiceBridge.onInsertVoice}
                 />
               )}
-            {(isMobile || isSimple) &&
-              isRunning &&
-              (core.hasContent || voiceActive) && (
-                <button
-                  type="button"
-                  className={`${styles.sendBtn} ${styles.sendBtnRunning}`}
-                  disabled={cancelPreparing || !onCancel}
-                  data-web-shell-composer-stop
-                  {...touchDownGuard}
-                  aria-label={t('composerMobile.stop')}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onCancel?.();
-                  }}
-                >
-                  <StopIcon />
-                </button>
-              )}
+            {showMobileStopButton && (
+              <button
+                type="button"
+                className={`${styles.sendBtn} ${styles.sendBtnRunning}`}
+                disabled={cancelPreparing || !onCancel}
+                data-web-shell-composer-stop
+                {...touchDownGuard}
+                aria-label={t('composerMobile.stop')}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onCancel?.();
+                }}
+              >
+                <StopIcon />
+              </button>
+            )}
             <button
               className={
                 submitLoading || stopAffordance
@@ -4876,6 +4908,7 @@ export const ChatEditor = memo(
           tabIndex={-1}
           data-at-panel-open={hasAtMenu || undefined}
           data-upload-drag-active={uploadDragActive || undefined}
+          data-session-drag-active={sessionDragActive || undefined}
           data-image-drag-active={
             (core.imageDragActive && !uploadDragActive) || undefined
           }
@@ -4883,8 +4916,15 @@ export const ChatEditor = memo(
           {...core.imageTransferHandlers}
           onDragEnter={handleUploadDragEnter}
           onDragOver={handleUploadDragOver}
-          onDragLeave={handleUploadDragLeave}
-          onDropCapture={handleUploadDrop}
+          onDragOverCapture={(event) => {
+            if (!handleSessionDrag(event)) {
+              core.imageTransferHandlers.onDragOverCapture(event);
+            }
+          }}
+          onDragLeave={handleDragLeave}
+          onDropCapture={(event) => {
+            if (!handleSessionDrag(event)) handleUploadDrop(event);
+          }}
           // Preserve the legacy marker for composers with the glow enabled.
           data-dac-glow={composerGlowEnabled || undefined}
           onClick={(event) => {
@@ -5439,6 +5479,7 @@ export const ChatEditor = memo(
                   type="button"
                   className={styles.toolBtn}
                   data-web-shell-mobile-followup-dismiss
+                  disabled={!core.onDismissFollowup}
                   aria-label={t('composerMobile.dismissFollowup')}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
@@ -5446,7 +5487,7 @@ export const ChatEditor = memo(
                     // focus handler: that would focus the empty textarea and
                     // pop the keyboard for a user who only ignored a hint.
                     event.stopPropagation();
-                    core.onDismissFollowup();
+                    core.onDismissFollowup?.();
                   }}
                 >
                   <XIcon />

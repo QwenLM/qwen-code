@@ -19,7 +19,12 @@ export type ManagedChannelAdapter =
   | 'dingtalk'
   | 'github'
   | 'wecom'
-  | 'feishu';
+  | 'feishu'
+  | 'weixin'
+  | 'qq'
+  | 'aone'
+  | 'msteams'
+  | 'dws';
 
 /**
  * What a managed adapter can render beyond plain text segments (H5e of

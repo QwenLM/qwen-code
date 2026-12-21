@@ -1429,3 +1429,32 @@ it('exports model route health types from the published root entry', () => {
   expectTypeOf<DaemonProviderModelHealthInput>().not.toBeNever();
   expectTypeOf<DaemonProviderModelHealthPushResponse>().not.toBeNever();
 });
+
+it('exports workspace PR discussion contracts from the root and daemon entries', () => {
+  expect(Public.WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY).toBe(
+    'workspace_github_pr_discussion',
+  );
+  expect(DaemonPublic.WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY).toBe(
+    'workspace_github_pr_discussion',
+  );
+  expect(Public.fetchWorkspaceGitHubPrDiscussion).toBe(
+    DaemonPublic.fetchWorkspaceGitHubPrDiscussion,
+  );
+  expect(Public.createWorkspaceGitHubPrComment).toBe(
+    DaemonPublic.createWorkspaceGitHubPrComment,
+  );
+  expect(Public.isDaemonGitHubPrDiscussionResponse).toBe(
+    DaemonPublic.isDaemonGitHubPrDiscussionResponse,
+  );
+  expect(Public.isDaemonWorkspacePrCreateCommentResult).toBe(
+    DaemonPublic.isDaemonWorkspacePrCreateCommentResult,
+  );
+  expectTypeOf<Public.DaemonGitHubPrDiscussionComment>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrDiscussionComment>();
+  expectTypeOf<Public.DaemonGitHubPrReviewThreadComment>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrReviewThreadComment>();
+  expectTypeOf<Public.DaemonGitHubPrReviewThread>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrReviewThread>();
+  expectTypeOf<Public.DaemonGitHubPrDiscussion>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrDiscussion>();
+  expectTypeOf<Public.DaemonGitHubPrDiscussionResponse>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrDiscussionResponse>();
+  expectTypeOf<Public.DaemonWorkspacePrDiscussionOptions>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrDiscussionOptions>();
+  expectTypeOf<Public.DaemonWorkspacePrCreateCommentRequest>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrCreateCommentRequest>();
+  expectTypeOf<Public.DaemonWorkspacePrCreateCommentResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrCreateCommentResult>();
+});

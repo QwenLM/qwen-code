@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { followupRecapMessages } from './followup-recap-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW } from './components/remote-access-approval-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH_TW } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
@@ -39,6 +40,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s4-messages.js';
+import { PR_PANEL_MESSAGES_ZH_TW } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_ZH_TW } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
@@ -230,6 +232,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'footnotes.citations': (v) => `${v?.count ?? 0} 個引用`,
   'daemon.connection.paused':
     '無法連線服務，自動重新整理已暫停，正在嘗試恢復。',
+  'daemon.connection.offline': '目前網路已離線，恢復連線後將自動重連。',
   'daemon.connection.authRequired':
     '服務認證失敗，請檢查憑證；自動重新整理已暫停。',
   'daemon.connection.unavailable': '無法連線服務。',
@@ -268,6 +271,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.more': '載入更多',
   'managed.titleSearch': '搜尋會話標題',
   'managed.titleSearchPlaceholder': '按標題篩選…',
+  'managed.searchTruncated': '僅顯示最先命中的結果，請輸入更具體的關鍵字。',
   'managed.prompt': '向託管 Agent 傳送訊息',
   'managed.queue.title': '待發訊息',
   'managed.queue.paused': '已暫停',
@@ -818,6 +822,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.list_sub_sessions': '列出子會話',
   'toolName.wait_sub_sessions': '等待子會話',
   'toolName.read_mcp_resource': '讀取 MCP 資源',
+  'toolName.mcp_events': '查看 MCP 事件',
+  'toolName.subscribe_mcp_event': '訂閱 MCP 事件',
   'toolName.artifact': '產物',
   'toolName.record_artifact': '記錄產物',
   'toolName.record_source': '記錄來源',
@@ -2922,6 +2928,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.removeWorkspaceVoiceSessions': (v) => `語音會話：${v?.count ?? 0}`,
   'sidebar.noSessions': '暫無會話',
   'sidebar.untitledSession': '未命名會話',
+  'user.sentFrom': (v) => `來自 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentTo': (v) => `發給 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `父會話 · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `父會話 · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': '真人轉發',
   'sidebar.projectFallback': '工作區',
   'sidebar.sessionsOverview': '會話總覽',
   'sidebar.splitView': '分屏',
@@ -3156,6 +3168,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrMergeCommitTitlePlaceholder': '留空則使用 GitHub 預設標題',
   'sidebar.sessionPrMergeCommitMessageLabel': '提交說明（選填）',
   'sidebar.sessionPrMergeCommitMessagePlaceholder': '選填的詳細提交說明…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    '預覽已在 4,000 字元處截斷；保持未修改將使用 GitHub 完整預設說明。',
   'sidebar.sessionPrMergeNow': '立即合併',
   'sidebar.sessionPrMerging': '正在合併…',
   'sidebar.sessionPrMergeSucceeded': 'PR 已合併。',
@@ -6986,6 +7000,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.option.general.displayLanguage.off': '關閉',
   'settings.option.general.displayLanguage.zh-CN': '簡體中文',
   'settings.option.general.displayLanguage.en': 'English',
+  'settings.option.general.displayLanguage.ru': '俄語',
   'settings.label.general.preventSystemSleep': '執行時防止系統睡眠',
   'settings.description.general.preventSystemSleep':
     '當 Qwen Code 正在流式生成模型回覆或執行工具時防止系統睡眠。空閒輸入狀態和權限確認狀態不會阻止睡眠。',
@@ -7752,10 +7767,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH_TW,
   ...OAUTH_SESSION_MESSAGES_ZH_TW,
+  ...REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S1_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S4_MESSAGES_ZH_TW,
+  ...PR_PANEL_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
   ...WATCH_FIX_CHECK_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,

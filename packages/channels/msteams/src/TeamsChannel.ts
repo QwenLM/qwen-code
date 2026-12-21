@@ -19,6 +19,11 @@ import {
   MAX_BODY_BYTES,
 } from './ingress.js';
 import { FileTeamsReferenceStore } from './reference-store.js';
+import {
+  splitTeamsText,
+  TeamsDeliveryError,
+  TEAMS_MAX_REPLY_BYTES,
+} from './msteams-protocol.js';
 import type {
   TeamsChannelOptions,
   TeamsConfig,
@@ -31,40 +36,7 @@ import type {
   TeamsWebhookResponse,
 } from './types.js';
 
-const MAX_REPLY_BYTES = 64 * 1024;
-const CHUNK_BYTES = 12 * 1024;
-
-export class TeamsDeliveryError extends Error {
-  constructor(
-    readonly state: 'known_failed' | 'unknown',
-    options?: ErrorOptions,
-  ) {
-    super(`Teams delivery ${state}.`, options);
-  }
-}
-
-export function splitTeamsText(text: string, sourceLabel?: string): string[] {
-  if (Buffer.byteLength(text, 'utf8') > MAX_REPLY_BYTES) {
-    throw new TeamsDeliveryError('known_failed');
-  }
-  const prefix = sourceLabel ? `${sourceLabel} ` : '';
-  const limit = CHUNK_BYTES - Buffer.byteLength(prefix, 'utf8');
-  const chunks: string[] = [];
-  let current = '';
-  let size = 0;
-  for (const point of text) {
-    const bytes = Buffer.byteLength(point, 'utf8');
-    if (size + bytes > limit) {
-      chunks.push(current);
-      current = '';
-      size = 0;
-    }
-    current += point;
-    size += bytes;
-  }
-  if (current) chunks.push(current);
-  return prefix ? chunks.map((chunk) => `${prefix}${chunk}`) : chunks;
-}
+export { splitTeamsText, TeamsDeliveryError } from './msteams-protocol.js';
 
 function wrapPromptBridge(
   bridge: ChannelAgentBridge,
@@ -112,7 +84,7 @@ function wrapPromptBridge(
 
 function normalizePromptResult(text: string): string {
   if (!text.trim()) return 'The task completed without a text response.';
-  if (Buffer.byteLength(text, 'utf8') > MAX_REPLY_BYTES) {
+  if (Buffer.byteLength(text, 'utf8') > TEAMS_MAX_REPLY_BYTES) {
     return 'The task completed, but its response is too large to send in Teams.';
   }
   return text;
