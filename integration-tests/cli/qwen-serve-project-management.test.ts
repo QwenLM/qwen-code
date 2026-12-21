@@ -60,19 +60,24 @@ describe('project tools through local serve', () => {
     const declarations: string[][] = [];
     const classifiedActions: string[] = [];
     const model = await startFakeOpenAIServer(({ body }) => {
-      const messages = body['messages'] as { role: string; content: unknown }[];
+      const messages = body['messages'] as {
+        role: string;
+        content?: string | { text?: string }[];
+      }[];
       const last = messages.at(-1);
+      const text = Array.isArray(last?.content)
+        ? last.content.map(({ text }) => text).join('\n')
+        : last?.content;
       if (last?.role === 'tool') {
         toolResults.push(JSON.stringify(last.content));
         return { content: 'Done.' };
       }
-      const text = JSON.stringify(last?.content);
       const tools = (body['tools'] ?? []) as { function?: { name?: string } }[];
       if (
         text?.includes('Pending tool call to classify') &&
         tools.some(({ function: tool }) => tool?.name === 'respond_in_schema')
       ) {
-        classifiedActions.push(String(last?.content));
+        classifiedActions.push(text);
         return {
           toolCalls: [
             fakeToolCall('respond_in_schema', { shouldBlock: false }),
