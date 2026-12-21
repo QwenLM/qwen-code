@@ -229,8 +229,10 @@ if [ -n "${RELEASE_DOCKER_DISK_SAMPLES:-}" ]; then
   }
   sample_release_disk() {
     local sample
-    # Hosted runners skip the floor gate. Cache the lookup in the sampler.
-    docker_root="${docker_root-$(timeout 5 docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)}"
+    # Hosted runners skip the floor gate, and a lookup that failed there left
+    # docker_root set but empty: `:-`, not `-`, so an empty root is rediscovered
+    # instead of cached forever, while a hit still answers every later sample.
+    docker_root="${docker_root:-$(timeout 5 docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)}"
     sample="DFSAMPLE $(date -u +%H:%M:%S) docker[${docker_root:-unknown}] $(disk_stats "$docker_root") tmpdir[$runner_temp] $(disk_stats "$runner_temp") load[$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || true)] memavail[$(awk '/MemAvailable/ {print $2, $3}' /proc/meminfo 2>/dev/null || true)]"
     # Stream as well as save: a runner crash can prevent the upload step.
     printf '%s\n' "$sample"
