@@ -1427,6 +1427,7 @@ describe('post-merge push lane', () => {
     // base ref grafts the very commit LINT_BASE_SHA names: `merge-base` then
     // has no ancestry to walk and lint-scope falls back to a full scan.
     for (const refetch of [
+      'Check managed-schema migrations are immutable',
       'Check the API contract version advances',
       'Report test growth',
       'Check test file size',
