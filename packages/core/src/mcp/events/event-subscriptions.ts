@@ -25,6 +25,13 @@ export const MAX_UNREAD_BYTES = 256 * 1024;
 export const MAX_SUBSCRIPTION_NOTICES = 100;
 export const MAX_SUBSCRIPTION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 export const UNREAD_NOTICE_INTERVAL_MS = 60_000;
+/**
+ * How long a subscription waits for its session to take up a server's new
+ * connection. In a daemon the pool reports the connection before the session
+ * holds it.
+ */
+export const CONNECTION_ATTACH_WAIT_MS = 30_000;
+const CONNECTION_ATTACH_RECHECK_MS = 500;
 export const MAX_READ_EVENTS = 50;
 export const MAX_READ_BYTES = 32 * 1024;
 
@@ -73,6 +80,8 @@ interface Subscription {
   resume?: () => void;
   changes: number;
   lostEventsSupport?: boolean;
+  /** When the server reported a connection that this session does not hold. */
+  attachWaitSince?: number;
   wake?: () => void;
   noticeTimer?: ReturnType<typeof setInterval>;
   deadline?: ReturnType<typeof setTimeout>;
@@ -305,7 +314,20 @@ export class McpEventSubscriptions {
     if (connection && connection.connectionId !== connectionId) {
       return 'The MCP server changed. A new approval is required.';
     }
-    if (status === MCPServerStatus.CONNECTED && !connection?.client.supported) {
+    if (connection || (status && status !== MCPServerStatus.CONNECTED)) {
+      subscription.attachWaitSince = undefined;
+    } else if (status === MCPServerStatus.CONNECTED) {
+      subscription.attachWaitSince ??= Date.now();
+    }
+    const attachTimedOut =
+      subscription.attachWaitSince !== undefined &&
+      Date.now() - subscription.attachWaitSince >= CONNECTION_ATTACH_WAIT_MS;
+    if (
+      (status === MCPServerStatus.CONNECTED &&
+        connection &&
+        !connection.client.supported) ||
+      attachTimedOut
+    ) {
       subscription.lostEventsSupport = true;
       return `MCP server "${server}" reconnected without events.`;
     }
@@ -336,6 +358,9 @@ export class McpEventSubscriptions {
       if (subscription.changes === seen && !signal.aborted) {
         await new Promise<void>((resolve) => {
           subscription.wake = resolve;
+          if (subscription.attachWaitSince !== undefined) {
+            setTimeout(resolve, CONNECTION_ATTACH_RECHECK_MS).unref?.();
+          }
         });
         subscription.wake = undefined;
       }

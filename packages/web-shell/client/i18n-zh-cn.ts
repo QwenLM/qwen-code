@@ -4837,6 +4837,7 @@ export const ZH: Messages = {
   'tasks.paused': '已暂停',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '监控',
+  'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一个 Agent 调度…',
   'workflow.graph.notRecorded': '这次运行没有保存执行图。',

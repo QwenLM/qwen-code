@@ -20,6 +20,7 @@ import {
   MAX_SUBSCRIPTION_NOTICES,
   MAX_UNREAD_EVENTS,
   McpEventSubscriptions,
+  CONNECTION_ATTACH_WAIT_MS,
   UNREAD_NOTICE_INTERVAL_MS,
 } from './event-subscriptions.js';
 
@@ -96,6 +97,7 @@ describe('McpEventSubscriptions', () => {
   ) => void;
   let configured: boolean;
   let connectionId: string;
+  let attached: boolean;
   const stopListening = vi.fn();
   const notified = vi.fn();
   const never = new AbortController().signal;
@@ -107,6 +109,7 @@ describe('McpEventSubscriptions', () => {
     streams = [];
     configured = true;
     connectionId = 'original';
+    attached = true;
     events = {
       supported: true,
       subscribe: vi.fn(async (options: { cursor?: string | null }) => {
@@ -122,7 +125,7 @@ describe('McpEventSubscriptions', () => {
       outputFile: (id) => `/tmp/${id}.log`,
       hasServer: () => configured,
       eventsClient: (server) =>
-        server === 'tracker'
+        server === 'tracker' && attached
           ? { client: events as unknown as EventsClientExtension, connectionId }
           : undefined,
       onServerStatus: (listener) => {
@@ -316,6 +319,50 @@ describe('McpEventSubscriptions', () => {
     streams[1].push(3);
     await settle();
     expect(subscriptions.read().groups[0].events).toHaveLength(3);
+    expect(monitors.get(id)?.status).toBe('running');
+  });
+
+  it.each([true, false])(
+    'waits for the session to take up a connection the server reports first (taken up=%s)',
+    async (takenUp) => {
+      const id = await subscriptions.subscribe(request(), never);
+      streams[0].push(1);
+      await settle();
+      attached = false;
+      streams[0].fail(closed());
+      serverStatus('tracker', MCPServerStatus.CONNECTED);
+      await settle();
+      await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS / 2);
+      expect(monitors.get(id)?.status).toBe('running');
+      expect(events.subscribe).toHaveBeenCalledTimes(1);
+
+      attached = takenUp;
+      await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS / 2);
+
+      if (takenUp) {
+        expect(monitors.get(id)?.status).toBe('running');
+        expect(events.subscribe).toHaveBeenCalledTimes(2);
+        expect(events.subscribe.mock.calls[1][0]).toMatchObject({
+          cursor: 'c1',
+        });
+      } else {
+        expect(monitors.get(id)).toMatchObject({
+          status: 'failed',
+          error: 'MCP server "tracker" reconnected without events.',
+        });
+        expect(events.subscribe).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it('keeps waiting while the server is down again before the session took it up', async () => {
+    const id = await subscriptions.subscribe(request(), never);
+    attached = false;
+    streams[0].fail(closed());
+    serverStatus('tracker', MCPServerStatus.CONNECTED);
+    serverStatus('tracker', MCPServerStatus.DISCONNECTED);
+    await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS * 2);
+
     expect(monitors.get(id)?.status).toBe('running');
   });
 

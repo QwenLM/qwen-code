@@ -98,6 +98,10 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js';
+import {
+  backgroundNoticePolicy,
+  interimTurnWaitMs,
+} from '@qwen-code/qwen-code-core/agents/background-notice-policy.js';
 import type {
   AgentLoopRound,
   AgentLoopStopReason,
@@ -574,38 +578,17 @@ const STREAM_PENDING_COMMIT_RESERVE_ROWS = 5;
 const STREAM_PENDING_COMPOSER_RESERVE_ROWS = 12;
 const LOADING_THOUGHT_DESCRIPTION_MAX_CHARS = 4_096;
 
-/**
- * Minimum interval between model turns triggered by interim (status
- * 'running') monitor notifications (#10818). A monitor whose command prints on
- * every poll emits one <task-notification> per line; without a session-level
- * minimum interval each pulse starts its own model turn, so a ~0.5 Hz pulse
- * stream keeps the session permanently busy — Esc cancels the in-flight turn
- * but the next pulse starts another immediately, and typed input never finds
- * a clean idle edge. Only interim monitor pulses are gated; terminal
- * notifications and cron fires stay prompt. Queued pulses still batch-drain
- * into a single catch-up turn once the window elapses, so no update is lost.
- */
-export const INTERIM_MONITOR_MIN_TURN_INTERVAL_MS = 10_000;
-
-/**
- * How long the notification batch at the front of `queue` still waits out
- * {@link INTERIM_MONITOR_MIN_TURN_INTERVAL_MS}, or 0 when it can run now.
- */
+/** How long the notification batch at the front of `queue` still waits. */
 function interimMonitorWaitMs(
   queue: readonly QueuedNotification[],
   lastInterimMonitorTurnAt: number,
 ): number {
   const leading = queue[0];
-  if (
-    leading?.sendMessageType !== SendMessageType.Notification ||
-    leading.monitor?.status !== 'running'
-  )
-    return 0;
-  return Math.max(
-    0,
-    INTERIM_MONITOR_MIN_TURN_INTERVAL_MS -
-      (Date.now() - lastInterimMonitorTurnAt),
-  );
+  const interim = leading?.monitor?.status === 'running';
+  return leading?.sendMessageType === SendMessageType.Notification &&
+    backgroundNoticePolicy('tui', { interim }).gated
+    ? interimTurnWaitMs(lastInterimMonitorTurnAt)
+    : 0;
 }
 
 /**

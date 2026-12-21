@@ -240,7 +240,7 @@ untrusted folders.
 
 An MCP server can offer **events**: messages it sends when something changes, for example a new issue or a finished build. With this feature the model can subscribe to an event type, and later events wake the session so it can react without polling.
 
-The feature is off by default and works only in the interactive terminal UI. To turn it on, set `experimental.mcpEvents` and restart Qwen Code:
+The feature is off by default and works in the interactive terminal UI and in ACP sessions: the `qwen serve` daemon with Web Shell, and IDE clients. It does not work in headless runs or stream-json SDK sessions. To turn it on, set `experimental.mcpEvents` and restart Qwen Code:
 
 ```json
 {
@@ -263,6 +263,7 @@ How it works:
 - When events arrive, the session gets a short notice with the number of unread events. The notice never contains data from the server. The model then reads the events with `mcp_events`, where they are marked as untrusted data, and works with the permissions of the current approval mode.
 - A subscription is a background task. It is listed with the other background tasks, labelled `[mcp events]`, and you or the model can stop it there (the model uses `task_stop`). It also stops when its optional timeout passes, after 100 notices, or when the session ends. Subscriptions are not restored when you resume a session.
 - When the connection to the server is lost, the subscription waits and continues from its last position after the server reconnects. If the server cannot replay what was missed, the next notice says that events may have been missed.
+- In Web Shell and IDE clients the approval is the client's permission dialog. A notice starts a turn at most once every 10 seconds, and a newer notice of the same subscription replaces one that is still waiting. Sessions of the daemon that share one server connection each subscribe on their own. A subscription belongs to its session: when the daemon closes a session, for example once its last client has left, its subscriptions end.
 
 Limits: 8 subscriptions per session, and 200 unread events or 256 KiB per subscription. When that buffer is full, Qwen Code stops taking events from the server until the model reads. One read returns at most 50 events or 32 KiB.
 
