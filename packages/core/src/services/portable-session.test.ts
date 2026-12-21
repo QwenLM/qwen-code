@@ -506,6 +506,65 @@ describe('preparePortableSession', () => {
       });
     },
   );
+  it('clears deferred terminal image locators without an artifact journal', async () => {
+    const imagePath = cwd + '/chart.png';
+    const display = { type: 'terminal_image', mimeType: 'image/png' };
+    const functionResponse = {
+      id: 'preview',
+      name: 'tool_call',
+      response: { output: 'The terminal renderer accepted "chart.png".' },
+    };
+    const rows = history(
+      user,
+      {
+        ...model,
+        message: {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                id: 'preview',
+                name: 'tool_call',
+                args: {
+                  name: 'display_image',
+                  arguments: { file_path: imagePath },
+                },
+              },
+            },
+          ],
+        },
+      },
+      {
+        ...tool,
+        message: { role: 'user', parts: [{ functionResponse }] },
+        toolCallResult: {
+          callId: 'preview',
+          status: 'success',
+          resultDisplay: { ...display, filePath: imagePath },
+        },
+      },
+    );
+    const exported = preparePortableSession(rows, source);
+    expect(exported.jsonl).not.toContain(imagePath);
+    const destination = await temp();
+    const imported = preparePortableSession(exported.jsonl, source, {
+      sessionId: target,
+      cwd: destination,
+    });
+    const { runtime, replay } = await readBack(destination, imported.jsonl);
+    expect(runtime.apiHistory[1]?.parts?.[0]?.functionCall).toEqual({
+      id: 'preview',
+      name: 'tool_call',
+      args: { name: 'display_image', arguments: {} },
+    });
+    expect(runtime.apiHistory[2]?.parts?.[0]?.functionResponse).toEqual(
+      functionResponse,
+    );
+    expect(
+      replay?.records.find((r) => r.uuid === tool.uuid)?.toolCallResult
+        ?.resultDisplay,
+    ).toEqual(display);
+  });
   it('attaches skipped turn-only artifacts to each recorded prompt without any source path', async () => {
     const destination = await temp();
     const first = {

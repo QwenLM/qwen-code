@@ -6,7 +6,7 @@
 
 import { posix } from 'node:path';
 import { resolveBuiltinToolName, ToolNames } from '../tools/tool-names.js';
-import type { ToolArtifact } from '../tools/tools.js';
+import { isTerminalImageDisplay, type ToolArtifact } from '../tools/tools.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import {
   isRestorablePersistedArtifact,
@@ -194,13 +194,14 @@ export class PortableArtifactReferences {
     return next;
   }
 
-  // A replayed write or diff can otherwise open an unrelated file in the destination.
+  // A replayed file reference can point at an unrelated file in the destination.
   toolFields(fields: Record<string, unknown>, cwd: string, name: string) {
     const tool = portableToolName(name);
-    const deferredFileDiff =
+    const deferredFileDisplay =
       tool === ToolNames.TOOL_CALL &&
-      typeof fields['fileDiff'] === 'string' &&
-      typeof fields['newContent'] === 'string';
+      (isTerminalImageDisplay(fields) ||
+        (typeof fields['fileDiff'] === 'string' &&
+          typeof fields['newContent'] === 'string'));
     const next = { ...fields };
     delete next['_portableArtifacts'];
     if (tool === ToolNames.RECORD_ARTIFACT) {
@@ -216,7 +217,7 @@ export class PortableArtifactReferences {
         tool === ToolNames.NOTEBOOK_EDIT ||
         tool === ToolNames.DISPLAY_IMAGE ||
         tool === ToolNames.ARTIFACT ||
-        deferredFileDiff ||
+        deferredFileDisplay ||
         (typeof path === 'string' &&
           this.byKey.has('workspace:' + pathKey(path, cwd)))
       )
