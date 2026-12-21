@@ -427,6 +427,85 @@ describe('preparePortableSession', () => {
       expect(jsonl).toContain('"cwd":"/target"');
     },
   );
+  it.each([false, true])(
+    'removes deferred Notebook file references (compacted: %s)',
+    async (compacted) => {
+      const notebookPath = cwd + '/notebooks/analysis.ipynb';
+      const callId = source + '########notebook';
+      const targetCallId = target + '########notebook';
+      const args = { new_source: 'print("hello")', record_as_artifact: false };
+      const functionCall = {
+        id: callId,
+        name: 'tool_call',
+        args: {
+          name: 'notebook_edit',
+          arguments: { ...args, notebook_path: notebookPath },
+        },
+      };
+      const functionResponse = {
+        id: callId,
+        name: 'tool_call',
+        response: { output: `Updated notebook ${notebookPath}` },
+      };
+      const call = { role: 'model', parts: [{ functionCall }] };
+      const result = { role: 'user', parts: [{ functionResponse }] };
+      const display = {
+        fileDiff: 'Notebook cell diff',
+        originalContent: 'before',
+        newContent: 'after',
+      };
+      const rows = history(
+        user,
+        { ...model, message: call },
+        {
+          ...tool,
+          message: result,
+          toolCallResult: {
+            callId,
+            status: 'success',
+            resultDisplay: {
+              ...display,
+              filePath: notebookPath,
+              fileName: 'analysis.ipynb',
+            },
+          },
+        },
+        ...(compacted
+          ? [
+              system('compact', tool.uuid, 'chat_compression', {
+                compressedHistory: [user.message, call, result],
+              }),
+            ]
+          : []),
+      );
+      const exported = preparePortableSession(rows, source);
+      expect(exported.jsonl).not.toMatch(
+        /"(notebook_path|filePath|fileName)":/,
+      );
+      const destination = await temp();
+      const imported = preparePortableSession(exported.jsonl, source, {
+        sessionId: target,
+        cwd: destination,
+      });
+      const { runtime, replay } = await readBack(destination, imported.jsonl);
+      expect(runtime.apiHistory[1]?.parts?.[0]?.functionCall).toEqual({
+        id: targetCallId,
+        name: 'tool_call',
+        args: { name: 'notebook_edit', arguments: args },
+      });
+      expect(runtime.apiHistory[2]?.parts?.[0]?.functionResponse).toEqual({
+        ...functionResponse,
+        id: targetCallId,
+      });
+      expect(
+        replay?.records.find((r) => r.uuid === tool.uuid)?.toolCallResult,
+      ).toEqual({
+        callId: targetCallId,
+        status: 'success',
+        resultDisplay: display,
+      });
+    },
+  );
   it('attaches skipped turn-only artifacts to each recorded prompt without any source path', async () => {
     const destination = await temp();
     const first = {

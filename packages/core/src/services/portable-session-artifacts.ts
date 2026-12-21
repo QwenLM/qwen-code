@@ -59,6 +59,10 @@ function pathKey(value: string, cwd: string): string {
   return posix.relative(base, posix.resolve(base, value.replaceAll('\\', '/')));
 }
 
+function portableToolName(name: string): string {
+  return resolveBuiltinToolName(name) ?? name.toLowerCase();
+}
+
 export class PortableArtifactReferences {
   private readonly byKey = new Map<string, Notice>();
   private readonly byCall = new Map<string, Notice[]>();
@@ -169,9 +173,34 @@ export class PortableArtifactReferences {
     }));
   }
 
+  toolArguments(fields: Record<string, unknown>, cwd: string, name: string) {
+    const next = this.toolFields(fields, cwd, name);
+    if (portableToolName(name) === ToolNames.TOOL_CALL) {
+      const target = fields['name'];
+      const args = fields['arguments'];
+      if (
+        typeof target === 'string' &&
+        args &&
+        typeof args === 'object' &&
+        !Array.isArray(args)
+      ) {
+        next['arguments'] = this.toolFields(
+          args as Record<string, unknown>,
+          cwd,
+          target,
+        );
+      }
+    }
+    return next;
+  }
+
   // A replayed write or diff can otherwise open an unrelated file in the destination.
   toolFields(fields: Record<string, unknown>, cwd: string, name: string) {
-    const tool = resolveBuiltinToolName(name) ?? name.toLowerCase();
+    const tool = portableToolName(name);
+    const deferredFileDiff =
+      tool === ToolNames.TOOL_CALL &&
+      typeof fields['fileDiff'] === 'string' &&
+      typeof fields['newContent'] === 'string';
     const next = { ...fields };
     delete next['_portableArtifacts'];
     if (tool === ToolNames.RECORD_ARTIFACT) {
@@ -187,6 +216,7 @@ export class PortableArtifactReferences {
         tool === ToolNames.NOTEBOOK_EDIT ||
         tool === ToolNames.DISPLAY_IMAGE ||
         tool === ToolNames.ARTIFACT ||
+        deferredFileDiff ||
         (typeof path === 'string' &&
           this.byKey.has('workspace:' + pathKey(path, cwd)))
       )

@@ -188,7 +188,7 @@ function portableMessage(
         functionCall: {
           name,
           id: id && remap(id),
-          args: args && refs.toolFields(args, cwd, name),
+          args: args && refs.toolArguments(args, cwd, name),
         },
       };
     }
