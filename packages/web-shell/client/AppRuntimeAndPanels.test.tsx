@@ -278,240 +278,6 @@ describe('App session callbacks', () => {
     expect(onSessionIdChange).toHaveBeenCalledWith(undefined);
   });
 
-  it.each([false, true])(
-    'requires the attached standalone session to detach before sidebar deletion (overload paused: %s)',
-    async (paused) => {
-      overloadPauseStub.paused = paused;
-      mockConnection.sessionContext = { kind: 'standalone' };
-      mockConnection.workspaceCwd = '';
-      mockConnection.capabilities.features = ['standalone_sessions_v1'];
-      mockWorkspace.capabilities = {
-        features: ['standalone_sessions_v1'],
-        workspaces: [],
-      } as typeof mockWorkspace.capabilities;
-      const onToast = vi.fn();
-      renderApp({ onToast });
-      await flush();
-
-      const leave = testState.latestLeaveCurrentStandaloneForDelete;
-      expect(leave).toBeTypeOf('function');
-      mockConnection.loadingTranscript = true;
-      expect(await leave?.('another-session')).toBe(false);
-      mockConnection.loadingTranscript = false;
-      expect(mockSessionActions.clearSession).not.toHaveBeenCalled();
-      expect(onToast).toHaveBeenCalledWith(
-        'warning',
-        expect.stringContaining('Deletion was cancelled'),
-      );
-
-      let left = false;
-      await act(async () => {
-        left = (await leave?.('session-1')) ?? false;
-      });
-      expect(left).toBe(true);
-      expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
-        requireDetachSessionId: 'session-1',
-      });
-      expect(mockSessionActions.createSession).not.toHaveBeenCalled();
-    },
-  );
-
-  it('stops sidebar deletion when the required standalone detach fails', async () => {
-    mockConnection.sessionContext = { kind: 'standalone' };
-    mockConnection.workspaceCwd = '';
-    mockConnection.capabilities.features = ['standalone_sessions_v1'];
-    mockWorkspace.capabilities = {
-      features: ['standalone_sessions_v1'],
-      workspaces: [],
-    } as typeof mockWorkspace.capabilities;
-    mockSessionActions.clearSession.mockRejectedValueOnce(
-      new Error('detach failed'),
-    );
-    const onToast = vi.fn();
-    renderApp({ onToast });
-    await flush();
-
-    let left = true;
-    await act(async () => {
-      left =
-        (await testState.latestLeaveCurrentStandaloneForDelete?.(
-          'session-1',
-        )) ?? true;
-    });
-    expect(left).toBe(false);
-    expect(onToast).toHaveBeenCalledWith(
-      'error',
-      expect.stringContaining('Nothing was deleted'),
-    );
-  });
-
-  it('does not leave a standalone chat that became active after its list loaded', async () => {
-    mockConnection.sessionContext = { kind: 'standalone' };
-    mockConnection.workspaceCwd = '';
-    mockConnection.capabilities.features = ['standalone_sessions_v1'];
-    mockWorkspace.capabilities = {
-      features: ['standalone_sessions_v1'],
-      workspaces: [],
-    } as typeof mockWorkspace.capabilities;
-    const onToast = vi.fn();
-    const { container, rerender } = renderApp({ onToast });
-    await flush();
-    expect(
-      container
-        .querySelector('[data-testid="sidebar"]')
-        ?.getAttribute('data-current-session-running'),
-    ).toBe('false');
-
-    act(() => {
-      testState.streamingState = 'responding';
-      rerender();
-    });
-    await flush();
-    expect(
-      container
-        .querySelector('[data-testid="sidebar"]')
-        ?.getAttribute('data-current-session-running'),
-    ).toBe('true');
-
-    let left = true;
-    await act(async () => {
-      left =
-        (await testState.latestLeaveCurrentStandaloneForDelete?.(
-          'session-1',
-        )) ?? true;
-    });
-    expect(left).toBe(false);
-    expect(mockSessionActions.clearSession).not.toHaveBeenCalled();
-    expect(onToast).toHaveBeenCalledWith('warning', expect.any(String));
-  });
-
-  it('does not finish a standalone deletion after another session is opened', async () => {
-    mockConnection.sessionContext = { kind: 'standalone' };
-    mockConnection.workspaceCwd = '';
-    mockConnection.capabilities.features = ['standalone_sessions_v1'];
-    mockWorkspace.capabilities = {
-      features: ['standalone_sessions_v1'],
-      workspaces: [],
-    } as typeof mockWorkspace.capabilities;
-    const clear = deferred<void>();
-    mockSessionActions.clearSession.mockReturnValueOnce(clear.promise);
-    const onToast = vi.fn();
-    const { container } = renderApp({ onToast });
-    await flush();
-
-    let leaving!: Promise<boolean>;
-    act(() => {
-      leaving = testState.latestLeaveCurrentStandaloneForDelete!('session-1');
-    });
-    await vi.waitFor(() => {
-      expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
-        requireDetachSessionId: 'session-1',
-      });
-    });
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="load-standalone-session"]',
-        )
-        ?.click();
-      await Promise.resolve();
-    });
-    await act(async () => clear.resolve());
-
-    expect(await leaving).toBe(false);
-    expect(onToast).toHaveBeenCalledWith(
-      'warning',
-      expect.stringContaining('Deletion was cancelled'),
-    );
-  });
-
-  it.each([undefined, 'replacement-session'])(
-    'does not leave a settled attachment %s to delete a different session',
-    async (sessionId) => {
-      mockConnection.sessionId = sessionId;
-      const onToast = vi.fn();
-      renderApp({ onToast });
-      await flush();
-      expect(
-        await testState.latestLeaveCurrentStandaloneForDelete?.('session-a'),
-      ).toBe(true);
-      expect(mockSessionActions.clearSession).not.toHaveBeenCalled();
-      expect(onToast).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    { status: 'connecting' },
-    { error: 'Unauthorized' },
-    { loadingTranscript: true },
-    { catchingUp: true },
-    { sessionId: 'replacement-session', clientId: undefined },
-  ])(
-    'does not certify a missing deletion attachment during %j',
-    async (state) => {
-      mockConnection.sessionId = undefined;
-      Object.assign(mockConnection, state);
-      renderApp();
-      await flush();
-      expect(
-        await testState.latestLeaveCurrentStandaloneForDelete?.('session-a'),
-      ).toBe(false);
-      expect(mockSessionActions.clearSession).not.toHaveBeenCalled();
-    },
-  );
-
-  it('allows a stable draft to retry deletion after a successful superseded detach', async () => {
-    mockConnection.sessionContext = { kind: 'standalone' };
-    mockConnection.workspaceCwd = '';
-    mockConnection.capabilities.features = ['standalone_sessions_v1'];
-    mockWorkspace.capabilities = {
-      features: ['standalone_sessions_v1'],
-      workspaces: [],
-    } as typeof mockWorkspace.capabilities;
-    const clear = deferred<void>();
-    mockSessionActions.clearSession.mockReturnValueOnce(clear.promise);
-    const onToast = vi.fn();
-    const { container, rerender } = renderApp({ onToast });
-    await flush();
-
-    let leaving!: Promise<boolean>;
-    act(() => {
-      leaving = testState.latestLeaveCurrentStandaloneForDelete!('session-1');
-    });
-    await vi.waitFor(() => {
-      expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
-        requireDetachSessionId: 'session-1',
-      });
-    });
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="load-standalone-session"]',
-        )
-        ?.click();
-      await Promise.resolve();
-    });
-    await act(async () => clear.resolve());
-
-    expect(await leaving).toBe(false);
-    act(() => {
-      mockConnection.sessionId = undefined;
-      rerender();
-    });
-    await flush();
-    let retry: boolean | undefined;
-    await act(async () => {
-      retry =
-        await testState.latestLeaveCurrentStandaloneForDelete?.('session-1');
-    });
-    expect(retry).toBe(true);
-    expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
-    expect(onToast).toHaveBeenCalledWith(
-      'warning',
-      expect.stringContaining('Deletion was cancelled'),
-    );
-  });
-
   it('lands in the no-workspace area after deleting the current standalone session', async () => {
     // #12619: an attached standalone session carries no connection cwd, so
     // the sidebar/picker delete call sites substitute the primary workspace
@@ -1977,7 +1743,7 @@ describe('App session callbacks', () => {
       const second = deferred<{ stopReason: 'end_turn' }>();
       mockSessionActions.sendPrompt.mockReturnValueOnce(second.promise);
       await act(async () => compress.click());
-      expect(panel.textContent).toContain('Compressing…');
+      expect(panel.textContent).toContain('Compressing context…');
       expect(panel.querySelector('[class*="percentage"]')?.textContent).toBe(
         '90.0%',
       );
@@ -1997,7 +1763,7 @@ describe('App session callbacks', () => {
       );
       expect(panel.querySelector('[role="alert"]')?.textContent).toContain(
         outcome === 'failed'
-          ? 'Compression failed. You can try again.'
+          ? 'Compression failed: second compression failed'
           : 'Compression completed, but usage could not be refreshed.',
       );
       expect(
@@ -2010,8 +1776,8 @@ describe('App session callbacks', () => {
       mockSessionActions.sendPrompt.mockReturnValueOnce(retry.promise);
       await act(async () => compress.click());
       expect(panel.querySelector('[role="alert"]')).toBeNull();
-      expect(panel.querySelector('[role="status"]')?.textContent).toBe(
-        'Compressing…',
+      expect(panel.querySelector('[role="status"]')?.textContent).toContain(
+        'Compressing context…',
       );
       await act(async () => retry.resolve({ stopReason: 'cancelled' }));
       expect(panel.querySelector('[role="status"]')?.textContent).toBe(
@@ -2123,7 +1889,7 @@ describe('App session callbacks', () => {
       );
       expect(document.body.textContent).toContain(
         outcome === 'failed'
-          ? 'Compression failed.'
+          ? 'Compression failed: compression failed'
           : outcome === 'cancelled'
             ? 'Cancellation requested. Refresh to check current usage.'
             : '30.0%',
@@ -2185,7 +1951,7 @@ describe('App session callbacks', () => {
           silent: true,
           syncCounters: true,
         });
-        expect(document.body.textContent).not.toContain('Compression failed.');
+        expect(document.body.textContent).not.toContain('Compression failed');
       }
     },
   );
@@ -2242,7 +2008,7 @@ describe('App session callbacks', () => {
       });
       expect(document.body.textContent).toContain(
         outcome === 'failed'
-          ? 'Compression failed.'
+          ? 'Compression failed: compression failed'
           : 'Compression completed, but usage could not be refreshed.',
       );
       const splitProps = { ...props, splitSessionIds: ['session-1'] };
@@ -2477,19 +2243,26 @@ describe('App session callbacks', () => {
     });
     await flush();
 
-    // Built-in header actions still exist (Local Control QR entry), but the
-    // token usage action stays behind its chat-header opt-in.
+    // Global Mobile access QR renders once in the Split View toolbar rather
+    // than duplicating inside every pane header; token/context usage stay
+    // behind their chat-header opt-ins.
     const actions = container.querySelector(
       '[data-testid="split-header-actions"]',
     );
     expect(actions).not.toBeNull();
-    expect(
-      actions!.querySelector('[aria-label="Mobile access"]'),
-    ).not.toBeNull();
+    expect(actions!.querySelector('[aria-label="Mobile access"]')).toBeNull();
     expect(
       actions!.querySelector('[aria-label="Session usage and time"]'),
     ).toBeNull();
     expect(actions!.querySelector('[aria-label="Context Usage"]')).toBeNull();
+
+    const toolbarActions = container.querySelector(
+      '[data-testid="split-toolbar-actions"]',
+    );
+    expect(toolbarActions).not.toBeNull();
+    expect(
+      toolbarActions!.querySelector('[aria-label="Mobile access"]'),
+    ).not.toBeNull();
   });
 
   it('deep-links Settings to Daemon from the QR entry and clears the link on any panel close', async () => {
@@ -2500,10 +2273,15 @@ describe('App session callbacks', () => {
     });
     await flush();
 
-    // Click the pane-header QR entry's settings action: leaves split view,
+    // Click the split-toolbar QR entry's settings action: leaves split view,
     // opens the Settings panel deep-linked to the Daemon category.
+    expect(
+      container.querySelector(
+        '[data-testid="split-header-actions"] [aria-label="Mobile access"]',
+      ),
+    ).toBeNull();
     const qrEntry = container.querySelector<HTMLButtonElement>(
-      '[data-testid="split-header-actions"] [aria-label="Mobile access"]',
+      '[data-testid="split-toolbar-actions"] [aria-label="Mobile access"]',
     );
     expect(qrEntry).not.toBeNull();
     await act(async () => {
@@ -3993,35 +3771,6 @@ describe('App session callbacks', () => {
       'boom',
       expect.any(Error),
     );
-  });
-
-  it('returns to the Session Overview when leaving the split view', async () => {
-    const { container } = renderApp();
-    await flush();
-
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="open-split-view"]')
-        ?.click();
-      await Promise.resolve();
-    });
-    expect(
-      container.querySelector('[data-testid="split-view-page"]'),
-    ).not.toBeNull();
-
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="split-back"]')
-        ?.click();
-      await Promise.resolve();
-    });
-    // Split closed; the Session Overview panel is shown instead of the chat.
-    expect(
-      container.querySelector('[data-testid="split-view-page"]'),
-    ).toBeNull();
-    const panel = container.querySelector('[data-testid="inline-panel"]');
-    expect(panel).not.toBeNull();
-    expect(panel?.getAttribute('aria-label')).toBe('Session Overview');
   });
 
   it('notifies controlled callers when leaving the split view', async () => {

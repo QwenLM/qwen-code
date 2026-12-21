@@ -635,10 +635,9 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
       }
 
       const header =
-        this.buildMetadataHeader(entry) +
         (entry.persistedTextPath
-          ? `\n${WEB_FETCH_SAVED_TEXT_PREFIX}${entry.persistedTextPath}. Page in with read_file using file_path, offset and limit.`
-          : '');
+          ? `${WEB_FETCH_SAVED_TEXT_PREFIX}${entry.persistedTextPath}. Page in with read_file using file_path, offset and limit.\n`
+          : '') + this.buildMetadataHeader(entry);
       const binaryNote = entry.persistedPath
         ? `\n\n[Binary content (${entry.persistedMime || entry.contentType || 'unknown'}, ${formatByteSize(entry.persistedSize ?? entry.byteLength)}) saved to ${entry.persistedPath}.${readHintForPath(entry.persistedPath)}]`
         : '';
@@ -670,6 +669,7 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
           ...fields,
           llmContent: `${header}\n\n[No text could be extracted from this binary content.]${binaryNote}`,
           returnDisplay: `${displaySummary}${elapsedSuffix()}`,
+          persistedOutputFiles: [entry.persistedPath],
           resultFilePaths: [entry.persistedPath],
         };
       }
@@ -742,6 +742,10 @@ ${entry.content}
           // deadline and is then re-fired by SDK-internal retries (which
           // maxAttempts does not govern).
           stream: true,
+          // The question comes before the page, so no later request resends
+          // this prompt and a cache marker on it would only pay to write the
+          // whole page.
+          promptCacheSystemOnly: true,
           abortSignal: AbortSignal.any([
             signal,
             AbortSignal.timeout(sideQueryTimeoutMs()),
@@ -787,7 +791,7 @@ ${entry.content}
         llmContent: `${header}\n\n${resultText}${binaryNote}`,
         returnDisplay: `${displaySummary}${elapsedSuffix()}`,
         rawOutputSize: entry.rawOutputSize,
-        persistedOutputFiles,
+        fallbackPersistedOutputFiles: persistedOutputFiles,
         ...(entry.persistedPath
           ? { resultFilePaths: [entry.persistedPath] }
           : {}),

@@ -1,8 +1,9 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   type MockDaemonController,
+  type SessionPrWithRole,
 } from './utils/mockDaemon';
 
 const workspaceCwd = '/tmp/bind-session-pr-e2e/project';
@@ -111,7 +112,7 @@ test('binds a URL to the current session and refreshes the badge @smoke', async 
   await expect(row.getByText('#16865')).toBeVisible();
 });
 
-test('resolves a typed number through the workspace PR list @smoke', async ({
+test('resolves a typed number through the PR resolve route @smoke', async ({
   page,
 }) => {
   const input = await openBindDialog(page, 'Current fixture');
@@ -125,7 +126,7 @@ test('resolves a typed number through the workspace PR list @smoke', async ({
   });
 });
 
-test('asks for the URL when the number is not in the open list @smoke', async ({
+test('asks for the URL when the number cannot be resolved @smoke', async ({
   page,
 }) => {
   const input = await openBindDialog(page, 'Current fixture');
@@ -248,9 +249,9 @@ test('preserves omitted state/role on re-bind and clears role:null @smoke', asyn
       },
       { cwd: workspaceCwd, pr },
     );
-  const readPrs = () =>
-    daemon.scenario.sessions.find((s) => s.sessionId === 'bind-current')?.prs ??
-    [];
+  const readPrs = (): SessionPrWithRole[] =>
+    (daemon.scenario.sessions.find((s) => s.sessionId === 'bind-current')
+      ?.prs as SessionPrWithRole[] | undefined) ?? [];
 
   // A: explicit state + role are stored.
   await patch({ number: 123, url, state: 'open', role: 'review' });

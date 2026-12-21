@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { TaskListTool } from './task-list.js';
 import { createTask, updateTask } from '../agents/team/tasks.js';
+import { runWithTeammateIdentity } from '../agents/team/identity.js';
 
 vi.mock('../config/storage.js', () => {
   let mockDir = '/tmp/test';
@@ -60,7 +61,25 @@ describe('TaskListTool', () => {
     const invocation = tool.build({});
     const result = await invocation.execute(new AbortController().signal);
     expect(result.error).toBeUndefined();
-    expect(result.llmContent).toContain('No tasks found');
+    expect(result.llmContent).toBe('No tasks found.');
+    expect(result.returnDisplay).toBe('No tasks found.');
+  });
+
+  it('tells teammates not to poll when the task list is empty (#20991)', async () => {
+    const invocation = tool.build({});
+    const result = await runWithTeammateIdentity(
+      {
+        agentId: 'explore@test-team',
+        agentName: 'explore',
+        teamName: TEAM,
+        isTeamLead: false,
+      },
+      () => invocation.execute(new AbortController().signal),
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.llmContent).toContain('No tasks found.');
+    expect(result.llmContent).toContain('Do NOT poll task_list repeatedly');
+    expect(result.returnDisplay).toBe('No tasks found.');
   });
 
   it('lists created tasks', async () => {

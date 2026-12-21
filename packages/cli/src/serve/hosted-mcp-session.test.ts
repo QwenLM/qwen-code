@@ -56,6 +56,7 @@ let replies: Map<string, ManagedMcpOperationView>;
 let loseAck: boolean;
 let unknown: boolean;
 let discoveredToolName: string;
+let discoveredTools: 'complete' | 'partial';
 const pin = {
   serverId: 'demo',
   serverRevision: 1,
@@ -109,6 +110,7 @@ beforeEach(async () => {
   loseAck = false;
   unknown = false;
   discoveredToolName = 'echo';
+  discoveredTools = 'complete';
   vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockImplementation(
     async function (this: HostedWorkspaceBroker) {
       this.runtime = {
@@ -179,7 +181,7 @@ beforeEach(async () => {
             resources: [{ name: 'blob', uri: 'memory://blob' }],
             prompts: [{ name: 'greet' }],
             discovery: {
-              tools: 'complete',
+              tools: discoveredTools,
               resources: 'complete',
               prompts: 'complete',
             },
@@ -288,6 +290,54 @@ it('derives the durable owner from the released configuration ids (R4-3)', async
     ),
   );
 });
+
+it.each(['complete', 'partial'] as const)(
+  'pins package tool grants only from complete catalogs (discovery %s)',
+  async (discovery) => {
+    discoveredTools = discovery;
+    const server = { ...pin, serverId: 'review:demo' };
+    mcp = new HostedMcpSession(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      session,
+      [server],
+      undefined,
+      undefined,
+      true,
+    );
+    await mcp.refresh(new AbortController().signal);
+    const alias = mcp.tools()[0]!.name!;
+    expect(mcp.toolInput(alias, {}, 'ordinary')?.input.serverId).toBe(
+      server.serverId,
+    );
+    const bound = mcp.packageTool(
+      'review',
+      'demo',
+      'echo',
+      server.definitionDigest,
+    );
+    if (discovery === 'partial') expect(bound).toBeUndefined();
+    else {
+      expect(bound).toMatchObject({
+        alias,
+        grant: {
+          serverName: 'demo',
+          operationName: 'echo',
+          definitionDigest: server.definitionDigest,
+        },
+      });
+      expect(
+        mcp.toolInput(alias, {}, 'child')?.input.grant.resourceScope.recordRef
+          .digest,
+      ).toBe(bound!.configurationRefDigest);
+    }
+    expect(
+      mcp.packageTool('other', 'demo', 'echo', server.definitionDigest),
+    ).toBeUndefined();
+    expect(
+      mcp.packageTool('review', 'demo', 'echo', 'b'.repeat(64)),
+    ).toBeUndefined();
+  },
+);
 
 it('keeps a server send_message in the MCP namespace and its overflow fatal (#14062)', async () => {
   discoveredToolName = 'send_message';

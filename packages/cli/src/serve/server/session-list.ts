@@ -6,32 +6,51 @@
 
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
-import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import { CATALOG_HEAD_WINDOW_BUF_SIZE } from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import {
+  GitWorktreeService,
+  readWorktreeSessionMarker,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  CATALOG_HEAD_WINDOW_BUF_SIZE,
+  CATALOG_SIDECAR_BIT_ARTIFACTS,
+  CATALOG_SIDECAR_BIT_GOAL,
+  CATALOG_SIDECAR_BIT_LEDGER,
+  CATALOG_SIDECAR_BIT_PR,
+  CATALOG_SIDECAR_BIT_WORKTREE,
+} from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import {
+  collectPromptTimeScanBatchCandidates,
+  runWithPromptTimeScanBatch,
+  startPromptTimeScanBatch,
+} from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
+import {
+  isArchiveMetadataFilename,
+  readArchiveMetadataMap,
+} from '@qwen-code/qwen-code-core/services/session-archive-metadata.js';
 import {
   compareSessionStorageOrder,
   extractSessionCatalogIdFromFilename,
   formatSessionCursor,
   isAfterSessionCursor,
   parseSessionCursor as parseStorageCursorBound,
+  SessionService,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { selectWorktreeSnapshot } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionOrganizationError } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
-  addDaemonRequestAttribute,
   SESSION_PR_LIST_LIMIT,
-  SessionService,
-  SessionOrganizationError,
-  Storage,
-  readWorktreeSession,
-  readWorktreeSessionMarker,
   canonicalSessionPrUrl,
   readSessionPrsDetailed,
-  readSessionArtifactSummarySidecarAsync,
-  readSessionGoalSidecar,
   toSessionPrInfo,
-  type SessionArchiveState,
-  type SessionGroupPresetColor,
-  type SessionPr,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import { addDaemonRequestAttribute } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
+import type {
+  SessionArchiveState,
+  SessionGroupPresetColor,
+  SessionPr,
 } from '@qwen-code/qwen-code-core';
 import {
   GROUP_COLOR_OPTIONS,
@@ -39,16 +58,19 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { SessionPrInfo } from '@qwen-code/acp-bridge/bridgeTypes';
-import {
-  isPromptLedgerTerminalRecord,
-  readPromptLedgerRecordsAsync,
-} from '@qwen-code/acp-bridge/promptLedger';
+import { isWorkspaceSubSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  enrichArtifactSummaries,
+  enrichGoalSidecars,
+  enrichPromptContinuation,
+} from './session-list-sidecars.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
+import { type CatalogSession, familySortKeys } from './session-family-sort.js';
 import { preclassifyWorktreeCleanup } from './worktree-orphan-cleanup.js';
 import { assertRestoreCoordinates } from './worktree-snapshot-binding.js';
 import { canConvergeInterruptedSnapshotMove } from './worktree-snapshot-pairs.js';
@@ -60,32 +82,45 @@ import {
   type PersistedSessionListScope,
   type PersistedSessionListSnapshot,
   type PersistedSessionPromptTimeEntry,
+  type PersistedSessionRecencyEntry,
+  type PersistedSessionRecencyInFlight,
   type PersistedSessionStorageMeta,
   type SessionListLoad,
 } from './persisted-session-list-cache.js';
+import {
+  buildPromptTimeFlightScope,
+  hasActivePromptTimeFlight,
+  invalidatePromptTimeFlights,
+  runPromptTimeSingleFlight,
+} from './session-list-prompt-time-flight.js';
 import { runWithConcurrency } from '../concurrency.js';
-import { laterActivityTimestamp } from './activity-timestamp.js';
-import { classifyTopLevelConversationSource } from '../../runtime/live-session-source.js';
+import {
+  earlierCreationTimestamp,
+  laterActivityTimestamp,
+} from './activity-timestamp.js';
+import { classifyTopLevelConversationSource } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
-} from '../../config/session-id.js';
+} from '@qwen-code/serve/support/config/session-id.js';
 import {
   HIDDEN_CATALOG_SOURCE_TYPES,
   isHiddenCatalogSource,
 } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 
 const DEFAULT_SESSION_PAGE_SIZE = 20;
-const MAX_SESSION_PAGE_SIZE = 100;
+export const MAX_SESSION_PAGE_SIZE = 500;
 const MAX_ORGANIZED_SESSIONS = 50_000;
 const PAGE_SIDECAR_CONCURRENCY = 8;
 const PROMPT_TIME_ENRICH_CONCURRENCY = 16;
+const RECENCY_ENRICH_CONCURRENCY = 16;
 // Bounds the emitted-identity list an activity cursor may carry; the cursor
 // travels as a query parameter, so it must stay well under URL/header limits.
 const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
 const PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000;
-const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 30_000;
-const PERSISTED_SIDECAR_TTL_MS = PERSISTED_SESSION_LIST_CACHE_TTL_MS;
+const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 300_000;
+const PERSISTED_SESSION_LIST_WATCHED_IDLE_EVICT_MS = 1_800_000;
+const WATCHED_PERSISTED_SIDECAR_TTL_MS = 15_000;
 const snapshotLowerSummaryIndex = new WeakMap<
   PersistedSessionListSnapshot,
   Map<string, Array<Readonly<BridgeSessionSummary>>>
@@ -117,6 +152,18 @@ const persistedSessionListCache = new PersistedSessionListCache(
   MAX_ORGANIZED_SESSIONS,
   {
     watchedTtlMs: PERSISTED_SESSION_LIST_WATCHED_TTL_MS,
+    watchedIdleEvictMs: PERSISTED_SESSION_LIST_WATCHED_IDLE_EVICT_MS,
+    onPromptTimeDirty: (scope, sessionId, reason) => {
+      invalidatePromptTimeFlights(
+        buildPromptTimeFlightScope(
+          scope.runtimeBaseDir,
+          scope.workspaceCwd,
+          scope.archiveState,
+        ),
+        sessionId,
+        reason,
+      );
+    },
     onSidecarDirty: (snapshot, sessionId) => {
       const exact = snapshot.summaryById?.get(sessionId);
       if (exact) {
@@ -132,11 +179,34 @@ const persistedSessionListCache = new PersistedSessionListCache(
         }
       }
     },
+    onSidecarMaskDirty: (snapshot, sessionId) => {
+      sidecarMaskDirtyEpoch += 1;
+      if (sessionId === null) {
+        for (const summary of snapshot.summaryById?.values() ??
+          snapshot.sessions) {
+          persistedSidecarMasks.delete(summary);
+        }
+        return;
+      }
+      const lower = sessionId.toLowerCase();
+      const index = getLowerSummaryIndex(snapshot);
+      if (index) {
+        for (const summary of index.get(lower) ?? []) {
+          persistedSidecarMasks.delete(summary);
+        }
+        return;
+      }
+      for (const summary of snapshot.sessions) {
+        if (summary.sessionId.toLowerCase() === lower) {
+          persistedSidecarMasks.delete(summary);
+        }
+      }
+    },
   },
 );
-// Row sidecars (PR, artifact, goal, worktree, continuation) expire on the
-// short 2s TTL even when the parent catalog snapshot stays cached for up to
-// 30s, so updated sidecars refresh without rescanning every transcript.
+// Row sidecars (PR, artifact, goal, worktree, continuation) invalidate on
+// write events while a healthy directory watcher is active, with a 15s
+// watchdog against silent drops. Unwatched or degraded snapshots read through.
 interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
   completedAt?: number;
   worktreeLoad?: SessionListLoad<BridgeSessionSummary>;
@@ -144,6 +214,7 @@ interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
 
 interface CachedCatalogSnapshot extends PersistedSessionListSnapshot {
   revalidateWorktree: boolean;
+  isWatcherHealthy: () => boolean;
 }
 
 const persistedSidecarLoads = new WeakMap<
@@ -151,8 +222,27 @@ const persistedSidecarLoads = new WeakMap<
   PersistedSidecarLoad
 >();
 
+// Refreshed rows get fresh summary objects and therefore fall back to full probes.
+const persistedSidecarMasks = new WeakMap<
+  Readonly<BridgeSessionSummary>,
+  number
+>();
+const sidecarMaskEligibleSessions = new WeakSet<
+  Readonly<BridgeSessionSummary>
+>();
+let sidecarMaskDirtyEpoch = 0;
+
+export type SessionListSortBy =
+  | 'updatedAt'
+  | 'lastUserPromptAt'
+  | 'recencyAt'
+  | 'createdAt'
+  | 'archivedAt'
+  | 'alphabetical';
+
 export interface ListWorkspaceSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: SessionListSortBy;
+  groupByParent?: boolean;
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -176,7 +266,7 @@ export interface ListWorkspaceSessionsOptions {
 }
 
 export interface ListWorkspaceSessionsResult {
-  sessions: BridgeSessionSummary[];
+  sessions: CatalogSession[];
   groups?: SessionGroupCatalog;
   nextCursor?: string;
   liveMergeFailed?: boolean;
@@ -259,6 +349,30 @@ export function invalidateWorkspaceSessionListCache(
   }
 }
 
+export interface ReconcileWorkspaceSessionListCacheOptions {
+  runtimeBaseDir: string;
+  workspaceCwd: string;
+  archiveStates: readonly SessionArchiveState[];
+  sessionIds?: readonly string[];
+}
+
+export function reconcileWorkspaceSessionListCache(
+  options: ReconcileWorkspaceSessionListCacheOptions,
+): void {
+  for (const archiveState of options.archiveStates) {
+    persistedSessionListCache.reconcile(
+      {
+        runtimeBaseDir: options.runtimeBaseDir,
+        workspaceCwd: options.workspaceCwd,
+        archiveState,
+      },
+      options.sessionIds !== undefined
+        ? { sessionIds: options.sessionIds }
+        : undefined,
+    );
+  }
+}
+
 let sessionListCacheClearEpoch = 0;
 
 export function getSessionListCacheClearEpoch(): number {
@@ -268,6 +382,7 @@ export function getSessionListCacheClearEpoch(): number {
 export function clearPersistedSessionListCacheForTest(): void {
   sessionListCacheClearEpoch += 1;
   persistedSessionListCache.clear();
+  invalidatePromptTimeFlights();
 }
 
 export function getPersistedSessionListCacheVersions(
@@ -280,8 +395,14 @@ export function peekFreshPersistedSessionListVersions(
   scope: PersistedSessionListScope,
   watchDir: string | undefined,
   signal?: AbortSignal,
+  focusSessionIds?: readonly string[],
 ): Promise<PersistedSessionListFreshVersion | undefined> {
-  return persistedSessionListCache.peekFreshVersion(scope, watchDir, signal);
+  return persistedSessionListCache.peekFreshVersion(
+    scope,
+    watchDir,
+    signal,
+    focusSessionIds,
+  );
 }
 
 export async function hasActivePersistedSessionsCached(
@@ -369,7 +490,7 @@ function parseSessionCursor(cursor: string): number | string | undefined {
 }
 
 interface OrganizedCursor {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: SessionListSortBy;
   catalogKind?: 'organized';
   paginateMerged?: boolean;
   group: string;
@@ -381,15 +502,55 @@ interface OrganizedCursor {
   emitted?: string[];
 }
 
-interface OrganizedCursorKey {
+interface OrganizedCursorKey extends LiveSessionCursorKey {
   isPinned: boolean;
-  activityTime: number;
-  sessionId: string;
 }
 
 interface LiveSessionCursorKey {
+  familyHeight?: number;
   activityTime: number;
   sessionId: string;
+  hasPrimaryTime?: boolean;
+  hasTitle?: boolean;
+  normalizedTitle?: string;
+}
+
+function isValidSortCursorKey(
+  key: LiveSessionCursorKey | OrganizedCursorKey,
+  sortBy: SessionListSortBy | undefined,
+  grouped?: boolean,
+): boolean {
+  if (grouped) {
+    const height = key.familyHeight ?? -1;
+    if (!Number.isSafeInteger(height) || height < 0) return false;
+  } else if (key.familyHeight !== undefined) return false;
+  if (
+    typeof key.activityTime !== 'number' ||
+    !Number.isFinite(key.activityTime) ||
+    typeof key.sessionId !== 'string' ||
+    key.sessionId.length === 0
+  ) {
+    return false;
+  }
+  if (sortBy === 'archivedAt') {
+    return (
+      typeof key.hasPrimaryTime === 'boolean' &&
+      key.hasTitle === undefined &&
+      key.normalizedTitle === undefined
+    );
+  }
+  if (sortBy === 'alphabetical') {
+    return (
+      typeof key.hasTitle === 'boolean' &&
+      typeof key.normalizedTitle === 'string' &&
+      key.hasPrimaryTime === undefined
+    );
+  }
+  return (
+    key.hasPrimaryTime === undefined &&
+    key.hasTitle === undefined &&
+    key.normalizedTitle === undefined
+  );
 }
 
 /**
@@ -413,7 +574,8 @@ function parseOrganizedCursor(
     group: string;
     archiveState: SessionArchiveState;
     paginateMerged: boolean;
-    sortBy?: 'updatedAt' | 'lastUserPromptAt';
+    groupByParent?: boolean;
+    sortBy?: SessionListSortBy;
     sourceType?: string;
     sourceId?: string;
     conversationKind?: 'standalone-top-level';
@@ -432,10 +594,7 @@ function parseOrganizedCursor(
       last === null ||
       Array.isArray(last) ||
       typeof last.isPinned !== 'boolean' ||
-      typeof last.activityTime !== 'number' ||
-      !Number.isFinite(last.activityTime) ||
-      typeof last.sessionId !== 'string' ||
-      last.sessionId.length === 0 ||
+      !isValidSortCursorKey(last, expected.sortBy, expected.groupByParent) ||
       ((parsed as OrganizedCursor).catalogKind !== undefined &&
         (parsed as OrganizedCursor).catalogKind !== 'organized') ||
       ((parsed as OrganizedCursor).paginateMerged !== undefined &&
@@ -470,7 +629,7 @@ function encodeOrganizedCursor(
   sourceId?: string,
   conversationKind?: 'standalone-top-level',
   emitted: readonly string[] = [],
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: SessionListSortBy,
 ): string {
   return Buffer.from(
     JSON.stringify({
@@ -491,6 +650,7 @@ function encodeOrganizedCursor(
 
 function parseLiveSessionCursor(
   cursor: string,
+  sortBy: SessionListSortBy = 'updatedAt',
 ): LiveSessionCursorKey | undefined {
   if (cursor === '') return undefined;
   try {
@@ -501,6 +661,8 @@ function parseLiveSessionCursor(
       typeof parsed !== 'object' ||
       parsed === null ||
       Array.isArray(parsed) ||
+      ((parsed as { sortBy?: unknown }).sortBy ?? 'updatedAt') !== sortBy ||
+      (parsed as LiveSessionCursorKey).familyHeight !== undefined ||
       typeof (parsed as LiveSessionCursorKey).activityTime !== 'number' ||
       !Number.isFinite((parsed as LiveSessionCursorKey).activityTime) ||
       typeof (parsed as LiveSessionCursorKey).sessionId !== 'string' ||
@@ -514,13 +676,18 @@ function parseLiveSessionCursor(
   }
 }
 
-function encodeLiveSessionCursor(last: LiveSessionCursorKey): string {
-  return Buffer.from(JSON.stringify(last), 'utf8').toString('base64url');
+function encodeLiveSessionCursor(
+  last: LiveSessionCursorKey,
+  sortBy?: SessionListSortBy,
+): string {
+  return Buffer.from(JSON.stringify({ ...last, sortBy }), 'utf8').toString(
+    'base64url',
+  );
 }
 
 /** Binds an opaque cursor to the metadata filter that produced it. */
 interface SessionMetadataFilter {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: SessionListSortBy;
   parentSessionId?: string;
   sourceType?: string;
   sourceId?: string;
@@ -545,7 +712,9 @@ function matchesSessionMetadataSource(
     session.sourceType === filter.sourceType ||
     // Live-created tasks retain attribution while sharing the task catalog.
     (filter.sourceType === 'default' &&
-      (session.sourceType === undefined || session.sourceType === 'qwen-live'));
+      (session.sourceType === undefined ||
+        session.sourceType === 'qwen-live' ||
+        isWorkspaceSubSessionSourceType(session.sourceType)));
   return (
     sourceTypeMatches &&
     // Source identifiers remain exact within the selected catalog.
@@ -556,6 +725,7 @@ function matchesSessionMetadataSource(
 function parseMetadataSessionCursor(
   cursor: string,
   expected: SessionMetadataFilter & {
+    groupByParent?: boolean;
     archiveState: SessionArchiveState;
     paginateMerged: boolean;
   },
@@ -573,10 +743,7 @@ function parseMetadataSessionCursor(
       typeof last !== 'object' ||
       last === null ||
       Array.isArray(last) ||
-      typeof last.activityTime !== 'number' ||
-      !Number.isFinite(last.activityTime) ||
-      typeof last.sessionId !== 'string' ||
-      last.sessionId.length === 0 ||
+      !isValidSortCursorKey(last, expected.sortBy, expected.groupByParent) ||
       ((parsed as { catalogKind?: unknown }).catalogKind !== undefined &&
         (parsed as { catalogKind?: unknown }).catalogKind !== 'metadata') ||
       ((parsed as { paginateMerged?: unknown }).paginateMerged !== undefined &&
@@ -602,7 +769,18 @@ function parseMetadataSessionCursor(
       throw new Error('invalid metadata cursor');
     }
     return {
-      last: { activityTime: last.activityTime, sessionId: last.sessionId },
+      last: {
+        activityTime: last.activityTime,
+        sessionId: last.sessionId,
+        familyHeight: last.familyHeight,
+        ...(last.hasPrimaryTime !== undefined
+          ? { hasPrimaryTime: last.hasPrimaryTime }
+          : {}),
+        ...(last.hasTitle !== undefined ? { hasTitle: last.hasTitle } : {}),
+        ...(last.normalizedTitle !== undefined
+          ? { normalizedTitle: last.normalizedTitle }
+          : {}),
+      },
       emitted,
     };
   } catch {
@@ -683,6 +861,7 @@ export async function enrichWorktreeSidecars(
   signal?: AbortSignal,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
   sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
+  onObservedFile?: (sessionId: string) => void,
 ): Promise<void> {
   const getRuntimeRoots =
     sharedGetRuntimeRoots ?? createRuntimeRootsLoader(sessionService);
@@ -708,6 +887,7 @@ export async function enrichWorktreeSidecars(
     }
     if (!sidecar) {
       if (readFailed) {
+        onObservedFile?.(sessionId);
         if (summary.worktree?.worktreeRemoved) {
           bySessionId.set(sessionId, {
             ...summary,
@@ -719,10 +899,12 @@ export async function enrichWorktreeSidecars(
       if (summary.worktree) {
         const updated = { ...summary };
         delete updated.worktree;
+        delete updated.dependsOnSessionIds;
         bySessionId.set(sessionId, updated);
       }
       continue;
     }
+    onObservedFile?.(sessionId);
     let removed = sidecar.worktreeRemoved;
     if (
       !removed &&
@@ -770,6 +952,7 @@ export async function enrichWorktreeSidecars(
         if (summary.worktree) {
           const stripped = { ...summary };
           delete stripped.worktree;
+          delete stripped.dependsOnSessionIds;
           bySessionId.set(sessionId, stripped);
         }
         continue;
@@ -854,10 +1037,21 @@ export async function enrichWorktreeSidecars(
       worktree.worktreeRemoved = removed;
       worktree.canRestore = canRestore;
     }
-    bySessionId.set(sessionId, {
-      ...summary,
-      worktree,
-    });
+    // The sidecar owns the stack metadata: a cached scan snapshot may predate
+    // the binding, and a cleared binding must not leave a stale link behind.
+    const dependsOnSessionIds = sidecar.dependsOnSessionIds;
+    if (dependsOnSessionIds) {
+      worktree.dependsOnSessionIds = dependsOnSessionIds;
+    } else {
+      delete worktree.dependsOnSessionIds;
+    }
+    const enriched: BridgeSessionSummary = { ...summary, worktree };
+    if (dependsOnSessionIds) {
+      enriched.dependsOnSessionIds = dependsOnSessionIds;
+    } else {
+      delete enriched.dependsOnSessionIds;
+    }
+    bySessionId.set(sessionId, enriched);
   }
 }
 
@@ -876,6 +1070,7 @@ async function enrichPrSidecars(
   // the wrong chats dir and drop every binding.
   archiveState: SessionArchiveState,
   signal?: AbortSignal,
+  onObservedFile?: (sessionId: string) => void,
 ): Promise<void> {
   for (const [sessionId, summary] of bySessionId) {
     signal?.throwIfAborted();
@@ -892,6 +1087,9 @@ async function enrichPrSidecars(
       signal?.throwIfAborted();
       result = { status: 'invalid' };
     }
+    if (result.status !== 'absent') {
+      onObservedFile?.(sessionId);
+    }
     if (result.status === 'ok') {
       bySessionId.set(sessionId, {
         ...summary,
@@ -904,162 +1102,28 @@ async function enrichPrSidecars(
   }
 }
 
-/**
- * Enrich persisted session summaries with the restorable artifact count from
- * the summary sidecar so the header entry can show it at click time. Same
- * best-effort pattern as {@link enrichPrSidecars}: a missing or unreadable
- * sidecar is an UNKNOWN count, not zero artifacts, and leaves the field
- * unset. Runs before the live merge; a live entry's own count supersedes it.
- */
-async function enrichArtifactSummaries(
-  bySessionId: Map<string, BridgeSessionSummary>,
-  sessionService: SessionService,
-  archiveState: SessionArchiveState,
-  signal?: AbortSignal,
-): Promise<void> {
-  for (const [sessionId, summary] of bySessionId) {
-    signal?.throwIfAborted();
-    let count: number | undefined;
-    try {
-      const sidecarPath = sessionService.getArtifactSummaryPathForArchiveState(
-        sessionId,
-        archiveState,
-      );
-      // Yield between reads so a cancelled page stops doing work promptly.
-      const sidecar = signal
-        ? await readSessionArtifactSummarySidecarAsync(sidecarPath, { signal })
-        : await readSessionArtifactSummarySidecarAsync(sidecarPath);
-      count = sidecar?.artifactCount;
-    } catch {
-      signal?.throwIfAborted();
-      count = undefined;
-    }
-    if (count !== undefined && count > 0) {
-      bySessionId.set(sessionId, { ...summary, artifactCount: count });
-    }
-  }
-}
-
-/**
- * Enrich persisted session summaries with the goal list projection from
- * sidecar files, so the sidebar marker survives daemon restarts and shows
- * for unloaded/archived sessions the live-only Goals listing cannot see.
- * Same pattern as {@link enrichPrSidecars}; disk-only, no IPC probes. An
- * absent or unreadable sidecar leaves `goal` unset (no marker).
- */
-async function enrichGoalSidecars(
-  bySessionId: Map<string, BridgeSessionSummary>,
-  sessionService: SessionService,
-  archiveState: SessionArchiveState,
-  signal?: AbortSignal,
-): Promise<void> {
-  for (const [sessionId, summary] of bySessionId) {
-    signal?.throwIfAborted();
-    let sidecar: Awaited<ReturnType<typeof readSessionGoalSidecar>>;
-    try {
-      const sidecarPath = sessionService.getGoalSessionPathForArchiveState(
-        sessionId,
-        archiveState,
-      );
-      sidecar = signal
-        ? await readSessionGoalSidecar(sidecarPath, { signal })
-        : await readSessionGoalSidecar(sidecarPath);
-    } catch {
-      signal?.throwIfAborted();
-      sidecar = null;
-    }
-    if (sidecar) {
-      bySessionId.set(sessionId, {
-        ...summary,
-        goal: {
-          status: sidecar.status,
-          objective: sidecar.objective,
-          updatedAt: new Date(sidecar.updatedAt).toISOString(),
-        },
-      });
-    }
-  }
-}
-
-/**
- * Teardown flush codes: `flushPromptTerminals` publishes an `error` terminal
- * with one of these codes for every still-pending prompt when the daemon
- * shuts down, the agent channel exits, or the session is closed/killed. The
- * turn was cut off by teardown, not by a model failure, so the session can
- * offer "Continue execution" on its next load.
- */
-const CONTINUATION_TEARDOWN_CODES = new Set([
-  'daemon_shutdown',
-  'channel_closed',
-  'session_closed',
-  'session_killed',
-]);
-
-/**
- * Only the ledger's last record decides, so a small tail window suffices;
- * the reader drops a torn final line and falls back to the previous record.
- */
-const CONTINUATION_LEDGER_TAIL_BYTES = 4 * 1024;
-
-/**
- * Enrich persisted summaries with prompt-ledger continuation evidence so the
- * sidebar can mark sessions whose latest prompt was cut off mid-flight. Same
- * pattern as {@link enrichPrSidecars}; active sessions only — the ledger path
- * is the active one, and archived conversations are closed. Fail-closed: an
- * unreadable ledger leaves the field absent.
- */
-async function enrichPromptContinuation(
-  bySessionId: Map<string, BridgeSessionSummary>,
-  sessionService: SessionService,
-  archiveState: SessionArchiveState,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (archiveState !== 'active') return;
-  for (const [sessionId, summary] of bySessionId) {
-    signal?.throwIfAborted();
-    let records: Awaited<ReturnType<typeof readPromptLedgerRecordsAsync>>;
-    try {
-      records = await readPromptLedgerRecordsAsync(
-        sessionService.getPromptLedgerPath(sessionId),
-        {
-          tailBytes: CONTINUATION_LEDGER_TAIL_BYTES,
-          ...(signal ? { signal } : {}),
-        },
-      );
-    } catch {
-      signal?.throwIfAborted();
-      continue;
-    }
-    const last = records[records.length - 1];
-    if (!last) continue;
-    const cutOff = !isPromptLedgerTerminalRecord(last)
-      ? true // dangling admission: no terminal ever landed
-      : last.terminal === 'interrupted' ||
-        (last.terminal === 'error' &&
-          last.code !== undefined &&
-          CONTINUATION_TEARDOWN_CODES.has(last.code));
-    if (cutOff) {
-      bySessionId.set(sessionId, { ...summary, needsContinuation: true });
-    }
-  }
-}
-
-function toSummary(item: {
-  sessionId: string;
-  cwd: string;
-  startTime: string;
-  mtime: number;
-  prompt: string;
-  customTitle?: string;
-  titleSource?: 'manual' | 'auto';
-  parentSessionId?: string;
-  sourceType?: string;
-  sourceId?: string;
-  isArchived?: boolean;
-}): BridgeSessionSummary {
+function toSummary(
+  item: {
+    sessionId: string;
+    startTime: string;
+    mtime: number;
+    prompt: string;
+    customTitle?: string;
+    titleSource?: 'manual' | 'auto';
+    parentSessionId?: string;
+    sourceType?: string;
+    sourceId?: string;
+    isArchived?: boolean;
+    archivedAt?: string;
+  },
+  workspaceCwd: string,
+): BridgeSessionSummary {
   return {
     sessionId: item.sessionId,
-    workspaceCwd: item.cwd,
+    // Report the owning registered workspace rather than the transcript's
+    // recorded `cwd`: worktree sessions record their checkout path, which is
+    // not a registered workspace and is rejected by session load/restore.
+    workspaceCwd,
     createdAt: item.startTime,
     updatedAt: new Date(item.mtime).toISOString(),
     displayName: item.customTitle || item.prompt,
@@ -1072,7 +1136,44 @@ function toSummary(item: {
     clientCount: 0,
     hasActivePrompt: false,
     isArchived: item.isArchived === true,
+    ...(item.archivedAt !== undefined ? { archivedAt: item.archivedAt } : {}),
   };
+}
+
+async function markPendingTaskSessions(
+  sessions: BridgeSessionSummary[],
+  workspaceCwd: string,
+  runtimeBaseDir: string,
+  onReadFailed?: () => void,
+): Promise<void> {
+  const controllers = sessions.filter(
+    (session) =>
+      session.sourceType === 'scheduled_task' &&
+      session.sourceId &&
+      !session.lastUserPromptAt &&
+      !hasActiveSessionWork(session) &&
+      !session.pendingPromptCount &&
+      !session.hasTurnError,
+  );
+  if (!controllers.length) return;
+  // Creation and resume both seed lastFiredAt. Only run history proves a fire.
+  const tasks = await Storage.runWithResolvedRuntimeBaseDir(
+    runtimeBaseDir,
+    () =>
+      readCronTasks(workspaceCwd).catch(() => {
+        onReadFailed?.();
+        return [];
+      }),
+  );
+  for (const session of controllers) {
+    const task = tasks.find(
+      (task) =>
+        task.id === session.sourceId && task.sessionId === session.sessionId,
+    );
+    if (task && !task.runs?.length) {
+      session.scheduledTaskPending = true;
+    }
+  }
 }
 
 function hasActiveSessionWork(session: BridgeSessionSummary): boolean {
@@ -1087,9 +1188,12 @@ function hasActiveSessionWork(session: BridgeSessionSummary): boolean {
 /**
  * Merges a live session's summary onto its persisted counterpart for a session
  * that exists in both. The persisted record owns identity/immutable facts
- * (`createdAt`, `parentSessionId` lineage) while the live entry owns volatile
- * state (`clientCount`, `hasActivePrompt`, a fresher `displayName`). `updatedAt`
+ * (`parentSessionId` lineage) while the live entry owns volatile state
+ * (`clientCount`, `hasActivePrompt`, a fresher `displayName`). `updatedAt`
  * is the one field neither side owns outright: the later valid value wins.
+ * `createdAt` takes the earlier valid value, because the persisted anchor is
+ * the first transcript record and a session's first turn writes it after the
+ * bridge registered the session.
  * Shared by all three list paths (default, organized, metadata-filtered) so the merge
  * rule lives in one place.
  */
@@ -1100,15 +1204,20 @@ function mergeLiveSessionSummary(
   const merged: BridgeSessionSummary = {
     ...existing,
     ...live,
-    createdAt: existing.createdAt,
+    createdAt: earlierCreationTimestamp(live.createdAt, existing.createdAt),
     displayName: live.displayName ?? existing.displayName,
     // Immutable lineage; the persisted transcript is authoritative, and a live
     // entry only carries it when spawned this run.
     parentSessionId: existing.parentSessionId ?? live.parentSessionId,
+    // Stack metadata is durable on the worktree sidecar; the live entry only
+    // carries it for a session spawned this run.
+    dependsOnSessionIds:
+      existing.dependsOnSessionIds ?? live.dependsOnSessionIds,
     sourceType: existing.sourceType ?? live.sourceType,
     sourceId:
       existing.sourceType !== undefined ? existing.sourceId : live.sourceId,
     updatedAt: laterActivityTimestamp(live.updatedAt, existing.updatedAt),
+    recencyAt: laterActivityTimestamp(live.recencyAt, existing.recencyAt),
     clientCount: live.clientCount,
     hasActivePrompt: live.hasActivePrompt,
     backgroundTurn: live.backgroundTurn,
@@ -1132,6 +1241,16 @@ function mergeLiveSessionSummary(
       };
     } else {
       merged.worktree = worktree;
+    }
+    // Both surfaces publish the dependency list, so the durable owner picked
+    // above has to win on the nested copy too. Otherwise one row can name two
+    // different upstreams and a consumer reading `worktree` renders a link the
+    // sidecar says was cleared.
+    if (merged.dependsOnSessionIds !== undefined) {
+      merged.worktree = {
+        ...merged.worktree,
+        dependsOnSessionIds: merged.dependsOnSessionIds,
+      };
     }
   }
   // Work in flight supersedes the persisted cut-off evidence: the running
@@ -1226,6 +1345,11 @@ function mergeSummaryPrs(
             ...(p.state ? { state: p.state } : {}),
             ...(p.activity ? { activity: p.activity } : {}),
             ...(p.issues ? { issues: p.issues } : {}),
+            // Daemon-derived like activity and issues: the sweep writes them
+            // to the sidecar only, so a live binding that never carried them
+            // must still publish what the sweep learned.
+            ...(p.headRefName ? { headRefName: p.headRefName } : {}),
+            ...(p.baseRefName ? { baseRefName: p.baseRefName } : {}),
           }
         : p,
     );
@@ -1303,48 +1427,116 @@ async function enrichSingleRowSidecars(
   signal: AbortSignal | undefined,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
   sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
+  sidecarMask?: number,
+  observedMaskOut?: { mask: number },
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
-  const continuationRows = new Map([[session.sessionId, { ...session }]]);
-  const worktreeRows = new Map([[session.sessionId, { ...session }]]);
-  const prRows = new Map([[session.sessionId, { ...session }]]);
-  const artifactRows = new Map([[session.sessionId, { ...session }]]);
-  const goalRows = new Map([[session.sessionId, { ...session }]]);
-  await Promise.all([
-    enrichPromptContinuation(continuationRows, service, archiveState, signal),
-    enrichWorktreeSidecars(
-      worktreeRows,
-      service,
-      archiveState,
-      signal,
-      isSessionRetirementFenced,
-      sharedGetRuntimeRoots,
-    ),
-    enrichPrSidecars(prRows, service, archiveState, signal),
-    enrichArtifactSummaries(artifactRows, service, archiveState, signal),
-    enrichGoalSidecars(goalRows, service, archiveState, signal),
-  ]);
+  const checkLedger =
+    sidecarMask === undefined ||
+    (sidecarMask & CATALOG_SIDECAR_BIT_LEDGER) !== 0;
+  const checkWorktree =
+    session.worktree !== undefined ||
+    sidecarMask === undefined ||
+    (sidecarMask & CATALOG_SIDECAR_BIT_WORKTREE) !== 0;
+  const checkPr =
+    sidecarMask === undefined || (sidecarMask & CATALOG_SIDECAR_BIT_PR) !== 0;
+  const checkArtifacts =
+    sidecarMask === undefined ||
+    (sidecarMask & CATALOG_SIDECAR_BIT_ARTIFACTS) !== 0;
+  const checkGoal =
+    sidecarMask === undefined || (sidecarMask & CATALOG_SIDECAR_BIT_GOAL) !== 0;
+
+  if (
+    !checkLedger &&
+    !checkWorktree &&
+    !checkPr &&
+    !checkArtifacts &&
+    !checkGoal
+  ) {
+    return { ...session };
+  }
+
+  const continuationRows = checkLedger
+    ? new Map([[session.sessionId, { ...session }]])
+    : undefined;
+  const worktreeRows = checkWorktree
+    ? new Map([[session.sessionId, { ...session }]])
+    : undefined;
+  const prRows = checkPr
+    ? new Map([[session.sessionId, { ...session }]])
+    : undefined;
+  const artifactRows = checkArtifacts
+    ? new Map([[session.sessionId, { ...session }]])
+    : undefined;
+  const goalRows = checkGoal
+    ? new Map([[session.sessionId, { ...session }]])
+    : undefined;
+
+  let observedMask = 0;
+  const markBit = (bit: number) =>
+    observedMaskOut
+      ? () => {
+          observedMask |= bit;
+        }
+      : undefined;
+  const tasks: Array<Promise<void>> = [];
+  for (const [rows, enrich, bit] of [
+    [continuationRows, enrichPromptContinuation, CATALOG_SIDECAR_BIT_LEDGER],
+    [prRows, enrichPrSidecars, CATALOG_SIDECAR_BIT_PR],
+    [artifactRows, enrichArtifactSummaries, CATALOG_SIDECAR_BIT_ARTIFACTS],
+    [goalRows, enrichGoalSidecars, CATALOG_SIDECAR_BIT_GOAL],
+  ] as const) {
+    if (rows) {
+      tasks.push(enrich(rows, service, archiveState, signal, markBit(bit)));
+    }
+  }
+  if (worktreeRows) {
+    tasks.push(
+      enrichWorktreeSidecars(
+        worktreeRows,
+        service,
+        archiveState,
+        signal,
+        isSessionRetirementFenced,
+        sharedGetRuntimeRoots,
+        markBit(CATALOG_SIDECAR_BIT_WORKTREE),
+      ),
+    );
+  }
+  await Promise.all(tasks);
   signal?.throwIfAborted();
+  if (observedMaskOut !== undefined && sidecarMask === undefined) {
+    observedMaskOut.mask = observedMask;
+  }
   const merged: BridgeSessionSummary = { ...session };
-  const continuation = continuationRows.get(session.sessionId);
+  const continuation = continuationRows?.get(session.sessionId);
   if (continuation?.needsContinuation !== undefined) {
     merged.needsContinuation = continuation.needsContinuation;
   }
-  const worktree = worktreeRows.get(session.sessionId);
-  if (worktree?.worktree !== undefined) {
-    merged.worktree = worktree.worktree;
-  } else {
-    delete merged.worktree;
+  if (worktreeRows) {
+    const worktree = worktreeRows.get(session.sessionId);
+    if (worktree?.worktree !== undefined) {
+      merged.worktree = worktree.worktree;
+    } else {
+      delete merged.worktree;
+    }
+    // The stack link is lifted beside the binding, so it has to cross the
+    // same copy-back boundary or the enrichment silently loses it.
+    if (worktree?.dependsOnSessionIds !== undefined) {
+      merged.dependsOnSessionIds = worktree.dependsOnSessionIds;
+    } else {
+      delete merged.dependsOnSessionIds;
+    }
   }
-  const pr = prRows.get(session.sessionId);
+  const pr = prRows?.get(session.sessionId);
   if (pr?.prs !== undefined) {
     merged.prs = pr.prs;
   }
-  const artifact = artifactRows.get(session.sessionId);
+  const artifact = artifactRows?.get(session.sessionId);
   if (artifact?.artifactCount !== undefined) {
     merged.artifactCount = artifact.artifactCount;
   }
-  const goal = goalRows.get(session.sessionId);
+  const goal = goalRows?.get(session.sessionId);
   if (goal?.goal !== undefined) {
     merged.goal = goal.goal;
   }
@@ -1357,10 +1549,12 @@ async function enrichPersistedSummariesSidecars(
   archiveState: SessionArchiveState,
   signal?: AbortSignal,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
+  sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
 ): Promise<void> {
   const entries = [...bySessionId.entries()];
   if (entries.length === 0) return;
-  const getRuntimeRoots = createRuntimeRootsLoader(service);
+  const getRuntimeRoots =
+    sharedGetRuntimeRoots ?? createRuntimeRootsLoader(service);
   await runWithConcurrency(
     entries,
     PAGE_SIDECAR_CONCURRENCY,
@@ -1385,16 +1579,21 @@ function readPersistedSidecars(
   archiveState: SessionArchiveState,
   signal: AbortSignal | undefined,
   revalidateWorktree: boolean,
+  isWatcherHealthy: () => boolean,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
   sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const cachedLoad = persistedSidecarLoads.get(session);
+  // Healthy watchers evict exact dirty rows; without one, only an in-flight
+  // load may be shared and every settled sidecar projection is read through.
+  const watcherHealthy = isWatcherHealthy();
   const sidecarExpired =
     cachedLoad !== undefined &&
     cachedLoad.settled &&
-    cachedLoad.completedAt !== undefined &&
-    Date.now() - cachedLoad.completedAt >= PERSISTED_SIDECAR_TTL_MS;
+    (!watcherHealthy ||
+      cachedLoad.completedAt === undefined ||
+      Date.now() - cachedLoad.completedAt >= WATCHED_PERSISTED_SIDECAR_TTL_MS);
   let load = sidecarExpired ? undefined : cachedLoad;
   // A load created or still pending for this call already read the sidecar
   // in this request; revalidating it again would double every page read.
@@ -1406,15 +1605,52 @@ function readPersistedSidecars(
     cachedLoad.settled;
   if (!load || load.controller.signal.aborted) {
     const controller = new AbortController();
-    const read = async () =>
-      enrichSingleRowSidecars(
-        session,
+    // A silently missed create must still be discovered by the 15s watchdog.
+    if (sidecarExpired) persistedSidecarMasks.delete(session);
+    const maskEpochBefore = sidecarMaskDirtyEpoch;
+    let observedMask: number | undefined;
+    const previousSummary =
+      cachedLoad?.settled && !cachedLoad.controller.signal.aborted
+        ? cachedLoad.promise.catch(() => undefined)
+        : undefined;
+    const read = async () => {
+      const previous = previousSummary ? await previousSummary : undefined;
+      // Only a removed binding is carried forward. Seeding a live projection
+      // would take the anti-tear branch in enrichWorktreeSidecars and freeze
+      // the coordinates this very revalidation just refreshed.
+      const seeded =
+        previous?.worktree?.worktreeRemoved !== undefined &&
+        session.worktree === undefined
+          ? {
+              ...session,
+              worktree: { ...previous.worktree },
+              ...(previous.dependsOnSessionIds !== undefined
+                ? { dependsOnSessionIds: previous.dependsOnSessionIds }
+                : {}),
+            }
+          : session;
+      const activeMask = isWatcherHealthy()
+        ? persistedSidecarMasks.get(session)
+        : undefined;
+      const maskOut =
+        activeMask === undefined && sidecarMaskEligibleSessions.has(session)
+          ? { mask: 0 }
+          : undefined;
+      const enriched = await enrichSingleRowSidecars(
+        seeded,
         service,
         archiveState,
         controller.signal,
         isSessionRetirementFenced,
         sharedGetRuntimeRoots,
+        activeMask,
+        maskOut,
       );
+      if (maskOut !== undefined) {
+        observedMask = maskOut.mask;
+      }
+      return enriched;
+    };
     const started: PersistedSidecarLoad = {
       controller,
       waiterCount: 0,
@@ -1423,6 +1659,14 @@ function readPersistedSidecars(
         .then(read)
         .then((result) => {
           started.completedAt = Date.now();
+          if (
+            observedMask !== undefined &&
+            isWatcherHealthy() &&
+            persistedSidecarLoads.get(session) === started &&
+            sidecarMaskDirtyEpoch === maskEpochBefore
+          ) {
+            persistedSidecarMasks.set(session, observedMask);
+          }
           return result;
         })
         .catch((error: unknown) => {
@@ -1443,6 +1687,15 @@ function readPersistedSidecars(
     // A fresh scan and its joiners already share this validated projection.
     if (!revalidateCachedWorktree) {
       return clonePersistedSummary(cached);
+    }
+    if (cached.worktree === undefined && isWatcherHealthy()) {
+      const liveMask = persistedSidecarMasks.get(session);
+      if (
+        liveMask !== undefined &&
+        (liveMask & CATALOG_SIDECAR_BIT_WORKTREE) === 0
+      ) {
+        return clonePersistedSummary(cached);
+      }
     }
     let worktreeLoad = metadataLoad.worktreeLoad;
     if (
@@ -1501,6 +1754,7 @@ async function enrichCatalogPage(
   archiveState: SessionArchiveState,
   signal: AbortSignal | undefined,
   revalidateWorktree: boolean,
+  isWatcherHealthy: () => boolean,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
 ): Promise<void> {
   const selectedIds = new Set(page.map((session) => session.sessionId));
@@ -1527,6 +1781,7 @@ async function enrichCatalogPage(
             archiveState,
             signal,
             revalidateWorktree,
+            isWatcherHealthy,
             isSessionRetirementFenced,
             getRuntimeRoots,
           ),
@@ -1566,6 +1821,8 @@ async function enrichCatalogPage(
     const details = detailsById.get(session.sessionId);
     if (!details) continue;
     if (details.worktree !== undefined) session.worktree = details.worktree;
+    if (details.dependsOnSessionIds !== undefined)
+      session.dependsOnSessionIds = details.dependsOnSessionIds;
     if (details.prs !== undefined) session.prs = details.prs;
     if (details.artifactCount !== undefined)
       session.artifactCount = details.artifactCount;
@@ -1576,6 +1833,11 @@ async function enrichCatalogPage(
 }
 
 const INCREMENTAL_REFRESH_CONCURRENCY = 8;
+const INCREMENTAL_BINARY_INSERT_MAX = 16;
+const snapshotNonCanonicalFileNameToId = new WeakMap<
+  PersistedSessionListSnapshot,
+  Map<string, string>
+>();
 
 function compareStorageMeta(
   a: PersistedSessionStorageMeta,
@@ -1587,8 +1849,200 @@ function compareStorageMeta(
   );
 }
 
+function getNonCanonicalFileNameToId(
+  snapshot: PersistedSessionListSnapshot,
+): Map<string, string> {
+  const existing = snapshotNonCanonicalFileNameToId.get(snapshot);
+  if (existing !== undefined) return existing;
+  const built = new Map<string, string>();
+  if (snapshot.storageMetaById !== undefined) {
+    for (const [id, meta] of snapshot.storageMetaById) {
+      if (meta.fileName !== `${id}.jsonl`) {
+        built.set(meta.fileName, id);
+      }
+    }
+  }
+  snapshotNonCanonicalFileNameToId.set(snapshot, built);
+  return built;
+}
+
+function findExistingIdByFileName(
+  storageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+  nonCanonicalByFileName: ReadonlyMap<string, string>,
+  fileId: string,
+): string | undefined {
+  const targetFileName = `${fileId}.jsonl`;
+  const direct = storageMetaById.get(fileId);
+  if (direct !== undefined && direct.fileName === targetFileName) {
+    return fileId;
+  }
+  return nonCanonicalByFileName.get(targetFileName);
+}
+
+function sortSessionsByStorageMeta<T extends Readonly<BridgeSessionSummary>>(
+  sessions: T[],
+  storageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+): T[] {
+  return sessions.sort((a, b) => {
+    const metaA = storageMetaById.get(a.sessionId);
+    const metaB = storageMetaById.get(b.sessionId);
+    if (metaA && metaB) return compareStorageMeta(metaA, metaB);
+    return 0;
+  });
+}
+
+function ensureSessionsSortedByStorageMeta<
+  T extends Readonly<BridgeSessionSummary>,
+>(
+  sessions: T[],
+  storageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+): T[] {
+  for (let i = 1; i < sessions.length; i += 1) {
+    const prevMeta = storageMetaById.get(sessions[i - 1]!.sessionId);
+    const currMeta = storageMetaById.get(sessions[i]!.sessionId);
+    if (prevMeta && currMeta && compareStorageMeta(prevMeta, currMeta) > 0) {
+      return sortSessionsByStorageMeta(sessions, storageMetaById);
+    }
+  }
+  return sessions;
+}
+
+function findStorageInsertIndex(
+  sessions: ReadonlyArray<Readonly<BridgeSessionSummary>>,
+  storageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+  targetMeta: PersistedSessionStorageMeta,
+): number {
+  let lo = 0;
+  let hi = sessions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const midMeta = storageMetaById.get(sessions[mid]!.sessionId);
+    if (midMeta && compareStorageMeta(midMeta, targetMeta) < 0) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+function findSessionIndexByStorageMeta(
+  sessions: ReadonlyArray<Readonly<BridgeSessionSummary>>,
+  storageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+  sessionId: string,
+  meta: PersistedSessionStorageMeta | undefined,
+): number {
+  if (meta !== undefined) {
+    let idx = findStorageInsertIndex(sessions, storageMetaById, meta);
+    while (idx < sessions.length) {
+      const candidate = sessions[idx]!;
+      if (candidate.sessionId === sessionId) return idx;
+      const candidateMeta = storageMetaById.get(candidate.sessionId);
+      if (!candidateMeta || compareStorageMeta(candidateMeta, meta) !== 0) {
+        break;
+      }
+      idx += 1;
+    }
+  }
+  return sessions.findIndex((session) => session.sessionId === sessionId);
+}
+
+function buildIncrementallyUpdatedSessions(
+  currentSessions: ReadonlyArray<Readonly<BridgeSessionSummary>>,
+  currentStorageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+  nextSummaryById: ReadonlyMap<string, Readonly<BridgeSessionSummary>>,
+  nextStorageMetaById: ReadonlyMap<string, PersistedSessionStorageMeta>,
+  removedIds: ReadonlySet<string>,
+  inserted: ReadonlyArray<{
+    summary: Readonly<BridgeSessionSummary>;
+    meta: PersistedSessionStorageMeta;
+  }>,
+): ReadonlyArray<Readonly<BridgeSessionSummary>> {
+  if (inserted.length > INCREMENTAL_BINARY_INSERT_MAX) {
+    return sortSessionsByStorageMeta(
+      [...nextSummaryById.values()],
+      nextStorageMetaById,
+    );
+  }
+
+  // Hot path: a single existing session updated in place (e.g. an active
+  // session appending a line to its transcript).
+  if (removedIds.size === 1 && inserted.length === 1) {
+    const [removedId] = removedIds;
+    const item = inserted[0]!;
+    const oldIdx = findSessionIndexByStorageMeta(
+      currentSessions,
+      currentStorageMetaById,
+      removedId!,
+      currentStorageMetaById.get(removedId!),
+    );
+    if (oldIdx !== -1) {
+      const prevMeta =
+        oldIdx > 0
+          ? nextStorageMetaById.get(currentSessions[oldIdx - 1]!.sessionId)
+          : undefined;
+      const nextMeta =
+        oldIdx + 1 < currentSessions.length
+          ? nextStorageMetaById.get(currentSessions[oldIdx + 1]!.sessionId)
+          : undefined;
+      const afterPrev =
+        prevMeta === undefined || compareStorageMeta(prevMeta, item.meta) <= 0;
+      const beforeNext =
+        nextMeta === undefined || compareStorageMeta(item.meta, nextMeta) <= 0;
+      const nextSessions = currentSessions.slice();
+      if (afterPrev && beforeNext) {
+        nextSessions[oldIdx] = item.summary;
+        return nextSessions;
+      }
+      nextSessions.splice(oldIdx, 1);
+      const insertIdx = findStorageInsertIndex(
+        nextSessions,
+        nextStorageMetaById,
+        item.meta,
+      );
+      nextSessions.splice(insertIdx, 0, item.summary);
+      return nextSessions;
+    }
+  }
+
+  let nextSessions: Array<Readonly<BridgeSessionSummary>>;
+  if (removedIds.size === 0) {
+    nextSessions = currentSessions.slice();
+  } else if (removedIds.size === 1) {
+    const [removedId] = removedIds;
+    const oldIdx = findSessionIndexByStorageMeta(
+      currentSessions,
+      currentStorageMetaById,
+      removedId!,
+      currentStorageMetaById.get(removedId!),
+    );
+    nextSessions = currentSessions.slice();
+    if (oldIdx !== -1) {
+      nextSessions.splice(oldIdx, 1);
+    }
+  } else {
+    nextSessions = [];
+    for (const session of currentSessions) {
+      if (!removedIds.has(session.sessionId)) {
+        nextSessions.push(session);
+      }
+    }
+  }
+
+  for (const item of inserted) {
+    const insertIdx = findStorageInsertIndex(
+      nextSessions,
+      nextStorageMetaById,
+      item.meta,
+    );
+    nextSessions.splice(insertIdx, 0, item.summary);
+  }
+  return nextSessions;
+}
+
 async function refreshPersistedCatalogFiles(
   sessionService: SessionService,
+  workspaceCwd: string,
   archiveState: SessionArchiveState,
   filenames: ReadonlySet<string>,
   current: PersistedSessionListSnapshot,
@@ -1597,14 +2051,16 @@ async function refreshPersistedCatalogFiles(
   if (current.truncated || !current.storageMetaById || !current.summaryById) {
     return undefined;
   }
-
-  // Key replacements by exact physical transcript filename (`meta.fileName`) so
-  // case-only twin files (abc....jsonl and ABC....jsonl) are always distinct
-  // identities whether created before or after the cold scan.
-  const existingKeyByFileName = new Map<string, string>();
-  for (const [existingId, meta] of current.storageMetaById) {
-    existingKeyByFileName.set(meta.fileName, existingId);
+  if (
+    archiveState === 'archived' &&
+    [...filenames].some((name) => isArchiveMetadataFilename(name))
+  ) {
+    // Re-read the full archived snapshot when any archive-meta ledger
+    // generation changes so archivedAt updates stay fresh.
+    return undefined;
   }
+
+  const currentNonCanonical = getNonCanonicalFileNameToId(current);
 
   const filenamesByFileId = new Map<string, string[]>();
   for (const name of filenames) {
@@ -1630,9 +2086,20 @@ async function refreshPersistedCatalogFiles(
   const fileIds = [...filenamesByFileId.keys()];
   const updates = new Map<
     string,
-    { summary: BridgeSessionSummary; meta: PersistedSessionStorageMeta } | null
+    {
+      summary: BridgeSessionSummary;
+      meta: PersistedSessionStorageMeta;
+      recencyAt?: string;
+    } | null
   >();
   const retryFilenames = new Set<string>();
+  const archiveMetadata =
+    archiveState === 'archived'
+      ? await readArchiveMetadataMap(
+          sessionService.getChatsDirForArchiveState('archived'),
+          { signal },
+        )
+      : undefined;
   let nextIdx = 0;
   const workerCount = Math.min(INCREMENTAL_REFRESH_CONCURRENCY, fileIds.length);
   await Promise.all(
@@ -1649,6 +2116,7 @@ async function refreshPersistedCatalogFiles(
             excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
             signal,
             scratchBuffer,
+            ...(archiveMetadata !== undefined ? { archiveMetadata } : {}),
           },
         );
         signal.throwIfAborted();
@@ -1662,11 +2130,14 @@ async function refreshPersistedCatalogFiles(
           updates.set(fileId, null);
         } else {
           updates.set(fileId, {
-            summary: toSummary(item),
+            summary: toSummary(item, workspaceCwd),
             meta: {
               mtimeMs: item.mtime,
               fileName: path.basename(item.filePath),
             },
+            ...(item.recencyAt !== undefined
+              ? { recencyAt: item.recencyAt }
+              : {}),
           });
         }
       }
@@ -1693,7 +2164,14 @@ async function refreshPersistedCatalogFiles(
 
   let anyVisibleChange = false;
   for (const [fileId, update] of updates) {
-    if (update !== null || existingKeyByFileName.has(`${fileId}.jsonl`)) {
+    if (
+      update !== null ||
+      findExistingIdByFileName(
+        current.storageMetaById,
+        currentNonCanonical,
+        fileId,
+      ) !== undefined
+    ) {
       anyVisibleChange = true;
       break;
     }
@@ -1710,32 +2188,109 @@ async function refreshPersistedCatalogFiles(
   const nextStorageMetaById = new Map<string, PersistedSessionStorageMeta>(
     current.storageMetaById,
   );
-  const nextPromptTimes = new Map<string, PersistedSessionPromptTimeEntry>(
-    current.promptTimesBySessionId,
-  );
+  const nextPromptTimes =
+    current.promptTimesBySessionId && current.promptTimesBySessionId.size > 0
+      ? new Map<string, PersistedSessionPromptTimeEntry>(
+          current.promptTimesBySessionId,
+        )
+      : new Map<string, PersistedSessionPromptTimeEntry>();
+  let hasRefreshedRecency = false;
+  for (const update of updates.values()) {
+    if (update !== null && update.recencyAt !== undefined) {
+      hasRefreshedRecency = true;
+      break;
+    }
+  }
+  // When no refreshed item writes a new recencyAt (the hot .jsonl-append path),
+  // reuse the mutable recency cache and its in-flight epoch tracker in place so
+  // we avoid cloning all N prefilled recency entries while only performing safe
+  // dirty evictions. When a refreshed item supplies recencyAt, clone into a
+  // private map so `runIncrementalRefresh` can evict any mid-refresh dirty IDs
+  // before publishing the new snapshot.
+  const nextRecency = hasRefreshedRecency
+    ? new Map<string, PersistedSessionRecencyEntry>(current.recencyBySessionId)
+    : (current.recencyBySessionId ??
+      new Map<string, PersistedSessionRecencyEntry>());
+  const nextRecencyInFlight = hasRefreshedRecency
+    ? new Map<string, PersistedSessionRecencyInFlight>()
+    : (current.recencyInFlight ??
+      new Map<string, PersistedSessionRecencyInFlight>());
+  const nextNonCanonical = new Map<string, string>(currentNonCanonical);
+  const removedIds = new Set<string>();
+  const dirtyRecencyLowers = new Set<string>();
+  const inserted: Array<{
+    summary: Readonly<BridgeSessionSummary>;
+    meta: PersistedSessionStorageMeta;
+    recencyAt?: string;
+  }> = [];
   for (const [fileId, update] of updates) {
-    const prevKey = existingKeyByFileName.get(`${fileId}.jsonl`);
+    const prevKey = findExistingIdByFileName(
+      current.storageMetaById,
+      currentNonCanonical,
+      fileId,
+    );
     if (prevKey !== undefined) {
+      removedIds.add(prevKey);
+      dirtyRecencyLowers.add(prevKey.toLowerCase());
+      const prevMeta = current.storageMetaById.get(prevKey);
+      if (prevMeta !== undefined && prevMeta.fileName !== `${prevKey}.jsonl`) {
+        nextNonCanonical.delete(prevMeta.fileName);
+      }
       nextSummaryById.delete(prevKey);
       nextStorageMetaById.delete(prevKey);
       nextPromptTimes.delete(prevKey);
       sessionService.invalidateLastUserPromptAt(prevKey);
     }
+    dirtyRecencyLowers.add(fileId.toLowerCase());
     nextPromptTimes.delete(fileId);
     sessionService.invalidateLastUserPromptAt(fileId);
     if (update !== null) {
+      dirtyRecencyLowers.add(update.summary.sessionId.toLowerCase());
       nextSummaryById.set(update.summary.sessionId, update.summary);
       nextStorageMetaById.set(update.summary.sessionId, update.meta);
+      if (update.meta.fileName !== `${update.summary.sessionId}.jsonl`) {
+        nextNonCanonical.set(update.meta.fileName, update.summary.sessionId);
+      }
       nextPromptTimes.delete(update.summary.sessionId);
       sessionService.invalidateLastUserPromptAt(update.summary.sessionId);
+      inserted.push({
+        summary: update.summary,
+        meta: update.meta,
+        ...(update.recencyAt !== undefined
+          ? { recencyAt: update.recencyAt }
+          : {}),
+      });
     }
   }
-  const nextSessions = [...nextSummaryById.values()].sort((a, b) => {
-    const metaA = nextStorageMetaById.get(a.sessionId);
-    const metaB = nextStorageMetaById.get(b.sessionId);
-    if (metaA && metaB) return compareStorageMeta(metaA, metaB);
-    return 0;
-  });
+  for (const lower of dirtyRecencyLowers) {
+    const inFlight = nextRecencyInFlight.get(lower);
+    if (inFlight !== undefined) {
+      inFlight.epoch += 1;
+    }
+  }
+  if (nextRecency.size > 0 && dirtyRecencyLowers.size > 0) {
+    for (const key of nextRecency.keys()) {
+      if (dirtyRecencyLowers.has(key.toLowerCase())) {
+        nextRecency.delete(key);
+      }
+    }
+  }
+  for (const item of inserted) {
+    if (item.recencyAt !== undefined) {
+      nextRecency.set(item.summary.sessionId, {
+        value: item.recencyAt,
+        persisted: true,
+      });
+    }
+  }
+  const nextSessions = buildIncrementallyUpdatedSessions(
+    current.sessions,
+    current.storageMetaById,
+    nextSummaryById,
+    nextStorageMetaById,
+    removedIds,
+    inserted,
+  );
   const nextSnapshot: PersistedSessionListSnapshot = {
     sessions: nextSessions,
     truncated: false,
@@ -1745,7 +2300,10 @@ async function refreshPersistedCatalogFiles(
     storageMetaById: nextStorageMetaById,
     summaryById: nextSummaryById,
     promptTimesBySessionId: nextPromptTimes,
+    recencyBySessionId: nextRecency,
+    recencyInFlight: nextRecencyInFlight,
   };
+  snapshotNonCanonicalFileNameToId.set(nextSnapshot, nextNonCanonical);
   return retryFilenames.size > 0
     ? { snapshot: nextSnapshot, retryFilenames }
     : nextSnapshot;
@@ -1753,6 +2311,7 @@ async function refreshPersistedCatalogFiles(
 
 async function loadAllPersistedSummaries(
   sessionService: SessionService,
+  workspaceCwd: string,
   archiveState: SessionArchiveState,
   signal: AbortSignal,
 ): Promise<PersistedSessionListSnapshot> {
@@ -1762,6 +2321,8 @@ async function loadAllPersistedSummaries(
   // the storage API unchanged and performs that merge in memory.
   const sessions: BridgeSessionSummary[] = [];
   const storageMetaById = new Map<string, PersistedSessionStorageMeta>();
+  const recencyBySessionId = new Map<string, PersistedSessionRecencyEntry>();
+  const nonCanonicalByFileName = new Map<string, string>();
   const retryFilenames = new Set<string>();
   let truncated = false;
   let scanPages = 0;
@@ -1775,6 +2336,7 @@ async function loadAllPersistedSummaries(
       archiveState,
       signal,
       forCatalog: true,
+      includeSidecarMask: true,
       excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
     });
     signal.throwIfAborted();
@@ -1786,12 +2348,38 @@ async function loadAllPersistedSummaries(
     }
     const remaining = MAX_ORGANIZED_SESSIONS - sessions.length;
     for (const item of page.items.slice(0, remaining)) {
-      const summary = toSummary(item);
+      const summary = toSummary(item, workspaceCwd);
+      if (item.sidecarMask !== undefined) {
+        persistedSidecarMasks.set(summary, item.sidecarMask);
+        sidecarMaskEligibleSessions.add(summary);
+      }
+      const fileName = path.basename(item.filePath);
+      const prevMeta = storageMetaById.get(summary.sessionId);
+      if (
+        prevMeta !== undefined &&
+        prevMeta.fileName !== `${summary.sessionId}.jsonl`
+      ) {
+        nonCanonicalByFileName.delete(prevMeta.fileName);
+      }
       sessions.push(summary);
       storageMetaById.set(summary.sessionId, {
         mtimeMs: item.mtime,
-        fileName: path.basename(item.filePath),
+        fileName,
       });
+      if (fileName !== `${summary.sessionId}.jsonl`) {
+        nonCanonicalByFileName.set(fileName, summary.sessionId);
+      }
+      // Keep recency in the invalidatable cache map (never on the immutable
+      // BridgeSessionSummary) so watcher evictions and downward timestamp
+      // updates are never pinned by `laterActivityTimestamp`.
+      if (item.recencyAt !== undefined) {
+        recencyBySessionId.set(summary.sessionId, {
+          value: item.recencyAt,
+          persisted: true,
+        });
+      } else {
+        recencyBySessionId.delete(summary.sessionId);
+      }
     }
     cursor = page.nextCursor;
     if (page.items.length === 0 && (page.retryFilenames?.length ?? 0) === 0) {
@@ -1811,9 +2399,13 @@ async function loadAllPersistedSummaries(
   const bySessionId = new Map(
     sessions.map((session) => [session.sessionId, session]),
   );
+  const orderedSessions = ensureSessionsSortedByStorageMeta(
+    [...bySessionId.values()],
+    storageMetaById,
+  );
   signal.throwIfAborted();
-  return {
-    sessions: [...bySessionId.values()],
+  const snapshot: PersistedSessionListSnapshot = {
+    sessions: orderedSessions,
     truncated,
     scanPages,
     catalogReadFallbacks,
@@ -1821,8 +2413,12 @@ async function loadAllPersistedSummaries(
     storageMetaById,
     summaryById: bySessionId,
     promptTimesBySessionId: new Map<string, PersistedSessionPromptTimeEntry>(),
+    recencyBySessionId,
+    recencyInFlight: new Map<string, PersistedSessionRecencyInFlight>(),
     ...(retryFilenames.size > 0 ? { retryFilenames } : {}),
   };
+  snapshotNonCanonicalFileNameToId.set(snapshot, nonCanonicalByFileName);
+  return snapshot;
 }
 
 async function listAllPersistedSummaries(
@@ -1844,7 +2440,12 @@ async function listAllPersistedSummaries(
   const lookup = await persistedSessionListCache.lookup(
     scope,
     (loadSignal) =>
-      loadAllPersistedSummaries(sessionService, archiveState, loadSignal),
+      loadAllPersistedSummaries(
+        sessionService,
+        workspaceCwd,
+        archiveState,
+        loadSignal,
+      ),
     {
       signal,
       watchDir: sessionService.getChatsDirForArchiveState(archiveState),
@@ -1852,6 +2453,7 @@ async function listAllPersistedSummaries(
       refreshFiles: (filenames, current, refreshSignal) =>
         refreshPersistedCatalogFiles(
           sessionService,
+          workspaceCwd,
           archiveState,
           filenames,
           current,
@@ -1880,21 +2482,25 @@ async function listAllPersistedSummaries(
 
   const snapshot = await lookup.promise;
   signal?.throwIfAborted();
+  const snapshotContentVersion = snapshot.truncated
+    ? undefined
+    : persistedSessionListCache.getSnapshotContentVersion(snapshot);
+  const currentVersions =
+    snapshotContentVersion !== undefined
+      ? persistedSessionListCache.getCurrentVersions(scope)
+      : undefined;
+  const matchedVersions =
+    snapshotContentVersion !== undefined &&
+    currentVersions !== undefined &&
+    currentVersions.contentVersion === snapshotContentVersion
+      ? currentVersions
+      : undefined;
   if (onCatalogVersionsObserved !== undefined) {
-    const snapshotContentVersion = snapshot.truncated
-      ? undefined
-      : persistedSessionListCache.getSnapshotContentVersion(snapshot);
-    const currentVersions =
-      snapshotContentVersion !== undefined
-        ? persistedSessionListCache.getCurrentVersions(scope)
-        : undefined;
     onCatalogVersionsObserved(
-      snapshotContentVersion !== undefined &&
-        currentVersions !== undefined &&
-        currentVersions.contentVersion === snapshotContentVersion
+      matchedVersions !== undefined
         ? {
-            contentVersion: snapshotContentVersion,
-            sidecarVersion: currentVersions.sidecarVersion,
+            contentVersion: snapshotContentVersion!,
+            sidecarVersion: matchedVersions.sidecarVersion,
           }
         : undefined,
     );
@@ -1921,28 +2527,223 @@ async function listAllPersistedSummaries(
       snapshot.catalogReadFallbacks ?? 0,
     );
   }
+  const isWatcherHealthy = (): boolean => {
+    if (snapshotContentVersion === undefined) return false;
+    const liveVersions = persistedSessionListCache.getCurrentVersions(scope);
+    return (
+      liveVersions !== undefined &&
+      liveVersions.contentVersion === snapshotContentVersion &&
+      liveVersions.hasHealthyWatcher
+    );
+  };
   return {
     ...snapshot,
     revalidateWorktree: lookup.status === 'cache_hit',
+    isWatcherHealthy,
+  };
+}
+
+const cachedSummaryActivityTimes = new WeakMap<
+  BridgeSessionSummary,
+  Map<string, number>
+>();
+
+function getCachedSummaryActivityTime(
+  session: BridgeSessionSummary,
+  sortBy?: SessionListSortBy,
+): number {
+  const cacheKey = sortBy ?? 'updatedAt';
+  let bySort = cachedSummaryActivityTimes.get(session);
+  if (bySort === undefined) {
+    bySort = new Map();
+    cachedSummaryActivityTimes.set(session, bySort);
+  }
+  const existing = bySort.get(cacheKey);
+  if (existing !== undefined) return existing;
+  const time = getSummaryActivityTime(session, sortBy);
+  bySort.set(cacheKey, time);
+  return time;
+}
+
+const cachedLiveSessionCursorKeys = new WeakMap<
+  BridgeSessionSummary,
+  Map<string, LiveSessionCursorKey>
+>();
+
+function getCachedLiveSessionCursorKey(
+  session: BridgeSessionSummary,
+  sortBy?: SessionListSortBy,
+): LiveSessionCursorKey {
+  const cacheKey = sortBy ?? 'updatedAt';
+  let bySort = cachedLiveSessionCursorKeys.get(session);
+  if (bySort === undefined) {
+    bySort = new Map();
+    cachedLiveSessionCursorKeys.set(session, bySort);
+  }
+  const existing = bySort.get(cacheKey);
+  if (existing !== undefined) return existing;
+  const key =
+    sortBy === 'archivedAt' || sortBy === 'alphabetical'
+      ? getLiveSessionCursorKey(session, sortBy)
+      : {
+          activityTime: getCachedSummaryActivityTime(session, sortBy),
+          sessionId: session.sessionId,
+        };
+  bySort.set(cacheKey, key);
+  return key;
+}
+
+function getOrganizedCursorKeyForRow(
+  session: BridgeSessionSummary,
+  sortBy?: SessionListSortBy,
+): OrganizedCursorKey {
+  if (sortBy === 'archivedAt' || sortBy === 'alphabetical') {
+    return {
+      isPinned: session.isPinned === true,
+      ...getCachedLiveSessionCursorKey(session, sortBy),
+    };
+  }
+  return {
+    isPinned: session.isPinned === true,
+    activityTime: getCachedSummaryActivityTime(session, sortBy),
+    sessionId: session.sessionId,
+  };
+}
+
+function getOrganizedCursorKeyForPersisted(
+  session: Readonly<BridgeSessionSummary>,
+  organization:
+    | {
+        groupId: string | null;
+        color?: SessionGroupPresetColor | null;
+        isPinned: boolean;
+        pinnedAt?: string;
+      }
+    | undefined,
+  sortBy?: SessionListSortBy,
+): OrganizedCursorKey {
+  const isPinned = organization?.isPinned === true;
+  if (sortBy === 'archivedAt' || sortBy === 'alphabetical') {
+    return {
+      isPinned,
+      ...getCachedLiveSessionCursorKey(session as BridgeSessionSummary, sortBy),
+    };
+  }
+  return {
+    isPinned,
+    activityTime: getCachedSummaryActivityTime(
+      session as BridgeSessionSummary,
+      sortBy,
+    ),
+    sessionId: session.sessionId,
+  };
+}
+
+function createBoundedTopK<T>(
+  limit: number,
+  compare: (a: T, b: T) => number,
+): {
+  consider: (item: T) => void;
+  sorted: () => T[];
+} {
+  const heap: T[] = [];
+  const siftUp = (start: number) => {
+    let index = start;
+    while (index > 0) {
+      const parent = (index - 1) >> 1;
+      if (compare(heap[parent]!, heap[index]!) >= 0) break;
+      const tmp = heap[parent]!;
+      heap[parent] = heap[index]!;
+      heap[index] = tmp;
+      index = parent;
+    }
+  };
+  const siftDown = (start: number) => {
+    let index = start;
+    for (;;) {
+      const left = index * 2 + 1;
+      if (left >= heap.length) break;
+      const right = left + 1;
+      let worst = left;
+      if (right < heap.length && compare(heap[right]!, heap[left]!) > 0) {
+        worst = right;
+      }
+      if (compare(heap[index]!, heap[worst]!) >= 0) break;
+      const tmp = heap[index]!;
+      heap[index] = heap[worst]!;
+      heap[worst] = tmp;
+      index = worst;
+    }
+  };
+  return {
+    consider(item) {
+      if (limit <= 0) return;
+      if (heap.length < limit) {
+        heap.push(item);
+        siftUp(heap.length - 1);
+        return;
+      }
+      if (compare(item, heap[0]!) < 0) {
+        heap[0] = item;
+        siftDown(0);
+      }
+    },
+    sorted() {
+      return [...heap].sort(compare);
+    },
   };
 }
 
 function getSummaryActivityTime(
   session: BridgeSessionSummary,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: SessionListSortBy,
 ): number {
   if (sortBy === 'lastUserPromptAt') {
     const time = Date.parse(session.lastUserPromptAt ?? '');
     return Number.isFinite(time) ? time : Number.MIN_SAFE_INTEGER;
   }
-  const time = Date.parse(session.updatedAt ?? session.createdAt);
+  if (sortBy === 'archivedAt') {
+    const archived = Date.parse(session.archivedAt ?? '');
+    if (Number.isFinite(archived)) return archived;
+    const fallback = Date.parse(session.updatedAt ?? session.createdAt);
+    return Number.isFinite(fallback) ? fallback : 0;
+  }
+  if (sortBy === 'alphabetical') {
+    return 0;
+  }
+  const time = Date.parse(session[sortBy ?? 'updatedAt'] ?? session.createdAt);
   return Number.isFinite(time) ? time : 0;
 }
 
 function getLiveSessionCursorKey(
   session: BridgeSessionSummary,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: SessionListSortBy,
 ): LiveSessionCursorKey {
+  if (sortBy === 'archivedAt') {
+    const archived = Date.parse(session.archivedAt ?? '');
+    if (Number.isFinite(archived)) {
+      return {
+        hasPrimaryTime: true,
+        activityTime: archived,
+        sessionId: session.sessionId,
+      };
+    }
+    const fallback = Date.parse(session.updatedAt ?? session.createdAt);
+    return {
+      hasPrimaryTime: false,
+      activityTime: Number.isFinite(fallback) ? fallback : 0,
+      sessionId: session.sessionId,
+    };
+  }
+  if (sortBy === 'alphabetical') {
+    const trimmed = session.displayName?.trim() ?? '';
+    return {
+      activityTime: 0,
+      sessionId: session.sessionId,
+      hasTitle: trimmed.length > 0,
+      normalizedTitle: trimmed.toLocaleLowerCase('en'),
+    };
+  }
   return {
     activityTime: getSummaryActivityTime(session, sortBy),
     sessionId: session.sessionId,
@@ -1952,43 +2753,62 @@ function getLiveSessionCursorKey(
 function compareLiveSessionCursorKeys(
   a: LiveSessionCursorKey,
   b: LiveSessionCursorKey,
+  sortBy?: SessionListSortBy,
 ): number {
+  if (sortBy === 'alphabetical') {
+    const byHasTitle =
+      Number(b.hasTitle === true) - Number(a.hasTitle === true);
+    if (byHasTitle !== 0) return byHasTitle;
+    const aTitle = a.normalizedTitle ?? '';
+    const bTitle = b.normalizedTitle ?? '';
+    if (aTitle !== bTitle) {
+      const byTitle = aTitle.localeCompare(bTitle, 'en');
+      if (byTitle !== 0) return byTitle;
+      return aTitle < bTitle ? -1 : 1;
+    }
+    return a.sessionId.localeCompare(b.sessionId);
+  }
+  if (sortBy === 'archivedAt') {
+    const byPrimary =
+      Number(b.hasPrimaryTime === true) - Number(a.hasPrimaryTime === true);
+    if (byPrimary !== 0) return byPrimary;
+  }
   const byTime = b.activityTime - a.activityTime;
   if (byTime !== 0) return byTime;
+  const byHeight = (b.familyHeight ?? 0) - (a.familyHeight ?? 0);
+  if (byHeight !== 0) return byHeight;
   return a.sessionId.localeCompare(b.sessionId);
 }
 
-function compareOrganizedSessions(
-  activityTimeById: ReadonlyMap<string, number>,
-  a: BridgeSessionSummary,
-  b: BridgeSessionSummary,
-): number {
-  return compareOrganizedCursorKeys(
-    getOrganizedCursorKey(activityTimeById, a),
-    getOrganizedCursorKey(activityTimeById, b),
+function catalogCursorKeys(
+  rows: BridgeSessionSummary[],
+  options: ListWorkspaceSessionsOptions,
+): (row: BridgeSessionSummary) => LiveSessionCursorKey {
+  if (options.groupByParent) {
+    return familySortKeys(rows, (row) =>
+      getSummaryActivityTime(row, options.sortBy),
+    );
+  }
+  if (options.view !== 'organized') {
+    return (row) => getLiveSessionCursorKey(row, options.sortBy);
+  }
+  const keys = new Map(
+    rows.map((row) => [
+      row.sessionId,
+      getLiveSessionCursorKey(row, options.sortBy),
+    ]),
   );
-}
-
-function getOrganizedCursorKey(
-  activityTimeById: ReadonlyMap<string, number>,
-  session: BridgeSessionSummary,
-): OrganizedCursorKey {
-  return {
-    isPinned: session.isPinned === true,
-    activityTime: activityTimeById.get(session.sessionId) ?? 0,
-    sessionId: session.sessionId,
-  };
+  return (row) => keys.get(row.sessionId)!;
 }
 
 function compareOrganizedCursorKeys(
   a: OrganizedCursorKey,
   b: OrganizedCursorKey,
+  sortBy?: SessionListSortBy,
 ): number {
   const byPinned = Number(b.isPinned) - Number(a.isPinned);
   if (byPinned !== 0) return byPinned;
-  const byTime = b.activityTime - a.activityTime;
-  if (byTime !== 0) return byTime;
-  return a.sessionId.localeCompare(b.sessionId);
+  return compareLiveSessionCursorKeys(a, b, sortBy);
 }
 
 /**
@@ -2012,6 +2832,7 @@ function compareOrganizedCursorKeys(
 function nextEmittedSessionIds(options: {
   carried: ReadonlySet<string>;
   page: readonly BridgeSessionSummary[];
+  key: (row: BridgeSessionSummary) => LiveSessionCursorKey;
   liveSessionIds: ReadonlySet<string>;
   listedById: ReadonlyMap<string, BridgeSessionSummary>;
   persistedTimeById: ReadonlyMap<string, number>;
@@ -2019,7 +2840,11 @@ function nextEmittedSessionIds(options: {
 }): string[] {
   const candidates = new Set(options.carried);
   for (const row of options.page) {
-    if (options.liveSessionIds.has(row.sessionId)) {
+    // An equal-time parent can also regress if its live child disappears.
+    if (
+      options.liveSessionIds.has(row.sessionId) ||
+      options.key(row).familyHeight
+    ) {
       candidates.add(row.sessionId);
     }
   }
@@ -2078,7 +2903,30 @@ function applyOrganization(
 interface InternalListWorkspaceSessionsResult {
   result: ListWorkspaceSessionsResult;
   promptTimesBySessionId?: Map<string, PersistedSessionPromptTimeEntry>;
+  recencyBySessionId?: Map<string, PersistedSessionRecencyEntry>;
+  recencyInFlight?: Map<string, PersistedSessionRecencyInFlight>;
   liveSessionIds?: ReadonlySet<string>;
+  liveAuthoritativePromptTimes?: ReadonlyMap<string, string>;
+  liveAuthoritativeRecencyTimes?: ReadonlyMap<string, string>;
+}
+
+function collectLiveAuthoritativeTimelines(
+  liveSessions: readonly BridgeSessionSummary[],
+): {
+  promptTimes: Map<string, string>;
+  recencyTimes: Map<string, string>;
+} {
+  const promptTimes = new Map<string, string>();
+  const recencyTimes = new Map<string, string>();
+  for (const live of liveSessions) {
+    if (live.lastUserPromptAt !== undefined) {
+      promptTimes.set(live.sessionId, live.lastUserPromptAt);
+    }
+    if (live.recencyAt !== undefined) {
+      recencyTimes.set(live.sessionId, live.recencyAt);
+    }
+  }
+  return { promptTimes, recencyTimes };
 }
 
 async function listOrganizedWorkspaceSessionsForResponse(
@@ -2116,6 +2964,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     options.cursor !== undefined
       ? parseOrganizedCursor(options.cursor, {
           paginateMerged: readOptions.paginateMerged === true,
+          groupByParent: options.groupByParent,
           group,
           sortBy: options.sortBy,
           archiveState,
@@ -2128,8 +2977,8 @@ async function listOrganizedWorkspaceSessionsForResponse(
   const emittedBeforePage = new Set(cursor?.emitted ?? []);
   const isFirstPage = cursorKey === undefined;
   let liveMergeFailed = false;
+  const sortBy = options.sortBy;
 
-  const bySessionId = new Map<string, BridgeSessionSummary>();
   const persisted = await listAllPersistedSummaries(
     sessionService,
     workspaceCwd,
@@ -2140,58 +2989,42 @@ async function listOrganizedWorkspaceSessionsForResponse(
     readOptions.onCatalogVersionsObserved,
   );
   readOptions.signal?.throwIfAborted();
-  const persistedById = new Map<string, Readonly<BridgeSessionSummary>>();
-  for (const session of persisted.sessions) {
-    persistedById.set(session.sessionId, session);
-    bySessionId.set(
-      session.sessionId,
-      applyOrganization(
-        { ...session },
-        snapshot.sessions.get(session.sessionId),
-      ),
-    );
-  }
-  // Activity floors: the key a row falls back to once its live entry is gone.
-  const persistedTimeById = new Map(
-    persisted.sessions.map((session) => [
-      session.sessionId,
-      getSummaryActivityTime(session),
-    ]),
-  );
+  const persistedById: ReadonlyMap<
+    string,
+    Readonly<BridgeSessionSummary>
+  > = persisted.summaryById ??
+  new Map(persisted.sessions.map((session) => [session.sessionId, session]));
+
   const liveSessionIds = new Set<string>();
   const liveRows: BridgeSessionSummary[] = [];
-
+  const liveOverrides = new Map<string, BridgeSessionSummary>();
   if (readOptions.mergeLive !== false && archiveState !== 'archived') {
     try {
       const liveSessions = bridge.listWorkspaceSessions(workspaceCwd);
       readOptions.onLiveSessionsObserved?.(liveSessions);
       for (const live of liveSessions) {
         liveSessionIds.add(live.sessionId);
-        const existing = bySessionId.get(live.sessionId);
+        const existing = persistedById.get(live.sessionId);
         const organization = snapshot.sessions.get(live.sessionId);
         if (existing) {
-          // Merged on every page, not just the first: the page-1 cursor is
-          // encoded from merged activity keys, so a later page that keyed the
-          // same row by its persisted mtime alone would re-admit a row whose
-          // watermark leads storage and return it twice.
-          bySessionId.set(
+          liveOverrides.set(
             live.sessionId,
             applyOrganization(
-              mergeLiveSessionSummary(existing, live),
+              mergeLiveSessionSummary(existing as BridgeSessionSummary, live),
               organization,
             ),
           );
         } else if (
           // Preserve legacy first-page-only insertion unless the caller
-          // requests pagination across the complete merged catalog. Question
-          // sorting also needs later pages: a live-only row has no question
-          // time yet, so it sorts last and would otherwise be unreachable.
+          // requests the complete merged catalog or a non-default sort,
+          // which can place a live-only row on any page.
           (isFirstPage ||
             readOptions.paginateMerged ||
-            options.sortBy === 'lastUserPromptAt') &&
+            options.groupByParent ||
+            (sortBy ?? 'updatedAt') !== 'updatedAt') &&
           // `listAllPersistedSummaries` already scanned every persisted
           // session when the scan wasn't truncated, so a `sessionId` missing
-          // from `bySessionId` is definitively new — no disk re-check
+          // from `persistedById` is definitively new — no disk re-check
           // needed. Re-checking here raced a session that persists its
           // first write (e.g. a `displayName` update) between the scan
           // above and this point: `existing` stayed undefined but
@@ -2204,7 +3037,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
                 })
               : sessionService.sessionExists(live.sessionId))))
         ) {
-          bySessionId.set(
+          liveOverrides.set(
             live.sessionId,
             applyOrganization({ ...live, isArchived: false }, organization),
           );
@@ -2224,6 +3057,238 @@ async function listOrganizedWorkspaceSessionsForResponse(
     }
   }
 
+  const isTimelineSort =
+    sortBy === 'lastUserPromptAt' || sortBy === 'recencyAt';
+  if (!isTimelineSort && !options.groupByParent) {
+    const matchesRow = (
+      session: BridgeSessionSummary,
+      organization:
+        | {
+            groupId: string | null;
+            color?: SessionGroupPresetColor | null;
+            isPinned: boolean;
+            pinnedAt?: string;
+          }
+        | undefined,
+    ): boolean => {
+      if (isHiddenCatalogSource(session.sourceType)) return false;
+      if (!matchesSessionMetadataSource(session, options)) return false;
+      if (group === 'all') return true;
+      if (group === 'pinned') return organization?.isPinned === true;
+      const groupId = organization?.groupId ?? null;
+      const color = organization?.color ?? null;
+      if (group === 'ungrouped') return groupId == null && color == null;
+      return color == null && groupId === group;
+    };
+    const matchedOverrideById = new Map<string, BridgeSessionSummary>();
+    for (const [sessionId, row] of liveOverrides) {
+      if (
+        matchesRow(row, {
+          groupId: row.groupId ?? null,
+          color: row.color ?? null,
+          isPinned: row.isPinned === true,
+          ...(row.pinnedAt !== undefined ? { pinnedAt: row.pinnedAt } : {}),
+        })
+      ) {
+        matchedOverrideById.set(sessionId, row);
+      }
+    }
+    interface SelectedOrganizedEntry {
+      row: BridgeSessionSummary;
+      key: OrganizedCursorKey;
+      persisted: boolean;
+    }
+    const compareEntries = (
+      a: SelectedOrganizedEntry,
+      b: SelectedOrganizedEntry,
+    ): number => compareOrganizedCursorKeys(a.key, b.key, sortBy);
+    const topK = createBoundedTopK<SelectedOrganizedEntry>(
+      pageSize,
+      compareEntries,
+    );
+    let eligibleCount = 0;
+    for (const session of persisted.sessions) {
+      if (liveOverrides.has(session.sessionId)) continue;
+      const organization = snapshot.sessions.get(session.sessionId);
+      if (!matchesRow(session as BridgeSessionSummary, organization)) continue;
+      const key = getOrganizedCursorKeyForPersisted(
+        session,
+        organization,
+        sortBy,
+      );
+      if (cursorKey !== undefined) {
+        if (emittedBeforePage.has(session.sessionId)) continue;
+        if (compareOrganizedCursorKeys(cursorKey, key, sortBy) >= 0) continue;
+      }
+      eligibleCount += 1;
+      topK.consider({
+        row: session as BridgeSessionSummary,
+        key,
+        persisted: true,
+      });
+    }
+    for (const [sessionId, row] of matchedOverrideById) {
+      const key = getOrganizedCursorKeyForRow(row, sortBy);
+      if (cursorKey !== undefined) {
+        if (emittedBeforePage.has(sessionId)) continue;
+        if (compareOrganizedCursorKeys(cursorKey, key, sortBy) >= 0) continue;
+      }
+      eligibleCount += 1;
+      topK.consider({ row, key, persisted: false });
+    }
+    const selectedEntries = topK.sorted();
+    const page = selectedEntries.map((entry) =>
+      entry.persisted
+        ? applyOrganization(
+            { ...entry.row },
+            snapshot.sessions.get(entry.row.sessionId),
+          )
+        : entry.row,
+    );
+    let nextCursor: string | undefined;
+    if (selectedEntries.length > 0 && eligibleCount > selectedEntries.length) {
+      const boundary = selectedEntries[selectedEntries.length - 1]!.key;
+      const candidates = new Set<string>(emittedBeforePage);
+      for (const row of page) {
+        if (liveSessionIds.has(row.sessionId)) {
+          candidates.add(row.sessionId);
+        }
+      }
+      const listedById = new Map<string, BridgeSessionSummary>();
+      const persistedTimeById = new Map<string, number>();
+      for (const sessionId of candidates) {
+        const override = matchedOverrideById.get(sessionId);
+        if (override) {
+          listedById.set(sessionId, override);
+          const persistedRow = persistedById.get(sessionId);
+          if (persistedRow) {
+            persistedTimeById.set(
+              sessionId,
+              getCachedSummaryActivityTime(
+                persistedRow as BridgeSessionSummary,
+                sortBy,
+              ),
+            );
+          }
+          continue;
+        }
+        const persistedRow = persistedById.get(sessionId);
+        if (!persistedRow) continue;
+        if (
+          !matchesRow(
+            persistedRow as BridgeSessionSummary,
+            snapshot.sessions.get(sessionId),
+          )
+        ) {
+          continue;
+        }
+        listedById.set(sessionId, persistedRow as BridgeSessionSummary);
+        persistedTimeById.set(
+          sessionId,
+          getCachedSummaryActivityTime(
+            persistedRow as BridgeSessionSummary,
+            sortBy,
+          ),
+        );
+      }
+      const emitted = nextEmittedSessionIds({
+        carried: emittedBeforePage,
+        page,
+        key: (row) => getLiveSessionCursorKey(row, sortBy),
+        liveSessionIds,
+        listedById,
+        persistedTimeById,
+        reenters: (row, persistedTime) => {
+          const persistedRow = persistedById.get(row.sessionId);
+          const persistedKey =
+            sortBy === 'archivedAt' || sortBy === 'alphabetical'
+              ? persistedRow
+                ? getLiveSessionCursorKey(
+                    persistedRow as BridgeSessionSummary,
+                    sortBy,
+                  )
+                : undefined
+              : { activityTime: persistedTime, sessionId: row.sessionId };
+          if (!persistedKey) return true;
+          return [true, false].some(
+            (isPinned) =>
+              compareOrganizedCursorKeys(
+                boundary,
+                { isPinned, ...persistedKey },
+                sortBy,
+              ) < 0,
+          );
+        },
+      });
+      nextCursor = encodeOrganizedCursor(
+        boundary,
+        group,
+        archiveState,
+        readOptions.paginateMerged === true,
+        options.sourceType,
+        options.sourceId,
+        options.conversationKind,
+        emitted,
+        sortBy,
+      );
+    }
+    await enrichCatalogPage(
+      page,
+      persistedById,
+      liveRows,
+      sessionService,
+      archiveState,
+      readOptions.signal,
+      persisted.revalidateWorktree,
+      persisted.isWatcherHealthy,
+      (id) => isBridgeSessionRetirementFenced(bridge, id),
+    );
+    const liveAuthoritative = collectLiveAuthoritativeTimelines(liveRows);
+    return {
+      result: {
+        sessions: page,
+        ...(readOptions.includeGroups
+          ? {
+              groups: {
+                groups: snapshot.groups,
+                colorOptions: [...GROUP_COLOR_OPTIONS],
+              },
+            }
+          : {}),
+        ...(nextCursor !== undefined ? { nextCursor } : {}),
+        ...(liveMergeFailed ? { liveMergeFailed: true } : {}),
+        ...(persisted.truncated ? { truncated: true } : {}),
+      },
+      promptTimesBySessionId: persisted.promptTimesBySessionId,
+      recencyBySessionId: persisted.recencyBySessionId,
+      recencyInFlight: persisted.recencyInFlight,
+      liveSessionIds,
+      liveAuthoritativePromptTimes: liveAuthoritative.promptTimes,
+      liveAuthoritativeRecencyTimes: liveAuthoritative.recencyTimes,
+    };
+  }
+
+  // Timeline sorts enrich every candidate from sidecar/transcript data, so
+  // materialize copies only on this less common path.
+  const bySessionId = new Map<string, BridgeSessionSummary>();
+  for (const session of persisted.sessions) {
+    bySessionId.set(
+      session.sessionId,
+      applyOrganization(
+        { ...(session as BridgeSessionSummary) },
+        snapshot.sessions.get(session.sessionId),
+      ),
+    );
+  }
+  for (const [sessionId, row] of liveOverrides) {
+    bySessionId.set(sessionId, row);
+  }
+  const persistedTimeById = new Map(
+    persisted.sessions.map((session) => [
+      session.sessionId,
+      getSummaryActivityTime(session, sortBy),
+    ]),
+  );
   const filtered = [...bySessionId.values()].filter((session) => {
     if (isHiddenCatalogSource(session.sourceType)) return false;
     if (!matchesSessionMetadataSource(session, options)) return false;
@@ -2231,12 +3296,9 @@ async function listOrganizedWorkspaceSessionsForResponse(
     if (group === 'pinned') return session.isPinned === true;
     if (group === 'ungrouped')
       return session.groupId == null && session.color == null;
-    // Color takes precedence over a named group in the sidebar's bucketing, so
-    // a session carrying a color tag is never shown under its group. Keep the
-    // named-group filter consistent for REST/ACP consumers (the store allows
-    // both fields even though the UI keeps them mutually exclusive).
     return session.color == null && session.groupId === group;
   });
+  const liveAuthoritative = collectLiveAuthoritativeTimelines(liveRows);
   readOptions.signal?.throwIfAborted();
   if (options.sortBy === 'lastUserPromptAt') {
     await enrichPromptTimes(
@@ -2244,9 +3306,12 @@ async function listOrganizedWorkspaceSessionsForResponse(
       sessionService,
       archiveState,
       readOptions,
+      workspaceCwd,
+      readOptions.runtimeBaseDir,
       true,
       persisted.promptTimesBySessionId,
       liveSessionIds,
+      liveAuthoritative.promptTimes,
     );
     for (const session of filtered)
       persistedTimeById.set(
@@ -2254,13 +3319,31 @@ async function listOrganizedWorkspaceSessionsForResponse(
         getSummaryActivityTime(session, options.sortBy),
       );
   }
-  const activityTimeById = new Map(
-    filtered.map((session) => [
-      session.sessionId,
-      getSummaryActivityTime(session, options.sortBy),
-    ]),
+  if (options.sortBy === 'recencyAt') {
+    const persistedRecency = await enrichRecencyTimes(
+      filtered,
+      sessionService,
+      archiveState,
+      readOptions,
+      persisted.recencyBySessionId,
+      liveSessionIds,
+      persisted.recencyInFlight,
+      liveAuthoritative.recencyTimes,
+    );
+    for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
+  }
+  const key = catalogCursorKeys(filtered, options);
+  const organizedKey = (row: BridgeSessionSummary) => ({
+    isPinned: row.isPinned === true,
+    ...key(row),
+  });
+  filtered.sort((a, b) =>
+    compareOrganizedCursorKeys(
+      organizedKey(a),
+      organizedKey(b),
+      options.sortBy,
+    ),
   );
-  filtered.sort((a, b) => compareOrganizedSessions(activityTimeById, a, b));
   readOptions.signal?.throwIfAborted();
   const afterCursor =
     cursorKey === undefined
@@ -2273,19 +3356,18 @@ async function listOrganizedWorkspaceSessionsForResponse(
             !emittedBeforePage.has(session.sessionId) &&
             compareOrganizedCursorKeys(
               cursorKey,
-              getOrganizedCursorKey(activityTimeById, session),
+              organizedKey(session),
+              options.sortBy,
             ) < 0,
         );
   const page = afterCursor.slice(0, pageSize);
   let nextCursor: string | undefined;
   if (page.length < afterCursor.length) {
-    const boundary = getOrganizedCursorKey(
-      activityTimeById,
-      page[page.length - 1]!,
-    );
+    const boundary = organizedKey(page[page.length - 1]!);
     const emitted = nextEmittedSessionIds({
       carried: emittedBeforePage,
       page,
+      key,
       liveSessionIds,
       listedById: new Map(
         filtered.map((session) => [session.sessionId, session]),
@@ -2295,15 +3377,24 @@ async function listOrganizedWorkspaceSessionsForResponse(
       // request, so a pin flip between fetches can move the persisted key
       // across the pinned/unpinned blocks. Keep the identity while the key
       // could re-enter under either state.
-      reenters: (row, persistedTime) =>
-        [true, false].some(
+      reenters: (row, persistedTime) => {
+        const persistedRow = persistedById.get(row.sessionId);
+        const persistedKey =
+          options.sortBy === 'archivedAt' || options.sortBy === 'alphabetical'
+            ? persistedRow
+              ? getLiveSessionCursorKey(persistedRow, options.sortBy)
+              : undefined
+            : { activityTime: persistedTime, sessionId: row.sessionId };
+        if (!persistedKey) return true;
+        return [true, false].some(
           (isPinned) =>
-            compareOrganizedCursorKeys(boundary, {
-              isPinned,
-              activityTime: persistedTime,
-              sessionId: row.sessionId,
-            }) < 0,
-        ),
+            compareOrganizedCursorKeys(
+              boundary,
+              { isPinned, ...persistedKey },
+              options.sortBy,
+            ) < 0,
+        );
+      },
     });
     nextCursor = encodeOrganizedCursor(
       boundary,
@@ -2325,6 +3416,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     archiveState,
     readOptions.signal,
     persisted.revalidateWorktree,
+    persisted.isWatcherHealthy,
     (id) => isBridgeSessionRetirementFenced(bridge, id),
   );
   return {
@@ -2343,7 +3435,11 @@ async function listOrganizedWorkspaceSessionsForResponse(
       ...(persisted.truncated ? { truncated: true } : {}),
     },
     promptTimesBySessionId: persisted.promptTimesBySessionId,
+    recencyBySessionId: persisted.recencyBySessionId,
+    recencyInFlight: persisted.recencyInFlight,
     liveSessionIds,
+    liveAuthoritativePromptTimes: liveAuthoritative.promptTimes,
+    liveAuthoritativeRecencyTimes: liveAuthoritative.recencyTimes,
   };
 }
 
@@ -2365,7 +3461,6 @@ async function listWorkspaceSessionsByMetadataForResponse(
       ? { worktreeRoot: readOptions.worktreeRoot }
       : {}),
   });
-  const bySessionId = new Map<string, BridgeSessionSummary>();
   const persisted = await listAllPersistedSummaries(
     sessionService,
     workspaceCwd,
@@ -2378,6 +3473,234 @@ async function listWorkspaceSessionsByMetadataForResponse(
   readOptions.signal?.throwIfAborted();
   const canonicalizeStandaloneIds =
     filter.conversationKind === 'standalone-top-level';
+  const sortBy = options.sortBy;
+  const isTimelineSort =
+    sortBy === 'lastUserPromptAt' || sortBy === 'recencyAt';
+  if (!canonicalizeStandaloneIds && !isTimelineSort && !options.groupByParent) {
+    const persistedById: ReadonlyMap<
+      string,
+      Readonly<BridgeSessionSummary>
+    > = persisted.summaryById ??
+    new Map(persisted.sessions.map((session) => [session.sessionId, session]));
+    const liveSessionIds = new Set<string>();
+    const liveRows: BridgeSessionSummary[] = [];
+    const liveOverrides = new Map<string, BridgeSessionSummary>();
+    let liveMergeFailed = false;
+    if (readOptions.mergeLive !== false && archiveState !== 'archived') {
+      try {
+        const liveSessions = bridge.listWorkspaceSessions(workspaceCwd);
+        readOptions.onLiveSessionsObserved?.(liveSessions);
+        for (const live of liveSessions) {
+          const sessionId = live.sessionId;
+          liveSessionIds.add(sessionId);
+          const existing = persistedById.get(sessionId);
+          if (existing) {
+            liveOverrides.set(
+              sessionId,
+              mergeLiveSessionSummary(existing as BridgeSessionSummary, live),
+            );
+          } else if (
+            // See the matching comment in
+            // `listOrganizedWorkspaceSessionsForResponse`: an untruncated scan
+            // already covers every persisted session, so skip the racy
+            // re-check when nothing was truncated.
+            !persisted.truncated ||
+            !(await (readOptions.signal
+              ? sessionService.sessionExists(sessionId, {
+                  signal: readOptions.signal,
+                })
+              : sessionService.sessionExists(sessionId)))
+          ) {
+            liveOverrides.set(sessionId, { ...live, isArchived: false });
+          } else {
+            continue;
+          }
+          liveRows.push(live);
+        }
+      } catch (error) {
+        readOptions.signal?.throwIfAborted();
+        liveMergeFailed = true;
+        writeStderrLine(
+          `qwen serve: session metadata filter live merge failed; using persisted sessions only: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+    const matchesMetadataFilter = (session: BridgeSessionSummary): boolean =>
+      !isHiddenCatalogSource(session.sourceType) &&
+      (filter.parentSessionId === undefined ||
+        session.parentSessionId === filter.parentSessionId) &&
+      matchesSessionMetadataSource(session, filter);
+    // Reject a cross-sort cursor before paying for any transcript read.
+    const cursor =
+      options.cursor !== undefined && options.cursor !== ''
+        ? parseMetadataSessionCursor(options.cursor, {
+            paginateMerged: readOptions.paginateMerged === true,
+            ...filter,
+            archiveState,
+          })
+        : undefined;
+    const cursorKey = cursor?.last;
+    const emittedBeforePage = new Set(cursor?.emitted ?? []);
+    const matchedOverrideById = new Map<string, BridgeSessionSummary>();
+    for (const [sessionId, row] of liveOverrides) {
+      if (matchesMetadataFilter(row)) {
+        matchedOverrideById.set(sessionId, row);
+      }
+    }
+    interface SelectedMetadataEntry {
+      row: BridgeSessionSummary;
+      key: LiveSessionCursorKey;
+      persisted: boolean;
+    }
+    const compareEntries = (
+      a: SelectedMetadataEntry,
+      b: SelectedMetadataEntry,
+    ): number => compareLiveSessionCursorKeys(a.key, b.key, sortBy);
+    const topK = createBoundedTopK<SelectedMetadataEntry>(
+      pageSize,
+      compareEntries,
+    );
+    let eligibleCount = 0;
+    for (const session of persisted.sessions) {
+      if (liveOverrides.has(session.sessionId)) continue;
+      if (!matchesMetadataFilter(session as BridgeSessionSummary)) continue;
+      const key = getCachedLiveSessionCursorKey(
+        session as BridgeSessionSummary,
+        sortBy,
+      );
+      if (cursorKey !== undefined) {
+        if (emittedBeforePage.has(session.sessionId)) continue;
+        if (compareLiveSessionCursorKeys(cursorKey, key, sortBy) >= 0) {
+          continue;
+        }
+      }
+      eligibleCount += 1;
+      topK.consider({
+        row: session as BridgeSessionSummary,
+        key,
+        persisted: true,
+      });
+    }
+    for (const [sessionId, row] of matchedOverrideById) {
+      const key = getCachedLiveSessionCursorKey(row, sortBy);
+      if (cursorKey !== undefined) {
+        if (emittedBeforePage.has(sessionId)) continue;
+        if (compareLiveSessionCursorKeys(cursorKey, key, sortBy) >= 0) {
+          continue;
+        }
+      }
+      eligibleCount += 1;
+      topK.consider({ row, key, persisted: false });
+    }
+    const selectedEntries = topK.sorted();
+    const page = selectedEntries.map((entry) =>
+      entry.persisted ? { ...entry.row } : entry.row,
+    );
+    let nextCursor: string | undefined;
+    if (selectedEntries.length > 0 && eligibleCount > selectedEntries.length) {
+      const boundary = selectedEntries[selectedEntries.length - 1]!.key;
+      const candidates = new Set<string>(emittedBeforePage);
+      for (const row of page) {
+        if (liveSessionIds.has(row.sessionId)) {
+          candidates.add(row.sessionId);
+        }
+      }
+      const listedById = new Map<string, BridgeSessionSummary>();
+      const persistedTimeById = new Map<string, number>();
+      for (const sessionId of candidates) {
+        const override = matchedOverrideById.get(sessionId);
+        if (override) {
+          listedById.set(sessionId, override);
+          const persistedRow = persistedById.get(sessionId);
+          if (persistedRow) {
+            persistedTimeById.set(
+              sessionId,
+              getCachedSummaryActivityTime(
+                persistedRow as BridgeSessionSummary,
+                sortBy,
+              ),
+            );
+          }
+          continue;
+        }
+        const persistedRow = persistedById.get(sessionId);
+        if (!persistedRow) continue;
+        if (!matchesMetadataFilter(persistedRow as BridgeSessionSummary)) {
+          continue;
+        }
+        listedById.set(sessionId, {
+          ...(persistedRow as BridgeSessionSummary),
+        });
+        persistedTimeById.set(
+          sessionId,
+          getCachedSummaryActivityTime(
+            persistedRow as BridgeSessionSummary,
+            sortBy,
+          ),
+        );
+      }
+      const emitted = nextEmittedSessionIds({
+        carried: emittedBeforePage,
+        page,
+        key: (row) => getLiveSessionCursorKey(row, sortBy),
+        liveSessionIds,
+        listedById,
+        persistedTimeById,
+        reenters: (row, persistedTime) => {
+          const persistedRow = persistedById.get(row.sessionId);
+          const persistedKey =
+            sortBy === 'archivedAt' || sortBy === 'alphabetical'
+              ? persistedRow
+                ? getLiveSessionCursorKey(
+                    persistedRow as BridgeSessionSummary,
+                    sortBy,
+                  )
+                : undefined
+              : { activityTime: persistedTime, sessionId: row.sessionId };
+          if (!persistedKey) return true;
+          return (
+            compareLiveSessionCursorKeys(boundary, persistedKey, sortBy) < 0
+          );
+        },
+      });
+      nextCursor = encodeMetadataSessionCursor(
+        boundary,
+        filter,
+        archiveState,
+        readOptions.paginateMerged === true,
+        emitted,
+      );
+    }
+    await enrichCatalogPage(
+      page,
+      persistedById,
+      liveRows,
+      sessionService,
+      archiveState,
+      readOptions.signal,
+      persisted.revalidateWorktree,
+      persisted.isWatcherHealthy,
+      (id) => isBridgeSessionRetirementFenced(bridge, id),
+    );
+    const liveAuthoritative = collectLiveAuthoritativeTimelines(liveRows);
+    return {
+      result: {
+        sessions: page,
+        ...(nextCursor !== undefined ? { nextCursor } : {}),
+        ...(liveMergeFailed ? { liveMergeFailed: true } : {}),
+        ...(persisted.truncated ? { truncated: true } : {}),
+      },
+      promptTimesBySessionId: persisted.promptTimesBySessionId,
+      recencyBySessionId: persisted.recencyBySessionId,
+      recencyInFlight: persisted.recencyInFlight,
+      liveSessionIds,
+      liveAuthoritativePromptTimes: liveAuthoritative.promptTimes,
+      liveAuthoritativeRecencyTimes: liveAuthoritative.recencyTimes,
+    };
+  }
+  const bySessionId = new Map<string, BridgeSessionSummary>();
   const conflictedStandaloneIds = new Set<string>();
   const persistedById = new Map<string, Readonly<BridgeSessionSummary>>();
   const persistedTimeById = new Map<string, number>();
@@ -2401,7 +3724,10 @@ async function listWorkspaceSessionsByMetadataForResponse(
       ...session,
       sessionId,
     });
-    persistedTimeById.set(sessionId, getSummaryActivityTime(session));
+    persistedTimeById.set(
+      sessionId,
+      getSummaryActivityTime(session, options.sortBy),
+    );
   }
   // Activity floors: the key a row falls back to once its live entry is gone.
   const liveSessionIds = new Set<string>();
@@ -2475,19 +3801,24 @@ async function listWorkspaceSessionsByMetadataForResponse(
     options.cursor !== undefined && options.cursor !== ''
       ? parseMetadataSessionCursor(options.cursor, {
           paginateMerged: readOptions.paginateMerged === true,
+          groupByParent: options.groupByParent,
           ...filter,
           archiveState,
         })
       : undefined;
+  const liveAuthoritative = collectLiveAuthoritativeTimelines(liveRows);
   if (options.sortBy === 'lastUserPromptAt') {
     await enrichPromptTimes(
       matches,
       sessionService,
       archiveState,
       readOptions,
+      workspaceCwd,
+      readOptions.runtimeBaseDir,
       true,
       persisted.promptTimesBySessionId,
       liveSessionIds,
+      liveAuthoritative.promptTimes,
     );
     for (const session of matches)
       persistedTimeById.set(
@@ -2495,11 +3826,22 @@ async function listWorkspaceSessionsByMetadataForResponse(
         getSummaryActivityTime(session, options.sortBy),
       );
   }
+  if (options.sortBy === 'recencyAt') {
+    const persistedRecency = await enrichRecencyTimes(
+      matches,
+      sessionService,
+      archiveState,
+      readOptions,
+      persisted.recencyBySessionId,
+      liveSessionIds,
+      persisted.recencyInFlight,
+      liveAuthoritative.recencyTimes,
+    );
+    for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
+  }
+  const key = catalogCursorKeys(matches, options);
   matches.sort((a, b) =>
-    compareLiveSessionCursorKeys(
-      getLiveSessionCursorKey(a, options.sortBy),
-      getLiveSessionCursorKey(b, options.sortBy),
-    ),
+    compareLiveSessionCursorKeys(key(a), key(b), options.sortBy),
   );
   const cursorKey = cursor?.last;
   const emittedBeforePage = new Set(cursor?.emitted ?? []);
@@ -2513,29 +3855,37 @@ async function listWorkspaceSessionsByMetadataForResponse(
             !emittedBeforePage.has(session.sessionId) &&
             compareLiveSessionCursorKeys(
               cursorKey,
-              getLiveSessionCursorKey(session, options.sortBy),
+              key(session),
+              options.sortBy,
             ) < 0,
         );
   const page = afterCursor.slice(0, pageSize);
   let nextCursor: string | undefined;
   if (page.length < afterCursor.length) {
-    const boundary = getLiveSessionCursorKey(
-      page[page.length - 1]!,
-      options.sortBy,
-    );
+    const boundary = key(page[page.length - 1]!);
     const emitted = nextEmittedSessionIds({
       carried: emittedBeforePage,
       page,
+      key,
       liveSessionIds,
       listedById: new Map(
         matches.map((session) => [session.sessionId, session]),
       ),
       persistedTimeById,
-      reenters: (row, persistedTime) =>
-        compareLiveSessionCursorKeys(boundary, {
-          activityTime: persistedTime,
-          sessionId: row.sessionId,
-        }) < 0,
+      reenters: (row, persistedTime) => {
+        const persistedRow = persistedById.get(row.sessionId);
+        const persistedKey =
+          options.sortBy === 'archivedAt' || options.sortBy === 'alphabetical'
+            ? persistedRow
+              ? getLiveSessionCursorKey(persistedRow, options.sortBy)
+              : undefined
+            : { activityTime: persistedTime, sessionId: row.sessionId };
+        if (!persistedKey) return true;
+        return (
+          compareLiveSessionCursorKeys(boundary, persistedKey, options.sortBy) <
+          0
+        );
+      },
     });
     nextCursor = encodeMetadataSessionCursor(
       boundary,
@@ -2553,6 +3903,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
     archiveState,
     readOptions.signal,
     persisted.revalidateWorktree,
+    persisted.isWatcherHealthy,
     (id) => isBridgeSessionRetirementFenced(bridge, id),
   );
   return {
@@ -2563,7 +3914,11 @@ async function listWorkspaceSessionsByMetadataForResponse(
       ...(persisted.truncated ? { truncated: true } : {}),
     },
     promptTimesBySessionId: persisted.promptTimesBySessionId,
+    recencyBySessionId: persisted.recencyBySessionId,
+    recencyInFlight: persisted.recencyInFlight,
     liveSessionIds,
+    liveAuthoritativePromptTimes: liveAuthoritative.promptTimes,
+    liveAuthoritativeRecencyTimes: liveAuthoritative.recencyTimes,
   };
 }
 
@@ -2637,7 +3992,15 @@ export async function listWorkspaceSessionsForResponse(
         runtimeBaseDir,
       }),
   );
-  const { result, promptTimesBySessionId, liveSessionIds } = listed;
+  const {
+    result,
+    promptTimesBySessionId,
+    recencyBySessionId,
+    recencyInFlight,
+    liveSessionIds,
+    liveAuthoritativePromptTimes,
+    liveAuthoritativeRecencyTimes,
+  } = listed;
   readOptions.signal?.throwIfAborted();
   if (options?.sortBy !== 'lastUserPromptAt') {
     await enrichPromptTimes(
@@ -2650,9 +4013,30 @@ export async function listWorkspaceSessionsForResponse(
       }),
       archiveState,
       readOptions,
+      workspaceCwd,
+      runtimeBaseDir,
       false,
       promptTimesBySessionId,
       liveSessionIds,
+      liveAuthoritativePromptTimes,
+    );
+  }
+  if (options?.sortBy !== 'recencyAt') {
+    await enrichRecencyTimes(
+      result.sessions,
+      () =>
+        new SessionService(workspaceCwd, {
+          runtimeBaseDir,
+          ...(readOptions.worktreeRoot !== undefined
+            ? { worktreeRoot: readOptions.worktreeRoot }
+            : {}),
+        }),
+      archiveState,
+      readOptions,
+      recencyBySessionId,
+      liveSessionIds,
+      recencyInFlight,
+      liveAuthoritativeRecencyTimes,
     );
   }
   if (
@@ -2667,13 +4051,168 @@ export async function listWorkspaceSessionsForResponse(
         const live = bridge.getSessionSummary(session.sessionId);
         if (live.workspaceCwd === workspaceCwd && hasActiveSessionWork(live)) {
           delete session.needsContinuation;
+          // This late read changed the body after the live snapshot. Even a
+          // second fingerprint could miss work that has already finished.
+          readOptions.onCatalogVersionsObserved?.(undefined);
         }
       } catch (error) {
         if (!(error instanceof SessionNotFoundError)) throw error;
       }
     }
   }
+  await markPendingTaskSessions(
+    result.sessions,
+    workspaceCwd,
+    runtimeBaseDir,
+    () => readOptions.onCatalogVersionsObserved?.(undefined),
+  );
   return result;
+}
+
+async function enrichRecencyTimes(
+  sessions: BridgeSessionSummary[],
+  service: SessionService | (() => SessionService),
+  archiveState: SessionArchiveState,
+  readOptions: Pick<
+    ListWorkspaceSessionsReadOptions,
+    'signal' | 'mergeLive' | 'allowSidecarWrite'
+  >,
+  recencyCache?: Map<string, PersistedSessionRecencyEntry>,
+  liveSessionIds?: ReadonlySet<string>,
+  recencyInFlight?: Map<string, PersistedSessionRecencyInFlight>,
+  liveAuthoritativeRecencyTimes?: ReadonlyMap<string, string>,
+): Promise<Map<string, number>> {
+  readOptions.signal?.throwIfAborted();
+  const persistedTimes = new Map<string, number>();
+  const allowSidecarWrite =
+    readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false;
+  const applyPersisted = (
+    session: BridgeSessionSummary,
+    persisted: string | undefined,
+  ) => {
+    persisted ??= session.createdAt;
+    persistedTimes.set(session.sessionId, Date.parse(persisted) || 0);
+    session.recencyAt = laterActivityTimestamp(session.recencyAt, persisted);
+  };
+  const toResolve: BridgeSessionSummary[] = [];
+  for (const session of sessions) {
+    const liveAuthoritative = liveAuthoritativeRecencyTimes?.get(
+      session.sessionId,
+    );
+    if (liveAuthoritative !== undefined) {
+      const cachedPersisted = recencyCache?.get(session.sessionId)?.value;
+      const floor = cachedPersisted ?? session.createdAt;
+      persistedTimes.set(session.sessionId, Date.parse(floor) || 0);
+      session.recencyAt = laterActivityTimestamp(
+        laterActivityTimestamp(session.recencyAt, liveAuthoritative),
+        cachedPersisted,
+      );
+      continue;
+    }
+    if (recencyCache !== undefined && !liveSessionIds?.has(session.sessionId)) {
+      const cached = recencyCache.get(session.sessionId);
+      if (cached !== undefined && (!allowSidecarWrite || cached.persisted)) {
+        applyPersisted(session, cached.value);
+        continue;
+      }
+    }
+    toResolve.push(session);
+  }
+  if (toResolve.length === 0) return persistedTimes;
+  const resolvedService = typeof service === 'function' ? service() : service;
+  await runWithConcurrency(
+    toResolve,
+    RECENCY_ENRICH_CONCURRENCY,
+    async (session) => {
+      let persisted: string | undefined;
+      let sidecarWriteObserved = false;
+      let sidecarReadObserved = false;
+      let sidecarUnreadableObserved = false;
+      let transientReadErrorObserved = false;
+      const cacheable =
+        recencyCache !== undefined && !liveSessionIds?.has(session.sessionId);
+      const inFlightKey =
+        cacheable && recencyInFlight !== undefined
+          ? session.sessionId.toLowerCase()
+          : undefined;
+      let inFlightState: PersistedSessionRecencyInFlight | undefined;
+      let epochBefore = 0;
+      if (inFlightKey !== undefined && recencyInFlight !== undefined) {
+        inFlightState = recencyInFlight.get(inFlightKey);
+        if (inFlightState === undefined) {
+          inFlightState = { count: 0, epoch: 0 };
+          recencyInFlight.set(inFlightKey, inFlightState);
+        }
+        inFlightState.count += 1;
+        epochBefore = inFlightState.epoch;
+      }
+      try {
+        persisted = await waitForQuestionTime(
+          resolvedService.getSessionRecencyAt(session.sessionId, archiveState, {
+            allowSidecarWrite,
+            ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+            ...(cacheable
+              ? {
+                  onSidecarRead: () => {
+                    sidecarReadObserved = true;
+                  },
+                  onSidecarUnreadable: () => {
+                    sidecarUnreadableObserved = true;
+                  },
+                  onTransientReadError: () => {
+                    transientReadErrorObserved = true;
+                  },
+                }
+              : {}),
+            ...(cacheable && allowSidecarWrite
+              ? {
+                  onSidecarWrite: () => {
+                    sidecarWriteObserved = true;
+                  },
+                }
+              : {}),
+          }),
+          readOptions.signal,
+        );
+        readOptions.signal?.throwIfAborted();
+        const authoritative =
+          sidecarWriteObserved ||
+          sidecarReadObserved ||
+          sidecarUnreadableObserved;
+        if (
+          cacheable &&
+          persisted !== undefined &&
+          (authoritative ||
+            (!allowSidecarWrite && !transientReadErrorObserved)) &&
+          (inFlightState === undefined || inFlightState.epoch === epochBefore)
+        ) {
+          recencyCache.set(session.sessionId, {
+            value: persisted,
+            persisted: authoritative,
+            ...(sidecarWriteObserved
+              ? { ignoreSidecarEchoUntil: Date.now() + 500 }
+              : {}),
+          });
+        }
+      } catch {
+        readOptions.signal?.throwIfAborted();
+      } finally {
+        if (
+          inFlightKey !== undefined &&
+          inFlightState !== undefined &&
+          recencyInFlight !== undefined
+        ) {
+          inFlightState.count -= 1;
+          if (inFlightState.count === 0) {
+            recencyInFlight.delete(inFlightKey);
+          }
+        }
+      }
+      applyPersisted(session, persisted);
+    },
+    { signal: readOptions.signal },
+  );
+  return persistedTimes;
 }
 
 async function enrichPromptTimes(
@@ -2684,14 +4223,24 @@ async function enrichPromptTimes(
     ListWorkspaceSessionsReadOptions,
     'signal' | 'mergeLive' | 'allowSidecarWrite'
   >,
+  workspaceCwd: string,
+  runtimeBaseDir: string,
   preferCache = false,
   promptTimeCache?: Map<string, PersistedSessionPromptTimeEntry>,
   liveSessionIds?: ReadonlySet<string>,
+  liveAuthoritativePromptTimes?: ReadonlyMap<string, string>,
 ): Promise<void> {
   const allowSidecarWrite =
     readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false;
   const toResolve: BridgeSessionSummary[] = [];
   for (const session of sessions) {
+    const liveAuthoritative = liveAuthoritativePromptTimes?.get(
+      session.sessionId,
+    );
+    if (liveAuthoritative !== undefined) {
+      session.lastUserPromptAt = liveAuthoritative;
+      continue;
+    }
     if (
       promptTimeCache !== undefined &&
       !liveSessionIds?.has(session.sessionId)
@@ -2705,50 +4254,117 @@ async function enrichPromptTimes(
     toResolve.push(session);
   }
   if (toResolve.length === 0) return;
-  const promptReadOptions =
-    preferCache || readOptions.signal || !allowSidecarWrite
-      ? {
-          ...(preferCache ? { preferCache: true } : {}),
-          ...(readOptions.signal ? { signal: readOptions.signal } : {}),
-          ...(!allowSidecarWrite ? { allowSidecarWrite: false } : {}),
-        }
-      : undefined;
-  await runWithConcurrency(
-    toResolve,
-    PROMPT_TIME_ENRICH_CONCURRENCY,
-    async (session) => {
-      try {
-        const resolved = await waitForQuestionTime(
-          promptReadOptions
-            ? service.getLastUserPromptAt(
-                session.sessionId,
-                archiveState,
-                promptReadOptions,
-              )
-            : service.getLastUserPromptAt(session.sessionId, archiveState),
-          readOptions.signal,
-        );
-        session.lastUserPromptAt = resolved;
-        if (
-          promptTimeCache !== undefined &&
-          !liveSessionIds?.has(session.sessionId)
-        ) {
-          promptTimeCache.set(session.sessionId, {
-            value: resolved,
-            persisted: allowSidecarWrite,
-            ...(allowSidecarWrite
-              ? { ignoreSidecarEchoUntil: Date.now() + 500 }
-              : {}),
-          });
-        }
-      } catch {
-        // One unreadable transcript must not fail the page; abort still wins.
-        readOptions.signal?.throwIfAborted();
-        session.lastUserPromptAt = undefined;
-      }
-    },
-    { signal: readOptions.signal },
+  const flightScopeKey = buildPromptTimeFlightScope(
+    runtimeBaseDir,
+    workspaceCwd,
+    archiveState,
   );
+  const batchCandidatesToCollect =
+    toResolve.length > 1
+      ? toResolve.filter(
+          (session) =>
+            !hasActivePromptTimeFlight(
+              flightScopeKey,
+              session.sessionId,
+              allowSidecarWrite,
+              preferCache,
+              promptTimeCache,
+            ),
+        )
+      : [];
+  const batch =
+    batchCandidatesToCollect.length > 1
+      ? startPromptTimeScanBatch(
+          await collectPromptTimeScanBatchCandidates(
+            batchCandidatesToCollect.map((session) => session.sessionId),
+            (sessionId) =>
+              service.resolveColdPromptTimeScanCandidate(
+                sessionId,
+                archiveState,
+                {
+                  ...(preferCache ? { preferCache: true } : {}),
+                  ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+                },
+              ),
+            { signal: readOptions.signal },
+          ),
+          {
+            ...service.getPromptTimeScanLimits(),
+            ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+          },
+        )
+      : undefined;
+  readOptions.signal?.throwIfAborted();
+  const resolveAll = () =>
+    runWithConcurrency(
+      toResolve,
+      PROMPT_TIME_ENRICH_CONCURRENCY,
+      async (session) => {
+        try {
+          const { value: resolved, stale } = await runPromptTimeSingleFlight(
+            flightScopeKey,
+            session.sessionId,
+            allowSidecarWrite,
+            preferCache,
+            readOptions.signal,
+            (flightSignal) => {
+              const flightReadOptions =
+                preferCache || readOptions.signal || !allowSidecarWrite
+                  ? {
+                      ...(preferCache ? { preferCache: true } : {}),
+                      ...(readOptions.signal ? { signal: flightSignal } : {}),
+                      ...(!allowSidecarWrite
+                        ? { allowSidecarWrite: false }
+                        : {}),
+                    }
+                  : undefined;
+              return waitForQuestionTime(
+                flightReadOptions
+                  ? service.getLastUserPromptAt(
+                      session.sessionId,
+                      archiveState,
+                      flightReadOptions,
+                    )
+                  : service.getLastUserPromptAt(
+                      session.sessionId,
+                      archiveState,
+                    ),
+                flightSignal,
+              );
+            },
+            promptTimeCache,
+          );
+          session.lastUserPromptAt = resolved;
+          if (
+            !stale &&
+            promptTimeCache !== undefined &&
+            !liveSessionIds?.has(session.sessionId)
+          ) {
+            promptTimeCache.set(session.sessionId, {
+              value: resolved,
+              persisted: allowSidecarWrite,
+              ...(allowSidecarWrite
+                ? { ignoreSidecarEchoUntil: Date.now() + 500 }
+                : {}),
+            });
+          }
+        } catch {
+          // One unreadable transcript must not fail the page; abort still wins.
+          readOptions.signal?.throwIfAborted();
+          session.lastUserPromptAt = undefined;
+        }
+      },
+      { signal: readOptions.signal },
+    );
+  if (!batch) {
+    await resolveAll();
+    return;
+  }
+  try {
+    await runWithPromptTimeScanBatch(batch.lookup, resolveAll);
+  } finally {
+    batch.dispose();
+  }
 }
 
 async function listWorkspaceSessionsForResponseInRuntime(
@@ -2765,6 +4381,15 @@ async function listWorkspaceSessionsForResponseInRuntime(
       : DEFAULT_SESSION_PAGE_SIZE;
   const pageSize = Math.min(Math.max(requestedSize, 1), MAX_SESSION_PAGE_SIZE);
 
+  if (
+    options?.groupByParent &&
+    (options.archiveState === 'archived' ||
+      options.sortBy === 'createdAt' ||
+      options.sortBy === 'alphabetical' ||
+      options.sortBy === 'archivedAt')
+  ) {
+    options = { ...options, groupByParent: false };
+  }
   if (options?.view === 'organized') {
     return listOrganizedWorkspaceSessionsForResponse(
       bridge,
@@ -2777,7 +4402,8 @@ async function listWorkspaceSessionsForResponseInRuntime(
 
   if (
     readOptions.paginateMerged ||
-    options?.sortBy === 'lastUserPromptAt' ||
+    options?.groupByParent ||
+    (options?.sortBy ?? 'updatedAt') !== 'updatedAt' ||
     options?.parentSessionId !== undefined ||
     options?.sourceType !== undefined ||
     options?.conversationKind !== undefined
@@ -2838,12 +4464,9 @@ async function listWorkspaceSessionsForResponseInRuntime(
       persistedCursor !== undefined
         ? parseStorageCursorBound(persistedCursor)
         : undefined;
-    const ordered = [...cachedCatalog.sessions].sort((a, b) => {
-      const metaA = storageMetaById.get(a.sessionId);
-      const metaB = storageMetaById.get(b.sessionId);
-      if (metaA && metaB) return compareStorageMeta(metaA, metaB);
-      return 0;
-    });
+    // Both `loadAllPersistedSummaries` and `refreshPersistedCatalogFiles` keep
+    // `sessions` strictly ordered by `compareStorageMeta`.
+    const ordered = cachedCatalog.sessions;
     const afterCursor =
       bound === undefined
         ? ordered
@@ -2878,11 +4501,14 @@ async function listWorkspaceSessionsForResponseInRuntime(
         archiveState,
         readOptions.signal,
         cachedCatalog.revalidateWorktree,
+        cachedCatalog.isWatcherHealthy,
         (id) => isBridgeSessionRetirementFenced(bridge, id),
       );
       return {
         result: { sessions: pageRows, nextCursor },
         promptTimesBySessionId: cachedCatalog.promptTimesBySessionId,
+        recencyBySessionId: cachedCatalog.recencyBySessionId,
+        recencyInFlight: cachedCatalog.recencyInFlight,
       };
     }
 
@@ -2893,6 +4519,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
     );
     const liveById = new Map(liveSessions.map((s) => [s.sessionId, s]));
     const liveSessionIds = new Set(liveById.keys());
+    const liveAuthoritative = collectLiveAuthoritativeTimelines(liveSessions);
     const mergedPage: BridgeSessionSummary[] = pageRows.map((row) => {
       const live = liveById.get(row.sessionId);
       return live ? mergeLiveSessionSummary(row, live) : row;
@@ -2915,6 +4542,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
       archiveState,
       readOptions.signal,
       cachedCatalog.revalidateWorktree,
+      cachedCatalog.isWatcherHealthy,
       (id) => isBridgeSessionRetirementFenced(bridge, id),
     );
     mergedPage.sort((a, b) => {
@@ -2926,7 +4554,11 @@ async function listWorkspaceSessionsForResponseInRuntime(
     return {
       result: { sessions: mergedPage, nextCursor },
       promptTimesBySessionId: cachedCatalog.promptTimesBySessionId,
+      recencyBySessionId: cachedCatalog.recencyBySessionId,
+      recencyInFlight: cachedCatalog.recencyInFlight,
       liveSessionIds,
+      liveAuthoritativePromptTimes: liveAuthoritative.promptTimes,
+      liveAuthoritativeRecencyTimes: liveAuthoritative.recencyTimes,
     };
   }
 
@@ -2941,9 +4573,18 @@ async function listWorkspaceSessionsForResponseInRuntime(
   });
   readOptions.signal?.throwIfAborted();
   const bySessionId = new Map<string, BridgeSessionSummary>();
+  const recencyBySessionId = new Map<string, PersistedSessionRecencyEntry>();
 
   for (const item of persisted.items) {
-    bySessionId.set(item.sessionId, toSummary(item));
+    bySessionId.set(item.sessionId, toSummary(item, workspaceCwd));
+    if (item.recencyAt !== undefined) {
+      recencyBySessionId.set(item.sessionId, {
+        value: item.recencyAt,
+        persisted: true,
+      });
+    } else {
+      recencyBySessionId.delete(item.sessionId);
+    }
   }
 
   await enrichPersistedSummariesSidecars(
@@ -2959,7 +4600,10 @@ async function listWorkspaceSessionsForResponseInRuntime(
     const sessions = [...bySessionId.values()];
     const nextCursor =
       persisted.nextCursor != null ? String(persisted.nextCursor) : undefined;
-    return { result: { sessions, nextCursor } };
+    return {
+      result: { sessions, nextCursor },
+      ...(recencyBySessionId.size > 0 ? { recencyBySessionId } : {}),
+    };
   }
 
   const rawFallbackLiveSessions = bridge.listWorkspaceSessions(workspaceCwd);
@@ -2968,6 +4612,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
     (session) => !isHiddenCatalogSource(session.sourceType),
   );
   const liveSessionIds = new Set(liveSessions.map((s) => s.sessionId));
+  const liveAuthoritative = collectLiveAuthoritativeTimelines(liveSessions);
   for (const live of liveSessions) {
     const existing = bySessionId.get(live.sessionId);
     if (existing) {
@@ -2998,13 +4643,19 @@ async function listWorkspaceSessionsForResponseInRuntime(
   const nextCursor =
     persisted.nextCursor != null ? String(persisted.nextCursor) : undefined;
 
-  return { result: { sessions, nextCursor }, liveSessionIds };
+  return {
+    result: { sessions, nextCursor },
+    ...(recencyBySessionId.size > 0 ? { recencyBySessionId } : {}),
+    liveSessionIds,
+    liveAuthoritativePromptTimes: liveAuthoritative.promptTimes,
+    liveAuthoritativeRecencyTimes: liveAuthoritative.recencyTimes,
+  };
 }
 
 export async function listLiveWorkspaceSessionsForResponse(
   bridge: AcpSessionBridge,
   workspaceCwd: string,
-  options?: Pick<ListWorkspaceSessionsOptions, 'cursor' | 'size'>,
+  options?: Pick<ListWorkspaceSessionsOptions, 'cursor' | 'size' | 'sortBy'>,
   readOptions: {
     runtimeBaseDir?: string;
     signal?: AbortSignal;
@@ -3027,9 +4678,10 @@ export async function listLiveWorkspaceSessionsForResponse(
       Math.max(requestedSize, 1),
       MAX_SESSION_PAGE_SIZE,
     );
+    const sortBy = options?.sortBy;
     const cursorKey =
       options?.cursor !== undefined
-        ? parseLiveSessionCursor(options.cursor)
+        ? parseLiveSessionCursor(options.cursor, sortBy)
         : undefined;
     const rawLive = bridge.listWorkspaceSessions(workspaceCwd);
     readOptions.onLiveSessionsObserved?.(rawLive);
@@ -3037,8 +4689,9 @@ export async function listLiveWorkspaceSessionsForResponse(
       .filter((session) => !isHiddenCatalogSource(session.sourceType))
       .sort((a, b) =>
         compareLiveSessionCursorKeys(
-          getLiveSessionCursorKey(a),
-          getLiveSessionCursorKey(b),
+          getLiveSessionCursorKey(a, sortBy),
+          getLiveSessionCursorKey(b, sortBy),
+          sortBy,
         ),
       );
     const afterCursor =
@@ -3048,7 +4701,8 @@ export async function listLiveWorkspaceSessionsForResponse(
             (session) =>
               compareLiveSessionCursorKeys(
                 cursorKey,
-                getLiveSessionCursorKey(session),
+                getLiveSessionCursorKey(session, sortBy),
+                sortBy,
               ) < 0,
           );
     const page = afterCursor.slice(0, pageSize);
@@ -3062,10 +4716,12 @@ export async function listLiveWorkspaceSessionsForResponse(
         liveOnlySummary(summary, sessionService, readOptions.signal),
       ),
     );
+    await markPendingTaskSessions(enriched, workspaceCwd, runtimeBaseDir);
     const nextCursor =
       page.length < afterCursor.length
         ? encodeLiveSessionCursor(
-            getLiveSessionCursorKey(page[page.length - 1]!),
+            getLiveSessionCursorKey(page[page.length - 1]!, sortBy),
+            sortBy,
           )
         : undefined;
     return {
@@ -3077,6 +4733,30 @@ export async function listLiveWorkspaceSessionsForResponse(
 
 export interface SearchWorkspaceSessionsResult {
   results: Array<{ session: BridgeSessionSummary; snippet: string }>;
+  /**
+   * The native helper hit its deadline and `results` is partial. Omitted when
+   * the scan completed, so existing clients see the previous shape.
+   */
+  timedOut?: boolean;
+  /**
+   * More persisted session files existed than the scan cap allowed, leaving
+   * older sessions unsearched. Omitted when every session file was inspected.
+   */
+  truncated?: boolean;
+}
+
+export interface SearchWorkspaceSessionsOptions {
+  maxResults?: number;
+  /** Native helper worker threads, bounded by the caller. */
+  threads?: number;
+  onProgress?: (progress: { scannedFiles: number; totalFiles: number }) => void;
+  /**
+   * Each enriched hit, as the scanner confirms it rather than after the whole
+   * workspace scan resolves. Omitting it keeps the batch-at-end behaviour.
+   */
+  onHit?: (
+    entry: SearchWorkspaceSessionsResult['results'][number],
+  ) => void | Promise<void>;
 }
 
 /**
@@ -3089,7 +4769,7 @@ export interface SearchWorkspaceSessionsResult {
 export async function searchWorkspaceSessionsForResponse(
   workspaceCwd: string,
   query: string,
-  options: { maxResults?: number } = {},
+  options: SearchWorkspaceSessionsOptions = {},
   readOptions: ListWorkspaceSessionsReadOptions = {},
 ): Promise<SearchWorkspaceSessionsResult> {
   readOptions.signal?.throwIfAborted();
@@ -3103,45 +4783,118 @@ export async function searchWorkspaceSessionsForResponse(
         ? { worktreeRoot: readOptions.worktreeRoot }
         : {}),
     });
-    const hits = await sessionService.searchSessionContent(query, {
-      ...(options.maxResults !== undefined
-        ? { maxResults: options.maxResults }
-        : {}),
-      ...(readOptions.signal ? { signal: readOptions.signal } : {}),
-    });
     const bySessionId = new Map<string, BridgeSessionSummary>();
+    const results: SearchWorkspaceSessionsResult['results'] = [];
     // Ghost hits (sessions the client's loaded catalog page doesn't carry)
     // must render with the same organization state as catalog entries —
     // pin/group/color — or they break the pin/group invariants downstream.
     const organizationSnapshot =
       await createSessionOrganizationService(workspaceCwd).readSnapshot();
     readOptions.signal?.throwIfAborted();
-    for (const hit of hits) {
+    // Shared across batches: streaming a workspace's hits incrementally must
+    // not turn into one `git rev-parse` per hit.
+    const getRuntimeRoots = createRuntimeRootsLoader(sessionService);
+    let pending: Array<
+      Awaited<
+        ReturnType<SessionService['searchSessionContent']>
+      >['hits'][number]
+    > = [];
+    let chain: Promise<void> = Promise.resolve();
+    let flushError: unknown;
+    // Session ids the scanner has already streamed. The tail flush covers only
+    // hits never streamed, so nothing is emitted twice.
+    const streamed = new Set<string>();
+    const flush = async () => {
+      const batch = pending;
+      pending = [];
+      if (batch.length === 0) return;
+      const added = new Map<string, BridgeSessionSummary>();
+      // Each lookup is an independent disk read; serialising twenty of them
+      // dominated the route's latency once the native scan itself got fast.
+      await runWithConcurrency(
+        batch,
+        PAGE_SIDECAR_CONCURRENCY,
+        async (hit) => {
+          const item = await sessionService.getSessionListItem(hit.sessionId);
+          if (item && !isHiddenCatalogSource(item.sourceType)) {
+            const summary = applyOrganization(
+              toSummary(item, workspaceCwd),
+              organizationSnapshot.sessions.get(hit.sessionId),
+            );
+            bySessionId.set(hit.sessionId, summary);
+            added.set(hit.sessionId, summary);
+          }
+        },
+        { signal: readOptions.signal },
+      );
+      await enrichPersistedSummariesSidecars(
+        added,
+        sessionService,
+        'active',
+        readOptions.signal,
+        readOptions.isSessionRetirementFenced,
+        getRuntimeRoots,
+      );
       readOptions.signal?.throwIfAborted();
-      const item = await sessionService.getSessionListItem(hit.sessionId);
-      if (item && !isHiddenCatalogSource(item.sourceType))
-        bySessionId.set(
-          hit.sessionId,
-          applyOrganization(
-            toSummary(item),
-            organizationSnapshot.sessions.get(hit.sessionId),
-          ),
-        );
+      await enrichRecencyTimes(
+        [...added.values()],
+        sessionService,
+        'active',
+        readOptions,
+      );
+      // Enrichment may replace or merge entries, so publish the enriched
+      // objects back before emitting: artifact counts, PR badges and recency
+      // timestamps must be the ones the results carry.
+      for (const [sessionId, summary] of added)
+        bySessionId.set(sessionId, summary);
+      for (const hit of batch) {
+        const session = bySessionId.get(hit.sessionId);
+        if (!session) continue;
+        const row = { session, snippet: hit.snippet };
+        results.push(row);
+        await options.onHit?.(row);
+      }
+    };
+    const schedule = () => {
+      chain = chain.then(flush).catch((error: unknown) => {
+        flushError ??= error;
+      });
+    };
+    const search = await sessionService.searchSessionContent(query, {
+      ...(options.maxResults !== undefined
+        ? { maxResults: options.maxResults }
+        : {}),
+      ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+      ...(options.threads !== undefined ? { threads: options.threads } : {}),
+      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      ...(options.onHit
+        ? {
+            onHit: (hit) => {
+              if (streamed.has(hit.sessionId)) return;
+              streamed.add(hit.sessionId);
+              pending.push(hit);
+              schedule();
+            },
+          }
+        : {}),
+      allowSidecarWrite:
+        readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false,
+    });
+    // Tail: hits the scanner confirmed before it stopped are flushed even when
+    // it timed out, so Stop no longer discards confirmed results.
+    for (const hit of search.hits) {
+      if (streamed.has(hit.sessionId)) continue;
+      streamed.add(hit.sessionId);
+      pending.push(hit);
     }
-    await enrichPersistedSummariesSidecars(
-      bySessionId,
-      sessionService,
-      'active',
-      readOptions.signal,
-      readOptions.isSessionRetirementFenced,
-    );
-    readOptions.signal?.throwIfAborted();
-    const results: SearchWorkspaceSessionsResult['results'] = [];
-    for (const hit of hits) {
-      const session = bySessionId.get(hit.sessionId);
-      if (session) results.push({ session, snippet: hit.snippet });
-    }
-    return { results };
+    schedule();
+    await chain;
+    if (flushError !== undefined) throw flushError;
+    return {
+      results,
+      ...(search.timedOut ? { timedOut: true } : {}),
+      ...(search.truncated ? { truncated: true } : {}),
+    };
   });
 }
 

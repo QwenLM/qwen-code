@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import fs, { type Stats } from 'node:fs';
 import path from 'node:path';
@@ -22,7 +23,9 @@ import {
 import {
   commitProjectMemoryWrite,
   getProjectMemoryWriteRoot,
-  projectMemoryIndexWriteError,
+  isManagedMemoryTopicPath,
+  managedMemoryIndexWriteError,
+  managedMemoryTopicWriteError,
 } from '../memory/project-write.js';
 import {
   checkTeamMemorySecrets,
@@ -57,7 +60,7 @@ import type {
 } from '../services/fileSystemService.js';
 import { makeRelative, shortenPath, unescapePath } from '../utils/paths.js';
 import { getErrorMessage, isNodeError } from '../utils/errors.js';
-import { createPatchSmart, getDiffStat } from './diffOptions.js';
+import { createPatchSmart, createPatchAndDiffStat } from './diffOptions.js';
 import { checkPriorRead, StructuredToolError } from './priorReadEnforcement.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import type {
@@ -72,11 +75,12 @@ import {
   fileExists as isFilefileExists,
 } from '../utils/fileUtils.js';
 import { getLanguageFromFilePath } from '../utils/language-detection.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   buildWorkspaceArtifactCandidate,
   formatRecordArtifactReminder,
+  RECORD_AS_ARTIFACT_DESCRIPTION,
+  WRITE_FILE_ARTIFACT_DESCRIPTION,
 } from './artifact/workspace-auto-record.js';
 import { backgroundFixHolding } from './autofix-pr-grants.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
@@ -107,14 +111,7 @@ export interface WriteFileToolParams {
    */
   ai_proposed_content?: string;
 
-  /**
-   * When false, skip the automatic session-artifact registration that
-   * write_file otherwise does for artifact-like files (html, pdf, images,
-   * csv, markdown, json, python, and sql).
-   * Use this for intermediate files that will be deleted, such as HTML
-   * written only to print a PDF. An artifact the session already has for
-   * this path is still refreshed.
-   */
+  /** Override extension-based artifact creation. Existing entries still refresh. */
   record_as_artifact?: boolean;
 }
 
@@ -405,6 +402,26 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       };
     }
 
+    const topicMemoryError = managedMemoryTopicWriteError(
+      file_path,
+      content,
+      this.config.getProjectRoot(),
+      {
+        owner,
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      },
+    );
+    if (topicMemoryError) {
+      return {
+        llmContent: `[ERROR: ${topicMemoryError}]`,
+        returnDisplay: topicMemoryError,
+        error: {
+          message: topicMemoryError,
+          type: ToolErrorType.INVALID_TOOL_PARAMS,
+        },
+      };
+    }
+
     // Prior-read enforcement runs BEFORE we read the existing file:
     //  - rejecting a write should not first slurp the entire file
     //    into memory (wasted I/O on every reject), and
@@ -521,6 +538,19 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       detectedEncoding = undefined;
     }
 
+    // A managed topic must be stored without a BOM: the scanner reads raw
+    // bytes and rejects a BOM-prefixed frontmatter, so persisting a BOM would
+    // make a write this guard accepted permanently unindexable.
+    if (
+      useBOM &&
+      isManagedMemoryTopicPath(file_path, this.config.getProjectRoot(), {
+        owner,
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      })
+    ) {
+      useBOM = false;
+    }
+
     // Backup the pre-edit content BEFORE the final freshness check.
     // Mirrors the upstream `claude-code/src/tools/FileEditTool` ordering,
     // which has an explicit comment on the equivalent block:
@@ -541,8 +571,11 @@ class WriteFileToolInvocation extends BaseToolInvocation<
     // `{hash}@v{version}` filename) and per-snapshot. If the freshness
     // check below then rejects the write, we keep an unused-but-correct
     // backup of the pre-overwrite state — not corrupt state.
+    let recordFileEdit: RecordFileEdit | undefined;
     try {
-      await this.config.getFileHistoryService().trackEdit(file_path);
+      recordFileEdit = await this.config
+        .getFileHistoryService()
+        .trackEdit(file_path);
     } catch {
       // File history is best-effort; never block core tool operations.
     }
@@ -640,15 +673,19 @@ class WriteFileToolInvocation extends BaseToolInvocation<
         );
       }
 
+      await recordFileEdit?.(
+        fileExists ? originalContent : null,
+        content,
+        writeParams._meta,
+      );
+
       // Track AI contribution for commit attribution.
       // Pass null only when the file truly did not exist before this write;
       // an empty string means the file existed but was empty.
       if (!mutation && !modified_by_user) {
-        CommitAttributionService.getInstance().recordEdit(
-          file_path,
-          fileExists ? originalContent : null,
-          content,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .recordEdit(file_path, fileExists ? originalContent : null, content);
       }
 
       // Mark the cache entry written, capturing the post-write stats
@@ -679,20 +716,14 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       // However, if it was unreadable, currentContentForDiff will be empty.
       const currentContentForDiff = originalContent;
 
-      const fileDiff = createPatchSmart(
-        fileName,
-        currentContentForDiff,
-        content,
-        'Original',
-        'Written',
-      );
-
       const originallyProposedContent = ai_proposed_content || content;
-      const diffStat = getDiffStat(
+      const { fileDiff, diffStat } = createPatchAndDiffStat(
         fileName,
         currentContentForDiff,
         originallyProposedContent,
         content,
+        'Original',
+        'Written',
       );
 
       const llmSuccessMessageParts = [
@@ -707,6 +738,11 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       }
       const artifact = buildWorkspaceArtifactCandidate(this.config, file_path, {
         recordAsArtifact: this.params.record_as_artifact,
+        onOutsideWorkspace: () => {
+          llmSuccessMessageParts.push(
+            'This file was not registered as a session artifact because it is outside the current workspace. If a session artifact is needed, write the intended output inside the current workspace.',
+          );
+        },
         sizeBytes: postWriteSizeBytes,
       });
       if (artifact && !artifact.updateOnly) {
@@ -798,9 +834,6 @@ class WriteFileToolInvocation extends BaseToolInvocation<
   }
 }
 
-export const WRITE_FILE_ARTIFACT_DESCRIPTION =
-  'Artifact-like files such as HTML, PDF, images, notebooks, office documents, CSV, Markdown, JSON, SQL, and Python files are automatically registered as session artifacts. Set record_as_artifact=false for intermediates, such as HTML written only to print a PDF: that does not create an artifact, but one the session already has for the path is still refreshed. Files under .qwen/tmp/ are not registered. Delete intermediates when done.';
-
 /**
  * Implementation of the WriteFile tool logic
  */
@@ -833,8 +866,7 @@ The user has the ability to modify \`content\`. If modified, this will be stated
             type: 'string',
           },
           record_as_artifact: {
-            description:
-              'Set false to skip creating a session artifact. An artifact the session already has for this path is still refreshed. Defaults to true for artifact-like extensions.',
+            description: RECORD_AS_ARTIFACT_DESCRIPTION,
             type: 'boolean',
           },
         },
@@ -859,13 +891,12 @@ The user has the ability to modify \`content\`. If modified, this will be stated
     if (!path.isAbsolute(filePath)) {
       return `File path must be absolute: ${filePath}`;
     }
-    const indexError = projectMemoryIndexWriteError(
-      getAutoMemoryRoot(
-        this.config.getProjectRoot(),
-        this.config.getProjectMemoryOwner?.(),
-      ),
+    const owner = this.config.getProjectMemoryOwner?.();
+    const followAliases = !this.config.getFileSystemService().textFileIo;
+    const indexError = managedMemoryIndexWriteError(
       filePath,
-      !this.config.getFileSystemService().textFileIo,
+      this.config.getProjectRoot(),
+      { owner, followAliases },
     );
     if (indexError) return indexError;
 
@@ -892,6 +923,16 @@ The user has the ability to modify \`content\`. If modified, this will be stated
     )(filePath, params.content ?? '', this.config.getProjectRoot());
     if (teamMemoryError) {
       return teamMemoryError;
+    }
+
+    const topicMemoryError = managedMemoryTopicWriteError(
+      filePath,
+      params.content ?? '',
+      this.config.getProjectRoot(),
+      { owner, followAliases },
+    );
+    if (topicMemoryError) {
+      return topicMemoryError;
     }
 
     return null;

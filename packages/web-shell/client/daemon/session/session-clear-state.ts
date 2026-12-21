@@ -39,14 +39,19 @@ export function getConnectionAfterSessionClear(
     delete next.titleSource;
     delete next.tokenUsage;
     delete next.tokenCount;
+    delete next.contextSummaryCount;
     delete next.goalState;
+    delete next.freshEmptySession;
     delete next.restoredArtifacts;
     delete next.restoredArtifactsSessionId;
     delete next.artifactCountHint;
     delete next.artifactCountHintSessionId;
+    delete next.displayNameHint;
+    delete next.displayNameHintSessionId;
     delete next.backgroundTurn;
     delete next.finishedBackgroundTurnId;
     delete next.backgroundTurnObservedAt;
+    delete next.retryStatus;
     delete next.standaloneSession;
     // Drop the session-scoped raw snapshots (both carry the cleared
     // sessionId), which also makes the effect's canReuseSessionMetadata
@@ -95,6 +100,7 @@ export function getConnectionAfterSessionClear(
     catchingUp: undefined,
     error: undefined,
     errorStatus: undefined,
+    transcriptTooLarge: undefined,
     missingSession: false,
   };
 }

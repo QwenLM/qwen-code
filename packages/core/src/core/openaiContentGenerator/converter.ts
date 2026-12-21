@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import type {
   GenerateContentParameters,
   Part,
@@ -17,7 +18,7 @@ import type {
   PartUnion,
   Candidate,
 } from '@google/genai';
-import { GenerateContentResponse, FinishReason } from '@google/genai';
+import { GenerateContentResponse, FinishReason } from '../genai-compat.js';
 import type OpenAI from 'openai';
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
@@ -386,7 +387,12 @@ export function convertLlmToolParametersToOpenAI(
  * Handles both Gemini tools (using 'parameters' field) and MCP tools
  * (using 'parametersJsonSchema' field).
  */
-const grammarSchemaValidationCache = new WeakMap<object, boolean>();
+const grammarSchemaValidationCache = new Map<
+  string,
+  { schema: object; valid: boolean }
+>();
+const MAX_CACHED_TOOL_SCHEMAS = 128;
+const MAX_SCHEMA_CHARS = 16 * 1024;
 
 const PARAMETERLESS_SCHEMA_KEYS = new Set([
   '$comment',
@@ -402,13 +408,30 @@ const PARAMETERLESS_SCHEMA_KEYS = new Set([
   'writeOnly',
 ]);
 
-function isStrictlyValidSchema(schema: object): boolean {
-  const cached = grammarSchemaValidationCache.get(schema);
-  if (cached !== undefined) {
-    return cached;
+function isStrictlyValidSchema(name: string, schema: object): boolean {
+  const cached = grammarSchemaValidationCache.get(name);
+  if (cached && isDeepStrictEqual(cached.schema, schema)) {
+    return cached.valid;
   }
   const valid = SchemaValidator.compileStrict(schema) === null;
-  grammarSchemaValidationCache.set(schema, valid);
+  // Tool lists are rebuilt between turns. Keep one detached JSON snapshot
+  // per name so a reload or an in-place edit cannot reuse a stale verdict.
+  grammarSchemaValidationCache.delete(name);
+  if (name.length > 256) return valid;
+  try {
+    const json = JSON.stringify(schema);
+    if (json.length > MAX_SCHEMA_CHARS) return valid;
+    const snapshot: object = JSON.parse(json);
+    if (!isDeepStrictEqual(snapshot, schema)) return valid;
+    if (grammarSchemaValidationCache.size >= MAX_CACHED_TOOL_SCHEMAS) {
+      grammarSchemaValidationCache.delete(
+        grammarSchemaValidationCache.keys().next().value!,
+      );
+    }
+    grammarSchemaValidationCache.set(name, { schema: snapshot, valid });
+  } catch {
+    // Cyclic or otherwise non-JSON schemas are never cached.
+  }
   return valid;
 }
 
@@ -461,7 +484,7 @@ export async function convertLlmToolsToOpenAI(
             const canValidateLocally =
               sourceSchema !== undefined &&
               !('$id' in sourceSchema) &&
-              isStrictlyValidSchema(sourceSchema);
+              isStrictlyValidSchema(func.name, sourceSchema);
             const sourceProperties = sourceSchema?.['properties'];
             const sourceAdditionalProperties =
               sourceSchema?.['additionalProperties'];
@@ -1041,12 +1064,15 @@ function createMediaContentPart(
     const displayName = part.inlineData.displayName || rawMimeType;
 
     if (mediaType === 'image') {
-      if (!modalities.image) {
-        return unsupportedModalityPlaceholder(
-          'image',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'image',
+        modalities.image,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       const dataUrl = `data:${mimeType};base64,${part.inlineData.data}`;
       return {
@@ -1059,12 +1085,15 @@ function createMediaContentPart(
     }
 
     if (mimeType === 'application/pdf') {
-      if (!modalities.pdf) {
-        return unsupportedModalityPlaceholder(
-          'pdf',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'pdf',
+        modalities.pdf,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       const filename = part.inlineData.displayName || 'document.pdf';
       return {
@@ -1086,6 +1115,15 @@ function createMediaContentPart(
       }
       const format = getAudioFormat(mimeType);
       if (format) {
+        const rejected = maybeRejectMediaPart(
+          'audio',
+          displayName,
+          part,
+          requestContext,
+        );
+        if (rejected) {
+          return rejected;
+        }
         const rawData = part.inlineData.data;
         let data: string;
         if (requestContext.useAudioDataUri !== false) {
@@ -1108,12 +1146,15 @@ function createMediaContentPart(
     }
 
     if (mediaType === 'video') {
-      if (!modalities.video) {
-        return unsupportedModalityPlaceholder(
-          'video',
-          displayName,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'video',
+        modalities.video,
+        displayName,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'video_url' as const,
@@ -1137,12 +1178,15 @@ function createMediaContentPart(
     const mediaType = getMediaType(mimeType);
 
     if (mediaType === 'image') {
-      if (!modalities.image) {
-        return unsupportedModalityPlaceholder(
-          'image',
-          filename,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'image',
+        modalities.image,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'image_url' as const,
@@ -1154,8 +1198,15 @@ function createMediaContentPart(
     }
 
     if (mimeType === 'application/pdf') {
-      if (!modalities.pdf) {
-        return unsupportedModalityPlaceholder('pdf', filename, requestContext);
+      const degraded = maybeDegradeMediaPart(
+        'pdf',
+        modalities.pdf,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'file' as const,
@@ -1167,12 +1218,15 @@ function createMediaContentPart(
     }
 
     if (mediaType === 'video') {
-      if (!modalities.video) {
-        return unsupportedModalityPlaceholder(
-          'video',
-          filename,
-          requestContext,
-        );
+      const degraded = maybeDegradeMediaPart(
+        'video',
+        modalities.video,
+        filename,
+        part,
+        requestContext,
+      );
+      if (degraded) {
+        return degraded;
       }
       return {
         type: 'video_url' as const,
@@ -1192,6 +1246,15 @@ function createMediaContentPart(
       }
       const format = getAudioFormat(mimeType);
       if (format) {
+        const rejected = maybeRejectMediaPart(
+          'audio',
+          filename,
+          part,
+          requestContext,
+        );
+        if (rejected) {
+          return rejected;
+        }
         // Unlike the inline branch (data: URI), the upload channel passes
         // the bare URL — DashScope's input_audio.data accepts either, and
         // oss:// references are resolved server-side via the
@@ -1219,6 +1282,63 @@ function createMediaContentPart(
   }
 
   return null;
+}
+
+function maybeRejectMediaPart(
+  modality: string,
+  displayName: string,
+  part: Part,
+  requestContext: RequestContext,
+): OpenAIContentPart | null {
+  const rejection = requestContext.mediaRejection;
+  if (!rejection) return null;
+  const reason =
+    rejection.degradedParts && !rejection.degradedParts.has(part)
+      ? rejection.fallbackReason
+      : rejection.reason;
+  return reason
+    ? rejectedMediaPlaceholder(modality, displayName, reason, requestContext)
+    : null;
+}
+
+function maybeDegradeMediaPart(
+  modality: string,
+  supported: boolean | undefined,
+  displayName: string,
+  part: Part,
+  requestContext: RequestContext,
+): OpenAIContentPart | null {
+  if (!supported) {
+    return unsupportedModalityPlaceholder(
+      modality,
+      displayName,
+      requestContext,
+    );
+  }
+  return maybeRejectMediaPart(modality, displayName, part, requestContext);
+}
+
+function rejectedMediaPlaceholder(
+  modality: string,
+  displayName: string,
+  reason: string,
+  requestContext: RequestContext,
+): OpenAIContentPart {
+  debugLogger.warn(
+    `Provider rejected ${modality} input for model '${requestContext.model}' (400: ${reason}). ` +
+      `Replacing with text placeholder: ${displayName}`,
+  );
+  const recoveryHint =
+    modality === 'pdf'
+      ? ' To extract text from the PDF file, try using skills if applicable, or guide user to install pdf skill by running this slash command:\n/extensions install https://github.com/anthropics/skills:document-skills'
+      : '';
+  return {
+    type: 'text' as const,
+    text:
+      `[Omitted ${modality} file: "${displayName}". ` +
+      `The model endpoint rejected the request with HTTP 400 (${reason}), ` +
+      `so this ${modality} was omitted to let the request continue.${recoveryHint}]`,
+  };
 }
 
 /**
@@ -1618,6 +1738,12 @@ export function convertOpenAIResponseToLlm(
   return response;
 }
 
+function getVisibleText(part: Part): string {
+  return part.thought !== true && typeof part.text === 'string'
+    ? part.text
+    : '';
+}
+
 /**
  * Convert OpenAI stream chunk to Gemini format.
  *
@@ -1863,8 +1989,6 @@ export function convertOpenAIChunkToLlm(
       }
     }
 
-    const getVisibleText = (part: Part): string =>
-      part.thought !== true && typeof part.text === 'string' ? part.text : '';
     let visibleText = parts.map(getVisibleText).join('');
 
     const pendingTagCandidate = requestContext.pendingThinkingTagCandidate;

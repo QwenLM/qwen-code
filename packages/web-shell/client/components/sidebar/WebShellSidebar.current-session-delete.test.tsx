@@ -1905,6 +1905,7 @@ describe('WebShellSidebar current-session delete (issue #12619)', () => {
               onOpenGoals={() => {}}
               onOpenSessions={() => {}}
               onOpenSplitView={() => {}}
+              onLeaveCurrentStandaloneForDelete={async () => false}
               onNewSession={() => false}
               onLoadSession={loadSession}
               onError={() => {}}
@@ -1971,6 +1972,7 @@ describe('WebShellSidebar current-session delete (issue #12619)', () => {
                 onOpenGoals={() => {}}
                 onOpenSessions={() => {}}
                 onOpenSplitView={() => {}}
+                onLeaveCurrentStandaloneForDelete={async () => false}
                 onNewSession={() => false}
                 onLoadSession={loadSession}
                 onError={() => {}}
@@ -2055,6 +2057,7 @@ describe('WebShellSidebar current-session delete (issue #12619)', () => {
                 onOpenGoals={() => {}}
                 onOpenSessions={() => {}}
                 onOpenSplitView={() => {}}
+                onLeaveCurrentStandaloneForDelete={async () => false}
                 onNewSession={() => false}
                 onLoadSession={loadSession}
                 onError={() => {}}

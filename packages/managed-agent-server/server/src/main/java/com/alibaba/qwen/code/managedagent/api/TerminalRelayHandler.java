@@ -38,7 +38,7 @@ import java.util.function.Function;
  * the other.
  */
 public final class TerminalRelayHandler extends AbstractWebSocketHandler
-        implements SubProtocolCapable {
+        implements SubProtocolCapable, AutoCloseable {
     /** The non-secret marker the handshake selects; never the bearer ticket. */
     private static final String WS_SUBPROTOCOL = "qwen-ws";
     private static final String WORKER_TERMINAL_PATH =
@@ -65,15 +65,28 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
     public static final int MAX_TERMINAL_MESSAGE_BYTES = 8 * 1024 * 1024;
 
     private final HttpClient client;
+    private final boolean ownsClient;
     private final RuntimeBrokerOperations broker;
 
     public TerminalRelayHandler(RuntimeBrokerOperations broker) {
-        this(broker, HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build());
+        this(broker, HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(), true);
     }
 
     TerminalRelayHandler(RuntimeBrokerOperations broker, HttpClient client) {
+        this(broker, client, false);
+    }
+
+    private TerminalRelayHandler(RuntimeBrokerOperations broker, HttpClient client, boolean ownsClient) {
         this.broker = broker;
         this.client = client;
+        this.ownsClient = ownsClient;
+    }
+
+    @Override
+    public void close() {
+        if (ownsClient) {
+            client.close();
+        }
     }
 
     @Override

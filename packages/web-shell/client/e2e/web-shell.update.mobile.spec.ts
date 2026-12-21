@@ -1,4 +1,4 @@
-import { expect, test, devices } from '@playwright/test';
+import { expect, test, devices } from './utils/test';
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -41,12 +41,10 @@ test('manual update panel survives drawer Escape and touch scrolling @smoke', as
   const drawer = page.getByRole('dialog', { name: 'Workspace sidebar' });
   await expect(drawer).toBeVisible();
 
-  let entry = page.locator('[data-web-shell-update]');
-  if (!(await entry.isVisible().catch(() => false))) {
-    // Rail layout keeps the update button inside the More popover.
-    await drawer.getByRole('button', { name: 'More', exact: true }).tap();
-    entry = page.locator('[data-web-shell-update]');
-  }
+  await drawer.locator('[data-web-shell-navigation-trigger]').tap();
+  const entry = page.locator(
+    '[data-web-shell-sidebar-more] [data-web-shell-update]',
+  );
   await expect(entry).toBeVisible();
   await entry.tap();
   const panel = page.locator('[data-web-shell-update-manual]');

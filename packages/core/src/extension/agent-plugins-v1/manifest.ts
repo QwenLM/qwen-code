@@ -12,7 +12,10 @@ import { resolveContainedExistingPath } from './paths.js';
 export const AGENT_PLUGIN_MANIFEST = 'plugin.json';
 export const AGENT_PLUGIN_SCHEMA =
   'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
+export const AGENT_PLUGIN_DRAFT_SCHEMA =
+  'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json';
 export const AGENT_PLUGIN_SCHEMA_PREFIX = 'https://agent-plugins.org/schemas/';
+export type AgentPluginVersion = '1.0.0' | '1.1.0';
 export const DEFAULT_AGENT_PLUGIN_VERSION = '1.0.0';
 
 const debugLogger = createDebugLogger('AGENT_PLUGINS_V1');
@@ -29,10 +32,18 @@ const MANIFEST_FIELDS = new Set([
   'extensions',
 ]);
 const AUTHOR_FIELDS = new Set(['name', 'email', 'url']);
+const DRAFT_FIELDS = ['displayName', 'privacyPolicyUrl', 'termsOfServiceUrl'];
+
+function schemaVersion(schema: string): AgentPluginVersion | undefined {
+  if (schema === AGENT_PLUGIN_SCHEMA) return '1.0.0';
+  if (schema === AGENT_PLUGIN_DRAFT_SCHEMA) return '1.1.0';
+  return undefined;
+}
 
 export type AgentPluginSchemaStatus = 'supported' | 'unsupported' | 'unrelated';
 
 export interface AgentPluginExtensionConfig {
+  schemaVersion: AgentPluginVersion;
   name: string;
   version: string;
   displayName: string;
@@ -66,7 +77,7 @@ export function getAgentPluginSchemaStatus(
   if (!isRecord(value) || typeof value['$schema'] !== 'string') {
     return 'unrelated';
   }
-  if (value['$schema'] === AGENT_PLUGIN_SCHEMA) return 'supported';
+  if (schemaVersion(value['$schema'])) return 'supported';
   return value['$schema'].startsWith(AGENT_PLUGIN_SCHEMA_PREFIX)
     ? 'unsupported'
     : 'unrelated';
@@ -91,24 +102,26 @@ export function loadAgentPluginManifest(
     throw new Error('Agent Plugins root plugin.json must contain an object.');
   }
 
-  for (const field of Object.keys(value)) {
-    if (!MANIFEST_FIELDS.has(field)) {
-      debugLogger.warn(
-        `Ignoring unknown Agent Plugins manifest field "${field}".`,
-      );
-    }
-  }
-
   const schema = value['$schema'];
   if (typeof schema !== 'string') {
     throw new Error('Agent Plugins manifest is missing string "$schema".');
   }
-  if (schema !== AGENT_PLUGIN_SCHEMA) {
+  const release = schemaVersion(schema);
+  if (!release) {
     throw new Error(
       schema.startsWith(AGENT_PLUGIN_SCHEMA_PREFIX)
-        ? `Unsupported Agent Plugins schema "${schema}". Supported schema: "${AGENT_PLUGIN_SCHEMA}".`
-        : `Root plugin.json is not an Agent Plugins v1 manifest. Expected "$schema" "${AGENT_PLUGIN_SCHEMA}".`,
+        ? `Unsupported Agent Plugins schema "${schema}". Expected "${AGENT_PLUGIN_SCHEMA}" or "${AGENT_PLUGIN_DRAFT_SCHEMA}".`
+        : 'Root plugin.json is not an Agent Plugins v1 manifest.',
     );
+  }
+  for (const field of Object.keys(value)) {
+    if (release === '1.1.0' && DRAFT_FIELDS.includes(field)) {
+      validateOptionalString(value, field);
+    } else if (!MANIFEST_FIELDS.has(field)) {
+      debugLogger.warn(
+        `Ignoring unknown Agent Plugins manifest field "${field}".`,
+      );
+    }
   }
 
   const name = value['name'];
@@ -133,9 +146,13 @@ export function loadAgentPluginManifest(
   const version = optionalTrimmedString(value['version']);
   const description = optionalTrimmedString(value['description']);
   return {
+    schemaVersion: release,
     name,
     version: version ?? DEFAULT_AGENT_PLUGIN_VERSION,
-    displayName: name,
+    displayName:
+      release === '1.1.0'
+        ? (optionalTrimmedString(value['displayName']) ?? name)
+        : name,
     ...(description ? { description } : {}),
   };
 }

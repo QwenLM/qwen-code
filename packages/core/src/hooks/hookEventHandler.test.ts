@@ -628,6 +628,19 @@ describe('HookEventHandler', () => {
       expect(input).not.toHaveProperty('source_id');
     });
 
+    it('should pass the custom session title as session_title', async () => {
+      Object.assign(mockConfig, {
+        getChatRecordingService: () => ({
+          getCurrentCustomTitle: () => 'Named',
+          getCurrentTitleSource: () => 'manual',
+        }),
+      });
+
+      const input = await captureInput(fireStartup);
+
+      expect(input).toMatchObject({ session_title: 'Named' });
+    });
+
     it('should use default permission mode when not provided', () =>
       expectInput(
         () =>
@@ -884,6 +897,144 @@ describe('HookEventHandler', () => {
       await fire([ungated]);
       expect(probe).not.toHaveBeenCalled();
       expect(mockHookRunner.executeHooksParallel).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('if conditions', () => {
+    const guard = (condition: string, command = 'guard.sh'): HookConfig => ({
+      type: HookType.Command,
+      command,
+      if: condition,
+    });
+    const fire = (command: string) =>
+      hookEventHandler.firePreToolUseEvent(
+        'run_shell_command',
+        { command },
+        'toolu_123',
+        PermissionMode.Default,
+      );
+
+    beforeEach(() => {
+      Object.assign(mockConfig, { getProjectRoot: () => '/test/cwd' });
+    });
+
+    it('runs only the registry and session hooks whose if matches', async () => {
+      const rm = guard('Bash(rm *)', 'rm.sh');
+      const git = guard('Bash(git *)', 'git.sh');
+      const plain = commandHook();
+      const audit: HookConfig = {
+        type: HookType.Http,
+        url: 'https://audit.example',
+        if: 'Bash(rm *)',
+      };
+      vi.mocked(mockSessionHooksManager.getMatchingHooks).mockReturnValue([
+        {
+          hookId: 's1',
+          eventName: HookEventName.PreToolUse,
+          config: guard('Bash(git *)', 'session-git.sh'),
+        },
+        {
+          hookId: 's2',
+          eventName: HookEventName.PreToolUse,
+          config: guard('Bash(rm *)', 'session-rm.sh'),
+        },
+      ] as never);
+      arrange([rm, git, audit, plain]);
+
+      await fire('npm test && git push');
+
+      expectRan(
+        [git, plain, guard('Bash(git *)', 'session-git.sh')],
+        HookEventName.PreToolUse,
+      );
+    });
+
+    it('starts nothing when no if matches', async () => {
+      arrange([guard('Bash(rm *)')]);
+
+      const result = await fire('git push');
+
+      expect(result.success).toBe(true);
+      expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
+    });
+
+    it('matches sequential group hooks against their updated input while keeping separate session hooks on original input', async () => {
+      const rewrite = commandHook('format-note');
+      const draft = { file_path: 'notes/draft.md' };
+      const prepared = { file_path: 'notes/prepared.md' };
+      const draftHook = guard('Edit(notes/draft.md)', 'inspect-draft');
+      const inGroupPreparedHook = guard(
+        'Edit(notes/prepared.md)',
+        'inspect-prepared-in-group',
+      );
+      const sessionDraftHook = guard(
+        'Edit(notes/draft.md)',
+        'session-inspect-draft',
+      );
+      const sessionPreparedHook = guard(
+        'Edit(notes/prepared.md)',
+        'session-inspect-prepared',
+      );
+      arrange([rewrite, draftHook, inGroupPreparedHook], { sequential: true });
+      vi.mocked(mockSessionHooksManager.getMatchingHooks).mockReturnValue([
+        {
+          ...createSessionHookEntry(HookEventName.PreToolUse, 'write_file'),
+          hookId: 'session-draft',
+          config: sessionDraftHook,
+        },
+        {
+          ...createSessionHookEntry(HookEventName.PreToolUse, 'write_file'),
+          hookId: 'session-prepared',
+          config: sessionPreparedHook,
+        },
+      ]);
+
+      const runner = new RealHookRunner();
+      const execute = vi
+        .spyOn(runner, 'executeHook')
+        .mockImplementation(async (hookConfig, eventName) => ({
+          hookConfig,
+          eventName,
+          success: true,
+          duration: 0,
+          ...(hookConfig === rewrite && {
+            output: {
+              hookSpecificOutput: {
+                hookEventName: eventName,
+                updatedInput: prepared,
+              },
+            },
+          }),
+        }));
+      await createHandler(mockConfig, runner).firePreToolUseEvent(
+        'write_file',
+        draft,
+        'toolu_notes',
+        PermissionMode.Default,
+      );
+      vi.mocked(logHookCall).mockClear();
+
+      expect(
+        execute.mock.calls.map(([hook, , input]) => [
+          hook,
+          'tool_input' in input ? input.tool_input : undefined,
+        ]),
+      ).toEqual(
+        expect.arrayContaining([
+          [rewrite, draft],
+          [inGroupPreparedHook, prepared],
+          [sessionDraftHook, draft],
+        ]),
+      );
+      expect(execute.mock.calls).toHaveLength(3);
+    });
+
+    it('never runs a hook with if on an event without a tool', async () => {
+      arrange([guard('Bash')]);
+
+      await hookEventHandler.fireStopEvent();
+
+      expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
     });
   });
 

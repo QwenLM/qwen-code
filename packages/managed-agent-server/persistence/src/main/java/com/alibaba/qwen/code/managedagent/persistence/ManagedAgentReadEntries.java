@@ -1,10 +1,14 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
@@ -12,15 +16,21 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 
+import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -34,20 +44,44 @@ import java.util.Set;
 class ManagedAgentReadEntries {
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
+    private final AgentSessionContentSearch sessionContentSearch;
     private final AgentEventJournal eventJournal;
     private final AgentMessageProjection messageProjection;
     private final AgentTurnExecution turnExecution;
     private final AgentTurnHandOff turnHandOff;
+    private final AgentStoreRows storeRows;
+    private final AgentTurnPhaseTimings turnPhaseTimings;
+    private final AgentSessionPolicies sessionPolicies;
+    private final AgentLifecycleOperations lifecycleOperations;
+    private final AgentExecutionOperations executionOperations;
 
     ManagedAgentReadEntries(AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
+            AgentSessionContentSearch sessionContentSearch,
             AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
-            AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff) {
+            AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff, AgentStoreRows storeRows,
+            AgentTurnPhaseTimings turnPhaseTimings,
+            AgentSessionPolicies sessionPolicies, AgentLifecycleOperations lifecycleOperations,
+            AgentExecutionOperations executionOperations) {
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
+        this.sessionContentSearch = sessionContentSearch;
         this.eventJournal = eventJournal;
         this.messageProjection = messageProjection;
         this.turnExecution = turnExecution;
         this.turnHandOff = turnHandOff;
+        this.storeRows = storeRows;
+        this.turnPhaseTimings = turnPhaseTimings;
+        this.sessionPolicies = sessionPolicies;
+        this.lifecycleOperations = lifecycleOperations;
+        this.executionOperations = executionOperations;
+    }
+
+    AgentTurnPhaseTimings turnPhaseTimings() {
+        return turnPhaseTimings;
+    }
+
+    ActionParkingMetrics actionParkingMetrics() {
+        return storeRows.actionParkingMetrics();
     }
 
     public Admission replayCommand(String tenantId, String operation,
@@ -58,6 +92,14 @@ class ManagedAgentReadEntries {
     public Optional<CommandRecord> findCommand(String tenantId,
             String operation, String idempotencyKey) {
         return sessionCommands.findCommand(tenantId, operation, idempotencyKey);
+    }
+
+    public boolean hasExternalPackageChildAdmission(String tenantId, String sessionId) {
+        return sessionQueries.hasExternalPackageChildAdmission(tenantId, sessionId);
+    }
+
+    public Set<String> externalPackageChildAdmissions(String tenantId, List<String> sessionIds) {
+        return sessionQueries.externalPackageChildAdmissions(tenantId, sessionIds);
     }
 
     public Optional<SessionRecord> findSession(String tenantId, String sessionId) {
@@ -76,6 +118,26 @@ class ManagedAgentReadEntries {
         return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
     }
 
+    public String findChildWorkspaceCwd(String tenantId, String parentSessionId, String childRunId) {
+        return sessionQueries.findChildWorkspaceCwd(tenantId, parentSessionId, childRunId);
+    }
+
+    public SessionLineage findChildLineage(String tenantId, String sessionId) {
+        return sessionQueries.findChildLineage(tenantId, sessionId);
+    }
+
+    public Map<String, SessionLineage> findChildLineages(String tenantId, List<String> sessionIds) {
+        return sessionQueries.findChildLineages(tenantId, sessionIds);
+    }
+
+    public boolean hasCompletedWorkspaceClose(String tenantId, String sessionId) {
+        return sessionQueries.hasCompletedWorkspaceClose(tenantId, sessionId);
+    }
+
+    public Set<String> completedWorkspaceCloses(String tenantId, List<String> sessionIds) {
+        return sessionQueries.completedWorkspaceCloses(tenantId, sessionIds);
+    }
+
     public SessionPage listSessions(String tenantId, String actorId,
             Long beforeCreatedAt, String beforeSessionId, int limit) {
         return sessionQueries.listSessions(tenantId, actorId, beforeCreatedAt, beforeSessionId, limit, "all", "");
@@ -90,6 +152,13 @@ class ManagedAgentReadEntries {
     public SessionPage listSessions(String tenantId, String actorId,
             Long beforeCreatedAt, String beforeSessionId, int limit, String archiveState, String titleQuery) {
         return sessionQueries.listSessions(tenantId, actorId, beforeCreatedAt, beforeSessionId, limit, archiveState, titleQuery);
+    }
+
+    public SessionSearchResult searchSessions(String tenantId, String actorId,
+            String query, String archiveState, String workspaceId,
+            boolean unassignedOnly, int limit) {
+        return sessionContentSearch.searchSessions(
+                tenantId, actorId, query, archiveState, workspaceId, unassignedOnly, limit);
     }
 
     public Map<String, WebShellLifecycleOperation>
@@ -141,14 +210,6 @@ class ManagedAgentReadEntries {
     public WebShellApprovalSelection findTurnApprovalSelection(String tenantId, String sessionId,
             String promptId) {
         return sessionQueries.findTurnApprovalSelection(tenantId, sessionId, promptId);
-    }
-
-    public boolean hasCompletedWorkspaceClose(String tenantId, String sessionId) {
-        return sessionQueries.hasCompletedWorkspaceClose(tenantId, sessionId);
-    }
-
-    public Set<String> completedWorkspaceCloses(String tenantId, List<String> sessionIds) {
-        return sessionQueries.completedWorkspaceCloses(tenantId, sessionIds);
     }
 
     public boolean hasExecutionRegistryFacts(String tenantId, String sessionId) {
@@ -235,4 +296,66 @@ class ManagedAgentReadEntries {
     public boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
         return turnExecution.isHarnessSettledPrompt(tenantId, sessionId, promptId);
     }
+
+    public boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
+        return turnExecution.renewTurn(tenantId, sessionId, turnId, owner, leaseDuration);
+    }
+
+    public void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
+        turnExecution.releaseTurnLease(tenantId, sessionId, turnId, owner);
+    }
+
+    public void markSubmissionAttempted(String tenantId, String sessionId, String turnId, String owner) {
+        turnExecution.markSubmissionAttempted(tenantId, sessionId, turnId, owner);
+    }
+
+    public Optional<TurnPhaseDiagnostics> findTurnPhaseDiagnostics(
+            String tenantId, String sessionId, String turnId) {
+        return turnPhaseTimings.findTurnPhaseDiagnostics(tenantId, sessionId, turnId);
+    }
+
+    public List<TurnPhaseDiagnostics> listTurnPhaseDiagnostics(
+            String tenantId, String sessionId) {
+        return turnPhaseTimings.listTurnPhaseDiagnostics(tenantId, sessionId);
+    }
+
+    public List<TurnPhaseDiagnostics> findTurnPhaseDiagnosticsByPromptIds(
+            String tenantId, String sessionId, Collection<String> promptIds) {
+        return turnPhaseTimings.findTurnPhaseDiagnosticsByPromptIds(tenantId, sessionId, promptIds);
+    }
+
+    public boolean supportsPlanMode(SessionRecord session) { return sessionPolicies.supportsPlanMode(session); }
+    public Set<String> planModeSupportedSessions(String tenantId, List<SessionRecord> sessions,
+            Map<String, SessionLineage> childLineages) {
+        return sessionPolicies.planModeSupportedSessions(tenantId, sessions, childLineages);
+    }
+    public boolean hasMcpServers(SessionRecord session) { return sessionPolicies.hasMcpServers(session); }
+    public boolean canApplyExtensions(SessionRecord session) { return sessionPolicies.canApplyExtensions(session); }
+    public boolean workspaceFilesEnabled() { return sessionPolicies.workspaceFilesEnabled(); }
+    public boolean workspaceShellEnabled() { return sessionPolicies.workspaceShellEnabled(); }
+    public ContextCompressionState contextCompressionState(String tenantId, String sessionId) {
+        return executionOperations.contextCompressionState(tenantId, sessionId);
+    }
+    public Map<String, ContextCompressionState> contextCompressionStates(String tenantId, List<String> sessionIds) {
+        return executionOperations.contextCompressionStates(tenantId, sessionIds);
+    }
+    public Map<String, Object> contextCompressionRequest(String tenantId, String sessionId, String operationId) {
+        return executionOperations.contextCompressionRequest(tenantId, sessionId, operationId);
+    }
+    public List<OperationTarget> findContextCompressions(int limit) { return executionOperations.findContextCompressions(limit); }
+    public void requireContextCompressionCommit(String tenantId, String sessionId, String operationId) {
+        executionOperations.requireContextCompressionCommit(tenantId, sessionId, operationId);
+    }
+    public List<OperationTarget> findDeliverableTaskCancels(int limit) { return executionOperations.findDeliverableTaskCancels(limit); }
+    public List<ParkedOperation> findParkedOperations(int limit) { return executionOperations.findParkedOperations(limit); }
+    public AcceptanceVerdict turnInputAcceptance(String tenantId, String sessionId, String operationId) {
+        return executionOperations.turnInputAcceptance(tenantId, sessionId, operationId);
+    }
+    public Optional<OperationRecord> findOperation(String tenantId, String sessionId, String operationId) {
+        return lifecycleOperations.findOperation(tenantId, sessionId, operationId);
+    }
+    public Optional<OperationRecord> findTurnCommandOperation(String tenantId, String sessionId, String operationId) {
+        return lifecycleOperations.findTurnCommandOperation(tenantId, sessionId, operationId);
+    }
+    public List<OperationTarget> findDeliverableOperations(int limit) { return lifecycleOperations.findDeliverableOperations(limit); }
 }

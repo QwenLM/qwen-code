@@ -31,7 +31,8 @@ import type {
   ContentGeneratorConfig,
   ProviderModelConfig,
 } from '@qwen-code/qwen-code-core';
-import { AuthType, ModelsConfig } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 
 import { SettingScope } from '../../config/settings.js';
 
@@ -87,8 +88,8 @@ describe('Session', () => {
       );
     });
 
-    it.each(['default', 'session-only', 'managed'] as const)(
-      'persists selected subscription configuration for %s without changing unrelated defaults',
+    it.each(['default', 'session-only', 'managed', 'sandboxed'] as const)(
+      'respects subscription model persistence rules for %s switches',
       async (mode) => {
         const model = {
           id: 'qwen-selected',
@@ -104,6 +105,15 @@ describe('Session', () => {
           authType: AuthType.QWEN_SUBSCRIPTION,
           model: model.id,
         } as ReturnType<Config['getContentGeneratorConfig']>);
+        if (mode === 'sandboxed') {
+          vi.mocked(mockConfig.getShellExecutionSandbox).mockReturnValue({
+            workspace: '/project',
+            installation: '/usr/lib/qwen',
+            state: '/tmp/qwen-state',
+            filesystem: 'workspace-write',
+            network: 'closed',
+          });
+        }
         if (mode === 'managed') {
           session.dispose();
           vi.mocked(mockConfig.getSessionSourceType).mockReturnValue(
@@ -123,8 +133,13 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
           },
-          { persistDefault: mode === 'default' },
+          { persistDefault: mode === 'default' || mode === 'sandboxed' },
         );
+        if (mode === 'sandboxed') {
+          expect(mockConfig.switchModel).toHaveBeenCalled();
+          expect(mockSettings.setValue).not.toHaveBeenCalled();
+          return;
+        }
         expect(mockSettings.setValue).toHaveBeenCalledWith(
           SettingScope.User,
           'modelProviders.qwen-subscription',
@@ -1902,6 +1917,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: '[path]',
                 source: 'builtin-command',
+                isSkill: false,
                 sourceLabel: 'Built-in',
                 supportedModes: ['interactive', 'non_interactive', 'acp'],
                 subcommands: ['visible'],
@@ -1998,6 +2014,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: 'skill-dir-command',
+                isSkill: true,
                 sourceLabel: '用户',
                 supportedModes: ['acp'],
                 subcommands: [],
@@ -2083,6 +2100,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: undefined,
+                isSkill: false,
                 sourceLabel: undefined,
                 supportedModes: ['interactive'],
                 subcommands: ['md'],
@@ -2201,6 +2219,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: undefined,
+                isSkill: false,
                 sourceLabel: undefined,
                 supportedModes: ['interactive'],
                 subcommands: [],
@@ -2261,6 +2280,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: '<operation> <file-pattern>',
                 source: undefined,
+                isSkill: true,
                 sourceLabel: undefined,
                 supportedModes: ['interactive', 'non_interactive', 'acp'],
                 subcommands: [],

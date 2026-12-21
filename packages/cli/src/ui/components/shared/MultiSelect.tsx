@@ -5,11 +5,22 @@
  */
 
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Box, Text } from 'ink';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { Box, Text, type DOMElement } from 'ink';
 import { theme } from '../../semantic-colors.js';
 import { useSelectionList } from '../../hooks/useSelectionList.js';
 import { useKeypress } from '../../hooks/useKeypress.js';
+import { SettingsContext } from '../../contexts/SettingsContext.js';
+import { useVirtualViewport } from '../../contexts/VirtualViewportContext.js';
+import { useMouseTrackingEnabled } from '../../hooks/use-mouse-tracking-enabled.js';
+import { RowMouseController } from './RowMouseController.js';
 import type { SelectionListItem } from '../../hooks/useSelectionList.js';
 
 export interface MultiSelectItem<T> extends SelectionListItem<T> {
@@ -69,7 +80,7 @@ export function MultiSelect<T>({
   const [scrollOffset, setScrollOffset] = useState(0);
   const selectedKeySet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
 
-  const { activeIndex } = useSelectionList({
+  const { activeIndex, setActiveIndex } = useSelectionList({
     items,
     initialIndex,
     isFocused,
@@ -126,10 +137,27 @@ export function MultiSelect<T>({
     }
   }, [activeIndex, items.length, scrollOffset, maxItemsToShow]);
 
+  const settings = useContext(SettingsContext);
+  const mouseTrackingEnabled = useMouseTrackingEnabled();
+  const mouseEnabled =
+    useVirtualViewport(settings?.merged.ui?.useTerminalBuffer) &&
+    mouseTrackingEnabled;
+  const containerRef = useRef<DOMElement | null>(null);
+  const itemRefs = useRef<Array<DOMElement | null>>([]);
+
+  const handleMouseSelect = useCallback(
+    (index: number) => {
+      setActiveIndex(index);
+      toggleSelectionAtIndex(index);
+    },
+    [setActiveIndex, toggleSelectionAtIndex],
+  );
+
   const visibleItems = useMemo(
     () => items.slice(scrollOffset, scrollOffset + maxItemsToShow),
     [items, scrollOffset, maxItemsToShow],
   );
+  itemRefs.current.length = visibleItems.length;
   const numberColumnWidth = String(items.length).length;
   const hasMoreAbove = scrollOffset > 0;
   const hasMoreBelow = scrollOffset + maxItemsToShow < items.length;
@@ -140,7 +168,19 @@ export function MultiSelect<T>({
   );
 
   return (
-    <Box flexDirection="column">
+    <Box ref={containerRef} flexDirection="column">
+      {mouseEnabled && isFocused && items.length > 0 && (
+        <RowMouseController
+          containerRef={containerRef}
+          itemRefs={itemRefs}
+          scrollOffset={scrollOffset}
+          isDisabled={(index) =>
+            !!(items[index]?.disabled || items[index]?.separator)
+          }
+          onHoverIndex={setActiveIndex}
+          onSelectIndex={handleMouseSelect}
+        />
+      )}
       {showScrollArrows && hasMoreAbove && (
         <Text color={theme.text.secondary}>↑ {moreAboveCount} more above</Text>
       )}
@@ -167,7 +207,13 @@ export function MultiSelect<T>({
 
         if (item.separator) {
           return (
-            <Box key={item.key} alignItems="flex-start">
+            <Box
+              key={item.key}
+              alignItems="flex-start"
+              ref={(node) => {
+                itemRefs.current[index] = node;
+              }}
+            >
               {showActiveMarker && (
                 <Box minWidth={2} flexShrink={0}>
                   <Text color={textColor}>{activeMarker}</Text>
@@ -189,7 +235,13 @@ export function MultiSelect<T>({
         }
 
         return (
-          <Box key={item.key} alignItems="flex-start">
+          <Box
+            key={item.key}
+            alignItems="flex-start"
+            ref={(node) => {
+              itemRefs.current[index] = node;
+            }}
+          >
             {showActiveMarker && (
               <Box minWidth={2} flexShrink={0}>
                 <Text color={textColor}>{activeMarker}</Text>

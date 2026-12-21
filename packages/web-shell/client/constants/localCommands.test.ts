@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CommandInfo } from '../adapters/types';
 import { getTranslator } from '../i18n';
-import { mergeCommands } from '../hooks/daemonSessionMappers';
 import {
   getLocalCommands,
   localizeBuiltinDescriptions,
@@ -148,6 +147,73 @@ describe('localizeBuiltinDescriptions (commands)', () => {
     );
   });
 
+  it('adds the localized /compress focus-instructions hint without adding one to /compress-fast', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'compress',
+        description: 'Compresses the context by replacing it with a summary.',
+        source: 'builtin-command',
+        autoSubmit: true,
+      },
+      {
+        name: 'compress-fast',
+        description:
+          'Fast context compression without AI. Strips old tool outputs and thinking parts.',
+        source: 'builtin-command',
+        autoSubmit: true,
+      },
+    ];
+    const localizedZh = localizeBuiltinDescriptions(commands, zh);
+    expect(localizedZh[0].argumentHint).toBe('[保留重点说明]');
+    expect(localizedZh[0].autoSubmit).toBe(false);
+    expect(localizedZh[1].argumentHint).toBeUndefined();
+    expect(localizedZh[1].autoSubmit).toBe(true);
+    const localizedEn = localizeBuiltinDescriptions(commands, en);
+    expect(localizedEn[0].argumentHint).toBe('[focus instructions]');
+    expect(localizedEn[0].autoSubmit).toBe(false);
+    expect(localizedEn[1].argumentHint).toBeUndefined();
+    expect(localizedEn[1].autoSubmit).toBe(true);
+  });
+
+  it('withholds the /compress hint on backend compressContext hosts', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'compress',
+        description: 'Compresses the context by replacing it with a summary.',
+        source: 'builtin-command',
+        autoSubmit: true,
+      },
+      {
+        name: 'compress-fast',
+        description: 'Fast context compression without AI.',
+        source: 'builtin-command',
+        autoSubmit: true,
+      },
+    ];
+    const localized = localizeBuiltinDescriptions(commands, en, {
+      allowCompressInstructions: false,
+    });
+    expect(localized[0].description).toBe(
+      'Compress the context into a summary',
+    );
+    expect(localized[0].argumentHint).toBeUndefined();
+    expect(localized[0].autoSubmit).toBe(true);
+    expect(localized[1].argumentHint).toBeUndefined();
+  });
+
+  it('leaves a custom command named compress untouched', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'compress',
+        description: 'My custom compressor',
+        source: 'custom',
+      },
+    ];
+    const [out] = localizeBuiltinDescriptions(commands, zh);
+    expect(out.description).toBe('My custom compressor');
+    expect(out.argumentHint).toBeUndefined();
+  });
+
   it('preserves the other command fields while replacing the description', () => {
     const commands: CommandInfo[] = [
       {
@@ -203,58 +269,5 @@ describe('settings message catalog', () => {
       expect(zh(key)).toBe(key);
       expect(en(key)).toBe(key);
     }
-  });
-});
-
-describe('App command pipeline', () => {
-  // Mirrors App.tsx: merge -> localize commands -> tag skills (which localizes
-  // known skills by name, session-independently).
-  function pipeline(daemon: CommandInfo[], skills: string[]) {
-    const skillNames = new Set(skills);
-    return localizeBuiltinDescriptions(
-      mergeCommands(daemon, getLocalCommands(zh)),
-      zh,
-    ).map((command) => {
-      if (!skillNames.has(command.name)) return command;
-      const key = skillDescriptionKey(command.name);
-      return {
-        ...command,
-        description: key ? zh(key) : command.description || 'run',
-      };
-    });
-  }
-
-  it('localizes commands and both bundled + project skills, no session needed', () => {
-    const daemon: CommandInfo[] = [
-      {
-        name: 'bug',
-        description: 'submit a bug report',
-        source: 'builtin-command',
-      },
-      {
-        name: 'status',
-        description: 'show version info',
-        source: 'builtin-command',
-      },
-      // Skills advertised with NO source (welcome screen, pre-session).
-      { name: 'dataviz', description: 'Design guidance for charts…' },
-      { name: 'bugfix', description: 'Fix a bug from a GitHub issue…' },
-      // An unknown user skill keeps its authored description.
-      { name: 'my-skill', description: 'my custom skill' },
-      // A plain custom command.
-      { name: 'deploy', description: 'ship it', source: 'project-command' },
-    ];
-    const byName = new Map(
-      pipeline(daemon, ['dataviz', 'bugfix', 'my-skill']).map((c) => [
-        c.name,
-        c.description,
-      ]),
-    );
-    expect(byName.get('bug')).toBe('提交错误报告');
-    expect(byName.get('status')).toBe('查看版本信息');
-    expect(byName.get('dataviz')).toBe('图表与数据可视化设计指南'); // bundled skill
-    expect(byName.get('bugfix')).toBe('按先复现流程修复 GitHub issue 中的 bug'); // project skill
-    expect(byName.get('my-skill')).toBe('my custom skill'); // unknown skill untouched
-    expect(byName.get('deploy')).toBe('ship it'); // custom command untouched
   });
 });

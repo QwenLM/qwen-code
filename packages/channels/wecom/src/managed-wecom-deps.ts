@@ -7,12 +7,17 @@
 import { WSClient } from '@wecom/aibot-node-sdk';
 import type { WSClientOptions } from '@wecom/aibot-node-sdk';
 import { sanitizeLogText } from '@qwen-code/channel-base';
-import { splitMarkdown } from '@qwen-code/channel-base/markdown-chunks';
 import type {
   ManagedWecomAdapterDeps,
   WecomSettings,
   ManagedWecomStreamClient,
 } from './managed-wecom-adapter.js';
+import {
+  WECOM_AUTHENTICATION_TIMEOUT_MS,
+  createWeComSdkLogger,
+  sendWeComMarkdownChunks,
+  splitWeComMarkdown,
+} from './wecom-protocol.js';
 
 // The production dependencies of the managed WeCom adapter. Both directions
 // ride the SDK's authenticated WebSocket: inbound message.text frames are
@@ -21,12 +26,6 @@ import type {
 // redelivery, and a server kick (a new connection displaced this one) is
 // fatal — reconnecting would displace the new owner in turn. See
 // docs/design/2026-11-16-managed-channel-wecom-adapter.md.
-
-const AUTHENTICATION_TIMEOUT_MS = 30_000;
-// The Legacy channel's per-message markdown budgets; a ledger segment can be
-// larger, so the deps split it and one receipt still covers the whole segment.
-const MARKDOWN_CHUNK_BYTES = 3800;
-const MARKDOWN_MAX_CHUNK_BYTES = 20_000;
 
 function createStreamClient(
   settings: WecomSettings,
@@ -44,18 +43,7 @@ function createStreamClient(
     // kick stops the adapter (below).
     maxReconnectAttempts: -1,
     maxAuthFailureAttempts: -1,
-    logger: {
-      debug: () => {},
-      info: () => {},
-      warn: (message: string) =>
-        process.stderr.write(
-          `Managed WeCom SDK warn: ${sanitizeLogText(message, 200)}\n`,
-        ),
-      error: (message: string) =>
-        process.stderr.write(
-          `Managed WeCom SDK error: ${sanitizeLogText(message, 200)}\n`,
-        ),
-    },
+    logger: createWeComSdkLogger('Managed WeCom'),
   };
   if (settings.wsUrl) options.wsUrl = settings.wsUrl;
   const client = new WSClient(options);
@@ -199,7 +187,7 @@ function createStreamClient(
           );
         const timer = setTimeout(
           () => finish(new Error('WeCom authentication timed out.')),
-          AUTHENTICATION_TIMEOUT_MS,
+          WECOM_AUTHENTICATION_TIMEOUT_MS,
         );
         timer.unref?.();
         client.on('authenticated', onAuth);
@@ -235,22 +223,8 @@ async function sendMessage(
       'WeCom client is not connected; the send outcome is unknown.',
     );
   }
-  // A ledger segment can exceed the per-message markdown budget; split it
-  // with the shared structure-aware splitter and send the chunks in order.
-  // The SDK bounds each chunk by its own reply-ack timeout. A failure after
-  // some chunks were delivered stays unknown (partially delivered, not never
-  // sent) — the adapter's all-unknown classification already guarantees it.
-  const chunks = splitMarkdown(text, {
-    targetLength: MARKDOWN_CHUNK_BYTES,
-    maxLength: MARKDOWN_MAX_CHUNK_BYTES,
-    unit: 'utf8',
-  });
-  for (const chunk of chunks) {
-    await client.sendMessage(chatId, {
-      msgtype: 'markdown',
-      markdown: { content: chunk },
-    });
-  }
+  const chunks = splitWeComMarkdown(text);
+  await sendWeComMarkdownChunks(client, chatId, chunks);
 }
 
 /** The production dependencies of the managed WeCom adapter. */

@@ -111,3 +111,32 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
 - [x] 本机真实语料 100 个最大冷会话（`2.54 GiB`）与 202 个混合活跃/归档会话 A/B 深度等价校验通过，并在本地用 `QWEN_ARTIFACT_SCAN_MIN_BYTES=0` 与 `QWEN_DISABLE_RUST_ARTIFACT_SCAN=1` 双模式实跑通过 `session-artifact-library.test.ts`（38 用例）。
 - [x] `.github/workflows/verify-session-scan-helper.yml` 已补充 `scan-artifacts` 跨平台自检（批扫、活跃链、`session_artifact_snapshot`、畸形/symlink/FIFO 回退、`--max-line-bytes` 与 `--max-retained-bytes`）并同步 `.github/workflows/.size-baseline`。
 - [x] `arm64-linux` 与 `arm64-darwin` 二进制已从 CI `Verify Session Scan helper` run `47752764938` 产物（`16030688028` / `16031346481`）同步并核验对齐合并后源码 SHA-256 `30f319575705`。
+
+## PR #19612 增量更新（Issue #19606）：融合 SIMD 校验、零分配行解析与 64 KiB 边界平价契约
+
+PR #19612 在本节所述评审修复落地前即已合并，因此本节由跟进 PR #19672 承载。
+
+在不改动通信协议与 fail-closed 语义的前提下加速 `scan-artifacts`。原有的多遍通用成员解析被替换为单遍严格 RFC 8259 校验器，并与 RFC 3629 UTF-8 校验融合：按架构基线指令集实现换行与字符串扫描（x86-64 用 SSE2、小端 ARM64 用 NEON、其余平台用 8 字节 SWAR），常见键使用共享的 `ARTIFACT_KEY_*` 位掩码表、未知键复用溢出缓冲，重型非产物载荷用栈上 256 层容器栈跳过，连续 `ArtifactRecordArena` 消除每行 UUID 堆分配。产物记录直接以已校验字节（`Vec<u8>`）透传给写出端，不再保留第二遍整行 UTF-8 校验。有效对话链归并改用按规范索引下标的布尔数组替代重复字符串哈希集合，并在线性父链上跳过回溯查找。
+
+**读缓冲与边界契约。** `ARTIFACT_READ_BUF_SIZE` 由 `64 KiB` 提升到 `256 KiB`，但 `line_too_large` 仍须报出 Node 的 64 KiB `createReadStream` 会产生的字节数。`first_exceed_64k_boundary` / `exact_64k_line_too_large_measured` 依据文件绝对偏移还原该网格。该网格有**一处 TypeScript 定义与三个 Rust 常量**，外加消费 TypeScript 那处的调用点；契约记录于此，而不再只存在于代码注释中：
+
+- Rust 侧在同一模读网格上有三个常量，分别位于 `packages/core/vendor/session-scan/src` 下各自的读取器模块：`ARTIFACT_JS_STREAM_CHUNK_BYTES`（`artifacts.rs`，由 `first_exceed_64k_boundary` 使用）、`PRUNE_READ_BUF_SIZE`（`prune.rs`，按 `scan_start + k * PRUNE_READ_BUF_SIZE` 对齐读取）与 `PROMPT_TIME_READ_BUF_SIZE`（`prompt_time.rs`，同样的偏移取模运算）。三者都为复现 JS 读取器网格而存在，以便其跨块 `max_line_bytes` 拒绝报出相同的 `measuredBytes`，且**每一个都必须等于 `READ_CHUNK_SIZE`**——只更新产物那一个，会让 prune 与 prompt-time 两条通道与其承诺平价的读取器分叉。跨语言无法导入 Rust 常量，故三者只能各自硬编码；
+- TypeScript 侧 `READ_CHUNK_SIZE`（`session-transcript-reader.ts`），现已导出并被产物扫描器以 `ARTIFACT_JS_STREAM_HIGH_WATER_MARK` 别名导入。这是 TypeScript 侧唯一的定义：`readArtifactLibraryRecordsWithJs` 中传给 `handle.createReadStream` 的 `highWaterMark` 就是这同一个导入值，并非第三个常量，因此两条 TypeScript 通道不会各自漂移。
+
+只改这四处中的任意一处而不同步其余，会让同一条超限物理行因应答通道不同而报出不同字节数。
+
+两条腿都由测试强制而非仅靠注释。`session-scan read-grid contract` 套件放在 `session-transcript-reader.test.ts`、紧邻 `READ_CHUNK_SIZE` 本身，因此调整该常量的人就会跑到它：它从各自的 Rust 模块读出声明——匹配锚定行首，使被注释掉的声明无法冒充真实声明，并对 cfg 分平台的每一臂都评分——并断言三者均等于 `READ_CHUNK_SIZE`，并另行读取 `session-artifact-scanner.ts`，断言 `readArtifactLibraryRecordsWithJs` 中的 `highWaterMark` 是导入的别名而非字面量。缺了第二条断言，TypeScript 这条腿可被换成字面量而所有平价夹具仍通过——因为它们的超限行长度是两种网格的公倍数。该生产文件恰好处于行数棘轮上限，故本 PR 对它只改动 `export` 关键字一处；指引放在守卫与本记录中，而不是常量上方的注释。
+
+**批处理与预算。** 每工作线程的 `ArtifactScanScratch`（读缓冲、`pending` 尾行、未知键缓冲）在批内跨文件复用；`reset_for_next_file` 清空尾行，使正在追加、末条记录缺少换行的转录不会粘连到下一个文件。共享保留预算改为本地分批记账后再触碰全局原子量，消除跨核缓存行争用，同时保持延后重扫行为不变。
+
+**摘要输入与二进制重同步。** #19611 已把辅助程序 crate 拆成按命令划分的模块，本 PR 的 Rust 夹具位于 `src/artifacts.rs`。摘要标识的是随仓发布的机器码，故现在对每个 crate 文件取其**生产前缀**——即其尾部 `#[cfg(test)]` 模块之前的全部内容。因此纯测试改动不再移动摘要、也不再动四个二进制；只有生产改动才强制重同步。该剥离是 fail-closed 的：`#[cfg(test)]` 若不是独占列 0、出现第二处、其后不是模块声明、或其模块不是文件尾部项，都会抛错而非静默按全文取哈希。最后一条尤其关键——否则在测试模块**之后**写的生产代码会被截断丢弃，且构建与工作流校验都看不见。
+
+配方现在**只有一处实现**。`scripts/build_session_scan.mjs --print-source-sha256` 打印它，helper 车道的 parity 脚本（`.github/scripts/verify-session-scan-helper-parity.cjs`，由 #19712 从工作流中抽出）与 core 的 helper 解析用例都改为向其索取而非各自再推导；原先存在的两份重复副本已删除——否则剥离逻辑正是会在副本间漂移。元测试钉住该委托关系、纯测试改动摘要不变而生产改动摘要变，以及移除剥离逻辑会让第一条断言变红。
+
+四个随仓辅助程序均内嵌生产摘要 `ab353f3098f8`。`x64-linux` 与 `riscv64-linux` 在本机用 `cargo` 重建；本机没有 ARM64 主机，故 ARM64 两份取自本分支自己的 `.github/workflows/verify-session-scan-helper.yml` run `48460918259` 的产物（`16360154951` / `16361936709`）。每次重同步都以逐字节比对核验：新 ARM64 blob 与 `main` 的所有差异字节都落在 ELF build-id note、Mach-O `LC_UUID` / `LC_CODE_SIGNATURE` 区域或摘要串内——本次为 `arm64-linux` 82 字节、`arm64-darwin` 142 字节，可执行代码零字节差异。该重同步只在生产 Rust 改动时才需要，落地前摘要车道会判 ARM64 两份过期。
+
+之所以要这道逐字节核验，是因为摘要车道只报「过期」，不会发现功能被丢。上文原始状态行、「约束与风险」下的**跨平台预编译二进制同步**条目，以及验收清单中引用的摘要（`30f319575705`，run `47752764938`）描述的是 PR #19318 落地时的状态，作为历史记录原样保留，不代表当前二进制。
+
+**验证。** 辅助程序校验工作流现在在全部原生 runner 上运行 Rust 单元测试（`matrix.rust_target == ''`），因此 ARM64 NEON 通道映射扫描会在 `arm64-linux` 与 `arm64-darwin` 上真实执行，而不再是编译后未被运行。本轮新增覆盖钉住了四条此前无守卫的路径，且每条都由「只有夹具在位时才变红」的变异确认：`parse_artifact_physical_line` 的转义已知键拒绝、`finalize_artifact_records` 的 `!has_dup_conv_uuid` 邻接快路径、同一函数中的规范叶子替换，以及由「两个文件末尾都无换行的单工作线程多文件批扫」触达的跨文件 `pending.clear()` 重置——这样见证的区分力就不借自批扫的最大文件优先排序。
+
+两条重复 UUID 夹具刻意采用不同形状。叶子 UUID 唯一的链无法区分「规范化叶子」与「直接取 `leaf_idx`」——两者得到同一下标——故第二条夹具让叶子本身成为重复项（`v → x → art(x) → v`）：规范化会让 `x` 保持非活跃、其产物不被选中，而 `leaf_idx` 会经 `x` 回溯并错误选中它。两条夹具还都在平价比较之前断言原生 `status === 'ok'`，因为双轨分支没有 `fallback` 分支：Rust 回退由 JS 应答，仅靠平价会退化为 JS 对 JS。

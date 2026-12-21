@@ -341,6 +341,7 @@ describe('resolveToolName', () => {
     expect(resolveToolName('Bash')).toBe('run_shell_command');
     expect(resolveToolName('ReadFile')).toBe('read_file');
     expect(resolveToolName('ReadFileTool')).toBe('read_file');
+    expect(resolveToolName('EditFile')).toBe('edit');
     expect(resolveToolName('EditTool')).toBe('edit');
     expect(resolveToolName('NotebookEdit')).toBe('notebook_edit');
     expect(resolveToolName('NotebookEditTool')).toBe('notebook_edit');
@@ -698,6 +699,69 @@ describe('matchesCommandPattern', () => {
     });
     it('Bash(npm run build) does not match different command', async () => {
       expect(matches('npm run build', 'npm run test')).toBe(false);
+    });
+  });
+
+  describe('linear-time matching (#19641)', () => {
+    // The regular-expression matcher this replaced, kept as the reference.
+    const viaRegex = (pattern: string, command: string) => {
+      const escape = (text: string) =>
+        text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+      let regex = '^';
+      let pos = 0;
+      while (pos < pattern.length) {
+        const starIdx = pattern.indexOf('*', pos);
+        if (starIdx === -1) {
+          regex += escape(pattern.substring(pos));
+          break;
+        }
+        const literal = pattern.substring(pos, starIdx);
+        regex +=
+          starIdx > 0 && pattern[starIdx - 1] === ' '
+            ? `${escape(literal.slice(0, -1))}( .*)?`
+            : `${escape(literal)}.*`;
+        pos = starIdx + 1;
+      }
+      return new RegExp(`${regex}$`, 's').test(command);
+    };
+
+    it('agrees with the regular-expression reading', () => {
+      let seed = 7;
+      const pick = (k: number) => {
+        seed = (seed * 48271) % 2147483647;
+        return seed % k;
+      };
+      const word = () =>
+        Array.from({ length: 1 + pick(3) }, () => 'abx.'[pick(4)]).join('');
+      let agreedOnMatch = 0;
+      for (let i = 0; i < 20_000; i++) {
+        const command = Array.from({ length: 1 + pick(4) }, word).join(' ');
+        const pattern =
+          pick(2) === 0
+            ? Array.from({ length: 1 + pick(7) }, () => 'abx. *'[pick(6)]).join(
+                '',
+              )
+            : [...command]
+                .map((char) => (pick(4) === 0 ? '*' : char))
+                .map((char) => (pick(12) === 0 ? 'x' : char))
+                .join('');
+        if (!pattern.includes('*') || pattern === '*') continue;
+        const expected = viaRegex(pattern, command);
+        expect(matches(pattern, command), `${pattern} / ${command}`).toBe(
+          expected,
+        );
+        if (expected) agreedOnMatch++;
+      }
+      expect(agreedOnMatch).toBeGreaterThan(1000);
+    });
+
+    it('stays fast with several wildcards on a long command', () => {
+      const command = `git ${'a '.repeat(20_000)}`.trim();
+      const started = performance.now();
+      expect(matches('git * * * x', command)).toBe(false);
+      expect(matches('git * * * a', command)).toBe(true);
+      expect(matches('git * a*a *x', command)).toBe(false);
+      expect(performance.now() - started).toBeLessThan(1000);
     });
   });
 });
@@ -1302,6 +1366,26 @@ describe('matchesDomainPattern', () => {
     ],
     ['is case-insensitive', 'domain:Example.COM', 'example.com', true],
     ['handles missing prefix', 'example.com', 'example.com', true],
+    [
+      'matches FQDN domain with trailing dot',
+      'domain:example.com',
+      'example.com.',
+      true,
+    ],
+    [
+      'matches FQDN subdomain with trailing dot',
+      'domain:example.com',
+      'sub.example.com.',
+      true,
+    ],
+    [
+      'matches FQDN pattern with trailing dot',
+      'domain:example.com.',
+      'example.com',
+      true,
+    ],
+    ['rejects lone root dot domain', 'domain:example.com', '.', false],
+    ['rejects lone root dot pattern', 'domain:.', 'example.com', false],
   ])('%s', async (_title, pattern, domain, expected) => {
     expect(matches(pattern, domain)).toBe(expected);
   });
@@ -2409,6 +2493,16 @@ describe('PermissionManager', () => {
 
       pm = makePm({ coreTools: ['AutofixPr'] });
       expect(await enabled('autofix_pr')).toBe(true);
+    });
+
+    it('coreTools allowlist gates sub-session query tools', async () => {
+      pm = makePm({ coreTools: ['read_file'] });
+      expect(await enabled('list_sub_sessions')).toBe(false);
+      expect(await enabled('wait_sub_sessions')).toBe(false);
+
+      pm = makePm({ coreTools: ['ListSubSessions', 'WaitSubSessions'] });
+      expect(await enabled('list_sub_sessions')).toBe(true);
+      expect(await enabled('wait_sub_sessions')).toBe(true);
     });
 
     it('coreTools allowlist gates managed memory tools', async () => {

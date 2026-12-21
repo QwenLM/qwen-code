@@ -7,11 +7,20 @@
 import { defineConfig } from 'vitest/config';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { caseTimings } from './case-timings.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const timeoutMinutes = Number(process.env['TB_TIMEOUT_MINUTES'] || '5');
 const testTimeoutMs = timeoutMinutes * 60 * 1000;
 const isSelfHostedRunner = process.env['RUNNER_ENVIRONMENT'] === 'self-hosted';
+const configuredMaxForks = Number(process.env['VITEST_MAX_FORKS']);
+const maxForks =
+  Number.isInteger(configuredMaxForks) && configuredMaxForks > 0
+    ? configuredMaxForks
+    : isSelfHostedRunner
+      ? 1
+      : 4;
+const minForks = isSelfHostedRunner ? 1 : Math.min(2, maxForks);
 const sandboxMode = process.env['QWEN_SANDBOX']?.toLowerCase().trim();
 const isContainerSandbox = sandboxMode === 'docker' || sandboxMode === 'podman';
 
@@ -47,6 +56,7 @@ const containerSandboxExcludes = isContainerSandbox
       '**/cli/qwen-serve-conversations-root.test.ts',
       '**/cli/qwen-serve-feedback.test.ts',
       '**/cli/qwen-serve-restart-recovery.test.ts',
+      '**/cli/qwen-serve-session-scan-worker.test.ts',
       '**/cli/qwen-serve-standalone-concurrency.test.ts',
       '**/cli/qwen-serve-streaming.test.ts',
       '**/cli/qwen-serve-turn-resources.test.ts',
@@ -61,8 +71,16 @@ const containerSandboxExcludes = isContainerSandbox
 export default defineConfig({
   test: {
     testTimeout: testTimeoutMs,
+    // Setup hooks spawn the bundled CLI and wait for terminal readiness; the
+    // extension installs in cli/mods-claude-332.test.ts and its siblings pass
+    // their own 120s inner timeout. Vitest's 10s default therefore kills
+    // legitimate setup on a loaded runner, and `retry` covers test bodies only,
+    // so a hook timeout fails the whole file with no retry. Give hooks the same
+    // wall-clock budget as a test body — no more, so a genuinely hung hook still
+    // fails at the ceiling the suite already enforces.
+    hookTimeout: testTimeoutMs,
     globalSetup: './globalSetup.ts',
-    reporters: ['default'],
+    reporters: ['default', ...caseTimings(process.env['QWEN_E2E_TIMINGS'])],
     include: ['**/*.test.ts'],
     exclude: [
       '**/installed/**',
@@ -80,10 +98,13 @@ export default defineConfig({
     poolOptions: {
       forks: {
         // Each ECS host runs several Actions runners. Keep every E2E shard to
-        // one child process there so concurrent jobs cannot multiply the host
-        // load and starve latency-sensitive integration paths.
-        minForks: isSelfHostedRunner ? 1 : 2,
-        maxForks: isSelfHostedRunner ? 1 : 4,
+        // one child process there by default so concurrent jobs cannot
+        // multiply the host load and starve latency-sensitive integration
+        // paths. The release integration jobs raise the cap to two forks via
+        // the QWEN_RELEASE_INTEGRATION_MAX_FORKS variable (exported as
+        // VITEST_MAX_FORKS above).
+        minForks,
+        maxForks,
       },
     },
     // The worker->main `onTaskUpdate` RPC runs on a 60s budget; under
@@ -117,6 +138,9 @@ export default defineConfig({
         __dirname,
         '../packages/sdk-typescript/dist/index.mjs',
       ),
+      // The serve package's subpaths, as its exports map resolves them, so
+      // that a test here can mock a serve module by its package path.
+      '@qwen-code/serve': resolve(__dirname, '../packages/serve/dist'),
     },
   },
 });

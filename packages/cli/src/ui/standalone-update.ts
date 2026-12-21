@@ -67,9 +67,33 @@ function validateTarget(target: string): void {
   }
 }
 
-function archiveFilename(target: string, runtime: JsRuntime): string {
+function isAotArchive(
+  flavor: unknown,
+  runtime: JsRuntime,
+  target: string,
+): boolean {
+  if (flavor === undefined) return false;
+  if (
+    flavor !== 'bun-aot-preview' ||
+    runtime !== 'bun' ||
+    (target !== 'linux-x64' && target !== 'darwin-arm64')
+  ) {
+    throw new Error('Unsupported standalone archive flavor');
+  }
+  return true;
+}
+
+function archiveFilename(
+  target: string,
+  runtime: JsRuntime,
+  aot: boolean,
+): string {
   const ext = target.startsWith('win') ? 'zip' : 'tar.gz';
-  const suffix = runtime === 'bun' ? '-opentui-preview' : '';
+  const suffix = aot
+    ? '-bun-aot-preview'
+    : runtime === 'bun'
+      ? '-opentui-preview'
+      : '';
   return `qwen-code-${target}${suffix}.${ext}`;
 }
 
@@ -504,6 +528,7 @@ async function smokeTest(
   target: string,
   runtime: JsRuntime,
   expectedVersion: string,
+  aot: boolean,
 ): Promise<void> {
   const resolvedInstallDir = path.resolve(newInstallDir);
   const interpreter = target.startsWith('win')
@@ -556,8 +581,8 @@ async function smokeTest(
     }
 
     const { exitCode, stdout } = await spawnAndCapture(
-      interpreter,
-      [cliBin, '--version'],
+      aot ? path.join(resolvedInstallDir, 'lib', 'qwen-aot') : interpreter,
+      aot ? ['--version'] : [cliBin, '--version'],
       10_000,
       cwd,
     );
@@ -583,8 +608,10 @@ async function smokeTest(
     }
     // The launcher's --version fast path only reads package metadata.
     const launcher = await spawnAndCapture(
-      interpreter,
-      [path.join(resolvedInstallDir, 'lib', 'cli-entry.js'), '--help'],
+      aot ? path.join(resolvedInstallDir, 'bin', 'qwen') : interpreter,
+      aot
+        ? ['--help']
+        : [path.join(resolvedInstallDir, 'lib', 'cli-entry.js'), '--help'],
       10_000,
       cwd,
     );
@@ -757,7 +784,9 @@ export function acquireLock(lockPath: string, standaloneDir?: string): boolean {
 
     const pid = parseInt(pidStr, 10);
     if (!Number.isNaN(pid) && isProcessAlive(pid)) {
-      return false;
+      throw Object.assign(new Error('Another update is already in progress'), {
+        code: 'QWEN_UPDATE_IN_PROGRESS',
+      });
     }
 
     if (standaloneDir) {
@@ -1246,12 +1275,14 @@ function standaloneUpdateTarget(standaloneDir: string): {
   target: string;
   runtime: JsRuntime;
   version?: string;
+  aot: boolean;
   isFirstTimeMigration: boolean;
 } {
   let target: string;
   let runtime: JsRuntime = 'node';
   let version: string | undefined;
   let isFirstTimeMigration = false;
+  let aot = false;
   const manifestPath = path.join(standaloneDir, 'manifest.json');
   if (fs.existsSync(manifestPath)) {
     const invalidManifestMessage =
@@ -1271,6 +1302,7 @@ function standaloneUpdateTarget(standaloneDir: string): {
     const manifest = parsed as {
       target?: string;
       runtime?: unknown;
+      flavor?: unknown;
       version?: string;
     };
     if (
@@ -1282,6 +1314,7 @@ function standaloneUpdateTarget(standaloneDir: string): {
     }
     runtime = manifest.runtime ?? 'node';
     target = manifest.target ?? detectTarget();
+    aot = isAotArchive(manifest.flavor, runtime, target);
     version = manifest.version;
   } else if (fs.existsSync(standaloneDir)) {
     // Directory exists but has no manifest — not a managed Qwen install.
@@ -1295,7 +1328,7 @@ function standaloneUpdateTarget(standaloneDir: string): {
     isFirstTimeMigration = true;
   }
   validateTarget(target);
-  return { target, runtime, version, isFirstTimeMigration };
+  return { target, runtime, version, aot, isFirstTimeMigration };
 }
 
 function standaloneDirectoryIdentity(standaloneDir: string) {
@@ -1311,7 +1344,7 @@ function downloadedStandaloneManifest(standaloneDir: string) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new Error('Invalid downloaded standalone manifest');
   }
-  const { name, version, target, runtime } = manifest as Record<
+  const { name, version, target, runtime, flavor } = manifest as Record<
     string,
     unknown
   >;
@@ -1334,7 +1367,18 @@ function downloadedStandaloneManifest(standaloneDir: string) {
   if (resolvedRuntime !== 'node' && resolvedRuntime !== 'bun') {
     throw new Error('Downloaded standalone manifest requires a valid runtime');
   }
-  return { target, runtime: resolvedRuntime, version };
+  const aot = isAotArchive(flavor, resolvedRuntime, target);
+  if (aot && 'interpreter' in manifest) {
+    throw new Error(
+      'AOT archives must use the bundled bun/bin/bun interpreter',
+    );
+  }
+  return {
+    target,
+    runtime: resolvedRuntime,
+    version,
+    aot,
+  };
 }
 
 export async function prepareStandaloneUpdate(
@@ -1346,9 +1390,10 @@ export async function prepareStandaloneUpdate(
 }> {
   const versionPath = normalizeVersion(newVersion);
   const baseUrl = resolveUpdateBaseUrl();
-  const { target, runtime, version } = standaloneUpdateTarget(standaloneDir);
+  const { target, runtime, version, aot } =
+    standaloneUpdateTarget(standaloneDir);
   const identity = standaloneDirectoryIdentity(standaloneDir);
-  const filename = archiveFilename(target, runtime);
+  const filename = archiveFilename(target, runtime, aot);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-code-update-'));
   const cleanup = () => {
     process.off('exit', cleanup);
@@ -1374,6 +1419,7 @@ export async function prepareStandaloneUpdate(
             directory,
             target,
             runtime,
+            aot,
             version,
             identity,
           });
@@ -1403,15 +1449,16 @@ async function applyStandaloneUpdate(
     directory: string;
     target: string;
     runtime: JsRuntime;
+    aot: boolean;
     version?: string;
     identity: ReturnType<typeof standaloneDirectoryIdentity>;
   },
 ): Promise<'done' | 'deferred'> {
   const versionPath = normalizeVersion(newVersion);
   const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl();
-  const { target, runtime, isFirstTimeMigration } =
+  const { target, runtime, aot, isFirstTimeMigration } =
     standaloneUpdateTarget(standaloneDir);
-  const filename = archiveFilename(target, runtime);
+  const filename = archiveFilename(target, runtime, aot);
   const parentDir = path.dirname(standaloneDir);
 
   // Ensure the parent directory exists so the lock file can be created.
@@ -1450,6 +1497,7 @@ async function applyStandaloneUpdate(
       const installed = standaloneUpdateTarget(standaloneDir);
       if (
         installed.target !== preparedArchive.target ||
+        installed.aot !== preparedArchive.aot ||
         installed.runtime !== preparedArchive.runtime
       ) {
         throw new Error('The standalone installation changed during download');
@@ -1505,19 +1553,20 @@ async function applyStandaloneUpdate(
     if (
       extracted.target !== target ||
       extracted.runtime !== runtime ||
+      extracted.aot !== aot ||
       !semver.eq(extracted.version, newVersion)
     ) {
       throw new Error(
         'Downloaded archive does not match the expected target, runtime and version',
       );
     }
-    if (!hasStandaloneArchiveLayout(newInstallDir, target, runtime)) {
+    if (!hasStandaloneArchiveLayout(newInstallDir, target, runtime, aot)) {
       throw new Error(
         'Downloaded archive is missing the standalone executable layout (bundled runtime and lib/cli-entry.js)',
       );
     }
     debugLogger.info('Running smoke test...');
-    await smokeTest(newInstallDir, target, runtime, newVersion);
+    await smokeTest(newInstallDir, target, runtime, newVersion, aot);
 
     debugLogger.info('Replacing installation...');
     updateResult = atomicReplace(standaloneDir, newInstallDir, lockPath);
@@ -1555,6 +1604,8 @@ async function applyStandaloneUpdate(
       }
     }
 
+    // The preview owns only its private bin/qwen. Never repoint the user's stable command.
+    if (aot) return updateResult;
     try {
       migrationArtifacts = ensureBinWrapper(standaloneDir, target, runtime);
       surfaceBinWrapperWarnings(migrationArtifacts);

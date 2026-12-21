@@ -290,8 +290,9 @@ async function resolveStyleFileToRead(
     return null;
   }
   const realPath = await fs.realpath(filePath);
+  const roots = typeof confineTo === 'string' ? [confineTo] : confineTo;
   const realRoots: string[] = [];
-  for (const root of typeof confineTo === 'string' ? [confineTo] : confineTo) {
+  for (const root of roots) {
     // `os.homedir()` is '' on a machine with no home directory; an absent
     // root grants nothing rather than becoming `realpath('')`.
     if (!root) continue;
@@ -301,8 +302,8 @@ async function resolveStyleFileToRead(
     } catch {
       // A nonempty root that cannot canonicalize -- a `HOME` naming a missing
       // directory -- grants nothing either, and must not abort the walk: the
-      // refusal still names the roots that could canonicalize instead of
-      // surfacing as a missing-path error.
+      // refusal still reports where the loader looked instead of surfacing as
+      // a missing-path error.
       continue;
     }
     if (realPath === realRoot || isWithinRoot(realPath, realRoot)) {
@@ -310,8 +311,13 @@ async function resolveStyleFileToRead(
     }
     if (!realRoots.includes(realRoot)) realRoots.push(realRoot);
   }
+  // When no root could canonicalize there is no real path to name, so fall
+  // back to the configured spellings rather than naming nothing at all.
+  const namedRoots =
+    realRoots.length > 0 ? realRoots : [...new Set(roots.filter(Boolean))];
+  const named = namedRoots.join(' and ') || 'any configured root';
   debugLogger.warn(
-    `Skipping output style ${filePath}: it resolves outside ${realRoots.join(' and ')}`,
+    `Skipping output style ${filePath}: it resolves outside ${named}`,
   );
   return null;
 }
@@ -440,7 +446,57 @@ export function getUserOutputStylesRoot(): string {
   if (envDir) {
     return Storage.getGlobalQwenDir();
   }
-  return os.homedir() || path.dirname(Storage.getGlobalQwenDir());
+  return homeDirOrEmpty() || path.dirname(Storage.getGlobalQwenDir());
+}
+
+/**
+ * Where the user level reads from and the roots its files must resolve inside,
+ * or null when the home directory cannot be resolved at all: without a
+ * `QWEN_HOME` the styles directory itself resolves through `os.homedir()`, so
+ * an unusable home leaves nothing to read. Unresolvable input degrades the way
+ * a missing directory does -- the user level is skipped and the built-ins stay
+ * available -- rather than throwing out of the catalog.
+ */
+function resolveUserStyleLevel(): { dir: string; roots: string[] } | null {
+  try {
+    return {
+      dir: getUserOutputStylesDir(),
+      roots: [getUserOutputStylesRoot(), homeDirOrEmpty()],
+    };
+  } catch (error) {
+    debugLogger.warn(
+      `Skipping user output styles: cannot resolve the home directory (${
+        error instanceof Error ? error.message : String(error)
+      })`,
+    );
+    return null;
+  }
+}
+
+/**
+ * The home directory, or '' when it cannot be read at all. `os.homedir()`
+ * throws on an unusable `$HOME` -- one longer than the platform's path buffer,
+ * for example. An unreadable home grants nothing, which the loader already
+ * expresses as an empty root.
+ *
+ * On its own this guards the catalog's second confine root only. The user
+ * level as a whole is guarded by `resolveUserStyleLevel()`, which catches the
+ * `os.homedir()` reads that happen earlier -- `Storage.getGlobalQwenDir()` and
+ * `getUserOutputStylesRoot()` when `QWEN_HOME` is unset, `Storage.resolvePath()`
+ * for a `~/...` spelling -- and skips the level instead of throwing out of the
+ * catalog. Callers outside the catalog still see those reads throw.
+ */
+function homeDirOrEmpty(): string {
+  try {
+    return os.homedir();
+  } catch (error) {
+    // Dropping a root silently would hide why a style stopped resolving, so
+    // the loss is reported the same way a skipped file is.
+    debugLogger.warn(
+      `Skipping the home directory as an output-style root: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return '';
+  }
 }
 
 export function getProjectOutputStylesDir(projectRoot: string): string {
@@ -468,14 +524,16 @@ export async function loadOutputStyleCatalog(
   options: OutputStyleCatalogOptions = {},
 ): Promise<readonly OutputStyleDefinition[]> {
   const projectRoot = options.projectRoot;
+  const userLevel = resolveUserStyleLevel();
   // Compare the directories that would actually be read: the user level
   // resolves through `QWEN_HOME`, so `projectRoot` vs `os.homedir()` both
   // drops a legitimate project level and lets a relocated `QWEN_HOME` load
   // the user's own files a second time, labelled `(project)`.
   const includeProject =
     projectRoot !== undefined &&
-    path.resolve(getProjectOutputStylesDir(projectRoot)) !==
-      path.resolve(getUserOutputStylesDir());
+    (userLevel === null ||
+      path.resolve(getProjectOutputStylesDir(projectRoot)) !==
+        path.resolve(userLevel.dir));
   const [projectStyles, userStyles] = await Promise.all([
     includeProject
       ? loadOutputStylesFromDir(
@@ -484,10 +542,9 @@ export async function loadOutputStyleCatalog(
           projectRoot,
         )
       : Promise.resolve([]),
-    loadOutputStylesFromDir(getUserOutputStylesDir(), 'user', [
-      getUserOutputStylesRoot(),
-      os.homedir(),
-    ]),
+    userLevel === null
+      ? Promise.resolve([])
+      : loadOutputStylesFromDir(userLevel.dir, 'user', userLevel.roots),
   ]);
 
   const winners = new Map<string, OutputStyleDefinition>();

@@ -164,13 +164,11 @@ function aggregateUserMessages(
   messages: readonly QueuedMessage[],
 ): QueuedUserSubmission {
   const text = messages.map((message) => message.text).join('\n\n');
-  // Every member contributes a projection — its own when it has one, its
-  // model text otherwise — so a single projection-less member cannot drop
-  // a peer message's one-liner and surface the raw envelope as the
-  // user's prompt instead.
-  const submittedPrompt = messages
-    .map((message) => message.submittedPrompt ?? message.text)
-    .join('\n\n');
+  const submittedPrompt = messages.every(
+    (message) => message.submittedPrompt !== undefined,
+  )
+    ? messages.map((message) => message.submittedPrompt!).join('\n\n')
+    : undefined;
   let pasteExpansions = new Map<string, string>();
   const displayTexts = messages.map((message) => {
     const display =
@@ -184,6 +182,14 @@ function aggregateUserMessages(
     pasteExpansions = restored.pasteExpansions;
     return restored.text;
   });
+  const hasDisplayText =
+    messages.some(({ displayText }) => displayText !== undefined) ||
+    (submittedPrompt === undefined &&
+      messages.some(
+        (message) =>
+          message.submittedPrompt !== undefined &&
+          message.submittedPrompt !== message.text,
+      ));
   const humanTexts = messages.flatMap(({ humanInput }) =>
     humanInput === undefined ? [] : [humanInput.text],
   );
@@ -191,13 +197,11 @@ function aggregateUserMessages(
     kind: 'user',
     modelText: text,
     turnKey: messages[0].key,
-    submittedPrompt,
+    ...(submittedPrompt === undefined ? {} : { submittedPrompt }),
     ...(messages.length === 1 && messages[0].promptHook
       ? { promptHook: messages[0].promptHook }
       : {}),
-    ...(messages.some(({ displayText }) => displayText !== undefined)
-      ? { displayText: displayTexts.join('\n\n') }
-      : {}),
+    ...(hasDisplayText ? { displayText: displayTexts.join('\n\n') } : {}),
     ...(pasteExpansions.size > 0 ? { pasteExpansions } : {}),
     ...(humanTexts.length > 0
       ? {

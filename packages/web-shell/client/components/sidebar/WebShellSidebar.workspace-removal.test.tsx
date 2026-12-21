@@ -18,7 +18,6 @@ import {
   installSidebarDomShims,
   makeSidebarSession,
   resolveWebShellSessions,
-  type SidebarConnection,
 } from '../../test/sidebarHarness';
 import { setLivePresence } from '../../live/live-presence';
 import sidebarStyles from './WebShellSidebar.module.css';
@@ -39,18 +38,12 @@ const mocks = createSidebarMocks({
   },
 });
 const {
+  connection,
   active,
   archived,
   actions: sessionActions,
   refreshSessionCatalogQueries,
 } = mocks;
-
-// The sidebar gates delete on the attachment's client id; the shared harness
-// connection shape predates that field, so this suite widens its own copy.
-const connection: SidebarConnection & { clientId?: string } = {
-  ...mocks.connection,
-  clientId: undefined,
-};
 
 const listWorkspaceSessions = vi.fn().mockResolvedValue([]);
 const archiveSessionsData = vi.fn().mockResolvedValue({
@@ -913,25 +906,43 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar session split action', () => {
-  it('offers a dropdown-only action that adds the selected session', async () => {
-    active.sessions.push({
-      sessionId: 'target',
-      workspaceCwd: '/tmp/project',
-      displayName: 'Target session',
-    });
-    const onAddSessionToSplitView = vi.fn();
-    const onLoadSession = vi.fn();
-    renderSidebar({
-      canOpenSplitView: true,
-      onAddSessionToSplitView,
-      onLoadSession,
-      sessionActions: { items: ['split'] },
-    });
-    await ensureWorkspaceExpanded('project');
-    await selectSessionMenuItem('Target session', 'Add to Split View');
-    expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith('target');
-    expect(onLoadSession).not.toHaveBeenCalled();
-  });
+  // A bound task row is only reachable with source metadata off: the sidebar's
+  // own catalog read is the `default` source, which excludes scheduled_task.
+  it.each([
+    { sourceType: 'default', stripSourceMetadata: false },
+    { sourceType: 'scheduled_task', stripSourceMetadata: true },
+  ])(
+    'offers a dropdown-only action for a $sourceType session',
+    async ({ sourceType, stripSourceMetadata }) => {
+      if (stripSourceMetadata) {
+        connection.capabilities = {
+          ...capabilities,
+          features: capabilities.features.filter(
+            (feature) => feature !== 'session_source_metadata',
+          ),
+        };
+        workspace.capabilities = connection.capabilities;
+      }
+      active.sessions.push({
+        sessionId: 'target',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Target session',
+        sourceType,
+      });
+      const onAddSessionToSplitView = vi.fn();
+      const onLoadSession = vi.fn();
+      renderSidebar({
+        canOpenSplitView: true,
+        onAddSessionToSplitView,
+        onLoadSession,
+        sessionActions: { items: ['split'] },
+      });
+      await ensureWorkspaceExpanded('project');
+      await selectSessionMenuItem('Target session', 'Add to Split View');
+      expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith('target');
+      expect(onLoadSession).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { label: 'small screens', canOpenSplitView: false },
@@ -1531,10 +1542,25 @@ describe('WebShellSidebar workspace removal', () => {
           : options?.sourceType === 'default',
       ),
     ).toBe(true);
+    const closedActivityCalls = listSecondarySessions.mock.calls.filter(
+      ([options]) => options?.pageSize === 100,
+    );
+    // Legacy daemon without workspace_session_live_state retains one bounded
+    // unfiltered root for closed-Activity attention.
+    expect(closedActivityCalls).toHaveLength(1);
+    const activityButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View activity"]',
+    );
+    expect(activityButton).not.toBeNull();
+    await act(async () => {
+      click(activityButton!);
+      await Promise.resolve();
+    });
     const activityCalls = listSecondarySessions.mock.calls.filter(
       ([options]) => options?.pageSize === 100,
     );
-    expect(activityCalls.length).toBeGreaterThan(0);
+    // This mock records each subscription without the shared store's cache.
+    expect(activityCalls).toHaveLength(closedActivityCalls.length + 1);
     for (const [options] of activityCalls) {
       expect(options).toEqual({
         pageSize: 100,
@@ -3984,9 +4010,9 @@ describe('WebShellSidebar workspace removal', () => {
     expect(menuItemLabels()).toEqual(['Copy path', 'Remove workspace']);
   });
 
-  it('never offers removal on the primary workspace menu', () => {
+  it('shows a disabled removal item with reason on the primary workspace menu', () => {
     // Even if a daemon reported the bound workspace as removable, the row
-    // must not offer to remove the runtime the connection lives in.
+    // must keep removal disabled and explain why.
     renderSidebar({
       workspaces: capabilities.workspaces.map((entry) =>
         entry.id === 'primary' ? { ...entry, removable: true } : entry,
@@ -4000,8 +4026,17 @@ describe('WebShellSidebar workspace removal', () => {
     expect(labels).toContain('Copy path');
     expect(labels).toContain('New session');
     expect(labels).toContain('Reload runtime');
-    expect(labels).not.toContain('Remove workspace');
     expect(labels).not.toContain('Rename…');
+    const removeItem = document.body.querySelector<HTMLElement>(
+      '[aria-label^="Remove workspace: /tmp/project"]',
+    );
+    expect(removeItem).not.toBeNull();
+    expect(removeItem?.getAttribute('aria-disabled')).toBe('true');
+    expect(removeItem?.textContent).toContain(
+      'Primary workspace cannot be removed',
+    );
+    act(() => click(removeItem!));
+    expect(workspaceActions.removeWorkspace).not.toHaveBeenCalled();
   });
 
   it('offers rename only on dynamic-registration daemons and saves through the registry', async () => {
@@ -4782,6 +4817,23 @@ describe('WebShellSidebar workspace removal', () => {
     expect(workspace.refreshCapabilities).toHaveBeenCalled();
   });
 
+  it('surfaces a stale discovery record warning after removal', async () => {
+    const onError = vi.fn();
+    workspaceActions.removeWorkspace.mockResolvedValueOnce({
+      removed: true,
+      discoveryRecordWarning: true,
+    });
+    renderSidebar({ onError });
+    openRemoval('/tmp/other');
+
+    await act(async () => click(dialogButton('Remove workspace')));
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Error),
+      'The workspace was removed, but the daemon could not update its discovery record. `qwen daemon restart` may still replay it until the record is writable.',
+    );
+  });
+
   it('shows activity and blocks force for the current session workspace', async () => {
     connection.sessionId = 'active-session';
     connection.workspaceCwd = '/tmp/other';
@@ -5077,7 +5129,11 @@ describe('WebShellSidebar non-primary archive', () => {
     });
     const archiveItem = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent === 'Archive');
+    ).find((item) => item.textContent?.startsWith('Archive'));
+    expect(
+      archiveItem?.querySelector('[data-web-shell-action-disabled-reason]')
+        ?.textContent,
+    ).toBe(archiveItem?.title);
     expect(archiveItem).toBeDefined();
     expect(archiveItem?.getAttribute('data-disabled')).not.toBeNull();
     expect(archiveItem?.title).toBe(
@@ -8398,6 +8454,7 @@ describe('WebShellSidebar standalone grouping', () => {
     connection.capabilities = standaloneCapabilities;
     workspace.capabilities = standaloneCapabilities;
     connection.sessionId = 'standalone-active';
+    connection.sessionContext = { kind: 'standalone' };
     listStandaloneSessionsPage.mockResolvedValue({
       sessions: [
         {
@@ -8445,6 +8502,7 @@ describe('WebShellSidebar standalone grouping', () => {
     workspace.capabilities = standaloneCapabilities;
     connection.sessionId = 'standalone-current';
     connection.clientId = 'current-client';
+    connection.sessionContext = { kind: 'standalone' };
     listStandaloneSessionsPage.mockImplementation(
       async ({ archiveState }: { archiveState: string }) => ({
         sessions:
@@ -8466,31 +8524,33 @@ describe('WebShellSidebar standalone grouping', () => {
     );
 
     const onLeaveCurrentStandaloneForDelete = vi.fn().mockResolvedValue(false);
-    renderSidebar({
+    const props = {
       onLoadStandaloneSession: vi.fn(),
       onLeaveCurrentStandaloneForDelete,
       onStandaloneNotice: vi.fn(),
       sessionActions: { items: ['delete'], inlineItems: ['delete'] },
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    await vi.waitFor(() => {
-      expect(
-        inlineSessionAction('Current standalone chat', 'Delete'),
-      ).toBeDefined();
-    });
-
-    const current = inlineSessionAction('Current standalone chat', 'Delete')!;
-    expect(current.disabled).toBe(false);
-
-    // The guard is about the attachment, not about standalone sessions: a
-    // no-workspace row this tab is not attached to stays deletable.
+    } satisfies Parameters<typeof renderSidebar>[0];
+    const current = () =>
+      inlineSessionAction('Current standalone chat', 'Delete')!;
+    renderSidebar(props);
+    await vi.waitFor(() => expect(current()).toBeDefined());
+    expect(current().disabled).toBe(false);
     const other = inlineSessionAction('Other standalone chat', 'Delete');
     expect(other).toBeDefined();
     expect(other!.disabled).toBe(false);
 
-    await act(async () => click(current));
+    renderSidebar({ ...props, currentSessionRunning: true });
+    expect(current().disabled).toBe(true);
+    expect(current().title).toContain('running');
+
+    connection.clientId = undefined;
+    renderSidebar(props);
+    expect(current().disabled).toBe(true);
+    expect(current().title).toContain('not ready yet');
+
+    connection.clientId = 'current-client';
+    renderSidebar(props);
+    await act(async () => click(current()));
     const dialog = document.body.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
     const confirm = Array.from(dialog!.querySelectorAll('button')).find(
@@ -8501,72 +8561,6 @@ describe('WebShellSidebar standalone grouping', () => {
     expect(onLeaveCurrentStandaloneForDelete).toHaveBeenCalledExactlyOnceWith(
       'standalone-current',
     );
-
-    connection.clientId = undefined;
-    renderSidebar({
-      onLoadStandaloneSession: vi.fn(),
-      onStandaloneNotice: vi.fn(),
-      sessionActions: { items: ['delete'], inlineItems: ['delete'] },
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(
-      inlineSessionAction('Current standalone chat', 'Delete')?.disabled,
-    ).toBe(true);
-    expect(
-      inlineSessionAction('Current standalone chat', 'Delete')?.title,
-    ).toContain('not ready yet');
-  });
-
-  it('keeps delete disabled on a running current no-workspace row', async () => {
-    const standaloneCapabilities = {
-      ...capabilities,
-      features: [...capabilities.features, 'standalone_sessions_v1'],
-    };
-    connection.capabilities = standaloneCapabilities;
-    workspace.capabilities = standaloneCapabilities;
-    connection.sessionId = 'standalone-running';
-    connection.clientId = 'running-client';
-    listStandaloneSessionsPage.mockResolvedValue({
-      sessions: [
-        {
-          sessionId: 'standalone-running',
-          displayName: 'Running standalone chat',
-          context: { kind: 'standalone' },
-          hasActivePrompt: false,
-        },
-      ],
-    });
-    renderSidebar({
-      onLoadStandaloneSession: vi.fn(),
-      onLeaveCurrentStandaloneForDelete: vi.fn().mockResolvedValue(true),
-      currentSessionRunning: false,
-      onStandaloneNotice: vi.fn(),
-      sessionActions: { items: ['delete'], inlineItems: ['delete'] },
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    await vi.waitFor(() => {
-      expect(
-        inlineSessionAction('Running standalone chat', 'Delete'),
-      ).toBeDefined();
-    });
-
-    expect(
-      inlineSessionAction('Running standalone chat', 'Delete')?.disabled,
-    ).toBe(false);
-    renderSidebar({
-      onLoadStandaloneSession: vi.fn(),
-      onLeaveCurrentStandaloneForDelete: vi.fn().mockResolvedValue(true),
-      currentSessionRunning: true,
-      onStandaloneNotice: vi.fn(),
-      sessionActions: { items: ['delete'], inlineItems: ['delete'] },
-    });
-    const remove = inlineSessionAction('Running standalone chat', 'Delete')!;
-    expect(remove.disabled).toBe(true);
-    expect(remove.title).toContain('running');
   });
 
   it('puts No workspace beside Projects and hides it for a locked workspace', async () => {

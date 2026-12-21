@@ -1,0 +1,90 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  createContext,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
+import type { WebShellTheme } from '../themeContext';
+import {
+  APPEARANCE_KEY,
+  MODE_KEY,
+  readAppearance,
+  readMode,
+  resolveMode,
+  SYSTEM_DARK,
+  type ModeChoice,
+} from './browser-theme';
+import type { Appearance, WebShellPresetId, ThemeEdits } from './presets';
+
+function store(key: string, value?: string) {
+  try {
+    if (value === undefined) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch {
+    // Keep the choice for the current page when storage is blocked.
+  }
+}
+
+export function useBrowserAppearance() {
+  const [mode, setMode] = useState(readMode);
+  const [theme, setTheme] = useState(() => resolveMode(mode));
+  const [appearance, setAppearance] = useState(readAppearance);
+  useEffect(() => {
+    if (mode !== 'system') return;
+    const query = window.matchMedia(SYSTEM_DARK);
+    const sync = () => setTheme(query.matches ? 'dark' : 'light');
+    sync();
+    query.addEventListener('change', sync);
+    return () => query.removeEventListener('change', sync);
+  }, [mode]);
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === APPEARANCE_KEY || event.key === null)
+        setAppearance(readAppearance());
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
+
+  const chooseMode = useCallback((choice: ModeChoice) => {
+    setMode(choice);
+    setTheme(resolveMode(choice));
+    store(MODE_KEY, choice);
+  }, []);
+  const save = useCallback((next: Appearance) => {
+    setAppearance(next);
+    store(APPEARANCE_KEY, JSON.stringify(next));
+  }, []);
+  const choosePreset = useCallback(
+    (key: WebShellTheme, id: WebShellPresetId) => {
+      save({ ...appearance, [key]: id });
+    },
+    [appearance, save],
+  );
+  const customize = useCallback(
+    (id: WebShellPresetId, edits: ThemeEdits) => {
+      const overrides = { ...appearance.overrides };
+      if (Object.values(edits).some((value) => value !== undefined))
+        overrides[id] = edits;
+      else delete overrides[id];
+      save({ ...appearance, overrides });
+    },
+    [appearance, save],
+  );
+  return useMemo(
+    () => ({ mode, theme, appearance, chooseMode, choosePreset, customize }),
+    [mode, theme, appearance, chooseMode, choosePreset, customize],
+  );
+}
+
+export const BrowserAppearanceContext = createContext<ReturnType<
+  typeof useBrowserAppearance
+> | null>(null);

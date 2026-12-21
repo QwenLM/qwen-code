@@ -48,6 +48,11 @@ export interface WorkspaceRuntime {
   readonly provenance?: WorkspaceRuntimeProvenance;
   /** Whether this runtime may be removed without restarting the daemon. */
   readonly removable?: boolean;
+  /**
+   * Membership in the daemon startup set: always the primary (including the
+   * implicit cwd primary), plus every `--workspace` secondary.
+   */
+  readonly startup?: boolean;
   /** Persistent registration ids that restore this runtime on daemon startup. */
   registrationIds?: string[];
   readonly env: WorkspaceRuntimeEnvMetadata;
@@ -57,6 +62,12 @@ export interface WorkspaceRuntime {
   readonly clientMcpSenderRegistry: ClientMcpSenderRegistry;
   readonly generationGuard?: WorkspaceGenerationGuard;
   readonly trustMaterialization?: string;
+  /**
+   * Resolves once startup background branch-worktree preparation recovery has
+   * settled for this workspace generation. Branch/worktree operations await
+   * this barrier before creating, restoring, or sweeping worktrees.
+   */
+  waitForBranchWorktreeRecovery?: () => Promise<void>;
   runtimeCoordinator?: WorkspaceRuntimeCoordinator;
 }
 
@@ -150,6 +161,7 @@ export interface WorkspaceEntry {
   displayName?: string;
   readonly primary: boolean;
   readonly removable: boolean;
+  readonly startup?: boolean;
   readonly internal: boolean;
   registrationIds: readonly string[];
   lastGenerationId: number;
@@ -186,6 +198,7 @@ export interface WorkspaceSessionOwnerIndex {
   remove(sessionId: string, workspaceCwd?: string): void;
   getWorkspaceCwds(sessionId: string): readonly string[];
   markWorkspaceUnavailable(workspaceCwd: string): void;
+  markWorkspaceAvailable(workspaceCwd: string): void;
   isWorkspaceUnavailable(workspaceCwd: string): boolean;
   removeWorkspace(workspaceCwd: string): void;
   handleBridgeSessionLifecycle(event: WorkspaceSessionLifecycleEvent): void;
@@ -275,6 +288,9 @@ export function createWorkspaceSessionOwnerIndex(): WorkspaceSessionOwnerIndex {
     markWorkspaceUnavailable: (workspaceCwd) => {
       unavailableWorkspaces.add(workspaceCwd);
     },
+    markWorkspaceAvailable: (workspaceCwd) => {
+      unavailableWorkspaces.delete(workspaceCwd);
+    },
     isWorkspaceUnavailable: (workspaceCwd) =>
       unavailableWorkspaces.has(workspaceCwd),
     removeWorkspace: (workspaceCwd) => {
@@ -292,6 +308,16 @@ export function createWorkspaceSessionOwnerIndex(): WorkspaceSessionOwnerIndex {
       }
     },
   };
+}
+
+export function getActiveWorkspaceRuntime(
+  entry: ReturnType<WorkspaceRegistry['listEntries']>[number],
+): WorkspaceRuntime | undefined {
+  return entry.state === 'active' &&
+    entry.current &&
+    !entry.current.guard.closed
+    ? entry.current.runtime
+    : undefined;
 }
 
 export function createWorkspaceRegistry(
@@ -324,6 +350,7 @@ export function createWorkspaceRegistry(
       : {}),
     primary: runtime.primary,
     removable: runtime.removable === true,
+    startup: runtime.startup === true,
     internal: isInternalWorkspaceRuntime(runtime),
     registrationIds: Object.freeze([...(runtime.registrationIds ?? [])]),
     lastGenerationId: generationId,
@@ -409,20 +436,24 @@ export function createWorkspaceRegistry(
     sessionId: string,
   ): WorkspaceSessionOwnerResolution => {
     const matches: WorkspaceRuntime[] = [];
+    let unavailable = false;
     for (const entry of entries) {
-      const runtime = activeRuntime(entry);
+      const runtime = entry.current?.runtime;
       if (!runtime) continue;
       try {
         runtime.bridge.getSessionSummary(sessionId);
-        matches.push(runtime);
+        sessionOwnerIndex?.register(sessionId, runtime.workspaceCwd);
+        if (entry.state !== 'active') {
+          unavailable = true;
+        } else {
+          matches.push(runtime);
+        }
       } catch (err) {
         if (err instanceof SessionNotFoundError) continue;
         throw err;
       }
     }
-    for (const match of matches) {
-      sessionOwnerIndex?.register(sessionId, match.workspaceCwd);
-    }
+    if (unavailable) return { kind: 'unavailable' };
     if (matches.length === 0) return { kind: 'not_found' };
     if (matches.length === 1) {
       return { kind: 'found', runtime: matches[0]! };
@@ -482,9 +513,7 @@ export function createWorkspaceRegistry(
         entry.configuredRevision = configuredRevision;
         entry.state = 'transitioning';
         entry.current?.guard.close();
-        if (!entry.internal) {
-          sessionOwnerIndex?.removeWorkspace(entry.workspaceCwd);
-        }
+        sessionOwnerIndex?.markWorkspaceUnavailable(entry.workspaceCwd);
         delete entry.applyError;
         revision += 1;
         return true;
@@ -493,9 +522,7 @@ export function createWorkspaceRegistry(
       entry.configuredRevision = configuredRevision;
       entry.state = 'transitioning';
       entry.current.guard.close();
-      if (!entry.internal) {
-        sessionOwnerIndex?.removeWorkspace(entry.workspaceCwd);
-      }
+      sessionOwnerIndex?.markWorkspaceUnavailable(entry.workspaceCwd);
       delete entry.applyError;
       revision += 1;
       return true;
@@ -528,6 +555,10 @@ export function createWorkspaceRegistry(
         runtime,
         guard: runtime.generationGuard ?? createWorkspaceGenerationGuard(),
       };
+      sessionOwnerIndex?.markWorkspaceAvailable(entry.workspaceCwd);
+      if (!entry.internal) {
+        sessionOwnerIndex?.removeWorkspace(entry.workspaceCwd);
+      }
       entry.lastGenerationId = generationId;
       entry.current = generation;
       entry.configuredRevision = policyRevision;
@@ -548,6 +579,10 @@ export function createWorkspaceRegistry(
     },
     blockReplacement: (entry, error) => {
       entry.current?.guard.close();
+      if (!entry.current && !entry.internal) {
+        sessionOwnerIndex?.markWorkspaceAvailable(entry.workspaceCwd);
+        sessionOwnerIndex?.removeWorkspace(entry.workspaceCwd);
+      }
       entry.state = 'blocked';
       entry.appliedRevision = null;
       entry.applyError = error;
@@ -615,6 +650,7 @@ export function createWorkspaceRegistry(
       const entry = entryForRuntime(runtime);
       if (!entry || runtime.primary || entry.state !== 'active') return false;
       entry.state = 'draining';
+      sessionOwnerIndex?.markWorkspaceUnavailable(runtime.workspaceCwd);
       revision += 1;
       return true;
     },
@@ -622,6 +658,7 @@ export function createWorkspaceRegistry(
       const entry = entryForRuntime(runtime);
       if (entry?.state === 'draining' && entry.current?.guard.closed !== true) {
         entry.state = 'active';
+        sessionOwnerIndex?.markWorkspaceAvailable(runtime.workspaceCwd);
         revision += 1;
       }
     },
@@ -629,11 +666,7 @@ export function createWorkspaceRegistry(
       const entry = entryForRuntime(runtime);
       if (!entry || runtime.primary || entry.state !== 'draining') return;
       entry.current?.guard.close();
-      if (entry.internal) {
-        sessionOwnerIndex?.markWorkspaceUnavailable(runtime.workspaceCwd);
-      } else {
-        sessionOwnerIndex?.removeWorkspace(runtime.workspaceCwd);
-      }
+      sessionOwnerIndex?.markWorkspaceUnavailable(runtime.workspaceCwd);
       revision += 1;
     },
     completeDrain: (runtime) => {
@@ -646,6 +679,7 @@ export function createWorkspaceRegistry(
       const index = entries.indexOf(entry);
       if (index >= 0) entries.splice(index, 1);
       if (!entry.internal) {
+        sessionOwnerIndex?.markWorkspaceAvailable(runtime.workspaceCwd);
         sessionOwnerIndex?.removeWorkspace(runtime.workspaceCwd);
       }
       revision += 1;
@@ -654,20 +688,20 @@ export function createWorkspaceRegistry(
       const indexedCwds = sessionOwnerIndex?.getWorkspaceCwds(sessionId) ?? [];
       if (indexedCwds.length > 0) {
         const matches: WorkspaceRuntime[] = [];
-        let internalUnavailable = false;
+        let unavailable = false;
         for (const workspaceCwd of indexedCwds) {
           const entry = byCwd.get(workspaceCwd);
           const runtime = entry?.current?.runtime;
           if (!entry || !runtime || entry.state === 'removed') {
             if (sessionOwnerIndex?.isWorkspaceUnavailable(workspaceCwd)) {
-              internalUnavailable = true;
+              unavailable = true;
               continue;
             }
             sessionOwnerIndex?.remove(sessionId, workspaceCwd);
             continue;
           }
           if (entry.state !== 'active') {
-            internalUnavailable ||= entry.internal;
+            unavailable = true;
             continue;
           }
           try {
@@ -681,7 +715,7 @@ export function createWorkspaceRegistry(
             throw err;
           }
         }
-        if (internalUnavailable) return { kind: 'unavailable' };
+        if (unavailable) return { kind: 'unavailable' };
         if (matches.length === 1) {
           return { kind: 'found', runtime: matches[0]! };
         }

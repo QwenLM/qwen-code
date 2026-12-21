@@ -74,13 +74,13 @@ public class HarnessPlacementStoreTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:placement-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         var source = source();
-        ManagedSchema.initialize(source);
         jdbc = new ReleaseFaultJdbc(source);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         placements = new JdbcHarnessPlacementStore(jdbc);

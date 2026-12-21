@@ -301,7 +301,8 @@ describe('installation scripts', () => {
       'if /i "!PROCESSOR_ARCHITECTURE!"=="AMD64" set "TARGET=win-x64"',
     );
     expect(script).not.toContain('if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64"');
-    expect(script).toContain('Expand-Archive');
+    expect(script).toContain('[IO.Compression.ZipFile]::ExtractToDirectory');
+    expect(script).not.toContain('Expand-Archive');
     expect(script).toContain('$env:QWEN_DOWNLOAD_URL');
     expect(script).toContain('$env:QWEN_ARCHIVE_FILE');
     expect(script).toContain(
@@ -2416,6 +2417,40 @@ describe('standalone release packaging', () => {
       expect(
         existsSync(path.join(extractDir, 'qwen-code', 'lib', 'patches')),
       ).toBe(false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+      restoreMinimalDist(createdDist);
+    }
+  });
+
+  itWithZip('skips a retired export renderer pair left in dist', () => {
+    const createdDist = ensureMinimalDist();
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
+
+    try {
+      writeFileSync('dist/export-transcript-document.js', 'stale\n');
+      writeFileSync('dist/export-transcript-document.css', 'stale\n');
+      const outDir = path.join(tmpDir, 'out');
+      execFileSync(
+        'node',
+        [
+          'scripts/create-standalone-package.js',
+          '--target',
+          'win-x64',
+          '--node-archive',
+          createFakeWindowsNodeArchive(tmpDir),
+          '--out-dir',
+          outDir,
+          '--version',
+          '0.0.0-test',
+        ],
+        { stdio: 'pipe' },
+      );
+
+      const extractDir = path.join(tmpDir, 'extract');
+      mkdirSync(extractDir, { recursive: true });
+      extractZipForTest(path.join(outDir, 'qwen-code-win-x64.zip'), extractDir);
+
       expect(
         existsSync(
           path.join(
@@ -3401,7 +3436,7 @@ describe('standalone release packaging', () => {
     expect(ossWorkflow).toContain('vars.OSSUTIL_URL');
     expect(ossWorkflow).toContain('vars.OSSUTIL_SHA256');
     expect(ossWorkflow).not.toContain('sudo install');
-    expect(ossWorkflow).toContain('${HOME}/.local/bin/ossutil');
+    expect(ossWorkflow).toContain('${RUNNER_TEMP}/ossutil-bin/ossutil');
     expect(ossWorkflow).toContain('${GITHUB_PATH}');
     expect(existsSync('scripts/upload-aliyun-oss-assets.js')).toBe(true);
     expect(ossWorkflow).toContain('node scripts/upload-aliyun-oss-assets.js');
@@ -5689,14 +5724,6 @@ function ensureMinimalDist({
     writeFileSync(path.join(distPath, 'execution-worker.js'), '');
   }
   if (includeNpmPackageArtifacts) {
-    writeFileSync(
-      path.join(distPath, 'export-transcript-document.js'),
-      'window.QwenExportRenderer = true;\n',
-    );
-    writeFileSync(
-      path.join(distPath, 'export-transcript-document.css'),
-      'body{color:red}\n',
-    );
     writeFileSync(
       path.join(distPath, 'postinstall.js'),
       'console.log("postinstall");\n',

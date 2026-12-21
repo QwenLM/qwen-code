@@ -25,8 +25,10 @@ import {
   textParts,
   channelWorkflowOrigin,
   setTestSession,
+  sharedLlmClient,
+  routeClientMemoryToMocks,
 } from './__tests__/session-test-fixture.js';
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 
 import * as path from 'node:path';
 import { Session } from './Session.js';
@@ -53,7 +55,13 @@ describe('Session', () => {
   setupSessionTests();
 
   describe('managed auto-memory', () => {
+    beforeEach(routeClientMemoryToMocks);
+
     it('recalls before the initial send and schedules background work after a successful turn', async () => {
+      const clientCapture = vi.spyOn(
+        sharedLlmClient(),
+        'captureCacheSafeParams',
+      );
       const memoryPrompt = '<system-reminder>remember this</system-reminder>';
       const finalHistory: Content[] = [
         { role: 'user', parts: [{ text: 'hello' }] },
@@ -96,15 +104,14 @@ describe('Session', () => {
         config: mockConfig,
       });
 
-      // Captured twice: once inside `#recordPromptCompletionEffects` (before
-      // `scheduleExtract`, pinned below) and once at the turn boundary that
-      // feeds the follow-up suggestion.
-      expect(mockLlmClient.captureCacheSafeParams).toHaveBeenCalledTimes(2);
-      expect(
-        mockLlmClient.captureCacheSafeParams.mock.invocationCallOrder[0],
-      ).toBeLessThan(
+      // The client captures before it schedules the extraction (pinned
+      // below), and the session again at the turn boundary that feeds the
+      // follow-up suggestion.
+      expect(clientCapture).toHaveBeenCalledOnce();
+      expect(clientCapture.mock.invocationCallOrder[0]).toBeLessThan(
         mockMemoryManager.scheduleExtract.mock.invocationCallOrder[0]!,
       );
+      expect(mockLlmClient.captureCacheSafeParams).toHaveBeenCalledOnce();
       expect(mockMemoryManager.scheduleExtract).toHaveBeenCalledWith({
         projectRoot: '/repo',
         sessionId: 'test-session-id',
@@ -118,6 +125,10 @@ describe('Session', () => {
         config: mockConfig,
       });
       expect(mockMemoryManager.scheduleDream).toHaveBeenCalledOnce();
+      // The client ran the turn's memory tasks; the session leaves them to it.
+      expect(
+        mockLlmClient.runManagedAutoMemoryBackgroundTasks,
+      ).not.toHaveBeenCalled();
       expect(
         mockLlmClient.finishManagedAutoMemoryRecall,
       ).toHaveBeenCalledOnce();
@@ -246,6 +257,10 @@ describe('Session', () => {
     });
 
     it('does not run managed memory for retries or failed turns', async () => {
+      const clientCapture = vi.spyOn(
+        sharedLlmClient(),
+        'captureCacheSafeParams',
+      );
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(createEmptyStream());
@@ -264,8 +279,10 @@ describe('Session', () => {
       expect(mockMemoryManager.scheduleDream).not.toHaveBeenCalled();
       // A retry skips managed auto-memory, but the turn still ends `end_turn`,
       // so the follow-up suggestion fires and reads the process-global
-      // cache-safe slot. The turn boundary has to refresh it anyway, or the
-      // suggestion is generated from a transcript missing this turn.
+      // cache-safe slot. The client refreshes it when the retry's response
+      // ends, and the session again at the turn boundary, so the suggestion
+      // never reads a transcript missing this turn.
+      expect(clientCapture).toHaveBeenCalledOnce();
       expect(mockLlmClient.captureCacheSafeParams).toHaveBeenCalledOnce();
 
       mockChat.sendMessageStream = vi
@@ -284,6 +301,7 @@ describe('Session', () => {
       // A failed turn never reaches the success path, so it must not publish
       // its partial transcript as cache-safe.
       expect(mockLlmClient.captureCacheSafeParams).toHaveBeenCalledOnce();
+      expect(clientCapture).toHaveBeenCalledOnce();
       expect(
         mockLlmClient.finishManagedAutoMemoryRecall,
       ).toHaveBeenCalledOnce();
@@ -307,7 +325,7 @@ describe('Session', () => {
           ).not.toHaveBeenCalled();
           yield {
             type: core.StreamEventType.CHUNK,
-            value: { text: 'ok' },
+            value: { candidates: [{ content: { parts: [{ text: 'ok' }] } }] },
           } as const;
           expect(
             mockLlmClient.commitManagedAutoMemoryRecallDelivery,
@@ -405,7 +423,7 @@ describe('Session', () => {
           } as const;
           yield {
             type: core.StreamEventType.CHUNK,
-            value: { text: 'ok' },
+            value: { candidates: [{ content: { parts: [{ text: 'ok' }] } }] },
           } as const;
         })(),
       );
@@ -495,7 +513,11 @@ describe('Session', () => {
         (async function* () {
           yield {
             type: core.StreamEventType.CHUNK,
-            value: { text: 'discarded attempt' },
+            value: {
+              candidates: [
+                { content: { parts: [{ text: 'discarded attempt' }] } },
+              ],
+            },
           } as const;
           yield { type: core.StreamEventType.RETRY } as const;
         })(),
@@ -684,14 +706,11 @@ describe('Session', () => {
     ['agent', 'success'],
     ['task', 'success'],
     [core.ToolNames.TOOL_CALL, 'success'],
-    [core.ToolNames.TOOL_CALL, 'cancelled'],
-    [core.ToolNames.TOOL_CALL, 'pre_execution_cancelled'],
     [core.ToolNames.TOOL_CALL, 'validation_error'],
   ] as const)(
     'accounts for delegated work when a %s tool result returns (%s)',
     async (agentToolName, outcome) => {
-      const notStarted =
-        outcome === 'validation_error' || outcome === 'pre_execution_cancelled';
+      const notStarted = outcome === 'validation_error';
       const reminder =
         '<system-reminder>unfinished todo: follow up on the delegated node</system-reminder>';
       // Mimic the real budget: nothing is due under the ordinary cadence
@@ -699,10 +718,9 @@ describe('Session', () => {
       vi.mocked(mockConfig.takeActiveTodoReminder).mockImplementation(
         (_promptId: string, force = false) => (force ? reminder : undefined),
       );
-      const cancellation = new AbortController();
-      const execute = vi.fn().mockImplementation(async () => {
-        if (outcome === 'cancelled') cancellation.abort();
-        return { llmContent: 'agent done', returnDisplay: 'agent done' };
+      const execute = vi.fn().mockResolvedValue({
+        llmContent: 'agent done',
+        returnDisplay: 'agent done',
       });
       const agentTool = {
         name:
@@ -720,10 +738,7 @@ describe('Session', () => {
         build: vi.fn().mockReturnValue({
           params: {},
           execute,
-          getDefaultPermission: vi.fn().mockImplementation(async () => {
-            if (outcome === 'pre_execution_cancelled') cancellation.abort();
-            return 'allow';
-          }),
+          getDefaultPermission: vi.fn().mockResolvedValue('allow'),
           getDescription: vi.fn().mockReturnValue('Agent'),
           toolLocations: vi.fn().mockReturnValue([]),
         }),
@@ -736,6 +751,14 @@ describe('Session', () => {
         });
       }
       mockToolRegistry.getTool.mockReturnValue(agentTool);
+      const agentCall = {
+        id: 'call-agent-1',
+        name: agentToolName,
+        args:
+          agentToolName === core.ToolNames.TOOL_CALL
+            ? { name: core.ToolNames.AGENT, arguments: {} }
+            : {},
+      };
       if (agentToolName === core.ToolNames.TOOL_CALL) {
         const { ToolCallTool } = await import(
           '@qwen-code/qwen-code-core/tools/tool-call.js'
@@ -763,6 +786,13 @@ describe('Session', () => {
             ? core.deferredDeclarationFingerprint(tool as never)
             : undefined;
         });
+        // The chat records the model's call once its response streamed; the
+        // client finds there which tool a tool_call result ran.
+        vi.mocked(mockChat.getHistory).mockImplementation(() =>
+          vi.mocked(mockChat.sendMessageStream).mock.calls.length > 0
+            ? [{ role: 'model', parts: [{ functionCall: agentCall }] }]
+            : [],
+        );
       }
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
       mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
@@ -772,66 +802,11 @@ describe('Session', () => {
           createStreamWithChunks([
             {
               type: core.StreamEventType.CHUNK,
-              value: {
-                functionCalls: [
-                  {
-                    id: 'call-agent-1',
-                    name: agentToolName,
-                    args:
-                      agentToolName === core.ToolNames.TOOL_CALL
-                        ? { name: core.ToolNames.AGENT, arguments: {} }
-                        : {},
-                  },
-                ],
-              },
+              value: { functionCalls: [agentCall] },
             },
           ]),
         )
         .mockResolvedValueOnce(createEmptyStream());
-
-      if (outcome !== 'success') {
-        const internals = session as unknown as {
-          runToolCalls: Session['runToolCalls'];
-        };
-        const produced = await internals.runToolCalls(
-          cancellation.signal,
-          'producer-prompt',
-          [
-            {
-              id: 'call-agent-1',
-              name: agentToolName,
-              args: { name: core.ToolNames.AGENT, arguments: {} },
-            },
-          ],
-        );
-        const {
-          DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
-          DEFERRED_TOOL_CALL_CANCELLATION_PREFIX,
-        } = await import('@qwen-code/qwen-code-core/tools/tool-call.js');
-        const error = (
-          produced.parts[0]?.functionResponse?.response as
-            | { error?: string }
-            | undefined
-        )?.error;
-        expect(error).toEqual(expect.any(String));
-        expect(produced.ranAgentTool).toBe(notStarted ? undefined : true);
-        if (outcome === 'validation_error') {
-          expect(error).toBe(
-            `${DEFERRED_TOOL_CALL_REFUSAL_PREFIX}Deferred tool "${core.ToolNames.AGENT}" (called through tool_call) rejected the arguments: invalid delegation arguments. Pass arguments matching the schema returned by tool_search for "${core.ToolNames.AGENT}".`,
-          );
-        } else if (outcome === 'pre_execution_cancelled') {
-          expect(
-            error?.startsWith(DEFERRED_TOOL_CALL_CANCELLATION_PREFIX),
-          ).toBe(true);
-        } else {
-          expect(
-            error?.startsWith(DEFERRED_TOOL_CALL_CANCELLATION_PREFIX),
-          ).toBe(false);
-        }
-        // Feed the actual producer result through a fresh, un-aborted turn:
-        // parent cancellation otherwise ends the turn before this consumer.
-        vi.spyOn(internals, 'runToolCalls').mockResolvedValueOnce(produced);
-      }
 
       await session.prompt({
         sessionId: 'test-session-id',
@@ -857,6 +832,11 @@ describe('Session', () => {
         expect(textParts(toolResultCall.message)).not.toContain(reminder);
       } else {
         expect(textParts(toolResultCall.message)).toContain(reminder);
+      }
+      if (outcome === 'validation_error') {
+        expect(toolResultCall.message[0]?.functionResponse?.response).toEqual({
+          error: `${core.DEFERRED_TOOL_CALL_REFUSAL_PREFIX}Deferred tool "${core.ToolNames.AGENT}" (called through tool_call) rejected the arguments: invalid delegation arguments. Pass arguments matching the schema returned by tool_search for "${core.ToolNames.AGENT}".`,
+        });
       }
     },
   );
@@ -985,6 +965,8 @@ describe('Session', () => {
           status: 'completed',
           kind: 'workflow',
         }),
+        undefined,
+        true,
       ),
     );
     await vi.waitFor(() =>
@@ -2470,6 +2452,20 @@ describe('Session', () => {
 
     expect(observedStarts).toEqual([runtimeDir, runtimeDir]);
     expect(observedStops).toEqual([runtimeDir]);
+  });
+
+  it('does not hold an idle session for the durable scheduled tasks bound to it', () => {
+    mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+    mockConfig.getCronScheduler = vi.fn().mockReturnValue({
+      disabled: false,
+      list: () => [{ durable: true, boundSessionId: 'test-session-id' }],
+      hasGatesInFlight: () => false,
+      stop: vi.fn(),
+    });
+
+    expect(
+      session.collectActiveWorkHolds({ includeScheduledTasks: true }),
+    ).toEqual([]);
   });
 
   it('dispatches a per-run scheduled task into a fresh daemon session', async () => {

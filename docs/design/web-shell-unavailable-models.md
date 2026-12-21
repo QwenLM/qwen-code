@@ -25,8 +25,7 @@ cannot hold buttons. Interactive hover already exists in
 ## Goals
 
 - Hosts inject extra models that the daemon list does not offer.
-- Those rows render disabled in the composer picker, including the
-  reasoning submenu’s copy of the same list.
+- Those rows render disabled in the composer model list.
 - Hover, keyboard focus, and tap open a hint. The hint may be a string or a
   host-mounted DOM tree with buttons.
 - Solid and vanilla DOM hosts mount into an `HTMLElement`. They do not
@@ -91,9 +90,10 @@ hint are the host’s responsibility.
 
 Reuse a hover-intent Popover, not Tooltip or a new HoverCard. Open after
 about 300ms, close after a short leave delay, stay open when the pointer
-enters the content, and open on keyboard focus or tap. The hint is a fixed-width
-card: Web Shell renders the model name as the title and the string tooltip
-as the description. Disabled rows keep a hover/focus highlight. Web Shell
+enters the content, and open on keyboard focus or tap. The scrollable card is
+up to 240 px wide. Web Shell renders the model name and a Disabled label in
+the heading, with the string tooltip as the description. Disabled rows keep
+a hover/focus highlight. Web Shell
 owns placement, open/close, the portal, and the scroll bounds. The host
 only fills the area under the title.
 

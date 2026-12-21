@@ -5,34 +5,10 @@
  */
 
 import { useCallback, useRef, type RefObject } from 'react';
-import type {
-  useConnection,
-  DaemonProductSessionContext,
-} from '@qwen-code/web-shell/daemon-react-sdk';
+import type { useConnection } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { ContinuationDraft } from './useComposerCore';
 import type { SessionGitIntent } from '../components/GitModePopover';
 import type { useI18n } from '../i18n';
-
-export type SessionActionsWithCreate = {
-  createSession: (options?: {
-    workspaceCwd?: string;
-    getCurrentWorkspaceCwd?: () => string | undefined;
-    sessionContext?: DaemonProductSessionContext;
-    approvalMode?: string;
-    sourceType?: string;
-    worktree?: { slug?: string };
-    branch?: { name: string };
-  }) => Promise<{
-    sessionId: string;
-    worktree?: { slug: string; path: string; branch: string };
-    branch?: { name: string; baseBranch: string };
-  }>;
-  attachSession: () => Promise<void>;
-  clearSession: (options?: {
-    dropSessionContext?: boolean;
-    requireDetachSessionId?: string;
-  }) => Promise<void>;
-  releaseSession: (sessionId: string) => Promise<void>;
-};
 
 export type NewSessionIntent =
   | { kind: 'global' }
@@ -62,6 +38,7 @@ export type CreateNewSessionOptions = {
    * prompt sees it even while the clear is still in flight.
    */
   gitIntent?: SessionGitIntent;
+  continuation?: ContinuationDraft;
   carryManualTitle?: string;
   requireDetachSessionId?: string;
 };

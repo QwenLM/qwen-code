@@ -241,10 +241,6 @@ jobs:
         working-directory: 'packages/vscode-ide-companion'
         run: |
           npm run test:ci
-        env:
-          OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
-          OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
 
   # Second job: Build platform-specific VSIXes in parallel
   build:
@@ -503,6 +499,7 @@ jobs:
     permissions:
       contents: 'read'
       issues: 'write'
+      pull-requests: 'read'
     steps:
       - name: 'Checkout release workflow scripts'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
