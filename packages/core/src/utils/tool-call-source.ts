@@ -23,10 +23,14 @@ export function runWithCodeModeFields<T>(callback: () => T): T {
 export type ProducerFields = Record<string, unknown> &
   Partial<Record<'callId' | 'name' | 'status' | 'output' | 'content', never>>;
 
+export function wantsCodeModeFields(): boolean {
+  return sourceStorage.getStore() !== undefined;
+}
+
 export function codeModeFields(build: () => ProducerFields): {
   codeModeData?: { fields: ProducerFields };
 } {
-  return sourceStorage.getStore() ? { codeModeData: { fields: build() } } : {};
+  return wantsCodeModeFields() ? { codeModeData: { fields: build() } } : {};
 }
 
 export function runWithToolCallSource<T>(

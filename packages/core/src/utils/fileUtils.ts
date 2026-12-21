@@ -1152,6 +1152,8 @@ export interface ProcessSingleFileContentOptions {
   textFileHandle?: FileHandle;
   textFileStats?: import('node:fs').Stats;
   textFileMaxScanBytes?: number;
+  /** Combined budget for display text and JSON-encoded raw lines. */
+  codeModeTextBudget?: number;
   /** Reuse a classification already performed by a validated caller. */
   fileType?: FileType;
 }
@@ -1714,15 +1716,25 @@ export async function processSingleFileContent(
         let contentLengthTruncated = false;
         let linesIncluded = 0;
 
-        if (Number.isFinite(configCharLimit)) {
+        let pageBudget = options.codeModeTextBudget;
+        let pageBudgetReached = false;
+        if (Number.isFinite(configCharLimit) || pageBudget !== undefined) {
           const formattedLines: string[] = [];
           let currentLength = 0;
 
           for (const line of selectedLines) {
             const sep = linesIncluded > 0 ? 1 : 0; // newline separator
+            const projectedLength = currentLength + line.length + sep;
+            if (pageBudget !== undefined) {
+              // The quotes count the two characters of each escaped newline.
+              pageBudget -= JSON.stringify(rawLines[linesIncluded]).length;
+              if (linesIncluded > 0 && projectedLength > pageBudget) {
+                pageBudgetReached = true;
+                break;
+              }
+            }
             linesIncluded++;
 
-            const projectedLength = currentLength + line.length + sep;
             if (projectedLength <= configCharLimit) {
               formattedLines.push(line);
               currentLength = projectedLength;
@@ -1747,7 +1759,8 @@ export async function processSingleFileContent(
           linesIncluded = selectedLines.length;
         }
 
-        if (_meta?.truncatedByBytes === true) {
+        // Ignore a byte cutoff that falls on a later page.
+        if (_meta?.truncatedByBytes === true && !pageBudgetReached) {
           const marker = '... [truncated]';
           if (!llmContent.endsWith(marker)) {
             const prefix = Number.isFinite(configCharLimit)
@@ -1769,6 +1782,7 @@ export async function processSingleFileContent(
           ? actualEndLine - 1
           : actualEndLine;
         const contentRangeTruncated =
+          pageBudgetReached ||
           startLine > 0 ||
           !originalLineCountExact ||
           actualEndLine < originalLineCount;
@@ -1795,14 +1809,16 @@ export async function processSingleFileContent(
           originalLineCount,
           originalLineCountExact,
           ...codeModeFields(() => ({
-            rawText: contentLengthTruncated
-              ? rawLines.slice(0, linesIncluded - 1).join('\n')
-              : content,
+            rawText:
+              contentLengthTruncated || pageBudgetReached
+                ? rawLines.slice(0, nextLineOffset - startLine).join('\n')
+                : content,
             ...(contentLengthTruncated && { lastLineIncomplete: true }),
           })),
           linesShown: [startLine + 1, actualEndLine],
           ...(nextLineOffset > startLine &&
-            (contentLengthTruncated ||
+            (pageBudgetReached ||
+              contentLengthTruncated ||
               !originalLineCountExact ||
               nextLineOffset < originalLineCount) && { nextLineOffset }),
           stats,

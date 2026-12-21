@@ -10,6 +10,7 @@ import {
   getCodeModeResultProjection,
   runWithToolCallSource,
 } from '../code-mode/tool-call-runtime.js';
+import { CODE_MODE_MAX_OUTPUT_CHARS } from '../code-mode/protocol.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import {
   cleanupTmpDir,
@@ -52,7 +53,14 @@ describe('Code Mode text pages', () => {
     };
   }
 
-  it.each([
+  type PageCase = {
+    name: string;
+    source: string;
+    limit?: number;
+    threshold?: number;
+  };
+
+  it.each<PageCase>([
     { name: 'line limit', source: '[\n  1,\n  2\n]\n', limit: 2 },
     { name: 'CRLF and whitespace', source: '[  \r\n1\t\r\n]\r\n', limit: 1 },
     {
@@ -62,10 +70,24 @@ describe('Code Mode text pages', () => {
         null,
         2,
       ),
-      limit: undefined,
     },
-  ])('reassembles exact JSON across $name', async ({ source, limit }) => {
-    const page = await reader(source);
+    ...['x', '\\'].map((character) => ({
+      name: '50k threshold with ' + JSON.stringify(character),
+      source: JSON.stringify(
+        Array.from({ length: 1250 }, (_, i) => i + character.repeat(92)),
+        null,
+        2,
+      ),
+      threshold: 50_000,
+    })),
+    {
+      name: '50k threshold with trailing whitespace',
+      source: '[\n' + ('1,' + ' '.repeat(8000) + '\n').repeat(20) + '2\n]',
+      threshold: 50_000,
+    },
+  ])('reassembles exact JSON across $name', async (fixture) => {
+    const { source, limit, threshold } = fixture;
+    const page = await reader(source, threshold);
     const pages: string[] = [];
     let offset = 0;
     while (true) {
@@ -73,6 +95,14 @@ describe('Code Mode text pages', () => {
       expect(result.output).toContain('Showing lines');
       if (!('rawText' in result) || typeof result.rawText !== 'string') {
         throw new Error('Missing raw text');
+      }
+      const { output, ...fields } = result;
+      expect(output.length + JSON.stringify(fields).length).toBeLessThanOrEqual(
+        CODE_MODE_MAX_OUTPUT_CHARS,
+      );
+      if (offset === 0) expect(result).toHaveProperty('nextOffset');
+      if (threshold === 50_000) {
+        expect(result).not.toHaveProperty('lastLineIncomplete');
       }
       pages.push(result.rawText);
       if (!('nextOffset' in result)) break;

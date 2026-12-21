@@ -19,7 +19,9 @@ import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import {
   codeModeFields,
   getCurrentToolCallSource,
-} from '../code-mode/tool-call-runtime.js';
+  wantsCodeModeFields,
+} from '../utils/tool-call-source.js';
+import { CODE_MODE_MAX_OUTPUT_CHARS } from '../code-mode/protocol.js';
 import type { ReadFileMediaLimits } from '../utils/inline-media.js';
 import { ToolErrorType } from './tool-error.js';
 
@@ -295,6 +297,10 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         signal,
         mediaLimits: this.mediaLimits,
         readSource: source,
+        // Leave room for the range header and serialized pagination fields.
+        codeModeTextBudget: wantsCodeModeFields()
+          ? CODE_MODE_MAX_OUTPUT_CHARS - 512
+          : undefined,
       },
     );
     signal.throwIfAborted();

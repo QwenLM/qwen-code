@@ -33,7 +33,7 @@ if (files.paths.length) {
 
 ## 分页读取文本
 
-在 Code Mode 和持久 REPL 中，`read_file` 的 `output` 保留展示用的页眉和截断标记。可选字段 `rawText` 返回完整的行，并保留原有空白字符。从偏移量 0 开始，按 `nextOffset` 续读，直到该字段消失。用 `\n` 拼接各页，空字符串也要保留。只要起始行在第一行之后，即使已读到文件末尾，该页仍会标记为 `truncated: true`。
+在 Code Mode 和持久 REPL 中，`read_file` 的 `output` 保留展示用的页眉和截断标记。可选字段 `rawText` 返回完整的行，并保留原有空白字符。为了让展示文本和 JSON 编码后的 `rawText` 一起满足结果大小限制，分页可能提前结束。从偏移量 0 开始，按 `nextOffset` 续读，直到该字段消失。用 `\n` 拼接各页，空字符串也要保留。只要起始行在第一行之后，即使已读到文件末尾，该页仍会标记为 `truncated: true`。
 
 当 `lastLineIncomplete` 为真时，`rawText` 会排除被截断的行，以便下一页完整读取该行。若此时没有续读位置，说明单页容不下这一行。遇到这种情况，或任一页缺少 `rawText` 时，应停止读取，避免解析不完整的内容。
 
@@ -49,7 +49,7 @@ E 表示本轮或所链接的历史测试通过打包 CLI 执行过，U 表示�
 | `glob`                                                                                                                                                                            | 按展示顺序返回绝对路径，零匹配返回空数组。                                                                                                                                            | E    |
 | `grep_search`                                                                                                                                                                     | ripgrep 和后备实现都返回匹配的路径、从 1 开始的行号和文本。                                                                                                                           | E    |
 | `list_directory`                                                                                                                                                                  | 启用后返回本页的相对名称和目录标记。                                                                                                                                                  | E    |
-| `read_file`                                                                                                                                                                       | 文本页提供从 1 开始的起止行、总行数及其是否精确，可翻页时提供从 0 开始的 nextOffset。Notebook 读取提供公开单元格的 ID 与类型，渲染 PDF 时可提供页范围与续读页。媒体沿用现有传输方式。 | E    |
+| `read_file`                                                                                                                                                                       | 文本页可含 `rawText`、`lastLineIncomplete`、从 1 开始的起止行、总行数及其精确性和从 0 开始的 `nextOffset`。Notebook 提供可见单元格 ID、类型。PDF 可提供页范围与续读页。媒体传输不变。 | E    |
 | `write_file`, `edit`                                                                                                                                                              | 两者均提供 created，edit 还提供替换次数和适用的审批修改或陈旧文本恢复标记，完整差异仍由界面展示。                                                                                     | U    |
 | `notebook_edit`                                                                                                                                                                   | 返回的单元格 ID 可用于后续编辑。                                                                                                                                                      | U    |
 | `lsp`                                                                                                                                                                             | 需要启用语言服务器。位置含 filePath 和从 1 开始的行列，符号、诊断、悬浮提示、调用层级和代码操作按请求返回。                                                                           | E/U  |

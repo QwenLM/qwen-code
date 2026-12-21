@@ -259,6 +259,10 @@ describe('CodeModeOnly exposure', () => {
           binding.codeModeResultSignature ??
           'Promise<CodeModeToolResult>;',
       );
+      if (binding.name === 'read_file') {
+        expect(signature).toContain('rawText?: string');
+        expect(signature).toContain('lastLineIncomplete?: boolean');
+      }
       expect(declared).not.toContain(binding.name);
     }
     expect(bindings.some((binding) => binding.deferred)).toBe(true);
