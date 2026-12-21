@@ -69,10 +69,13 @@ export function planMcpServerEnable(
 
 export class McpEnableBlockedError extends Error {
   constructor(serverName: string, exclusions: McpExclusion[]) {
+    const guidance = exclusions.some(({ scope }) => scope === 'command line')
+      ? 'Restart without the matching --disable-mcp-server flag.'
+      : 'Update the exclusion policy explicitly first.';
     super(
       `Cannot enable '${serverName}': excluded by ${exclusions
         .map(({ scope, pattern }) => `${scope} (${pattern})`)
-        .join(', ')}. Update the exclusion policy explicitly first.`,
+        .join(', ')}. ${guidance}`,
     );
   }
 }

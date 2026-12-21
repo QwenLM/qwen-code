@@ -146,6 +146,9 @@ describe('MCP enable exclusion policy', () => {
     );
     expect(result.changed).toBe(false);
     expect(result.message).toContain('command line (docs)');
+    expect(result.message).toContain(
+      'Restart without the matching --disable-mcp-server flag.',
+    );
     expect(config.isMcpServerDisabled('docs')).toBe(true);
     expect(settings.user.settings.mcp?.excluded).toEqual(['docs']);
   });
