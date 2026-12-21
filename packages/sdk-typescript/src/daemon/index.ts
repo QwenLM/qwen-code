@@ -774,6 +774,8 @@ export type {
   DaemonSessionPrEnableAutoMergeOptions,
   DaemonSessionPrEnableAutoMergeResult,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeCommitDefault,
+  DaemonSessionPrMergeDefaultCommitMessages,
   DaemonSessionPrMergeInfo,
   DaemonSessionPrMergeMethod,
   DaemonSessionPrMergeOptions,

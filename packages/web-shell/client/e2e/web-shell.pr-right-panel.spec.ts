@@ -40,6 +40,7 @@ async function setupPrPanelScenario(
   page: Page,
   baseURL: string,
   viewport: { width: number; height: number },
+  extraQuery = '',
   options: { includeFileDiffCapability?: boolean } = {},
 ) {
   const includeFileDiffCapability = options.includeFileDiffCapability ?? true;
@@ -227,7 +228,9 @@ async function setupPrPanelScenario(
     );
   });
 
-  await page.goto(`/session/${sessionId}?lang=en`);
+  await page.goto(
+    `/session/${sessionId}?lang=en${extraQuery ? `&${extraQuery}` : ''}`,
+  );
   await expect(page.getByText('结论：未发现阻塞问题。').first()).toBeVisible();
   await daemon.sendEvent(replayCompleteEvent({ sessionId, replayedCount: 3 }));
   return { daemon, hits };
@@ -392,6 +395,7 @@ test('degrades Changes tab to plain file list without diff requests when daemon 
     page,
     String(testInfo.project.use.baseURL),
     { width: 1440, height: 900 },
+    '',
     { includeFileDiffCapability: false },
   );
   await openPrFromChat(page);
@@ -417,4 +421,96 @@ test('opens PR right panel from session header PR entry through the PR dialog', 
   // "open in panel" action.
   await page.getByTestId('pr-detail-open-in-panel').click();
   await expect(page.getByTestId('pr-panel-view')).toBeVisible();
+});
+
+test('derives Add to chat leading break from text before the caret on CodeMirror', async ({
+  page,
+}, testInfo) => {
+  const baseURL = String(testInfo.project.use.baseURL);
+
+  await setupPrPanelScenario(page, baseURL, { width: 1440, height: 900 });
+  const cmContent = page.locator(
+    '[data-web-shell-composer-editor] .cm-content',
+  );
+  const readCodeMirrorText = () =>
+    page
+      .locator('[data-web-shell-composer-editor] .cm-line')
+      .evaluateAll((lines) =>
+        lines
+          .map((line) => (line.textContent ?? '').replace(/\u200b/g, ''))
+          .join('\n'),
+      );
+
+  // Draft is "line one\n" with caret parked at end of "line one" (before "\n").
+  await cmContent.click();
+  await page.keyboard.type('line one');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.press('ArrowLeft');
+  await expect.poll(readCodeMirrorText).toBe('line one\n');
+
+  await openPrFromChat(page);
+  const panel = page.getByTestId('pr-panel-view');
+  await expect(panel).toBeVisible();
+  await panel.getByTestId('pr-discussion-add-to-chat-ic-501').click();
+
+  await expect
+    .poll(readCodeMirrorText)
+    .toMatch(/^line one\nPR #21419 — @qwen-code-review-bot[\s\S]*\n\n\n$/);
+
+  // Move caret to offset 0 (start of non-empty draft): no stray leading newline.
+  await cmContent.click();
+  await page.keyboard.press('ControlOrMeta+Home');
+  await panel.getByTestId('pr-discussion-add-to-chat-ic-501').click();
+
+  await expect
+    .poll(readCodeMirrorText)
+    .toMatch(
+      /^PR #21419 — @qwen-code-review-bot[\s\S]*\n\nline one\nPR #21419 — @qwen-code-review-bot[\s\S]*\n\n\n$/,
+    );
+});
+
+test('derives Add to chat leading break from text before the caret on touch textarea', async ({
+  page,
+}, testInfo) => {
+  const baseURL = String(testInfo.project.use.baseURL);
+
+  await setupPrPanelScenario(
+    page,
+    baseURL,
+    { width: 390, height: 844 },
+    'composer=textarea',
+  );
+  const textarea = page.locator(
+    'textarea[data-web-shell-composer-editor]:visible',
+  );
+  await expect(textarea).toBeVisible();
+  await textarea.fill('line one\n');
+  await textarea.evaluate((el) => {
+    (el as HTMLTextAreaElement).setSelectionRange(8, 8);
+  });
+
+  await openPrFromChat(page);
+  const panel = page.getByTestId('pr-panel-view');
+  await expect(panel).toBeVisible();
+  await panel.getByTestId('pr-discussion-add-to-chat-ic-501').click();
+  await expect(panel).toBeHidden();
+
+  await expect
+    .poll(() => textarea.inputValue())
+    .toMatch(/^line one\nPR #21419 — @qwen-code-review-bot[\s\S]*\n\n\n$/);
+
+  // Move caret to offset 0 (start of non-empty draft): no stray leading newline.
+  await textarea.evaluate((el) => {
+    (el as HTMLTextAreaElement).setSelectionRange(0, 0);
+  });
+  await openPrFromChat(page);
+  await expect(panel).toBeVisible();
+  await panel.getByTestId('pr-discussion-add-to-chat-ic-501').click();
+  await expect(panel).toBeHidden();
+
+  await expect
+    .poll(() => textarea.inputValue())
+    .toMatch(
+      /^PR #21419 — @qwen-code-review-bot[\s\S]*\n\nline one\nPR #21419 — @qwen-code-review-bot[\s\S]*\n\n\n$/,
+    );
 });
