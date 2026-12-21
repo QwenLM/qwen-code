@@ -21,7 +21,7 @@ import {
 } from '@qwen-code/settings/config/serve-cleanup-defaults.js';
 import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
-import { pruneManagedNpmUpdateVersions } from '../utils/managed-npm-update.js';
+import { getServeHost } from '@qwen-code/serve/host.js';
 import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import { readRuntimeWorktreeRootForRoute } from './server/worktree-root.js';
@@ -357,15 +357,23 @@ export function createDaemonCleanupController(
           }
 
           case 'updates': {
-            const res = await pruneManagedNpmUpdateVersions({
-              keepVersions: settings.keepUpdateVersions,
-              dryRun,
-              now: nowFn,
-              // The pruner's own debug logger is silent without an active
-              // session, so a condition that holds this category incomplete
-              // would otherwise never reach the operator.
-              onWarning: (message) => options.daemonLog?.warn(message),
-            });
+            // A host without self-update manages no npm versions: nothing to
+            // prune.
+            const res =
+              (await getServeHost().selfUpdate?.pruneManagedNpmVersions({
+                keepVersions: settings.keepUpdateVersions,
+                dryRun,
+                now: nowFn,
+                // The pruner's own debug logger is silent without an active
+                // session, so a condition that holds this category incomplete
+                // would otherwise never reach the operator.
+                onWarning: (message) => options.daemonLog?.warn(message),
+              })) ?? {
+                removed: 0,
+                orphanedStagingRemoved: 0,
+                reclaimedBytes: 0,
+                errors: 0,
+              };
             reports.push(
               res.incomplete
                 ? {
