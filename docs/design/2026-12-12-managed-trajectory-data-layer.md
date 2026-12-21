@@ -178,17 +178,24 @@ sequence the live stream resumes after.
   candidates over the inline resource limit are reassembled from their ordered
   part resources first. Metadata is read best-effort before settlement and a
   valid payload rides the same store transaction that settles the operation
-  and releases the next-turn barrier. The message projection materializes it
-  as a turn-less `context_compaction` item; the adapter emits an
-  `agent_message_chunk` frame with the recorded `_meta.contextCompression` and
-  a readable compression sentence. The shared trajectory analysis renders the
-  Context `↓` point and the row keeps its recorded identity; malformed
+  and releases the next-turn barrier; that transaction locks the Session row
+  before updating the operation, keeping the Session → operation order shared
+  with extension-configuration idle checks. The message projection
+  materializes it as a turn-less `context_compaction` item; the adapter emits
+  an `agent_message_chunk` frame with the recorded `_meta.contextCompression`
+  and a readable compression sentence. The shared trajectory analysis renders
+  the Context `↓` point and the row keeps its recorded identity; malformed
   metadata without non-negative integer counts produces no marker rather than a
   fabricated one. Like a standalone shell row, a compaction row does not
   inherit the previous model request's collapse group. Live compaction events
-  keep their sequence and the view waits with a bounded, cancellable retry
-  until latest-page projection coverage reaches that sequence before
-  refreshing, so a projection lag is not missed when no later SSE arrives.
+  keep their sequence; the view coalesces overlapping waits onto the highest
+  pending sequence and polls with a bounded (15 attempts, 200 ms apart),
+  cancellable retry that stops immediately when a probe read fails and
+  refreshes once, until latest-page projection coverage reaches that sequence,
+  so a projection lag is not missed when no later SSE arrives. A projection
+  slower than that ~3 s window still gets the one refresh but is not polled
+  again for that sequence; the row appears on the next live event or manual
+  refresh, so no timer runs indefinitely.
 - **Standalone shell rows stay outside model requests.** A completed
   `user_shell` row runs while the Session is idle, so it carries no request
   index and does not inherit the previous model round's collapse group; a

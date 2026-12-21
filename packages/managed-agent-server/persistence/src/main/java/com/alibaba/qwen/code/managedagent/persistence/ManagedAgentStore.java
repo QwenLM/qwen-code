@@ -437,8 +437,13 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Transactional
     public boolean settleContextCompression(OperationRecord operation, String owner, String outcome,
             Long revision, String failureCode, Map<String, Object> contextCompression) {
+        boolean recordsCompaction = contextCompression != null && "compressed".equals(outcome) && revision != null;
+        if (recordsCompaction) {
+            // Keep the Session -> operation lock order shared by lifecycle admission.
+            storeRows().requireSessionForUpdate(operation.tenantId(), operation.sessionId());
+        }
         boolean settled = executionOperations.settleContextCompression(operation, owner, outcome, revision, failureCode);
-        if (settled && contextCompression != null && "compressed".equals(outcome) && revision != null) {
+        if (settled && recordsCompaction) {
             recordContextCompacted(operation.tenantId(), operation.sessionId(), revision, contextCompression);
         }
         return settled;

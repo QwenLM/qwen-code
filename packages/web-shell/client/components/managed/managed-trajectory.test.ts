@@ -377,6 +377,16 @@ describe('createManagedTrajectoryTranscriptClient', () => {
     const page = await client.getSessionTranscriptPage(SESSION_ID, {
       limit: 100,
     });
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(update['_meta']).toEqual({
+      'qwen.session.recordId': 'context_compaction_1',
+      qwenTranscript: {
+        segmentId: 'context_compaction_1',
+        sourceRecordIds: ['context_compaction_1'],
+      },
+      contextCompression: compression,
+    });
     const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
     expect(trajectory.rows).toHaveLength(1);
     const row = trajectory.rows[0];

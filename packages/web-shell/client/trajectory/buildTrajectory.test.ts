@@ -683,6 +683,35 @@ describe('buildTrajectory', () => {
       expect(turns[0]?.rowKeys).toEqual(rows.map((row) => row.key));
     });
 
+    it('lets the first real prompt adopt a leading compaction turn', () => {
+      const compaction = textBlock('assistant', {
+        id: 'compaction-leading',
+        meta: {
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: 200,
+            newTokenCount: 80,
+            originalTokenCountIsEstimated: false,
+            newTokenCountIsEstimated: true,
+          },
+        },
+      });
+      const prompt = textBlock('user', { id: 'u1' });
+      const { turns, rows } = buildTrajectory([
+        block(compaction),
+        block(prompt),
+      ]);
+
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({ index: 1, partial: false });
+      expect(turns[0]?.userRowKey).toBe(
+        rows.find((row) => row.kind === 'user')?.key,
+      );
+      expect(rows.map((row) => row.kind)).toEqual(['message', 'user']);
+      expect(rows.every((row) => row.turnIndex === turns[0]?.index)).toBe(true);
+      expect(turns[0]?.rowKeys).toEqual(rows.map((row) => row.key));
+    });
+
     it('does not mark a shell-only turn as partial', () => {
       const { turns, rows } = buildTrajectory([
         block(userShellBlock({ id: 'shell-only', segmentId: 'cmd-only' })),

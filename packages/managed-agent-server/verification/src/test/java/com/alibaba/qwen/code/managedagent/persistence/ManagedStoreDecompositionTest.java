@@ -124,7 +124,8 @@ class ManagedStoreDecompositionTest {
                 beginChildClose/8::REQUIRED:DEFAULT:false beginContextCompression/8::REQUIRED:DEFAULT:false contextCompressionState/2:-
                 contextCompressionStates/2:- contextCompressionRequest/3:- findContextCompressions/1:-
                 claimContextCompression/5::REQUIRED:DEFAULT:false requireContextCompressionCommit/3:- markContextCompressionSubmitted/2::REQUIRED:DEFAULT:false
-                settleContextCompression/5::REQUIRED:DEFAULT:false retryContextCompressionPreparation/3::REQUIRED:DEFAULT:false awaitContextCompression/5::REQUIRED:DEFAULT:false
+                settleContextCompression/5::REQUIRED:DEFAULT:false settleContextCompression/6::REQUIRED:DEFAULT:false
+                recordContextCompacted/4::REQUIRED:DEFAULT:false retryContextCompressionPreparation/3::REQUIRED:DEFAULT:false awaitContextCompression/5::REQUIRED:DEFAULT:false
                 completeCwdChangeOperation/5::REQUIRED:DEFAULT:false failCwdChangeOperation/6::REQUIRED:DEFAULT:false beginTaskCancelOperation/6::REQUIRED:DEFAULT:false
                 findDeliverableTaskCancels/1:- findParkedOperations/1:- settleParkedOperation/3::REQUIRED:DEFAULT:false
                 turnInputAcceptance/3:-
@@ -156,7 +157,7 @@ class ManagedStoreDecompositionTest {
                 failTurn/6::REQUIRED:DEFAULT:false failWorktreeInitialTurns/3::REQUIRED:DEFAULT:false failRecoveryBlockedTurn/5::REQUIRED:DEFAULT:false
                 appendPublicEventIfAbsent/7::REQUIRED:DEFAULT:false appendPublicEventsIfAbsent/3::REQUIRED:DEFAULT:false appendLiveSessionEventIfAbsent/5::REQUIRED:DEFAULT:false findLastVisibleStatusBeforeDelete/2:-
                 mergeTurnPhaseTimings/4:-
-                turnPhaseTimings/0:- findTurnPhaseDiagnostics/3:- listTurnPhaseDiagnostics/2:-
+                turnPhaseTimings/0:- storeRows/0:- findTurnPhaseDiagnostics/3:- listTurnPhaseDiagnostics/2:-
                 findTurnPhaseDiagnosticsByPromptIds/3:-
                 requireSession/2:- readBinding/1:- insertSessionCommand/9::REQUIRED:DEFAULT:false
                 actionParkingMetrics/0:-
@@ -240,7 +241,7 @@ class ManagedStoreDecompositionTest {
                 "requireContextCompressionCommit/3:-", "findDeliverableTaskCancels/1:-",
                 "findParkedOperations/1:-", "turnInputAcceptance/3:-",
                 "findOperation/3:-", "findDeliverableOperations/1:-",
-                "turnPhaseTimings/0:-", "renewTurn/5:-", "releaseTurnLease/4:-",
+                "turnPhaseTimings/0:-", "storeRows/0:-", "renewTurn/5:-", "releaseTurnLease/4:-",
                 "markSubmissionAttempted/4:-", "findTurnPhaseDiagnostics/3:-",
                 "listTurnPhaseDiagnostics/2:-", "findTurnPhaseDiagnosticsByPromptIds/3:-"));
     }

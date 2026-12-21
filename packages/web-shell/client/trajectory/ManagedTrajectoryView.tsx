@@ -218,30 +218,56 @@ export function ManagedTrajectoryView({
           events: bootstrap.page.events,
           incomplete: false,
         });
-        const refreshWhenProjected = async (sequence: number) => {
-          for (
-            let attempt = 0;
-            attempt < PROJECTION_RETRY_ATTEMPTS;
-            attempt++
+        let pendingProjectionSequence: number | undefined;
+        let projectionWaitActive = false;
+        const refreshWhenProjected = (sequence: number) => {
+          if (
+            pendingProjectionSequence === undefined ||
+            sequence > pendingProjectionSequence
           ) {
-            if (disposed || controller.signal.aborted) return;
-            let covered = -1;
+            pendingProjectionSequence = sequence;
+          }
+          if (projectionWaitActive) return;
+          projectionWaitActive = true;
+          void (async () => {
+            let attemptedSequence = -1;
+            let attempts = 0;
             try {
-              const transcript = await provider.getTranscript(sessionId, {
-                clientId,
-                signal: controller.signal,
-                limit: 1,
-              });
-              covered = transcript.lastEventId;
-            } catch {
-              covered = -1;
+              while (
+                pendingProjectionSequence !== undefined &&
+                !disposed &&
+                !controller.signal.aborted
+              ) {
+                if (pendingProjectionSequence !== attemptedSequence) {
+                  attemptedSequence = pendingProjectionSequence;
+                  attempts = 0;
+                }
+                if (attempts >= PROJECTION_RETRY_ATTEMPTS) break;
+                attempts += 1;
+                let covered = -1;
+                try {
+                  const transcript = await provider.getTranscript(sessionId, {
+                    clientId,
+                    signal: controller.signal,
+                    limit: 1,
+                  });
+                  covered = transcript.lastEventId;
+                } catch {
+                  break;
+                }
+                if (covered >= pendingProjectionSequence) break;
+                if (attempts < PROJECTION_RETRY_ATTEMPTS) {
+                  await waitForProjectionRetry(controller.signal);
+                }
+              }
+            } finally {
+              pendingProjectionSequence = undefined;
+              projectionWaitActive = false;
+              if (!disposed && !controller.signal.aborted) {
+                setRefreshRevision((revision) => revision + 1);
+              }
             }
-            if (covered >= sequence) break;
-            await waitForProjectionRetry(controller.signal);
-          }
-          if (!disposed && !controller.signal.aborted) {
-            setRefreshRevision((revision) => revision + 1);
-          }
+          })();
         };
         let resync = false;
         const feed = createManagedTrajectoryLiveFeed(provider, sessionId, {
@@ -265,7 +291,7 @@ export function ManagedTrajectoryView({
               store.ingest(owner, { v: 1, type: 'replay_complete', data: {} });
             }
             if (info?.eventId !== undefined) {
-              void refreshWhenProjected(info.eventId);
+              refreshWhenProjected(info.eventId);
             } else {
               setRefreshRevision((revision) => revision + 1);
             }
