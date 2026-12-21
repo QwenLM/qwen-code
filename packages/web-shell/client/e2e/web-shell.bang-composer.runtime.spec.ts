@@ -299,6 +299,59 @@ test('real qwen serve keeps the mobile shell chip at 44px and styles the expande
     await runtime.close();
   }
 });
+test('real qwen serve keeps the separator when pasting a script before existing text', async ({
+  browser,
+}) => {
+  const runtime = await startRuntime(true);
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+    });
+    const page = await context.newPage();
+    const shellRequests: string[] = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (
+        url.origin === runtime.daemon.base &&
+        url.pathname.endsWith('/shell')
+      ) {
+        shellRequests.push(request.postData() ?? '');
+      }
+    });
+    try {
+      await runtime.openSession(page);
+      await page.getByTestId('composer-add-menu-trigger').click();
+      await page.getByTestId('composer-add-menu-shell').click();
+      const editor = page.locator(
+        '[data-web-shell-composer-editor] .cm-content',
+      );
+      await editor.click();
+      await editor.fill('echo third');
+      await page.keyboard.press('Control+Home');
+      await editor.evaluate((element, text) => {
+        const event = new Event('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clipboardData', {
+          value: { getData: () => text },
+        });
+        element.dispatchEvent(event);
+      }, '!echo first\necho second\n');
+      await expect(
+        page.locator('[data-web-shell-shell-mode-chip]'),
+      ).toBeVisible();
+      await page
+        .getByRole('button', { name: 'Send message', exact: true })
+        .click();
+      await expect.poll(() => shellRequests.length).toBeGreaterThan(0);
+      expect(JSON.parse(shellRequests.at(-1) ?? '{}')).toMatchObject({
+        command: 'echo first\necho second\necho third',
+      });
+    } finally {
+      await context.close();
+    }
+  } finally {
+    await runtime.close();
+  }
+});
 test('real qwen serve without the capability keeps bang text on the ordinary prompt path', async ({
   browser,
 }) => {
