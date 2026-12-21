@@ -265,6 +265,9 @@ export const MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS = Object.freeze([
   'github',
   'wecom',
   'feishu',
+  'qq',
+  'aone',
+  'msteams',
 ] as const);
 
 /**
