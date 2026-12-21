@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { it, expect, vi, afterEach } from 'vitest';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import {
@@ -11,6 +17,7 @@ import {
   recordChannelSample,
   subscribeChannelAliases,
   subscribeChannels,
+  writeChannelAlias,
 } from './model-channel';
 const key = 'a'.repeat(64);
 const sample = (id: number) => ({
@@ -291,4 +298,22 @@ it('caps both dimensions and rejects raw channel metadata', () => {
     undefined,
     undefined,
   ]);
+});
+it('caps stored channel aliases and evicts the oldest entries', () => {
+  localStorage.clear();
+  try {
+    for (let i = 0; i < 128; i += 1) {
+      writeChannelAlias(i.toString(16).padStart(64, '0'), `alias-${i}`);
+    }
+    writeChannelAlias('f'.repeat(64), 'newest');
+    expect(localStorage.length).toBe(128);
+    expect(
+      localStorage.getItem(`qwen.modelAlias.v1.${'0'.repeat(64)}`),
+    ).toBeNull();
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${'f'.repeat(64)}`)).toBe(
+      'newest',
+    );
+  } finally {
+    localStorage.clear();
+  }
 });

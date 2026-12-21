@@ -6665,7 +6665,6 @@ export class LlmChat {
       this.toolBudgetUsageAnchor = undefined;
       params.config?.abortSignal?.throwIfAborted();
       active.refreshIfNeeded(++dispatchedAttempts, refreshRetryRoute);
-      channelTracker.sync(active);
       const groups = new Map<ToolOutputProvenance, Part[]>();
       for (const content of requestContents)
         for (const part of content.parts ?? []) {

@@ -410,23 +410,24 @@ describe('LlmChat channel samples', () => {
     expect(onChannelSample).not.toHaveBeenCalled();
   });
   it('pins channel identity to the request snapshot when the live catalog differs', async () => {
-    let runtimeReads = 0;
-    const route = { authType: AuthType.USE_OPENAI, id: 'test-model' };
+    let baseUrlReads = 0;
+    const route = {
+      authType: AuthType.USE_OPENAI,
+      id: 'test-model',
+      get baseUrl() {
+        baseUrlReads += 1;
+        return baseUrlReads === 1 ? 'a' : 'b';
+      },
+    };
     const { chat, generateContentStream } = createHarness(
       { baseUrl: 'a' },
-      {
-        // Snapshot reads runtime first; live tracker reads catalog first.
-        getActiveRuntimeModelSnapshot: () => (runtimeReads++, undefined),
-        getAllConfiguredModels: () => [
-          { ...route, baseUrl: runtimeReads ? 'a' : 'b' },
-        ],
-      },
+      { getAllConfiguredModels: () => [route] },
     );
+    const onChannelSample = vi.fn<(sample: ChannelSample) => void>();
     generateContentStream.mockImplementationOnce(async () => {
       endObservation('snapshot-attempt', 'success');
       return textStream('Snapshot response');
     });
-    const onChannelSample = vi.fn<(sample: ChannelSample) => void>();
     const stream = await sendWithSamples(
       chat,
       'prompt-snapshot',

@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { expect, it, vi } from 'vitest';
 import {
   createModelChannelAttempt,
@@ -408,11 +414,7 @@ it('pins request-attribution fallback precedence and runtime fallback defaults',
       exactRoutes,
       key('https://a.example/v1', 'KEY_B'),
     ],
-    [
-      request('https://a.example/v1', 'KEY_MISSING'),
-      exactRoutes,
-      key('https://a.example/v1', 'KEY_A'),
-    ],
+    [request('https://a.example/v1', 'KEY_MISSING'), exactRoutes, undefined],
     [
       request('https://b.example/v1', 'KEY_C'),
       fallbackRoutes,

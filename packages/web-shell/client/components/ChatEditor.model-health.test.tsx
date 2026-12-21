@@ -502,7 +502,7 @@ describe('ChatEditor model route health UI', () => {
     }
   });
 
-  it('hides channel alias and health metadata without the channels setting', () => {
+  it('hides channel alias metadata but keeps route health without the channels setting', () => {
     const host = document.createElement('div');
     container = host;
     root = createRoot(host);
@@ -517,12 +517,25 @@ describe('ChatEditor model route health UI', () => {
             onSelect={vi.fn()}
             overlayRoot={null}
             language="en"
+            health={{
+              routeKey: 'openai/m',
+              authType: 'openai',
+              modelId: 'm',
+              source: 'provider',
+              status: 'healthy',
+              outputTokensPerSec: 7.5,
+              activeSessions: 0,
+              updatedAt: Date.now(),
+            }}
           />
         </I18nProvider>,
       ),
     );
     expect(host.querySelector('[data-model-channel-key]')).toBeNull();
     expect(host.querySelector('[data-channel-alias]')).toBeNull();
-    expect(host.textContent).toBe('Model');
+    expect(
+      host.querySelectorAll('[data-web-shell-model-health-meta]'),
+    ).toHaveLength(1);
+    expect(host.textContent).toContain('tok/s');
   });
 });

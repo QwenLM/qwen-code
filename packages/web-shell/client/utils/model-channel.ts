@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 type Sample = {
   executionId: string;
   at: number;
@@ -9,10 +15,30 @@ const samples = new Map<string, Sample[]>();
 const seenIds = new Map<string, Set<string>>();
 const windowMs = 30 * 60_000;
 const maxSeenIdsPerKey = 100;
+const maxAliases = 128;
 const listeners = new Set<() => void>();
 const aliasListeners = new Set<() => void>();
 const aliasPrefix = 'qwen.modelAlias.v1.';
 let aliasStorageBound = false;
+
+function pruneAliases(keep: string) {
+  const keys: string[] = [];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (
+      key !== null &&
+      key !== keep &&
+      key.startsWith(aliasPrefix) &&
+      /^[a-f0-9]{64}$/.test(key.slice(aliasPrefix.length))
+    ) {
+      keys.push(key);
+    }
+  }
+  const excess = keys.length - (maxAliases - 1);
+  for (const key of keys.slice(0, Math.max(0, excess))) {
+    localStorage.removeItem(key);
+  }
+}
 
 function notifyAliases() {
   for (const listener of aliasListeners) listener();
@@ -92,8 +118,11 @@ export function writeChannelAlias(
   const valid = validChannelKey(key);
   if (!valid) return false;
   try {
-    if (value) localStorage.setItem(`${aliasPrefix}${valid}`, value);
-    else localStorage.removeItem(`${aliasPrefix}${valid}`);
+    const storageKey = `${aliasPrefix}${valid}`;
+    if (value) {
+      localStorage.setItem(storageKey, value);
+      pruneAliases(storageKey);
+    } else localStorage.removeItem(storageKey);
   } catch {
     return false;
   }

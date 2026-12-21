@@ -1030,12 +1030,18 @@ describe('ChatEditor model hover card and mobile slider', () => {
     localStorage.clear();
     const channelKey = 'a'.repeat(64);
     localStorage.setItem(`qwen.modelAlias.v1.${channelKey}`, 'Blue');
+    const effortKey = `qwen:composer-effort:${JSON.stringify([scope.daemonBaseUrl, scope.workspaceId, scope.workspaceCwd])}`;
+    localStorage.setItem(
+      effortKey,
+      JSON.stringify([{ id: 'model-b', effort: 'none' }]),
+    );
     const container = renderChatEditor(
       {
         visibleToolbarActions: ['model'],
         currentModel: 'model-a',
         availableModels: [
           { id: 'model-a', label: 'Studio', channelKey },
+          { id: 'model-b', label: 'Peer', channelKey },
           ...Array.from({ length: 8 }, (_, i) => ({
             id: `m${i}`,
             label: `M${i}`,
@@ -1048,6 +1054,13 @@ describe('ChatEditor model hover card and mobile slider', () => {
     open(container);
     const target = row('model-a');
     expect(target.textContent).toBe('Studio');
+    const recent = document.querySelector<HTMLElement>(
+      '[data-web-shell-recent-model="model-b"]',
+    );
+    expect(recent?.textContent).toBe('Peer');
+    expect(recent?.textContent).not.toContain('#aaaaaaaa');
+    expect(recent?.textContent).not.toContain('Blue');
+    expect(recent?.textContent).not.toContain('samples');
     expect(document.querySelector('[data-channel-alias]')).toBeNull();
     expect(document.querySelector('[data-model-channel-key]')).toBeNull();
     expect(target.textContent).not.toContain('#aaaaaaaa');

@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -99,6 +105,11 @@ async function openStudioPicker(
   const beta = page.locator('[data-model-id="model-b"]');
   await expect(alpha).toBeVisible();
   await expect(beta).toBeVisible();
+  expect(scenario.currentModel).toBe('model-a');
+  expect(daemon.promptRequests()).toHaveLength(0);
+  expect(
+    daemon.modelRequests().filter((request) => request.method !== 'GET'),
+  ).toHaveLength(0);
   return { alpha, beta };
 }
 
@@ -109,11 +120,17 @@ test('selects the next same-name channel on the first click while saving a fresh
   const { alpha, beta } = await openStudioPicker(page, testInfo, scenario);
   await expect(alpha).toContainText('Studio #aaaaaaaa');
   await expect(beta).toContainText('Studio #bbbbbbbb');
-  await expect(alpha).toHaveAccessibleName(/Studio #aaaaaaaa/);
-  await expect(beta).toHaveAccessibleName(/Studio #bbbbbbbb/);
+  await expect(alpha).toHaveAccessibleName(
+    'Studio #aaaaaaaa Not enough samples (0)',
+  );
+  await expect(beta).toHaveAccessibleName(
+    'Studio #bbbbbbbb Not enough samples (0)',
+  );
   await expect(
     page.locator('[data-model-favorite]:visible').first(),
-  ).toHaveAccessibleName(/Studio #aaaaaaaa/);
+  ).toHaveAccessibleName(
+    /^(?:Add to favorites|Remove from favorites): Studio #aaaaaaaa$/,
+  );
   await alpha.locator('xpath=../../button[@data-channel-alias]').click();
   const input = page.locator('[data-channel-input]');
   await expect(input).toBeVisible();
@@ -131,7 +148,9 @@ test('selects the next same-name channel on the first click while saving a fresh
     .toBe('Blue2');
   await page.locator('[data-web-shell-model-button]').click();
   await expect(alpha).toContainText('Blue2');
-  await expect(alpha).toHaveAccessibleName(/Studio #aaaaaaaa Blue2/);
+  await expect(alpha).toHaveAccessibleName(
+    'Studio #aaaaaaaa Blue2 Not enough samples (0)',
+  );
   await alpha.locator('xpath=../../button[@data-channel-alias]').click();
   const editInput = page.locator('[data-channel-input]');
   await expect(editInput).toBeVisible();
@@ -141,7 +160,9 @@ test('selects the next same-name channel on the first click while saving a fresh
     .click({ position: { x: 4, y: 4 } });
   await expect(page.locator('[data-channel-input]')).toHaveCount(0);
   await expect(alpha).toContainText('Saved');
-  await expect(alpha).toHaveAccessibleName(/Studio #aaaaaaaa Saved/);
+  await expect(alpha).toHaveAccessibleName(
+    'Studio #aaaaaaaa Saved Not enough samples (0)',
+  );
 });
 
 test('hides channel fingerprints and alias editing by default @smoke', async ({

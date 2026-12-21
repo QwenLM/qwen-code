@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { createHash } from 'node:crypto';
 import {
   type ModelInvocationObservation,
@@ -95,7 +101,7 @@ export function modelChannelKeyForRequest(
       (route.baseUrl ?? undefined) === requestBaseUrl &&
       (route.envKey ?? undefined) === requestEnvKey,
   );
-  const sameEndpoint = candidates.find(
+  const sameEndpoint = candidates.filter(
     (route) => (route.baseUrl ?? undefined) === requestBaseUrl,
   );
   const sameEnv = candidates.filter(
@@ -103,7 +109,7 @@ export function modelChannelKeyForRequest(
   );
   const route =
     exact ??
-    sameEndpoint ??
+    (sameEndpoint.length === 1 ? sameEndpoint[0] : undefined) ??
     (sameEnv.length === 1 ? sameEnv[0] : undefined) ??
     (candidates.length === 1 ? candidates[0] : undefined);
   return route

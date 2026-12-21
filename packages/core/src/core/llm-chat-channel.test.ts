@@ -1,5 +1,10 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { expect, it, vi } from 'vitest';
-import type { GenerateContentResponse } from '@google/genai';
 import type { Config } from '../config/config.js';
 import type { ContentGeneratorConfig } from './contentGenerator.js';
 import {
@@ -343,88 +348,7 @@ it('builds channel snapshots only when a sample callback is present', () => {
     request: { authType: 'openai' },
   });
 });
-it('syncs the tracker when the route changes and fails attempts on stream errors', async () => {
-  const emit = vi.fn();
-  const config = configWith(() => null);
-  const builder = createChannelSnapshotBuilder(config, emit)!;
-  const overrides = { channelSnapshot: builder(actualConfig) };
-  const tracker = createChatChannelTracker({
-    config,
-    route: { model: 'shared', config: actualConfig, overrides },
-    onChannelSample: emit,
-  });
-  const first = tracker.current;
-  expect(first).toBeDefined();
-  tracker.sync({ model: 'shared', config: actualConfig, overrides });
-  expect(tracker.current).toBe(first);
-  observeAttempt(first!, 'old-route', 'error');
-  tracker.sync({
-    model: 'shared',
-    config: actualConfig,
-    overrides: { channelSnapshot: builder(actualConfig) },
-  });
-  expect(tracker.current).not.toBe(first);
-  expect(emit).toHaveBeenCalledWith(
-    expect.objectContaining({ executionId: 'old-route', success: false }),
-  );
-  emit.mockClear();
-  const second = tracker.current!;
-  observeAttempt(second, 'new-route', 'success');
-  await expect(
-    tracker.awaitProviderStream(Promise.reject(new Error('refused'))),
-  ).rejects.toThrow('refused');
-  expect(emit).toHaveBeenCalledWith(
-    expect.objectContaining({ executionId: 'new-route', success: false }),
-  );
-});
-it('rotates the tracker when only the route config changes', () => {
-  const emit = vi.fn();
-  const config = {
-    getAllConfiguredModels: () =>
-      ['a', 'b'].map((n) => ({
-        authType: 'openai',
-        id: 'shared',
-        baseUrl: `https://${n}.example/v1`,
-        envKey: 'KEY',
-      })),
-    getCurrentModelRegistryBaseUrl: () => undefined,
-    getActiveRuntimeModelSnapshot: () => undefined,
-  } as unknown as Config;
-  const route = (n: string) =>
-    ({
-      authType: 'openai',
-      baseUrl: `https://${n}.example/v1`,
-      apiKeyEnvKey: 'KEY',
-    }) as unknown as ContentGeneratorConfig;
-  const routeA = route('a');
-  const routeB = route('b');
-  const tracker = createChatChannelTracker({
-    config,
-    route: { model: 'shared', config: routeA },
-    onChannelSample: emit,
-  });
-  const first = tracker.current;
-  expect(first).toBeDefined();
-  tracker.sync({ model: 'shared', config: routeA });
-  expect(tracker.current).toBe(first);
-  tracker.sync({ model: 'shared', config: routeB });
-  expect(tracker.current).not.toBe(first);
-  observeAttempt(tracker.current!, 'config-route', 'success');
-  tracker.current!.confirm();
-  expect(emit).toHaveBeenCalledWith(
-    expect.objectContaining({
-      channelKey: modelChannelKey(
-        'openai',
-        'shared',
-        'https://b.example/v1',
-        'KEY',
-      ),
-      executionId: 'config-route',
-      success: true,
-    }),
-  );
-});
-it('fails only the attempt that owned a pending stream when the route rotates', async () => {
+it('fails the tracked attempt on stream errors', async () => {
   const emit = vi.fn();
   const config = configWith(() => null);
   const builder = createChannelSnapshotBuilder(config, emit)!;
@@ -437,29 +361,11 @@ it('fails only the attempt that owned a pending stream when the route rotates', 
     },
     onChannelSample: emit,
   });
-  const first = tracker.current!;
-  let rejectPending!: (error: Error) => void;
-  const pending = new Promise<AsyncGenerator<GenerateContentResponse>>(
-    (_, reject) => (rejectPending = reject),
-  );
-  const awaiting = tracker.awaitProviderStream(pending);
-  tracker.sync({
-    model: 'shared',
-    config: actualConfig,
-    overrides: { channelSnapshot: builder(actualConfig) },
-  });
-  const next = tracker.current!;
-  expect(next).not.toBe(first);
-  observeAttempt(next, 'rotated-success', 'success', 17);
-  rejectPending(new Error('old stream failed'));
-  await expect(awaiting).rejects.toThrow('old stream failed');
-  next.confirm();
+  observeAttempt(tracker.current!, 'new-route', 'success');
+  await expect(
+    tracker.awaitProviderStream(Promise.reject(new Error('refused'))),
+  ).rejects.toThrow('refused');
   expect(emit).toHaveBeenCalledWith(
-    expect.objectContaining({
-      channelKey: selectedKey,
-      executionId: 'rotated-success',
-      success: true,
-      ttftMs: 17,
-    }),
+    expect.objectContaining({ executionId: 'new-route', success: false }),
   );
 });

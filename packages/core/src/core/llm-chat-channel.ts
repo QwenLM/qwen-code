@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type { GenerateContentResponse } from '@google/genai';
 import type { Config } from '../config/config.js';
 import {
@@ -108,7 +114,6 @@ export interface ChatChannelRouteState {
 
 export interface ChatChannelTracker {
   readonly current: ChannelAttempt | undefined;
-  sync(route: ChatChannelRouteState): void;
   awaitProviderStream(
     pending: Promise<AsyncGenerator<GenerateContentResponse>>,
     signal?: AbortSignal,
@@ -142,34 +147,16 @@ export function createChatChannelTracker(options: {
       route.overrides?.channelSnapshot,
       options.abortSignal,
     );
-  let model = options.route.model;
-  let config = options.route.config;
-  let overrides = options.route.overrides;
-  let attempt = create(options.route);
+  const attempt = create(options.route);
   return {
     get current() {
       return attempt;
     },
-    sync(route) {
-      if (
-        route.model === model &&
-        route.config === config &&
-        route.overrides === overrides
-      ) {
-        return;
-      }
-      attempt?.fail();
-      model = route.model;
-      config = route.config;
-      overrides = route.overrides;
-      attempt = create(route);
-    },
     async awaitProviderStream(pending, signal) {
-      const tracked = attempt;
       try {
         return await abortableProviderStream(pending, signal);
       } catch (error) {
-        tracked?.fail();
+        attempt?.fail();
         throw error;
       }
     },
