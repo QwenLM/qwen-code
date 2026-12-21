@@ -10,7 +10,15 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { PassThrough } from 'node:stream';
-import { execFile, execFileSync } from 'node:child_process';
+import {
+  exec,
+  execFile,
+  execFileSync,
+  execSync,
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import { promisify } from 'node:util';
 import archiver from 'archiver';
 import * as tar from 'tar';
 import {
@@ -64,21 +72,40 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-// Records every launched command, whichever entry point launches it; each call
-// still delegates to the real function.
+// Records the command line of every process launch, whichever entry point
+// launches it, promisified exec and execFile included; each call still
+// delegates to the real function.
 const spawnedCommands = vi.hoisted(() => [] as string[]);
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  const note = (args: readonly unknown[]) => {
+    const argv = Array.isArray(args[1]) ? args[1] : [];
+    spawnedCommands.push([args[0], ...argv].map(String).join(' '));
+  };
   const record = <F extends (...args: never[]) => unknown>(launch: F): F => {
     const recorded = (...args: Parameters<F>) => {
-      spawnedCommands.push(String(args[0]));
+      note(args);
       return launch(...args);
     };
-    // Keeps util.promisify.custom, which exec and execFile define.
-    return Object.defineProperties(
-      recorded,
-      Object.getOwnPropertyDescriptors(launch),
-    ) as unknown as F;
+    const descriptors: Record<PropertyKey, PropertyDescriptor> =
+      Object.getOwnPropertyDescriptors(launch);
+    // exec and execFile define util.promisify.custom over the unwrapped
+    // function, so a copy of it would launch without being recorded.
+    const custom = descriptors[promisify.custom]?.value as
+      | ((...args: unknown[]) => unknown)
+      | undefined;
+    delete descriptors[promisify.custom];
+    Object.defineProperties(recorded, descriptors);
+    if (custom) {
+      Object.defineProperty(recorded, promisify.custom, {
+        value: (...args: unknown[]) => {
+          note(args);
+          return custom(...args);
+        },
+      });
+    }
+    return recorded as unknown as F;
   };
   return {
     ...actual,
@@ -2163,16 +2190,42 @@ describe('standalone-update', () => {
     }
 
     function powerShellCommands() {
-      return spawnedCommands.filter((command) => /powershell/i.test(command));
+      // pwsh is the PowerShell 7 executable; `cmd /c powershell ...` wraps it.
+      return spawnedCommands.filter((command) =>
+        /\b(?:powershell|pwsh)\b/i.test(command),
+      );
     }
 
-    it('records commands launched through execFile', async () => {
+    it('records launches through every child_process entry point', async () => {
       // No such program exists, so nothing runs on any platform.
       const command = 'qwen-test-missing-powershell';
-      await new Promise<void>((resolve) => {
-        execFile(command, () => resolve());
-      });
-      expect(powerShellCommands()).toEqual([command]);
+      const settled = (launch: (done: () => void) => void) =>
+        new Promise<void>((resolve) => launch(resolve));
+      await settled((done) => spawn(command).on('error', () => done()));
+      spawnSync(command);
+      await settled((done) => exec(command, () => done()));
+      expect(() => execSync(command, { stdio: 'ignore' })).toThrow();
+      await settled((done) => execFile(command, () => done()));
+      expect(() => execFileSync(command, { stdio: 'ignore' })).toThrow();
+      await expect(promisify(exec)(command)).rejects.toThrow();
+      await expect(promisify(execFile)(command)).rejects.toThrow();
+      expect(powerShellCommands()).toEqual(Array(8).fill(command));
+    });
+
+    it('counts pwsh and cmd-wrapped PowerShell launches', async () => {
+      await expect(
+        promisify(execFile)('qwen-test-missing-pwsh'),
+      ).rejects.toThrow();
+      await expect(
+        promisify(execFile)('qwen-test-missing-cmd', [
+          '/c',
+          'powershell -Command Expand-Archive',
+        ]),
+      ).rejects.toThrow();
+      expect(powerShellCommands()).toEqual([
+        'qwen-test-missing-pwsh',
+        'qwen-test-missing-cmd /c powershell -Command Expand-Archive',
+      ]);
     });
 
     it('extracts the release zip without spawning PowerShell', async () => {
