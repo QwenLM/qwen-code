@@ -128,7 +128,8 @@ async function postTelegramJson(
           }
           const transport = parsedProxy.protocol === 'https:' ? https : http;
           req = transport.request({
-            hostname: parsedProxy.hostname,
+            // URL.hostname keeps IPv6 brackets, which getaddrinfo rejects.
+            hostname: parsedProxy.hostname.replace(/^\[|\]$/g, ''),
             port:
               parsedProxy.port ||
               (parsedProxy.protocol === 'https:' ? 443 : 80),

@@ -316,6 +316,7 @@ export class ManagedTelegramAdapter {
             typeof chatId !== 'string' ||
             !chatId ||
             !TELEGRAM_CHAT_ID_RE.test(chatId) ||
+            context?.botId !== this.botId ||
             !isManagedSenderAllowed(this.policy, context?.senderId ?? '')
           ) {
             return { ok: false };

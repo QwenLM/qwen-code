@@ -176,6 +176,7 @@ describe('ManagedTelegramAdapter', () => {
       destinationKey?: string;
       initialNow?: number;
       plane?: FakeControlPlane;
+      lockShouldFail?: boolean;
     } = {},
   ) {
     const plane = setupOpts.plane ?? new FakeControlPlane();
@@ -196,9 +197,14 @@ describe('ManagedTelegramAdapter', () => {
     let sendSeq = 100;
     let omitProviderMessageId = false;
     let lockReleases = 0;
+    let lockShouldFail = setupOpts.lockShouldFail ?? false;
+    let getMeCalls = 0;
 
     const deps: ManagedTelegramAdapterDeps = {
-      getMe: async () => me,
+      getMe: async () => {
+        getMeCalls += 1;
+        return me;
+      },
       getUpdates: async (offset) => {
         seenOffsets.push(offset);
         if (getUpdatesImpl) return await getUpdatesImpl(offset);
@@ -213,6 +219,9 @@ describe('ManagedTelegramAdapter', () => {
         return omitProviderMessageId ? {} : { messageId: String(sendSeq) };
       },
       lock: async (_dir, onCompromised) => {
+        if (lockShouldFail) {
+          throw new Error('lock held by another process');
+        }
         triggerCompromise = onCompromised;
         return async () => {
           lockReleases += 1;
@@ -258,6 +267,10 @@ describe('ManagedTelegramAdapter', () => {
         me = next;
       },
       lockReleases: () => lockReleases,
+      getMeCalls: () => getMeCalls,
+      setLockShouldFail: (fail: boolean) => {
+        lockShouldFail = fail;
+      },
       compromise: () => triggerCompromise!(),
       setSendFail: (err?: TelegramSendFailure) => {
         sendFail = err;
@@ -475,6 +488,11 @@ describe('ManagedTelegramAdapter', () => {
       replyContext: { chatId: '1001', senderId: '9999', botId: '987654' },
       segments: [{ ordinal: 0, segmentId: 's0', text: 'nope' }],
     });
+    plane.outbox.push({
+      deliveryId: 'd-wrong-bot',
+      replyContext: { chatId: '1001', senderId: '2002', botId: '111' },
+      segments: [{ ordinal: 0, segmentId: 's0', text: 'wrong bot' }],
+    });
     await adapter.tick();
     expect(sent.map((s) => s.text)).toEqual(['first', 'second']);
     expect(plane.receipts).toEqual([
@@ -498,6 +516,7 @@ describe('ManagedTelegramAdapter', () => {
       },
       { deliveryId: 'd-bad-chat', receipt: { outcome: 'rejected' } },
       { deliveryId: 'd-disallowed', receipt: { outcome: 'rejected' } },
+      { deliveryId: 'd-wrong-bot', receipt: { outcome: 'rejected' } },
     ]);
 
     // Falls back to prepared UUID when provider returns no messageId.
@@ -1033,6 +1052,90 @@ describe('ManagedTelegramAdapter', () => {
     expect(
       JSON.parse(readFileSync(adapter.stateFile, 'utf8')).lastUpdateId,
     ).toBe(32);
+    await adapter.disconnect();
+  });
+
+  it('rejects a start while another process holds the lock and retries cleanly once it clears', async () => {
+    const { adapter, plane, getMeCalls, setLockShouldFail } = setup(
+      {},
+      { lockShouldFail: true },
+    );
+    await expect(adapter.connect()).rejects.toThrow(/owned by another process/);
+    expect(getMeCalls()).toBe(0);
+    expect(plane.registrations).toEqual([]);
+
+    setLockShouldFail(false);
+    await adapter.connect();
+    expect(getMeCalls()).toBe(1);
+    expect(plane.registrations).toHaveLength(1);
+    await adapter.disconnect();
+  });
+
+  it('keeps the cursor, redacts tokens, and retries the same offset when getUpdates fails', async () => {
+    const { adapter, logs, seenOffsets, setUpdates, setGetUpdatesImpl } =
+      setup();
+    await adapter.connect();
+    setUpdates([makeUpdate(50)]);
+    await adapter.tick();
+    expect(seenOffsets).toEqual([undefined]);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).lastUpdateId,
+    ).toBe(50);
+
+    setGetUpdatesImpl(async () => {
+      throw new Error(`getUpdates exploded for ${TEST_TOKEN}`);
+    });
+    await adapter.tick();
+    expect(logs.some((l) => l.includes('[REDACTED]'))).toBe(true);
+    expect(logs.some((l) => l.includes(SECRET_PART))).toBe(false);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).lastUpdateId,
+    ).toBe(50);
+
+    setGetUpdatesImpl(undefined);
+    setUpdates([makeUpdate(50), makeUpdate(51)]);
+    await adapter.tick();
+    expect(seenOffsets).toEqual([undefined, 51, 51]);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).lastUpdateId,
+    ).toBe(51);
+    await adapter.disconnect();
+  });
+
+  it('clamps a future-dated update anchor to now when computing cursor expiry', async () => {
+    const { adapter, setUpdates, nowSec } = setup();
+    await adapter.connect();
+    setUpdates([makeUpdate(500, { date: nowSec() + 3600 })]);
+    await adapter.tick();
+    const state = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
+    expect(state.lastUpdateExpiresAt).toBe(
+      DEFAULT_NOW_MS + TELEGRAM_UPDATE_CURSOR_TTL_MS,
+    );
+    await adapter.disconnect();
+  });
+
+  it('skips top-level malformed updates beside a valid update without corrupting the cursor', async () => {
+    const { adapter, plane, logs, setUpdates } = setup();
+    await adapter.connect();
+
+    setUpdates([
+      makeUpdate(40),
+      null,
+      { update_id: '41' },
+      makeUpdate(42),
+    ] as unknown as TelegramUpdate[]);
+    await adapter.tick();
+
+    expect(plane.admitted.map((e) => e.platformEventId)).toEqual([
+      'telegram:1001:401',
+      'telegram:1001:421',
+    ]);
+    expect(
+      logs.filter((l) => l.includes('received a malformed update; skipped')),
+    ).toHaveLength(2);
+    const state = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
+    expect(state.lastUpdateId).toBe(42);
+    expect(Number.isSafeInteger(state.lastUpdateId)).toBe(true);
     await adapter.disconnect();
   });
 });

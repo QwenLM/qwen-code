@@ -46,6 +46,10 @@ const mocks = vi.hoisted(() => ({
   telegramConnect: vi.fn(async () => undefined),
   telegramDisconnect: vi.fn(async () => undefined),
   createManagedTelegramDeps: vi.fn(() => ({})),
+  telegramSettings: vi.fn(() => ({
+    token: '123456:secret_token',
+    pollInterval: 2000,
+  })),
   managedTelegramAdapterCtor: vi.fn(),
 }));
 
@@ -131,10 +135,7 @@ vi.mock('@qwen-code/channel-telegram', () => ({
     }),
   ),
   createManagedTelegramDeps: mocks.createManagedTelegramDeps,
-  telegramSettings: vi.fn(() => ({
-    token: '123456:secret_token',
-    pollInterval: 2000,
-  })),
+  telegramSettings: mocks.telegramSettings,
 }));
 
 import { managedChannelCommand } from './managed.js';
@@ -271,14 +272,15 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
   });
 
   it('dispatches telegram channels with resolved proxy and token through the unified entry', async () => {
+    const channelConfig = {
+      type: 'telegram',
+      token: '123456:secret_token',
+      cwd: '/channel-state-cwd',
+    };
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
       {
         name: 'tg',
-        config: {
-          type: 'telegram',
-          token: '123456:secret_token',
-          cwd: '/workspace',
-        },
+        config: channelConfig,
       },
     ]);
     const running = handler(argv('tg'));
@@ -290,10 +292,21 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
       undefined,
       'http://proxy.internal:8080',
     );
+    expect(mocks.telegramSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.telegramSettings).toHaveBeenCalledWith(channelConfig);
     expect(mocks.createManagedTelegramDeps).toHaveBeenCalledWith({
       token: '123456:secret_token',
       proxyUrl: 'http://proxy.internal:8080',
     });
+    expect(mocks.managedTelegramAdapterCtor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'tg',
+        cwd: '/channel-state-cwd',
+        config: channelConfig,
+        controlPlane: expect.anything(),
+        deps: expect.anything(),
+      }),
+    );
     expect(mocks.telegramConnect).toHaveBeenCalledTimes(1);
     expect(mocks.telegramDisconnect).toHaveBeenCalledTimes(1);
   });

@@ -227,7 +227,7 @@ export function splitAttributedTelegramHtml(
     }
     attributed.push(
       ...splitAttributedTelegramText(
-        chunk.replace(/<[^>]*>/g, ''),
+        extractTelegramHtmlVisibleText(chunk),
         sourceLabel,
       ).map((text) => ({ text, isHtml: false })),
     );
@@ -272,15 +272,29 @@ export function splitTelegramHtmlAtLimit(
   for (const token of tokens) {
     const closingMatch = token.match(/^<\/([a-z\d]+)/iu);
     if (closingMatch) {
-      current += token;
-      currentLength += token.length;
       const index = openTags.findLastIndex(
         ({ name }) => name === closingMatch[1]?.toLowerCase(),
       );
       if (index !== -1) {
+        current += token;
+        currentLength += token.length;
         openTags.splice(index, 1);
         refreshTagSuffixes();
+        continue;
       }
+      // An unmatched closing tag reserves no suffix space from the open tag
+      // stack, so it needs the same limit check as ordinary text.
+      if (
+        currentLength + token.length + closingTags.length > limit &&
+        !flush()
+      ) {
+        return undefined;
+      }
+      if (currentLength + token.length + closingTags.length > limit) {
+        return undefined;
+      }
+      current += token;
+      currentLength += token.length;
       continue;
     }
 

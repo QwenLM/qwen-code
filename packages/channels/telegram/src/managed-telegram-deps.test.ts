@@ -4,18 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import net from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   TELEGRAM_MESSAGE_LIMIT,
   filterNonEmptyTelegramChunks,
   isDefinitiveTelegramError,
   isTelegramHtmlParseError,
+  splitAttributedTelegramHtml,
   splitTelegramHtmlAtLimit,
   stripTelegramHtmlToPlainText,
 } from './telegram-protocol.js';
-import { createManagedTelegramClient } from './managed-telegram-deps.js';
+import {
+  createManagedTelegramClient,
+  createManagedTelegramDeps,
+} from './managed-telegram-deps.js';
 import type { TelegramSendFailure } from './managed-telegram-adapter.js';
 
 const TOKEN_SECRET = 'SECRET_TOKEN_98765_XYZ';
@@ -113,14 +120,37 @@ describe('telegram-protocol HTML splitting', () => {
       '<b>ccc</b>',
     ]);
 
-    // A stray closing tag is kept verbatim without corrupting the tag stack.
-    expect(
-      splitTelegramHtmlAtLimit(`<b>xxxxxxxx</i>${'y'.repeat(20)}</b>`, 16),
-    ).toEqual([
-      '<b>xxxxxxxx</i></b>',
+    // A stray closing tag is kept verbatim without corrupting the tag stack
+    // and without letting any chunk exceed the limit.
+    const stray = splitTelegramHtmlAtLimit(
+      `<b>xxxxxxxx</i>${'y'.repeat(20)}</b>`,
+      16,
+    );
+    expect(stray).toEqual([
+      '<b>xxxxxxxx</b>',
+      '<b></i>yyyyy</b>',
       '<b>yyyyyyyyy</b>',
-      '<b>yyyyyyyyy</b>',
-      '<b>yy</b>',
+      '<b>yyyyyy</b>',
+    ]);
+    expect(stray?.every((chunk) => chunk.length <= 16)).toBe(true);
+
+    // Same stray closing tag at the full Telegram message limit stays in bounds.
+    for (const strayTag of ['</i>', '</span>']) {
+      const longChunks = splitTelegramHtmlAtLimit(
+        `<b>${'x'.repeat(4089)}${strayTag}${'y'.repeat(20)}</b>`,
+        TELEGRAM_MESSAGE_LIMIT,
+      );
+      expect(longChunks).toBeDefined();
+      expect(
+        longChunks?.every((chunk) => chunk.length <= TELEGRAM_MESSAGE_LIMIT),
+      ).toBe(true);
+    }
+  });
+
+  it('decodes HTML entities in the plain-text fallback for over-limit links', () => {
+    const html = `<a href="${'a'.repeat(4100)}">A &amp; B</a>`;
+    expect(splitAttributedTelegramHtml(html, undefined, undefined)).toEqual([
+      { text: 'A & B', isHtml: false },
     ]);
   });
 });
@@ -620,5 +650,158 @@ describe('createManagedTelegramClient against real local HTTP server', () => {
     expect(requests).toHaveLength(4);
     expect(requests[2]?.body['text']).toBe('c'.repeat(TELEGRAM_MESSAGE_LIMIT));
     expect(requests[3]?.body['text']).toBe('d'.repeat(TELEGRAM_MESSAGE_LIMIT));
+  });
+
+  it('routes requests through an IPv6 HTTP proxy with a bracketed hostname', async () => {
+    const proxyHits: string[] = [];
+    const proxyServer = createServer((req, res) => {
+      proxyHits.push(req.url ?? '');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, result: { message_id: 824 } }));
+    });
+    servers.push(proxyServer);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (error: Error) => reject(error);
+        proxyServer.once('error', onError);
+        proxyServer.listen(0, '::1', () => {
+          proxyServer.off('error', onError);
+          resolve();
+        });
+      });
+    } catch {
+      return;
+    }
+    const proxyPort = (proxyServer.address() as net.AddressInfo).port;
+    const client = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl: 'http://telegram.internal.test:8081',
+      proxyUrl: `http://[::1]:${proxyPort}`,
+    });
+    const res = await client.sendMessage('1001', 'via ipv6 proxy');
+    expect(res).toEqual({ messageId: '824' });
+    expect(proxyHits).toEqual([
+      `http://telegram.internal.test:8081/bot${TEST_TOKEN}/sendMessage`,
+    ]);
+  });
+
+  it('rejects oversized and truncated HTTP responses as non-definitive failures', async () => {
+    const oversizedServer = createServer((req, res) => {
+      req.resume();
+      res.on('error', () => undefined);
+      res.socket?.on('error', () => undefined);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('x'.repeat(11 * 1024 * 1024));
+    });
+    servers.push(oversizedServer);
+    await new Promise<void>((resolve) =>
+      oversizedServer.listen(0, '127.0.0.1', resolve),
+    );
+    const oversizedPort = (oversizedServer.address() as net.AddressInfo).port;
+    const oversizedClient = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl: `http://127.0.0.1:${oversizedPort}`,
+    });
+    await expect(oversizedClient.getMe()).rejects.toMatchObject({
+      message: 'Telegram API response exceeded maximum size.',
+      definitive: false,
+    });
+
+    const truncatedServer = createServer((req, res) => {
+      req.resume();
+      res.on('error', () => undefined);
+      res.socket?.on('error', () => undefined);
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'content-length': '1000',
+      });
+      res.write('{"ok":true,');
+      setTimeout(() => res.socket?.destroy(), 20);
+    });
+    servers.push(truncatedServer);
+    await new Promise<void>((resolve) =>
+      truncatedServer.listen(0, '127.0.0.1', resolve),
+    );
+    const truncatedPort = (truncatedServer.address() as net.AddressInfo).port;
+    const truncatedClient = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl: `http://127.0.0.1:${truncatedPort}`,
+    });
+    await expect(truncatedClient.getMe()).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /Telegram API response error|connection closed before response completed|response was truncated/,
+      ),
+      definitive: false,
+    });
+  });
+});
+
+describe('createManagedTelegramDeps factory', () => {
+  const servers: Server[] = [];
+
+  afterEach(async () => {
+    while (servers.length > 0) {
+      const server = servers.pop()!;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('forwards sendMessage/getUpdates arguments and delegates lock to the shared lockfile helper', async () => {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        requests.push({
+          url: req.url ?? '',
+          body: raw ? (JSON.parse(raw) as Record<string, unknown>) : {},
+        });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify(
+            req.url?.endsWith('/sendMessage')
+              ? { ok: true, result: { message_id: 321 } }
+              : { ok: true, result: [] },
+          ),
+        );
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const port = (server.address() as net.AddressInfo).port;
+
+    const deps = createManagedTelegramDeps({
+      token: TEST_TOKEN,
+      apiBaseUrl: `http://127.0.0.1:${port}`,
+    });
+    const sent = await deps.sendMessage('1001', 'hello factory');
+    expect(sent).toEqual({ messageId: '321' });
+    expect(requests[0]?.url).toContain('/sendMessage');
+    expect(requests[0]?.body).toEqual({
+      chat_id: '1001',
+      text: 'hello factory',
+      parse_mode: 'HTML',
+    });
+
+    const updates = await deps.getUpdates(41);
+    expect(updates).toEqual([]);
+    expect(requests[1]?.url).toContain('/getUpdates');
+    expect(requests[1]?.body['offset']).toBe(41);
+
+    const dir = mkdtempSync(join(tmpdir(), 'telegram-deps-lock-'));
+    try {
+      const onCompromised = vi.fn();
+      const release = await deps.lock(dir, onCompromised);
+      expect(typeof release).toBe('function');
+      await expect(deps.lock(dir, onCompromised)).rejects.toThrow();
+      await release();
+      const releaseAgain = await deps.lock(dir, onCompromised);
+      await releaseAgain();
+      expect(onCompromised).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

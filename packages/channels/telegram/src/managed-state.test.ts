@@ -205,6 +205,7 @@ describe('ManagedTelegramStateStore', () => {
     const c = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-c');
     const d = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-d');
     const e = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-e');
+    const s = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-s');
 
     a.save({
       version: 1,
@@ -230,18 +231,30 @@ describe('ManagedTelegramStateStore', () => {
       d.file,
       JSON.stringify({ lastUpdateId: 80, lastUpdateExpiresAt: 9000 }),
     );
-    // E is valid and unexpired but its id is smaller than B's.
+    // E is valid and unexpired with the same expiry as B but a smaller id.
     e.save({
       version: 1,
       generation: 1,
       lastUpdateId: 50,
-      lastUpdateExpiresAt: 4000,
+      lastUpdateExpiresAt: 5000,
+      pending: [],
+      outbound: [],
+      recent: [],
+    });
+    // S is valid and unexpired with a larger id than B but an earlier expiry.
+    s.save({
+      version: 1,
+      generation: 1,
+      lastUpdateId: 900,
+      lastUpdateExpiresAt: 3000,
       pending: [],
       outbound: [],
       recent: [],
     });
 
-    // At now=2000, A (expires 1000) is expired and ignored; B (expires 5000) wins;
+    // At now=2000, A (expires 1000) is expired and ignored; B (expires 5000) wins
+    // over S (larger id 900 but expires 3000 — later expiry is the primary key)
+    // and over E (same expiry 5000, smaller id — tie-break favors the larger id);
     // C is reported skipped (unreadable) and D is reported invalid (bad schema),
     // so D's larger 80 never becomes a cursor source.
     const scan = b.entryUpdateCursor(2000);
