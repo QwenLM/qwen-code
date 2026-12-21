@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
 public final class ManagedSchema {
     public static final String FLYWAY_LOCATION = "classpath:db/managed-schema";
     public static final String RESOURCE = "/db/managed-schema/V1__managed_schema.sql";
-    // V1 changes in place until the first formal release; re-pin with every change (#21129).
+    // Do not edit V1 in place; add incremental V2+ migrations so shipped H2/MySQL catalogs upgrade cleanly.
     public static final String FROZEN_V1_SHA256 =
             "6042773fcd44c7d73bb144e8e868061b21494531e12120805021cb15e35a7c66";
 

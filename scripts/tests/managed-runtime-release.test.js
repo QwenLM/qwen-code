@@ -547,6 +547,10 @@ describe('Managed runtime publication gates', () => {
   });
 
   it('isolates server test classes without filtering or bypassing release verification', () => {
+    expect(workflow.jobs.release['timeout-minutes']).toBeGreaterThanOrEqual(
+      180,
+    );
+    expect(workflow.jobs.release['timeout-minutes']).toBeLessThanOrEqual(360);
     const verification = step(
       'Verify the executable JAR and publication profile',
     ).run;
