@@ -357,4 +357,29 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       fs.rmSync(repoRoot, { recursive: true, force: true });
     }
   });
+
+  it('answers 304 on matching If-None-Match even when the request sends Cache-Control: no-cache', async () => {
+    fetchPrsMock.mockResolvedValueOnce({
+      kind: 'ok',
+      pullRequests: [PR_V1],
+    });
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', '/work/etag-no-cache'),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const first = await request(app).get('/workspaces/primary/github/prs');
+    expect(first.status).toBe(200);
+    const second = await request(app)
+      .get('/workspaces/primary/github/prs')
+      .set('If-None-Match', first.headers['etag']!)
+      .set('Cache-Control', 'no-cache');
+    expect(second.status).toBe(304);
+    expect(second.headers['etag']).toBe(first.headers['etag']);
+    expect(fetchPrsMock).toHaveBeenCalledTimes(1);
+  });
 });

@@ -350,4 +350,36 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     // Scan C must be served from the newer cached transcript without rereading.
     expect(calls).toBe(2);
   });
+
+  it('does not reuse cached snapshots while file timestamps are inside the racy window', async () => {
+    const { transcriptPath, prPath } = await seedSession(SESSION_A, [101]);
+    const runtime = makeRuntime(workspaceCwd);
+    const [transcriptStat, prStat] = await Promise.all([
+      fsp.stat(transcriptPath),
+      fsp.stat(prPath),
+    ]);
+    vi.spyOn(Date, 'now').mockReturnValue(
+      Math.max(
+        transcriptStat.ctimeMs,
+        transcriptStat.mtimeMs,
+        prStat.ctimeMs,
+        prStat.mtimeMs,
+      ),
+    );
+    const listItemSpy = vi.spyOn(
+      SessionService.prototype,
+      'getSessionListItem',
+    );
+    const readPrSpy = vi.spyOn(sessionPrService, 'readSessionPrsDetailed');
+
+    const firstOut: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, firstOut)).toBe(false);
+    const secondOut: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, secondOut)).toBe(false);
+
+    expect(firstOut[0]!.prs.map((p) => p.number)).toEqual([101]);
+    expect(secondOut[0]!.prs.map((p) => p.number)).toEqual([101]);
+    expect(listItemSpy).toHaveBeenCalledTimes(2);
+    expect(readPrSpy).toHaveBeenCalledTimes(2);
+  });
 });

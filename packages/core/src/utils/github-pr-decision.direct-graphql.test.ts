@@ -427,4 +427,35 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     expect(args).toContain('--hostname');
     expect(args).toContain('ghe.corp.example');
   });
+
+  it('does not cache config reads whose timestamps are inside the racy window', async () => {
+    const repoDir = path.join(tmpDir, 'racy-repo');
+    const configPath = path.join(repoDir, '.git', 'config');
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(
+      configPath,
+      `[remote "origin"]\n\turl = https://github.com/QwenLM/qwen-code.git\n`,
+      'utf8',
+    );
+    const stat = fs.statSync(configPath);
+    const frozenNow = Math.max(stat.ctimeMs, stat.mtimeMs);
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(frozenNow);
+    try {
+      fsMocks.openedPaths.length = 0;
+      await resolveLocalGitHubRepoFromConfig(repoDir, {});
+      await resolveLocalGitHubRepoFromConfig(repoDir, {});
+      expect(fsMocks.openedPaths.filter((p) => p === configPath)).toHaveLength(
+        2,
+      );
+
+      nowSpy.mockReturnValue(frozenNow + 10_000);
+      await resolveLocalGitHubRepoFromConfig(repoDir, {});
+      await resolveLocalGitHubRepoFromConfig(repoDir, {});
+      expect(fsMocks.openedPaths.filter((p) => p === configPath)).toHaveLength(
+        3,
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

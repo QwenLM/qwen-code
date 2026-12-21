@@ -10070,7 +10070,11 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       qs ? `/github/prs?${qs}` : '/github/prs',
       'GET /workspaces/:workspace/github/prs',
-      { mode: 'rest', ...(query?.signal ? { signal: query.signal } : {}) },
+      {
+        mode: 'rest',
+        conditionalGet: true,
+        ...(query?.signal ? { signal: query.signal } : {}),
+      },
     );
   }
 
@@ -10110,7 +10114,7 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       suffix,
       'GET /workspaces/:workspace/github/prs/:number/files',
-      { mode: 'rest' },
+      { mode: 'rest', conditionalGet: true },
     );
   }
 

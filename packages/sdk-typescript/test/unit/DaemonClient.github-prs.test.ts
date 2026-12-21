@@ -135,4 +135,80 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     controller.abort();
     expect(observedSignal?.aborted).toBe(true);
   });
+
+  it('revalidates PR list and file reads with If-None-Match and reuses the cached body on 304', async () => {
+    const listV1 = {
+      v: 1,
+      workspaceCwd: '/work/repo',
+      available: true,
+      pullRequests: [],
+      fetchedAt: 1_800_000_000_000,
+      truncated: false,
+      limit: 30,
+    };
+    const filesV1 = {
+      v: 1,
+      workspaceCwd: '/work/repo',
+      available: true,
+      files: [],
+      hiddenCount: 0,
+      additions: 0,
+      deletions: 0,
+      headSha: 'a'.repeat(40),
+    };
+    const seen: Array<{ url: string; inm: string | null }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const inm = new Headers(init?.headers).get('if-none-match');
+      seen.push({ url, inm });
+      if (url.includes('/github/prs/42/files')) {
+        if (inm === 'W/"files-1"') {
+          return new Response(null, {
+            status: 304,
+            headers: { etag: 'W/"files-1"' },
+          });
+        }
+        return new Response(JSON.stringify(filesV1), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            etag: 'W/"files-1"',
+          },
+        });
+      }
+      if (inm === 'W/"list-1"') {
+        return new Response(null, {
+          status: 304,
+          headers: { etag: 'W/"list-1"' },
+        });
+      }
+      return new Response(JSON.stringify(listV1), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          etag: 'W/"list-1"',
+        },
+      });
+    };
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchImpl,
+    });
+    const ws = client.workspaceByCwd('/work/repo');
+
+    const list1 = await ws.workspaceGitHubPullRequests();
+    const list2 = await ws.workspaceGitHubPullRequests();
+    const files1 = await ws.workspaceGitHubPullRequestFiles(42);
+    const files2 = await ws.workspaceGitHubPullRequestFiles(42);
+
+    expect(list2).toEqual(list1);
+    expect(list2.fetchedAt).toBe(1_800_000_000_000);
+    expect(files2).toEqual(files1);
+    expect(seen.map((call) => call.inm)).toEqual([
+      null,
+      'W/"list-1"',
+      null,
+      'W/"files-1"',
+    ]);
+  });
 });
