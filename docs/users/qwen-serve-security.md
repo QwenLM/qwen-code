@@ -181,10 +181,12 @@ Configure it either in operator-owned settings (`~/.qwen/settings.json`, under `
 }
 ```
 
-Register the provider callback URL as `<publicOrigin>/auth/oauth/callback/<provider-id>` (for example `https://daemon.example.com/auth/oauth/callback/github` or `https://daemon.example.com/auth/oauth/callback/dingtalk`), export the secret environment variable, and launch:
+Register the provider callback URL as `<publicOrigin>/auth/oauth/callback/<provider-id>` (for example `https://daemon.example.com/auth/oauth/callback/github` or `https://daemon.example.com/auth/oauth/callback/dingtalk`), export the secret environment variables referenced by the enabled providers, and launch:
 
 ```bash
 export QWEN_SERVE_GITHUB_CLIENT_SECRET="..."
+export QWEN_SERVE_OIDC_CLIENT_SECRET="..."
+export QWEN_SERVE_DINGTALK_CLIENT_SECRET="..."
 qwen serve --hostname 0.0.0.0 --oauth-config /etc/qwen/oauth.json
 ```
 

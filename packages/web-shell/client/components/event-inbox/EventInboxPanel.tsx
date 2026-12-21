@@ -1056,7 +1056,10 @@ export function EventInboxPanel({
                 size="icon-sm"
                 aria-label={t('eventInbox.agent.title')}
                 title={t('eventInbox.agent.title')}
-                onClick={() => setAgentOpen(true)}
+                onClick={() => {
+                  void agent.refresh();
+                  setAgentOpen(true);
+                }}
               >
                 <BotIcon size={16} aria-hidden="true" />
               </Button>
