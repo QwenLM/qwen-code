@@ -328,6 +328,10 @@ import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-compo
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
+import {
+  ImageProxyContext,
+  useMergedImageProxyConfig,
+} from './components/messages/image-proxy-auth';
 import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspaceManagedImportDialog';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
@@ -4305,6 +4309,11 @@ export function App({
   }, []);
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
+  const imageProxyConfig = useMergedImageProxyConfig(
+    workspace.baseUrl,
+    workspace.token,
+    workspace.restFetch,
+  );
   const modelPreferencesSupported =
     standalone &&
     workspace.capabilities?.features?.includes(
@@ -15445,15 +15454,23 @@ export function App({
       if (!workspaceCwd || !gitHubPrsSupported) return false;
       setGitDialog({
         workspaceCwd,
-        gitCwd: request.gitCwd,
-        gitSessionId: request.gitSessionId,
+        gitCwd:
+          connection.sessionId && workspaceCwd === connection.workspaceCwd
+            ? sessionWorktree?.path
+            : undefined,
         view: 'prs',
         initialPrNumber: request.number,
         initialPrUrl: request.url,
       });
       return true;
     },
-    [gitDiffWorkspaceCwd, gitHubPrsSupported],
+    [
+      connection.sessionId,
+      connection.workspaceCwd,
+      gitDiffWorkspaceCwd,
+      gitHubPrsSupported,
+      sessionWorktree?.path,
+    ],
   );
   const sidebarGitCwd = (cwd: string) =>
     cwd === activeWorkspaceCwd ? sessionWorktree?.path : undefined;
@@ -28324,6 +28341,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <ImageProxyContext.Provider value={imageProxyConfig}>
           <ModelHealthEnabledContext.Provider value={showModelHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
@@ -28500,7 +28518,12 @@ export function App({
               initialView={gitDialog.view}
               initialPrNumber={gitDialog.initialPrNumber}
               initialPrUrl={gitDialog.initialPrUrl}
-              sessionId={gitDialog.gitSessionId ?? connection.sessionId}
+              sessionId={
+                gitDialog.gitSessionId ??
+                (connection.workspaceCwd === gitDialog.workspaceCwd
+                  ? connection.sessionId
+                  : undefined)
+              }
               lockedWorkspaceCwd={lockedWorkspaceCwd}
               resolveSessionForWorkspace={resolveSessionForWorkspace}
               onOpenSession={(sessionId, targetWorkspaceCwd) => {
@@ -32017,6 +32040,7 @@ export function App({
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
         </ModelHealthEnabledContext.Provider>
+        </ImageProxyContext.Provider>
         </WorkspaceRuntimeContext.Provider>
         </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>

@@ -18,8 +18,11 @@ export type {
   DaemonInboxAnalysis,
   DaemonInboxAuditEntry,
   DaemonInboxAuditStatus,
+  DaemonInboxAutopilotResult,
+  DaemonInboxAutopilotStatus,
   DaemonInboxEvent,
   DaemonInboxExecuteResult,
+  DaemonInboxExecutionSource,
   DaemonInboxPlanStats,
   DaemonInboxProposedAction,
   DaemonInboxUndoResult,
@@ -178,10 +181,14 @@ export {
   reduceDaemonSessionEvents,
 } from './events.js';
 export {
+  DaemonSseIdleTimeoutError,
+  DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
   parseNamedSseStream,
   parseSseStream,
   SseFramingError,
+  SseMultiplexUnavailableError,
   type NamedSseFrame,
+  type SseStreamOptions,
 } from './sse.js';
 export {
   appendLocalUserTranscriptMessage,
@@ -824,6 +831,7 @@ export type {
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
   DaemonSessionContextStatus,
+  DaemonWorkspaceSessionContext,
   DaemonContinueSessionResult,
   DaemonLspServerStatus,
   DaemonSessionLspStatus,

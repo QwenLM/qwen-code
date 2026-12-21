@@ -459,8 +459,8 @@ import type { ChannelDeliveryAuthorizationStore } from './channel-delivery-autho
 import {
   parseChannelWebhookConfigLenient,
   type parseChannelWebhookConfig,
-} from '../commands/channel/config-utils.js';
-import { loadChannelsConfig } from '../commands/channel/runtime.js';
+} from '@qwen-code/serve/support/commands/channel/config-utils.js';
+import { loadChannelsConfig } from '@qwen-code/serve/support/commands/channel/runtime.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
@@ -2301,7 +2301,14 @@ export function createServeApp(
     standaloneSessionService = new StandaloneSessionService({
       daemonLog,
       exportChannel,
-      ensureRuntime: ensureConversationRuntimeWithLifecycle,
+      ensureRuntime: async (resident) => {
+        if (!resident) return ensureConversationRuntimeWithLifecycle();
+        await serveAppLifecycle.awaitBootAdmission();
+        if (liveCoordinatorSealed || resident !== liveRuntimeBootResult) {
+          throw conversationRuntimeUnavailableError();
+        }
+        return conversationRuntimeManager.assertCurrent(resident);
+      },
       assertRuntimeCurrent: (runtime) => {
         conversationRuntimeManager.assertCurrent(runtime);
       },
@@ -2352,6 +2359,10 @@ export function createServeApp(
         standaloneSessionService?: StandaloneSessionService;
       }
     ).standaloneSessionService = standaloneSessionService;
+    serveAppLifecycle.addAppDrain(async () => {
+      await conversationRuntimeActivity.sealAndWait();
+      standaloneSessionService?.disposeDirectoryPins();
+    });
   }
   const verifyLiveAppshotChannel = (): Promise<void> => {
     if (liveAppshotChannelPromise) return liveAppshotChannelPromise;
@@ -3203,7 +3214,7 @@ export function createServeApp(
 
   const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
   if (inbox) {
-    registerInboxAgentRoutes(app, {
+    const inboxAgentHandle = registerInboxAgentRoutes(app, {
       runtimeToken: opts.token,
       strictGate: mutate({ strict: true }),
       events: inbox.current,
@@ -3231,7 +3242,28 @@ export function createServeApp(
           ? { repairModelRouter: deps.repairModelRouter }
           : {}),
       }),
+      autopilot: {
+        initialConfig: liveSettingsAtBoot?.serve?.inboxAutopilot,
+        getConfig: () => loadLiveSettings().serve?.inboxAutopilot,
+        ...(deps.persistSetting
+          ? {
+              persistEnabled: async (enabled: boolean) => {
+                await deps.persistSetting!(
+                  primaryBoundWorkspace,
+                  SettingScope.User,
+                  'serve.inboxAutopilot.enabled',
+                  enabled,
+                  undefined,
+                  { throwOnWriteFailure: true },
+                );
+              },
+            }
+          : {}),
+        isClosing: () => runtimeStopsClosing,
+        onLog: (message) => daemonLog?.info(message),
+      },
     });
+    serveAppLifecycle.addAppDrain(inboxAgentHandle.stop);
   }
 
   if (conversationRuntimeManager) {
@@ -3285,7 +3317,9 @@ export function createServeApp(
   mountLazyRoutes(app, {
     match: (req) => /^\/image-proxy\/?$/i.test(req.path),
     register: async (r) =>
-      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r),
+      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r, {
+        env: daemonEnv,
+      }),
   });
 
   if (liveVoiceSurfaceAvailable) {

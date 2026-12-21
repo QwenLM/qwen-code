@@ -243,6 +243,7 @@ import {
   deleteDaemonSessions,
   logSessionArchiveWarning,
   moveDaemonSession,
+  sessionMoveIds,
   type SessionArchiveCoordinator,
   unarchiveDaemonSessions,
 } from '../server/session-archive.js';
@@ -254,6 +255,7 @@ import {
   type ArtifactLibraryRemovalResult,
   type WorkspaceSessionArtifactsEnvelope,
 } from '../server/session-artifact-library.js';
+import { readWorkspaceSessionContext } from '../server/workspace-session-context.js';
 import {
   InvalidWorktreeRootError,
   type ParsedWorktreeRoot,
@@ -1403,14 +1405,25 @@ export function registerSessionRoutes(
       return undefined;
     }
 
+    if (!matchesLiveOwner(runtime, sessionId, res, route)) return undefined;
+    if (refuseStaleWorkspaceGeneration(body, runtime, res)) return undefined;
+    return { runtime, workspaceCwd: runtime.workspaceCwd };
+  };
+
+  const matchesLiveOwner = (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    res: Response,
+    route: string,
+  ): boolean => {
     const liveOwner = workspaceRegistry.resolveLiveSessionOwner(sessionId);
     if (liveOwner.kind === 'unavailable') {
       sendWorkspaceRuntimeUnavailable(res);
-      return undefined;
+      return false;
     }
     if (liveOwner.kind === 'ambiguous') {
       sendAmbiguousSessionOwner(res, route, sessionId, liveOwner.runtimes);
-      return undefined;
+      return false;
     }
     if (
       liveOwner.kind === 'found' &&
@@ -1423,10 +1436,9 @@ export function registerSessionRoutes(
         runtime,
         liveOwner.runtime,
       );
-      return undefined;
+      return false;
     }
-    if (refuseStaleWorkspaceGeneration(body, runtime, res)) return undefined;
-    return { runtime, workspaceCwd: runtime.workspaceCwd };
+    return true;
   };
 
   const resolveLiveSessionRuntime = (
@@ -1580,6 +1592,7 @@ export function registerSessionRoutes(
                     onPromptAdmitted,
                   ),
                 ),
+              true,
             );
           } else {
             await service.continueSession(
@@ -1588,6 +1601,7 @@ export function registerSessionRoutes(
                 Promise.resolve(
                   handler(req, res, canonicalSessionId, ownerRuntime),
                 ),
+              route === 'POST /session/:id/continue',
             );
           }
           return;
@@ -4003,15 +4017,22 @@ export function registerSessionRoutes(
         assertSourceOpen?.();
         assertTargetOpen?.();
       };
+      const service = createWorkspaceRuntimeSessionService(source, {
+        onWarning: logSessionArchiveWarning,
+      });
+      const sessionIds = await runWithWorkspaceRuntimeStorage(source, () =>
+        sessionMoveIds(sessionId, service, source.bridge),
+      );
+      if (rejectActiveLiveSessionMutation(res, sessionIds)) return;
+      if (!sessionIds.every((id) => matchesLiveOwner(source, id, res, route)))
+        return;
       await runWithSessionListInvalidation(target, ['active'], () =>
         runWithSessionListInvalidation(source, ['active'], () =>
-          archiveCoordinator.runExclusiveMany([sessionId], () =>
+          archiveCoordinator.runExclusiveMany(sessionIds, () =>
             runWithWorkspaceRuntimeStorage(source, () =>
               moveDaemonSession({
-                sessionId,
-                source: createWorkspaceRuntimeSessionService(source, {
-                  onWarning: logSessionArchiveWarning,
-                }),
+                sessionIds,
+                source: service,
                 target: createWorkspaceRuntimeSessionService(target),
                 bridge: source.bridge,
                 assertCanMutate,
@@ -4020,8 +4041,12 @@ export function registerSessionRoutes(
           ),
         ),
       );
-      clearBranchSessionEntry(sessionId);
-      res.status(200).json({ sessionId, workspaceCwd: target.workspaceCwd });
+      for (const id of sessionIds) clearBranchSessionEntry(id);
+      res.status(200).json({
+        sessionId,
+        workspaceCwd: target.workspaceCwd,
+        ...(sessionIds.length > 1 && { movedSessionIds: sessionIds }),
+      });
     } catch (err) {
       if (!res.headersSent) {
         sendBridgeError(res, err, { route, sessionId });
@@ -6162,14 +6187,19 @@ export function registerSessionRoutes(
 
   // Persisted workspace management neither borrows a session client identity
   // nor loads cold sessions.
-  for (const operation of ['read', 'remove'] as const) {
+  for (const operation of ['read', 'remove', 'context'] as const) {
     const route =
-      '/workspaces/:workspace/session/:id/artifact-library' +
-      (operation === 'remove' ? '/:artifactId' : '');
+      '/workspaces/:workspace/session/:id' +
+      (operation === 'context'
+        ? '/context'
+        : '/artifact-library' + (operation === 'remove' ? '/:artifactId' : ''));
     const handler: RequestHandler = async (req, res) => {
       const sessionId = requireSessionId(req, res);
       if (sessionId === null) return;
-      if (deps.sessionArtifactsPersistenceAvailable === false) {
+      if (
+        operation !== 'context' &&
+        deps.sessionArtifactsPersistenceAvailable === false
+      ) {
         res.status(409).json({
           code: 'artifact_library_unavailable',
           error: 'Artifact persistence is unavailable',
@@ -6215,33 +6245,45 @@ export function registerSessionRoutes(
           }
           if (operation === 'remove')
             workspaceArtifactCaches.get(runtime)?.invalidate(sessionId);
-          const result = await runWithWorkspaceRuntimeStorage(runtime, () =>
-            operation === 'read'
-              ? artifactCache(runtime).read(sessionId)
-              : removeWorkspaceLibraryArtifact(
+          const result = await runWithWorkspaceRuntimeStorage(
+            runtime,
+            async () => {
+              if (operation === 'read')
+                return artifactCache(runtime).read(sessionId);
+              if (operation === 'remove') {
+                return removeWorkspaceLibraryArtifact(
                   runtime,
                   sessionId,
                   req.params['artifactId']!,
                   () => assertOpen?.(),
-                ),
+                );
+              }
+              return readWorkspaceSessionContext(
+                runtime,
+                sessionId,
+                liveOwner.kind === 'found',
+              );
+            },
           );
           assertOpen?.();
           return result;
         };
         const result = await runOwnerRuntimeActivity(runtime, () =>
-          operation === 'read'
-            ? archiveCoordinator.runSharedMany([sessionId], run)
-            : archiveCoordinator.runExclusiveMany([sessionId], run),
+          operation === 'remove'
+            ? archiveCoordinator.runExclusiveMany([sessionId], run)
+            : archiveCoordinator.runSharedMany([sessionId], run),
         );
         if (result)
           res.status(200).set('Cache-Control', 'no-store').json(result);
       } catch (error) {
-        if (sendArtifactValidationError(res, error)) return;
+        if (operation !== 'context' && sendArtifactValidationError(res, error))
+          return;
         sendBridgeError(res, error, { route, sessionId });
       }
     };
-    if (operation === 'read') app.get(route, handler);
-    else app.delete(route, mutate({ strict: true }), handler);
+    if (operation === 'remove')
+      app.delete(route, mutate({ strict: true }), handler);
+    else app.get(route, handler);
   }
 
   app.get(

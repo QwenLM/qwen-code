@@ -57,6 +57,11 @@ const SERVE_MODULES_TESTED_IN_CLI = new Set([
   'commands/autofix-pr/fix.ts',
   'commands/autofix-pr/refusal.ts',
   'commands/autofix-pr/schedule.ts',
+  'commands/channel/channel-cwd.ts',
+  'commands/channel/channel-registry.ts',
+  'commands/channel/config-utils.ts',
+  'commands/channel/observed-contact-store.ts',
+  'commands/channel/runtime.ts',
   'config/config.ts',
   'services/web-shell-brand.ts',
 ]);
