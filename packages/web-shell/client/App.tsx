@@ -740,6 +740,7 @@ import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverl
 import { useAppDaemonHealth } from './daemon/workspace/hooks/useAppDaemonHealth.js';
 import { useDaemonModelHealth } from './daemon/workspace/hooks/useDaemonModelHealth.js';
 import { ModelHealthEnabledContext } from './ModelHealthEnabledContext.js';
+import { ModelChannelsEnabledContext } from './ModelChannelsEnabledContext.js';
 import {
   getLocalCommands,
   localizeBuiltinDescriptions,
@@ -4827,6 +4828,10 @@ export function App({
   const showModelHealth =
     !managedMode &&
     workspaceSettings.find((s) => s.key === 'ui.showModelHealth')?.values
+      .effective === true;
+  const showModelChannels =
+    !managedMode &&
+    workspaceSettings.find((s) => s.key === 'ui.showModelChannels')?.values
       .effective === true;
   const showSidebarResourceStrip =
     workspaceSettings.find((s) => s.key === 'ui.sidebar.showResourceStrip')
@@ -28275,6 +28280,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <ModelChannelsEnabledContext.Provider value={showModelChannels}>
           <ModelHealthEnabledContext.Provider value={showModelHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
@@ -31965,6 +31971,7 @@ export function App({
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
         </ModelHealthEnabledContext.Provider>
+        </ModelChannelsEnabledContext.Provider>
         </WorkspaceRuntimeContext.Provider>
         </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>

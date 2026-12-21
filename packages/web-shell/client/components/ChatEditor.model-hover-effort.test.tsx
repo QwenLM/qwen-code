@@ -25,6 +25,7 @@ import type {
   WebShellModelPickerMount,
 } from '../model-picker';
 import { WebShellPortalRootContext } from '../portalRoot';
+import { ModelChannelsEnabledContext } from '../ModelChannelsEnabledContext';
 import { ChatEditor } from './ChatEditor';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -195,6 +196,7 @@ function renderInto(
   root: Root,
   portalRoot: HTMLDivElement,
   props: RenderProps,
+  showModelChannels = true,
 ) {
   const { customization, language = 'en', ...editorProps } = props;
   act(() => {
@@ -202,14 +204,16 @@ function renderInto(
       <WebShellPortalRootContext.Provider value={portalRoot}>
         <WebShellCustomizationProvider value={customization ?? {}}>
           <I18nProvider language={language}>
-            <ChatEditor
-              onSubmit={() => undefined}
-              commands={[]}
-              showChatWidthToggle={false}
-              currentMode="default"
-              currentModel="qwen"
-              {...editorProps}
-            />
+            <ModelChannelsEnabledContext.Provider value={showModelChannels}>
+              <ChatEditor
+                onSubmit={() => undefined}
+                commands={[]}
+                showChatWidthToggle={false}
+                currentMode="default"
+                currentModel="qwen"
+                {...editorProps}
+              />
+            </ModelChannelsEnabledContext.Provider>
           </I18nProvider>
         </WebShellCustomizationProvider>
       </WebShellPortalRootContext.Provider>,
@@ -217,7 +221,7 @@ function renderInto(
   });
 }
 
-function renderChatEditor(props: RenderProps) {
+function renderChatEditor(props: RenderProps, showModelChannels = true) {
   const container = document.createElement('div');
   container.dataset.webShellRoot = '';
   const portalRoot = document.createElement('div');
@@ -225,7 +229,7 @@ function renderChatEditor(props: RenderProps) {
   document.body.append(container, portalRoot);
   const root = createRoot(container);
   mounted.push({ root, container, portalRoot });
-  renderInto(root, portalRoot, props);
+  renderInto(root, portalRoot, props, showModelChannels);
   return container;
 }
 
@@ -1022,6 +1026,46 @@ describe('ChatEditor model hover card and mobile slider', () => {
     expect(recent?.textContent).toContain('Thinking Off');
     localStorage.clear();
   });
+  it('hides channel details by default when the setting is off', () => {
+    localStorage.clear();
+    const channelKey = 'a'.repeat(64);
+    localStorage.setItem(`qwen.modelAlias.v1.${channelKey}`, 'Blue');
+    const container = renderChatEditor(
+      {
+        visibleToolbarActions: ['model'],
+        currentModel: 'model-a',
+        availableModels: [
+          { id: 'model-a', label: 'Studio', channelKey },
+          ...Array.from({ length: 8 }, (_, i) => ({
+            id: `m${i}`,
+            label: `M${i}`,
+          })),
+        ],
+        modelPickerScope: scope,
+      },
+      false,
+    );
+    open(container);
+    const target = row('model-a');
+    expect(target.textContent).toBe('Studio');
+    expect(document.querySelector('[data-channel-alias]')).toBeNull();
+    expect(document.querySelector('[data-model-channel-key]')).toBeNull();
+    expect(target.textContent).not.toContain('#aaaaaaaa');
+    expect(target.textContent).not.toContain('samples');
+    const search = document.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(search, 'Blue');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.querySelector('[data-model-id="model-a"]')).toBeNull();
+    localStorage.clear();
+  });
+
   it('filters models by saved channel aliases and reacts to alias storage updates', () => {
     localStorage.clear();
     const channelKey = 'c'.repeat(64);

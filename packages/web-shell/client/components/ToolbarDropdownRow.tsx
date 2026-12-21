@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo, useState } from 'react';
+import { useContext, useMemo, useState } from 'react';
 import type {
   ComponentProps,
   KeyboardEvent as ReactKeyboardEvent,
@@ -20,6 +20,7 @@ import type { WebShellUnavailableModelTooltipMount } from '../unavailableModels'
 import { channelAliasFor, validChannelKey } from '../utils/model-channel';
 import { resolveModelVendor } from '../utils/modelVendor';
 import { ChannelAlias, ModelChannel } from './ModelChannel';
+import { ModelChannelsEnabledContext } from '../ModelChannelsEnabledContext';
 import { ModelPickerContent } from './ModelPickerContent';
 import {
   formatModelHealthMetric,
@@ -156,6 +157,7 @@ export function ToolbarDropdownRow({
   onRowKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
 }) {
   const [rowElement, setRowElement] = useState<HTMLButtonElement | null>(null);
+  const showModelChannels = useContext(ModelChannelsEnabledContext);
   const [customActive, setCustomActive] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const selected = item.id === activeId && !item.disabled;
@@ -196,7 +198,9 @@ export function ToolbarDropdownRow({
       reasoningLabel,
     ],
   );
-  const channelKey = validChannelKey(item.channelKey);
+  const channelKey = showModelChannels
+    ? validChannelKey(item.channelKey)
+    : undefined;
   const channelAlias = channelKey ? channelAliasFor(channelKey) : '';
   const ariaLabel = pickerContext
     ? channelKey

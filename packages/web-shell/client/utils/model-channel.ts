@@ -63,6 +63,10 @@ export function validChannelKey(value: unknown) {
     : undefined;
 }
 
+export function channelKeyIf(value: unknown, enabled: boolean) {
+  return enabled ? validChannelKey(value) : undefined;
+}
+
 export function channelAliasFor(key: string | undefined) {
   const valid = validChannelKey(key);
   if (!valid) return '';

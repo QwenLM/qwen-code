@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
+import { ModelChannelsEnabledContext } from '../../ModelChannelsEnabledContext';
 import { dp } from './dialogStyles';
 import { DialogShell } from './DialogShell';
 import { ThemeProvider } from '../../themeContext';
@@ -26,7 +27,7 @@ const { ModelDialog } = await import('./ModelDialog');
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function mount(node: React.ReactNode) {
+function mount(node: React.ReactNode, showModelChannels = false) {
   // A case may mount several times; without this the earlier roots leak into
   // the document and keep focus, which silences the global Enter listener.
   if (root) {
@@ -39,7 +40,17 @@ function mount(node: React.ReactNode) {
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
-    root!.render(<I18nProvider language="en">{node}</I18nProvider>);
+    root!.render(
+      <I18nProvider language="en">
+        {showModelChannels ? (
+          <ModelChannelsEnabledContext.Provider value>
+            {node}
+          </ModelChannelsEnabledContext.Provider>
+        ) : (
+          node
+        )}
+      </I18nProvider>,
+    );
   });
 }
 
@@ -135,12 +146,31 @@ describe('ModelDialog current marker', () => {
           { id: 'other', label: 'Other', channelKey: 'https://private' },
         ]}
       />,
+      true,
     );
     expect(
       Array.from(container!.querySelectorAll('[data-model-channel-key]')).map(
         (node) => node.textContent,
       ),
     ).toEqual(['#aaaaaaaa', '#bbbbbbbb']);
+  });
+
+  it('hides channel badges by default when the channels setting is off', () => {
+    mount(
+      <ModelDialog
+        onSelect={vi.fn()}
+        models={[
+          {
+            id: 'studio',
+            label: 'Studio',
+            authType: 'openai',
+            baseUrl: 'https://a.example/v1',
+            channelKey: 'a'.repeat(64),
+          },
+        ]}
+      />,
+    );
+    expect(container!.querySelector('[data-model-channel-key]')).toBeNull();
   });
 
   it('keys rows that differ only by channelKey separately', () => {

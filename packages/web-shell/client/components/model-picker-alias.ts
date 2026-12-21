@@ -4,14 +4,17 @@ import {
   withChannelAliasSearch,
 } from '../utils/model-channel';
 import type { ToolbarDropdownItem } from './toolbarDropdown';
+import { useModelChannelsEnabled } from '../ModelChannelsEnabledContext';
 
 export function useChannelAliasRevision() {
+  const showModelChannels = useModelChannelsEnabled();
   const [, setRevision] = useState(0);
   useEffect(
     () =>
       subscribeChannelAliases(() => setRevision((revision) => revision + 1)),
     [],
   );
+  return showModelChannels;
 }
 
 let focusedAliasInput: Element | null = null;
@@ -45,9 +48,10 @@ export function isChannelAliasInput(event: Event) {
   );
 }
 
-export function withAliasSearchItems<
+export function aliasItems<
   T extends ToolbarDropdownItem & { channelKey?: string },
->(items: readonly T[]): T[] {
+>(items: readonly T[], enabled: boolean): T[] {
+  if (!enabled) return [...items];
   return items.map((item) =>
     item.channelKey
       ? ({

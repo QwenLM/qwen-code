@@ -1,17 +1,33 @@
-import { expect, test } from './utils/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('selects the next same-name channel on the first click while saving a fresh alias @smoke', async ({
-  page,
-}, testInfo) => {
-  const alphaKey = 'a'.repeat(64);
-  const betaKey = 'b'.repeat(64);
-  const scenario = createWebShellDaemonScenario({
+const alphaKey = 'a'.repeat(64);
+const betaKey = 'b'.repeat(64);
+
+function studioScenario(showModelChannels: boolean) {
+  return createWebShellDaemonScenario({
     currentModel: 'model-a',
+    ...(showModelChannels
+      ? {
+          settings: {
+            settings: [
+              {
+                key: 'ui.showModelChannels',
+                type: 'boolean' as const,
+                label: 'Show Model Channels',
+                category: 'UI',
+                requiresRestart: false,
+                default: false,
+                values: { effective: true },
+              },
+            ],
+          },
+        }
+      : {}),
     state: {
       models: {
         currentModelId: 'model-a',
@@ -60,6 +76,13 @@ test('selects the next same-name channel on the first click while saving a fresh
       ],
     },
   });
+}
+
+async function openStudioPicker(
+  page: Page,
+  testInfo: TestInfo,
+  scenario: ReturnType<typeof studioScenario>,
+) {
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
@@ -76,6 +99,14 @@ test('selects the next same-name channel on the first click while saving a fresh
   const beta = page.locator('[data-model-id="model-b"]');
   await expect(alpha).toBeVisible();
   await expect(beta).toBeVisible();
+  return { alpha, beta };
+}
+
+test('selects the next same-name channel on the first click while saving a fresh alias @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = studioScenario(true);
+  const { alpha, beta } = await openStudioPicker(page, testInfo, scenario);
   await expect(alpha).toContainText('Studio #aaaaaaaa');
   await expect(beta).toContainText('Studio #bbbbbbbb');
   await expect(alpha).toHaveAccessibleName(/Studio #aaaaaaaa/);
@@ -111,4 +142,16 @@ test('selects the next same-name channel on the first click while saving a fresh
   await expect(page.locator('[data-channel-input]')).toHaveCount(0);
   await expect(alpha).toContainText('Saved');
   await expect(alpha).toHaveAccessibleName(/Studio #aaaaaaaa Saved/);
+});
+
+test('hides channel fingerprints and alias editing by default @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = studioScenario(false);
+  const { alpha, beta } = await openStudioPicker(page, testInfo, scenario);
+  await expect(alpha).toHaveAccessibleName('Studio');
+  await expect(beta).toHaveAccessibleName('Studio');
+  await expect(alpha).not.toContainText('#');
+  await expect(alpha).not.toContainText('samples');
+  await expect(page.locator('[data-channel-alias]')).toHaveCount(0);
 });

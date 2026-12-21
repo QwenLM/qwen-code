@@ -135,12 +135,13 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import { ModelChannel } from './ModelChannel';
+import { useModelChannelsEnabled } from '../ModelChannelsEnabledContext';
 import {
+  aliasItems,
   isChannelAliasInput,
   useChannelAliasRevision,
-  withAliasSearchItems,
 } from './model-picker-alias';
-import { validChannelKey } from '../utils/model-channel';
+import { channelKeyIf } from '../utils/model-channel';
 import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import { useModelShortcuts } from './model-shortcuts';
 import { ModelShortcutRow, ModelShortcutRows } from './ModelShortcuts';
@@ -888,8 +889,8 @@ function ToolbarPopover({
   pickerContext?: ModelPickerContext;
 }) {
   const { t, language, isRtl } = useI18n();
+  const channelsOn = useChannelAliasRevision();
   const [searchQuery, setSearchQuery] = useState('');
-  useChannelAliasRevision();
   usePreserveImeEscape(open);
   // Touch and narrow viewports open toolbar pickers (model and approval mode)
   // as bottom sheets instead of anchored popovers.
@@ -926,7 +927,7 @@ function ToolbarPopover({
     isModelPickerOverlayEvent(overlayRoot, event);
   const hasRichItems =
     !pickerContext && items.some((item) => item.description || item.icon);
-  const searchableItems = searchable ? withAliasSearchItems(items) : items;
+  const searchableItems = searchable ? aliasItems(items, channelsOn) : items;
   const filteredItems = searchable
     ? filterToolbarDropdownItems(searchableItems, searchQuery)
     : items;
@@ -2070,6 +2071,7 @@ export const ChatEditor = memo(
     // Resolve the upload target BEFORE useComposerCore so the @ panel's upload
     // item can be capability-gated (hidden on daemons without the feature).
     const uploadWorkspace = useOptionalComposerWorkspace();
+    const showModelChannels = useModelChannelsEnabled();
     const uploadTarget = useMemo(() => {
       // The host switch also applies to an explicitly scoped Managed target;
       // daemon targets require their own capability and trust checks below.
@@ -3078,7 +3080,7 @@ export const ChatEditor = memo(
           (model) => model.id === id && !model.disabled,
         );
         if (!item) return [];
-        const channelKey = validChannelKey(item.channelKey);
+        const channelKey = channelKeyIf(item.channelKey, showModelChannels);
         const label = channelKey
           ? item.label
           : modelItems.some(

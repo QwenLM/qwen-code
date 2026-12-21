@@ -14,6 +14,7 @@ import { ToolbarDropdownRow } from './ToolbarDropdownRow';
 import { useModelHealthPickerState } from './ModelHealthBadge';
 import type { WebShellModelRouteHealth } from './model-health';
 import { WebShellPortalRootContext } from '../portalRoot';
+import { ModelChannelsEnabledContext } from '../ModelChannelsEnabledContext';
 
 vi.mock('../hooks/useComposerCore', async (importOriginal) => {
   const React = await import('react');
@@ -481,11 +482,13 @@ describe('ChatEditor model route health UI', () => {
       act(() =>
         root?.render(
           <I18nProvider language="en">
-            <ToolbarDropdownRow
-              mobileSheet={mobileSheet}
-              item={item}
-              {...rowProps}
-            />
+            <ModelChannelsEnabledContext.Provider value={true}>
+              <ToolbarDropdownRow
+                mobileSheet={mobileSheet}
+                item={item}
+                {...rowProps}
+              />
+            </ModelChannelsEnabledContext.Provider>
           </I18nProvider>,
         ),
       );
@@ -497,5 +500,29 @@ describe('ChatEditor model route health UI', () => {
       container.remove();
       root = null;
     }
+  });
+
+  it('hides channel alias and health metadata without the channels setting', () => {
+    const host = document.createElement('div');
+    container = host;
+    root = createRoot(host);
+    act(() =>
+      root?.render(
+        <I18nProvider language="en">
+          <ToolbarDropdownRow
+            item={{ id: 'm', label: 'Model', channelKey: 'a'.repeat(64) }}
+            activeId="other"
+            hasRichItems={false}
+            hasCheckItems
+            onSelect={vi.fn()}
+            overlayRoot={null}
+            language="en"
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(host.querySelector('[data-model-channel-key]')).toBeNull();
+    expect(host.querySelector('[data-channel-alias]')).toBeNull();
+    expect(host.textContent).toBe('Model');
   });
 });

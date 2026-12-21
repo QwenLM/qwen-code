@@ -11,6 +11,19 @@ function channelScenario(
 ): WebShellDaemonScenario {
   return createWebShellDaemonScenario({
     currentModel: 'model-a',
+    settings: {
+      settings: [
+        {
+          key: 'ui.showModelChannels',
+          type: 'boolean',
+          label: 'Show Model Channels',
+          category: 'UI',
+          requiresRestart: false,
+          default: false,
+          values: { effective: true },
+        },
+      ],
+    },
     state: {
       models: {
         currentModelId: 'model-a',

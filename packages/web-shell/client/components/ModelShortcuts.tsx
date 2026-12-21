@@ -1,6 +1,7 @@
 import { Star } from 'lucide-react';
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useContext, type ReactNode } from 'react';
 import { useI18n } from '../i18n';
+import { ModelChannelsEnabledContext } from '../ModelChannelsEnabledContext';
 import { channelAliasFor, validChannelKey } from '../utils/model-channel';
 import type { ModelShortcutItem } from './model-shortcuts';
 import { Button } from './ui/button';
@@ -18,9 +19,12 @@ export function ModelShortcutRow({
   mobile: boolean;
 }) {
   const { t } = useI18n();
+  const showModelChannels = useContext(ModelChannelsEnabledContext);
   if (!item.section) return children;
   const pinned = item.section === 'model.favorites';
-  const channelKey = validChannelKey(item.channelKey);
+  const channelKey = showModelChannels
+    ? validChannelKey(item.channelKey)
+    : undefined;
   const alias = channelKey ? channelAliasFor(channelKey) : '';
   const name = channelKey
     ? `${item.label} ${alias ? `${alias} ` : ''}#${channelKey.slice(0, 8)}`

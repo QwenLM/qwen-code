@@ -28,6 +28,7 @@ import {
   type WebShellCustomization,
 } from '../customization';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
+import { ModelChannelsEnabledContext } from '../ModelChannelsEnabledContext';
 import type { SlashMenuState } from '../hooks/useComposerCore';
 import type { AtMentionWorkspaceActions } from '../hooks/useAtMentionSources';
 import {
@@ -633,15 +634,17 @@ function renderChatEditorInto(
           }}
         >
           <I18nProvider language={language}>
-            <ChatEditor
-              onSubmit={() => undefined}
-              commands={[]}
-              showChatWidthToggle={false}
-              currentMode="default"
-              currentModel="qwen"
-              {...chatEditorProps}
-              composerIntegrations={resolvedIntegrations}
-            />
+            <ModelChannelsEnabledContext.Provider value={true}>
+              <ChatEditor
+                onSubmit={() => undefined}
+                commands={[]}
+                showChatWidthToggle={false}
+                currentMode="default"
+                currentModel="qwen"
+                {...chatEditorProps}
+                composerIntegrations={resolvedIntegrations}
+              />
+            </ModelChannelsEnabledContext.Provider>
           </I18nProvider>
         </WebShellCustomizationProvider>
       </WebShellPortalRootContext.Provider>,

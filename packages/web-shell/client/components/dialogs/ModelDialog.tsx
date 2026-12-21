@@ -3,12 +3,13 @@ import {
   ModelRefreshError,
   type ModelRefreshState,
 } from '../ModelRefreshControl';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { SearchIcon } from 'lucide-react';
 import { useConnection } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { useFilterInput } from '../../hooks/useFilterInput';
 import { validChannelKey } from '../../utils/model-channel';
+import { ModelChannelsEnabledContext } from '../../ModelChannelsEnabledContext';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { dp } from './dialogStyles';
 import styles from './ModelDialog.module.css';
@@ -154,6 +155,7 @@ export function ModelDialog({
   defaultOptionLabel,
 }: ModelDialogProps) {
   const connection = useConnection();
+  const showModelChannels = useContext(ModelChannelsEnabledContext);
   const currentModel =
     currentModelId ?? (mode === 'main' ? connection.currentModel : '') ?? '';
   const allModels = useMemo(() => {
@@ -365,7 +367,9 @@ export function ModelDialog({
           const isCurrent = index === currentIdx;
           const isDefaultOption = model.id === '';
           const authType = getAuthType(model);
-          const channelKey = validChannelKey(model.channelKey);
+          const channelKey = showModelChannels
+            ? validChannelKey(model.channelKey)
+            : undefined;
           const host =
             !isDefaultOption &&
             !model.disabled &&
