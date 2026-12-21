@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ManagedLedgerStore,
+  acquireManagedChannelLock,
   managedChannelEntryDir,
   managedChannelLedgerFile,
 } from './managed-ledger-store.js';
@@ -138,5 +139,17 @@ describe('ManagedLedgerStore', () => {
       path: join(dir, 'managed-state.json'),
       readable: false,
     });
+  });
+
+  it('acquires an exclusive directory lock and rejects a concurrent owner', async () => {
+    const dir = join(makeDir(), 'entry-lock');
+    const release = await acquireManagedChannelLock(dir, () => {});
+    try {
+      await expect(acquireManagedChannelLock(dir, () => {})).rejects.toThrow();
+    } finally {
+      await release();
+    }
+    const releaseAgain = await acquireManagedChannelLock(dir, () => {});
+    await releaseAgain();
   });
 });

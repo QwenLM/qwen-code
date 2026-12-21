@@ -1,4 +1,5 @@
-import { fork } from 'node:child_process';
+import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
+import { fork, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -277,12 +278,12 @@ function defaultSpawnWorker(
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'];
   },
 ): ChannelWorkerChild {
-  const child = fork(argv[0]!, argv.slice(1), {
-    execPath,
-    cwd: options.cwd,
-    env: options.env,
-    stdio: options.stdio,
-  });
+  // Bun implements fork() by re-entering the runtime through BUN_BE_BUN, which
+  // a compiled AOT application does not carry, so relaunch the application
+  // directly and keep the IPC channel the worker reports readiness over.
+  const child = aotBundleDir()
+    ? spawn(execPath, argv, options)
+    : fork(argv[0]!, argv.slice(1), { execPath, ...options });
   return child as ChildProcess & ChannelWorkerChild;
 }
 
@@ -1055,7 +1056,7 @@ export function createChannelWorkerSupervisor(
   const launch = async (kind: 'initial' | 'restart'): Promise<void> => {
     clearStaleHeartbeatTimer();
     const argv = [
-      opts.cliEntryPath,
+      ...(aotBundleDir() ? [] : [opts.cliEntryPath]),
       'channel',
       'daemon-worker',
       ...selectionChannelArgs(opts.selection),

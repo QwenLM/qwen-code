@@ -411,7 +411,6 @@ export default {
   Auth: '认证',
   Model: '模型',
   'Fast Model': '快速模型',
-  'Agent Loop': 'Agent 循环',
   Sandbox: '沙箱',
   'Session ID': '会话 ID',
   'Base URL': 'Base URL',
@@ -507,6 +506,8 @@ export default {
     '无法回退到已被压缩的轮次，请尝试更近一些的轮次。',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     '无法将对话回退到该轮次：它已无法与模型历史对应（例如经过重试）。请尝试更近一些的轮次。',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    '无法安全恢复 {{files}}。文件已更改或历史记录不完整。',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     '该轮次无法恢复文件（没有捕获到文件变更，或该轮次属于本次会话之前）。',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':

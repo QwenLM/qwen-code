@@ -18,6 +18,7 @@ import { createRemoteOAuthRuntime } from './routes.js';
 import type {
   ResolvedGitHubOAuthProvider,
   ResolvedOidcOAuthProvider,
+  ResolvedRemoteOAuthProvider,
 } from './types.js';
 
 const activeServers: http.Server[] = [];
@@ -51,7 +52,7 @@ afterEach(async () => {
 function resolveProvider(
   type: 'github' | 'oidc',
   origin: string,
-): ResolvedGitHubOAuthProvider | ResolvedOidcOAuthProvider {
+): ResolvedRemoteOAuthProvider {
   const resolved = resolveRemoteOAuthConfig({
     enabled: true,
     publicOrigin: 'https://daemon.example.com',

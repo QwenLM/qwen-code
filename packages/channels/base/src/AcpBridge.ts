@@ -200,11 +200,18 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     // display projection) survives the child's untrusted-caller strip.
     const privateParentCapability = randomBytes(32).toString('base64url');
 
-    const args = [
-      ...process.execArgv.filter((a) => !/^--inspect(-brk)?($|=)/.test(a)),
-      cliEntryPath,
-      '--acp',
-    ];
+    const bun = (globalThis as { Bun?: { isStandaloneExecutable?: boolean } })
+      .Bun;
+    const args =
+      bun?.isStandaloneExecutable && process.versions['bun']
+        ? ['--acp']
+        : [
+            ...process.execArgv.filter(
+              (a) => !/^--inspect(-brk)?($|=)/.test(a),
+            ),
+            cliEntryPath,
+            '--acp',
+          ];
     if (this.options.model) {
       args.push('--model', this.options.model);
     }

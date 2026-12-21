@@ -36,7 +36,7 @@ vi.mock('./autofix-pr-watches.js', () => ({
   listAutofixPrWatches: listing,
   cloneWorktreesOf: vi.fn().mockResolvedValue([]),
 }));
-vi.mock('../../commands/autofix-pr/state.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/autofix-pr/state.js', () => ({
   autofixPrPaths: (root: string) => ({ gatePath: root }),
   readGateCursorAsync: cursor,
 }));

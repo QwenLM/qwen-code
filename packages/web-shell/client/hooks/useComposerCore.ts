@@ -88,6 +88,8 @@ import {
 } from '../hooks/useInputHistory';
 import { useRemoteInputHistory } from './useRemoteInputHistory';
 import type { DaemonInputHistoryKind } from '../daemon/workspace/types';
+import { resolveShellKind } from './shell-path-escape';
+import { useShellHistoryQuickItems } from './useShellHistoryQuickItems';
 import { MAX_INPUT_HISTORY_ENTRY_CHARS } from '@qwen-code/qwen-code-core/utils/input-history.js';
 import type { RankedInputHistoryMatch } from '../utils/inputHistoryTypes';
 import {
@@ -780,6 +782,7 @@ export interface EditorHandle extends WebShellComposerApi {
   clearText(): void;
   focus(): void;
   getText(): string;
+  getTextBeforeCaret?(): string;
   hasAttachments(): boolean;
   hasInput(): boolean;
   isShellMode(): boolean;
@@ -1526,6 +1529,8 @@ export interface UseComposerCoreReturn {
   closeSlashMenu: () => void;
   selectSlashCompletion: (index: number) => boolean;
   acceptSlashCompletion: (index?: number, submit?: boolean) => boolean;
+  shellHistoryQuickItems: readonly string[];
+  fillShellHistoryCommand: (text: string) => void;
   atMenu: AtMentionMenuState | null;
   closeAtMenu: () => void;
   selectAtCompletion: (index: number) => boolean;
@@ -2043,8 +2048,7 @@ export function useComposerCore(
       composerIdentityRef.current.sessionId === sessionId &&
       composerIdentityRef.current.draftStorageKey === draftStorageKey &&
       storageScopeRef.current === scope &&
-      !disabledRef.current &&
-      !shellModeRef.current;
+      !disabledRef.current;
     if (!isCurrent()) return null;
     return {
       getText: () => mobileTextRef.current,
@@ -2072,6 +2076,7 @@ export function useComposerCore(
     getTouchEditor: getTouchAtEditor,
     disabledRef,
     shellModeRef,
+    shellKind: resolveShellKind(workspace?.capabilities?.shell),
     workspaceActionsRef,
     workspaceKey: fileReferenceActions?.scopeKey ?? atWorkspaceCwd,
     workspaceClient: workspace?.client,
@@ -3768,6 +3773,18 @@ export function useComposerCore(
     [],
   );
 
+  const {
+    quickItems: shellHistoryQuickItems,
+    handleHistoryChanged: handleInputHistoryChanged,
+  } = useShellHistoryQuickItems({
+    history: shellHistory,
+    historyKey: shellModeEnabled ? shellHistoryStorageKey : undefined,
+    shellModeEnabled,
+    shellMode,
+    hasContent,
+    onHistoryChanged: refreshSearchMatchesIfOpen,
+  });
+
   const { syncRemoteHistoryRef, toggleHistoryPin, deleteHistoryEntry } =
     useRemoteInputHistory({
       target: inputHistoryTarget,
@@ -3780,7 +3797,7 @@ export function useComposerCore(
       sessionId,
       promptHistoryRef: historyActionsRef,
       shellHistoryRef: shellHistoryActionsRef,
-      onHistoryChanged: refreshSearchMatchesIfOpen,
+      onHistoryChanged: handleInputHistoryChanged,
     });
 
   const keyboardLayoutRef = useRef<ReadonlyMap<string, string> | null>(null);
@@ -6275,6 +6292,18 @@ export function useComposerCore(
     return viewRef.current?.state.doc.toString() ?? '';
   }, [isTouchComposer]);
 
+  const getTextBeforeCaret = useCallback(() => {
+    if (isTouchComposer) {
+      const current = mobileTextRef.current;
+      const el = expandedTextareaRef.current ?? mobileTextareaRef.current;
+      const start = el ? el.selectionStart : current.length;
+      return current.slice(0, start);
+    }
+    const view = viewRef.current;
+    if (!view) return '';
+    return view.state.doc.sliceString(0, view.state.selection.main.from);
+  }, [isTouchComposer]);
+
   const saveDraftToHistory = useCallback(
     (kind: 'prompt' | 'shell') => {
       if (!composerMountedRef.current) return;
@@ -6351,6 +6380,14 @@ export function useComposerCore(
       view.focus();
     },
     [closeAtMenu, isTouchComposer, refreshSlashMenuForMobile, setMobileText],
+  );
+
+  const fillShellHistoryCommand = useCallback(
+    (text: string) => {
+      setText(text);
+      focus();
+    },
+    [focus, setText],
   );
 
   const removeInlineTags = useCallback(
@@ -7198,6 +7235,7 @@ export function useComposerCore(
       clear,
       focus,
       getText,
+      getTextBeforeCaret,
       hasAttachments,
       hasInput,
       getContinuationInput: () => {
@@ -7244,6 +7282,7 @@ export function useComposerCore(
     editShellCommand,
     focus,
     getText,
+    getTextBeforeCaret,
     hasAttachments,
     hasInput,
     insertText,
@@ -7377,6 +7416,8 @@ export function useComposerCore(
     closeSlashMenu,
     selectSlashCompletion,
     acceptSlashCompletion,
+    shellHistoryQuickItems,
+    fillShellHistoryCommand,
     atMenu: atMenu.state,
     closeAtMenu,
     selectAtCompletion: atMenu.select,

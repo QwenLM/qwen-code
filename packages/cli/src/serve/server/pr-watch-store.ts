@@ -1140,6 +1140,140 @@ export type PrWatchReadResult =
   | { kind: 'state'; filePath: string; state: PrWatchState; rawDigest: string }
   | { kind: 'error'; filePath: string; error: unknown };
 
+export interface PrWatchDiagnosticEval {
+  awaitingBaseline?: 'checks';
+  checksPending?: boolean;
+  checksAwaitedSince?: string | null;
+}
+
+export interface PrWatchDiagnosticEntry {
+  key: string;
+  observedAt?: string;
+  detailObservedAt?: string;
+  eval?: PrWatchDiagnosticEval;
+  ended: boolean;
+  pendingCount: number;
+  pendingKinds: PrTransitionType[];
+}
+
+export interface PrWatchDiagnosticsSnapshot {
+  v: 1;
+  now: string;
+  watches: PrWatchDiagnosticEntry[];
+  unreadableCount: number;
+  invalidCount: number;
+  truncated: boolean;
+  unavailable?: true;
+}
+
+export const PR_WATCH_DIAGNOSTICS_MAX_WATCHES = 500;
+const PR_WATCH_DIAGNOSTICS_READ_BATCH = 16;
+
+export function projectPrWatchDiagnostic(
+  state: PrWatchState,
+): PrWatchDiagnosticEntry {
+  const evalState = state.evalState;
+  const pending = state.pending ?? [];
+  const pendingKinds: PrTransitionType[] = [];
+  for (const entry of pending) {
+    if (!pendingKinds.includes(entry.type)) pendingKinds.push(entry.type);
+  }
+  return {
+    key: prWatchFileKey(state.pr),
+    ...(state.observedAt !== undefined ? { observedAt: state.observedAt } : {}),
+    ...(state.detailObservedAt !== undefined
+      ? { detailObservedAt: state.detailObservedAt }
+      : {}),
+    ...(evalState !== undefined
+      ? {
+          eval: {
+            ...(evalState.awaitingBaseline === 'checks'
+              ? { awaitingBaseline: 'checks' as const }
+              : {}),
+            ...(evalState.checksPending !== undefined
+              ? { checksPending: evalState.checksPending }
+              : {}),
+            ...(evalState.checksAwaitedSince !== undefined
+              ? { checksAwaitedSince: evalState.checksAwaitedSince }
+              : {}),
+          },
+        }
+      : {}),
+    ended: state.endedWatch !== undefined,
+    pendingCount: pending.length,
+    pendingKinds,
+  };
+}
+
+/**
+ * Read-only diagnostics projection over the watch store. Never creates the
+ * directory, takes no mutex, and omits filesystem paths from its output.
+ */
+export async function listPrWatchDiagnostics(
+  watchDir: string,
+  options?: { now?: number; maxWatches?: number },
+): Promise<PrWatchDiagnosticsSnapshot> {
+  const maxWatches = Math.max(
+    0,
+    options?.maxWatches ?? PR_WATCH_DIAGNOSTICS_MAX_WATCHES,
+  );
+  const snapshot: PrWatchDiagnosticsSnapshot = {
+    v: 1,
+    now: new Date(options?.now ?? Date.now()).toISOString(),
+    watches: [],
+    unreadableCount: 0,
+    invalidCount: 0,
+    truncated: false,
+  };
+  let files: string[];
+  try {
+    files = await listPrWatchStateFiles(watchDir);
+  } catch {
+    return { ...snapshot, unavailable: true };
+  }
+  files.sort();
+  if (files.length > maxWatches) snapshot.truncated = true;
+  const selected = files.slice(0, maxWatches);
+  for (
+    let start = 0;
+    start < selected.length;
+    start += PR_WATCH_DIAGNOSTICS_READ_BATCH
+  ) {
+    const batch = selected.slice(
+      start,
+      start + PR_WATCH_DIAGNOSTICS_READ_BATCH,
+    );
+    const reads = await Promise.all(
+      batch.map(async (fileName) => ({
+        fileName,
+        read: await readPrWatchFile(path.join(watchDir, fileName), undefined, {
+          digest: false,
+        }),
+      })),
+    );
+    for (const { fileName, read } of reads) {
+      if (read.kind === 'absent') continue;
+      if (read.kind === 'invalid') {
+        snapshot.invalidCount += 1;
+        continue;
+      }
+      if (read.kind === 'error') {
+        snapshot.unreadableCount += 1;
+        continue;
+      }
+      if (
+        path.basename(prWatchFilePath(watchDir, read.state.pr)) !== fileName
+      ) {
+        snapshot.invalidCount += 1;
+        continue;
+      }
+      snapshot.watches.push(projectPrWatchDiagnostic(read.state));
+    }
+  }
+  snapshot.watches.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return snapshot;
+}
+
 const MAX_PR_WATCH_STATE_BYTES = 2 * 1024 * 1024;
 
 function prWatchRawDigest(raw: string): string {
@@ -1178,6 +1312,7 @@ export async function readPrWatchState(
 export async function readPrWatchFile(
   filePath: string,
   identity?: PrWatchIdentity,
+  options?: { digest?: boolean },
 ): Promise<PrWatchReadResult> {
   let stats;
   try {
@@ -1270,7 +1405,12 @@ export async function readPrWatchFile(
   }
   const state = parsePrWatchState(parsed, identity);
   if (!state) return { kind: 'invalid', filePath };
-  return { kind: 'state', filePath, state, rawDigest: prWatchRawDigest(raw) };
+  return {
+    kind: 'state',
+    filePath,
+    state,
+    rawDigest: options?.digest === false ? '' : prWatchRawDigest(raw),
+  };
 }
 
 async function ensureWatchDir(watchDir: string): Promise<void> {

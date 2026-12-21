@@ -64,6 +64,10 @@ Main-branch failures and admitted failures from already-merged PRs share a track
 
 Both tracking issues and PR comments use the same failure summary. Its **Job logs analyzed** count compares the supplied log files with jobs whose conclusion is `failure`. A mismatch is marked as incomplete coverage: logs may be missing, or the job list may be incomplete. Equal counts do not establish complete log contents or a complete failing-test list; empty logs still count, and cancelled or timed-out jobs are excluded from the failed-job total. With no failed-job entries, the summary says the list was empty or unavailable. Each occurrence records its own summary.
 
-No identified failure does not mean that tests never ran. A log download may have failed, or the available output may not contain a recognized failure identifier. Use the report's run link, together with its failed-job and step names when those entries are present, to investigate those cases.
+When GitHub confirms that an attempt had zero jobs, the summary points to the run annotations. A PR run with zero jobs stays on the PR even if it has merged. A main run still gets a tracking issue. An incomplete job list never qualifies for this exception.
+
+When a provisional Qwen Code CI report reaches a workflow aggregate closed after the failure, the writer checks the latest successful main push. If that push started after the failure and every failed job passed there, the report is added as a comment without reopening the issue. Missing coverage or an unsuccessful lookup preserves the normal reopen behavior.
+
+A missing test identifier can also mean a log download failed or the output contained no recognized failure identifier. Use the run link and any failed-job and step names to investigate.
 
 We hope this detailed overview is helpful. If you have any questions about our automation or processes, please don't hesitate to ask!

@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import {
+  getServeSandboxSessionRequestError,
+  sessionModelRequest,
+} from '../execution-sandbox/guards.js';
 import {
   createsThreadSession,
   isWebShellSessionSource,
@@ -95,7 +100,6 @@ import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
 import {
@@ -289,7 +293,7 @@ import {
   AGENT_SESSION_SOURCE_TYPE,
   isHiddenCatalogSource,
 } from '@qwen-code/serve/support/runtime/agent-session-source.js';
-import { omitSkillDetailsFromReplayArrays } from '../skill-details-redaction.js';
+import { redactSdkSurfaceReplay } from '../server/session-replay-redaction.js';
 import {
   appendWorkspaceInputHistory,
   extractPromptHistoryText,
@@ -347,13 +351,13 @@ import {
   resolveWorkspaceEntryFromParam,
   resolveWorkspaceRuntimeFromParam,
   resolveWorkspaceRuntimeFromParamAsync,
+  resolveWorkspaceRuntimeWithLiveCompatibilityFromParam,
   sendUntrustedWorkspaceResponse,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
-  redactWorkflowsFromReplayArrays,
   redactWorkflowsFromSupportedCommands,
 } from '../workflow-session-gate.js';
 import {
@@ -417,16 +421,6 @@ import {
   workspaceTranscriptCursorExceedsLimit,
 } from './session/transcript-routes.js';
 
-function redactSdkSurfaceReplay<
-  T extends {
-    compactedReplay?: BridgeEvent[];
-    liveJournal?: BridgeEvent[];
-  },
->(session: T, workspaceTrusted: boolean): T {
-  const shaped = omitSkillDetailsFromReplayArrays(session);
-  return workspaceTrusted ? shaped : redactWorkflowsFromReplayArrays(shaped);
-}
-
 interface RegisterSessionRoutesDeps {
   boundWorkspace: string;
   bridge: AcpSessionBridge;
@@ -474,6 +468,7 @@ interface RegisterSessionRoutesDeps {
     'restoreLegacyForCompatibility' | 'dispatchPrompt' | 'continueSession'
   > &
     Partial<Pick<StandaloneSessionService, 'resume'>>;
+  executionSandbox?: ExecutionSandboxSettings;
 }
 
 const ARTIFACT_LIBRARY_CONCURRENCY = 4;
@@ -1216,13 +1211,12 @@ export function registerSessionRoutes(
     req: Request,
     res: Response,
     route: string,
+    allowLiveCompatibility = false,
   ): WorkspaceRuntime | null => {
-    const runtime = resolveWorkspaceRuntimeFromParam(
-      workspaceRegistry,
-      req,
-      res,
-      'workspace',
-    );
+    const resolveRuntime = allowLiveCompatibility
+      ? resolveWorkspaceRuntimeWithLiveCompatibilityFromParam
+      : resolveWorkspaceRuntimeFromParam;
+    const runtime = resolveRuntime(workspaceRegistry, req, res, 'workspace');
     if (runtime === null) return null;
     if (!runtime.trusted) {
       logSessionRoutingFailure(route, 'untrusted_workspace', {
@@ -2512,6 +2506,16 @@ export function registerSessionRoutes(
     const resolvedRuntime = await resolveRuntimeForSessionCreation(body, res);
     if (resolvedRuntime === undefined) return;
     const { runtime, workspaceCwd } = resolvedRuntime;
+    if (deps.executionSandbox) {
+      const sandboxError = getServeSandboxSessionRequestError(body);
+      if (sandboxError) {
+        res.status(400).json({
+          error: sandboxError,
+          code: 'unsupported_operation',
+        });
+        return;
+      }
+    }
     if (
       runtime.routeFileSystemFactory.sshWorkspace &&
       (body['branch'] != null || body['worktree'] != null)
@@ -3831,12 +3835,25 @@ export function registerSessionRoutes(
         }
       }
       try {
+        if (deps.executionSandbox) {
+          const sandboxError = getServeSandboxSessionRequestError(body);
+          if (sandboxError) {
+            res.status(400).json({
+              error: sandboxError,
+              code: 'unsupported_operation',
+            });
+            return;
+          }
+        }
         const outcome = await restoreSessionCore({
           action,
           runtime,
           workspaceCwd,
           sessionId,
           ...(worktreeRestoreHandoff ? { worktreeRestoreHandoff } : {}),
+          ...(deps.executionSandbox
+            ? { executionSandbox: deps.executionSandbox }
+            : {}),
           archiveCoordinator,
           requestedSessionIdAdmission,
           assertRuntimeGenerationOpen,
@@ -4629,9 +4646,7 @@ export function registerSessionRoutes(
                   );
                   return;
                 }
-                res
-                  .status(201)
-                  .json(omitSkillDetailsFromReplayArrays(restored));
+                res.status(201).json(redactSdkSurfaceReplay(restored, true));
                 return;
               } catch (error) {
                 if (published) {
@@ -5213,10 +5228,10 @@ export function registerSessionRoutes(
       'GET /session/:id/status',
       async (_req, res, sessionId, runtime) => {
         const service = createWorkspaceRuntimeSessionService(runtime);
-        // Bridge entries are re-created without prs on daemon restart/reload,
-        // so hydrate the persisted binding history before reading the summary;
-        // seedSessionPrs no-ops when bindings already exist, so live state is
-        // never clobbered. Best-effort: an unreadable sidecar omits bindings.
+        // Bridge entries re-created on restart/reload carry no prs; reconcile
+        // the persisted sidecar before reading so fresher snapshots and empty
+        // tombstones update live state without regressing newer in-memory
+        // writes. Best-effort: an unreadable sidecar omits bindings.
         const prsUnreadable = await hydrateSessionPrsForStatus(
           service.getPrSessionPathForArchiveState(sessionId, 'active'),
           sessionId,
@@ -9136,8 +9151,15 @@ export function registerSessionRoutes(
   app.get('/workspaces/:workspace/sessions/live-state', async (req, res) => {
     const route = 'GET /workspaces/:workspace/sessions/live-state';
     // Strict trust gate: live state is never read from an untrusted
-    // runtime, and an unknown selector never falls back to primary.
-    const runtime = requireTrustedRuntimeForWorkspaceRoute(req, res, route);
+    // runtime, and an unknown selector never falls back to primary. Exact
+    // live-conversation selectors are allowed so Live workspaces can report
+    // their background-task state.
+    const runtime = requireTrustedRuntimeForWorkspaceRoute(
+      req,
+      res,
+      route,
+      true,
+    );
     if (runtime === null) return;
     try {
       res.setHeader('Cache-Control', 'no-store');
@@ -9167,10 +9189,10 @@ export function registerSessionRoutes(
     }
 
     const readMember = async (workspace: string) => {
-      const entry = resolveWorkspaceEntryBySelector(
-        workspaceRegistry,
-        workspace,
-      );
+      const entry =
+        resolveWorkspaceEntryBySelector(workspaceRegistry, workspace) ??
+        workspaceRegistry.getManagedEntryByWorkspaceId(workspace) ??
+        workspaceRegistry.getManagedEntryByWorkspaceCwd(workspace);
       if (!entry) {
         return failedBatchMember(
           workspace,
@@ -9967,11 +9989,7 @@ export function registerSessionRoutes(
         if (clientId === null) return;
         const response = await runtime.bridge.setSessionModel(
           sessionId,
-          {
-            ...(body as object),
-            sessionId,
-            modelId,
-          } as Parameters<AcpSessionBridge['setSessionModel']>[1],
+          sessionModelRequest(deps.executionSandbox, sessionId, modelId, body),
           clientId !== undefined ? { clientId } : undefined,
         );
         res.status(200).json(response);

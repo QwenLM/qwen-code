@@ -20,23 +20,44 @@ import type {
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 
 // The daemon defaults (defaultOpenStream/defaultTranscribe) pass the resolved
-// config into assertVoiceBaseUrlNetworkAllowed; the default-wiring tests below
+// config into resolveVoiceBaseUrlNetworkAllowed; the default-wiring tests below
 // drive them without injected openStream/transcribe, so the upstream `ws`
 // module is swapped for a dial-recording fake to keep the tests offline.
-const { FakeUpstreamSocket } = vi.hoisted(() => {
+const { FakeUpstreamSocket, dnsLookupPromiseMock } = vi.hoisted(() => {
   class FakeUpstreamSocket {
     static instances: FakeUpstreamSocket[] = [];
     readonly OPEN = 1;
     readyState = this.OPEN;
     readonly url: string;
+    readonly options:
+      | {
+          headers?: Record<string, string>;
+          lookup?: (
+            hostname: string,
+            options: unknown,
+            cb: (err: Error | null, address: unknown, family?: number) => void,
+          ) => void;
+        }
+      | undefined;
     readonly sent: Array<string | Uint8Array> = [];
     private readonly handlers = new Map<
       string,
       Array<(...args: unknown[]) => void>
     >();
 
-    constructor(url: string, _options?: unknown) {
+    constructor(
+      url: string,
+      options?: {
+        headers?: Record<string, string>;
+        lookup?: (
+          hostname: string,
+          options: unknown,
+          cb: (err: Error | null, address: unknown, family?: number) => void,
+        ) => void;
+      },
+    ) {
       this.url = url;
+      this.options = options;
       FakeUpstreamSocket.instances.push(this);
     }
 
@@ -60,10 +81,11 @@ const { FakeUpstreamSocket } = vi.hoisted(() => {
       }
     }
   }
-  return { FakeUpstreamSocket };
+  return { FakeUpstreamSocket, dnsLookupPromiseMock: vi.fn() };
 });
 
 vi.mock('ws', () => ({ default: FakeUpstreamSocket }));
+vi.mock('node:dns/promises', () => ({ lookup: dnsLookupPromiseMock }));
 
 /** Minimal stand-in for a `ws` WebSocket the handler attaches to. */
 class FakeWs {
@@ -900,6 +922,53 @@ describe('daemon default guard wiring', () => {
       'ws://10.0.0.8/api-ws/v1/realtime?model=qwen3-asr-flash-realtime',
     );
     expect(ws.frames().some((f) => f['type'] === 'error')).toBe(false);
+  });
+
+  it('forwards the pinned DNS lookup into upstream sockets for both default streaming transports', async () => {
+    dnsLookupPromiseMock.mockReset();
+    dnsLookupPromiseMock.mockResolvedValue([{ address: '93.184.216.34' }]);
+    for (const voiceModel of [
+      'qwen3-asr-flash-realtime',
+      'paraformer-realtime-v2',
+    ]) {
+      FakeUpstreamSocket.instances.length = 0;
+      const ws = new FakeWs();
+      const handler = createVoiceWsConnectionHandler('/ws', {
+        loadContext: () =>
+          ({
+            settings: {
+              merged: { env: { VOICE_KEY: 'sk-test' } },
+            } as unknown as DaemonVoiceContext['settings'],
+            models: {
+              getAllConfiguredModels: () => [
+                {
+                  id: voiceModel,
+                  label: 'Public ASR',
+                  authType: AuthType.USE_OPENAI,
+                  baseUrl: 'https://public-asr.example/v1',
+                  envKey: 'VOICE_KEY',
+                },
+              ],
+            },
+            voiceModel,
+            streaming: true,
+          }) satisfies DaemonVoiceContext,
+      });
+      handler(ws as never, {} as never);
+      ws.text({ type: 'start' });
+      await tick();
+
+      const upstream = FakeUpstreamSocket.instances.at(-1);
+      expect(upstream?.options?.lookup).toBeTypeOf('function');
+      const resolved = await new Promise<unknown>((resolve, reject) => {
+        upstream!.options!.lookup!(
+          'public-asr.example',
+          { all: true },
+          (err, addr) => (err ? reject(err) : resolve(addr)),
+        );
+      });
+      expect(resolved).toEqual([{ address: '93.184.216.34', family: 4 }]);
+    }
   });
 
   it('encodes multi-chunk default batch audio into a valid WAV payload', async () => {

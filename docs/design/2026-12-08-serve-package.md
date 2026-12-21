@@ -194,7 +194,11 @@ cut along that line:
   moves unchanged: from there it finds the Mem0 runtime through a marker at the
   repository root, and its interpreter is `process.execPath` from both places.
   A module that reads the nearest `package.json`, as `utils/package.ts` does,
-  would read the new package's manifest, so it does not move unchanged.
+  would read the new package's manifest, so it does not move unchanged. The
+  modules that move take what they read there from the host instead: the host
+  interface supplies the version and the default container image, the CLI
+  installs its host at its entry points, and the bundle defines both values at
+  build time for serve's default host.
   `i18n/index.ts` finds its built-in locales beside itself and moves unchanged
   with them: the package build copies them beside serve's compiled module, and
   the bundle and the npm package take them from the new path.
