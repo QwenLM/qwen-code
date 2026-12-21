@@ -24,6 +24,10 @@ on:
         required: false
         default: false
         type: 'boolean'
+      verify_group:
+        description: 'Per-PR verify concurrency group to hold while re-authorizing'
+        required: true
+        type: 'string'
     secrets:
       CI_BOT_PAT:
         required: false
@@ -50,6 +54,9 @@ on:
       context_artifact:
         description: 'Exact name of the verify-context artifact this preflight uploaded'
         value: '${{ jobs.preflight.outputs.context_artifact }}'
+      authorized_attempt:
+        description: 'Run attempt whose re-authorization produced this decision'
+        value: '${{ jobs.preflight.outputs.authorized_attempt }}'
       effective_trust:
         description: 'Effective trust level after execution-time checks (trusted or external)'
         value: '${{ jobs.preflight.outputs.effective_trust }}'
@@ -73,6 +80,16 @@ jobs:
     # and never checks out or executes PR code.
     runs-on: 'ubuntu-latest'
     timeout-minutes: 10
+    # Hold the caller's per-PR verify group while re-authorizing: without it the
+    # permission and PR-state re-checks ran BEFORE that queue, so a round waiting
+    # behind an in-flight verify (budget ~6.8h) executed PR code on the
+    # persistent pool on a decision taken hours earlier. `verify` keeps the same
+    # group, so executors stay serialized and only one pre-flight dispatch is
+    # left in between. docs/design/2026-11-29-verify-pr-on-push.md
+    # (Execution-time re-authorization)
+    concurrency:
+      group: '${{ inputs.verify_group }}'
+      cancel-in-progress: false
     defaults:
       run:
         shell: 'bash'
@@ -86,6 +103,7 @@ jobs:
       skip_reason: '${{ steps.pr.outputs.skip_reason }}'
       decision: '${{ steps.pr.outputs.decision }}'
       context_artifact: '${{ steps.pr.outputs.context_artifact }}'
+      authorized_attempt: '${{ steps.pr.outputs.authorized_attempt }}'
       effective_trust: '${{ steps.pr.outputs.effective_trust }}'
       java: '${{ steps.pr.outputs.java }}'
       web_shell: '${{ steps.pr.outputs.web_shell }}'
@@ -592,6 +610,11 @@ jobs:
           # Composed here, not by the consumer: a rerun of failed jobs keeps this
           # job's outputs but bumps github.run_attempt, so a rebuilt name misses.
           echo "context_artifact=verify-context-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}" >> "$GITHUB_OUTPUT"
+          # That same rerun re-executes PR code without re-running the
+          # re-authorization above, so the attempt travels with the name: the
+          # name gets the snapshot to the executor, the attempt is what it
+          # refuses on — a precise refusal, not a missing artifact.
+          echo "authorized_attempt=${GITHUB_RUN_ATTEMPT:-1}" >> "$GITHUB_OUTPUT"
 
       - name: 'Upload verify context'
         if: "steps.pr.outputs.decision == 'run'"

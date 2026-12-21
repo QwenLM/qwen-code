@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
@@ -133,5 +136,109 @@ describe('qwen-triage verify token isolation (Batch 2)', () => {
     expect(postStep.env?.VERIFY_JOB_HEAD_OID).toBe(
       '${{ needs.verify.outputs.head_oid || needs.verify-preflight.outputs.head_oid }}',
     );
+  });
+
+  it('holds the per-PR verify queue while re-authorizing, so a queued round is authorized when it executes', () => {
+    // Reading a collaborator's permission is not a read-only call, so the
+    // re-check cannot follow the executor into the PAT-free job; the queue has
+    // to move to the re-check instead. docs/design/2026-11-29-verify-pr-on-push.md
+    // (Execution-time re-authorization).
+    const preflightJob = preflightWorkflow.jobs.preflight;
+    expect(preflightJob.concurrency).toEqual({
+      group: '${{ inputs.verify_group }}',
+      'cancel-in-progress': false,
+    });
+    expect(
+      preflightWorkflow.on.workflow_call.inputs.verify_group,
+    ).toMatchObject({ required: true, type: 'string' });
+
+    // Both sides must name the SAME group. Two jobs queueing separately is
+    // indistinguishable from no queue at all here, and the executor would go
+    // back to starting on a decision taken before the wait.
+    const caller = triageWorkflow.jobs['verify-preflight'];
+    const verifyJob = triageWorkflow.jobs.verify;
+    const norm = (s) => s.replace(/\s+/g, ' ').trim();
+    const runnableGroup = (s) =>
+      norm(s).match(/format\('\{0\}-verify-\{1\}', [^)]*\)/)?.[0];
+    expect(runnableGroup(caller.with.verify_group)).toBeTruthy();
+    expect(runnableGroup(caller.with.verify_group)).toBe(
+      runnableGroup(verifyJob.concurrency.group),
+    );
+  });
+
+  it('refuses to execute PR code on a pre-flight authorization from an earlier attempt', () => {
+    const preflightJob = preflightWorkflow.jobs.preflight;
+    const resolveStep = preflightJob.steps.find(
+      (step) => step.name === 'Resolve PR and snapshot metadata',
+    );
+    const restoreStep = triageWorkflow.jobs.verify.steps.find(
+      (step) => step.name === 'Restore verify preflight outputs',
+    );
+
+    // Pin the whole chain, not just the refusal: an unwired producer output is
+    // a dead switch that reads as covered.
+    expect(resolveStep.run).toContain(
+      'echo "authorized_attempt=${GITHUB_RUN_ATTEMPT:-1}" >> "$GITHUB_OUTPUT"',
+    );
+    expect(preflightJob.outputs.authorized_attempt).toBe(
+      '${{ steps.pr.outputs.authorized_attempt }}',
+    );
+    expect(
+      preflightWorkflow.on.workflow_call.outputs.authorized_attempt.value,
+    ).toBe('${{ jobs.preflight.outputs.authorized_attempt }}');
+    expect(restoreStep.env.AUTHORIZED_ATTEMPT).toBe(
+      '${{ needs.verify-preflight.outputs.authorized_attempt }}',
+    );
+    expect(restoreStep.env.RUN_ATTEMPT).toBe('${{ github.run_attempt }}');
+
+    // Drive the real step script: re-running only failed jobs keeps the
+    // pre-flight's outputs and its artifact while bumping the attempt, so the
+    // executor reaches this step with a decision nobody re-checked.
+    const restore = (authorizedAttempt, runAttempt) => {
+      const dir = mkdtempSync(join(tmpdir(), 'verify-restore-'));
+      mkdirSync(join(dir, 'verify-context'), { recursive: true });
+      writeFileSync(
+        join(dir, 'verify-context', 'pr.json'),
+        '{"number":7999}\n',
+      );
+      const outputs = join(dir, 'step-outputs');
+      writeFileSync(outputs, '');
+      const res = spawnSync('bash', ['-c', restoreStep.run], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          RUNNER_TEMP: dir,
+          GITHUB_OUTPUT: outputs,
+          PR_NUMBER: '7999',
+          HEAD_OID: 'a'.repeat(40),
+          DECISION: 'run',
+          EFFECTIVE_TRUST: 'trusted',
+          JAVA_FLAG: '',
+          WEB_SHELL_FLAG: '',
+          HISTORY_SINCE: '',
+          AUTHORIZED_ATTEMPT: authorizedAttempt,
+          RUN_ATTEMPT: runAttempt,
+        },
+      });
+      return {
+        status: res.status,
+        log: `${res.stdout}${res.stderr}`,
+        outputs: readFileSync(outputs, 'utf8'),
+      };
+    };
+
+    const rerun = restore('1', '2');
+    expect(rerun.status).toBe(1);
+    expect(rerun.log).toContain(
+      're-run every job so the authorization is re-checked',
+    );
+    // No verdict either: a stale authorization is an operator condition, so it
+    // must route to the infrastructure notice rather than read as a PR outcome.
+    expect(rerun.outputs).not.toContain('decision=run');
+
+    const fresh = restore('2', '2');
+    expect(fresh.status).toBe(0);
+    expect(fresh.outputs).toContain('decision=run');
+    expect(fresh.outputs).toContain('pr_number=7999');
   });
 });

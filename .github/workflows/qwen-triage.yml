@@ -3215,6 +3215,11 @@ jobs:
       verify_trust: '${{ needs.authorize.outputs.verify_trust }}'
       verify_head_oid: '${{ needs.authorize.outputs.verify_head_oid }}'
       automatic_fork_round: "${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository }}"
+      # Must stay byte-identical to the per-PR branch of `verify`'s concurrency
+      # group below: that is what puts the pre-flight's re-authorization at the
+      # head of the queue instead of before it. No predicate copy is needed —
+      # this job's `if` above already is the runnable condition.
+      verify_group: "${{ format('{0}-verify-{1}', github.workflow, github.event.issue.number || github.event.pull_request.number) }}"
     secrets:
       CI_BOT_PAT: '${{ secrets.CI_BOT_PAT }}'
       REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
@@ -3493,6 +3498,8 @@ jobs:
           JAVA_FLAG: '${{ needs.verify-preflight.outputs.java }}'
           WEB_SHELL_FLAG: '${{ needs.verify-preflight.outputs.web_shell }}'
           HISTORY_SINCE: '${{ needs.verify-preflight.outputs.history_since }}'
+          AUTHORIZED_ATTEMPT: '${{ needs.verify-preflight.outputs.authorized_attempt }}'
+          RUN_ATTEMPT: '${{ github.run_attempt }}'
         run: |-
           set -euo pipefail
           pr_json="${RUNNER_TEMP}/verify-context/pr.json"
@@ -3502,6 +3509,15 @@ jobs:
           fi
           if ! [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] || [ -z "${HEAD_OID:-}" ] || [ "${DECISION:-}" != 'run' ]; then
             echo '::error::Invalid trusted pre-flight outputs; refusing to run.'
+            exit 1
+          fi
+          # The pre-flight holds the queue, so its decision is fresh for a round
+          # that waited. Re-running only failed jobs is the remaining path here
+          # on a decision nobody re-checked: it keeps the pre-flight's outputs
+          # and artifact while bumping the attempt. No verdict, so this routes to
+          # the infrastructure notice rather than reading as a PR outcome.
+          if [ "${AUTHORIZED_ATTEMPT:-}" != "${RUN_ATTEMPT:-1}" ]; then
+            echo "::error::Trusted pre-flight authorized attempt ${AUTHORIZED_ATTEMPT:-<empty>} but this is attempt ${RUN_ATTEMPT:-1}; re-run every job so the authorization is re-checked. Refusing to run."
             exit 1
           fi
           printf 'pr_number=%s\n' "$PR_NUMBER" >> "$GITHUB_OUTPUT"
