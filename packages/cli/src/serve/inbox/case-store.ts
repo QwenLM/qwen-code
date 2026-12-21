@@ -1,0 +1,589 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { randomUUID } from 'node:crypto';
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname } from 'node:path';
+import { z } from 'zod';
+
+const id = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine((value) => value === value.trim());
+const revision = z.int().nonnegative();
+const ref = z.strictObject({ id, version: id });
+export const caseState = z.enum([
+  'pending',
+  'analyzing',
+  'awaiting_user',
+  'deferred',
+  'ready',
+  'dispatching',
+  'running',
+  'verifying',
+  'completed',
+  'cancelled',
+]);
+const decision = z.strictObject({
+  id,
+  caseRevision: revision,
+  settingsRevision: revision,
+  action: z.enum([
+    'defer',
+    'escalate_human',
+    'dismiss_event',
+    'complete_case',
+    'dispatch_playbook',
+    'resume_session',
+    'archive_session',
+    'create_session',
+  ]),
+  reason: z.string().max(2048),
+  expectedOutcome: z.string().max(2048),
+  playbookId: id.optional(),
+  targetSessionId: id.optional(),
+});
+const item = z.strictObject({
+  id,
+  correlationKey: z.string(),
+  workspaceId: id,
+  eventRefs: z.array(ref).min(1),
+  sessionId: id.optional(),
+  policyIds: z.array(id),
+  state: caseState,
+  title: z.string().max(512),
+  summary: z.string().max(2048),
+  revision,
+  attempts: revision,
+  createdAt: revision,
+  updatedAt: revision,
+  decision: decision.optional(),
+});
+const receipt = z.strictObject({ id, sessionId: id, turnId: id.optional() });
+const entry = z.strictObject({
+  case: item,
+  seen: z.array(ref).min(1),
+  history: z.array(
+    z.strictObject({
+      at: revision,
+      state: caseState,
+      reason: id,
+      decisionId: id.optional(),
+    }),
+  ),
+  feedback: z.array(
+    z.strictObject({
+      caseId: id,
+      decisionId: id,
+      feedback: id,
+      outcome: id,
+      at: revision,
+    }),
+  ),
+  ready: z.strictObject({ revision, decisionId: id }).optional(),
+  intents: z.array(
+    z.strictObject({
+      key: id,
+      decisionId: id,
+      action: decision.shape.action,
+      receipt: receipt.optional(),
+    }),
+  ),
+  review: z.boolean(),
+});
+export const caseChoice = z
+  .strictObject({
+    revision,
+    decisionId: id,
+    choice: z.enum(['accept', 'reject', 'redirect', 'defer', 'cancel']),
+    sessionId: id.optional(),
+  })
+  .refine((v) => (v.choice === 'redirect') === (v.sessionId !== undefined));
+const signal = z.strictObject({
+  workspaceId: id,
+  event: ref,
+  title: item.shape.title,
+  summary: item.shape.summary,
+  source: z.union([
+    z.strictObject({
+      repository: id.regex(/^[\w.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+$/),
+      pr: z.int().positive(),
+    }),
+    z.strictObject({ sessionId: id, turnId: id }),
+  ]),
+});
+export type InboxCase = z.infer<typeof item>;
+export type InboxDecision = z.infer<typeof decision>;
+type Entry = z.infer<typeof entry>;
+type State = InboxCase['state'];
+type Dependencies = {
+  file: string;
+  visible: (workspaceId: string) => boolean;
+  settingsRevision: () => number;
+  canRedirect: (workspaceId: string, sessionId: string) => boolean;
+};
+export class CaseError extends Error {
+  constructor(readonly status: 400 | 403 | 404 | 409) {
+    super(`Inbox case error: ${status}`);
+  }
+}
+function check(
+  condition: unknown,
+  status: 400 | 403 | 404 | 409 = 409,
+): asserts condition {
+  if (!condition) throw new CaseError(status);
+}
+function terminal(state: State) {
+  return state === 'completed' || state === 'cancelled';
+}
+function clearPlan(row: Entry) {
+  delete row.case.decision;
+  delete row.ready;
+  row.case.policyIds = [];
+}
+function correlation(input: z.infer<typeof signal>) {
+  const s = input.source;
+  return JSON.stringify(
+    'repository' in s
+      ? [input.workspaceId, 'pr', s.repository.toLowerCase(), s.pr]
+      : [input.workspaceId, 'turn', s.sessionId, s.turnId],
+  );
+}
+
+export function createInboxCaseStore(deps: Dependencies) {
+  const rows = new Map<string, Entry>();
+  let raw: string | undefined;
+  try {
+    raw = readFileSync(deps.file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  if (raw !== undefined) {
+    for (const row of z.array(entry).parse(JSON.parse(raw))) {
+      check(!rows.has(row.case.id));
+      rows.set(row.case.id, row);
+    }
+  }
+  function lookup(caseId: string) {
+    const row = rows.get(caseId);
+    check(row && deps.visible(row.case.workspaceId), 404);
+    return row;
+  }
+  function edit(caseId: string, expected: number, states: State[]) {
+    const row = lookup(caseId);
+    check(row.case.revision === expected && states.includes(row.case.state));
+    return structuredClone(row);
+  }
+  function save(
+    row: Entry,
+    state: State,
+    reason: string,
+    decisionId = row.case.decision?.id,
+  ) {
+    const c = row.case;
+    const at = Date.now();
+    c.state = state;
+    c.updatedAt = at;
+    c.revision++;
+    row.history.push({ at, state, reason, decisionId });
+    if (state !== 'ready') delete row.ready;
+    const validated = entry.parse(row);
+    const next = new Map(rows).set(c.id, validated);
+    mkdirSync(dirname(deps.file), { recursive: true, mode: 0o700 });
+    const tmp = `${deps.file}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify([...next.values()]), {
+        mode: 0o600,
+        flag: 'wx',
+        flush: true,
+      });
+      renameSync(tmp, deps.file);
+    } catch (error) {
+      rmSync(tmp, { force: true });
+      throw error;
+    }
+    rows.set(c.id, validated);
+    return structuredClone(c);
+  }
+  function record(row: Entry, feedback: string, outcome: string) {
+    const decisionId = row.case.decision?.id;
+    if (decisionId)
+      row.feedback.push({
+        caseId: row.case.id,
+        decisionId,
+        feedback,
+        outcome,
+        at: Date.now(),
+      });
+  }
+  for (const original of rows.values()) {
+    const row = structuredClone(original);
+    if (row.case.state === 'dispatching')
+      save(row, 'awaiting_user', 'receipt_unknown');
+    if (row.case.state === 'analyzing')
+      save(row, 'pending', 'analysis_interrupted');
+  }
+  return {
+    ingest(value: z.input<typeof signal>) {
+      const parsed = signal.safeParse(value);
+      check(parsed.success, 400);
+      const input = parsed.data;
+      check(deps.visible(input.workspaceId), 403);
+      const source = input.source;
+      const origin =
+        'turnId' in source
+          ? [...rows.values()].find(
+              (row) =>
+                row.case.workspaceId === input.workspaceId &&
+                row.intents.some(
+                  ({ receipt }) =>
+                    receipt?.sessionId === source.sessionId &&
+                    receipt.turnId === source.turnId,
+                ),
+            )
+          : undefined;
+      if (!origin && 'turnId' in source) {
+        // A turn can reach the collector before its dispatch receipt is durable.
+        check(
+          ![...rows.values()].some(
+            (row) =>
+              row.case.workspaceId === input.workspaceId &&
+              row.case.decision?.targetSessionId === source.sessionId &&
+              row.intents.some((i) => !i.receipt),
+          ),
+        );
+      }
+      if (origin && terminal(origin.case.state))
+        return { accepted: false, case: structuredClone(origin.case) };
+      const key = origin?.case.correlationKey ?? correlation(input);
+      const event = input.event;
+      let active: Entry | undefined;
+      for (const row of rows.values()) {
+        if (row.case.workspaceId !== input.workspaceId) continue;
+        if (
+          row.seen.some((r) => r.id === event.id && r.version === event.version)
+        ) {
+          check(row.case.correlationKey === key);
+          return { accepted: false, case: structuredClone(row.case) };
+        }
+        if (row.case.correlationKey === key && !terminal(row.case.state))
+          active = row;
+      }
+      const row: Entry = active
+        ? structuredClone(active)
+        : {
+            case: {
+              id: randomUUID(),
+              correlationKey: key,
+              workspaceId: input.workspaceId,
+              eventRefs: [],
+              policyIds: [],
+              state: 'pending',
+              title: input.title,
+              summary: input.summary,
+              revision: 0,
+              attempts: 0,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+              ...('sessionId' in input.source
+                ? { sessionId: input.source.sessionId }
+                : {}),
+            },
+            seen: [],
+            history: [],
+            feedback: [],
+            intents: [],
+            review: false,
+          };
+      const c = row.case;
+      row.seen.push(event);
+      c.eventRefs = c.eventRefs.filter((r) => r.id !== event.id).concat(event);
+      c.title = input.title;
+      c.summary = input.summary;
+      const tracking =
+        c.state === 'dispatching' ||
+        c.state === 'running' ||
+        row.intents.some((i) => !i.receipt);
+      if (tracking) row.review = true;
+      else clearPlan(row);
+      return {
+        accepted: true,
+        case: save(
+          row,
+          tracking ? c.state : 'pending',
+          tracking ? 'review_required' : 'evidence',
+        ),
+      };
+    },
+    list({
+      state,
+      cursor,
+      limit = 25,
+    }: { state?: State; cursor?: string; limit?: number } = {}) {
+      const visible = [...rows.values()].filter(
+        (r) =>
+          (!state || r.case.state === state) &&
+          deps.visible(r.case.workspaceId),
+      );
+      const start = cursor
+        ? visible.findIndex((r) => r.case.id === cursor) + 1
+        : 0;
+      check(!cursor || start > 0, 400);
+      const items = visible
+        .slice(start, start + limit)
+        .map((r) => structuredClone(r.case));
+      return {
+        items,
+        ...(start + limit < visible.length
+          ? { nextCursor: items.at(-1)?.id }
+          : {}),
+      };
+    },
+    get(caseId: string) {
+      const { case: c, history } = lookup(caseId);
+      return structuredClone({ case: c, history });
+    },
+    journal(caseId: string) {
+      const { feedback, intents, review } = lookup(caseId);
+      return structuredClone({ feedback, intents, review });
+    },
+    analyze(caseId: string, expected: number) {
+      return save(edit(caseId, expected, ['pending']), 'analyzing', 'analysis');
+    },
+    propose(
+      caseId: string,
+      expected: number,
+      plan: Omit<InboxDecision, 'id' | 'caseRevision'>,
+      policyIds: string[],
+      mode: 'assist' | 'automatic',
+    ) {
+      const row = edit(caseId, expected, ['analyzing']);
+      check(plan.settingsRevision === deps.settingsRevision());
+      const d = decision.parse({
+        ...plan,
+        id: randomUUID(),
+        caseRevision: expected + 1,
+      });
+      check(mode === 'assist' || mode === 'automatic', 400);
+      if (d.action === 'create_session') {
+        check(!d.targetSessionId, 400);
+        check(!row.intents.some((i) => i.action === 'create_session'));
+      }
+      if (
+        ['resume_session', 'archive_session', 'dispatch_playbook'].includes(
+          d.action,
+        )
+      )
+        check(d.targetSessionId, 400);
+      if (d.action === 'dispatch_playbook') check(d.playbookId, 400);
+      row.case.decision = d;
+      row.case.policyIds = policyIds;
+      if (d.action === 'defer') return save(row, 'deferred', 'defer');
+      if (mode === 'assist' || d.action === 'escalate_human')
+        return save(row, 'awaiting_user', 'proposed');
+      row.ready = { revision: d.caseRevision, decisionId: d.id };
+      return save(row, 'ready', 'automatic');
+    },
+    decide(caseId: string, input: z.input<typeof caseChoice>) {
+      const parsed = caseChoice.safeParse(input);
+      check(parsed.success, 400);
+      const { revision, choice, decisionId, sessionId } = parsed.data;
+      const row = edit(caseId, revision, [
+        'awaiting_user',
+        'ready',
+        'dispatching',
+        'running',
+        'verifying',
+        'deferred',
+      ]);
+      const d = row.case.decision;
+      check(
+        d &&
+          d.id === decisionId &&
+          d.settingsRevision === deps.settingsRevision(),
+      );
+      if (choice === 'cancel') {
+        record(row, choice, 'cancelled');
+        return save(row, 'cancelled', choice);
+      }
+      const proposed =
+        row.case.state === 'awaiting_user' && d.caseRevision === revision;
+      const correction =
+        choice === 'redirect' &&
+        ['awaiting_user', 'deferred'].includes(row.case.state) &&
+        !row.intents.some((i) => !i.receipt);
+      check(proposed || correction);
+      if (choice === 'accept') {
+        check(d.action !== 'escalate_human');
+        row.ready = { revision: revision + 1, decisionId };
+        record(row, choice, 'ready');
+        return save(row, 'ready', choice);
+      }
+      if (sessionId) {
+        check(deps.canRedirect(row.case.workspaceId, sessionId), 403);
+        row.case.sessionId = sessionId;
+      }
+      const state =
+        choice === 'redirect'
+          ? 'pending'
+          : choice === 'defer'
+            ? 'deferred'
+            : 'awaiting_user';
+      record(row, choice, state);
+      if (choice === 'redirect') clearPlan(row);
+      return save(row, state, choice, decisionId);
+    },
+    reserve(caseId: string, expected: number, decisionId: string) {
+      const current = lookup(caseId);
+      const previous = current.intents.find((i) => i.decisionId === decisionId);
+      if (previous) return { fresh: false, key: previous.key };
+      const row = edit(caseId, expected, ['ready']);
+      const d = row.case.decision;
+      check(
+        d &&
+          d.id === decisionId &&
+          d.settingsRevision === deps.settingsRevision() &&
+          row.ready?.revision === expected &&
+          row.ready.decisionId === decisionId,
+      );
+      check(
+        [
+          'create_session',
+          'dispatch_playbook',
+          'resume_session',
+          'archive_session',
+        ].includes(d.action),
+      );
+      const key = randomUUID();
+      row.intents.push({ key, decisionId, action: d.action });
+      row.case.attempts++;
+      save(row, 'dispatching', 'intent');
+      return { fresh: true, key };
+    },
+    uncertain(caseId: string, key: string) {
+      const row = structuredClone(lookup(caseId));
+      check(
+        row.case.state === 'dispatching' &&
+          row.intents.some((i) => i.key === key && !i.receipt),
+      );
+      return save(row, 'awaiting_user', 'receipt_unknown');
+    },
+    acknowledge(caseId: string, key: string, value: z.input<typeof receipt>) {
+      const row = structuredClone(lookup(caseId));
+      const intent = row.intents.find((i) => i.key === key);
+      check(intent);
+      const result = receipt.parse(value);
+      if (intent.receipt) {
+        check(JSON.stringify(intent.receipt) === JSON.stringify(result));
+        return row.case;
+      }
+      if (
+        intent.action === 'resume_session' ||
+        intent.action === 'dispatch_playbook'
+      )
+        check(result.turnId, 400);
+      if (result.turnId) {
+        check(
+          ![...rows.values()].some(
+            (other) =>
+              other.case.workspaceId === row.case.workspaceId &&
+              other.intents.some(
+                ({ receipt }) =>
+                  receipt?.sessionId === result.sessionId &&
+                  receipt.turnId === result.turnId,
+              ),
+          ),
+        );
+      }
+      const target = row.case.decision?.targetSessionId;
+      check(!target || target === result.sessionId);
+      intent.receipt = result;
+      row.case.sessionId = result.sessionId;
+      record(row, 'receipt', 'accepted');
+      if (row.case.state === 'cancelled')
+        return save(row, 'cancelled', 'late_receipt');
+      if (intent.action === 'create_session') {
+        clearPlan(row);
+        row.review = false;
+        return save(row, 'pending', 'bound', intent.decisionId);
+      }
+      return save(row, 'running', 'receipt');
+    },
+    verify(caseId: string, expected: number) {
+      const row = edit(caseId, expected, ['running']);
+      row.review = false;
+      return save(row, 'verifying', 'verify');
+    },
+    finish(
+      caseId: string,
+      expected: number,
+      outcome: 'completed' | 'deferred' | 'awaiting_user',
+    ) {
+      const row = edit(caseId, expected, ['verifying', 'ready', 'analyzing']);
+      if (row.case.state === 'ready') {
+        const d = row.case.decision;
+        check(
+          d &&
+            d.settingsRevision === deps.settingsRevision() &&
+            row.ready?.revision === expected &&
+            row.ready.decisionId === d.id &&
+            ['dismiss_event', 'complete_case'].includes(d.action),
+        );
+      } else if (row.case.state === 'analyzing') check(outcome !== 'completed');
+      record(row, 'result', outcome);
+      return save(row, outcome, outcome);
+    },
+    recordUndo(caseId: string, expected: number, decisionId: string) {
+      const row = structuredClone(lookup(caseId));
+      check(
+        row.case.revision === expected &&
+          row.intents.some(
+            (i) =>
+              i.decisionId === decisionId &&
+              i.action === 'archive_session' &&
+              i.receipt,
+          ),
+      );
+      check(
+        !row.feedback.some(
+          (f) => f.decisionId === decisionId && f.feedback === 'undo',
+        ),
+      );
+      row.feedback.push({
+        caseId,
+        decisionId,
+        feedback: 'undo',
+        outcome: 'restored',
+        at: Date.now(),
+      });
+      const replan =
+        !terminal(row.case.state) &&
+        !['running', 'dispatching'].includes(row.case.state) &&
+        !row.intents.some((i) => !i.receipt);
+      if (replan) clearPlan(row);
+      return save(row, replan ? 'pending' : row.case.state, 'undo', decisionId);
+    },
+    retry(caseId: string, expected: number) {
+      const row = edit(caseId, expected, [
+        'deferred',
+        'awaiting_user',
+        'ready',
+      ]);
+      check(!row.intents.some((i) => !i.receipt));
+      record(row, 'retry', 'pending');
+      clearPlan(row);
+      return save(row, 'pending', 'retry');
+    },
+  };
+}
+export type InboxCaseStore = ReturnType<typeof createInboxCaseStore>;
