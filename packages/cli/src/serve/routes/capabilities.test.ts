@@ -240,6 +240,29 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(persistent.headers['etag']).not.toBe(live.headers['etag']);
   });
 
+  it('advertises reference search only on eligible bound runtimes and invalidates its ETag', async () => {
+    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 3 });
+    Object.assign(runtimes[0]!, { crossWorkspaceSessionReferences: true });
+    Object.assign(runtimes[1]!, {
+      crossWorkspaceSessionReferences: true,
+      trusted: false,
+    });
+    const first = await request(app).get('/capabilities').expect(200);
+    const rows = first.body.workspaces;
+    expect(rows[0].crossWorkspaceSessionReferences).toBe(true);
+    expect(rows[1].crossWorkspaceSessionReferences).toBeUndefined();
+    expect(rows[2].crossWorkspaceSessionReferences).toBeUndefined();
+    Object.assign(runtimes[0]!, { provenance: 'managed-scratch' });
+    const next = await request(app)
+      .get('/capabilities')
+      .set('If-None-Match', first.headers['etag'] as string)
+      .expect(200);
+    expect(
+      next.body.workspaces[0].crossWorkspaceSessionReferences,
+    ).toBeUndefined();
+    expect(next.headers['etag']).not.toBe(first.headers['etag']);
+  });
+
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {
     const { app } = createCapabilitiesApp({ workspaceCount: 17 });
 
