@@ -24,10 +24,14 @@ vi.mock('./ManagedAgentWebShell', async () => {
   const { ManagedLocalOpsContext } = await import(
     './components/managed/ManagedStandaloneSidebar'
   );
+  const { ImageProxyContext } = await import(
+    './components/messages/image-proxy-auth'
+  );
   const { I18nProvider } = await import('./i18n');
   function GatewayFontScaleProbe() {
     const standalone = useContext(StandaloneContext);
     const renderLocalOps = useContext(ManagedLocalOpsContext);
+    const imageProxy = useContext(ImageProxyContext);
     const rootRef = useRef<HTMLDivElement>(null);
     const { scale } = useFontScale();
     return (
@@ -37,6 +41,8 @@ vi.mock('./ManagedAgentWebShell', async () => {
           data-standalone={String(standalone)}
           data-scale={String(scale)}
           data-local-ops={String(Boolean(renderLocalOps))}
+          data-image-proxy-base-url={imageProxy?.baseUrl ?? ''}
+          data-image-proxy-token={imageProxy?.token ?? ''}
         />
         <div ref={rootRef} data-testid="gateway-font-scale-root" />
         <FontScaleRootSync rootRef={rootRef} portalRoot={null} />
@@ -287,6 +293,8 @@ describe('Managed standalone application', () => {
       )!;
       expect(probe.dataset.standalone).toBe('true');
       expect(probe.dataset.scale).toBe('1.25');
+      expect(probe.dataset.imageProxyBaseUrl).toBe(window.location.origin);
+      expect(probe.dataset.imageProxyToken).toBe('browser-token');
       expect(scaleRoot.style.getPropertyValue('--web-shell-text-base')).toBe(
         '17.5px',
       );
