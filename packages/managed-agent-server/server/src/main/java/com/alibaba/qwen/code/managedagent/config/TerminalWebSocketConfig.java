@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.api.PersonalWorkerStreamRegistry;
 import com.alibaba.qwen.code.managedagent.api.TerminalRelayHandler;
 import com.alibaba.qwen.code.managedagent.api.TerminalRelayHandshakeInterceptor;
 import com.alibaba.qwen.code.managedagent.api.TerminalTicketStore;
+import com.alibaba.qwen.code.managedagent.personalworker.PersonalWorkerWorkspaceService;
 import com.alibaba.qwen.code.managedagent.security.PublicSurface;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -44,23 +45,27 @@ public class TerminalWebSocketConfig implements WebSocketConfigurer {
     private final ManagedAgentSettings settings;
     private final JdbcTemplate jdbc;
     private final PersonalWorkerStreamRegistry personalStreams;
+    private final PersonalWorkerWorkspaceService personalWorkspaces;
 
     public TerminalWebSocketConfig(RuntimeBrokerService broker,
             ManagedAgentService sessions, ManagedAgentSettings settings,
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
-        this(broker, sessions, settings, jdbc, null);
+        this(broker, sessions, settings, jdbc, null, null);
     }
 
     @Autowired
     public TerminalWebSocketConfig(RuntimeBrokerService broker,
             ManagedAgentService sessions, ManagedAgentSettings settings,
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
-            ObjectProvider<PersonalWorkerStreamRegistry> personalStreams) {
+            ObjectProvider<PersonalWorkerStreamRegistry> personalStreams,
+            ObjectProvider<PersonalWorkerWorkspaceService> personalWorkspaces) {
         this.broker = broker;
         this.sessions = sessions;
         this.settings = settings;
         this.jdbc = jdbc;
         this.personalStreams = personalStreams == null ? null : personalStreams.getIfAvailable();
+        this.personalWorkspaces =
+                personalWorkspaces == null ? null : personalWorkspaces.getIfAvailable();
     }
 
     @Bean
@@ -70,7 +75,7 @@ public class TerminalWebSocketConfig implements WebSocketConfigurer {
 
     @Bean
     public WorkspaceTerminalRelayService workspaceTerminalRelayService() {
-        return new WorkspaceTerminalRelayService(sessions, broker, settings);
+        return new WorkspaceTerminalRelayService(sessions, broker, settings, personalWorkspaces);
     }
 
     @Bean(destroyMethod = "close")

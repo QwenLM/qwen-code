@@ -4,9 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 
 const PRESENCE_PROBE_TIMEOUT_MS = 1_000;
@@ -21,6 +27,7 @@ export interface RuntimePresenceOwner {
   readonly runtimeIncarnation: string;
   readonly agentBootId: string;
   readonly allowShell: boolean;
+  readonly canonicalRoot?: string;
   runtimeUrl?: string;
 }
 
@@ -35,6 +42,7 @@ export type RuntimePresenceProbeResult =
       runtimeIncarnation?: string;
       runtimeUrl?: string;
       allowShell?: boolean;
+      canonicalRoot?: string;
     }
   | { state: 'absent' }
   | { state: 'unknown'; reason: string };
@@ -45,14 +53,32 @@ export type RuntimePresenceStopResult =
   | { outcome: 'unverified'; reason: string }
   | { outcome: 'failed'; reason: string };
 
-export function runtimePresenceEndpoint(runtimeInstanceId: string): string {
-  const digest = createHash('sha256')
+interface WindowsPresenceDescriptor {
+  readonly port: number;
+  readonly secret: string;
+  readonly runtimeInstanceId: string;
+}
+
+function presenceDigest(runtimeInstanceId: string): string {
+  return createHash('sha256')
     .update(runtimeInstanceId)
     .digest('hex')
     .slice(0, 24);
-  const name = `qwen-pw-${digest}`;
+}
+
+function windowsPresenceRoot(): string {
+  const localAppData = process.env['LOCALAPPDATA'];
+  const base =
+    typeof localAppData === 'string' && localAppData.length > 0
+      ? localAppData
+      : path.join(os.homedir(), 'AppData', 'Local');
+  return path.join(base, 'qwen-personal-worker', 'presence');
+}
+
+export function runtimePresenceEndpoint(runtimeInstanceId: string): string {
+  const name = `qwen-pw-${presenceDigest(runtimeInstanceId)}`;
   if (process.platform === 'win32') {
-    return `\\\\.\\pipe\\${name}`;
+    return path.join(windowsPresenceRoot(), `${name}.json`);
   }
   const uid =
     typeof process.getuid === 'function' ? String(process.getuid()) : null;
@@ -75,6 +101,16 @@ export function runtimePresenceEndpoint(runtimeInstanceId: string): string {
 async function presenceDirectoryState(
   directory: string,
 ): Promise<'ok' | 'missing' | 'invalid'> {
+  if (process.platform === 'win32') {
+    try {
+      const stat = await fs.lstat(directory);
+      return stat.isDirectory() ? 'ok' : 'invalid';
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? 'missing'
+        : 'invalid';
+    }
+  }
   try {
     const stat = await fs.lstat(directory);
     if (
@@ -101,10 +137,10 @@ async function presenceDirectoryState(
 }
 
 async function ensurePresenceDirectory(directory: string): Promise<void> {
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   if (process.platform === 'win32') {
     return;
   }
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const stat = await fs.lstat(directory);
   if (
     !stat.isDirectory() ||
@@ -117,6 +153,54 @@ async function ensurePresenceDirectory(directory: string): Promise<void> {
   await fs.chmod(directory, 0o700);
 }
 
+async function readWindowsDescriptor(
+  descriptorPath: string,
+  runtimeInstanceId: string,
+): Promise<
+  | { state: 'ok'; descriptor: WindowsPresenceDescriptor }
+  | { state: 'absent' }
+  | { state: 'unknown'; reason: string }
+> {
+  try {
+    const raw = await fs.readFile(descriptorPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<WindowsPresenceDescriptor>;
+    if (
+      typeof parsed.port !== 'number' ||
+      !Number.isInteger(parsed.port) ||
+      parsed.port <= 0 ||
+      parsed.port > 65535 ||
+      typeof parsed.secret !== 'string' ||
+      parsed.secret.length < 32 ||
+      parsed.runtimeInstanceId !== runtimeInstanceId
+    ) {
+      return { state: 'unknown', reason: 'presence_descriptor_invalid' };
+    }
+    return {
+      state: 'ok',
+      descriptor: {
+        port: parsed.port,
+        secret: parsed.secret,
+        runtimeInstanceId: parsed.runtimeInstanceId,
+      },
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { state: 'absent' };
+    }
+    return { state: 'unknown', reason: 'presence_descriptor_unreadable' };
+  }
+}
+
+function connectPresence(
+  endpoint: string,
+  windowsDescriptor?: WindowsPresenceDescriptor,
+): net.Socket {
+  if (windowsDescriptor) {
+    return net.connect({ host: '127.0.0.1', port: windowsDescriptor.port });
+  }
+  return net.connect(endpoint);
+}
+
 export async function probeRuntimePresence(
   runtimeInstanceId: string,
 ): Promise<RuntimePresenceProbeResult> {
@@ -126,17 +210,26 @@ export async function probeRuntimePresence(
   } catch {
     return { state: 'unknown', reason: 'presence_endpoint_unavailable' };
   }
-  if (process.platform !== 'win32') {
-    const directoryState = await presenceDirectoryState(path.dirname(endpoint));
-    if (directoryState === 'missing') {
+  const directoryState = await presenceDirectoryState(path.dirname(endpoint));
+  if (directoryState === 'missing') {
+    return { state: 'absent' };
+  }
+  if (directoryState !== 'ok') {
+    return { state: 'unknown', reason: 'presence_directory_unverified' };
+  }
+  let windowsDescriptor: WindowsPresenceDescriptor | undefined;
+  if (process.platform === 'win32') {
+    const loaded = await readWindowsDescriptor(endpoint, runtimeInstanceId);
+    if (loaded.state === 'absent') {
       return { state: 'absent' };
     }
-    if (directoryState !== 'ok') {
-      return { state: 'unknown', reason: 'presence_directory_unverified' };
+    if (loaded.state === 'unknown') {
+      return loaded;
     }
+    windowsDescriptor = loaded.descriptor;
   }
   return await new Promise<RuntimePresenceProbeResult>((resolve) => {
-    const socket = net.connect(endpoint);
+    const socket = connectPresence(endpoint, windowsDescriptor);
     let settled = false;
     let connected = false;
     let data = '';
@@ -155,7 +248,10 @@ export async function probeRuntimePresence(
     socket.once('connect', () => {
       connected = true;
       try {
-        socket.write(JSON.stringify({ command: 'probe' }) + '\n');
+        const commandPayload = windowsDescriptor
+          ? { command: 'probe', secret: windowsDescriptor.secret }
+          : { command: 'probe' };
+        socket.write(JSON.stringify(commandPayload) + '\n');
       } catch {
         finish({ state: 'unknown', reason: 'presence_probe_write_failed' });
       }
@@ -173,6 +269,7 @@ export async function probeRuntimePresence(
           runtimeIncarnation?: unknown;
           runtimeUrl?: unknown;
           allowShell?: unknown;
+          canonicalRoot?: unknown;
         };
         if (
           parsed.runtimeInstanceId !== runtimeInstanceId ||
@@ -194,11 +291,17 @@ export async function probeRuntimePresence(
           typeof parsed.allowShell === 'boolean'
             ? parsed.allowShell
             : undefined;
+        const canonicalRoot =
+          typeof parsed.canonicalRoot === 'string' &&
+          parsed.canonicalRoot.length > 0
+            ? parsed.canonicalRoot
+            : undefined;
         finish({
           state: 'alive',
           runtimeIncarnation: incarnation,
           runtimeUrl,
           allowShell,
+          canonicalRoot,
         });
       } catch {
         finish({ state: 'unknown', reason: 'presence_reply_unreadable' });
@@ -240,17 +343,26 @@ export async function stopRuntimePresence(
   } catch {
     return { outcome: 'unverified', reason: 'presence_endpoint_unavailable' };
   }
-  if (process.platform !== 'win32') {
-    const directoryState = await presenceDirectoryState(path.dirname(endpoint));
-    if (directoryState === 'missing') {
+  const directoryState = await presenceDirectoryState(path.dirname(endpoint));
+  if (directoryState === 'missing') {
+    return { outcome: 'absent' };
+  }
+  if (directoryState !== 'ok') {
+    return { outcome: 'unverified', reason: 'presence_directory_unverified' };
+  }
+  let windowsDescriptor: WindowsPresenceDescriptor | undefined;
+  if (process.platform === 'win32') {
+    const loaded = await readWindowsDescriptor(endpoint, runtimeInstanceId);
+    if (loaded.state === 'absent') {
       return { outcome: 'absent' };
     }
-    if (directoryState !== 'ok') {
-      return { outcome: 'unverified', reason: 'presence_directory_unverified' };
+    if (loaded.state === 'unknown') {
+      return { outcome: 'unverified', reason: loaded.reason };
     }
+    windowsDescriptor = loaded.descriptor;
   }
   return await new Promise<RuntimePresenceStopResult>((resolve) => {
-    const socket = net.connect(endpoint);
+    const socket = connectPresence(endpoint, windowsDescriptor);
     let settled = false;
     let connected = false;
     let data = '';
@@ -269,9 +381,14 @@ export async function stopRuntimePresence(
     socket.once('connect', () => {
       connected = true;
       try {
-        socket.write(
-          JSON.stringify({ command: 'stop', runtimeInstanceId }) + '\n',
-        );
+        const stopPayload = windowsDescriptor
+          ? {
+              command: 'stop',
+              runtimeInstanceId,
+              secret: windowsDescriptor.secret,
+            }
+          : { command: 'stop', runtimeInstanceId };
+        socket.write(JSON.stringify(stopPayload) + '\n');
       } catch {
         finish({ outcome: 'unverified', reason: 'presence_stop_write_failed' });
       }
@@ -357,12 +474,9 @@ async function acquirePresenceLock(
   runtimeInstanceId: string,
   endpoint: string,
 ): Promise<() => Promise<void>> {
-  if (process.platform === 'win32') {
-    return async () => {};
-  }
   const lockDirectory = `${endpoint}.lock`;
   const ownerFile = path.join(lockDirectory, 'owner');
-  const deadline = Date.now() + PRESENCE_LOCK_WAIT_MS;
+  let deadline = Date.now() + PRESENCE_LOCK_WAIT_MS;
   for (;;) {
     try {
       const owner = randomUUID();
@@ -403,15 +517,24 @@ async function acquirePresenceLock(
         await fs.rename(lockDirectory, staleLock);
         await fs.rm(staleLock, { recursive: true, force: true });
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          continue;
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw error;
         }
-        throw error;
       }
+      deadline = Date.now() + PRESENCE_LOCK_WAIT_MS;
       continue;
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+}
+
+function secretsEqual(expected: string, actual: unknown): boolean {
+  if (typeof actual !== 'string') {
+    return false;
+  }
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(actual, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export class RuntimePresenceLease {
@@ -420,20 +543,28 @@ export class RuntimePresenceLease {
   #stopInFlight?: Promise<RuntimePresenceStopOutcome>;
   readonly #server: net.Server;
   readonly #owner: RuntimePresenceOwner;
+  readonly #sockets = new Set<net.Socket>();
+  readonly #windowsSecret?: string;
+  readonly #windowsDescriptorPath?: string;
 
-  private constructor(server: net.Server, owner: RuntimePresenceOwner) {
+  private constructor(
+    server: net.Server,
+    owner: RuntimePresenceOwner,
+    windowsSecret?: string,
+    windowsDescriptorPath?: string,
+  ) {
     this.#server = server;
     this.#owner = owner;
+    this.#windowsSecret = windowsSecret;
+    this.#windowsDescriptorPath = windowsDescriptorPath;
   }
 
   static async acquire(
     owner: RuntimePresenceOwner,
   ): Promise<RuntimePresenceLease> {
     const endpoint = runtimePresenceEndpoint(owner.runtimeInstanceId);
-    const unixSocket = process.platform !== 'win32';
-    if (unixSocket) {
-      await ensurePresenceDirectory(path.dirname(endpoint));
-    }
+    const isWindows = process.platform === 'win32';
+    await ensurePresenceDirectory(path.dirname(endpoint));
     const releaseLock = await acquirePresenceLock(
       owner.runtimeInstanceId,
       endpoint,
@@ -448,15 +579,20 @@ export class RuntimePresenceLease {
       if (existing.state === 'unknown') {
         throw new Error('Unable to verify runtime ownership on this device.');
       }
-      if (unixSocket) {
-        await fs.rm(endpoint, { force: true });
-      }
+      await fs.rm(endpoint, { force: true });
+      const windowsSecret = isWindows
+        ? randomBytes(32).toString('hex')
+        : undefined;
       const server = net.createServer((socket) => {
         if (lease) {
           lease.#handleConnection(socket);
           return;
         }
         socket.on('error', () => {});
+        if (windowsSecret) {
+          socket.destroy();
+          return;
+        }
         socket.end(JSON.stringify(owner) + '\n');
       });
       await new Promise<void>((resolve, reject) => {
@@ -464,16 +600,41 @@ export class RuntimePresenceLease {
           reject(error);
         };
         server.once('error', onError);
-        server.listen(endpoint, () => {
+        const onListening = () => {
           server.removeListener('error', onError);
           startedServer = server;
           resolve();
-        });
+        };
+        if (isWindows) {
+          server.listen(0, '127.0.0.1', onListening);
+        } else {
+          server.listen(endpoint, onListening);
+        }
       });
-      if (unixSocket) {
+      if (isWindows) {
+        const address = server.address();
+        if (!address || typeof address !== 'object') {
+          throw new Error('Unable to bind Windows runtime presence socket.');
+        }
+        const descriptor: WindowsPresenceDescriptor = {
+          port: address.port,
+          secret: windowsSecret!,
+          runtimeInstanceId: owner.runtimeInstanceId,
+        };
+        const tempPath = `${endpoint}.tmp-${randomUUID()}`;
+        await fs.writeFile(tempPath, JSON.stringify(descriptor), {
+          mode: 0o600,
+        });
+        await fs.rename(tempPath, endpoint);
+      } else {
         await fs.chmod(endpoint, 0o600);
       }
-      lease = new RuntimePresenceLease(server, owner);
+      lease = new RuntimePresenceLease(
+        server,
+        owner,
+        windowsSecret,
+        isWindows ? endpoint : undefined,
+      );
       startedServer = undefined;
       return lease;
     } catch (error) {
@@ -490,6 +651,7 @@ export class RuntimePresenceLease {
   }
 
   #handleConnection(socket: net.Socket): void {
+    this.#sockets.add(socket);
     socket.on('error', () => {});
     let buffer = '';
     let responded = false;
@@ -500,24 +662,40 @@ export class RuntimePresenceLease {
         timer = undefined;
       }
     };
-    const send = (payload: unknown): void => {
+    const send = (payload: unknown, onFinished?: () => void): void => {
       clearTimer();
       if (responded) {
         return;
       }
       responded = true;
       if (socket.destroyed) {
+        onFinished?.();
         return;
       }
       try {
-        socket.end(JSON.stringify(payload) + '\n');
+        socket.end(JSON.stringify(payload) + '\n', () => {
+          onFinished?.();
+        });
       } catch {
         socket.destroy();
+        onFinished?.();
       }
     };
-    // Legacy probe clients connect without sending a command.
-    timer = setTimeout(() => send(this.#owner), PRESENCE_LEGACY_PROBE_DELAY_MS);
-    socket.once('close', clearTimer);
+    if (this.#windowsSecret) {
+      timer = setTimeout(() => {
+        clearTimer();
+        socket.destroy();
+      }, PRESENCE_PROBE_TIMEOUT_MS);
+    } else {
+      timer = setTimeout(
+        () => send(this.#owner),
+        PRESENCE_LEGACY_PROBE_DELAY_MS,
+      );
+    }
+    socket.once('close', () => {
+      clearTimer();
+      this.#sockets.delete(socket);
+    });
     socket.on('data', (chunk: Buffer | string) => {
       if (responded) {
         return;
@@ -534,17 +712,33 @@ export class RuntimePresenceLease {
       }
       clearTimer();
       const line = buffer.slice(0, newline).trim();
-      let command: { command?: unknown; runtimeInstanceId?: unknown } = {};
+      let command: {
+        command?: unknown;
+        runtimeInstanceId?: unknown;
+        secret?: unknown;
+      } = {};
       try {
         const parsed: unknown = JSON.parse(line);
         if (typeof parsed === 'object' && parsed !== null) {
           command = parsed as {
             command?: unknown;
             runtimeInstanceId?: unknown;
+            secret?: unknown;
           };
         }
       } catch {
+        if (this.#windowsSecret) {
+          socket.destroy();
+          return;
+        }
         send(this.#owner);
+        return;
+      }
+      if (
+        this.#windowsSecret &&
+        !secretsEqual(this.#windowsSecret, command.secret)
+      ) {
+        socket.destroy();
         return;
       }
       if (command.command === 'stop') {
@@ -564,7 +758,9 @@ export class RuntimePresenceLease {
     });
   }
 
-  async #handleStopRequest(send: (payload: unknown) => void): Promise<void> {
+  async #handleStopRequest(
+    send: (payload: unknown, onFinished?: () => void) => void,
+  ): Promise<void> {
     let outcome: RuntimePresenceStopOutcome;
     const handler = this.#stopHandler;
     if (!handler) {
@@ -578,15 +774,19 @@ export class RuntimePresenceLease {
         this.#stopInFlight = undefined;
       }
     }
-    if (outcome.stopped) {
-      void this.close();
-    }
-    send({
-      type: 'stop_receipt',
-      runtimeInstanceId: this.#owner.runtimeInstanceId,
-      stopped: outcome.stopped,
-      ...(outcome.reason ? { reason: outcome.reason } : {}),
-    });
+    send(
+      {
+        type: 'stop_receipt',
+        runtimeInstanceId: this.#owner.runtimeInstanceId,
+        stopped: outcome.stopped,
+        ...(outcome.reason ? { reason: outcome.reason } : {}),
+      },
+      outcome.stopped
+        ? () => {
+            void this.close();
+          }
+        : undefined,
+    );
   }
 
   setStopHandler(handler: () => Promise<RuntimePresenceStopOutcome>): void {
@@ -602,8 +802,24 @@ export class RuntimePresenceLease {
       return;
     }
     this.#closed = true;
-    await new Promise<void>((resolve) => {
+    const closing = new Promise<void>((resolve) => {
       this.#server.close(() => resolve());
     });
+    for (const socket of this.#sockets) {
+      socket.destroy();
+    }
+    this.#sockets.clear();
+    await closing;
+    if (this.#windowsDescriptorPath && this.#windowsSecret) {
+      try {
+        const raw = await fs.readFile(this.#windowsDescriptorPath, 'utf8');
+        const parsed = JSON.parse(raw) as { secret?: unknown };
+        if (secretsEqual(this.#windowsSecret, parsed.secret)) {
+          await fs.rm(this.#windowsDescriptorPath, { force: true });
+        }
+      } catch {
+        // Ignore missing/unreadable descriptor during cleanup.
+      }
+    }
   }
 }

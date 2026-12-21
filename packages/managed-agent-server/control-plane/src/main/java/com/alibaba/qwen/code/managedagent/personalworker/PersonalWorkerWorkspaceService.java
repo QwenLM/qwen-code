@@ -180,6 +180,17 @@ public class PersonalWorkerWorkspaceService {
                         scope.getTenantId(), scope.getWorkspaceId());
     }
 
+    public boolean enabled() {
+        return nodeService.enabled();
+    }
+
+    public PersonalWorkerStorage findStorageByWorkspace(String tenantId, String workspaceId) {
+        if (tenantId == null || workspaceId == null) {
+            return null;
+        }
+        return workspaceRepository.findStorageByWorkspace(tenantId, workspaceId);
+    }
+
     public boolean isPersonalWorkspace(RuntimeScope scope) {
         return scope != null
                 && workspaceRepository.findStorageByWorkspace(
@@ -187,17 +198,60 @@ public class PersonalWorkerWorkspaceService {
                         != null;
     }
 
+    public boolean isPersonalBinding(ContextBinding binding) {
+        return findStorage(binding) != null;
+    }
+
     public boolean isTerminalCapable(ContextBinding binding) {
+        if (!enabled()) {
+            return false;
+        }
         PersonalWorkerStorage storage = findStorage(binding);
         if (storage == null) {
             return false;
         }
         WorkerNode node = nodeService.findNodeForBroker(storage.tenantId(), storage.nodeId());
         return node != null
+                && node.active()
                 && node.online()
                 && storage.actorId().equals(node.actorId())
                 && node.capabilities() != null
                 && node.capabilities().contains("terminal/1");
+    }
+
+    public boolean isTerminalCapableForScope(RuntimeScope scope, String storageId) {
+        if (!enabled() || scope == null) {
+            return false;
+        }
+        PersonalWorkerStorage storage = findStorage(scope, storageId);
+        if (storage == null) {
+            return false;
+        }
+        WorkerNode node = nodeService.findNodeForBroker(storage.tenantId(), storage.nodeId());
+        return node != null
+                && node.active()
+                && node.online()
+                && storage.actorId().equals(node.actorId())
+                && node.capabilities() != null
+                && node.capabilities().contains("terminal/1");
+    }
+
+    public boolean isUserShellCapableForScope(RuntimeScope scope, String storageId) {
+        if (!enabled() || scope == null) {
+            return false;
+        }
+        PersonalWorkerStorage storage = findStorage(scope, storageId);
+        if (storage == null) {
+            return false;
+        }
+        WorkerNode node = nodeService.findNodeForBroker(storage.tenantId(), storage.nodeId());
+        return node != null
+                && node.active()
+                && node.online()
+                && storage.actorId().equals(node.actorId())
+                && node.capabilities() != null
+                && (node.capabilities().contains("fg-shell/1")
+                        || node.capabilities().contains("terminal/1"));
     }
 
     public void verifyDirectory(ContextBinding binding, String targetCwdRelative) {
@@ -205,8 +259,14 @@ public class PersonalWorkerWorkspaceService {
         if (storage == null) {
             throw WorkspaceExecutionStore.unavailable();
         }
+        if (!enabled()) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
         WorkerNode node = nodeService.findNodeForBroker(storage.tenantId(), storage.nodeId());
-        if (node == null || !node.online() || !storage.actorId().equals(node.actorId())) {
+        if (node == null
+                || !node.active()
+                || !node.online()
+                || !storage.actorId().equals(node.actorId())) {
             throw WorkspaceExecutionStore.unavailable();
         }
         String normalized =
@@ -255,8 +315,18 @@ public class PersonalWorkerWorkspaceService {
         if (storage == null) {
             throw WorkspaceExecutionStore.unavailable();
         }
+        if (!enabled()) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
         if (session == null || !storage.tenantId().equals(session.tenantId())) {
             throw WorkspaceExecutionStore.unavailable();
+        }
+        if (session.sessionId() != null) {
+            String sessionActorId =
+                    workspaceRepository.findSessionActorId(session.tenantId(), session.sessionId());
+            if (sessionActorId != null && !storage.actorId().equals(sessionActorId)) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
         }
         WorkerNode node = nodeService.findNodeForBroker(storage.tenantId(), storage.nodeId());
         if (node == null || !node.active() || !storage.actorId().equals(node.actorId())) {

@@ -126,6 +126,9 @@ export function ManagedStandaloneApp({
             productScope: boot.productScope,
             agentId: boot.agentId,
             enableWorkspaceBinding: true,
+            enablePersonalWorkers:
+              'enablePersonalWorkers' in boot &&
+              boot.enablePersonalWorkers === true,
             modelPresets,
             getHeaders: (): HeadersInit =>
               daemonToken ? { Authorization: `Bearer ${daemonToken}` } : {},

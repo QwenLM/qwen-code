@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
+import { WORKSPACE_CAPABILITY_DIGEST } from '../serve/managed-workspace-activation.js';
 import { RemoteShellResultPublisher } from '../serve/remote-shell-result-publication.js';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
 import { runPersonalWorkerStreamSession } from './personal-worker-stream.js';
@@ -22,10 +23,6 @@ import {
   savePersonalWorkerConfig,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
-
-const WORKSPACE_CAPABILITY_DIGEST = `sha256:${createHash('sha256')
-  .update('qwen-code/managed-workspace-execution/1')
-  .digest('hex')}`;
 
 describe('Personal NAT Worker policy and agent', () => {
   const tempDirs: string[] = [];

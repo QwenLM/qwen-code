@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -72,7 +73,14 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
         if (!resolved.scope().equals(scope)) {
             throw WorkspaceExecutionStore.unavailable();
         }
+        boolean personal = resolver.isPersonalWorkspace(scope);
+        if (personal && !resolver.isPersonalEnabled()) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
         var selected = delegate.createRequest(scope, isolationKey);
+        if (personal && !RuntimeProviderKinds.PERSONAL_WORKER.equals(selected.getProvisionerKind())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
         return new RuntimeProvisionRequest(scope, isolationKey, selected.getProvisionerKind(), resolved.binding().getStorageId());
     }
 
@@ -124,6 +132,14 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     private void requireReady(RuntimeProvisionRequest request) {
+        if (resolver != null
+                && (RuntimeProviderKinds.PERSONAL_WORKER.equals(request.getProvisionerKind())
+                        || resolver.isPersonalWorkspace(request.getScope()))) {
+            if (!resolver.isPersonalEnabled()
+                    || !RuntimeProviderKinds.PERSONAL_WORKER.equals(request.getProvisionerKind())) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
+        }
         if (!request.isManagedContext() || !executionStore.verifiedRecoveryEnabled()) {
             return;
         }
@@ -191,6 +207,9 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
             return delegate.recoverResources(binding);
         }
         executionStore.releaseLost(binding);
+        if (RuntimeProviderKinds.PERSONAL_WORKER.equals(binding.getRequest().getProvisionerKind())) {
+            return delegate.recoverResources(binding);
+        }
         return CompletableFuture.completedFuture(null);
     }
 

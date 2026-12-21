@@ -382,7 +382,7 @@ public class JdbcManagedWorkspaceRegistry
                         + " WHERE r.tenant_id = ? AND a.actor_id = ? AND a.role IN ('READER', 'OPERATOR', 'OWNER')"
                         + " AND r.workspace_id > ? ORDER BY r.workspace_id LIMIT ?",
                 (result, row) -> workspaceRow(result), tenantId, actorId, after, limit);
-        return withDefaults(tenantId, summarize(tenantId, rows));
+        return withDefaults(tenantId, summarize(tenantId, actorId, rows));
     }
 
     public WorkspaceSummary findReadable(String tenantId, String actorId,
@@ -400,7 +400,7 @@ public class JdbcManagedWorkspaceRegistry
                         + " AND a.actor_id = ? AND a.role IN ('READER',"
                         + " 'OPERATOR', 'OWNER')",
                 (result, row) -> workspaceRow(result), tenantId, workspaceId, actorId);
-        return rows.isEmpty() ? null : findOneReadable(tenantId, rows.getFirst());
+        return rows.isEmpty() ? null : findOneReadable(tenantId, actorId, rows.getFirst());
     }
 
     /**
@@ -438,7 +438,7 @@ public class JdbcManagedWorkspaceRegistry
                         + " AND a.actor_id = ? AND a.role IN ('READER',"
                         + " 'OPERATOR', 'OWNER')",
                 (result, row) -> workspaceRow(result), arguments.toArray());
-        return readableGrants(tenantId, rows);
+        return readableGrants(tenantId, actorId, rows);
     }
 
     public WorkspaceSummary readableDefault(String tenantId,
@@ -478,16 +478,18 @@ public class JdbcManagedWorkspaceRegistry
                 item.canSelectDirectory())).toList();
     }
 
-    private List<WorkspaceSummary> summarize(String tenantId,
+    private List<WorkspaceSummary> summarize(String tenantId, String actorId,
             List<WorkspaceRow> rows) {
         boolean[] external = externalEligibility(tenantId, rows);
+        boolean[] personal = personalEligibility(tenantId, actorId, rows);
         return IntStream.range(0, rows.size()).mapToObj(index -> {
             WorkspaceRow row = rows.get(index);
             return new WorkspaceSummary(row.workspaceId(),
                     row.displayName(), row.state(),
                     row.access().atLeast(WorkspaceAccess.OPERATOR)
                             && "ACTIVE".equals(row.state())
-                            && (!managedExternal(row.storageKind()) || external[index]), ".",
+                            && (!managedExternal(row.storageKind()) || external[index])
+                            && (!"PERSONAL".equals(row.storageKind()) || personal[index]), ".",
                     "OWNER".equals(row.role()) && "ACTIVE".equals(row.state())
                             && "ROOT".equals(row.workspaceKind())
                             && (row.storageKind() == null
@@ -496,13 +498,15 @@ public class JdbcManagedWorkspaceRegistry
         }).toList();
     }
 
-    private WorkspaceSummary findOneReadable(String tenantId, WorkspaceRow row) {
+    private WorkspaceSummary findOneReadable(String tenantId, String actorId, WorkspaceRow row) {
         boolean external = externalEligibility(tenantId, List.of(row))[0];
+        boolean personal = personalEligibility(tenantId, actorId, List.of(row))[0];
         WorkspaceSummary summary = new WorkspaceSummary(row.workspaceId(),
                 row.displayName(), row.state(),
                 row.access().atLeast(WorkspaceAccess.OPERATOR)
                         && "ACTIVE".equals(row.state())
-                        && (!managedExternal(row.storageKind()) || external), ".",
+                        && (!managedExternal(row.storageKind()) || external)
+                        && (!"PERSONAL".equals(row.storageKind()) || personal), ".",
                 "OWNER".equals(row.role()) && "ACTIVE".equals(row.state())
                         && "ROOT".equals(row.workspaceKind())
                         && (row.storageKind() == null
@@ -511,9 +515,10 @@ public class JdbcManagedWorkspaceRegistry
         return withDefaults(tenantId, List.of(summary)).getFirst();
     }
 
-    private Map<String, ReadableGrant> readableGrants(String tenantId,
+    private Map<String, ReadableGrant> readableGrants(String tenantId, String actorId,
             List<WorkspaceRow> rows) {
         boolean[] external = externalEligibility(tenantId, rows);
+        boolean[] personal = personalEligibility(tenantId, actorId, rows);
         Map<String, ReadableGrant> result = new HashMap<>(rows.size() * 2);
         for (int index = 0; index < rows.size(); index++) {
             WorkspaceRow row = rows.get(index);
@@ -521,9 +526,16 @@ public class JdbcManagedWorkspaceRegistry
                     row.workspaceGeneration(), row.storageId(),
                     row.access().atLeast(WorkspaceAccess.OPERATOR)
                             && "ACTIVE".equals(row.state())
-                            && (!managedExternal(row.storageKind()) || external[index])));
+                            && (!managedExternal(row.storageKind()) || external[index])
+                            && (!"PERSONAL".equals(row.storageKind()) || personal[index])));
         }
         return result;
+    }
+
+    private boolean[] personalEligibility(String tenantId, String actorId, List<WorkspaceRow> rows) {
+        return PersonalWorkerWorkspaceAccessGuard.eligibility(jdbc, properties, tenantId, actorId,
+                rows.stream().map(WorkspaceRow::storageKind).toList(), rows.stream().map(WorkspaceRow::storageId).toList(),
+                rows.stream().map(WorkspaceRow::state).toList(), rows.stream().map(WorkspaceRow::workspaceKind).toList());
     }
 
     /**
@@ -685,6 +697,7 @@ public class JdbcManagedWorkspaceRegistry
                     "workspace_forbidden", "Workspace cannot be used.");
         }
         requireSshNodeAccess(tenantId, actorId, record.getStorageId());
+        requirePersonalWorkerAccess(tenantId, actorId, record.getStorageId());
         if (record.getState() != WorkspaceState.ACTIVE) {
             if (selection == null) {
                 throw workspaceRequired();
@@ -725,6 +738,10 @@ public class JdbcManagedWorkspaceRegistry
                 throw new ManagedAgentException(403, "runtime_node_forbidden", "SSH runtime node is disabled or unauthorized.");
             }
         }
+    }
+
+    void requirePersonalWorkerAccess(String tenantId, String actorId, String storageId) {
+        PersonalWorkerWorkspaceAccessGuard.requireAccess(jdbc, properties, tenantId, actorId, storageId);
     }
 
     ResolvedBinding resolveOwnedDirectory(String tenant, String actor, String workspace, String cwd) {

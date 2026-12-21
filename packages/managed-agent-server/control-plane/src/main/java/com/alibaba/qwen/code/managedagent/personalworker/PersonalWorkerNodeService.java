@@ -17,6 +17,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -31,6 +32,9 @@ import java.util.function.BiConsumer;
 public class PersonalWorkerNodeService {
     private static final int MAX_DISPLAY_NAME_LENGTH = 128;
     private static final int MAX_PAIRING_ATTEMPTS = 240;
+    private static final int MAX_PENDING_PAIRINGS = 1_000;
+    private static final int MAX_CONNECTION_ID_LENGTH = 64;
+    private static final Duration PAIRING_RETENTION = Duration.ofHours(1);
     private static final int DEFAULT_PAIRING_POLL_INTERVAL_SECONDS = 3;
 
     private final PersonalWorkerNodeRepository nodes;
@@ -67,10 +71,16 @@ public class PersonalWorkerNodeService {
         }
         requireProtocolSupported(protocolVersion);
         requireClientVersionSupported(clientVersion);
+        long now = clock.millis();
+        if (pairings.countActivePending(now) >= MAX_PENDING_PAIRINGS) {
+            throw new ManagedAgentException(
+                    429,
+                    "personal_worker_pairing_rate_limited",
+                    "Too many pending personal worker pairing sessions; retry later.");
+        }
         String cleanName = sanitizeDisplayName(displayName, platform);
         String cleanPlatform = sanitizeShort(platform, 32);
         String cleanVersion = sanitizeShort(clientVersion, 64);
-        long now = clock.millis();
         long expiresAt = now + config.getPairingTtl().toMillis();
         String pairingId = PersonalWorkerTokens.newPairingId();
         String deviceCode = PersonalWorkerTokens.newDeviceCode();
@@ -404,13 +414,7 @@ public class PersonalWorkerNodeService {
         WorkerNode existing = requireOwnedNode(tenantId, actorId, nodeId);
         if (existing.active()) {
             nodes.revoke(tenantId, actorId, nodeId, clock.millis());
-            for (BiConsumer<String, String> listener : revocationListeners) {
-                try {
-                    listener.accept(tenantId, nodeId);
-                } catch (RuntimeException ignored) {
-                    // Best-effort live connection eviction.
-                }
-            }
+            notifyRevocationListeners(tenantId, nodeId);
         }
         return nodes.findById(tenantId, nodeId);
     }
@@ -431,19 +435,43 @@ public class PersonalWorkerNodeService {
                     "worker_token_revoked",
                     "Worker credential is no longer active.");
         }
+        notifyRevocationListeners(worker.tenantId(), worker.nodeId());
         return newToken;
+    }
+
+    private void notifyRevocationListeners(String tenantId, String nodeId) {
+        for (BiConsumer<String, String> listener : revocationListeners) {
+            try {
+                listener.accept(tenantId, nodeId);
+            } catch (RuntimeException ignored) {
+                // Best-effort live connection eviction.
+            }
+        }
+    }
+
+    public boolean isActiveTokenGeneration(String tenantId, String nodeId, long tokenGeneration) {
+        return enabled() && nodes.isTokenGenerationActive(tenantId, nodeId, tokenGeneration);
     }
 
     public WorkerNode recordHeartbeat(AuthenticatedWorkerNode worker, WorkerPollCommand command) {
         requireEnabled();
         requireProtocolSupported(command.protocolVersion());
         requireClientVersionSupported(command.clientVersion());
+        String connectionId =
+                command.connectionId() == null ? "" : command.connectionId().trim();
+        if (connectionId.isEmpty() || connectionId.length() > MAX_CONNECTION_ID_LENGTH) {
+            throw new ManagedAgentException(
+                    400,
+                    "invalid_connection_id",
+                    "Worker connectionId must be 1..64 characters.");
+        }
         long now = clock.millis();
         boolean updated =
                 nodes.recordHeartbeat(
                         worker.tenantId(),
                         worker.nodeId(),
-                        sanitizeShort(command.connectionId(), 64),
+                        worker.tokenGeneration(),
+                        connectionId,
                         sanitizeShort(command.agentBootId(), 64),
                         sanitizeShort(command.hostBootId(), 128),
                         command.protocolVersion(),
@@ -470,7 +498,8 @@ public class PersonalWorkerNodeService {
         long staleBefore = now - settings.getPersonalWorker().getOfflineGracePeriod().toMillis();
         int offlined = nodes.markStaleNodesOffline(staleBefore, now);
         int expired = pairings.expireStale(now);
-        return offlined + expired;
+        int pruned = pairings.deleteTerminatedBefore(now - PAIRING_RETENTION.toMillis(), 500);
+        return offlined + expired + pruned;
     }
 
     private void requireEnabled() {

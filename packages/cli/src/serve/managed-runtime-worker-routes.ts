@@ -40,6 +40,56 @@ import {
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { MANAGED_TERMINAL_WORKER_ROUTE } from './managed-terminal-routes.js';
 import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-user-shell-routes.js';
+import { MANAGED_HOOK_WORKER_ROUTE } from './managed-hook-routes.js';
+import {
+  MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+  MANAGED_MCP_RECLAIM_WORKER_ROUTE,
+  MANAGED_MCP_WORKER_ROUTE,
+} from './managed-mcp-routes.js';
+import { MANAGED_SHELL_WORKER_ROUTE } from './managed-shell-routes.js';
+import { MANAGED_MONITOR_WORKER_ROUTE } from './managed-monitor-routes.js';
+
+/**
+ * Worker routes that require shell/process execution privileges and are
+ * omitted when a runtime worker is booted with {@code disableShell: true}.
+ */
+export const SHELL_RESTRICTED_WORKER_ROUTES: ReadonlySet<{
+  readonly method: string;
+  readonly path: string;
+}> = new Set([
+  MANAGED_TERMINAL_WORKER_ROUTE,
+  MANAGED_USER_SHELL_WORKER_ROUTE,
+  MANAGED_HOOK_WORKER_ROUTE,
+  MANAGED_MCP_WORKER_ROUTE,
+  MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+  MANAGED_MCP_RECLAIM_WORKER_ROUTE,
+  MANAGED_SHELL_WORKER_ROUTE,
+  MANAGED_MONITOR_WORKER_ROUTE,
+]);
+
+/**
+ * Single-source path allowlist for Personal NAT Worker {@code RUNTIME_HTTP}
+ * forwarding: base routes always permitted for authenticated runtimes, and
+ * shell/terminal/hook/mcp/monitor routes permitted only when shell is enabled.
+ */
+export const PERSONAL_WORKER_SHELL_RUNTIME_PATHS: ReadonlySet<string> = new Set(
+  [...SHELL_RESTRICTED_WORKER_ROUTES].map((route) => route.path),
+);
+
+export const PERSONAL_WORKER_BASE_RUNTIME_PATHS: ReadonlySet<string> = new Set(
+  [
+    ...OWNED_MANAGED_RUNTIME_ROUTES,
+    ...MANAGED_CONTEXT_WORKER_ROUTES,
+    ...MANAGED_RUNTIME_TOOL_V4_ROUTES,
+    ...MANAGED_TOOL_RESULT_ROUTES,
+    MANAGED_SHELL_PUBLISHER_ROUTE,
+    MANAGED_SHELL_PUBLISHER_DETACH_ROUTE,
+    MANAGED_OBSERVATION_PULL_ROUTE,
+    PUBLICATION_INSTALL_ROUTE,
+  ]
+    .filter((route) => !SHELL_RESTRICTED_WORKER_ROUTES.has(route))
+    .map((route) => route.path),
+);
 
 export interface ManagedRuntimeWorkerRouteInput {
   readonly bootVersion: 1 | 2;

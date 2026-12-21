@@ -91,6 +91,11 @@ describe('dialog max-h override closure', () => {
       newCap: `max-h-[calc(85vh_-_${INSET})]`,
     },
     {
+      file: 'components/managed/PersonalWorkersDialog.tsx',
+      oldCap: 'max-h-[85vh]',
+      newCap: `max-h-[calc(85vh_-_${INSET})]`,
+    },
+    {
       file: 'components/managed/ManagedArtifactLibraryPage.tsx',
       oldCap: 'max-h-[90vh]',
       newCap: `max-h-[calc(90vh_-_${INSET})]`,

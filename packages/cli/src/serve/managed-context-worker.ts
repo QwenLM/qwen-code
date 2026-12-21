@@ -403,10 +403,15 @@ export function registerManagedContextRoutes(
   transport?: 'ssh' | 'external',
   externalPublication?: ManagedExternalCapturePublisher,
   confinementQualified = false,
+  disableShell = false,
 ): ManagedToolExecutor {
   const boot = parseManagedContextBoot(bootDocument);
   if (isCsiFilesCapability(boot.capabilityDigest))
     throw new Error('Private CSI file profile requires its dedicated worker.');
+  const shellDisabled = disableShell === true;
+  if (shellDisabled && boot.managedExtensions !== undefined) {
+    throw new Error('Managed extensions require shell execution.');
+  }
   const installations = new ManagedContextInstallations(boot);
   let extensionRuntime: ManagedExtensionRuntime | undefined;
   let extensionToolSet:
@@ -453,8 +458,10 @@ export function registerManagedContextRoutes(
         directory: processDirectory,
       })
     : undefined;
-  const foregroundOnly = transport !== undefined && !extensionConfiguration;
-  const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
+  const foregroundOnly =
+    shellDisabled || (transport !== undefined && !extensionConfiguration);
+  const shellForegroundOnly =
+    shellDisabled || transport === 'ssh' || foregroundOnly;
   const extensionAssetKeysBySession = new Map<string, Set<string>>();
   const toolSetCache = new ManagedToolSetCache({
     onEvict: (evictedKey) => {
@@ -710,6 +717,7 @@ export function registerManagedContextRoutes(
           directory,
           workspaceRoot: requiresActivation ? boot.mountRoot : directory,
           resident,
+          disableShell: shellDisabled,
         }),
         isActive,
       });
@@ -909,7 +917,7 @@ export function registerManagedContextRoutes(
             directory,
             workspaceRoot: boot.mountRoot,
             preapproved: true,
-            filesOnly: resident,
+            filesOnly: resident || shellDisabled,
             isActive,
           };
     },
@@ -1325,6 +1333,7 @@ export function registerManagedContextRoutes(
           directory: selected.assetRoot,
           workspaceRoot: selected.assetRoot,
           resident: false,
+          disableShell: shellDisabled,
         });
         let trackedKeys = extensionAssetKeysBySession.get(reference.sessionId);
         if (!trackedKeys) {

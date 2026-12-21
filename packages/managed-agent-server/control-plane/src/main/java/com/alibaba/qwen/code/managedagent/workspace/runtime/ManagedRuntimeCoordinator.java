@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProvider;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.personalworker.PersonalWorkerWorkspaceService;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
@@ -51,6 +52,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
     private final WorkspaceRuntimeResolver workspaces;
     private final ChildWorkspaceProvider childWorkspaces;
     private final SshWorkspaceService ssh;
+    private final PersonalWorkerWorkspaceService personalWorkspaces;
     private final RuntimeProvisioner primaryProvisioner;
     private final RuntimeBindingRepository extensionBindings;
     private final WorkspacePhysicalTransport extensionTransport;
@@ -81,11 +83,21 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
             ChildWorkspaceProvider childWorkspaces,
             SshWorkspaceService ssh, RuntimeProvisioner primaryProvisioner, RuntimeBindingRepository extensionBindings,
             WorkspacePhysicalTransport extensionTransport, Executor extensionExecutor) {
+        this(service, store, workspaces, childWorkspaces, ssh, null, primaryProvisioner,
+                extensionBindings, extensionTransport, extensionExecutor);
+    }
+
+    public ManagedRuntimeCoordinator(RuntimeBrokerOperations service, SessionQueryStore store, WorkspaceRuntimeResolver workspaces,
+            ChildWorkspaceProvider childWorkspaces,
+            SshWorkspaceService ssh, PersonalWorkerWorkspaceService personalWorkspaces,
+            RuntimeProvisioner primaryProvisioner, RuntimeBindingRepository extensionBindings,
+            WorkspacePhysicalTransport extensionTransport, Executor extensionExecutor) {
         this.service = service;
         this.store = store;
         this.workspaces = workspaces;
         this.childWorkspaces = childWorkspaces;
         this.ssh = ssh;
+        this.personalWorkspaces = personalWorkspaces;
         this.primaryProvisioner = primaryProvisioner;
         this.extensionBindings = extensionBindings;
         this.extensionTransport = extensionTransport;
@@ -626,6 +638,11 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
 
     @Override
     public boolean supportsWorkspaceClose(ContextBinding binding) {
+        if (binding != null
+                && personalWorkspaces != null
+                && personalWorkspaces.isPersonalBinding(binding)) {
+            return personalWorkspaces.enabled();
+        }
         if (binding != null && ssh != null && ssh.runtimeStorage(binding) != null) {
             ssh.node(ssh.runtimeStorage(binding).nodeId());
             return true;

@@ -10,6 +10,9 @@ import com.alibaba.qwen.code.runtimebroker.spi.PersonalWorkerRelayPort.PersonalW
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DeadlockLoserDataAccessException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -56,46 +59,52 @@ public class JdbcPersonalWorkerWorkspaceStore implements PersonalWorkerWorkspace
                                 nodeId,
                                 canonicalRoot)
                         .getBytes(StandardCharsets.UTF_8);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                return registerWorkspaceOnce(
+                        tenantId, actorId, nodeId, canonicalRoot, displayName, platform, markerId, physicalId);
+            } catch (DuplicateKeyException concurrent) {
+                return transaction.execute(
+                        status -> lookupExistingWorkspaceOrConflict(
+                                tenantId, actorId, nodeId, canonicalRoot, physicalId));
+            } catch (DeadlockLoserDataAccessException | CannotAcquireLockException retryable) {
+                if (attempt == 2) {
+                    return transaction.execute(
+                            status -> lookupExistingWorkspaceOrConflict(
+                                    tenantId, actorId, nodeId, canonicalRoot, physicalId));
+                }
+            }
+        }
+        throw new ManagedAgentException(
+                409,
+                "storage_already_registered",
+                "Personal worker directory is already registered.");
+    }
+
+    private RegisteredPersonalWorkspace registerWorkspaceOnce(
+            String tenantId,
+            String actorId,
+            String nodeId,
+            String canonicalRoot,
+            String displayName,
+            String platform,
+            String markerId,
+            byte[] physicalId) {
         return transaction.execute(
                 status -> {
-                    List<Map<String, Object>> existingOwner =
-                            jdbc.queryForList(
-                                    "SELECT tenant_id, storage_id, storage_kind"
-                                            + " FROM ma_storage_owner WHERE physical_id=? FOR UPDATE",
-                                    physicalId);
-                    if (!existingOwner.isEmpty()) {
-                        String existingTenant = String.valueOf(existingOwner.getFirst().get("tenant_id"));
-                        String existingStorageId =
-                                String.valueOf(existingOwner.getFirst().get("storage_id"));
-                        if (!tenantId.equals(existingTenant)) {
-                            throw new ManagedAgentException(
-                                    409,
-                                    "storage_already_registered",
-                                    "Personal worker directory is already registered.");
-                        }
-                        List<Map<String, Object>> existingWorkspace =
-                                jdbc.queryForList(
-                                        "SELECT w.workspace_id, w.display_name, a.actor_id"
-                                                + " FROM ma_workspace w"
-                                                + " JOIN ma_workspace_access a"
-                                                + " ON a.tenant_id=w.tenant_id AND a.workspace_id=w.workspace_id"
-                                                + " WHERE w.tenant_id=? AND w.storage_id=? AND w.state='ACTIVE'",
-                                        tenantId,
-                                        existingStorageId);
-                        if (!existingWorkspace.isEmpty()
-                                && actorId.equals(existingWorkspace.getFirst().get("actor_id"))) {
-                            return new RegisteredPersonalWorkspace(
-                                    String.valueOf(existingWorkspace.getFirst().get("workspace_id")),
-                                    existingStorageId,
-                                    nodeId,
-                                    canonicalRoot,
-                                    String.valueOf(existingWorkspace.getFirst().get("display_name")),
-                                    false);
-                        }
-                        throw new ManagedAgentException(
-                                409,
-                                "storage_already_registered",
-                                "Personal worker directory is already registered.");
+                    // Serialize concurrent first registrations for the same device on its
+                    // existing parent row to prevent InnoDB gap-lock deadlocks on ma_storage_owner.
+                    jdbc.query(
+                            "SELECT node_id FROM ma_personal_worker_node"
+                                    + " WHERE tenant_id=? AND node_id=? FOR UPDATE",
+                            rs -> {},
+                            tenantId,
+                            nodeId);
+                    RegisteredPersonalWorkspace existing =
+                            findExistingWorkspaceByPhysicalId(
+                                    tenantId, actorId, nodeId, canonicalRoot, physicalId, true);
+                    if (existing != null) {
+                        return existing;
                     }
                     String workspaceId = "ws_" + UUID.randomUUID();
                     String storageId = "pw_" + UUID.randomUUID();
@@ -156,6 +165,70 @@ public class JdbcPersonalWorkerWorkspaceStore implements PersonalWorkerWorkspace
                 });
     }
 
+    private RegisteredPersonalWorkspace lookupExistingWorkspaceOrConflict(
+            String tenantId, String actorId, String nodeId, String canonicalRoot, byte[] physicalId) {
+        RegisteredPersonalWorkspace existing =
+                findExistingWorkspaceByPhysicalId(
+                        tenantId, actorId, nodeId, canonicalRoot, physicalId, false);
+        if (existing != null) {
+            return existing;
+        }
+        throw new ManagedAgentException(
+                409,
+                "storage_already_registered",
+                "Personal worker directory is already registered.");
+    }
+
+    private RegisteredPersonalWorkspace findExistingWorkspaceByPhysicalId(
+            String tenantId,
+            String actorId,
+            String nodeId,
+            String canonicalRoot,
+            byte[] physicalId,
+            boolean forUpdate) {
+        List<Map<String, Object>> existingOwner =
+                jdbc.queryForList(
+                        "SELECT tenant_id, storage_id, storage_kind"
+                                + " FROM ma_storage_owner WHERE physical_id=?"
+                                + (forUpdate ? " FOR UPDATE" : ""),
+                        physicalId);
+        if (existingOwner.isEmpty()) {
+            return null;
+        }
+        String existingTenant = String.valueOf(existingOwner.getFirst().get("tenant_id"));
+        String existingStorageId = String.valueOf(existingOwner.getFirst().get("storage_id"));
+        if (!tenantId.equals(existingTenant)) {
+            throw new ManagedAgentException(
+                    409,
+                    "storage_already_registered",
+                    "Personal worker directory is already registered.");
+        }
+        List<Map<String, Object>> existingWorkspace =
+                jdbc.queryForList(
+                        "SELECT w.workspace_id, w.display_name, a.actor_id"
+                                + " FROM ma_workspace w"
+                                + " JOIN ma_workspace_access a"
+                                + " ON a.tenant_id=w.tenant_id AND a.workspace_id=w.workspace_id"
+                                + " WHERE w.tenant_id=? AND w.storage_id=? AND w.state='ACTIVE'"
+                                + " AND a.actor_id=?",
+                        tenantId,
+                        existingStorageId,
+                        actorId);
+        if (!existingWorkspace.isEmpty()) {
+            return new RegisteredPersonalWorkspace(
+                    String.valueOf(existingWorkspace.getFirst().get("workspace_id")),
+                    existingStorageId,
+                    nodeId,
+                    canonicalRoot,
+                    String.valueOf(existingWorkspace.getFirst().get("display_name")),
+                    false);
+        }
+        throw new ManagedAgentException(
+                409,
+                "storage_already_registered",
+                "Personal worker directory is already registered.");
+    }
+
     @Override
     public PersonalWorkerStorage findStorage(String tenantId, String workspaceId, String storageId) {
         if (tenantId == null || storageId == null) {
@@ -202,7 +275,7 @@ public class JdbcPersonalWorkerWorkspaceStore implements PersonalWorkerWorkspace
                                 + " FROM ma_workspace w"
                                 + " JOIN ma_storage s ON s.tenant_id=w.tenant_id"
                                 + " AND s.storage_id=w.storage_id"
-                                + " WHERE w.tenant_id=? AND w.workspace_id=? AND w.state='ACTIVE'"
+                                + " WHERE w.tenant_id=? AND w.workspace_id=?"
                                 + " AND s.storage_kind=? AND s.registration_state='REGISTERED'",
                         tenantId,
                         workspaceId,
@@ -232,6 +305,18 @@ public class JdbcPersonalWorkerWorkspaceStore implements PersonalWorkerWorkspace
     @Override
     public PersonalWorkerStorage findStorageByStorageId(String tenantId, String storageId) {
         return findStorage(tenantId, null, storageId);
+    }
+
+    @Override
+    public String findSessionActorId(String tenantId, String sessionId) {
+        List<String> actors =
+                jdbc.query(
+                        "SELECT COALESCE(owner_actor_key, creator_actor_key) AS actor_key"
+                                + " FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                        (rs, rowNum) -> rs.getString("actor_key"),
+                        tenantId,
+                        sessionId);
+        return actors.isEmpty() ? null : actors.getFirst();
     }
 
     static Map<String, Object> requireOwner(
@@ -264,10 +349,17 @@ public class JdbcPersonalWorkerWorkspaceStore implements PersonalWorkerWorkspace
     static boolean verify(
             JdbcTemplate jdbc,
             com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding binding) {
+        return verify(jdbc, binding, true);
+    }
+
+    static boolean verify(
+            JdbcTemplate jdbc,
+            com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding binding,
+            boolean enabled) {
         var rows =
                 jdbc.queryForList(
-                        "SELECT storage_id, tenant_id, registration_state, fence_operation_id,"
-                                + " physical_id FROM ma_storage"
+                        "SELECT storage_id, tenant_id, registration_state, registration_json,"
+                                + " fence_operation_id, physical_id FROM ma_storage"
                                 + " WHERE tenant_id = ? AND storage_id = ? AND storage_kind = ?",
                         binding.getTenantId(),
                         binding.getStorageId(),
@@ -275,24 +367,81 @@ public class JdbcPersonalWorkerWorkspaceStore implements PersonalWorkerWorkspace
         if (rows.isEmpty()) {
             return false;
         }
+        if (!enabled) {
+            throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
+        }
         Map<String, Object> row = rows.getFirst();
         Map<String, Object> owner =
                 requireOwner(jdbc, binding.getTenantId(), binding.getStorageId(), row, "");
         String nodeId = text(owner.get("mount_host_id"));
-        if (nodeId == null) {
+        String actorId = registrationField(row.get("registration_json"), "actorId");
+        if (nodeId == null || actorId == null) {
             throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
         }
         Long activeNodes =
                 jdbc.queryForObject(
                         "SELECT COUNT(*) FROM ma_personal_worker_node"
-                                + " WHERE tenant_id = ? AND node_id = ? AND state = 'ACTIVE'",
+                                + " WHERE tenant_id = ? AND node_id = ? AND actor_id = ?"
+                                + " AND state = 'ACTIVE'",
                         Long.class,
                         binding.getTenantId(),
-                        nodeId);
+                        nodeId,
+                        actorId);
         if (activeNodes == null || activeNodes != 1L) {
             throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
         }
         return true;
+    }
+
+    static void requireActorOwns(
+            JdbcTemplate jdbc,
+            com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding binding,
+            String actorId) {
+        if (binding == null) {
+            return;
+        }
+        var rows =
+                jdbc.queryForList(
+                        "SELECT registration_json FROM ma_storage"
+                                + " WHERE tenant_id = ? AND storage_id = ? AND storage_kind = ?",
+                        binding.getTenantId(),
+                        binding.getStorageId(),
+                        PersonalWorkerModels.STORAGE_KIND_PERSONAL);
+        if (rows.isEmpty()) {
+            return;
+        }
+        String regJson = text(rows.getFirst().get("registration_json"));
+        String ownerActor = registrationField(regJson, "actorId");
+        String nodeId = registrationField(regJson, "nodeId");
+        if (ownerActor == null || nodeId == null || actorId == null || !ownerActor.equals(actorId)) {
+            throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
+        }
+        Long activeNodes =
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM ma_personal_worker_node"
+                                + " WHERE tenant_id = ? AND node_id = ? AND actor_id = ?"
+                                + " AND state = 'ACTIVE'",
+                        Long.class,
+                        binding.getTenantId(),
+                        nodeId,
+                        actorId);
+        if (activeNodes == null || activeNodes != 1L) {
+            throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
+        }
+    }
+
+    private static String registrationField(Object raw, String field) {
+        String text = text(raw);
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        try {
+            var node = new ObjectMapper().readTree(text);
+            String value = node.path(field).asText("");
+            return value.isBlank() ? null : value;
+        } catch (IOException error) {
+            return null;
+        }
     }
 
     private static String text(Object value) {

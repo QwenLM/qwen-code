@@ -16,8 +16,11 @@ import type { PersonalWorkerConfig } from './personal-worker-policy.js';
 
 const WS_SUBPROTOCOL = 'qwen-ws';
 const HEARTBEAT_INTERVAL_MS = 15_000;
+const WELCOME_TIMEOUT_MS = 10_000;
 const TERMINAL_LOST_CLOSE_CODE = 4003;
 const CONNECTION_REPLACED_CLOSE_CODE = 4409;
+const MAX_WS_PAYLOAD_BYTES = 8 * 1024 * 1024;
+const MAX_OUTBOUND_TERMINAL_BUFFER_BYTES = 4 * 1024 * 1024;
 const MAX_PREOPEN_FRAMES = 64;
 const MAX_PREOPEN_BYTES = 256 * 1024;
 
@@ -26,11 +29,13 @@ interface LocalTerminalBridge {
   pending: Array<string | Buffer>;
   pendingBytes: number;
   closeAfterOpen: boolean;
+  closedSent: boolean;
 }
 
-interface RuntimeTerminalEndpoint {
+export interface RuntimeTerminalEndpoint {
   url: string;
   allowShell: boolean;
+  denied?: boolean;
 }
 
 type PendingTerminalFrame =
@@ -57,11 +62,14 @@ export interface StreamSessionOptions {
     | Promise<RuntimeTerminalEndpoint | undefined>;
   onLog: (message: string) => void;
   signal?: AbortSignal;
+  welcomeTimeoutMs?: number;
+  heartbeatIntervalMs?: number;
 }
 
 export interface StreamSessionOutcome {
   outcome: 'closed' | 'fallback' | 'replaced';
   reason: string;
+  welcomed: boolean;
 }
 
 export function buildWorkerStreamUrl(serverUrl: string): string {
@@ -78,12 +86,14 @@ export async function runPersonalWorkerStreamSession(
   const wsUrl = buildWorkerStreamUrl(options.config.serverUrl);
   return new Promise<StreamSessionOutcome>((resolve, reject) => {
     if (options.signal?.aborted) {
-      resolve({ outcome: 'closed', reason: 'aborted' });
+      resolve({ outcome: 'closed', reason: 'aborted', welcomed: false });
       return;
     }
 
     let settled = false;
     let welcomed = false;
+    let awaitingPong = false;
+    let welcomeTimer: ReturnType<typeof setTimeout> | undefined;
     let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
     const localTerminals = new Map<string, LocalTerminalBridge>();
     const pendingTerminalOpens = new Map<string, PendingTerminalOpen>();
@@ -93,9 +103,14 @@ export async function runPersonalWorkerStreamSession(
         Authorization: `Bearer ${options.config.deviceToken}`,
       },
       handshakeTimeout: 10_000,
+      maxPayload: MAX_WS_PAYLOAD_BYTES,
     });
 
     const cleanup = () => {
+      if (welcomeTimer) {
+        clearTimeout(welcomeTimer);
+        welcomeTimer = undefined;
+      }
       if (heartbeatTimer) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = undefined;
@@ -160,7 +175,10 @@ export async function runPersonalWorkerStreamSession(
           bridge.pending.length >= MAX_PREOPEN_FRAMES ||
           bridge.pendingBytes + byteLen > MAX_PREOPEN_BYTES
         ) {
-          localTerminals.delete(channelId);
+          if (localTerminals.get(channelId) === bridge) {
+            localTerminals.delete(channelId);
+          }
+          bridge.closedSent = true;
           try {
             bridge.ws.close();
           } catch {
@@ -186,7 +204,9 @@ export async function runPersonalWorkerStreamSession(
         bridge.closeAfterOpen = true;
         return;
       }
-      localTerminals.delete(channelId);
+      if (localTerminals.get(channelId) === bridge) {
+        localTerminals.delete(channelId);
+      }
       try {
         bridge.ws.close();
       } catch {
@@ -201,6 +221,12 @@ export async function runPersonalWorkerStreamSession(
     ): void => {
       const pending = pendingTerminalOpens.get(channelId);
       if (!pending) {
+        return;
+      }
+      if (pendingFrame.type === 'close' && pending.frames.length === 0) {
+        // Peer closed before any data arrived while endpoint resolution is still
+        // pending; cancel the open so no orphan local PTY is started.
+        pendingTerminalOpens.delete(channelId);
         return;
       }
       if (
@@ -270,12 +296,18 @@ export async function runPersonalWorkerStreamSession(
         sendTerminalClosed(channelId, 'runtime_not_found');
         return;
       }
-      if (!endpoint.allowShell) {
+      if (endpoint.denied || !endpoint.allowShell) {
         sendTerminalClosed(channelId, 'local_policy_denied');
         return;
       }
       try {
-        attachTerminalBridge(frame, endpoint.url, localTerminals, sendFrame);
+        attachTerminalBridge(
+          frame,
+          endpoint.url,
+          ws,
+          localTerminals,
+          sendFrame,
+        );
       } catch {
         sendTerminalClosed(channelId, 'local_terminal_error');
         return;
@@ -309,12 +341,14 @@ export async function runPersonalWorkerStreamSession(
       } catch {
         // Ignore.
       }
-      finish({ outcome: 'closed', reason: 'aborted' });
+      finish({ outcome: 'closed', reason: 'aborted', welcomed });
     };
     options.signal?.addEventListener('abort', onAbort, { once: true });
 
     ws.on('unexpected-response', (_req, res) => {
       const status = res.statusCode ?? 502;
+      res.resume();
+      res.destroy();
       if (status === 401) {
         failFatal(
           new PersonalWorkerHttpError(
@@ -335,27 +369,80 @@ export async function runPersonalWorkerStreamSession(
         );
         return;
       }
-      finish({ outcome: 'fallback', reason: `ws_upgrade_http_${status}` });
+      finish({
+        outcome: 'fallback',
+        reason: `ws_upgrade_http_${status}`,
+        welcomed: false,
+      });
+    });
+
+    ws.on('pong', () => {
+      awaitingPong = false;
     });
 
     ws.on('open', () => {
       sendFrame(buildPresencePayload('hello'));
+      const welcomeMs = options.welcomeTimeoutMs ?? WELCOME_TIMEOUT_MS;
+      welcomeTimer = setTimeout(() => {
+        if (!welcomed && !settled) {
+          try {
+            ws.terminate();
+          } catch {
+            // Ignore.
+          }
+          finish({
+            outcome: 'fallback',
+            reason: 'ws_welcome_timeout',
+            welcomed: false,
+          });
+        }
+      }, welcomeMs);
+      const heartbeatMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
       heartbeatTimer = setInterval(() => {
+        if (awaitingPong) {
+          try {
+            ws.terminate();
+          } catch {
+            // Ignore.
+          }
+          finish({
+            outcome: welcomed ? 'closed' : 'fallback',
+            reason: 'ws_ping_timeout',
+            welcomed,
+          });
+          return;
+        }
         sendFrame(buildPresencePayload('heartbeat'));
-      }, HEARTBEAT_INTERVAL_MS);
+        if (ws.readyState === WebSocket.OPEN) {
+          awaitingPong = true;
+          try {
+            ws.ping();
+          } catch {
+            // Ignore; close/error handler will clean up.
+          }
+        }
+      }, heartbeatMs);
     });
 
     ws.on('message', (raw: RawData) => {
       const text = typeof raw === 'string' ? raw : raw.toString('utf8');
-      let frame: Record<string, unknown>;
+      let parsed: unknown;
       try {
-        frame = JSON.parse(text) as Record<string, unknown>;
+        parsed = JSON.parse(text);
       } catch {
         return;
       }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return;
+      }
+      const frame = parsed as Record<string, unknown>;
       const type = typeof frame['type'] === 'string' ? frame['type'] : '';
       if (type === 'welcome') {
         welcomed = true;
+        if (welcomeTimer) {
+          clearTimeout(welcomeTimer);
+          welcomeTimer = undefined;
+        }
         options.onLog(
           `Personal worker WSS stream established (${options.connectionId})`,
         );
@@ -364,7 +451,8 @@ export async function runPersonalWorkerStreamSession(
       if (
         type === 'request' &&
         frame['request'] &&
-        typeof frame['request'] === 'object'
+        typeof frame['request'] === 'object' &&
+        !Array.isArray(frame['request'])
       ) {
         const req = frame['request'] as RelayedWorkerRequest;
         void options
@@ -436,7 +524,7 @@ export async function runPersonalWorkerStreamSession(
     ws.on('close', (code, reasonBuf) => {
       const reason = reasonBuf.toString('utf8') || `ws_close_${code}`;
       if (code === CONNECTION_REPLACED_CLOSE_CODE) {
-        finish({ outcome: 'replaced', reason });
+        finish({ outcome: 'replaced', reason, welcomed });
         return;
       }
       if (code === 4401) {
@@ -456,14 +544,15 @@ export async function runPersonalWorkerStreamSession(
       finish({
         outcome: welcomed ? 'closed' : 'fallback',
         reason,
+        welcomed,
       });
     });
 
     ws.on('error', (error) => {
       if (!welcomed) {
-        finish({ outcome: 'fallback', reason: error.message });
+        finish({ outcome: 'fallback', reason: error.message, welcomed: false });
       } else {
-        finish({ outcome: 'closed', reason: error.message });
+        finish({ outcome: 'closed', reason: error.message, welcomed: true });
       }
     });
   });
@@ -472,12 +561,24 @@ export async function runPersonalWorkerStreamSession(
 function attachTerminalBridge(
   frame: Record<string, unknown>,
   endpoint: string,
+  cloudWs: WebSocket,
   localTerminals: Map<string, LocalTerminalBridge>,
   sendFrame: (payload: Record<string, unknown>) => void,
 ): void {
   const channelId =
     typeof frame['channelId'] === 'string' ? frame['channelId'] : '';
   if (!channelId) return;
+
+  const previous = localTerminals.get(channelId);
+  if (previous) {
+    localTerminals.delete(channelId);
+    previous.closedSent = true;
+    try {
+      previous.ws.close();
+    } catch {
+      // Ignore close errors when replacing a duplicate channelId.
+    }
+  }
 
   const sessionId =
     typeof frame['sessionId'] === 'string' ? frame['sessionId'] : '';
@@ -502,16 +603,42 @@ function attachTerminalBridge(
       'X-Qwen-Managed-Lease-Id': leaseId,
       'X-Qwen-Managed-Lease-Epoch': leaseEpoch,
     },
+    maxPayload: MAX_WS_PAYLOAD_BYTES,
   });
   const bridge: LocalTerminalBridge = {
     ws: localWs,
     pending: [],
     pendingBytes: 0,
     closeAfterOpen: false,
+    closedSent: false,
   };
   localTerminals.set(channelId, bridge);
 
+  const emitClosedOnce = (code: number, reason: string): void => {
+    if (localTerminals.get(channelId) === bridge) {
+      localTerminals.delete(channelId);
+    }
+    if (bridge.closedSent) {
+      return;
+    }
+    bridge.closedSent = true;
+    sendFrame({
+      type: 'terminal.closed',
+      channelId,
+      code,
+      reason,
+    });
+  };
+
   localWs.on('open', () => {
+    if (localTerminals.get(channelId) !== bridge) {
+      try {
+        localWs.close();
+      } catch {
+        // Ignore.
+      }
+      return;
+    }
     sendFrame({ type: 'terminal.opened', channelId });
     for (const queued of bridge.pending.splice(0)) {
       if (localWs.readyState === WebSocket.OPEN) {
@@ -520,7 +647,9 @@ function attachTerminalBridge(
     }
     bridge.pendingBytes = 0;
     if (bridge.closeAfterOpen) {
-      localTerminals.delete(channelId);
+      if (localTerminals.get(channelId) === bridge) {
+        localTerminals.delete(channelId);
+      }
       try {
         localWs.close();
       } catch {
@@ -530,6 +659,18 @@ function attachTerminalBridge(
   });
 
   localWs.on('message', (data: RawData, isBinary: boolean) => {
+    if (localTerminals.get(channelId) !== bridge) {
+      return;
+    }
+    if (cloudWs.bufferedAmount > MAX_OUTBOUND_TERMINAL_BUFFER_BYTES) {
+      emitClosedOnce(TERMINAL_LOST_CLOSE_CODE, 'terminal_backpressure');
+      try {
+        localWs.close();
+      } catch {
+        // Ignore.
+      }
+      return;
+    }
     if (isBinary) {
       const buf = Buffer.isBuffer(data)
         ? data
@@ -553,22 +694,10 @@ function attachTerminalBridge(
   });
 
   localWs.on('close', (code, reasonBuf) => {
-    localTerminals.delete(channelId);
-    sendFrame({
-      type: 'terminal.closed',
-      channelId,
-      code,
-      reason: reasonBuf.toString('utf8'),
-    });
+    emitClosedOnce(code, reasonBuf.toString('utf8'));
   });
 
   localWs.on('error', () => {
-    localTerminals.delete(channelId);
-    sendFrame({
-      type: 'terminal.closed',
-      channelId,
-      code: TERMINAL_LOST_CLOSE_CODE,
-      reason: 'local_terminal_error',
-    });
+    emitClosedOnce(TERMINAL_LOST_CLOSE_CODE, 'local_terminal_error');
   });
 }

@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorkerModels.AuthenticatedWorkerNode;
 import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorkerModels.RelayRequest;
-import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorkerModels.WorkerNode;
 import com.alibaba.qwen.code.managedagent.personalworker.PersonalWorkerNodeService;
 import com.alibaba.qwen.code.managedagent.personalworker.PersonalWorkerRelayService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,26 +12,34 @@ import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
-import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Tracks active outbound WebSocket streams from Personal NAT Workers on this
- * replica, pushes queued relay requests immediately, and multiplexes live Web
- * Terminal PTY channels over the same outbound connection.
+ * Tracks active Personal NAT Worker outbound WebSocket streams on this
+ * replica, pushes queued relay requests immediately (plus bounded periodic SQL
+ * draining for cross-replica enqueues and credential revocation checks), and
+ * multiplexes live Web Terminal PTY channels over the same WSS connection.
  */
 @Component
 public class PersonalWorkerStreamRegistry {
     public static final int TERMINAL_LOST_CLOSE_CODE = 4003;
     public static final int CONNECTION_REPLACED_CLOSE_CODE = 4409;
+    public static final int TOKEN_REVOKED_CLOSE_CODE = 4401;
+    private static final int DRAIN_BATCH_SIZE = 8;
+    private static final int MAX_DRAIN_ITEMS_PER_PASS = 64;
+    private static final long CROSS_REPLICA_POLL_MILLIS = 200L;
 
     public interface TerminalChannelListener {
         void onOpened();
@@ -49,6 +56,8 @@ public class PersonalWorkerStreamRegistry {
         private final String connectionId;
         private final WebSocketSession session;
         private final Object sendLock = new Object();
+        private final AtomicBoolean draining = new AtomicBoolean(false);
+        private final Set<String> inFlightRequestIds = ConcurrentHashMap.newKeySet();
 
         StreamConnection(
                 AuthenticatedWorkerNode worker, String connectionId, WebSocketSession session) {
@@ -69,17 +78,26 @@ public class PersonalWorkerStreamRegistry {
             return session;
         }
 
+        public boolean isOpen() {
+            return session != null && session.isOpen();
+        }
+
         public boolean sendJson(ObjectMapper json, Map<String, Object> payload) {
-            synchronized (sendLock) {
-                if (!session.isOpen()) {
+            try {
+                String text = json.writeValueAsString(payload);
+                byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+                if (utf8.length > 8 * 1024 * 1024) {
                     return false;
                 }
-                try {
-                    session.sendMessage(new TextMessage(json.writeValueAsString(payload)));
-                    return true;
-                } catch (IOException | IllegalStateException error) {
-                    return false;
+                synchronized (sendLock) {
+                    if (!session.isOpen()) {
+                        return false;
+                    }
+                    session.sendMessage(new TextMessage(text));
                 }
+                return true;
+            } catch (Exception ignored) {
+                return false;
             }
         }
     }
@@ -90,75 +108,103 @@ public class PersonalWorkerStreamRegistry {
             String connectionId,
             TerminalChannelListener listener) {}
 
-    private final PersonalWorkerNodeService nodeService;
     private final PersonalWorkerRelayService relayService;
+    private final PersonalWorkerNodeService nodeService;
     private final ObjectMapper json;
-    private final ConcurrentHashMap<String, StreamConnection> connections =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, TerminalChannel> terminalChannels =
-            new ConcurrentHashMap<>();
-    private final ExecutorService dispatchExecutor = Executors.newVirtualThreadPerTaskExecutor();
-    private final AutoCloseable enqueueSubscription;
-    private final AutoCloseable revocationSubscription;
+    private final ConcurrentHashMap<String, StreamConnection> active = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, TerminalChannel> channels = new ConcurrentHashMap<>();
+    private final AutoCloseable enqueueSub;
+    private final AutoCloseable revokeSub;
+    private final ScheduledExecutorService crossReplicaPoller;
 
     public PersonalWorkerStreamRegistry(
-            PersonalWorkerNodeService nodeService,
             PersonalWorkerRelayService relayService,
+            PersonalWorkerNodeService nodeService,
             @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
-        this.nodeService = Objects.requireNonNull(nodeService, "nodeService");
         this.relayService = Objects.requireNonNull(relayService, "relayService");
+        this.nodeService = Objects.requireNonNull(nodeService, "nodeService");
         this.json = Objects.requireNonNull(json, "json");
-        this.enqueueSubscription = this.relayService.addEnqueueListener(this::scheduleDrain);
-        this.revocationSubscription = this.nodeService.addRevocationListener(this::evictRevoked);
+        this.enqueueSub = relayService.addEnqueueListener(this::scheduleDrain);
+        this.revokeSub = nodeService.addRevocationListener(this::evictRevoked);
+        this.crossReplicaPoller =
+                Executors.newSingleThreadScheduledExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "personal-worker-stream-drain");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        this.crossReplicaPoller.scheduleWithFixedDelay(
+                this::pollActiveStreams,
+                CROSS_REPLICA_POLL_MILLIS,
+                CROSS_REPLICA_POLL_MILLIS,
+                TimeUnit.MILLISECONDS);
     }
 
-    public void evictRevoked(String tenantId, String nodeId) {
-        String key = nodeKey(tenantId, nodeId);
-        StreamConnection conn = connections.remove(key);
-        if (conn == null) {
-            return;
-        }
-        closeQuietly(conn.session(), new CloseStatus(4401, "worker_token_revoked"));
-        closeTerminalChannelsFor(
-                key, conn.connectionId(), TERMINAL_LOST_CLOSE_CODE, "worker_token_revoked");
+    @PreDestroy
+    public void shutdown() {
+        crossReplicaPoller.shutdownNow();
+        closeQuietly(enqueueSub);
+        closeQuietly(revokeSub);
     }
 
     public StreamConnection register(
             AuthenticatedWorkerNode worker, String connectionId, WebSocketSession session) {
         String key = nodeKey(worker.tenantId(), worker.nodeId());
-        StreamConnection fresh = new StreamConnection(worker, connectionId, session);
-        StreamConnection previous = connections.put(key, fresh);
+        StreamConnection conn = new StreamConnection(worker, connectionId, session);
+        StreamConnection previous = active.put(key, conn);
         if (previous != null && previous.session() != session) {
             closeQuietly(
                     previous.session(),
                     new CloseStatus(CONNECTION_REPLACED_CLOSE_CODE, "worker_connection_replaced"));
-            closeTerminalChannelsFor(key, previous.connectionId(), TERMINAL_LOST_CLOSE_CODE, "superseded");
+            closeTerminalChannelsFor(
+                    key, previous.connectionId(), TERMINAL_LOST_CLOSE_CODE, "superseded");
+            failInFlightRequests(previous, "personal_worker_stream_replaced");
         }
-        scheduleDrain(worker.tenantId(), worker.nodeId());
-        return fresh;
+        drainOnce(conn);
+        return conn;
     }
 
-    public void unregister(StreamConnection connection) {
-        if (connection == null) {
+    public void unregister(StreamConnection conn) {
+        if (conn == null) {
             return;
         }
-        String key = nodeKey(connection.worker().tenantId(), connection.worker().nodeId());
-        connections.remove(key, connection);
-        closeTerminalChannelsFor(
-                key, connection.connectionId(), TERMINAL_LOST_CLOSE_CODE, "worker_disconnected");
+        String key = nodeKey(conn.worker().tenantId(), conn.worker().nodeId());
+        if (active.remove(key, conn)) {
+            closeTerminalChannelsFor(
+                    key, conn.connectionId(), TERMINAL_LOST_CLOSE_CODE, "worker_stream_closed");
+            failInFlightRequests(conn, "personal_worker_stream_disconnected");
+        }
+    }
+
+    public void evictRevoked(String tenantId, String nodeId) {
+        String key = nodeKey(tenantId, nodeId);
+        StreamConnection removed = active.remove(key);
+        if (removed != null) {
+            closeQuietly(
+                    removed.session(),
+                    new CloseStatus(TOKEN_REVOKED_CLOSE_CODE, "worker_token_revoked"));
+            closeTerminalChannelsFor(
+                    key, removed.connectionId(), TERMINAL_LOST_CLOSE_CODE, "worker_revoked");
+            failInFlightRequests(removed, "worker_token_revoked");
+        }
+    }
+
+    public void markRequestCompleted(StreamConnection conn, String requestId) {
+        if (conn != null && requestId != null) {
+            conn.inFlightRequestIds.remove(requestId);
+        }
     }
 
     public boolean hasActiveStream(String tenantId, String nodeId) {
-        StreamConnection conn = connections.get(nodeKey(tenantId, nodeId));
-        return conn != null && conn.session().isOpen();
+        StreamConnection conn = active.get(nodeKey(tenantId, nodeId));
+        return conn != null && conn.isOpen();
     }
 
     public void scheduleDrain(String tenantId, String nodeId) {
-        StreamConnection conn = connections.get(nodeKey(tenantId, nodeId));
-        if (conn == null || !conn.session().isOpen()) {
-            return;
+        StreamConnection conn = active.get(nodeKey(tenantId, nodeId));
+        if (conn != null) {
+            drainOnce(conn);
         }
-        dispatchExecutor.execute(() -> drainOnce(conn));
     }
 
     public String openTerminalChannel(
@@ -172,13 +218,18 @@ public class PersonalWorkerStreamRegistry {
             String terminalId,
             TerminalChannelListener listener) {
         String key = nodeKey(tenantId, nodeId);
-        StreamConnection conn = connections.get(key);
-        if (conn == null || !conn.session().isOpen()) {
+        StreamConnection conn = active.get(key);
+        if (conn == null || !conn.isOpen()) {
             return null;
         }
-        String channelId = "pwt_" + UUID.randomUUID();
-        TerminalChannel channel = new TerminalChannel(channelId, key, conn.connectionId(), listener);
-        terminalChannels.put(channelId, channel);
+        if (!isCredentialStillActive(conn)) {
+            evictIfStillCurrent(key, conn);
+            return null;
+        }
+        String channelId = "pwt_" + UUID.randomUUID().toString().replace("-", "");
+        TerminalChannel channel =
+                new TerminalChannel(channelId, key, conn.connectionId(), listener);
+        channels.put(channelId, channel);
         Map<String, Object> frame = new LinkedHashMap<>();
         frame.put("type", "terminal.open");
         frame.put("channelId", channelId);
@@ -189,192 +240,271 @@ public class PersonalWorkerStreamRegistry {
         frame.put("sessionId", sessionId);
         frame.put("terminalId", terminalId);
         if (!conn.sendJson(json, frame)) {
-            terminalChannels.remove(channelId, channel);
+            channels.remove(channelId, channel);
             return null;
         }
         return channelId;
     }
 
     public boolean sendTerminalText(String channelId, String text) {
-        TerminalChannel channel = terminalChannels.get(channelId);
+        TerminalChannel channel = channels.get(channelId);
         if (channel == null) {
             return false;
         }
-        StreamConnection conn = connections.get(channel.nodeKey());
+        StreamConnection conn = active.get(channel.nodeKey());
         if (conn == null || !conn.connectionId().equals(channel.connectionId())) {
             return false;
         }
-        return conn.sendJson(
-                json,
-                Map.of(
-                        "type", "terminal.data",
-                        "channelId", channelId,
-                        "encoding", "utf8",
-                        "data", text == null ? "" : text));
+        Map<String, Object> frame = new LinkedHashMap<>();
+        frame.put("type", "terminal.data");
+        frame.put("channelId", channelId);
+        frame.put("encoding", "utf8");
+        frame.put("data", text == null ? "" : text);
+        return conn.sendJson(json, frame);
     }
 
     public boolean sendTerminalBinary(String channelId, byte[] bytes) {
-        TerminalChannel channel = terminalChannels.get(channelId);
+        TerminalChannel channel = channels.get(channelId);
         if (channel == null) {
             return false;
         }
-        StreamConnection conn = connections.get(channel.nodeKey());
+        StreamConnection conn = active.get(channel.nodeKey());
         if (conn == null || !conn.connectionId().equals(channel.connectionId())) {
             return false;
         }
-        String encoded = Base64.getEncoder().encodeToString(bytes == null ? new byte[0] : bytes);
-        return conn.sendJson(
-                json,
-                Map.of(
-                        "type", "terminal.data",
-                        "channelId", channelId,
-                        "encoding", "base64",
-                        "data", encoded));
+        Map<String, Object> frame = new LinkedHashMap<>();
+        frame.put("type", "terminal.data");
+        frame.put("channelId", channelId);
+        frame.put("encoding", "base64");
+        frame.put("data", Base64.getEncoder().encodeToString(bytes == null ? new byte[0] : bytes));
+        return conn.sendJson(json, frame);
     }
 
     public void closeTerminalChannel(String channelId, int code, String reason) {
-        TerminalChannel channel = terminalChannels.remove(channelId);
+        TerminalChannel channel = channels.remove(channelId);
         if (channel == null) {
             return;
         }
-        StreamConnection conn = connections.get(channel.nodeKey());
+        StreamConnection conn = active.get(channel.nodeKey());
         if (conn != null && conn.connectionId().equals(channel.connectionId())) {
             Map<String, Object> frame = new LinkedHashMap<>();
             frame.put("type", "terminal.close");
             frame.put("channelId", channelId);
             frame.put("code", code);
-            if (reason != null) {
-                frame.put("reason", reason);
-            }
+            frame.put("reason", reason == null ? "" : reason);
             conn.sendJson(json, frame);
         }
     }
 
-    void handleTerminalOpened(StreamConnection conn, String channelId) {
-        TerminalChannel channel = terminalChannels.get(channelId);
-        if (channel != null && matchesOwner(channel, conn)) {
+    public void handleTerminalOpened(StreamConnection conn, String channelId) {
+        TerminalChannel channel = verifyChannelOwner(conn, channelId);
+        if (channel != null) {
             channel.listener().onOpened();
         }
     }
 
-    void handleTerminalData(
+    public void handleTerminalData(
             StreamConnection conn, String channelId, String encoding, String data) {
-        TerminalChannel channel = terminalChannels.get(channelId);
-        if (channel == null || !matchesOwner(channel, conn)) {
+        TerminalChannel channel = verifyChannelOwner(conn, channelId);
+        if (channel == null || data == null) {
             return;
         }
-        if ("base64".equals(encoding)) {
-            byte[] decoded;
+        if ("base64".equalsIgnoreCase(encoding)) {
             try {
-                decoded = Base64.getDecoder().decode(data == null ? "" : data);
-            } catch (IllegalArgumentException malformed) {
-                terminalChannels.remove(channelId, channel);
-                channel.listener().onClosed(TERMINAL_LOST_CLOSE_CODE, "malformed_terminal_frame");
-                return;
+                channel.listener().onBinary(Base64.getDecoder().decode(data));
+            } catch (IllegalArgumentException invalidBase64) {
+                if (channels.remove(channelId, channel)) {
+                    Map<String, Object> closeFrame = new LinkedHashMap<>();
+                    closeFrame.put("type", "terminal.close");
+                    closeFrame.put("channelId", channelId);
+                    closeFrame.put("code", TERMINAL_LOST_CLOSE_CODE);
+                    closeFrame.put("reason", "invalid_base64");
+                    conn.sendJson(json, closeFrame);
+                    channel.listener().onClosed(TERMINAL_LOST_CLOSE_CODE, "invalid_base64");
+                }
             }
-            channel.listener().onBinary(decoded);
         } else {
-            channel.listener().onText(data == null ? "" : data);
+            channel.listener().onText(data);
         }
     }
 
-    void handleTerminalClosed(StreamConnection conn, String channelId, int code, String reason) {
-        TerminalChannel channel = terminalChannels.get(channelId);
-        if (channel != null && matchesOwner(channel, conn)) {
-            terminalChannels.remove(channelId, channel);
+    public void handleTerminalClosed(
+            StreamConnection conn, String channelId, int code, String reason) {
+        TerminalChannel channel = verifyChannelOwner(conn, channelId);
+        if (channel != null && channels.remove(channelId, channel)) {
             channel.listener().onClosed(code, reason);
         }
     }
 
+    private void pollActiveStreams() {
+        if (active.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, StreamConnection> item : active.entrySet()) {
+            String key = item.getKey();
+            StreamConnection conn = item.getValue();
+            if (!conn.isOpen()) {
+                unregister(conn);
+                continue;
+            }
+            try {
+                if (!isCredentialStillActive(conn)) {
+                    evictIfStillCurrent(key, conn);
+                    continue;
+                }
+                drainOnce(conn);
+            } catch (RuntimeException ignored) {
+                // Next scheduled pass retries cleanly.
+            }
+        }
+    }
+
+    private boolean isCredentialStillActive(StreamConnection conn) {
+        return nodeService.isActiveTokenGeneration(
+                conn.worker().tenantId(), conn.worker().nodeId(), conn.worker().tokenGeneration());
+    }
+
+    private void evictIfStillCurrent(String key, StreamConnection conn) {
+        if (active.remove(key, conn)) {
+            closeQuietly(
+                    conn.session(),
+                    new CloseStatus(TOKEN_REVOKED_CLOSE_CODE, "worker_token_revoked"));
+            closeTerminalChannelsFor(
+                    key, conn.connectionId(), TERMINAL_LOST_CLOSE_CODE, "worker_revoked");
+            failInFlightRequests(conn, "worker_token_revoked");
+        }
+    }
+
+    private TerminalChannel verifyChannelOwner(StreamConnection conn, String channelId) {
+        if (conn == null || channelId == null) {
+            return null;
+        }
+        TerminalChannel channel = channels.get(channelId);
+        if (channel == null) {
+            return null;
+        }
+        String key = nodeKey(conn.worker().tenantId(), conn.worker().nodeId());
+        if (!channel.nodeKey().equals(key) || !channel.connectionId().equals(conn.connectionId())) {
+            return null;
+        }
+        return channel;
+    }
+
     private void drainOnce(StreamConnection conn) {
-        if (!conn.session().isOpen()) {
+        if (!conn.isOpen()) {
             return;
         }
-        AuthenticatedWorkerNode worker = conn.worker();
-        WorkerNode fresh = nodeService.findNodeForBroker(worker.tenantId(), worker.nodeId());
-        if (fresh == null
-                || !fresh.active()
-                || fresh.tokenGeneration() != worker.tokenGeneration()) {
-            closeQuietly(conn.session(), new CloseStatus(4401, "worker_token_revoked"));
-            unregister(conn);
+        if (!conn.draining.compareAndSet(false, true)) {
             return;
         }
-        List<RelayRequest> claimed = relayService.claimQueued(worker, conn.connectionId(), 8);
-        for (RelayRequest req : claimed) {
-            Map<String, Object> wire = new LinkedHashMap<>();
-            wire.put("requestId", req.requestId());
-            wire.put("kind", req.kind());
-            wire.put("method", req.method());
-            wire.put("path", req.path());
-            wire.put("headers", req.headers());
-            if (req.bodyPayload() != null) {
-                wire.put("body", req.bodyPayload());
+        try {
+            int dispatched = 0;
+            while (conn.isOpen() && dispatched < MAX_DRAIN_ITEMS_PER_PASS) {
+                if (!isCredentialStillActive(conn)) {
+                    evictIfStillCurrent(
+                            nodeKey(conn.worker().tenantId(), conn.worker().nodeId()), conn);
+                    return;
+                }
+                List<RelayRequest> claimed =
+                        relayService.claimQueued(
+                                conn.worker(), conn.connectionId(), DRAIN_BATCH_SIZE);
+                if (claimed.isEmpty()) {
+                    break;
+                }
+                for (int i = 0; i < claimed.size(); i++) {
+                    RelayRequest req = claimed.get(i);
+                    conn.inFlightRequestIds.add(req.requestId());
+                    Map<String, Object> frame = new LinkedHashMap<>();
+                    frame.put("type", "request");
+                    frame.put("request", toWireRequest(req));
+                    if (!conn.sendJson(json, frame)) {
+                        for (int j = i; j < claimed.size(); j++) {
+                            RelayRequest failed = claimed.get(j);
+                            conn.inFlightRequestIds.remove(failed.requestId());
+                            relayService.failClaimedOnDisconnect(
+                                    failed.tenantId(),
+                                    failed.nodeId(),
+                                    failed.requestId(),
+                                    conn.connectionId(),
+                                    "personal_worker_stream_disconnected");
+                        }
+                        return;
+                    }
+                    dispatched++;
+                }
             }
-            if (req.bindingId() != null) {
-                wire.put("bindingId", req.bindingId());
-            }
-            wire.put("runtimeGeneration", req.runtimeGeneration());
-            wire.put("expiresAt", req.expiresAt());
-            boolean sent = conn.sendJson(json, Map.of("type", "request", "request", wire));
-            if (!sent) {
-                break;
+        } catch (RuntimeException ignored) {
+            // Leave remaining queued requests for the next push or poll pass.
+        } finally {
+            conn.draining.set(false);
+        }
+    }
+
+    private void failInFlightRequests(StreamConnection conn, String errorCode) {
+        for (String requestId : List.copyOf(conn.inFlightRequestIds)) {
+            conn.inFlightRequestIds.remove(requestId);
+            try {
+                relayService.failClaimedOnDisconnect(
+                        conn.worker().tenantId(),
+                        conn.worker().nodeId(),
+                        requestId,
+                        conn.connectionId(),
+                        errorCode);
+            } catch (RuntimeException ignored) {
+                // Best-effort fast failure; TTL expiry remains the backstop.
             }
         }
+    }
+
+    private Map<String, Object> toWireRequest(RelayRequest req) {
+        Map<String, Object> wire = new LinkedHashMap<>();
+        wire.put("requestId", req.requestId());
+        wire.put("kind", req.kind());
+        wire.put("method", req.method());
+        wire.put("path", req.path());
+        wire.put("headers", req.headers() == null ? Map.of() : req.headers());
+        wire.put("body", req.bodyPayload());
+        wire.put("expiresAt", req.expiresAt());
+        return wire;
     }
 
     private void closeTerminalChannelsFor(
             String nodeKey, String connectionId, int code, String reason) {
-        terminalChannels
-                .values()
-                .removeIf(
-                        channel -> {
-                            if (channel.nodeKey().equals(nodeKey)
-                                    && channel.connectionId().equals(connectionId)) {
-                                try {
-                                    channel.listener().onClosed(code, reason);
-                                } catch (RuntimeException ignored) {
-                                    // Best-effort browser close.
-                                }
-                                return true;
-                            }
-                            return false;
-                        });
-    }
-
-    private static boolean matchesOwner(TerminalChannel channel, StreamConnection conn) {
-        return channel.nodeKey()
-                        .equals(nodeKey(conn.worker().tenantId(), conn.worker().nodeId()))
-                && channel.connectionId().equals(conn.connectionId());
+        for (TerminalChannel channel : List.copyOf(channels.values())) {
+            if (channel.nodeKey().equals(nodeKey)
+                    && channel.connectionId().equals(connectionId)
+                    && channels.remove(channel.channelId(), channel)) {
+                try {
+                    channel.listener().onClosed(code, reason);
+                } catch (RuntimeException ignored) {
+                    // Best-effort close.
+                }
+            }
+        }
     }
 
     private static void closeQuietly(WebSocketSession session, CloseStatus status) {
         try {
-            if (session.isOpen()) {
+            if (session != null && session.isOpen()) {
                 session.close(status);
             }
         } catch (Exception ignored) {
-            // Already closed.
+            // Ignore close errors.
+        }
+    }
+
+    private static void closeQuietly(AutoCloseable closeable) {
+        if (closeable == null) {
+            return;
+        }
+        try {
+            closeable.close();
+        } catch (Exception ignored) {
+            // Ignore cleanup errors.
         }
     }
 
     private static String nodeKey(String tenantId, String nodeId) {
-        return tenantId + "|" + nodeId;
-    }
-
-    @PreDestroy
-    public void shutdown() {
-        try {
-            enqueueSubscription.close();
-        } catch (Exception ignored) {
-            // Best-effort unsubscribe.
-        }
-        try {
-            revocationSubscription.close();
-        } catch (Exception ignored) {
-            // Best-effort unsubscribe.
-        }
-        dispatchExecutor.shutdownNow();
-        connections.clear();
-        terminalChannels.clear();
+        return tenantId + "\0" + nodeId;
     }
 }

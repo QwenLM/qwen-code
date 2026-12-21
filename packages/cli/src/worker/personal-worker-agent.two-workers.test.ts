@@ -4,17 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { WORKSPACE_CAPABILITY_DIGEST } from '../serve/managed-workspace-activation.js';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
 import type { PersonalWorkerConfig } from './personal-worker-policy.js';
-
-const WORKSPACE_CAPABILITY_DIGEST = `sha256:${createHash('sha256')
-  .update('qwen-code/managed-workspace-execution/1')
-  .digest('hex')}`;
 
 describe('Personal NAT Worker same-device peers', () => {
   const tempDirs: string[] = [];
@@ -148,7 +144,7 @@ describe('Personal NAT Worker same-device peers', () => {
         requestId: 'req-two-3b',
         kind: 'RUNTIME_HTTP',
         method: 'POST',
-        path: '/internal/managed-runtime/v2/tools/execute',
+        path: '/internal/managed-runtime/v2/execute',
         headers: {
           Authorization: `Bearer ${boot.token}`,
           'Content-Type': 'application/json',

@@ -459,6 +459,151 @@ class RuntimeRecoveryFenceTest {
         }
     }
 
+    @Test
+    void confirmFailureFailsClosedWithoutInfiniteRetryWhenInvalidationThrows() throws Exception {
+        JdbcDataSource source = newDataSource("recovery-confirm-throw");
+        JdbcRuntimeBindingRepository nativeBindings = nativeBindings(source);
+        JdbcRuntimeSessionRepository sessions = new JdbcRuntimeSessionRepository(source);
+        JdbcToolExecutionRepository executions =
+                new JdbcToolExecutionRepository(source, nativeBindings);
+        AtomicBoolean throwOnClaim = new AtomicBoolean(false);
+        AtomicInteger confirmCalls = new AtomicInteger();
+        RuntimeBindingRepository bindings =
+                new DelegatingBindingRepository(nativeBindings) {
+                    @Override
+                    public RuntimeBindingRecord claimOperation(
+                            String bindingId, String owner, Duration leaseDuration) {
+                        if (throwOnClaim.get()) {
+                            throw new IllegalStateException("transient db failure during invalidation");
+                        }
+                        return delegate.claimOperation(bindingId, owner, leaseDuration);
+                    }
+                };
+        RuntimeProvisioner provisioner =
+                new RuntimeProvisioner() {
+                    @Override
+                    public String kind() {
+                        return "test-supervisor";
+                    }
+
+                    @Override
+                    public CompletionStage<RuntimeLease> provision(
+                            RuntimeProvisionRequest request) {
+                        throw new AssertionError("Durable provision path required");
+                    }
+
+                    @Override
+                    public CompletionStage<RuntimeResourceHandle> ensureResource(
+                            RuntimeProvisionRequest request,
+                            RuntimeProvisionSeed seed,
+                            RuntimeResourceHandle knownHandle) {
+                        return CompletableFuture.completedFuture(
+                                new RuntimeResourceHandle(
+                                        kind(), 1, Map.of("tenantId", request.getScope().getTenantId())));
+                    }
+
+                    @Override
+                    public CompletionStage<RuntimeLease> provision(
+                            RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+                        return CompletableFuture.completedFuture(
+                                new RuntimeLease(
+                                        seed.getProvisionalRuntimeId(),
+                                        URI.create("http://127.0.0.1:2346"),
+                                        seed.getToken(),
+                                        seed.getLeaseId(),
+                                        seed.getEpoch()));
+                    }
+
+                    @Override
+                    public CompletionStage<Void> confirm(
+                            RuntimeProvisionRequest request, RuntimeLease lease) {
+                        confirmCalls.incrementAndGet();
+                        throwOnClaim.set(true);
+                        return CompletableFuture.failedFuture(
+                                new RuntimeBrokerException(
+                                        409,
+                                        "managed_runtime_identity_conflict",
+                                        "Runtime identity changed.",
+                                        false));
+                    }
+
+                    @Override
+                    public boolean canRetryFailedConfirm(RuntimeLease lease) {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean replacesInvalidatedBinding() {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean requiresIdleBeforeLostRecovery() {
+                        return true;
+                    }
+                };
+        RuntimeTransport transport =
+                (RuntimeTransport)
+                        Proxy.newProxyInstance(
+                                RuntimeTransport.class.getClassLoader(),
+                                new Class<?>[] {RuntimeTransport.class},
+                                (proxy, method, args) -> {
+                                    if ("attest".equals(method.getName())) {
+                                        RuntimeLease lease = (RuntimeLease) args[0];
+                                        RuntimeProvisionRequest request =
+                                                (RuntimeProvisionRequest) args[1];
+                                        RuntimeProvisionSeed seed = (RuntimeProvisionSeed) args[2];
+                                        return CompletableFuture.completedFuture(
+                                                new RuntimeAttestation(
+                                                        lease.getRuntimeInstanceId(),
+                                                        seed.getGatewayIncarnation(),
+                                                        lease.getLeaseId(),
+                                                        lease.getEpoch(),
+                                                        request.getScope(),
+                                                        seed.getProvisionRequestId(),
+                                                        request.getStorageId()));
+                                    }
+                                    if ("acquire".equals(method.getName())
+                                            || "release".equals(method.getName())) {
+                                        return CompletableFuture.completedFuture(null);
+                                    }
+                                    throw new AssertionError("Unexpected transport call: " + method.getName());
+                                });
+        try (RuntimeBrokerService service =
+                new RuntimeBrokerService(
+                        ignored -> CompletableFuture.completedFuture(SCOPE),
+                        provisioner,
+                        transport,
+                        bindings,
+                        sessions,
+                        executions,
+                        "broker",
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(5))) {
+            RuntimeSessionRecord first =
+                    service.acquire("harness", "runtime-1", "bootstrap")
+                            .toCompletableFuture()
+                            .get(10, TimeUnit.SECONDS);
+            assertEquals(RuntimeSessionRecord.State.READY, first.getState());
+
+            ExecutionException failure =
+                    assertThrows(
+                            ExecutionException.class,
+                            () ->
+                                    service.acquire("harness", "runtime-2", "continuation")
+                                            .toCompletableFuture()
+                                            .get(5, TimeUnit.SECONDS));
+            Throwable root = failure;
+            while (root.getCause() != null && !(root instanceof RuntimeBrokerException)) {
+                root = root.getCause();
+            }
+            assertTrue(root instanceof RuntimeBrokerException);
+            assertEquals("managed_runtime_identity_conflict", ((RuntimeBrokerException) root).getCode());
+            // Confirm must be called exactly once (no unbounded async retry loop).
+            assertEquals(1, confirmCalls.get());
+        }
+    }
+
     private static JdbcDataSource newDataSource(String name) {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL(

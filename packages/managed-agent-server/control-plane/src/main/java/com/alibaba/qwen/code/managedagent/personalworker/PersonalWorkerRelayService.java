@@ -179,7 +179,14 @@ public class PersonalWorkerRelayService implements PersonalWorkerRelayPort, Auto
             }
             signalPollWaiter(tenantId, node.nodeId());
             wakeupPort.notifyWorkAvailable(tenantId, node.nodeId());
-            return awaitResponse(tenantId, node.nodeId(), requestId, waiter, expiresAt);
+            RelayResponse response =
+                    awaitResponse(tenantId, node.nodeId(), requestId, waiter, expiresAt);
+            try {
+                relayRepository.scrubPayloads(tenantId, node.nodeId(), requestId, clock.millis());
+            } catch (RuntimeException ignored) {
+                // Best-effort immediate scrub; scheduled retention remains the backstop.
+            }
+            return response;
         } finally {
             responseWaiters.remove(responseKey, waiter);
         }
@@ -278,17 +285,33 @@ public class PersonalWorkerRelayService implements PersonalWorkerRelayPort, Auto
                     "personal_worker_disabled",
                     "Personal NAT Worker support is disabled on this server.");
         }
-        if (command.connectionId() == null || command.connectionId().isBlank()) {
+        if (!nodeService.isActiveTokenGeneration(
+                worker.tenantId(), worker.nodeId(), worker.tokenGeneration())) {
             throw new ManagedAgentException(
-                    400, "invalid_request", "connectionId is required.");
+                    401,
+                    "worker_token_revoked",
+                    "Worker credential is no longer active.");
+        }
+        if (command == null || command.connectionId() == null || command.connectionId().isBlank()
+                || command.connectionId().trim().length() > 64) {
+            throw new ManagedAgentException(
+                    400, "invalid_connection_id", "Worker connectionId must be 1..64 characters.");
+        }
+        if (command.status() < 100 || command.status() > 599) {
+            throw new ManagedAgentException(
+                    400,
+                    "invalid_reply_status",
+                    "Worker reply status must be an HTTP status code (100..599).");
         }
         enforcePayloadSize(command.body(), config.getMaxPayloadBytes());
+        validateReplyHeaders(command.headers());
+        String connId = command.connectionId().trim();
         boolean updated =
                 relayRepository.completeClaimed(
                         worker.tenantId(),
                         worker.nodeId(),
                         requestId,
-                        command.connectionId(),
+                        connId,
                         command.status(),
                         command.headers() == null ? Map.of() : command.headers(),
                         command.body(),
@@ -308,6 +331,68 @@ public class PersonalWorkerRelayService implements PersonalWorkerRelayPort, Auto
             }
         }
         return updated;
+    }
+
+    public boolean failClaimedOnDisconnect(
+            String tenantId,
+            String nodeId,
+            String requestId,
+            String claimedConnectionId,
+            String errorCode) {
+        if (claimedConnectionId == null || claimedConnectionId.isBlank()
+                || claimedConnectionId.trim().length() > 64) {
+            return false;
+        }
+        String code =
+                errorCode == null || errorCode.isBlank()
+                        ? "personal_worker_stream_disconnected"
+                        : errorCode;
+        boolean updated =
+                relayRepository.completeClaimed(
+                        tenantId,
+                        nodeId,
+                        requestId,
+                        claimedConnectionId.trim(),
+                        503,
+                        Map.of(),
+                        null,
+                        code,
+                        clock.millis());
+        if (updated) {
+            CompletableFuture<RelayResponse> waiter =
+                    responseWaiters.get(requestKey(tenantId, nodeId, requestId));
+            if (waiter != null) {
+                waiter.complete(new RelayResponse(requestId, 503, Map.of(), null, code));
+            }
+        }
+        return updated;
+    }
+
+    private static void validateReplyHeaders(Map<String, String> headers) {
+        if (headers == null || headers.isEmpty()) {
+            return;
+        }
+        if (headers.size() > 64) {
+            throw new ManagedAgentException(
+                    413,
+                    "personal_worker_headers_too_large",
+                    "Worker reply headers exceed maximum entry count.");
+        }
+        int totalBytes = 0;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (entry.getKey() != null) {
+                totalBytes += entry.getKey().getBytes(StandardCharsets.UTF_8).length;
+            }
+            if (entry.getValue() != null) {
+                totalBytes += entry.getValue().getBytes(StandardCharsets.UTF_8).length;
+            }
+            if (totalBytes > 32 * 1024) {
+                throw new ManagedAgentException(
+                        413,
+                        "personal_worker_headers_too_large",
+                        "Worker reply headers exceed maximum byte size.");
+            }
+        }
     }
 
     public int sweepExpiredAndSettled(long retentionMillis, int deleteBatchLimit) {

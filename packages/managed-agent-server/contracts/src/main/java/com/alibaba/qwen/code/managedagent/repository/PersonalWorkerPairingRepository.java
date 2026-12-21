@@ -31,5 +31,9 @@ public interface PersonalWorkerPairingRepository {
 
     int incrementAttempt(String pairingId, long now);
 
+    int countActivePending(long now);
+
     int expireStale(long now);
+
+    int deleteTerminatedBefore(long cutoffMillis, int limit);
 }

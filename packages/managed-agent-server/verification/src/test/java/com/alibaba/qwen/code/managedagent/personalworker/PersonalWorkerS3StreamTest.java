@@ -59,7 +59,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
             "qwen.managed-agent.auth.mode=open",
             "qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
             "qwen.managed-agent.personal-worker.enabled=true",
-            "qwen.managed-agent.runtime-broker.enabled=false"
+            "qwen.managed-agent.runtime-broker.enabled=false",
+            "qwen.managed-agent.runtime-broker.credential-key-id=k-s3",
+            "qwen.managed-agent.runtime-broker.credential-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
         })
 class PersonalWorkerS3StreamTest {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};

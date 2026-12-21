@@ -96,6 +96,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     private final List<HttpRuntimeTransport> httpTransports;
     private final List<HttpRuntimeTransport> ownedHttpTransports;
     private final PersonalWorkerHttpAdapter personalHttpAdapter;
+    private final PersonalWorkerWorkspaceService personalWorkspaces;
     private final SshConnections sshConnections;
     private final ManagedAgentProperties.RuntimeBroker brokerSettings;
     private final ExternalStorageRegistrationStore externalRegistrations;
@@ -246,6 +247,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                         personalRelay)
                 : null;
         this.personalHttpAdapter = pwAdapter;
+        this.personalWorkspaces = personalWorkspaces;
         List<HttpRuntimeTransport> transports = new ArrayList<>();
         List<HttpRuntimeTransport> ownedTransports = new ArrayList<>();
         HttpRuntimeTransport http = null;
@@ -376,7 +378,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                 baseProvisioner = new RoutingRuntimeProvisioner(
                         routed,
                         scope -> {
-                            if (routePersonal && personalWorkspaces.isPersonalWorkspace(scope)) {
+                            if (personalWorkspaces != null && personalWorkspaces.isPersonalWorkspace(scope)) {
                                 return RuntimeProviderKinds.PERSONAL_WORKER;
                             }
                             if (routeSsh && ssh.runtimeStorage(scope) != null) {
@@ -385,12 +387,12 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                             return primary.kind();
                         },
                         (kind, lease) -> {
-                            if (routeSsh && !RuntimeProviderKinds.SSH_PROCESS.equals(kind)) {
+                            if (remote && !RuntimeProviderKinds.SSH_PROCESS.equals(kind)) {
                                 ssh.connections().registerDirect(lease);
                             }
                         },
                         lease -> {
-                            if (routeSsh) {
+                            if (remote) {
                                 ssh.connections().forget(lease);
                             }
                         });
@@ -406,7 +408,12 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                 primaryProvisioner instanceof ExternalWorkspaceAcquisitionVerifier verifier ? verifier
                         : ignored -> CompletableFuture.failedFuture(
                                 WorkspaceExecutionStore.unavailable());
-        WorkspacePhysicalTransport workerTransport = externalWorker != null ? externalWorker : http;
+        WorkspacePhysicalTransport workerTransport;
+        if (externalWorker != null && personal && http != null && externalWorker != http) {
+            workerTransport = new RoutingWorkspacePhysicalTransport(externalWorker, http);
+        } else {
+            workerTransport = externalWorker != null ? externalWorker : http;
+        }
         if (workerTransport instanceof HttpRuntimeTransport httpWorker && !transports.contains(httpWorker)) {
             transports.add(httpWorker);
         }
@@ -500,7 +507,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         this.extensionExecutor = Executors.newThreadPerTaskExecutor(
                 Thread.ofVirtual().name("managed-extension-delivery-", 0).factory());
         this.coordinator = new ManagedRuntimeCoordinator(
-                service, store, workspaces, childWorkspaces, ssh, primaryProvisioner,
+                service, store, workspaces, childWorkspaces, ssh, personalWorkspaces, primaryProvisioner,
                 extensionBindings, extensionTransport, extensionExecutor);
         // Log the resolved window: a suffix-less config value binds as
         // seconds, so a stale milliseconds-style "1800000" meant as 30
@@ -587,6 +594,11 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
 
     @Override
     public boolean supportsWorkspaceClose(ContextBinding binding) {
+        if (binding != null
+                && personalWorkspaces != null
+                && personalWorkspaces.isPersonalBinding(binding)) {
+            return personalWorkspaces.enabled();
+        }
         if (RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(brokerSettings.getProvisioner())) {
             if (binding == null || externalRegistrations == null || jdbc == null
                     || !service.supportsDrainedStopKind(RuntimeProviderKinds.EXTERNAL_WORKSPACE)) {

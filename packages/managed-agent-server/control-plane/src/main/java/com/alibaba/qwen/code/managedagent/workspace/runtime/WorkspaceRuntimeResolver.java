@@ -61,6 +61,16 @@ public final class WorkspaceRuntimeResolver {
         this.personalWorkspaces = personalWorkspaces;
     }
 
+    public boolean isPersonalWorkspace(RuntimeScope scope) {
+        PersonalWorkerWorkspaceService personal = this.personalWorkspaces;
+        return personal != null && personal.isPersonalWorkspace(scope);
+    }
+
+    public boolean isPersonalEnabled() {
+        PersonalWorkerWorkspaceService personal = this.personalWorkspaces;
+        return personal != null && personal.enabled();
+    }
+
     public WorkspaceRuntimeResolver(SessionQueryStore sessions, WorkspaceExecutionStore authority,
             ManagedAgentSettings properties) {
         this(sessions, authority, properties, null);
@@ -194,8 +204,13 @@ public final class WorkspaceRuntimeResolver {
                 throw WorkspaceExecutionProfile.confinementDenied();
             }
             var storage = personal.verifyBinding(session, binding);
+            // Keep the Broker Slot digest derived purely from stable deployment
+            // configuration and the immutable Session tool profile so device
+            // disconnects or WSS->HTTP transport fallbacks never split a Slot
+            // and bypass RECOVERY_BLOCKED / active-execution fences. Live
+            // terminal eligibility is verified independently on terminal open.
             String digest =
-                    webTerminal && personal.isTerminalCapable(binding)
+                    webTerminal && WorkspaceToolProfiles.isPublicShell(session.toolProfile())
                             ? WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST
                             : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
             return new Resolved(

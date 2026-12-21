@@ -50,6 +50,19 @@ public class RuntimeBrokerConfiguration {
             name = "enabled", havingValue = "true")
     public SecretProtector runtimeCredentialProtector(
             ManagedAgentProperties properties) {
+        return createCredentialProtector(properties);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(SecretProtector.class)
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.personal-worker",
+            name = "enabled", havingValue = "true")
+    public SecretProtector personalWorkerCredentialProtector(
+            ManagedAgentProperties properties) {
+        return createCredentialProtector(properties);
+    }
+
+    private static SecretProtector createCredentialProtector(ManagedAgentProperties properties) {
         ManagedAgentProperties.RuntimeBroker broker =
                 properties.getRuntimeBroker();
         require(broker.getCredentialKeyId(),

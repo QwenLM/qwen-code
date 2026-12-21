@@ -3352,11 +3352,14 @@ function ManagedSessionsContent({
       {(home || (gateway && !summary)) && (
         <div className="flex flex-wrap justify-end">
           {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
-          <PersonalWorkersTrigger
-            client={provider.personalWorkers?.client}
-            serverOrigin={provider.personalWorkers?.serverOrigin}
-            onWorkspaceRegistered={refresh}
-          />
+          {!hostSessionOnly && provider.personalWorkers?.client && (
+            <PersonalWorkersTrigger
+              client={provider.personalWorkers.client}
+              serverOrigin={provider.personalWorkers.serverOrigin}
+              disabled={!interactive}
+              onWorkspaceRegistered={refresh}
+            />
+          )}
           <ManagedSurfaceDecisionsDialog />
         </div>
       )}
@@ -3367,11 +3370,14 @@ function ManagedSessionsContent({
           </Button>
           <div className="flex flex-wrap items-center gap-2">
             {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
-            <PersonalWorkersTrigger
-              client={provider.personalWorkers?.client}
-              serverOrigin={provider.personalWorkers?.serverOrigin}
-              onWorkspaceRegistered={refresh}
-            />
+            {!hostSessionOnly && provider.personalWorkers?.client && (
+              <PersonalWorkersTrigger
+                client={provider.personalWorkers.client}
+                serverOrigin={provider.personalWorkers.serverOrigin}
+                disabled={!interactive}
+                onWorkspaceRegistered={refresh}
+              />
+            )}
             <ManagedSurfaceDecisionsDialog />
             <Button variant="ghost" onClick={refresh}>
               {t('managed.refresh')}
@@ -3636,6 +3642,16 @@ function ManagedSessionsContent({
                   {gateway && showUpgrade && (
                     <ManagedUpgrade actionsEnabled={interactive} />
                   )}
+                  {gateway &&
+                    !hostSessionOnly &&
+                    provider.personalWorkers?.client && (
+                      <PersonalWorkersTrigger
+                        client={provider.personalWorkers.client}
+                        serverOrigin={provider.personalWorkers.serverOrigin}
+                        disabled={!interactive}
+                        onWorkspaceRegistered={refresh}
+                      />
+                    )}
                   {gateway && <ManagedSurfaceDecisionsDialog />}
                 </div>
               </div>

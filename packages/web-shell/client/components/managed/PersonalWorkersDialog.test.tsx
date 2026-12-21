@@ -267,8 +267,15 @@ describe('PersonalWorkersDialog', () => {
       } as unknown as Response;
     });
 
+    const disabledProvider = createJavaManagedAgentProvider({
+      baseUrl: 'https://cloud.example.com/managed',
+      fetch: fetchMock,
+    });
+    expect(disabledProvider.personalWorkers).toBeUndefined();
+
     const provider = createJavaManagedAgentProvider({
       baseUrl: 'https://cloud.example.com/managed',
+      enablePersonalWorkers: true,
       getHeaders: async () => ({
         'X-Qwen-Tenant-Id': 'tenant-custom',
         'X-Custom-Signature': 'sig-abc',
@@ -284,7 +291,7 @@ describe('PersonalWorkersDialog', () => {
     render(
       <I18nProvider>
         <PersonalWorkersTrigger
-          client={provider.personalWorkers?.client}
+          client={provider.personalWorkers!.client}
           serverOrigin={provider.personalWorkers?.serverOrigin}
         />
       </I18nProvider>,
@@ -386,5 +393,118 @@ describe('PersonalWorkersDialog', () => {
       expect(confirmSessionReattach).toHaveBeenCalledWith('sess-pw-1');
     });
     expect(onConfirmed).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores stale directory probe results and clears one-time tokens on close or client switch', async () => {
+    let resolveSlowProbe!: (value: {
+      exists: boolean;
+      isDirectory: boolean;
+      allowed: boolean;
+      canonicalPath: string;
+    }) => void;
+    const clientA = createMockClient();
+    clientA.checkDirectory = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowProbe = resolve;
+        }),
+    );
+
+    const { rerender } = render(
+      <I18nProvider>
+        <PersonalWorkersDialog
+          open={true}
+          onOpenChange={() => {}}
+          client={clientA}
+          serverOrigin="https://cloud.example.com"
+        />
+      </I18nProvider>,
+    );
+
+    await screen.findAllByText('Alice MacBook');
+
+    // Start slow probe for /Users/alice/projects/old
+    fireEvent.change(screen.getByLabelText('Local Directory Path'), {
+      target: { value: '/Users/alice/projects/old' },
+    });
+    fireEvent.click(screen.getByText('Check Directory'));
+    await waitFor(() => {
+      expect(clientA.checkDirectory).toHaveBeenCalledTimes(1);
+    });
+
+    // User changes path before slow probe settles
+    fireEvent.change(screen.getByLabelText('Local Directory Path'), {
+      target: { value: '/Users/alice/projects/new' },
+    });
+
+    // Slow probe settles for old path; must not overwrite or steer register
+    resolveSlowProbe({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: '/Users/alice/projects/old',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      screen.queryByText('Allowed directory: /Users/alice/projects/old'),
+    ).toBeNull();
+
+    // Register must send the current /new path, not stale /old canonicalPath
+    fireEvent.click(screen.getByText('Register Workspace'));
+    await waitFor(() => {
+      expect(clientA.registerWorkspace).toHaveBeenCalledWith({
+        nodeId: 'pwn_alpha123',
+        path: '/Users/alice/projects/new',
+        displayName: undefined,
+      });
+    });
+
+    // Generate one-time token, then close dialog -> token cleared on reopen
+    fireEvent.click(screen.getByText('Generate One-Time Enrollment Token'));
+    expect(await screen.findByText(/qw_enr_one_time_secret/)).toBeTruthy();
+
+    rerender(
+      <I18nProvider>
+        <PersonalWorkersDialog
+          open={false}
+          onOpenChange={() => {}}
+          client={clientA}
+          serverOrigin="https://cloud.example.com"
+        />
+      </I18nProvider>,
+    );
+    rerender(
+      <I18nProvider>
+        <PersonalWorkersDialog
+          open={true}
+          onOpenChange={() => {}}
+          client={clientA}
+          serverOrigin="https://cloud.example.com"
+        />
+      </I18nProvider>,
+    );
+    await screen.findAllByText('Alice MacBook');
+    expect(screen.queryByText(/qw_enr_one_time_secret/)).toBeNull();
+
+    // Generate again, then switch client (tenant/actor switch) -> token cleared
+    fireEvent.click(screen.getByText('Generate One-Time Enrollment Token'));
+    expect(await screen.findByText(/qw_enr_one_time_secret/)).toBeTruthy();
+
+    const clientB = createMockClient();
+    clientB.listNodes = vi.fn().mockResolvedValue({ nodes: [] });
+    rerender(
+      <I18nProvider>
+        <PersonalWorkersDialog
+          open={true}
+          onOpenChange={() => {}}
+          client={clientB}
+          serverOrigin="https://cloud.example.com"
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() => {
+      expect(clientB.listNodes).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByText(/qw_enr_one_time_secret/)).toBeNull();
   });
 });

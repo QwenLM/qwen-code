@@ -48,20 +48,22 @@ public class WorkspaceStorageGuard {
     private final WorkspaceCreationRoots createdRoots;
     private final boolean enabled;
     private final StorageIdentityReader identities;
+    private final boolean personalWorkerEnabled;
     private JdbcSshWorkspaceStore ssh;
     private final ObjectMapper json = new ObjectMapper();
     private final WorkspaceStorageMarkers markers = new WorkspaceStorageMarkers(json);
 
     @Autowired
-    public WorkspaceStorageGuard(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager,
+    public WorkspaceStorageGuard(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager,
             ManagedAgentSettings properties, StorageIdentityReader identities) {
-        if (properties.getRuntimeBroker().isVerifiedWorkspaceRecoveryEnabled()
-                && !List.of("Linux", "Mac OS X").contains(System.getProperty("os.name"))) {
+        this.enabled = properties.getRuntimeBroker().isVerifiedWorkspaceRecoveryEnabled();
+        if (enabled && !List.of("Linux", "Mac OS X").contains(System.getProperty("os.name"))) {
             throw new IllegalStateException("Verified Workspace recovery requires Linux or macOS");
         }
         this.jdbc = jdbc;
         this.transaction = new TransactionTemplate(manager);
-        this.enabled = properties.getRuntimeBroker().isVerifiedWorkspaceRecoveryEnabled();
+        this.personalWorkerEnabled = properties.getPersonalWorker().isEnabled();
         this.identities = identities;
         this.createdRoots = new WorkspaceCreationRoots(jdbc, properties);
         this.roots = enabled ? properties.getRuntimeBroker().getWorkspaceMounts().stream()
@@ -71,9 +73,7 @@ public class WorkspaceStorageGuard {
                         })) : Map.of();
     }
 
-    public boolean enabled() {
-        return enabled;
-    }
+    public boolean enabled() { return enabled; }
 
     @Autowired
     void configureSsh(JdbcSshWorkspaceStore store, ManagedAgentSettings properties) {
@@ -189,7 +189,7 @@ public class WorkspaceStorageGuard {
     }
 
     public void verify(ContextBinding binding) {
-        if ((ssh != null && ssh.verify(binding)) || JdbcPersonalWorkerWorkspaceStore.verify(jdbc, binding)) {
+        if ((ssh != null && ssh.verify(binding)) || JdbcPersonalWorkerWorkspaceStore.verify(jdbc, binding, personalWorkerEnabled)) {
             return;
         }
         WorkspaceStorageKindGuard.requireLocalAlias(jdbc, binding.getTenantId(), binding.getStorageId());
@@ -201,7 +201,7 @@ public class WorkspaceStorageGuard {
     }
 
     void verifyLocked(ContextBinding binding) {
-        if ((ssh != null && ssh.verify(binding)) || JdbcPersonalWorkerWorkspaceStore.verify(jdbc, binding)) {
+        if ((ssh != null && ssh.verify(binding)) || JdbcPersonalWorkerWorkspaceStore.verify(jdbc, binding, personalWorkerEnabled)) {
             return;
         }
         WorkspaceStorageKindGuard.requireLocalAlias(jdbc, binding.getTenantId(), binding.getStorageId());
@@ -537,7 +537,7 @@ public class WorkspaceStorageGuard {
     // is deliberately untouched: re-classifying inside verify() would flip
     // tool-turn verdicts.
     public void verifyProbe(ContextBinding binding) {
-        if ((ssh != null && ssh.verify(binding)) || JdbcPersonalWorkerWorkspaceStore.verify(jdbc, binding)) {
+        if ((ssh != null && ssh.verify(binding)) || JdbcPersonalWorkerWorkspaceStore.verify(jdbc, binding, personalWorkerEnabled)) {
             return;
         }
         WorkspaceStorageKindGuard.requireLocalAlias(jdbc, binding.getTenantId(), binding.getStorageId());

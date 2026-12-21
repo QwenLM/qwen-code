@@ -64,6 +64,8 @@ CREATE INDEX idx_ma_pw_pairing_user_code ON ma_personal_worker_pairing (state, u
 
 CREATE INDEX idx_ma_pw_pairing_expiry ON ma_personal_worker_pairing (state, expires_at);
 
+CREATE INDEX idx_ma_pw_pairing_cleanup ON ma_personal_worker_pairing (state, gmt_modified);
+
 CREATE TABLE ma_personal_worker_request (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     node_id VARCHAR(64) NOT NULL COMMENT 'Target personal worker device identity.',

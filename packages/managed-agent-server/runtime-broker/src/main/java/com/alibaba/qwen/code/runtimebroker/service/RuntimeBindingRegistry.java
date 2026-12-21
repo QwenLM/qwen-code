@@ -271,6 +271,71 @@ final class RuntimeBindingRegistry {
         }
     }
 
+    enum InvalidationOutcome {
+        INVALIDATED,
+        RECOVERY_BLOCKED,
+        FAILED
+    }
+
+    InvalidationOutcome invalidateBindingGuarded(
+            RuntimeBindingRecord record,
+            boolean requireIdleBeforeLost,
+            com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository executionRepository) {
+        liveBindings.remove(record.getBindingId());
+        RuntimeBindingRecord claimed = bindingRepository.claimOperation(
+                record.getBindingId(), brokerOwnerId, operationLeaseDuration);
+        if (claimed == null) {
+            return InvalidationOutcome.FAILED;
+        }
+        try {
+            if (claimed.getState() == RuntimeBindingRecord.State.RECOVERY_BLOCKED) {
+                return InvalidationOutcome.RECOVERY_BLOCKED;
+            }
+            if (claimed.getState() == RuntimeBindingRecord.State.LOST
+                    || claimed.getState() == RuntimeBindingRecord.State.RELEASED) {
+                return InvalidationOutcome.INVALIDATED;
+            }
+            if (claimed.getState() != RuntimeBindingRecord.State.READY) {
+                return InvalidationOutcome.FAILED;
+            }
+            if (!requireIdleBeforeLost) {
+                RuntimeBindingRecord lost = bindingRepository.compareAndSet(
+                        claimed,
+                        claimed.withState(
+                                RuntimeBindingRecord.State.LOST,
+                                claimed.getLease(),
+                                clock.instant()));
+                return lost != null ? InvalidationOutcome.INVALIDATED : InvalidationOutcome.FAILED;
+            }
+            // Fence admission before checking active executions: the CAS conflicts
+            // with admitExecution's shared binding lock, so any execution admitted
+            // against READY commits before hasActiveByBinding runs and later
+            // admissions are rejected.
+            RuntimeBindingRecord fenced = bindingRepository.compareAndSet(
+                    claimed,
+                    claimed.withState(
+                            RuntimeBindingRecord.State.RECOVERY_BLOCKED,
+                            claimed.getLease(),
+                            clock.instant()));
+            if (fenced == null) {
+                return InvalidationOutcome.FAILED;
+            }
+            if (executionRepository.hasActiveByBinding(
+                    fenced.getBindingId(), fenced.getGeneration())) {
+                return InvalidationOutcome.RECOVERY_BLOCKED;
+            }
+            RuntimeBindingRecord lost = bindingRepository.compareAndSet(
+                    fenced,
+                    fenced.withState(
+                            RuntimeBindingRecord.State.LOST,
+                            fenced.getLease(),
+                            clock.instant()));
+            return lost != null ? InvalidationOutcome.INVALIDATED : InvalidationOutcome.FAILED;
+        } finally {
+            releaseOperationQuietly(claimed.getBindingId(), claimed.getOperationGeneration());
+        }
+    }
+
     void invalidateBinding(RuntimeBindingRecord record) {
         liveBindings.remove(record.getBindingId());
         RuntimeBindingRecord claimed = bindingRepository.claimOperation(

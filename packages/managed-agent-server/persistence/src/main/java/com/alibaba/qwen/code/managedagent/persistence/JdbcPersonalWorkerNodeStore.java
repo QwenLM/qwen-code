@@ -204,6 +204,7 @@ public class JdbcPersonalWorkerNodeStore implements PersonalWorkerNodeRepository
     public boolean recordHeartbeat(
             String tenantId,
             String nodeId,
+            long expectedTokenGeneration,
             String connectionId,
             String agentBootId,
             String hostBootId,
@@ -221,7 +222,8 @@ public class JdbcPersonalWorkerNodeStore implements PersonalWorkerNodeRepository
                                 + " connected_at=CASE WHEN online_state<>? OR connected_at=0"
                                 + " THEN ? ELSE connected_at END,"
                                 + " last_heartbeat_at=?, gmt_modified=?"
-                                + " WHERE tenant_id=? AND node_id=? AND state=?",
+                                + " WHERE tenant_id=? AND node_id=? AND state=?"
+                                + " AND token_generation=?",
                         PersonalWorkerModels.ONLINE,
                         connectionId,
                         agentBootId,
@@ -237,8 +239,24 @@ public class JdbcPersonalWorkerNodeStore implements PersonalWorkerNodeRepository
                         now,
                         tenantId,
                         nodeId,
-                        PersonalWorkerModels.NODE_ACTIVE)
+                        PersonalWorkerModels.NODE_ACTIVE,
+                        expectedTokenGeneration)
                 > 0;
+    }
+
+    @Override
+    public boolean isTokenGenerationActive(String tenantId, String nodeId, long tokenGeneration) {
+        Integer count =
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM ma_personal_worker_node"
+                                + " WHERE tenant_id=? AND node_id=? AND state=?"
+                                + " AND token_generation=?",
+                        Integer.class,
+                        tenantId,
+                        nodeId,
+                        PersonalWorkerModels.NODE_ACTIVE,
+                        tokenGeneration);
+        return count != null && count > 0;
     }
 
     @Override

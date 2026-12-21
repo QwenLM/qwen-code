@@ -65,6 +65,23 @@ public final class PersonalWorkerModels {
         public boolean online() {
             return active() && ONLINE.equals(onlineState);
         }
+
+        @Override
+        public String toString() {
+            return "WorkerNode[tenantId=" + tenantId
+                    + ", actorId=" + actorId
+                    + ", nodeId=" + nodeId
+                    + ", displayName=" + displayName
+                    + ", tokenHash=[REDACTED]"
+                    + ", tokenGeneration=" + tokenGeneration
+                    + ", state=" + state
+                    + ", onlineState=" + onlineState
+                    + ", connectionId=" + connectionId
+                    + ", protocolVersion=" + protocolVersion
+                    + ", clientVersion=" + clientVersion
+                    + ", platform=" + platform
+                    + "]";
+        }
     }
 
     public record AuthenticatedWorkerNode(
@@ -89,7 +106,22 @@ public final class PersonalWorkerModels {
             int attemptCount,
             long expiresAt,
             long createdAt,
-            long modifiedAt) {}
+            long modifiedAt) {
+        @Override
+        public String toString() {
+            return "PairingSession[pairingId=" + pairingId
+                    + ", kind=" + kind
+                    + ", deviceCodeHash=[REDACTED]"
+                    + ", userCodeHash=[REDACTED]"
+                    + ", tenantId=" + tenantId
+                    + ", actorId=" + actorId
+                    + ", state=" + state
+                    + ", nodeId=" + nodeId
+                    + ", attemptCount=" + attemptCount
+                    + ", expiresAt=" + expiresAt
+                    + "]";
+        }
+    }
 
     public record PairingStartResult(
             String pairingId,
@@ -97,27 +129,67 @@ public final class PersonalWorkerModels {
             String userCode,
             String verificationPath,
             int pollIntervalSeconds,
-            long expiresAt) {}
+            long expiresAt) {
+        @Override
+        public String toString() {
+            return "PairingStartResult[pairingId=" + pairingId
+                    + ", deviceCode=[REDACTED]"
+                    + ", userCode=[REDACTED]"
+                    + ", verificationPath=" + verificationPath
+                    + ", pollIntervalSeconds=" + pollIntervalSeconds
+                    + ", expiresAt=" + expiresAt
+                    + "]";
+        }
+    }
 
     public record PairingPollResult(
             String status,
             String nodeId,
             String deviceToken,
             String displayName,
-            long expiresAt) {}
+            long expiresAt) {
+        @Override
+        public String toString() {
+            return "PairingPollResult[status=" + status
+                    + ", nodeId=" + nodeId
+                    + ", deviceToken=[REDACTED]"
+                    + ", displayName=" + displayName
+                    + ", expiresAt=" + expiresAt
+                    + "]";
+        }
+    }
 
     public record EnrollmentTokenResult(
             String pairingId,
             String enrollmentToken,
             String displayName,
-            long expiresAt) {}
+            long expiresAt) {
+        @Override
+        public String toString() {
+            return "EnrollmentTokenResult[pairingId=" + pairingId
+                    + ", enrollmentToken=[REDACTED]"
+                    + ", displayName=" + displayName
+                    + ", expiresAt=" + expiresAt
+                    + "]";
+        }
+    }
 
     public record EnrollResult(
             String nodeId,
             String deviceToken,
             String displayName,
             String tenantId,
-            String actorId) {}
+            String actorId) {
+        @Override
+        public String toString() {
+            return "EnrollResult[nodeId=" + nodeId
+                    + ", deviceToken=[REDACTED]"
+                    + ", displayName=" + displayName
+                    + ", tenantId=" + tenantId
+                    + ", actorId=" + actorId
+                    + "]";
+        }
+    }
 
     public record RelayRequest(
             String tenantId,
@@ -138,7 +210,29 @@ public final class PersonalWorkerModels {
             String errorCode,
             long expiresAt,
             long createdAt,
-            long modifiedAt) {}
+            long modifiedAt) {
+        @Override
+        public String toString() {
+            return "RelayRequest[tenantId=" + tenantId
+                    + ", nodeId=" + nodeId
+                    + ", requestId=" + requestId
+                    + ", bindingId=" + bindingId
+                    + ", runtimeGeneration=" + runtimeGeneration
+                    + ", kind=" + kind
+                    + ", method=" + method
+                    + ", path=" + path
+                    + ", headers=[REDACTED]"
+                    + ", bodyPayload=[REDACTED]"
+                    + ", state=" + state
+                    + ", claimedConnectionId=" + claimedConnectionId
+                    + ", responseStatus=" + responseStatus
+                    + ", responseHeaders=[REDACTED]"
+                    + ", responseBody=[REDACTED]"
+                    + ", errorCode=" + errorCode
+                    + ", expiresAt=" + expiresAt
+                    + "]";
+        }
+    }
 
     public record RelayResponse(
             String requestId,
@@ -148,6 +242,16 @@ public final class PersonalWorkerModels {
             String errorCode) {
         public boolean ok() {
             return errorCode == null && status >= 200 && status < 300;
+        }
+
+        @Override
+        public String toString() {
+            return "RelayResponse[requestId=" + requestId
+                    + ", status=" + status
+                    + ", headers=[REDACTED]"
+                    + ", body=[REDACTED]"
+                    + ", errorCode=" + errorCode
+                    + "]";
         }
     }
 
@@ -168,5 +272,15 @@ public final class PersonalWorkerModels {
             int status,
             Map<String, String> headers,
             String body,
-            String errorCode) {}
+            String errorCode) {
+        @Override
+        public String toString() {
+            return "WorkerReplyCommand[connectionId=" + connectionId
+                    + ", status=" + status
+                    + ", headers=[REDACTED]"
+                    + ", body=[REDACTED]"
+                    + ", errorCode=" + errorCode
+                    + "]";
+        }
+    }
 }

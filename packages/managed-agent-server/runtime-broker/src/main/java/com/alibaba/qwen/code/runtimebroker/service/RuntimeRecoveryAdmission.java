@@ -97,22 +97,23 @@ final class RuntimeRecoveryAdmission {
                 invalidate = true;
             }
         }
-        boolean keepBlocked = false;
+        RuntimeBindingRegistry.InvalidationOutcome outcome =
+                RuntimeBindingRegistry.InvalidationOutcome.FAILED;
         if (invalidate) {
             try {
-                keepBlocked = requiresConfirmation(provisioner, executionRepository, record);
-                if (keepBlocked) {
-                    bindingRegistry.invalidateBindingToRecoveryBlocked(record);
-                } else {
-                    bindingRegistry.invalidateBinding(record);
-                }
+                boolean requireIdle =
+                        provisioner.requiresIdleBeforeLostRecovery(record.getRequest());
+                outcome = bindingRegistry.invalidateBindingGuarded(
+                        record, requireIdle, executionRepository);
             } catch (RuntimeException invalidationFailure) {
                 cause.addSuppressed(invalidationFailure);
+                confirmed.completeExceptionally(cause);
+                return;
             }
         }
-        if (keepBlocked) {
+        if (outcome == RuntimeBindingRegistry.InvalidationOutcome.RECOVERY_BLOCKED) {
             confirmed.completeExceptionally(recoveryBlocked());
-        } else if (invalidate
+        } else if (outcome == RuntimeBindingRegistry.InvalidationOutcome.INVALIDATED
                 && provisioner.replacesInvalidatedBinding(record.getRequest())
                 && cause instanceof RuntimeBrokerException failure
                 && IDENTITY_FAILURES.contains(failure.getCode())) {

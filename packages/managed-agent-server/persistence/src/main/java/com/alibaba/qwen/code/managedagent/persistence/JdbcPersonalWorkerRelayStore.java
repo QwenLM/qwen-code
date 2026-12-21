@@ -2,10 +2,12 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorkerModels;
 import com.alibaba.qwen.code.managedagent.contracts.personalworker.PersonalWorkerModels.RelayRequest;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerRelayRepository;
 import com.alibaba.qwen.code.runtimebroker.security.ProtectedSecret;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -24,21 +26,19 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 @Repository
 @Transactional(transactionManager = "managedAgentTransactionManager")
 public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayRepository {
     private static final TypeReference<Map<String, String>> STRING_MAP = new TypeReference<>() {};
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
-    private static final String HEADER_CIPHER_PREFIX = "enc:v1:";
     private static final String CHUNKS_CIPHER_PREFIX = "enc:chunks:v1:";
     private static final String CHUNKS_KEY_MARKER = "chunks:v1";
+    private static final String ENVELOPE_MARKER = "__pwEnc";
+    private static final int ENVELOPE_VERSION = 2;
     private static final int CHUNK_SIZE_BYTES = 6144;
-    private static final Set<String> SENSITIVE_HEADERS =
-            Set.of("authorization", "x-qwen-tool-publication-token", "cookie");
+    private static final int MAX_CONNECTION_ID_LENGTH = 64;
     private static final String COLUMNS =
             "tenant_id,node_id,request_id,binding_id,runtime_generation,kind,method,path,"
                     + "headers_json,body_ciphertext,credential_key_id,state,"
@@ -82,11 +82,11 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
         if (inFlight != null && inFlight >= maxQueueDepth) {
             return false;
         }
-        String storedBody = request.bodyPayload();
+        SecretProtector protector = requireSecretProtector();
+        String storedBody = null;
         byte[] keyIdBytes = null;
-        SecretProtector protector = secretProtector();
-        if (storedBody != null && protector != null) {
-            byte[] plainBytes = storedBody.getBytes(StandardCharsets.UTF_8);
+        if (request.bodyPayload() != null) {
+            byte[] plainBytes = request.bodyPayload().getBytes(StandardCharsets.UTF_8);
             String aad = aadContext(request.tenantId(), request.nodeId(), request.requestId());
             if (plainBytes.length <= CHUNK_SIZE_BYTES) {
                 ProtectedSecret sealed = protector.protect(aad, plainBytes);
@@ -98,12 +98,10 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
             }
         }
         String encodedHeaders =
-                encodeProtectedHeaders(
-                        request.tenantId(),
-                        request.nodeId(),
-                        request.requestId(),
-                        request.headers(),
-                        protector);
+                sealEnvelope(
+                        protector,
+                        requestHeadersAad(request.tenantId(), request.nodeId(), request.requestId()),
+                        encodeMap(request.headers()));
         jdbc.update(
                 "INSERT INTO ma_personal_worker_request ("
                         + COLUMNS
@@ -134,6 +132,7 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
     @Override
     public List<RelayRequest> claimNext(
             String tenantId, String nodeId, String connectionId, int maxItems, long now) {
+        String normalizedConn = requireConnectionId(connectionId);
         int limit = Math.max(1, Math.min(maxItems, 32));
         List<RelayRequest> candidates =
                 jdbc.query(
@@ -160,7 +159,7 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
                                     + " WHERE tenant_id=? AND node_id=? AND request_id=?"
                                     + " AND state=?",
                             PersonalWorkerModels.REQ_CLAIMED,
-                            connectionId,
+                            normalizedConn,
                             now,
                             tenantId,
                             nodeId,
@@ -180,7 +179,7 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
                                 item.headers(),
                                 item.bodyPayload(),
                                 PersonalWorkerModels.REQ_CLAIMED,
-                                connectionId,
+                                normalizedConn,
                                 item.responseStatus(),
                                 item.responseHeaders(),
                                 item.responseBody(),
@@ -204,6 +203,23 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
             String responseBody,
             String errorCode,
             long now) {
+        String normalizedConn = requireConnectionId(claimedConnectionId);
+        int safeStatus = (status >= 0 && status <= 999) ? status : 500;
+        SecretProtector protector = requireSecretProtector();
+        String sealedHeaders =
+                responseHeaders == null || responseHeaders.isEmpty()
+                        ? null
+                        : sealEnvelope(
+                                protector,
+                                responseHeadersAad(tenantId, nodeId, requestId),
+                                encodeMap(responseHeaders));
+        String sealedBody =
+                responseBody == null
+                        ? null
+                        : sealEnvelope(
+                                protector,
+                                responseBodyAad(tenantId, nodeId, requestId),
+                                responseBody);
         String terminalState =
                 errorCode != null && !errorCode.isBlank()
                         ? PersonalWorkerModels.REQ_FAILED
@@ -215,16 +231,16 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
                                 + " WHERE tenant_id=? AND node_id=? AND request_id=?"
                                 + " AND state=? AND claimed_connection_id=?",
                         terminalState,
-                        status,
-                        encodeMap(responseHeaders),
-                        responseBody,
+                        safeStatus,
+                        sealedHeaders,
+                        sealedBody,
                         errorCode,
                         now,
                         tenantId,
                         nodeId,
                         requestId,
                         PersonalWorkerModels.REQ_CLAIMED,
-                        claimedConnectionId)
+                        normalizedConn)
                 > 0;
     }
 
@@ -244,9 +260,27 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
     }
 
     @Override
+    public void scrubPayloads(String tenantId, String nodeId, String requestId, long now) {
+        jdbc.update(
+                "UPDATE ma_personal_worker_request SET headers_json='{}', body_ciphertext=NULL,"
+                        + " credential_key_id=NULL, response_headers_json=NULL, response_body=NULL,"
+                        + " gmt_modified=?"
+                        + " WHERE tenant_id=? AND node_id=? AND request_id=?"
+                        + " AND state IN (?,?,?)",
+                now,
+                tenantId,
+                nodeId,
+                requestId,
+                PersonalWorkerModels.REQ_ANSWERED,
+                PersonalWorkerModels.REQ_FAILED,
+                PersonalWorkerModels.REQ_EXPIRED);
+    }
+
+    @Override
     public int expireStale(long now) {
         return jdbc.update(
                 "UPDATE ma_personal_worker_request SET state=?, error_code=?,"
+                        + " headers_json='{}', body_ciphertext=NULL, credential_key_id=NULL,"
                         + " gmt_modified=?"
                         + " WHERE state IN (?,?) AND expires_at<=?",
                 PersonalWorkerModels.REQ_EXPIRED,
@@ -285,11 +319,7 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
         byte[] keyIdBytes = rs.getBytes("credential_key_id");
         String bodyPayload = storedBody;
         if (storedBody != null && keyIdBytes != null && keyIdBytes.length > 0) {
-            SecretProtector protector = secretProtector();
-            if (protector == null) {
-                throw new IllegalStateException(
-                        "Encrypted personal worker request payload requires SecretProtector");
-            }
+            SecretProtector protector = requireSecretProtector();
             String keyId = new String(keyIdBytes, StandardCharsets.UTF_8);
             String aad = aadContext(tenantId, nodeId, requestId);
             byte[] plain =
@@ -300,6 +330,18 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
         }
         int statusRaw = rs.getInt("response_status");
         Integer responseStatus = rs.wasNull() ? null : statusRaw;
+        Map<String, String> requestHeaders =
+                decodeEnvelopeMap(
+                        requestHeadersAad(tenantId, nodeId, requestId),
+                        rs.getString("headers_json"));
+        Map<String, String> responseHeaders =
+                decodeEnvelopeMap(
+                        responseHeadersAad(tenantId, nodeId, requestId),
+                        rs.getString("response_headers_json"));
+        String responseBody =
+                decodeEnvelopeText(
+                        responseBodyAad(tenantId, nodeId, requestId),
+                        rs.getString("response_body"));
         return new RelayRequest(
                 tenantId,
                 nodeId,
@@ -309,13 +351,13 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
                 rs.getString("kind"),
                 rs.getString("method"),
                 rs.getString("path"),
-                decodeProtectedHeaders(tenantId, nodeId, requestId, rs.getString("headers_json")),
+                requestHeaders,
                 bodyPayload,
                 rs.getString("state"),
                 rs.getString("claimed_connection_id"),
                 responseStatus,
-                decodeMap(rs.getString("response_headers_json")),
-                rs.getString("response_body"),
+                responseHeaders,
+                responseBody,
                 rs.getString("error_code"),
                 rs.getLong("expires_at"),
                 rs.getLong("gmt_create"),
@@ -326,104 +368,75 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
         return "personal-worker-request:" + tenantId + ":" + nodeId + ":" + requestId;
     }
 
-    private static String headerAadContext(
-            String tenantId, String nodeId, String requestId, String headerLower) {
-        return "personal-worker-header:" + tenantId + ":" + nodeId + ":" + requestId + ":" + headerLower;
+    private static String requestHeadersAad(String tenantId, String nodeId, String requestId) {
+        return "personal-worker-request-headers:" + tenantId + ":" + nodeId + ":" + requestId;
     }
 
-    private String encodeProtectedHeaders(
-            String tenantId,
-            String nodeId,
-            String requestId,
-            Map<String, String> headers,
-            SecretProtector protector) {
-        if (headers == null || headers.isEmpty() || protector == null) {
-            return encodeMap(headers);
-        }
-        Map<String, String> sealed = new LinkedHashMap<>(headers.size());
-        for (Map.Entry<String, String> entry : headers.entrySet()) {
-            String key = entry.getKey();
-            String val = entry.getValue();
-            if (key != null
-                    && val != null
-                    && SENSITIVE_HEADERS.contains(key.toLowerCase(Locale.ROOT))) {
-                byte[] plain = val.getBytes(StandardCharsets.UTF_8);
-                String aad =
-                        headerAadContext(
-                                tenantId, nodeId, requestId, key.toLowerCase(Locale.ROOT));
-                if (plain.length <= CHUNK_SIZE_BYTES) {
-                    ProtectedSecret encrypted = protector.protect(aad, plain);
-                    sealed.put(
-                            key,
-                            HEADER_CIPHER_PREFIX
-                                    + encrypted.getKeyId()
-                                    + ":"
-                                    + encrypted.getCiphertext());
-                } else {
-                    sealed.put(key, sealChunked(protector, aad, plain));
-                }
-                continue;
-            }
-            sealed.put(key, val);
-        }
-        return encodeMap(sealed);
+    private static String responseHeadersAad(String tenantId, String nodeId, String requestId) {
+        return "personal-worker-response-headers:" + tenantId + ":" + nodeId + ":" + requestId;
     }
 
-    private Map<String, String> decodeProtectedHeaders(
-            String tenantId, String nodeId, String requestId, String raw) {
-        Map<String, String> decoded = decodeMap(raw);
-        if (decoded.isEmpty()) {
-            return decoded;
+    private static String responseBodyAad(String tenantId, String nodeId, String requestId) {
+        return "personal-worker-response-body:" + tenantId + ":" + nodeId + ":" + requestId;
+    }
+
+    private String sealEnvelope(SecretProtector protector, String aad, String plainText) {
+        byte[] plainBytes = plainText.getBytes(StandardCharsets.UTF_8);
+        String keyId;
+        String ciphertext;
+        if (plainBytes.length <= CHUNK_SIZE_BYTES) {
+            ProtectedSecret sealed = protector.protect(aad, plainBytes);
+            keyId = sealed.getKeyId();
+            ciphertext = sealed.getCiphertext();
+        } else {
+            keyId = CHUNKS_KEY_MARKER;
+            ciphertext = sealChunked(protector, aad, plainBytes);
         }
-        boolean hasEncrypted = false;
-        for (String val : decoded.values()) {
-            if (val != null
-                    && (val.startsWith(HEADER_CIPHER_PREFIX)
-                            || val.startsWith(CHUNKS_CIPHER_PREFIX))) {
-                hasEncrypted = true;
-                break;
-            }
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put(ENVELOPE_MARKER, ENVELOPE_VERSION);
+        envelope.put("keyId", keyId);
+        envelope.put("ciphertext", ciphertext);
+        try {
+            return json.writeValueAsString(envelope);
+        } catch (IOException error) {
+            throw new UncheckedIOException("Failed to serialize encrypted relay envelope", error);
         }
-        if (!hasEncrypted) {
-            return decoded;
+    }
+
+    private Map<String, String> decodeEnvelopeMap(String aad, String raw) {
+        if (raw == null || raw.isBlank() || "{}".equals(raw.trim())) {
+            return Map.of();
         }
-        SecretProtector protector = secretProtector();
-        if (protector == null) {
-            throw new IllegalStateException(
-                    "Encrypted personal worker request header requires SecretProtector");
+        String plain = decodeEnvelopeText(aad, raw);
+        return decodeMap(plain);
+    }
+
+    private String decodeEnvelopeText(String aad, String raw) {
+        if (raw == null) {
+            return null;
         }
-        Map<String, String> plain = new LinkedHashMap<>(decoded.size());
-        for (Map.Entry<String, String> entry : decoded.entrySet()) {
-            String key = entry.getKey();
-            String val = entry.getValue();
-            if (val != null && val.startsWith(CHUNKS_CIPHER_PREFIX)) {
-                String aad =
-                        headerAadContext(
-                                tenantId, nodeId, requestId, key.toLowerCase(Locale.ROOT));
-                byte[] bytes = unsealChunked(protector, aad, val);
-                plain.put(key, new String(bytes, StandardCharsets.UTF_8));
-            } else if (val != null && val.startsWith(HEADER_CIPHER_PREFIX)) {
-                String rest = val.substring(HEADER_CIPHER_PREFIX.length());
-                int sep = rest.indexOf(':');
-                if (sep <= 0) {
-                    throw new IllegalStateException("Malformed encrypted personal worker header");
+        if (raw.startsWith("{")) {
+            try {
+                JsonNode tree = json.readTree(raw);
+                if (tree.isObject() && tree.has(ENVELOPE_MARKER)
+                        && tree.path(ENVELOPE_MARKER).asInt() == ENVELOPE_VERSION) {
+                    SecretProtector protector = requireSecretProtector();
+                    String keyId = tree.path("keyId").asText("");
+                    String ciphertext = tree.path("ciphertext").asText("");
+                    if (keyId.isBlank() || ciphertext.isBlank()) {
+                        throw new IllegalStateException("Malformed encrypted personal worker envelope");
+                    }
+                    byte[] plain =
+                            CHUNKS_KEY_MARKER.equals(keyId)
+                                    ? unsealChunked(protector, aad, ciphertext)
+                                    : protector.unprotect(aad, new ProtectedSecret(keyId, ciphertext));
+                    return new String(plain, StandardCharsets.UTF_8);
                 }
-                String keyId = rest.substring(0, sep);
-                String ciphertext = rest.substring(sep + 1);
-                byte[] bytes =
-                        protector.unprotect(
-                                headerAadContext(
-                                        tenantId,
-                                        nodeId,
-                                        requestId,
-                                        key.toLowerCase(Locale.ROOT)),
-                                new ProtectedSecret(keyId, ciphertext));
-                plain.put(key, new String(bytes, StandardCharsets.UTF_8));
-            } else {
-                plain.put(key, val);
+            } catch (IOException ignored) {
+                // Non-JSON literal text falls through below.
             }
         }
-        return Map.copyOf(plain);
+        return raw;
     }
 
     private String sealChunked(SecretProtector protector, String baseAad, byte[] plain) {
@@ -475,8 +488,27 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
         return out.toByteArray();
     }
 
-    private SecretProtector secretProtector() {
-        return secretProtectorProvider == null ? null : secretProtectorProvider.getIfAvailable();
+    private SecretProtector requireSecretProtector() {
+        SecretProtector protector =
+                secretProtectorProvider == null ? null : secretProtectorProvider.getIfAvailable();
+        if (protector == null) {
+            throw new ManagedAgentException(
+                    503,
+                    "personal_worker_encryption_unavailable",
+                    "Personal NAT Worker relay requires a configured SecretProtector.");
+        }
+        return protector;
+    }
+
+    private static String requireConnectionId(String connectionId) {
+        if (connectionId == null || connectionId.isBlank()
+                || connectionId.length() > MAX_CONNECTION_ID_LENGTH) {
+            throw new ManagedAgentException(
+                    400,
+                    "invalid_connection_id",
+                    "Worker connectionId must be 1..64 characters.");
+        }
+        return connectionId.trim();
     }
 
     private String encodeMap(Map<String, String> values) {

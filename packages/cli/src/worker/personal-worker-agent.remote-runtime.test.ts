@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -12,13 +12,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { WebSocketServer } from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
+import { WORKSPACE_CAPABILITY_DIGEST } from '../serve/managed-workspace-activation.js';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
 import type { PersonalWorkerConfig } from './personal-worker-policy.js';
 import { runtimePresenceEndpoint } from './personal-worker-runtime-presence.js';
-
-const WORKSPACE_CAPABILITY_DIGEST = `sha256:${createHash('sha256')
-  .update('qwen-code/managed-workspace-execution/1')
-  .digest('hex')}`;
 
 async function listenTcpServer(
   server: http.Server | WebSocketServer,
@@ -293,6 +290,7 @@ describe('Personal NAT Worker remote runtime handling', () => {
             runtimeIncarnation: 'inc-expired',
             runtimeUrl: `http://127.0.0.1:${runtimePort}`,
             allowShell: false,
+            canonicalRoot: allowedDir,
           }) + '\n',
         );
       }, 200);
@@ -381,6 +379,7 @@ describe('Personal NAT Worker remote runtime handling', () => {
           runtimeIncarnation: 'inc-origin',
           runtimeUrl: `http://127.0.0.1:${runtimePort}`,
           allowShell: false,
+          canonicalRoot: allowedDir,
         }) + '\n',
       );
     });

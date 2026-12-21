@@ -194,6 +194,18 @@ public class JdbcPersonalWorkerPairingStore implements PersonalWorkerPairingRepo
     }
 
     @Override
+    public int countActivePending(long now) {
+        Integer count =
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM ma_personal_worker_pairing"
+                                + " WHERE state=? AND expires_at>?",
+                        Integer.class,
+                        PersonalWorkerModels.PAIRING_PENDING,
+                        now);
+        return count == null ? 0 : count;
+    }
+
+    @Override
     public int expireStale(long now) {
         return jdbc.update(
                 "UPDATE ma_personal_worker_pairing SET state=?, gmt_modified=?"
@@ -203,6 +215,30 @@ public class JdbcPersonalWorkerPairingStore implements PersonalWorkerPairingRepo
                 PersonalWorkerModels.PAIRING_PENDING,
                 PersonalWorkerModels.PAIRING_APPROVED,
                 now);
+    }
+
+    @Override
+    public int deleteTerminatedBefore(long cutoffMillis, int limit) {
+        int capped = Math.max(1, Math.min(limit, 500));
+        List<Long> ids =
+                jdbc.queryForList(
+                        "SELECT id FROM ma_personal_worker_pairing"
+                                + " WHERE state IN (?,?,?) AND gmt_modified<=?"
+                                + " ORDER BY id ASC LIMIT "
+                                + capped,
+                        Long.class,
+                        PersonalWorkerModels.PAIRING_EXPIRED,
+                        PersonalWorkerModels.PAIRING_DENIED,
+                        PersonalWorkerModels.PAIRING_CONSUMED,
+                        cutoffMillis);
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        String placeholders =
+                String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+        return jdbc.update(
+                "DELETE FROM ma_personal_worker_pairing WHERE id IN (" + placeholders + ")",
+                ids.toArray());
     }
 
     private static PairingSession mapRow(ResultSet rs, int rowNum) throws SQLException {

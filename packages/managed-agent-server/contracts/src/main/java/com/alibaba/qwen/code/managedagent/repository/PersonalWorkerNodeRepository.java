@@ -32,6 +32,7 @@ public interface PersonalWorkerNodeRepository {
     boolean recordHeartbeat(
             String tenantId,
             String nodeId,
+            long expectedTokenGeneration,
             String connectionId,
             String agentBootId,
             String hostBootId,
@@ -41,6 +42,8 @@ public interface PersonalWorkerNodeRepository {
             List<String> capabilities,
             List<String> allowedRoots,
             long now);
+
+    boolean isTokenGenerationActive(String tenantId, String nodeId, long tokenGeneration);
 
     int markStaleNodesOffline(long staleBeforeMillis, long now);
 }

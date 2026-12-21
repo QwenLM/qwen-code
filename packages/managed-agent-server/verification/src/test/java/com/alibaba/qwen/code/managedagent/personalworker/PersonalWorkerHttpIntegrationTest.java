@@ -56,7 +56,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
             "qwen.managed-agent.auth.mode=open",
             "qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
             "qwen.managed-agent.personal-worker.enabled=true",
-            "qwen.managed-agent.runtime-broker.enabled=false"
+            "qwen.managed-agent.runtime-broker.enabled=false",
+            "qwen.managed-agent.runtime-broker.credential-key-id=k-http",
+            "qwen.managed-agent.runtime-broker.credential-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
         })
 @AutoConfigureMockMvc
 class PersonalWorkerHttpIntegrationTest {

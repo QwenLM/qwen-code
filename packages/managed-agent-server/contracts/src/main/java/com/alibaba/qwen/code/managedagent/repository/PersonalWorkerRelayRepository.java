@@ -29,6 +29,8 @@ public interface PersonalWorkerRelayRepository {
 
     RelayRequest find(String tenantId, String nodeId, String requestId);
 
+    default void scrubPayloads(String tenantId, String nodeId, String requestId, long now) {}
+
     int expireStale(long now);
 
     int deleteSettledBefore(long cutoffMillis, int limit);

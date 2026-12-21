@@ -7,9 +7,7 @@
 import * as React from 'react';
 import { Button } from '../ui/button';
 import type { ManagedSessionRecovery } from './managed-agent-provider';
-import { useManagedRecoveryText } from './managed-recovery-messages';
 import {
-  createPersonalWorkerClient,
   type PersonalWorkerClient,
   type PersonalWorkerRegisteredWorkspaceView,
 } from './personal-worker-client';
@@ -23,31 +21,35 @@ export interface PersonalWorkerReattachBannerProps {
   onConfirmed?: () => void;
 }
 
+/**
+ * Shown when a Personal NAT Worker device restarted while a tool execution was
+ * in flight ({@code personal_worker_restarted_during_execution}).
+ */
 export function PersonalWorkerReattachBanner({
   sessionId,
   recovery,
   client,
-  disabled = false,
+  disabled,
   onConfirmed,
 }: PersonalWorkerReattachBannerProps) {
-  const recoveryText = useManagedRecoveryText();
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const inFlightRef = React.useRef(false);
 
-  if (recovery.state !== 'user_action_required') {
+  if (
+    recovery.state !== 'user_action_required' ||
+    recovery.reasonCode !== 'personal_worker_restarted_during_execution'
+  ) {
     return null;
   }
 
   const canConfirm =
-    recovery.actions.confirmPersonalWorkerReattach === true &&
+    Boolean(recovery.actions.confirmPersonalWorkerReattach) &&
     typeof client?.confirmSessionReattach === 'function';
 
   const handleConfirm = async () => {
-    if (!canConfirm || !client?.confirmSessionReattach || inFlightRef.current) {
+    if (!canConfirm || busy || !client?.confirmSessionReattach) {
       return;
     }
-    inFlightRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -55,12 +57,11 @@ export function PersonalWorkerReattachBanner({
       onConfirmed?.();
     } catch (err) {
       setError(
-        err instanceof Error && err.message
+        err instanceof Error
           ? err.message
-          : recoveryText('managed.recovery.confirmReattachError'),
+          : 'Failed to confirm personal worker restart.',
       );
     } finally {
-      inFlightRef.current = false;
       setBusy(false);
     }
   };
@@ -68,38 +69,29 @@ export function PersonalWorkerReattachBanner({
   return (
     <div
       role="alert"
-      data-managed-personal-worker-reattach-banner
-      className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm"
+      data-testid="personal-worker-reattach-banner"
+      className="flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm"
     >
-      <div className="font-medium">
-        {recoveryText('managed.recovery.state.user_action_required')}
+      <div className="font-medium">Personal Worker restarted mid-execution</div>
+      <div className="text-xs text-muted-foreground">
+        {recovery.interruptedToolSummary ||
+          'The bound personal device restarted while a tool call was running. Confirm to abandon the uncertain call and reconnect a fresh runtime.'}
       </div>
-      <p className="text-muted-foreground">
-        {recoveryText('managed.recovery.explanation.user_action_required')}
-      </p>
-      {recovery.interruptedToolSummary && (
-        <p
-          className="text-xs text-muted-foreground"
-          data-managed-personal-worker-interrupted-summary
-        >
-          {recovery.interruptedToolSummary}
-        </p>
-      )}
-      {error && <p className="text-xs text-destructive">{error}</p>}
-      {canConfirm && (
-        <div>
+      {error && <div className="text-xs text-destructive">{error}</div>}
+      {canConfirm ? (
+        <div className="flex flex-wrap gap-2">
           <Button
-            type="button"
-            variant="default"
             size="sm"
+            variant="default"
             disabled={disabled || busy}
-            data-managed-personal-worker-confirm-reattach
             onClick={() => void handleConfirm()}
           >
-            {busy
-              ? recoveryText('managed.recovery.confirmReattachBusy')
-              : recoveryText('managed.recovery.confirmReattach')}
+            {busy ? 'Reconnecting...' : 'Confirm device restart & reconnect'}
           </Button>
+        </div>
+      ) : (
+        <div className="text-xs text-muted-foreground">
+          Only the device owner can confirm restarting this personal worker.
         </div>
       )}
     </div>
@@ -107,36 +99,34 @@ export function PersonalWorkerReattachBanner({
 }
 
 export interface PersonalWorkersTriggerProps {
-  apiBaseUrl?: string;
+  client: PersonalWorkerClient;
   serverOrigin?: string;
-  client?: PersonalWorkerClient;
   disabled?: boolean;
   onWorkspaceRegistered?: (
     workspace: PersonalWorkerRegisteredWorkspaceView,
   ) => void;
 }
 
+/**
+ * Toolbar button opening {@link PersonalWorkersDialog}. Mounts the dialog
+ * lazily only when opened so the trigger performs zero network requests on
+ * initial Managed Sessions page render.
+ */
 export function PersonalWorkersTrigger({
-  apiBaseUrl = '/api/agent/web-shell/v1',
-  serverOrigin,
   client,
-  disabled = false,
+  serverOrigin,
+  disabled,
   onWorkspaceRegistered,
 }: PersonalWorkersTriggerProps) {
   const [open, setOpen] = React.useState(false);
-  const resolvedClient = React.useMemo(
-    () => client ?? createPersonalWorkerClient({ apiBaseUrl }),
-    [client, apiBaseUrl],
-  );
 
   return (
     <>
       <Button
-        type="button"
-        variant="ghost"
+        variant="outline"
         size="sm"
         disabled={disabled}
-        data-managed-personal-workers-trigger
+        data-testid="managed-personal-workers-trigger"
         onClick={() => setOpen(true)}
       >
         Personal Workers
@@ -145,7 +135,7 @@ export function PersonalWorkersTrigger({
         <PersonalWorkersDialog
           open={open}
           onOpenChange={setOpen}
-          client={resolvedClient}
+          client={client}
           serverOrigin={serverOrigin}
           onWorkspaceRegistered={onWorkspaceRegistered}
         />

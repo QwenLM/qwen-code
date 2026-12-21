@@ -126,6 +126,10 @@ public class PersonalWorkerStreamHandler extends AbstractWebSocketHandler
             session.close(CloseStatus.BAD_DATA);
             return;
         }
+        if (frame == null) {
+            session.close(CloseStatus.BAD_DATA);
+            return;
+        }
         String type = str(frame.get("type"));
         if ("hello".equals(type) || "heartbeat".equals(type)) {
             handleHelloOrHeartbeat(session, worker, frame, "hello".equals(type));
@@ -137,8 +141,30 @@ public class PersonalWorkerStreamHandler extends AbstractWebSocketHandler
             return;
         }
         switch (type == null ? "" : type) {
-            case "reply" -> handleReply(worker, conn, frame);
-            case "terminal.opened" -> registry.handleTerminalOpened(conn, str(frame.get("channelId")));
+            case "reply" -> {
+                if (!nodeService.isActiveTokenGeneration(
+                        worker.tenantId(), worker.nodeId(), worker.tokenGeneration())) {
+                    registry.evictRevoked(worker.tenantId(), worker.nodeId());
+                    session.close(
+                            new CloseStatus(
+                                    PersonalWorkerStreamRegistry.TOKEN_REVOKED_CLOSE_CODE,
+                                    "worker_token_revoked"));
+                    return;
+                }
+                handleReply(session, worker, conn, frame);
+            }
+            case "terminal.opened" -> {
+                if (!nodeService.isActiveTokenGeneration(
+                        worker.tenantId(), worker.nodeId(), worker.tokenGeneration())) {
+                    registry.evictRevoked(worker.tenantId(), worker.nodeId());
+                    session.close(
+                            new CloseStatus(
+                                    PersonalWorkerStreamRegistry.TOKEN_REVOKED_CLOSE_CODE,
+                                    "worker_token_revoked"));
+                    return;
+                }
+                registry.handleTerminalOpened(conn, str(frame.get("channelId")));
+            }
             case "terminal.data" ->
                     registry.handleTerminalData(
                             conn,
@@ -202,6 +228,12 @@ public class PersonalWorkerStreamHandler extends AbstractWebSocketHandler
         try {
             nodeService.recordHeartbeat(worker, cmd);
         } catch (ManagedAgentException refused) {
+            if (existing != null) {
+                registry.unregister(existing);
+            }
+            if (refused.getStatus() == 401) {
+                registry.evictRevoked(worker.tenantId(), worker.nodeId());
+            }
             int closeCode = refused.getStatus() == 426 ? 4426 : 4401;
             session.close(new CloseStatus(closeCode, refused.getCode()));
             return;
@@ -225,7 +257,11 @@ public class PersonalWorkerStreamHandler extends AbstractWebSocketHandler
     }
 
     private void handleReply(
-            AuthenticatedWorkerNode worker, StreamConnection conn, Map<String, Object> frame) {
+            WebSocketSession session,
+            AuthenticatedWorkerNode worker,
+            StreamConnection conn,
+            Map<String, Object> frame)
+            throws Exception {
         String requestId = str(frame.get("requestId"));
         if (requestId == null || requestId.isBlank()) {
             return;
@@ -241,7 +277,26 @@ public class PersonalWorkerStreamHandler extends AbstractWebSocketHandler
                         stringMap(frame.get("headers")),
                         str(frame.get("body")),
                         str(frame.get("errorCode")));
-        relayService.reply(worker, requestId, cmd);
+        try {
+            relayService.reply(worker, requestId, cmd);
+            registry.markRequestCompleted(conn, requestId);
+        } catch (ManagedAgentException rejected) {
+            if (rejected.getStatus() == 401) {
+                registry.evictRevoked(worker.tenantId(), worker.nodeId());
+                session.close(
+                        new CloseStatus(
+                                PersonalWorkerStreamRegistry.TOKEN_REVOKED_CLOSE_CODE,
+                                rejected.getCode()));
+                return;
+            }
+            conn.sendJson(
+                    json,
+                    Map.of(
+                            "type", "error",
+                            "requestId", requestId,
+                            "code", rejected.getCode(),
+                            "message", rejected.getMessage()));
+        }
     }
 
     private static String str(Object value) {

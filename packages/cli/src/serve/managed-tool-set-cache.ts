@@ -65,6 +65,12 @@ const ALL_MANAGED_TOOL_NAMES: readonly string[] = [
   ...MANAGED_TOOL_FACTORIES.keys(),
 ];
 
+export const NO_SHELL_MANAGED_TOOL_NAMES: readonly string[] =
+  ALL_MANAGED_TOOL_NAMES.filter(
+    (name) =>
+      name !== ShellTool.Name && name !== ManagedAutomationGateTool.Name,
+  );
+
 export const RESIDENT_MANAGED_TOOL_NAMES: readonly string[] = [
   ReadFileTool.Name,
   WriteFileTool.Name,
@@ -82,6 +88,7 @@ export interface ManagedToolSetCacheKey {
   readonly directory: string;
   readonly workspaceRoot: string;
   readonly resident: boolean;
+  readonly disableShell?: boolean;
 }
 
 export interface ManagedToolSetCacheOptions {
@@ -185,6 +192,7 @@ interface CachedToolSetEntry {
   readonly directory: string;
   readonly workspaceRoot: string;
   readonly resident: boolean;
+  readonly disableShell: boolean;
   readonly instantiatedTools: Map<string, AnyDeclarativeTool>;
   readonly toolSet: ManagedToolSet;
 }
@@ -219,12 +227,14 @@ export class ManagedToolSetCache {
   }
 
   getOrCreate(key: ManagedToolSetCacheKey): ManagedToolSet {
+    const disableShell = key.disableShell === true;
     const existing = this.entries.get(key.sessionId);
     if (existing) {
       if (
         existing.directory === key.directory &&
         existing.workspaceRoot === key.workspaceRoot &&
-        existing.resident === key.resident
+        existing.resident === key.resident &&
+        existing.disableShell === disableShell
       ) {
         this.entries.delete(key.sessionId);
         this.entries.set(key.sessionId, existing);
@@ -266,6 +276,7 @@ export class ManagedToolSetCache {
 
   private buildEntry(key: ManagedToolSetCacheKey): CachedToolSetEntry {
     const { sessionId, directory, workspaceRoot, resident } = key;
+    const disableShell = key.disableShell === true;
     const config = sessionIdContext.run(sessionId, () => {
       const built = new Config({
         sessionId,
@@ -311,7 +322,9 @@ export class ManagedToolSetCache {
     const instantiatedTools = new Map<string, AnyDeclarativeTool>();
     const allowedNames = resident
       ? RESIDENT_MANAGED_TOOL_NAMES
-      : ALL_MANAGED_TOOL_NAMES;
+      : disableShell
+        ? NO_SHELL_MANAGED_TOOL_NAMES
+        : ALL_MANAGED_TOOL_NAMES;
 
     const tools = new LazyManagedToolMap(allowedNames, (toolName) => {
       const cached = instantiatedTools.get(toolName);
@@ -351,6 +364,7 @@ export class ManagedToolSetCache {
       directory,
       workspaceRoot,
       resident,
+      disableShell,
       instantiatedTools,
       toolSet,
     };

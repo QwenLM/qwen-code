@@ -251,6 +251,9 @@ public final class WorkspaceAttachmentAuthorizer {
         if (grant.verdict() != 2) {
             throw WorkspaceExecutionStore.unavailable();
         }
+        if (!cancellation && !committedStop && !external) {
+            JdbcPersonalWorkerWorkspaceStore.requireActorOwns(jdbc, binding, executionActor);
+        }
     }
 
     void authorizeExternalWorkspace(String tenantId, String workspaceId,

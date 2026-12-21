@@ -15,6 +15,15 @@ import {
   startManagedRuntimeAttestationWorker,
   type ManagedRuntimeAttestationWorkerHandle,
 } from '../serve/managed-runtime-attestation-worker.js';
+import {
+  PERSONAL_WORKER_BASE_RUNTIME_PATHS,
+  PERSONAL_WORKER_SHELL_RUNTIME_PATHS,
+} from '../serve/managed-runtime-worker-routes.js';
+import {
+  MEASURED_WORKSPACE_CAPABILITY_DIGEST,
+  RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
+  WORKSPACE_CAPABILITY_DIGEST,
+} from '../serve/managed-workspace-activation.js';
 import { RemoteShellResultPublisher } from '../serve/remote-shell-result-publication.js';
 import {
   assertPersonalWorkerShellTransportSecure,
@@ -27,17 +36,40 @@ import {
   stopRuntimePresence,
   type RuntimePresenceStopOutcome,
 } from './personal-worker-runtime-presence.js';
-import { runPersonalWorkerStreamSession } from './personal-worker-stream.js';
+import {
+  runPersonalWorkerStreamSession,
+  type RuntimeTerminalEndpoint,
+} from './personal-worker-stream.js';
 
 export const PERSONAL_WORKER_PROTOCOL_VERSION = 1;
 const MAX_FORWARD_RESPONSE_BYTES = 2 * 1024 * 1024;
+const FORWARD_HTTP_TIMEOUT_MS = 30_000;
 const WS_FALLBACK_POLL_ROUNDS = 3;
+const FILES_ONLY_CAPABILITY_DIGESTS = new Set<string>([
+  WORKSPACE_CAPABILITY_DIGEST,
+  MEASURED_WORKSPACE_CAPABILITY_DIGEST,
+  RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
+]);
 const SHELL_TOOL_NAMES = new Set([
   'run_shell_command',
   'shell',
   'bash',
   'command',
   'monitor',
+  'managed_automation_gate',
+]);
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'host',
+  'content-length',
+  'x-qwen-personal-runtime-instance',
 ]);
 
 export interface PairingStartResponse {
@@ -252,7 +284,7 @@ export class PersonalWorkerAgent {
   readonly #api: PersonalWorkerApiClient;
   readonly #onLog: (message: string) => void;
   readonly #agentBootId = `pwboot_${randomUUID()}`;
-  readonly #connectionId = `pwconn_${randomUUID()}`;
+  #connectionId = `pwconn_${randomUUID()}`;
   readonly #runtimes = new Map<string, LiveRuntimeEntry>();
 
   constructor(options: PersonalWorkerAgentOptions) {
@@ -324,6 +356,7 @@ export class PersonalWorkerAgent {
           this.#transport === 'ws' ||
           (this.#transport === 'auto' && fallbackPollRoundsRemaining === 0);
         if (useWs) {
+          this.#connectionId = `conn_${randomUUID().slice(0, 12)}`;
           const wsResult = await runPersonalWorkerStreamSession({
             config: this.#config,
             connectionId: this.#connectionId,
@@ -335,6 +368,9 @@ export class PersonalWorkerAgent {
             onLog: this.#onLog,
             signal,
           });
+          if (wsResult.welcomed) {
+            backoffMs = 1_000;
+          }
           if (signal?.aborted) {
             break;
           }
@@ -519,6 +555,30 @@ export class PersonalWorkerAgent {
         'local_policy_denied',
       );
     }
+    if (parsedBoot.managedExtensions !== undefined) {
+      return this.#jsonReply(
+        403,
+        {
+          code: 'local_policy_denied',
+          error: 'Managed extensions are not permitted on personal workers.',
+        },
+        'local_policy_denied',
+      );
+    }
+    if (
+      !this.#config.allowShell &&
+      !FILES_ONLY_CAPABILITY_DIGESTS.has(parsedBoot.capabilityDigest)
+    ) {
+      return this.#jsonReply(
+        403,
+        {
+          code: 'local_policy_denied',
+          error:
+            'Shell or terminal capability is disabled by local worker policy.',
+        },
+        'local_policy_denied',
+      );
+    }
     const existing = this.#runtimes.get(parsedBoot.runtimeInstanceId);
     if (existing) {
       return this.#jsonReply(200, existing.handle.ready);
@@ -530,6 +590,7 @@ export class PersonalWorkerAgent {
         runtimeIncarnation: parsedBoot.runtimeIncarnation,
         agentBootId: this.#agentBootId,
         allowShell: this.#config.allowShell,
+        canonicalRoot: access.canonicalPath,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -548,6 +609,10 @@ export class PersonalWorkerAgent {
       handle = await startManagedRuntimeAttestationWorker(
         parsedBoot,
         publicationPublisher,
+        undefined,
+        undefined,
+        undefined,
+        { disableShell: !this.#config.allowShell },
       );
     } catch (error) {
       await presence.close();
@@ -683,6 +748,33 @@ export class PersonalWorkerAgent {
             'runtime_presence_unverified',
           );
         }
+        if (!observed.canonicalRoot) {
+          return this.#jsonReply(
+            403,
+            {
+              code: 'local_policy_denied',
+              error:
+                'Runtime workspace root could not be verified against allowedRoots.',
+            },
+            'local_policy_denied',
+          );
+        }
+        const rootAccess = await evaluateDirectoryAccess(
+          observed.canonicalRoot,
+          this.#config.allowedRoots,
+        );
+        if (!rootAccess.allowed) {
+          return this.#jsonReply(
+            403,
+            {
+              code: 'local_policy_denied',
+              error:
+                rootAccess.reason ??
+                'Runtime workspace root is outside current worker allowedRoots.',
+            },
+            'local_policy_denied',
+          );
+        }
         runtimeUrl = observed.runtimeUrl;
         ownerAllowShell = observed.allowShell === true;
       } else if (observed.state === 'unknown') {
@@ -730,10 +822,20 @@ export class PersonalWorkerAgent {
         'invalid_runtime_path',
       );
     }
+    const effectiveAllowShell = this.#config.allowShell && ownerAllowShell;
     if (
-      (!this.#config.allowShell || !ownerAllowShell) &&
-      isShellExecutionRequest(req)
+      !isAllowedRuntimeRoute(resolvedRuntimeUrl.pathname, effectiveAllowShell)
     ) {
+      return this.#jsonReply(
+        403,
+        {
+          code: 'local_policy_denied',
+          error: 'Runtime route is not permitted by local worker policy.',
+        },
+        'local_policy_denied',
+      );
+    }
+    if (!effectiveAllowShell && isShellExecutionRequest(req)) {
       return this.#jsonReply(
         403,
         {
@@ -743,18 +845,7 @@ export class PersonalWorkerAgent {
         'local_policy_denied',
       );
     }
-    const forwardedHeaders: Record<string, string> = {};
-    for (const [key, value] of Object.entries(req.headers)) {
-      const lower = key.toLowerCase();
-      if (
-        lower === 'host' ||
-        lower === 'content-length' ||
-        lower === 'x-qwen-personal-runtime-instance'
-      ) {
-        continue;
-      }
-      forwardedHeaders[key] = value;
-    }
+    const forwardedHeaders = stripHopByHopHeaders(req.headers);
     let localResponse: {
       status: number;
       headers: Record<string, string>;
@@ -792,9 +883,9 @@ export class PersonalWorkerAgent {
   #resolveRuntimeEndpoint(
     runtimeInstanceId: string,
   ):
-    | { url: string; allowShell: boolean }
+    | RuntimeTerminalEndpoint
     | undefined
-    | Promise<{ url: string; allowShell: boolean } | undefined> {
+    | Promise<RuntimeTerminalEndpoint | undefined> {
     const entry = this.#runtimes.get(runtimeInstanceId);
     if (entry) {
       return {
@@ -810,7 +901,7 @@ export class PersonalWorkerAgent {
 
   async #probeRemoteRuntimeEndpoint(
     runtimeInstanceId: string,
-  ): Promise<{ url: string; allowShell: boolean } | undefined> {
+  ): Promise<RuntimeTerminalEndpoint | undefined> {
     const observed = await probeRuntimePresence(runtimeInstanceId);
     if (
       observed.state !== 'alive' ||
@@ -818,6 +909,16 @@ export class PersonalWorkerAgent {
       !isLoopbackRuntimeUrl(observed.runtimeUrl)
     ) {
       return undefined;
+    }
+    if (!observed.canonicalRoot) {
+      return { url: observed.runtimeUrl, allowShell: false, denied: true };
+    }
+    const rootAccess = await evaluateDirectoryAccess(
+      observed.canonicalRoot,
+      this.#config.allowedRoots,
+    );
+    if (!rootAccess.allowed) {
+      return { url: observed.runtimeUrl, allowShell: false, denied: true };
     }
     return {
       url: observed.runtimeUrl,
@@ -888,6 +989,38 @@ function headerLookup(
   return undefined;
 }
 
+function isAllowedRuntimeRoute(pathname: string, allowShell: boolean): boolean {
+  if (PERSONAL_WORKER_BASE_RUNTIME_PATHS.has(pathname)) {
+    return true;
+  }
+  return allowShell && PERSONAL_WORKER_SHELL_RUNTIME_PATHS.has(pathname);
+}
+
+function stripHopByHopHeaders(
+  headers: Record<string, string>,
+): Record<string, string> {
+  const extraHop = new Set<string>();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === 'connection') {
+      for (const token of value.split(',')) {
+        const trimmed = token.trim().toLowerCase();
+        if (trimmed) {
+          extraHop.add(trimmed);
+        }
+      }
+    }
+  }
+  const forwarded: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    const lower = key.toLowerCase();
+    if (HOP_BY_HOP_HEADERS.has(lower) || extraHop.has(lower)) {
+      continue;
+    }
+    forwarded[key] = value;
+  }
+  return forwarded;
+}
+
 function isShellExecutionRequest(req: RelayedWorkerRequest): boolean {
   if (req.path.includes('/user-shell')) {
     return true;
@@ -900,11 +1033,16 @@ function isShellExecutionRequest(req: RelayedWorkerRequest): boolean {
     return false;
   }
   const payload = parseJsonRecord(req.body);
-  const toolName =
-    typeof payload['toolName'] === 'string'
-      ? payload['toolName'].toLowerCase()
-      : '';
-  return SHELL_TOOL_NAMES.has(toolName);
+  for (const field of ['toolName', 'tool', 'name'] as const) {
+    const candidate = payload[field];
+    if (
+      typeof candidate === 'string' &&
+      SHELL_TOOL_NAMES.has(candidate.toLowerCase())
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isLoopbackRuntimeUrl(value: string): boolean {
@@ -946,6 +1084,21 @@ async function forwardLoopbackHttp(
     reqHeaders['Content-Length'] = String(bodyBuffer.byteLength);
   }
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (result: {
+      status: number;
+      headers: Record<string, string>;
+      body: string;
+    }) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    const finishReject = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
     const req = http.request(url, { method, headers: reqHeaders }, (res) => {
       const chunks: Buffer[] = [];
       let total = 0;
@@ -964,15 +1117,38 @@ async function forwardLoopbackHttp(
             outHeaders[k] = v.join(', ');
           }
         }
-        resolve({
+        finishResolve({
           status: res.statusCode ?? 502,
           headers: outHeaders,
           body: Buffer.concat(chunks).toString('utf8'),
         });
       });
-      res.on('error', reject);
+      res.on('aborted', () => {
+        finishReject(new Error('Local runtime HTTP response aborted.'));
+      });
+      res.on('error', (error) => {
+        finishReject(error);
+      });
     });
-    req.on('error', reject);
+    req.setTimeout(FORWARD_HTTP_TIMEOUT_MS, () => {
+      req.destroy(new Error('Local runtime HTTP request timed out.'));
+    });
+    req.on('upgrade', (_res, socket) => {
+      socket.destroy();
+      finishReject(
+        new Error('Protocol upgrades are not permitted over RUNTIME_HTTP.'),
+      );
+    });
+    req.on('error', (error) => {
+      finishReject(error);
+    });
+    req.on('close', () => {
+      if (!settled) {
+        finishReject(
+          new Error('Local runtime HTTP connection closed unexpectedly.'),
+        );
+      }
+    });
     if (bodyBuffer) {
       req.write(bodyBuffer);
     }

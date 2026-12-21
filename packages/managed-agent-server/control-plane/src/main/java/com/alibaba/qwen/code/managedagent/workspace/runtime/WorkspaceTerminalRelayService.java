@@ -1,12 +1,14 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.personalworker.PersonalWorkerWorkspaceService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
 /**
  * Resolves the Runtime a Managed Web Terminal relays to. The handshake
@@ -20,12 +22,20 @@ public final class WorkspaceTerminalRelayService {
     private final ManagedAgentService sessions;
     private final RuntimeBrokerOperations broker;
     private final ManagedAgentSettings settings;
+    private final PersonalWorkerWorkspaceService personalWorkspaces;
 
     public WorkspaceTerminalRelayService(ManagedAgentService sessions,
             RuntimeBrokerOperations broker, ManagedAgentSettings settings) {
+        this(sessions, broker, settings, null);
+    }
+
+    public WorkspaceTerminalRelayService(ManagedAgentService sessions,
+            RuntimeBrokerOperations broker, ManagedAgentSettings settings,
+            PersonalWorkerWorkspaceService personalWorkspaces) {
         this.sessions = sessions;
         this.broker = broker;
         this.settings = settings;
+        this.personalWorkspaces = personalWorkspaces;
     }
 
     /** The admitted, terminal-capable binding the relay connects to. */
@@ -77,6 +87,14 @@ public final class WorkspaceTerminalRelayService {
             throw new ManagedAgentException(409, "workspace_unavailable",
                     "The Session runtime does not admit user shell commands.");
         }
+        if (RuntimeProviderKinds.PERSONAL_WORKER.equals(binding.getRequest().getProvisionerKind())
+                && (personalWorkspaces == null
+                        || !personalWorkspaces.isUserShellCapableForScope(
+                                binding.getRequest().getScope(),
+                                binding.getRequest().getStorageId()))) {
+            throw new ManagedAgentException(409, "workspace_unavailable",
+                    "The personal worker device does not admit user shell commands.");
+        }
         return binding;
     }
 
@@ -108,6 +126,14 @@ public final class WorkspaceTerminalRelayService {
                         binding.getRequest().getScope().getCapabilityDigest())) {
             throw new ManagedAgentException(409, "workspace_unavailable",
                     "The Session runtime does not admit a terminal.");
+        }
+        if (RuntimeProviderKinds.PERSONAL_WORKER.equals(binding.getRequest().getProvisionerKind())
+                && (personalWorkspaces == null
+                        || !personalWorkspaces.isTerminalCapableForScope(
+                                binding.getRequest().getScope(),
+                                binding.getRequest().getStorageId()))) {
+            throw new ManagedAgentException(409, "workspace_unavailable",
+                    "The personal worker device does not admit a live terminal.");
         }
         return binding;
     }

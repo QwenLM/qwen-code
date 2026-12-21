@@ -20,6 +20,10 @@ public interface PersonalWorkerWorkspaceRepository {
 
     PersonalWorkerStorage findStorageByStorageId(String tenantId, String storageId);
 
+    default String findSessionActorId(String tenantId, String sessionId) {
+        return null;
+    }
+
     record RegisteredPersonalWorkspace(
             String workspaceId,
             String storageId,

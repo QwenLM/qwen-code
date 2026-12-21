@@ -45,6 +45,8 @@ export interface JavaManagedAgentProviderOptions
   /** Include tenant and actor identity; replace this scope/provider when either changes. Token refresh alone can use getHeaders. */
   productScope?: string;
   enableWorkspaceBinding?: boolean;
+  /** Set to true when the target server enables Personal NAT Worker endpoints. Defaults to false. */
+  enablePersonalWorkers?: boolean;
   /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
   enableTurnTimings?: boolean;
   modelPresets?: readonly ManagedModelPreset[];
@@ -343,42 +345,46 @@ export function createJavaManagedAgentProvider(
     clientFiles: {
       transport: () => client.clientFilesTransport(),
     },
-    personalWorkers: (() => {
-      const transport = client.clientFilesTransport();
-      const stripped = transport.baseUrl
-        .replace(/\/+$/, '')
-        .replace(/\/api\/agent\/web-shell\/v1$/, '');
-      let serverOrigin: string | undefined;
-      if (/^https?:\/\//i.test(stripped)) {
-        serverOrigin = stripped;
-      } else if (
-        stripped.startsWith('/') &&
-        typeof window !== 'undefined' &&
-        window.location?.origin
-      ) {
-        serverOrigin = `${window.location.origin}${stripped}`;
-      }
-      return {
-        client: createPersonalWorkerClient({
-          apiBaseUrl: transport.baseUrl,
-          fetchImpl: (input, init) => {
-            const headerMap: Record<string, string> = {};
-            if (init?.headers) {
-              new Headers(init.headers).forEach((v, k) => {
-                headerMap[k] = v;
-              });
+    personalWorkers:
+      options.enablePersonalWorkers === true
+        ? (() => {
+            const transport = client.clientFilesTransport();
+            const stripped = transport.baseUrl
+              .replace(/\/+$/, '')
+              .replace(/\/api\/agent\/web-shell\/v1$/, '');
+            let serverOrigin: string | undefined;
+            if (/^https?:\/\//i.test(stripped)) {
+              serverOrigin = stripped;
+            } else if (
+              stripped.startsWith('/') &&
+              typeof window !== 'undefined' &&
+              window.location?.origin
+            ) {
+              serverOrigin = `${window.location.origin}${stripped}`;
             }
-            return transport.fetch(String(input), {
-              method: init?.method,
-              headers: headerMap,
-              body: typeof init?.body === 'string' ? init.body : undefined,
-              signal: init?.signal ?? undefined,
-            });
-          },
-        }),
-        serverOrigin,
-      };
-    })(),
+            return {
+              client: createPersonalWorkerClient({
+                apiBaseUrl: transport.baseUrl,
+                fetchImpl: (input, init) => {
+                  const headerMap: Record<string, string> = {};
+                  if (init?.headers) {
+                    new Headers(init.headers).forEach((v, k) => {
+                      headerMap[k] = v;
+                    });
+                  }
+                  return transport.fetch(String(input), {
+                    method: init?.method,
+                    headers: headerMap,
+                    body:
+                      typeof init?.body === 'string' ? init.body : undefined,
+                    signal: init?.signal ?? undefined,
+                  });
+                },
+              }),
+              serverOrigin,
+            };
+          })()
+        : undefined,
     extensions: {
       storageScope: options.productScope?.trim()
         ? storageKey(options)

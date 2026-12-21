@@ -322,7 +322,13 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
         if (channelId == null) {
             relay.fail();
             abandonHold(sessionId, terminalId, createdHold, holdCallId);
-            closeQuietly(session, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
+            CloseStatus status =
+                    personalStreams.hasActiveStream(tenantId, nodeId)
+                            ? new CloseStatus(TERMINAL_LOST_CLOSE_CODE)
+                            : new CloseStatus(
+                                    TERMINAL_LOST_CLOSE_CODE,
+                                    "personal_worker_stream_not_on_replica");
+            closeQuietly(session, status);
             return;
         }
         if (!relay.handoffToPersonalChannel(session, channelId, personalStreams)) {

@@ -35,5 +35,17 @@ public interface PersonalWorkerRelayPort {
             String actorId,
             String canonicalRoot,
             String platform,
-            String markerId) {}
+            String markerId) {
+        @Override
+        public String toString() {
+            return "PersonalWorkerStorage[tenantId=" + tenantId
+                    + ", workspaceId=" + workspaceId
+                    + ", storageId=" + storageId
+                    + ", nodeId=" + nodeId
+                    + ", actorId=" + actorId
+                    + ", canonicalRoot=[REDACTED]"
+                    + ", platform=" + platform
+                    + "]";
+        }
+    }
 }

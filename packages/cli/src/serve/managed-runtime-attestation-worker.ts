@@ -50,7 +50,10 @@ import {
 } from './managed-user-shell-routes.js';
 import { ManagedShellPublisherRegistry } from './managed-shell-publisher.js';
 import { registerManagedRuntimeToolRoutes } from './managed-runtime-tool-routes.js';
-import { resolveManagedRuntimeWorkerRoutePlan } from './managed-runtime-worker-routes.js';
+import {
+  resolveManagedRuntimeWorkerRoutePlan,
+  SHELL_RESTRICTED_WORKER_ROUTES,
+} from './managed-runtime-worker-routes.js';
 import { scrubAndReportInheritedLoaderEnv } from '@qwen-code/settings/config/shared-env-keys.js';
 import { registerManagedRuntimeProviderRoute } from './managed-runtime-provider-worker.js';
 import {
@@ -368,12 +371,17 @@ async function readBootDocument(input: Readable): Promise<Buffer> {
   }
 }
 
+export interface ManagedRuntimeWorkerOptions {
+  readonly disableShell?: boolean;
+}
+
 export function startManagedRuntimeAttestationWorker(
   bootDocument: ManagedCsiFileBoot,
   capturePublisher?: ManagedShellCapturePublisher,
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  options?: ManagedRuntimeWorkerOptions,
 ): Promise<ManagedCsiFileWorkerHandle>;
 export function startManagedRuntimeAttestationWorker(
   bootDocument: ManagedRuntimeWorkerBoot | ManagedContextBoot | ManagedCsiBoot,
@@ -381,6 +389,7 @@ export function startManagedRuntimeAttestationWorker(
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  options?: ManagedRuntimeWorkerOptions,
 ): Promise<ManagedRuntimeAttestationWorkerHandle>;
 export function startManagedRuntimeAttestationWorker(
   bootDocument:
@@ -392,6 +401,7 @@ export function startManagedRuntimeAttestationWorker(
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  options?: ManagedRuntimeWorkerOptions,
 ): Promise<ManagedRuntimeAttestationWorkerHandle | ManagedCsiFileWorkerHandle>;
 export async function startManagedRuntimeAttestationWorker(
   bootDocument:
@@ -403,7 +413,9 @@ export async function startManagedRuntimeAttestationWorker(
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  options?: ManagedRuntimeWorkerOptions,
 ): Promise<ManagedRuntimeAttestationWorkerHandle | ManagedCsiFileWorkerHandle> {
+  const shellDisabled = options?.disableShell === true;
   const containerMode = containerPort !== undefined;
   if (
     bootDocument.version === 4 ||
@@ -549,6 +561,7 @@ export async function startManagedRuntimeAttestationWorker(
         sshRuntime ? 'ssh' : externalBoot ? 'external' : undefined,
         boot.managedExtensions ? publication : undefined,
         confinementQualified,
+        shellDisabled,
       );
       sshRuntime?.register(app, boot, executor);
       // The main listener mounts the same publication channels as the
@@ -605,9 +618,12 @@ export async function startManagedRuntimeAttestationWorker(
     publication: publication !== undefined,
     confinementQualified,
   });
-  const server = createServer(
-    ownedManagedRuntimeRouteGate(app, routePlan.routes),
-  );
+  const activeRoutes = shellDisabled
+    ? routePlan.routes.filter(
+        (route) => !SHELL_RESTRICTED_WORKER_ROUTES.has(route),
+      )
+    : routePlan.routes;
+  const server = createServer(ownedManagedRuntimeRouteGate(app, activeRoutes));
   server.maxHeadersCount = 32;
   // On Node >= 22, headersTimeout/requestTimeout govern active requests only
   // (with headersTimeout <= requestTimeout), while keepAliveTimeout governs
@@ -616,14 +632,16 @@ export async function startManagedRuntimeAttestationWorker(
   server.requestTimeout = 5_000;
   server.keepAliveTimeout = 60_000;
   const interactiveTerminal =
+    !shellDisabled &&
     boot.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST;
-  const terminals = routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)
-    ? new ManagedRuntimeTerminals(
-        boot,
-        boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
-        process.env,
-      )
-    : undefined;
+  const terminals =
+    !shellDisabled && activeRoutes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)
+      ? new ManagedRuntimeTerminals(
+          boot,
+          boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
+          process.env,
+        )
+      : undefined;
   if (terminals) {
     if (interactiveTerminal) {
       terminals.register(server);
