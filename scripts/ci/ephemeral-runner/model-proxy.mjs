@@ -60,9 +60,9 @@ function readBoundedBody(req, maxBytes) {
     req.on('data', (chunk) => {
       total += chunk.length;
       if (total > maxBytes) {
+        req.pause();
         const err = new Error('Request body exceeds limit');
         err.statusCode = 413;
-        req.destroy();
         fail(err);
         return;
       }
@@ -315,8 +315,16 @@ export async function startSlotModelProxy(options) {
       });
     } catch (error) {
       if (!res.headersSent) {
-        const status = error?.statusCode === 413 ? 413 : 502;
-        res.writeHead(status, { 'content-type': 'text/plain' }).end();
+        if (error?.statusCode === 413) {
+          res
+            .writeHead(413, {
+              connection: 'close',
+              'content-type': 'text/plain',
+            })
+            .end('payload too large\n');
+        } else {
+          res.writeHead(502, { 'content-type': 'text/plain' }).end();
+        }
       } else {
         res.destroy();
       }

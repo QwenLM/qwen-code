@@ -1593,7 +1593,7 @@ jobs:
             if [ -z "$OPENAI_BASE_URL" ] || [ -z "$OPENAI_API_KEY" ]; then
               fail "Ephemeral host model proxy URL and token are required on the untrusted review lane."
             fi
-            if ! node -e '
+            if ! OPENAI_BASE_URL="$OPENAI_BASE_URL" node -e '
               const net = require("node:net");
               const u = new URL(process.env.OPENAI_BASE_URL);
               if (u.protocol !== "http:" || !u.port || u.username || u.password) process.exit(1);

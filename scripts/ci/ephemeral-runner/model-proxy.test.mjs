@@ -196,3 +196,83 @@ test('slot model proxy enforces TTL expiry and concurrency cap', async (t) => {
   });
   assert.equal(expired.status, 401);
 });
+
+test('slot model proxy streams SSE, rejects oversized bodies with 413, and aborts upstream on client disconnect', async (t) => {
+  let upstreamAborted = false;
+  const upstream = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8');
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {"chunk":1}\n\n');
+      if (body.includes('abort-me')) {
+        req.on('close', () => {
+          upstreamAborted = true;
+        });
+        return;
+      }
+      setTimeout(() => {
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }, 20);
+    });
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        upstream.closeAllConnections?.();
+        upstream.close(() => resolve());
+      }),
+  );
+
+  const proxy = await startSlotModelProxy({
+    bindHost: '127.0.0.1',
+    upstreamBaseUrl: `http://127.0.0.1:${upstream.address().port}/v1`,
+    apiKey: 'real-key',
+    maxBodyBytes: 1024,
+    maxRequests: 10,
+    maxConcurrent: 2,
+  });
+  t.after(() => proxy.close());
+
+  const sseRes = await fetch(`${proxy.baseUrl}/v1/chat/completions`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${proxy.token}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ stream: true }),
+  });
+  assert.equal(sseRes.status, 200);
+  const sseText = await sseRes.text();
+  assert.ok(sseText.includes('data: {"chunk":1}'));
+  assert.ok(sseText.includes('data: [DONE]'));
+
+  const bigRes = await fetch(`${proxy.baseUrl}/v1/chat/completions`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${proxy.token}`,
+      'content-type': 'application/json',
+    },
+    body: 'x'.repeat(2048),
+  });
+  assert.equal(bigRes.status, 413);
+
+  const ac = new AbortController();
+  const abortRes = await fetch(`${proxy.baseUrl}/v1/chat/completions`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${proxy.token}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ prompt: 'abort-me' }),
+    signal: ac.signal,
+  });
+  const reader = abortRes.body.getReader();
+  await reader.read();
+  ac.abort();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(upstreamAborted, true);
+});
