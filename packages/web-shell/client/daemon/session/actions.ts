@@ -113,7 +113,11 @@ import {
   type SessionConfigSyncMap,
   type SessionConfigSync,
 } from './session-config-sync.js';
-import { applyModelRefreshToConnection } from './session-model-sync.js';
+import {
+  applyModelRefreshToConnection,
+  applyModelSelectionContext,
+  refreshModelContextAfterRewind,
+} from './session-model-sync.js';
 import {
   createCreateTracker,
   detachOutgoingSession,
@@ -2824,42 +2828,7 @@ export function createDaemonSessionActions({
             ) {
               return current;
             }
-            const staleModelState =
-              context !== undefined &&
-              current.context?.sessionId === context.sessionId &&
-              getModelStateOrder(current.context.state.models) > modelReadOrder;
-            const acceptedContext =
-              context && !staleModelState ? context : undefined;
-            if (acceptedContext) {
-              recordModelStateOrder(
-                acceptedContext.state.models,
-                modelReadOrder,
-              );
-            }
-            return {
-              ...current,
-              ...(acceptedContext
-                ? applyConfigOptions(
-                    current,
-                    acceptedContext.state.configOptions ?? [],
-                  )
-                : context
-                  ? {}
-                  : { workflowModeStatus: 'unknown' as const }),
-              context: acceptedContext
-                ? {
-                    ...acceptedContext,
-                    recovery: current.context
-                      ? current.context.recovery
-                      : acceptedContext.recovery,
-                  }
-                : current.context,
-              reasoning: acceptedContext
-                ? mapSessionContextReasoning(acceptedContext)
-                : context
-                  ? current.reasoning
-                  : undefined,
-            };
+            return applyModelSelectionContext(current, context, modelReadOrder);
           });
         }
         return result;
@@ -3962,43 +3931,15 @@ export function createDaemonSessionActions({
           'Rewind session timed out',
         );
         onGeneratedUiInvalidated?.(session, 'rewound');
-        if (
-          sessionRef.current === session &&
-          getConnection().sessionId === session.sessionId
-        ) {
-          const configState = getSessionConfigSync(
-            sessionConfigGeneration,
-            session,
-          );
-          const configGeneration = configState.generation;
-          const modelReadOrder = beginModelStateRead();
-          const modelMutation = modelMutationGeneration;
-          void withActionTimeout(
-            session.context(),
-            'Refresh model context timed out',
-          )
-            .then((context) => {
-              if (context.sessionId !== session.sessionId) return;
-              setConnection((current) =>
-                isOwner(current) &&
-                getSessionConfigSync(sessionConfigGeneration, session) ===
-                  configState &&
-                configState.generation === configGeneration &&
-                configState.pendingWrites === 0 &&
-                modelMutation === modelMutationGeneration &&
-                sessionRef.current === session &&
-                current.sessionId === session.sessionId
-                  ? applySessionConfigContext(
-                      current,
-                      context,
-                      current.models,
-                      modelReadOrder,
-                    )
-                  : current,
-              );
-            })
-            .catch(() => undefined);
-        }
+        refreshModelContextAfterRewind({
+          session,
+          sessionRef,
+          sessionConfigGeneration,
+          getConnection,
+          setConnection,
+          isOwner,
+          getModelMutationGeneration: () => modelMutationGeneration,
+        });
         return result;
       } catch (error) {
         if (opts?.silent) throw error;

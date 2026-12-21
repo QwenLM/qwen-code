@@ -48,11 +48,54 @@ export function sessionModelPayloadsEqual(
   );
 }
 
+export function resolvePreviousSessionModel(
+  payload: SessionModelRecordPayload,
+  current: SessionModelRecordPayload | undefined,
+  before: SessionModelRecordPayload | undefined,
+): SessionModelRecordPayload | undefined {
+  if (!before || !isValidSessionModelPayload(before)) return undefined;
+  const normalizedBefore = normalizeSessionModelPayload(before);
+  if (sessionModelPayloadsEqual(normalizedBefore, payload)) return undefined;
+  if (current && sessionModelPayloadsEqual(current, normalizedBefore)) {
+    return undefined;
+  }
+  return normalizedBefore;
+}
+
 export type ModelHistoryEntry = SessionModelRecordPayload & {
   at?: string;
   recordUuid?: string;
   turnCount?: number;
 };
+
+export function filterModelHistoryForDroppedRecords(
+  history: readonly ModelHistoryEntry[],
+  droppedRecordUuids: ReadonlySet<string>,
+): ModelHistoryEntry[] {
+  return history.filter(
+    (entry) => !entry.recordUuid || !droppedRecordUuids.has(entry.recordUuid),
+  );
+}
+
+export function prepareReattachedModelRecord(
+  record: ChatRecord,
+  base: ChatRecord,
+  turnCount: number,
+): ChatRecord {
+  const reattached: ChatRecord = {
+    ...record,
+    ...base,
+    type: 'system',
+    subtype: record.subtype,
+    ...(record.subtype === 'session_model'
+      ? { modelHistoryTurnCount: turnCount }
+      : {}),
+  };
+  if (record.subtype === 'session_model') {
+    delete reattached.previousSessionModel;
+  }
+  return reattached;
+}
 
 export function appendModelHistory(
   history: ModelHistoryEntry[],

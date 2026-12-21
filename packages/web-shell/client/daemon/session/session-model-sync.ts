@@ -7,17 +7,26 @@
 import type { DaemonConnectionState } from './types.js';
 import type {
   DaemonEvent,
+  DaemonSessionClient,
   DaemonSessionContextStatus,
   DaemonWorkspaceProvidersStatus,
 } from '@qwen-code/sdk/daemon';
 import {
+  applyConfigOptions,
+  applySessionConfigContext,
   beginModelStateRead,
   getModelStateOrder,
   mapProviderStatus,
   mapSessionContextModels,
+  mapSessionContextReasoning,
   mergeModelMetadata,
   recordModelStateOrder,
 } from './mappers.js';
+import {
+  getSessionConfigSync,
+  type SessionConfigSyncMap,
+} from './session-config-sync.js';
+import { withActionTimeout } from '../timing.js';
 
 export function startMetadataModelRead(
   readRecovery: boolean,
@@ -79,6 +88,95 @@ export function adoptMetadataModelContext(
           ? { ...context.recovery, canContinue: false }
           : undefined));
   return { staleMetadataModelState, acceptedMetadataContext, recovery };
+}
+
+export function refreshModelContextAfterRewind({
+  session,
+  sessionRef,
+  sessionConfigGeneration,
+  getConnection,
+  setConnection,
+  isOwner,
+  getModelMutationGeneration,
+}: {
+  session: DaemonSessionClient;
+  sessionRef: { current: DaemonSessionClient | undefined };
+  sessionConfigGeneration: SessionConfigSyncMap;
+  getConnection: () => DaemonConnectionState;
+  setConnection: (
+    updater: (current: DaemonConnectionState) => DaemonConnectionState,
+  ) => void;
+  isOwner: (current?: DaemonConnectionState) => boolean;
+  getModelMutationGeneration: () => number;
+}): void {
+  if (
+    sessionRef.current !== session ||
+    getConnection().sessionId !== session.sessionId
+  ) {
+    return;
+  }
+  const configState = getSessionConfigSync(sessionConfigGeneration, session);
+  const configGeneration = configState.generation;
+  const modelReadOrder = beginModelStateRead();
+  const modelMutation = getModelMutationGeneration();
+  void withActionTimeout(session.context(), 'Refresh model context timed out')
+    .then((context) => {
+      if (context.sessionId !== session.sessionId) return;
+      setConnection((current) =>
+        isOwner(current) &&
+        getSessionConfigSync(sessionConfigGeneration, session) ===
+          configState &&
+        configState.generation === configGeneration &&
+        configState.pendingWrites === 0 &&
+        modelMutation === getModelMutationGeneration() &&
+        sessionRef.current === session &&
+        current.sessionId === session.sessionId
+          ? applySessionConfigContext(
+              current,
+              context,
+              current.models,
+              modelReadOrder,
+            )
+          : current,
+      );
+    })
+    .catch(() => undefined);
+}
+
+export function applyModelSelectionContext(
+  current: DaemonConnectionState,
+  context: DaemonSessionContextStatus | undefined,
+  modelReadOrder: number,
+): DaemonConnectionState {
+  const staleModelState =
+    context !== undefined &&
+    current.context?.sessionId === context.sessionId &&
+    getModelStateOrder(current.context.state.models) > modelReadOrder;
+  const acceptedContext = context && !staleModelState ? context : undefined;
+  if (acceptedContext) {
+    recordModelStateOrder(acceptedContext.state.models, modelReadOrder);
+  }
+  return {
+    ...current,
+    ...(acceptedContext
+      ? applyConfigOptions(current, acceptedContext.state.configOptions ?? [])
+      : context
+        ? {}
+        : { workflowModeStatus: 'unknown' as const }),
+    context: acceptedContext
+      ? {
+          ...acceptedContext,
+          recovery: current.context
+            ? current.context.recovery
+            : acceptedContext.recovery,
+        }
+      : current.context,
+    reasoning: acceptedContext
+      ? mapSessionContextReasoning(acceptedContext)
+      : context
+        ? current.reasoning
+        : undefined,
+  };
 }
 
 type MappedModels = NonNullable<ReturnType<typeof mapSessionContextModels>>;

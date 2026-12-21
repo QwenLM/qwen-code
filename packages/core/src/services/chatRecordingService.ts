@@ -74,10 +74,13 @@ import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplay
 import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
 import {
   appendModelHistory,
+  filterModelHistoryForDroppedRecords,
   filterModelHistoryForRewind,
   type ModelHistoryEntry,
   isValidSessionModelPayload,
   normalizeSessionModelPayload,
+  prepareReattachedModelRecord,
+  resolvePreviousSessionModel,
   sessionModelPayloadsEqual,
 } from './session-model-history.js';
 export {
@@ -4825,9 +4828,9 @@ export class ChatRecordingService {
       this.advanceBranch();
       projectTurns(retained);
       if (droppedRecordUuids.size > 0) {
-        this.modelHistory = this.modelHistory.filter(
-          (entry) =>
-            !entry.recordUuid || !droppedRecordUuids.has(entry.recordUuid),
+        this.modelHistory = filterModelHistoryForDroppedRecords(
+          this.modelHistory,
+          droppedRecordUuids,
         );
       }
       this.resetExternalRecordIndex();
@@ -4848,18 +4851,11 @@ export class ChatRecordingService {
         this.accumulateGoalTurnToolResult(input.options.goalContext.turnId);
       await strict(resultRecord);
       for (const record of metadata.values()) {
-        const reattached: ChatRecord = {
-          ...record,
-          ...this.createBaseRecord('system'),
-          type: 'system',
-          subtype: record.subtype,
-          ...(record.subtype === 'session_model'
-            ? { modelHistoryTurnCount: this.turnParentUuids.length }
-            : {}),
-        };
-        if (record.subtype === 'session_model') {
-          delete reattached.previousSessionModel;
-        }
+        const reattached = prepareReattachedModelRecord(
+          record,
+          this.createBaseRecord('system'),
+          this.turnParentUuids.length,
+        );
         await strict(reattached);
         if (record.subtype === 'session_model') {
           appendModelHistory(this.modelHistory, reattached);
@@ -5175,7 +5171,6 @@ export class ChatRecordingService {
         this.invalidatedHookExecutions.add(id);
       }
       this.pendingHookTurnParents.clear();
-      const targetParentUuid = this.turnParentUuids[targetTurnIndex] ?? null;
       const nextModelHistory = filterModelHistoryForRewind(
         this.modelHistory,
         targetTurnIndex,
@@ -5183,7 +5178,7 @@ export class ChatRecordingService {
         this.activeBranchRecords,
       );
       // Re-root: point back to the record just before the target user turn.
-      this.lastRecordUuid = targetParentUuid;
+      this.lastRecordUuid = this.turnParentUuids[targetTurnIndex] ?? null;
       this.advanceBranch();
       const projectionStart = Math.max(
         0,
@@ -5702,17 +5697,11 @@ export class ChatRecordingService {
       return false;
     }
     const normalized = normalizeSessionModelPayload(payload);
-    const normalizedBefore =
-      before && isValidSessionModelPayload(before)
-        ? normalizeSessionModelPayload(before)
-        : undefined;
-    const previousSessionModel =
-      normalizedBefore &&
-      !sessionModelPayloadsEqual(normalizedBefore, normalized) &&
-      (!this.currentSessionModel ||
-        !sessionModelPayloadsEqual(this.currentSessionModel, normalizedBefore))
-        ? normalizedBefore
-        : undefined;
+    const previousSessionModel = resolvePreviousSessionModel(
+      normalized,
+      this.currentSessionModel,
+      before,
+    );
     const matchesCurrent =
       this.currentSessionModel !== undefined &&
       sessionModelPayloadsEqual(this.currentSessionModel, normalized);
