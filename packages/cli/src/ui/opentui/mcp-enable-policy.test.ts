@@ -134,24 +134,27 @@ describe('MCP enable exclusion policy', () => {
     expect(settings.workspace.settings.mcp?.excluded).toEqual([]);
   });
 
-  it('retains a startup flag even when a writable scope uses the same literal', async () => {
-    const { config, settings, server } = fixture([], ['docs'], {
-      flags: ['docs'],
-    });
-    const result = await applyMcpServerAction(
-      config,
-      settings,
-      server,
-      'toggle-disable',
-    );
-    expect(result.changed).toBe(false);
-    expect(result.message).toContain('command line (docs)');
-    expect(result.message).toContain(
-      'Restart without the matching --disable-mcp-server flag.',
-    );
-    expect(config.isMcpServerDisabled('docs')).toBe(true);
-    expect(settings.user.settings.mcp?.excluded).toEqual(['docs']);
-  });
+  it.each(['docs', 'doc*'])(
+    'retains the startup exclusion %s when settings also exclude docs',
+    async (flag) => {
+      const { config, settings, server } = fixture([], ['docs'], {
+        flags: [flag],
+      });
+      const result = await applyMcpServerAction(
+        config,
+        settings,
+        server,
+        'toggle-disable',
+      );
+      expect(result.changed).toBe(false);
+      expect(result.message).toContain(`command line (${flag})`);
+      expect(result.message).toContain(
+        'Restart without the matching --disable-mcp-server flag.',
+      );
+      expect(config.isMcpServerDisabled('docs')).toBe(true);
+      expect(settings.user.settings.mcp?.excluded).toEqual(['docs']);
+    },
+  );
 
   it('preserves startup exclusions across settings reloads and returned-array edits', () => {
     const flags = ['docs*'];
