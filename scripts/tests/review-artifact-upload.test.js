@@ -450,7 +450,7 @@ describe('review artifact upload — the stage step, extracted and run', () => {
           'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done',
           '[ "$#" -gt 0 ] || exit 1',
           'shift',
-          'if [ -n "${LOCKED_SCRATCH:-}" ]; then chmod 700 "$LOCKED_SCRATCH"; trap '\''chmod 000 "$LOCKED_SCRATCH"'\'' EXIT; fi',
+          'if [ -n "${LOCKED_SCRATCH:-}" ]; then chmod 700 "$LOCKED_SCRATCH"; trap \'chmod 000 "$LOCKED_SCRATCH"\' EXIT; fi',
           '"$@"',
         ].join('\n') + '\n',
         { mode: 0o755 },
