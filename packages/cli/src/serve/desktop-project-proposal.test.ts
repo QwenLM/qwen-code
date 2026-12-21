@@ -124,6 +124,22 @@ describe('Desktop project preview', () => {
     expect(readdirSync(path)).toEqual([]);
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'registers a folder whose name ends in a backslash, not its sibling',
+    () => {
+      const escaped = join(root, 'Reading List\\');
+      mkdirSync(escaped);
+      mkdirSync(join(root, 'Reading List'));
+      const proposal = previewDesktopProject({
+        operation: 'add',
+        path: escaped,
+      });
+      expect(proposal.request).toEqual({ operation: 'add', path: escaped });
+      proposal.prepare();
+      proposal.assertUnchanged();
+    },
+  );
+
   it('still rejects a separator-only or traversal path', () => {
     expect(() =>
       previewDesktopProject({ operation: 'add', path: sep }),

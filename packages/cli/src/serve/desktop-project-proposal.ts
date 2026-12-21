@@ -27,10 +27,13 @@ export function previewDesktopProject(input: unknown): {
   }
   const { operation, path: requested } = input as Record<string, unknown>;
   // Strip trailing separators so an existing `/home/user/Reading List/`
-  // resolves; a separator-only path becomes empty and `!path` rejects it.
+  // resolves; a separator-only path becomes empty and `!path` rejects it. On
+  // POSIX a trailing backslash is part of the folder name, not a separator.
+  const trailingSeparators =
+    process.platform === 'win32' ? /[/\\]+$/u : /\/+$/u;
   const path =
     typeof requested === 'string'
-      ? requested.replace(/[/\\]+$/u, '')
+      ? requested.replace(trailingSeparators, '')
       : requested;
   if (
     (operation !== 'create' && operation !== 'add') ||
