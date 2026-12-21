@@ -809,6 +809,16 @@ export interface BridgeOptions {
     info: { callerSessionId: string } & SubSessionQuery,
     signal: AbortSignal,
   ) => Promise<Record<string, unknown>>;
+  /** Probe for a source workspace, or read one page pinned to its generation. */
+  onSessionReference?: (request: {
+    sessionId: string;
+    workspaceGeneration?: string;
+    cursor?: string;
+  }) => Promise<
+    | { workspaceGeneration: string }
+    | { text: string; truncated: boolean; nextCursor?: string }
+    | undefined
+  >;
   /** Resolve the destination shown in the caller's one-time approval. */
   onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler;
   /** Handles a trusted `cron_create` request to bind a durable task to the
