@@ -65,7 +65,7 @@ async function setupRegisteredRepo(prefix: string) {
     operation: 'probe',
     nodeId: 'build-01',
     stateDirectory: stateDir,
-    root: repoDir,
+    root: rootsDir,
     allowedRoots: [rootsDir],
     cwdRelative: '.',
   });
@@ -82,7 +82,7 @@ async function setupRegisteredRepo(prefix: string) {
     operation: 'register-storage',
     nodeId: 'build-01',
     stateDirectory: stateDir,
-    root: repoDir,
+    root: rootsDir,
     allowedRoots: [rootsDir],
     identity,
     marker,
@@ -91,7 +91,7 @@ async function setupRegisteredRepo(prefix: string) {
     protocolVersion: 1,
     nodeId: 'build-01',
     stateDirectory: stateDir,
-    root: repoDir,
+    root: rootsDir,
     allowedRoots: [rootsDir],
     identity,
     marker,
@@ -108,16 +108,16 @@ describe('managed-ssh-worktree', () => {
     const cur = await executeSshBootstrap({
       ...baseRequest,
       operation: 'worktree-current-branch',
-      cwdRelative: '.',
+      cwdRelative: 'repo',
     });
     expect(cur['branch']).toBe('main');
 
     const source = await executeSshBootstrap({
       ...baseRequest,
       operation: 'worktree-source',
-      cwdRelative: '.',
+      cwdRelative: 'repo',
     });
-    expect(source['repositoryRelative']).toBe('.');
+    expect(source['repositoryRelative']).toBe('repo');
     expect(source['offset']).toBe('.');
     expect(source['commit']).toBe(headCommit);
     expect(source['branches']).toContain('main');
@@ -327,12 +327,27 @@ describe('managed-ssh-worktree', () => {
     ]);
     expect(branchAfterCleanup).toBe(plans[0]!.branch);
 
-    // Trying to prepare again with the same preserved branch fails with worktree_branch_conflict.
+    // Re-preparing the same cleaned worktree id is refused: its completion
+    // record is preserved (local ownership parity).
     await expect(
       executeSshBootstrap({
         ...baseRequest,
         operation: 'worktree-prepare',
         plan: plans[0],
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_identity_conflict' });
+
+    // A fresh id whose allocated branch already exists is a branch conflict.
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-prepare',
+        plan: {
+          ...plans[0],
+          worktreeId: 'wt_parallel_0009',
+          worktreeRoot: '.qwen-managed-worktrees/wt_parallel_0009',
+          cwdRelative: '.qwen-managed-worktrees/wt_parallel_0009',
+        },
       }),
     ).rejects.toMatchObject({ code: 'worktree_branch_conflict' });
   });
@@ -348,14 +363,14 @@ describe('managed-ssh-worktree', () => {
     const cur = await executeSshBootstrap({
       ...baseRequest,
       operation: 'worktree-current-branch',
-      cwdRelative: '.',
+      cwdRelative: 'repo',
     });
     expect(cur['branch']).toBe(nbspBranch);
 
     const sourceNbsp = await executeSshBootstrap({
       ...baseRequest,
       operation: 'worktree-source',
-      cwdRelative: '.',
+      cwdRelative: 'repo',
       baseRef: nbspBranch,
     });
     expect(sourceNbsp['commit']).toBe(nbspCommit);
@@ -372,7 +387,7 @@ describe('managed-ssh-worktree', () => {
         executeSshBootstrap({
           ...baseRequest,
           operation: 'worktree-source',
-          cwdRelative: '.',
+          cwdRelative: 'repo',
           baseRef: invalidRef,
         }),
       ).rejects.toMatchObject({ code: 'worktree_invalid_ref' });
@@ -389,7 +404,7 @@ describe('managed-ssh-worktree', () => {
       executeSshBootstrap({
         ...baseRequest,
         operation: 'worktree-source',
-        cwdRelative: 'later-dir',
+        cwdRelative: 'repo/later-dir',
         baseRef: mainCommit,
       }),
     ).rejects.toMatchObject({ code: 'worktree_directory_missing' });
@@ -426,7 +441,7 @@ describe('managed-ssh-worktree', () => {
     const source = await executeSshBootstrap({
       ...baseRequest,
       operation: 'worktree-source',
-      cwdRelative: '.',
+      cwdRelative: 'repo',
     });
     const plan = {
       worktreeId: 'wt_large_index_1',
@@ -467,4 +482,195 @@ describe('managed-ssh-worktree', () => {
     });
     expect(tailFlagBlocker['blocker']).toBe('worktree_index_flags');
   }, 60_000);
+
+  it('neutralizes repository hooks/fsmonitor and refuses filters/includes (local parity)', async () => {
+    const { repoDir, rootsDir, headCommit, baseRequest } =
+      await setupRegisteredRepo('qwen-ssh-hostile-');
+    const source = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-source',
+      cwdRelative: 'repo',
+    });
+    const plan = {
+      worktreeId: 'wt_hostile_0001',
+      worktreeRoot: '.qwen-managed-worktrees/wt_hostile_0001',
+      cwdRelative: '.qwen-managed-worktrees/wt_hostile_0001',
+      repositoryRelative: source['repositoryRelative'],
+      sourceOffset: source['offset'],
+      commonDirectory: source['commonDirectory'],
+      commonIdentity: source['commonIdentity'],
+      baseCommit: headCommit,
+      branch: 'worktree-managed-wt_hostile_0001',
+    };
+
+    // Hostile post-checkout hook and fsmonitor must never run.
+    const hookSentinel = path.join(rootsDir, 'hook-ran');
+    const fsSentinel = path.join(rootsDir, 'fsmonitor-ran');
+    const hooksDir = path.join(repoDir, '.git', 'hooks');
+    await fs.mkdir(hooksDir, { recursive: true });
+    await fs.writeFile(
+      path.join(hooksDir, 'post-checkout'),
+      `#!/bin/sh\necho ran > '${hookSentinel}'\n`,
+      { mode: 0o755 },
+    );
+    const fsmonitorScript = path.join(rootsDir, 'fsmonitor.sh');
+    await fs.writeFile(
+      fsmonitorScript,
+      `#!/bin/sh\necho ran > '${fsSentinel}'\n`,
+      { mode: 0o755 },
+    );
+    git(repoDir, ['config', 'core.fsmonitor', fsmonitorScript]);
+
+    const prepared = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-prepare',
+      plan,
+    });
+    expect(prepared['gitdir']).toBeTruthy();
+    await expect(fs.lstat(hookSentinel)).rejects.toThrow();
+    await expect(fs.lstat(fsSentinel)).rejects.toThrow();
+
+    // A smudge filter section is refused before any checkout.
+    git(repoDir, ['config', 'filter.evil.smudge', 'cat']);
+    await fs.writeFile(
+      path.join(repoDir, '.gitattributes'),
+      '*.txt filter=evil\n',
+      'utf8',
+    );
+    git(repoDir, ['add', '.gitattributes']);
+    git(repoDir, ['commit', '-m', 'attributes']);
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-source',
+        cwdRelative: 'repo',
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_config_unsupported' });
+
+    // An include that could hide program-naming keys is refused too.
+    git(repoDir, ['config', '--unset', 'filter.evil.smudge']);
+    const includeFile = path.join(rootsDir, 'extra.config');
+    await fs.writeFile(includeFile, '[core]\n\tpager = cat\n', 'utf8');
+    git(repoDir, ['config', 'include.path', includeFile]);
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-source',
+        cwdRelative: 'repo',
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_config_unsupported' });
+  });
+
+  it('refuses to adopt or remove a pre-existing worktree without an ownership marker', async () => {
+    const { repoDir, rootsDir, headCommit, baseRequest } =
+      await setupRegisteredRepo('qwen-ssh-adopt-');
+    const source = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-source',
+      cwdRelative: 'repo',
+    });
+    const target = path.join(
+      rootsDir,
+      '.qwen-managed-worktrees',
+      'wt_adopt_0001',
+    );
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    git(repoDir, [
+      'worktree',
+      'add',
+      '-b',
+      'preexisting-branch',
+      '--',
+      target,
+      headCommit,
+    ]);
+    const plan = {
+      worktreeId: 'wt_adopt_0001',
+      worktreeRoot: '.qwen-managed-worktrees/wt_adopt_0001',
+      cwdRelative: '.qwen-managed-worktrees/wt_adopt_0001',
+      repositoryRelative: source['repositoryRelative'],
+      sourceOffset: source['offset'],
+      commonDirectory: source['commonDirectory'],
+      commonIdentity: source['commonIdentity'],
+      baseCommit: headCommit,
+      branch: 'worktree-managed-wt_adopt_0001',
+    };
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-prepare',
+        plan,
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_path_conflict' });
+    expect((await fs.lstat(target)).isDirectory()).toBe(true);
+
+    const blocker = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup-blocker',
+      plan,
+    });
+    expect(blocker['blocker']).toBe('worktree_identity_conflict');
+    const cleanup = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup',
+      plan,
+    });
+    expect(cleanup['removed']).toBe(false);
+    expect((await fs.lstat(target)).isDirectory()).toBe(true);
+  });
+
+  it('refuses a repository located at the storage root (local layout parity)', async () => {
+    const base = await makeTempDir('qwen-ssh-rootrepo-');
+    const stateDir = path.join(base, 'state');
+    const repoDir = path.join(base, 'repo');
+    await fs.mkdir(stateDir, { recursive: true });
+    await fs.mkdir(repoDir, { recursive: true });
+    git(repoDir, ['init', '-b', 'main']);
+    await fs.writeFile(path.join(repoDir, 'README.md'), 'v1\n', 'utf8');
+    git(repoDir, ['add', 'README.md']);
+    git(repoDir, ['commit', '-m', 'init']);
+    const probed = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'probe',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: repoDir,
+      allowedRoots: [repoDir],
+      cwdRelative: '.',
+    });
+    const identity = probed['identity'] as Record<string, unknown>;
+    const marker = {
+      version: 2,
+      tenantId: 'tenant-1',
+      storageId: 'st-1',
+      registrationId: randomUUID(),
+      ...identity,
+    };
+    await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'register-storage',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: repoDir,
+      allowedRoots: [repoDir],
+      identity,
+      marker,
+    });
+    const req = {
+      protocolVersion: 1,
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: repoDir,
+      allowedRoots: [repoDir],
+      identity,
+      marker,
+    };
+    await expect(
+      executeSshBootstrap({
+        ...req,
+        operation: 'worktree-source',
+        cwdRelative: '.',
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_layout_unsupported' });
+  });
 });
