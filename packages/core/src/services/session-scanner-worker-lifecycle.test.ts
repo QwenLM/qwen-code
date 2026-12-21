@@ -302,9 +302,10 @@ describe('acquireSessionScannerWorkerLifecycle', () => {
         maxFiles: 20,
       });
       expect(after?.entries).toHaveLength(1);
-      expect(getSessionScannerWorkerStatsForTesting(nativeBinary!)?.pid).toBe(
-        workerPid,
-      );
+      const statsFinal = getSessionScannerWorkerStatsForTesting(
+        nativeBinary!,
+      ) as SessionScannerWorkerStats | undefined;
+      expect(statsFinal?.pid).toBe(workerPid);
 
       await cleanup();
       expect(isPidAlive(workerPid!)).toBe(false);
