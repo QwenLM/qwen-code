@@ -314,7 +314,7 @@ For an HTTP server, Qwen Code first asks the server which protocol it speaks.
 Qwen Code tries the legacy handshake if the server returns an error page,
 drops the request, or takes more than half the discovery budget to respond
 (2.5 seconds by default, capped at five seconds). If the SDK rejects a mixed
-version list (`-32022`) during the 2026-07-28 probe, a retry requires a 2025
+version list (`-32022`) during the 2026-07-28 probe, a retry requires a legacy
 version both sides support. HTTP 401 and 403 do not trigger fallback.
 SSE (`url`) uses the legacy handshake. If you set both `httpUrl` and `url`,
 Qwen Code uses `httpUrl` and can negotiate.

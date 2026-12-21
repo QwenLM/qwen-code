@@ -77,6 +77,7 @@ function negotiatingClient(): Client {
 describe('connectWithLegacyFallback', () => {
   it.each([
     { supported: ['2027-01-01', '2025-11-25'], retry: true },
+    { supported: ['2027-01-01', '2024-11-05'], retry: true },
     { supported: ['2027-01-01', '2025-01-01'], retry: false },
   ])(
     'handles a -32022 probe listing $supported',

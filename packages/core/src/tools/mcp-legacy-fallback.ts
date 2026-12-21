@@ -51,9 +51,8 @@ function isProbeFailure(error: unknown): boolean {
     // overlap. Never retry a rejection of the legacy initialize itself.
     return (
       error.requested === '2026-07-28' &&
-      SUPPORTED_PROTOCOL_VERSIONS.some(
-        (version) =>
-          version.startsWith('2025-') && error.supported.includes(version),
+      SUPPORTED_PROTOCOL_VERSIONS.some((version) =>
+        error.supported.includes(version),
       )
     );
   }
