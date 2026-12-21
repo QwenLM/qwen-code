@@ -231,6 +231,7 @@ export class WorkspaceActivations {
         }
         this.sessions.set(sessionId, active);
         if (!active) {
+          executor.releaseSessionRegistrations(sessionId);
           this.options?.onRelease?.(sessionId);
         }
         res.json({

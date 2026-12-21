@@ -16,6 +16,11 @@ import {
 } from './SessionSortMenu';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
 import {
+  classifySessionBackgroundState,
+  getSidebarBackgroundTagVariant,
+} from '../../utils/session-background-status';
+import { SessionBackgroundTag } from './SessionBackgroundTag';
+import {
   Fragment,
   forwardRef,
   useCallback,
@@ -7539,8 +7544,33 @@ export function WebShellSidebar({
         statusIconKind,
         showUnread,
         secondaryStatusBadge,
-        dotLabel,
+        dotLabel: statusLabel,
       } = deriveSidebarRowStatus(session, completedUnread, liveStarting, t);
+      const bgStatus = classifySessionBackgroundState(session);
+      const bgTagVariant = getSidebarBackgroundTagVariant({
+        status: bgStatus,
+        useActionSheet,
+        detailed,
+        hasAttention: Boolean(
+          session.isWaitingForPermission || session.isWaitingForUserQuestion,
+        ),
+        liveStarting,
+      });
+      const backgroundIconOnly =
+        mobileOpen && bgTagVariant === 'background-only';
+      const trailingTag = backgroundIconOnly ? null : bgTagVariant;
+      // The trailing icon already names background work; repeating it in the
+      // leading spinner's name would announce the same state twice.
+      const dotLabel = backgroundIconOnly
+        ? t('bgStatus.sidebar.bgOnlyAria')
+        : mobileOpen && trailingTag === 'concurrent' && !retryingBadge
+          ? t('sidebar.running')
+          : statusLabel;
+      // Either the leading icon or the trailing tag already names background work.
+      const rowSecondaryStatusBadge =
+        bgTagVariant && secondaryStatusBadge?.kind === 'background'
+          ? undefined
+          : secondaryStatusBadge;
       const actions = buildSessionActions(session, standalone, options);
       const showRename = actions.some((item) => item.id === 'rename');
       const inlineActions = recent
@@ -7602,14 +7632,16 @@ export function WebShellSidebar({
       // Interactive controls and structural pills right before the meta slot
       // need the slot held at the hover actions' width at rest so hover reveal
       // never slides them under the pointer. In detailed rows PR, goal, and
-      // stack badges move to the second line, leaving only the tree toggle
-      // adjacent to the slot.
-      const reserveActionsWidth = details
-        ? Boolean(tree && tree.childCount > 0)
-        : hasPrBadge ||
-          hasGoalMarker ||
-          Boolean(stackInfo) ||
-          Boolean(tree && tree.childCount > 0);
+      // stack badges move to the second line, leaving only the tree toggle and
+      // background tag adjacent to the slot.
+      const reserveActionsWidth =
+        Boolean(trailingTag) ||
+        (details
+          ? Boolean(tree && tree.childCount > 0)
+          : hasPrBadge ||
+            hasGoalMarker ||
+            Boolean(stackInfo) ||
+            Boolean(tree && tree.childCount > 0));
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({
@@ -7706,6 +7738,12 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
+              {trailingTag && (
+                <SessionBackgroundTag
+                  variant={trailingTag}
+                  iconOnly={Boolean(mobileOpen)}
+                />
+              )}
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}
@@ -7723,7 +7761,7 @@ export function WebShellSidebar({
                 attention={attention}
                 needsUserInput={Boolean(needsUserInput)}
                 retryingBadge={retryingBadge}
-                secondaryStatusBadge={secondaryStatusBadge}
+                secondaryStatusBadge={rowSecondaryStatusBadge}
                 needsContinuation={needsContinuation}
                 continuationLabel={t('sidebar.continuationNeeded')}
                 continuationShortLabel={t('sidebar.continuationNeededShort')}
@@ -7968,6 +8006,7 @@ export function WebShellSidebar({
       sessionActionItems,
       inlineActionItems,
       isTouchActions,
+      mobileOpen,
       useActionSheet,
       isUltraNarrowHost,
       actionSheetTarget?.identity,

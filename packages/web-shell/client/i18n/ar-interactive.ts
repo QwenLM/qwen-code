@@ -3,6 +3,7 @@ import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
 import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_AR } from '../components/remote-access-approval-messages.js';
 
 /**
  * Arabic translations for interactive Web Shell surfaces (composers, panels,
@@ -13,6 +14,7 @@ import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.
  */
 export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   ...OAUTH_SESSION_MESSAGES_AR,
+  ...REMOTE_ACCESS_APPROVAL_MESSAGES_AR,
   'runningCommands.history.succeeded': (v) => `نجح: ${v?.count}`,
   'runningCommands.history.failed': (v) => `فشل: ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `أُلغي: ${v?.count}`,
@@ -2099,6 +2101,23 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'صفحة حية. يؤدي فتح رابط من رسالة سابقة إلى عرض محتواه الحالي، وليس نسخة محفوظة.',
   'webPreview.invalidUrl':
     'استخدم عنوان تطوير HTTP/HTTPS منفصلًا باسم مضيف أو عنوان IPv4، دون بيانات تسجيل دخول. لا يمكن معاينة عناوين Web Shell والخدمة الخلفية.',
+  'webPreview.inspect': 'فحص',
+  'webPreview.inspectHint':
+    'انقر فوق أي عنصر في المعاينة لإرسال محدد CSS وHTML الخاص به إلى المحادثة',
+  'webPreview.inspectLoopbackOnly':
+    'يتوفر الفحص لخوادم التطوير المحلية فقط (localhost / 127.0.0.1)',
+  'webPreview.inspectActive':
+    'وضع الفحص نشط — انقر على عنصر لإرساله إلى المحادثة (Shift+نقر للاختيار المتعدد، Esc للإلغاء).',
+  'webPreview.diagnostics': 'وحدة التحكم',
+  'webPreview.diagnosticsHint':
+    'التقاط أخطاء وحدة التحكم واستثناءات وقت التشغيل من هذه المعاينة',
+  'webPreview.diagnosticsEmpty': 'لم يتم التقاط أي تحذيرات أو أخطاء تشغيل بعد.',
+  'webPreview.sendDiagnostics': 'إرسال إلى المحادثة',
+  'webPreview.clearDiagnostics': 'مسح التشخيصات الملتقطة',
+  'webPreview.bridgeFailed': 'تعذر بدء جسر فحص المعاينة المحلية.',
+  'webPreview.stopCapture': 'إيقاف الالتقاط',
+  'webPreview.stopCaptureHint':
+    'إلغاء جلسة جسر الفحص والعودة إلى المعاينة المباشرة',
   'terminal.title': 'الطرفية',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>
@@ -2753,6 +2772,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrMergeCommitMessageLabel': 'وصف الالتزام (اختياري)',
   'sidebar.sessionPrMergeCommitMessagePlaceholder':
     'رسالة التزام إضافية اختيارية…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    'تم اقتطاع المعاينة عند 4,000 حرف؛ اتركها دون تعديل لاستخدام الرسالة الافتراضية الكاملة من GitHub.',
   'sidebar.sessionPrMergeNow': 'دمج الآن',
   'sidebar.sessionPrMerging': 'جارٍ الدمج…',
   'sidebar.sessionPrMergeSucceeded': 'تم دمج طلب السحب.',
@@ -2896,6 +2917,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'queue.cleared': 'تم مسح قائمة الانتظار.',
   'queue.deleteTip': 'إزالة من قائمة الانتظار',
   'queue.editTip': 'إزالة من قائمة الانتظار وإعادة التعديل',
+  'queue.shellEdit': 'تعديل أمر الصدفة',
+  'queue.shellEditTip': 'إزالة من قائمة الانتظار ووضع الأمر في حقل الإدخال',
+  'queue.shellDelete': 'إزالة أمر الصدفة',
+  'queue.shellDeleteTip': 'إزالة أمر الصدفة هذا من قائمة الانتظار',
+  'shellHistory.quickLabel': 'أوامر الصدفة الأخيرة',
+  'shellHistory.quickHint': 'انقر لوضعه في حقل الإدخال لتعديله',
   'queue.submitting': 'جارٍ الإرسال...',
   'queue.midTurnQueued': 'في قائمة الانتظار...',
   'queue.serverQueued': 'في قائمة الانتظار على الخادم...',

@@ -329,6 +329,7 @@ export class ManagedToolSetCache {
     const projectDir = config.storage.getProjectDir();
     const toolSet: ManagedToolSet = {
       sessionId,
+      sessionRegistrationKeys: [sessionId],
       directory,
       workspaceRoot,
       projectDir,

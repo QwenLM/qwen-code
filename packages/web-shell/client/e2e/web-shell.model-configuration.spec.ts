@@ -654,7 +654,7 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
       value: 'openai:configured-test-model\0https://second.example/v1',
     });
   await roleSetting(page, 'Advisor Model').click();
-  await advisor.getByRole('option', { name: /Use main model/ }).click();
+  await advisor.getByRole('option', { name: /Disabled/ }).click();
   await expect
     .poll(() =>
       daemon.requests
@@ -713,7 +713,10 @@ test('selects Advisor defaults, endpoint-specific image routes, and voice-only A
 
   await roleSetting(page, 'Voice Model').click();
   const voices = page.getByRole('listbox', { name: 'Set Voice Model' });
-  await expect(voices.getByRole('option')).toHaveCount(2);
+  // The voice picker now offers a Disabled default row alongside the two ASR
+  // routes, matching the advisor and image pickers.
+  await expect(voices.getByRole('option')).toHaveCount(3);
+  await expect(voices.getByRole('option', { name: /Disabled/ })).toHaveCount(1);
   await voices
     .getByRole('option', { name: /qwen3-asr-flash-realtime/ })
     .click();

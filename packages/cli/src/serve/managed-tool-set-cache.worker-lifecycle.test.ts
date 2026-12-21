@@ -520,6 +520,28 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
         workerBoot.runtimeInstanceId,
         `${harnessSessionId}/${pin.extensionId}`,
       );
+      // Read-only extension asset reads stay lazy on the base tool set.
+      expect(getSessionProjectDir(mainKey)).toBeUndefined();
+      expect(getSessionProjectDir(assetKey)).toBeDefined();
+
+      // Now touch the session's workspace file so mainKey is cached too.
+      fs.writeFileSync(
+        path.join(root, 'services/api/workspace.txt'),
+        'workspace-marker',
+      );
+      const wsRes = await postJson('/internal/managed-runtime/v2/execute', {
+        protocolVersion: 2,
+        reference: {
+          sessionId: runtimeSessionId,
+          promptId: 'prompt-ws-1',
+          callId: 'call-ws-1',
+          argsDigest: 'e'.repeat(64),
+        },
+        toolName: 'read_file',
+        input: { file_path: 'workspace.txt' },
+      });
+      expect(wsRes.status).toBe(200);
+      expect(JSON.stringify(await wsRes.json())).toContain('workspace-marker');
       expect(getSessionProjectDir(mainKey)).toBeDefined();
       expect(getSessionProjectDir(assetKey)).toBeDefined();
 

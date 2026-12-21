@@ -22,6 +22,11 @@ export interface SettingsBroadcasterDeps {
   invalidateServeFeaturesCache: () => void;
 }
 
+export interface SettingsBroadcastOrigin {
+  bridge: AcpSessionBridge;
+  workspaceCwd: string;
+}
+
 export function createSettingsBroadcaster(deps: SettingsBroadcasterDeps) {
   const {
     primaryBridge,
@@ -34,6 +39,7 @@ export function createSettingsBroadcaster(deps: SettingsBroadcasterDeps) {
     value: unknown,
     scope: string,
     clientId: string | undefined,
+    origin?: SettingsBroadcastOrigin,
   ) => {
     invalidateServeFeaturesCache();
     const event = {
@@ -59,10 +65,18 @@ export function createSettingsBroadcaster(deps: SettingsBroadcasterDeps) {
       }
     };
 
-    publish(primaryBridge, primaryBoundWorkspace, clientId);
+    const targetBridge = origin?.bridge ?? primaryBridge;
+    const targetWorkspace = origin?.workspaceCwd ?? primaryBoundWorkspace;
+    publish(targetBridge, targetWorkspace, clientId);
     if (scope !== 'user') return;
+    const notified = new Set<AcpSessionBridge>([targetBridge]);
+    if (!notified.has(primaryBridge)) {
+      notified.add(primaryBridge);
+      publish(primaryBridge, primaryBoundWorkspace);
+    }
     for (const runtime of workspaceRegistry.listAll()) {
-      if (runtime.primary) continue;
+      if (notified.has(runtime.bridge)) continue;
+      notified.add(runtime.bridge);
       publish(runtime.bridge, runtime.workspaceCwd);
     }
   };
