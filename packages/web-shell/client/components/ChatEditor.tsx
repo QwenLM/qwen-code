@@ -82,6 +82,7 @@ import {
 } from '../customization';
 import {
   useComposerCore,
+  type ComposerInputMeta,
   type ComposerSubmitMetadata,
   type ContinuationDraft,
   type EditorHandle,
@@ -291,7 +292,7 @@ interface ChatEditorProps {
     commitAccepted?: import('../hooks/useComposerCore').ComposerSubmitCommit,
     metadata?: ComposerSubmitMetadata,
   ) => boolean | void;
-  onInputTextChange?: (text: string) => void;
+  onInputTextChange?: (text: string, meta?: ComposerInputMeta) => void;
   onDraftReplaced?: () => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   btwEnabled?: boolean;

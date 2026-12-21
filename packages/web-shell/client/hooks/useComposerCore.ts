@@ -22,6 +22,7 @@ import {
   placeholder,
   tooltips,
   type DecorationSet,
+  type ViewUpdate,
 } from '@codemirror/view';
 import {
   EditorState,
@@ -1007,6 +1008,22 @@ export function resolveComposerSubmission(
   };
 }
 
+export interface ComposerInputMeta {
+  historyEvent?: 'undo' | 'redo';
+  previousText?: string;
+}
+
+function inputHistoryMeta(update: ViewUpdate): ComposerInputMeta | undefined {
+  const tr = update.transactions.find(
+    (t) => t.isUserEvent('undo') || t.isUserEvent('redo'),
+  );
+  if (!tr) return undefined;
+  return {
+    historyEvent: tr.isUserEvent('undo') ? 'undo' : 'redo',
+    previousText: update.startState.doc.toString(),
+  };
+}
+
 export interface UseComposerCoreOptions {
   onSubmit: (
     text: string,
@@ -1024,7 +1041,7 @@ export interface UseComposerCoreOptions {
    * finalizer cancels the submit.
    */
   prepareSubmit?: () => Promise<void>;
-  onInputTextChange?: (text: string) => void;
+  onInputTextChange?: (text: string, meta?: ComposerInputMeta) => void;
   onDraftReplaced?: () => void;
   onCycleMode?: () => void;
   cycleModeOnTab?: boolean;
@@ -1502,7 +1519,7 @@ export interface UseComposerCoreReturn {
   pressEditingKey: (key: 'up' | 'down' | 'right' | 'slash' | 'at') => void;
   resetVerticalColumn: () => void;
   setComposing: (active: boolean) => void;
-  setText: (text: string) => void;
+  setText: (text: string, options?: { isolateHistory?: boolean }) => void;
   submit: (input?: WebShellComposerInput) => void;
   /**
    * Submit a follow-up chip's text through the host, with no attachments.
@@ -5183,7 +5200,7 @@ export function useComposerCore(
             ) {
               scheduleDraftSaveRef.current();
             }
-            onInputTextChangeRef.current?.(text);
+            onInputTextChangeRef.current?.(text, inputHistoryMeta(update));
             updateHasContent(
               text.trim().length > 0 ||
                 composerTagsRef.current.length > 0 ||
@@ -6344,7 +6361,7 @@ export function useComposerCore(
   }, [saveDraftToHistory]);
 
   const setText = useCallback(
-    (text: string) => {
+    (text: string, options?: { isolateHistory?: boolean }) => {
       if (isTouchComposer) {
         // Unlike the CodeMirror path, no focus: on touch devices a
         // programmatic focus would pop the virtual keyboard unexpectedly.
@@ -6376,6 +6393,7 @@ export function useComposerCore(
         effects: clearInlineTagsEffect.of(),
         selection: { anchor: text.length },
         scrollIntoView: true,
+        annotations: options?.isolateHistory ? [isolateHistory.of('full')] : [],
       });
       view.focus();
     },

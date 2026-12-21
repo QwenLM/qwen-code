@@ -27,27 +27,20 @@ export interface PromptLinkSubmitTarget {
   readonly workspaceCwd?: string;
 }
 
+export interface PromptLinkDraftChange {
+  readonly previousText?: string;
+  readonly historyEvent?: 'undo' | 'redo';
+}
+
 export interface PromptLinkAttributionController {
   arm(attribution: PromptLinkDraftAttribution): void;
   clear(): void;
-  reconcileDraftText(text: string): void;
+  reconcileDraftText(text: string, change?: PromptLinkDraftChange): void;
   resolve(
     submittedText: string,
     current: PromptLinkSubmitTarget,
   ): PromptLinkSubmissionMeta | undefined;
   restoreResolved(linkId: string | undefined): void;
-}
-
-function releasesDraftAttribution(
-  attribution: PromptLinkDraftAttribution,
-  trimmed: string,
-): boolean {
-  if (trimmed === '') return true;
-  return (
-    attribution.previousDraft !== undefined &&
-    trimmed === attribution.previousDraft.trim() &&
-    trimmed !== attribution.appliedText.trim()
-  );
 }
 
 export function resolvePromptLinkAttribution(
@@ -67,7 +60,6 @@ export function resolvePromptLinkAttribution(
   ) {
     return undefined;
   }
-  if (releasesDraftAttribution(attribution, trimmed)) return undefined;
   return {
     promptLinkId: attribution.linkId,
     promptLinkEdited: trimmed !== attribution.appliedText.trim(),
@@ -75,54 +67,80 @@ export function resolvePromptLinkAttribution(
 }
 
 export function usePromptLinkAttribution(): PromptLinkAttributionController {
-  const ref = useRef<PromptLinkDraftAttribution | null>(null);
+  const stackRef = useRef<PromptLinkDraftAttribution[]>([]);
+  const redoGroupsRef = useRef<PromptLinkDraftAttribution[][]>([]);
   const lastResolvedRef = useRef<{
-    attribution: PromptLinkDraftAttribution;
+    stack: PromptLinkDraftAttribution[];
     linkId: string;
   } | null>(null);
 
   const arm = useCallback((attribution: PromptLinkDraftAttribution) => {
-    const previous = ref.current;
-    if (
-      previous &&
-      previous.linkId === attribution.linkId &&
-      previous.appliedText === attribution.appliedText &&
-      previous.sourceVersion === attribution.sourceVersion &&
-      previous.sessionId === attribution.sessionId &&
-      previous.cwd === attribution.cwd &&
-      previous.previousDraft !== undefined
-    ) {
-      ref.current = { ...attribution, previousDraft: previous.previousDraft };
-      return;
-    }
-    ref.current = attribution;
+    stackRef.current.push(attribution);
+    redoGroupsRef.current = [];
   }, []);
 
   const clear = useCallback(() => {
-    ref.current = null;
+    stackRef.current = [];
+    redoGroupsRef.current = [];
+    lastResolvedRef.current = null;
   }, []);
 
-  const reconcileDraftText = useCallback((text: string) => {
-    const attribution = ref.current;
-    if (attribution && releasesDraftAttribution(attribution, text.trim())) {
-      ref.current = null;
-    }
-  }, []);
+  const reconcileDraftText = useCallback(
+    (text: string, change?: PromptLinkDraftChange) => {
+      const previousText = change?.previousText;
+      if (change?.historyEvent === 'undo' && previousText !== undefined) {
+        const stack = stackRef.current;
+        for (let i = stack.length - 1; i >= 0; i -= 1) {
+          const entry = stack[i]!;
+          const before = entry.previousDraft ?? '';
+          if (
+            entry.appliedText === previousText &&
+            before === text &&
+            before !== entry.appliedText
+          ) {
+            const popped = stack.splice(i);
+            if (popped.length > 0) redoGroupsRef.current.push(popped);
+            return;
+          }
+        }
+        return;
+      }
+      if (change?.historyEvent === 'redo' && previousText !== undefined) {
+        const groups = redoGroupsRef.current;
+        const group = groups[groups.length - 1];
+        if (!group || group.length === 0) return;
+        const first = group[0]!;
+        const last = group[group.length - 1]!;
+        if (
+          (first.previousDraft ?? '') === previousText &&
+          last.appliedText === text
+        ) {
+          groups.pop();
+          stackRef.current.push(...group);
+        }
+        return;
+      }
+      redoGroupsRef.current = [];
+    },
+    [],
+  );
 
   const resolve = useCallback(
     (submittedText: string, current: PromptLinkSubmitTarget) => {
-      const attribution = ref.current;
+      const stack = stackRef.current;
+      const active = stack[stack.length - 1] ?? null;
       const resolved = resolvePromptLinkAttribution(
-        attribution,
+        active,
         submittedText,
         current,
       );
-      if (attribution) {
+      if (active) {
         lastResolvedRef.current = resolved
-          ? { attribution, linkId: resolved.promptLinkId }
+          ? { stack: [...stack], linkId: resolved.promptLinkId }
           : null;
       }
-      ref.current = null;
+      stackRef.current = [];
+      redoGroupsRef.current = [];
       return resolved;
     },
     [],
@@ -131,10 +149,11 @@ export function usePromptLinkAttribution(): PromptLinkAttributionController {
   const restoreResolved = useCallback((linkId: string | undefined) => {
     if (
       linkId &&
-      ref.current === null &&
+      stackRef.current.length === 0 &&
       lastResolvedRef.current?.linkId === linkId
     ) {
-      ref.current = lastResolvedRef.current.attribution;
+      stackRef.current = [...lastResolvedRef.current.stack];
+      redoGroupsRef.current = [];
       lastResolvedRef.current = null;
     }
   }, []);

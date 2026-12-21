@@ -452,7 +452,7 @@ export function PromptLinkDialog({
                 if (previousDraft.trim()) {
                   handle.saveCurrentDraftToHistory();
                 }
-                handle.setText(resolvedText);
+                handle.setText(resolvedText, { isolateHistory: true });
                 if (link.linkId) {
                   void transport
                     ?.recordEvent(link.linkId, {

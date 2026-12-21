@@ -76,7 +76,7 @@ describe('resolvePromptLinkAttribution', () => {
     ).toBeUndefined();
   });
 
-  it('drops attribution when undo restores the pre-apply draft but keeps local edits', () => {
+  it('keeps local edits including the pre-apply draft text attributable until the fill is undone', () => {
     const withPrevious = {
       ...base,
       previousDraft: 'Original draft before apply',
@@ -90,7 +90,10 @@ describe('resolvePromptLinkAttribution', () => {
           cwd: '/repo/a',
         },
       ),
-    ).toBeUndefined();
+    ).toEqual({
+      promptLinkId: 'trackedLinkId123456',
+      promptLinkEdited: true,
+    });
     expect(
       resolvePromptLinkAttribution(withPrevious, 'Review PR #20955', {
         sourceVersion: 3,

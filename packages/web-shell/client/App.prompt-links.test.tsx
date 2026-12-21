@@ -408,6 +408,7 @@ describe('App tracked prompt-link attribution', () => {
       testState.prompt = 'Original draft before apply';
       testState.latestChatEditorProps?.onInputTextChange?.(
         'Original draft before apply',
+        { previousText: linkedPrompt, historyEvent: 'undo' },
       );
       testState.latestChatEditorProps?.onSubmit('Original draft before apply');
       await Promise.resolve();
@@ -418,39 +419,57 @@ describe('App tracked prompt-link attribution', () => {
     ).toBeUndefined();
   });
 
-  it('releases attribution when the draft is cleared before typing a new prompt', async () => {
+  it('keeps attribution when a transient local deletion reaches the old draft and is then undone', async () => {
     mountAppWithTrackedLink();
     await confirmTrackedPromptDialog();
+    const deleted = 'Audit auth boundary';
 
     await act(async () => {
-      testState.prompt = '';
-      testState.latestChatEditorProps?.onInputTextChange?.('');
-      testState.latestChatEditorProps?.onSubmit('fresh prompt after clear');
-      await Promise.resolve();
-    });
-    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
-    expect(
-      mockSessionActions.sendPrompt.mock.calls[0][1]?.promptLinkId,
-    ).toBeUndefined();
-  });
-
-  it('keeps attribution when undo only reverses an edit inside the linked draft', async () => {
-    mountAppWithTrackedLink();
-    testState.prompt = 'Original draft before apply';
-    await confirmTrackedPromptDialog();
-
-    await act(async () => {
-      const editedLinked = `${linkedPrompt} edited`;
-      testState.prompt = editedLinked;
-      testState.latestChatEditorProps?.onInputTextChange?.(editedLinked);
-      testState.latestChatEditorProps?.onSubmit(editedLinked);
+      testState.prompt = deleted;
+      testState.latestChatEditorProps?.onInputTextChange?.(deleted, {
+        previousText: linkedPrompt,
+      });
+      testState.prompt = linkedPrompt;
+      testState.latestChatEditorProps?.onInputTextChange?.(linkedPrompt, {
+        previousText: deleted,
+        historyEvent: 'undo',
+      });
+      testState.latestChatEditorProps?.onSubmit(linkedPrompt);
       await Promise.resolve();
     });
     expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
     expect(mockSessionActions.sendPrompt.mock.calls[0][1]).toEqual(
       expect.objectContaining({
         promptLinkId: linkId,
-        promptLinkEdited: true,
+        promptLinkEdited: false,
+      }),
+    );
+  });
+
+  it('keeps attribution when undo reverses an edit inside the linked draft', async () => {
+    mountAppWithTrackedLink();
+    testState.prompt = 'Original draft before apply';
+    await confirmTrackedPromptDialog();
+    const editedLinked = `${linkedPrompt} edited`;
+
+    await act(async () => {
+      testState.prompt = editedLinked;
+      testState.latestChatEditorProps?.onInputTextChange?.(editedLinked, {
+        previousText: linkedPrompt,
+      });
+      testState.prompt = linkedPrompt;
+      testState.latestChatEditorProps?.onInputTextChange?.(linkedPrompt, {
+        previousText: editedLinked,
+        historyEvent: 'undo',
+      });
+      testState.latestChatEditorProps?.onSubmit(linkedPrompt);
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(mockSessionActions.sendPrompt.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        promptLinkId: linkId,
+        promptLinkEdited: false,
       }),
     );
   });

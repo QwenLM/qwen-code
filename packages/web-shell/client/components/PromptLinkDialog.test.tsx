@@ -118,7 +118,7 @@ it('waits for readiness and only applies cleaned text after confirmation', () =>
   expect(setText).not.toHaveBeenCalled();
   click('用作草稿');
   expect(saveCurrentDraftToHistory).not.toHaveBeenCalled();
-  expect(setText).toHaveBeenCalledWith('hello');
+  expect(setText).toHaveBeenCalledWith('hello', { isolateHistory: true });
   expect(dismiss).toHaveBeenCalledOnce();
 });
 
@@ -135,7 +135,7 @@ it('warns before replacing an existing draft and saves the old draft to history'
   ).toBe(true);
   click('Use as draft');
   expect(saveCurrentDraftToHistory).toHaveBeenCalledOnce();
-  expect(setText).toHaveBeenCalledWith('hello');
+  expect(setText).toHaveBeenCalledWith('hello', { isolateHistory: true });
   expect(saveCurrentDraftToHistory.mock.invocationCallOrder[0]).toBeLessThan(
     setText.mock.invocationCallOrder[0],
   );
@@ -326,7 +326,9 @@ it('fetches tracked link, sanitizes hidden chars, records opened/applied, and ar
   });
 
   click('用作草稿');
-  expect(setText).toHaveBeenCalledWith('Review PR now');
+  expect(setText).toHaveBeenCalledWith('Review PR now', {
+    isolateHistory: true,
+  });
   expect(recordEvent).toHaveBeenCalledWith('trackedLinkId123456', {
     kind: 'applied',
     workspaceId: 'ws-1',
@@ -490,7 +492,9 @@ it('clears tracked attribution when an inline prompt link is confirmed, but not 
     },
   );
   click('用作草稿');
-  expect(setText).toHaveBeenCalledWith('Inline draft 2');
+  expect(setText).toHaveBeenCalledWith('Inline draft 2', {
+    isolateHistory: true,
+  });
   expect(onClearTrackedAttribution).toHaveBeenCalledTimes(1);
   expect(onAppliedTrackedLink).not.toHaveBeenCalled();
 

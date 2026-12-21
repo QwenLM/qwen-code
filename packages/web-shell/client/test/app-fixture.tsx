@@ -399,7 +399,13 @@ type ChatEditorTestProps = {
     mimeType?: string;
     text?: string;
   }) => void;
-  onInputTextChange?: (text: string) => void;
+  onInputTextChange?: (
+    text: string,
+    meta?: {
+      historyEvent?: 'undo' | 'redo';
+      previousText?: string;
+    },
+  ) => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   onCollapseComposer?: () => void;
   onStartNewSessionSuggestion?: () => void;
