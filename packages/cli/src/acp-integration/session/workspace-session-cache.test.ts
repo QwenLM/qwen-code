@@ -284,5 +284,7 @@ describe('AcpWorkspaceSessionCache', () => {
     cache.markOwnWorkspaceEnvApplied(workspaceA, envStamp2);
     expect(cache.isOwnWorkspaceEnvApplied(workspaceA, envStamp2)).toBe(true);
     expect(cache.isOwnWorkspaceEnvApplied(nestedDir, nestedStamp)).toBe(false);
+    cache.invalidateOwnWorkspaceEnv();
+    expect(cache.isOwnWorkspaceEnvApplied(workspaceA, envStamp2)).toBe(false);
   });
 });

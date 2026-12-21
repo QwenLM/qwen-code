@@ -446,6 +446,8 @@ export async function reconcileSessionSettingsBeforePublish(
                 config.getTargetDir(),
                 ownEnvStamp,
               );
+            } else {
+              workspaceSessionCache.invalidateOwnWorkspaceEnv();
             }
             envChanged =
               envReload.updatedKeys.length > 0 ||
@@ -496,10 +498,11 @@ export async function reconcileSessionSettingsBeforePublish(
     config.setCompactionModel?.(settings.merged.compactionModel);
     await config.setImageModel(settings.merged.imageModel);
     if (!deferWorkspaceActivation) {
-      const ownEnvStamp = isDaemonOwnWorkspace(
+      const isOwnWorkspace = isDaemonOwnWorkspace(
         daemonRoot,
         config.getTargetDir(),
-      )
+      );
+      const ownEnvStamp = isOwnWorkspace
         ? workspaceSessionCache.computeOwnWorkspaceEnvStamp(
             config.getTargetDir(),
             settings,
@@ -516,6 +519,8 @@ export async function reconcileSessionSettingsBeforePublish(
           config.getTargetDir(),
           ownEnvStamp,
         );
+      } else if (isOwnWorkspace) {
+        workspaceSessionCache.invalidateOwnWorkspaceEnv();
       }
       if (
         envReload.updatedKeys.length > 0 ||
