@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { getPlugin } from '../commands/channel/channel-registry.js';
+import { getPlugin } from '@qwen-code/serve/support/commands/channel/channel-registry.js';
 import {
   runChannelDaemonWorker,
   type ChannelDaemonWorkerHandle,

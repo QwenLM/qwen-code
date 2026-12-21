@@ -272,6 +272,38 @@
               }
             }
           }
+        },
+        "inboxAutopilot": {
+          "description": "Opt-in daemon-wide background Layer 0 auto-archive settings for Event Inbox merged pull requests. Honored from operator scopes only.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Automatically archive settled Layer 0 merged-PR sessions (idle, unwatched, no active worktree, no open PR) in the background without calling an LLM. Defaults to false.",
+              "type": "boolean",
+              "default": false
+            },
+            "intervalMs": {
+              "description": "Milliseconds between background Event Inbox Autopilot ticks (15000-3600000, default 60000).",
+              "type": "integer",
+              "default": 60000,
+              "minimum": 15000,
+              "maximum": 3600000
+            },
+            "settleMs": {
+              "description": "Minimum milliseconds after an event occurs before Autopilot may auto-archive the merged session (0-86400000, default 120000).",
+              "type": "integer",
+              "default": 120000,
+              "minimum": 0,
+              "maximum": 86400000
+            },
+            "maxActionsPerTick": {
+              "description": "Maximum Layer 0 archive actions Autopilot may execute in a single background tick (1-50, default 10).",
+              "type": "integer",
+              "default": 10,
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
         }
       }
     },
@@ -5611,6 +5643,11 @@
         },
         "streamingToolDispatch": {
           "description": "Start eligible local read-only tools (read_file, grep_search, glob, list_directory) on the event-bus kernel as soon as OpenAI Responses marks each call complete (response.output_item.done), instead of waiting for the full model stream to end. Stays off when tool lifecycle hooks, Mod tool hooks, managed remote execution, or finite headless tool budgets are active. Can be overridden via QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 or =0. A project `.env` or `settings.env` cannot set it.",
+          "type": "boolean",
+          "default": false
+        },
+        "mcpEvents": {
+          "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI. Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",
           "type": "boolean",
           "default": false
         },
