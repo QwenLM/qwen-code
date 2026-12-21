@@ -749,9 +749,9 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // PR-watch health labels and unified autofix-pr round flow measures 2,174,349
 // injected JS bytes on Node 26.12.1 (component CSS 2,016,787, separate).
 // Re-track with the same 713 / 1,713 margins.
-// Merging main 96308df2d3e6 (through #21058) with this PR's localized
-// PR-watch health labels and unified autofix-pr round flow measures 2,174,220
-// injected JS bytes on Node 26.12.1 (component CSS 2,016,849, separate).
+// Merging main 5c7c700e9e30 (through #21299) measures 2,175,971 injected JS
+// bytes on Node 22.23.4 (component CSS 2,017,159, separate); this PR's shell
+// composer copy is interactive-only and absent from the transcript metafile.
 // Re-track with the same 713 / 1,713 margins.
 // Merging main bc54c81867f8 (through #21359, including #20950 model route
 // health, #20983 workspace-scoped settings models, #19900 daemon startup
