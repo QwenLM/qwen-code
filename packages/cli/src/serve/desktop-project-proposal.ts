@@ -25,7 +25,13 @@ export function previewDesktopProject(input: unknown): {
   if (!input || typeof input !== 'object') {
     throw new Error('Expected a project operation and path.');
   }
-  const { operation, path } = input as Record<string, unknown>;
+  const { operation, path: requested } = input as Record<string, unknown>;
+  // Strip trailing separators so an existing `/home/user/Reading List/`
+  // resolves; a separator-only path becomes empty and `!path` rejects it.
+  const path =
+    typeof requested === 'string'
+      ? requested.replace(/[/\\]+$/u, '')
+      : requested;
   if (
     (operation !== 'create' && operation !== 'add') ||
     typeof path !== 'string' ||
@@ -43,8 +49,7 @@ export function previewDesktopProject(input: unknown): {
     target.startsWith('\\\\') ||
     (process.platform === 'win32' && /^[/\\]/u.test(target)) ||
     parse(target).root === target ||
-    /(^|[/\\])\.{1,2}([/\\]|$)/u.test(path) ||
-    /[/\\]$/u.test(path)
+    /(^|[/\\])\.{1,2}([/\\]|$)/u.test(path)
   ) {
     throw new Error('Use an absolute local folder path or a new project name.');
   }

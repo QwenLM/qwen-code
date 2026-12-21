@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { previewDesktopProject } from './desktop-project-proposal.js';
 
@@ -99,5 +99,43 @@ describe('Desktop project preview', () => {
     proposal.prepare();
     expect(proposal.cleanupCreatedDirectory()).toBe('not_created');
     expect(existsSync(path)).toBe(true);
+  });
+
+  it('registers an existing folder requested with a trailing separator', () => {
+    const path = join(root, 'Reading List');
+    mkdirSync(path);
+    const proposal = previewDesktopProject({
+      operation: 'add',
+      path: `${path}${sep}`,
+    });
+    expect(proposal.request).toEqual({ operation: 'add', path });
+    proposal.prepare();
+    proposal.assertUnchanged();
+  });
+
+  it('creates a folder requested with a trailing separator', () => {
+    const path = join(root, 'New project');
+    const proposal = previewDesktopProject({
+      operation: 'create',
+      path: `${path}${sep}`,
+    });
+    expect(proposal.request).toEqual({ operation: 'create', path });
+    proposal.prepare();
+    expect(readdirSync(path)).toEqual([]);
+  });
+
+  it('still rejects a separator-only or traversal path', () => {
+    expect(() =>
+      previewDesktopProject({ operation: 'add', path: sep }),
+    ).toThrow();
+    expect(() =>
+      previewDesktopProject({ operation: 'create', path: sep }),
+    ).toThrow();
+    expect(() =>
+      previewDesktopProject({
+        operation: 'add',
+        path: `${root}${sep}..${sep}`,
+      }),
+    ).toThrow();
   });
 });
