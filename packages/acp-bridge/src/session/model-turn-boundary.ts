@@ -3,8 +3,8 @@ import type {
   SetSessionModelRequest,
   SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
-import type { EventBus } from './eventBus.js';
-import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from './bridgeTypes.js';
+import type { EventBus } from '../eventBus.js';
+import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '../bridgeTypes.js';
 
 export interface ModelTurnBoundaryOwner {
   sessionId: string;
