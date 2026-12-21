@@ -175,6 +175,15 @@ export interface ManagedSessionParsedTransaction {
   readonly commitDigest: string;
 }
 
+export interface ManagedSessionAppendOptions {
+  /**
+   * The caller's next step is another commit, before anything outside the
+   * Harness depends on this one: a store may send the two together
+   * (design 2026-12-21-hosted-journal-commit-batching).
+   */
+  readonly batchWithNext?: boolean;
+}
+
 /**
  * Physical writer for one Managed Session journal.
  *
@@ -187,7 +196,10 @@ export interface ManagedSessionJournalHandle
   appendTransaction(
     records: readonly unknown[],
     parsed?: ManagedSessionParsedTransaction,
+    options?: ManagedSessionAppendOptions,
   ): Promise<void>;
+  /** Sends commits held for a later one; resolves at once when there are none. */
+  sendHeldCommits?(): Promise<void>;
   /**
    * Reads committed events after `afterSequence` (up to `limit`) directly from
    * the durable store. Present when the store can serve evicted events (such as

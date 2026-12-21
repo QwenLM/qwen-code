@@ -429,6 +429,7 @@ import {
 } from './server/request-helpers.js';
 import {
   DAEMON_DISCOVERY_VERSION,
+  buildDaemonDiscoveryManagedLocal,
   createDaemonDiscoveryTracker,
   currentPidNamespace,
   daemonDiscoveryUrl,
@@ -1752,7 +1753,7 @@ type ChannelWorkerRuntime = {
     opts: CreateChannelWorkerSupervisorOptions,
   ): ChannelWorkerSupervisor;
   channelServicePidfile: ChannelServicePidfile;
-  loadChannelsConfig: (typeof import('../commands/channel/runtime.js'))['loadChannelsConfig'];
+  loadChannelsConfig: (typeof import('@qwen-code/serve/support/commands/channel/runtime.js'))['loadChannelsConfig'];
   createChannelWorkerGroup: (typeof import('./channel-worker-group.js'))['createChannelWorkerGroup'];
   createChannelWorkerManager: (
     opts: CreateChannelWorkerManagerOptions,
@@ -1769,7 +1770,7 @@ async function loadChannelWorkerRuntime(): Promise<ChannelWorkerRuntime> {
   channelWorkerRuntimePromise ??= Promise.all([
     import('./channel-worker-supervisor.js'),
     import('@qwen-code/serve/support/commands/channel/pidfile.js'),
-    import('../commands/channel/runtime.js'),
+    import('@qwen-code/serve/support/commands/channel/runtime.js'),
     import('@qwen-code/serve/support/commands/channel/cli-entry-path.js'),
     import('./channel-worker-group.js'),
     import('./channel-worker-manager.js'),
@@ -11589,18 +11590,15 @@ async function runQwenServeImpl(
         try {
           const discoveryLogPath = daemonLog.getLogPath();
           const managedLocalDiscovery = deps.managedLocalWeb
-            ? {
-                enabled: true as const,
-                ...(deps.managedLocalWeb.dataDirectory
-                  ? { dataDirectory: deps.managedLocalWeb.dataDirectory }
-                  : {}),
-                ...(deps.managedLocalWeb.approvalMode !== undefined
-                  ? { approvalMode: deps.managedLocalWeb.approvalMode }
-                  : {}),
-                ...(deps.managedLocalWeb.managedOnly === true
-                  ? { managedOnly: true }
-                  : {}),
-              }
+            ? buildDaemonDiscoveryManagedLocal({
+                dataDirectory: deps.managedLocalWeb.dataDirectory,
+                approvalMode: deps.managedLocalWeb.approvalMode,
+                managedOnly: deps.managedLocalWeb.managedOnly,
+                databaseEngine: deps.managedLocalWeb.localOps?.databaseEngine,
+                databaseTarget: deps.managedLocalWeb.localOps?.databaseTarget,
+                databasePasswordProtected:
+                  deps.managedLocalWeb.localOps?.databasePasswordProtected,
+              })
             : undefined;
           discoveryTracker.publish({
             v: DAEMON_DISCOVERY_VERSION,

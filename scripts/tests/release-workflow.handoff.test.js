@@ -83,6 +83,46 @@ describe('release publish gate', () => {
       skip: 'true',
       expectedPublish: false,
     },
+    {
+      name: 'failed managed runtime build',
+      managedRuntime: 'failure',
+      expectedPublish: false,
+    },
+    {
+      name: 'skip tests cannot bypass managed runtime build failure',
+      managedRuntime: 'failure',
+      skip: 'true',
+      expectedPublish: false,
+    },
+    {
+      name: 'skipped managed runtime build',
+      managedRuntime: 'skipped',
+      expectedPublish: false,
+    },
+    {
+      name: 'managed runtime present without artifact id',
+      managedRuntimeArtifactId: '',
+      expectedPublish: false,
+    },
+    {
+      name: 'managed runtime present without sha256 output',
+      managedRuntimeSha256: '',
+      expectedPublish: false,
+    },
+    {
+      name: 'managed runtime missing has_runtime output',
+      hasManagedRuntime: '',
+      managedRuntimeArtifactId: '',
+      managedRuntimeSha256: '',
+      expectedPublish: false,
+    },
+    {
+      name: 'legacy ref without managed runtime',
+      hasManagedRuntime: 'false',
+      managedRuntimeArtifactId: '',
+      managedRuntimeSha256: '',
+      expectedPublish: true,
+    },
   ])('$name gates the publisher', (scenario) => {
     const needs = {
       prepare: {
@@ -94,6 +134,23 @@ describe('release publish gate', () => {
       integration_docker: { result: 'success' },
       audio_capture_prebuilds: { result: scenario.audio ?? 'success' },
       macos_native_helpers: { result: scenario.macosHelpers ?? 'success' },
+      build_managed_runtime: {
+        result: scenario.managedRuntime ?? 'success',
+        outputs: {
+          has_runtime:
+            scenario.hasManagedRuntime !== undefined
+              ? scenario.hasManagedRuntime
+              : 'true',
+          artifact_id:
+            scenario.managedRuntimeArtifactId !== undefined
+              ? scenario.managedRuntimeArtifactId
+              : '789',
+          asset_sha256:
+            scenario.managedRuntimeSha256 !== undefined
+              ? scenario.managedRuntimeSha256
+              : 'a'.repeat(64),
+        },
+      },
     };
     const github = {
       repository: 'QwenLM/qwen-code',

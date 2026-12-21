@@ -2260,6 +2260,13 @@ describe('App session callbacks', () => {
   });
 
   it('releases the detached client after a shell command dispatched post-navigation', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
     mockConnection.sessionId = undefined;
     mockConnection.displayName = undefined;
     const create = deferred<{ sessionId: string }>();
@@ -4256,6 +4263,13 @@ describe('App session callbacks', () => {
     );
 
     it('refuses App text while shell commands are draining', async () => {
+      mockWorkspace.capabilities = {
+        ...mockWorkspace.capabilities,
+        features: [
+          ...(mockWorkspace.capabilities?.features ?? []),
+          'session_shell_command',
+        ],
+      } as typeof mockWorkspace.capabilities;
       const running = deferred<void>();
       mockSessionActions.sendShellCommand.mockReturnValueOnce(running.promise);
       const { rerender } = renderApp();

@@ -261,6 +261,49 @@ describe('model-setting-target compactionModel helpers', () => {
     ]);
   });
 
+  it('carries channelKey into scoped picker and advisor catalogs', () => {
+    const channelKey = 'a'.repeat(64);
+    const provider = {
+      authType: 'openai',
+      models: [
+        {
+          modelId: 'studio',
+          baseModelId: 'studio',
+          name: 'Studio',
+          baseUrl: 'https://studio.example/v1',
+          channelKey,
+          configurationKey: 'openai:studio',
+        },
+      ],
+    };
+    const catalogs = buildModelDialogCatalogs({
+      scopedCatalogActive: true,
+      scopedCatalogReady: true,
+      pickerProviders: [provider],
+      connectionModels: [],
+      currentFastModel: undefined,
+      currentCompactionModel: undefined,
+      currentVisionModel: undefined,
+      compactionCanUseMain: true,
+      useMainLabel: 'Use main model',
+      disabledLabel: 'Disabled',
+      roleModelsReady: true,
+      providers: [provider],
+      providersReady: true,
+      modelConfigurations: [
+        { key: 'openai:studio', advisorModel: 'openai:studio' },
+      ],
+      isVisibleModel: () => true,
+    });
+    expect(catalogs.scopedWorkspaceCatalog[0]?.channelKey).toBe(channelKey);
+    expect(catalogs.fastPickerModels[0]?.channelKey).toBe(channelKey);
+    expect(catalogs.visionPickerModels[0]?.channelKey).toBe(channelKey);
+    expect(
+      catalogs.advisorModels.find((model) => model.id === 'openai:studio')
+        ?.channelKey,
+    ).toBe(channelKey);
+  });
+
   it('uses disabledLabel for the empty advisorModel option while keeping useMainLabel for compactionModel', () => {
     const catalogs = buildModelDialogCatalogs({
       scopedCatalogActive: false,

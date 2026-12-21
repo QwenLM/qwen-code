@@ -1378,7 +1378,7 @@ describe('mobile AddMenu', () => {
       props.mobileActions!.onToggleShell = onToggle;
       renderWith(props);
       await openMenu();
-      await tap(shellMode ? 'Exit Shell' : 'Shell mode');
+      await tap(shellMode ? 'Exit shell mode' : 'Run command');
       expect(onToggle).toHaveBeenCalledOnce();
     },
   );

@@ -205,6 +205,7 @@ export interface CatalogProviderModel {
   modelId: string;
   baseModelId?: string;
   name?: string;
+  channelKey?: string;
   baseUrl?: string;
   envKey?: string;
   contextLimit?: number;
@@ -273,6 +274,9 @@ export function buildModelDialogCatalogs(params: {
           id: model.modelId,
           baseModelId: model.baseModelId,
           label: model.name,
+          ...(model.channelKey !== undefined
+            ? { channelKey: model.channelKey }
+            : {}),
           authType: provider.authType,
           baseUrl: model.baseUrl,
           envKey: model.envKey,
@@ -347,6 +351,9 @@ export function buildModelDialogCatalogs(params: {
                       id,
                       baseModelId: model.baseModelId,
                       label: model.name,
+                      ...(model.channelKey !== undefined
+                        ? { channelKey: model.channelKey }
+                        : {}),
                       authType: provider.authType,
                       baseUrl: model.baseUrl,
                       envKey: model.envKey,
