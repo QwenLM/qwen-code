@@ -270,6 +270,7 @@ export const MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS = Object.freeze([
   'aone',
   'msteams',
   'gitlab',
+  'dws',
 ] as const);
 
 /**

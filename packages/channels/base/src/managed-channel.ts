@@ -24,7 +24,8 @@ export type ManagedChannelAdapter =
   | 'qq'
   | 'aone'
   | 'msteams'
-  | 'gitlab';
+  | 'gitlab'
+  | 'dws';
 
 /**
  * What a managed adapter can render beyond plain text segments (H5e of

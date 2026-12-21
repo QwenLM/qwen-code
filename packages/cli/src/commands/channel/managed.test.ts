@@ -50,6 +50,9 @@ const mocks = vi.hoisted(() => ({
       createFetch?: () => Promise<{ fetch: typeof fetch }>;
     }) => ({}),
   ),
+  dwsConnect: vi.fn(async () => undefined),
+  dwsDisconnect: vi.fn(async () => undefined),
+  createManagedDwsDeps: vi.fn(() => ({})),
 }));
 
 vi.mock('./runtime.js', () => ({
@@ -122,6 +125,20 @@ vi.mock('@qwen-code/channel-gitlab', () => ({
     };
   }),
   createManagedGitlabDeps: mocks.createManagedGitlabDeps,
+  gitlabSettings: vi.fn(() => ({})),
+}));
+vi.mock('@qwen-code/channel-dws', () => ({
+  ManagedDwsAdapter: vi.fn().mockImplementation(() => ({
+    connect: mocks.dwsConnect,
+    disconnect: mocks.dwsDisconnect,
+    generation: 1,
+  })),
+  createManagedDwsDeps: mocks.createManagedDwsDeps,
+  dwsSettings: vi.fn(() => ({
+    profile: 'corp-a',
+    executable: 'dws',
+    pollInterval: 2000,
+  })),
 }));
 
 import { managedChannelCommand } from './managed.js';
@@ -320,12 +337,35 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     expect(mocks.qqDisconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('dispatches dws channels with resolved executable and profile through the unified entry', async () => {
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      {
+        name: 'workspace-dws',
+        config: {
+          type: 'dws',
+          profile: 'corp-a',
+          cwd: '/workspace',
+        },
+      },
+    ]);
+    const running = handler(argv('workspace-dws'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+    expect(mocks.createManagedDwsDeps).toHaveBeenCalledWith({
+      executable: 'dws',
+      profile: 'corp-a',
+    });
+    expect(mocks.dwsConnect).toHaveBeenCalledTimes(1);
+    expect(mocks.dwsDisconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects channel types that are not enabled on the managed path', async () => {
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
       { name: 'tg', config: { type: 'telegram', cwd: '/workspace' } },
     ]);
     await expect(handler(argv('tg'))).rejects.toThrow(
-      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, weixin, qq, gitlab/,
+      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, weixin, qq, gitlab, dws/,
     );
   });
 

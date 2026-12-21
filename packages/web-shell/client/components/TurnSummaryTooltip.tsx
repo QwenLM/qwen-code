@@ -38,11 +38,13 @@ export function TurnSummaryTooltip({
   executionDetailText,
   metricsDetailText,
   forceOpen = false,
+  align = 'start',
 }: {
   children: ReactNode;
   executionDetailText: string;
   metricsDetailText: string;
   forceOpen?: boolean;
+  align?: 'start' | 'end';
 }) {
   const [hoverOpen, setHoverOpen] = useState(false);
 
@@ -51,7 +53,7 @@ export function TurnSummaryTooltip({
       <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent
         side="top"
-        align="start"
+        align={align}
         sideOffset={6}
         className={`flex-col items-start gap-1 max-w-[min(420px,calc(100vw-2rem))] px-2.5 py-2 ${tooltipStyles.summaryTooltip}`}
         data-turn-summary-tooltip

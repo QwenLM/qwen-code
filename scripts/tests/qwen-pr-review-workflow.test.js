@@ -318,6 +318,28 @@ describe('qwen pr review runner routing', () => {
     expect(review.run).toContain(
       'chown -R review-agent:review-agent "$QWEN_HOME" "$TMPDIR"',
     );
+    // Linux sudo strips TMPDIR even under --preserve-env; replay the real
+    // re-exec preamble with a TMPDIR-stripping sudo stub to verify it survives.
+    const d = mkdtempSync(join(tmpdir(), 'qwen-review-reexec-'));
+    const w = (n, s) => writeFileSync(join(d, n), s, { mode: 0o755 });
+    try {
+      const sudo = join(d, 'sudo');
+      const scratch = join(d, 'scratch dir');
+      const pre = review.run.slice(0, review.run.indexOf('set -euo pipefail'));
+      w('sudo', '#!/bin/bash\nunset TMPDIR\nexport U=0\nshift 2\nexec "$@"\n');
+      w('id', '#!/bin/bash\necho "${U:-1000}"\n');
+      w('s.sh', `${pre.replace('/usr/bin/sudo', sudo)}\nprintf '%s' "$TMPDIR"`);
+      const env = {
+        PATH: `${d}:${process.env.PATH}`,
+        UNTRUSTED_PR: 'true',
+        TMPDIR: scratch,
+      };
+      expect(
+        execFileSync('/bin/bash', [join(d, 's.sh')], { encoding: 'utf8', env }),
+      ).toBe(scratch);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
     expect(review.run).toContain(
       'runuser -u review-agent -- test -w "$protected_path"',
     );
