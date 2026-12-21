@@ -455,10 +455,6 @@ describe('Managed runtime publication gates', () => {
     expect(publishSteps.indexOf(preflight)).toBeLessThan(
       publishSteps.indexOf(upload),
     );
-    expect(install.env.OSSUTIL_URL).toContain('/1.7.19/');
-    expect(install.env.OSSUTIL_SHA256).toBe(
-      'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343',
-    );
     const auth = step('Authenticate to Aliyun via OIDC');
     expect(workflow.jobs.publish.permissions['id-token']).toBe('write');
     expect(auth.uses).toBe(

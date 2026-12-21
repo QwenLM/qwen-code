@@ -38,7 +38,7 @@ jobs:
   sync:
     name: 'Mirror Qwen Code Desktop to Aliyun OSS'
     if: "${{ github.repository == 'QwenLM/qwen-code' && (github.ref == 'refs/heads/main' || inputs.follows_release) }}"
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 90
     environment:
       name: 'production-release'
@@ -173,24 +173,19 @@ jobs:
           sha256sum -- * > SHA256SUMS.txt
 
       - name: 'Install ossutil'
+        working-directory: '${{ runner.temp }}'
         env:
-          OSSUTIL_URL: "${{ vars.OSSUTIL_URL || 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip' }}"
-          OSSUTIL_SHA256: "${{ vars.OSSUTIL_SHA256 || 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343' }}"
-        run: |
+          GH_TOKEN: '${{ github.token }}'
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
+          OSSUTIL_URL: '${{ vars.OSSUTIL_URL }}'
+          OSSUTIL_SHA256: '${{ vars.OSSUTIL_SHA256 }}'
+        run: |-
           set -euo pipefail
-          tmp_dir="$(mktemp -d)"
-          trap 'rm -rf "$tmp_dir"' EXIT
-          curl -fsSL --connect-timeout 15 --max-time 300 "$OSSUTIL_URL" -o "$tmp_dir/ossutil.zip"
-          echo "$OSSUTIL_SHA256  $tmp_dir/ossutil.zip" | sha256sum -c -
-          unzip -q "$tmp_dir/ossutil.zip" -d "$tmp_dir"
-          ossutil_path="$(find "$tmp_dir" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
-          if [[ -z "$ossutil_path" ]]; then echo '::error::ossutil binary not found'; exit 1; fi
-          chmod +x "$ossutil_path"
-          mkdir -p "$RUNNER_TEMP/ossutil-bin"
-          install -m 0755 "$ossutil_path" "$RUNNER_TEMP/ossutil-bin/ossutil"
-          echo "$RUNNER_TEMP/ossutil-bin" >> "$GITHUB_PATH"
-          rm -rf "$tmp_dir"
-          "$RUNNER_TEMP/ossutil-bin/ossutil" >/dev/null
+          installer=$(mktemp)
+          trap 'rm -f -- "$installer"' EXIT
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/install-ossutil.sh?ref=${WORKFLOW_SHA}" > "$installer"
+          test -s "$installer"
+          env -u GH_TOKEN bash "$installer"
 
       - name: 'Authenticate to Aliyun via OIDC'
         uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0

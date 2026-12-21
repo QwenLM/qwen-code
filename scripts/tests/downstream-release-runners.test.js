@@ -30,9 +30,7 @@ const routes = [
   ['release-chrome-extension', 'publish'],
   ['build-and-publish-image', 'build-and-push-to-ghcr'],
 ];
-// OSS sync/publish jobs execute the pinned linux-amd64 ossutil binary, so they
-// opt in to the reserved x64 release slot rather than the arch-free label.
-const x64Routes = [
+const ossRoutes = [
   ['sync-release-to-oss', 'sync'],
   ['sync-desktop-to-oss', 'sync'],
   ['sync-live-host-to-oss', 'sync'],
@@ -126,11 +124,9 @@ describe('downstream release pool', () => {
     },
   );
 
-  it.each(x64Routes)(
-    '%s / %s opts in to the reserved x64 release slot with job-local ossutil and a hosted fallback',
+  it.each(ossRoutes)(
+    '%s / %s opts in to the release pool with architecture-aware ossutil and a hosted fallback',
     (file, id) => {
-      const text = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
-      expect(text).toContain('linux-amd64.zip');
       const job = workflow(file).jobs[id];
       const route = (enabled, repository = 'QwenLM/qwen-code') =>
         Function(
@@ -146,7 +142,6 @@ describe('downstream release pool', () => {
       expect(route('true')).toEqual([
         'self-hosted',
         'linux',
-        'x64',
         'ecs-qwen-release-host',
       ]);
       expect([route(''), route('false'), route('true', 'fork/repo')]).toEqual([
@@ -155,18 +150,22 @@ describe('downstream release pool', () => {
         ['ubuntu-latest'],
       ]);
       expect(job.steps.findIndex(isInlinePreflight)).toBe(0);
-      const install = job.steps.find(
-        (s) =>
-          typeof s.run === 'string' &&
-          s.run.includes('ossutil') &&
-          s.run.includes('install -m 0755'),
+      const install = job.steps.find((s) => s.name?.startsWith('Install'));
+      expect(install.run).toContain(
+        '/contents/.github/scripts/install-ossutil.sh?ref=${WORKFLOW_SHA}',
       );
-      expect(install, `${file}/${id} ossutil install`).toBeDefined();
-      expect(install.run).toMatch(/\$\{?RUNNER_TEMP\}?\/ossutil-bin\/ossutil/);
-      expect(install.run).toMatch(
-        /\$\{?RUNNER_TEMP\}?\/ossutil-bin['"]?\s*>>\s*['"]?\$\{?GITHUB_PATH\}?/,
+      expect(install.run).toContain('env -u GH_TOKEN bash "$installer"');
+      expect(install.env.WORKFLOW_SHA).toBe('${{ github.workflow_sha }}');
+      expect(install['working-directory']).toBe('${{ runner.temp }}');
+      const auth = job.steps.findIndex((s) =>
+        s.uses?.startsWith('aliyun/configure-aliyun-credentials-action@'),
       );
-      expect(install.run).not.toMatch(/\$\{?HOME\}?\/\.local\/bin/);
+      expect(auth).toBeGreaterThan(job.steps.indexOf(install));
+      for (const key of ['OSSUTIL_URL', 'OSSUTIL_SHA256']) {
+        expect(install.env[key]).toBe(
+          id === 'publish' ? '' : `\${{ vars.${key} }}`,
+        );
+      }
       for (const setup of job.steps.filter((s) =>
         s.uses?.startsWith('actions/setup-node@'),
       )) {
@@ -184,7 +183,7 @@ describe('downstream release pool', () => {
   it('runs the shared inline preflight from the running commit, before checkout', () => {
     for (const [file, id] of [
       ...routes,
-      ...x64Routes,
+      ...ossRoutes,
       ['sync-release-to-oss', 'prepare'],
       ['release-sdk', 'build-sdk'],
       ['audio-capture-prebuilds', 'build'],

@@ -171,7 +171,7 @@ jobs:
   publish:
     needs: ['prepare', 'release']
     if: "${{ needs.prepare.outputs.eligible == 'true' && (github.event_name == 'release' || !inputs.dry_run) }}"
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 90
     environment:
       name: 'production-release'
@@ -236,21 +236,19 @@ jobs:
           path: 'dist/managed-runtime'
 
       - name: 'Install the verified OSS uploader'
+        working-directory: '${{ runner.temp }}'
         env:
-          OSSUTIL_URL: 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip'
-          OSSUTIL_SHA256: 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343'
+          GH_TOKEN: '${{ github.token }}'
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
+          OSSUTIL_URL: ''
+          OSSUTIL_SHA256: ''
         run: |-
           set -euo pipefail
-          work=$(mktemp -d)
-          trap 'rm -rf "${work}"' EXIT
-          curl -fsSL --connect-timeout 15 --max-time 300 "${OSSUTIL_URL}" -o "${work}/ossutil.zip"
-          echo "${OSSUTIL_SHA256}  ${work}/ossutil.zip" | sha256sum -c -
-          unzip -q "${work}/ossutil.zip" -d "${work}"
-          binary=$(find "${work}" -type f -name 'ossutil64' -print -quit)
-          test -n "${binary}"
-          mkdir -p "${RUNNER_TEMP}/ossutil-bin"
-          install -m 0755 "${binary}" "${RUNNER_TEMP}/ossutil-bin/ossutil"
-          echo "${RUNNER_TEMP}/ossutil-bin" >> "${GITHUB_PATH}"
+          installer=$(mktemp)
+          trap 'rm -f -- "$installer"' EXIT
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/install-ossutil.sh?ref=${WORKFLOW_SHA}" > "$installer"
+          test -s "$installer"
+          env -u GH_TOKEN bash "$installer"
 
       - name: 'Authenticate to Aliyun via OIDC'
         uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0

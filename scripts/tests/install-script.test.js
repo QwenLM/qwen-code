@@ -3436,8 +3436,6 @@ describe('standalone release packaging', () => {
     expect(ossWorkflow).toContain('vars.OSSUTIL_URL');
     expect(ossWorkflow).toContain('vars.OSSUTIL_SHA256');
     expect(ossWorkflow).not.toContain('sudo install');
-    expect(ossWorkflow).toContain('${RUNNER_TEMP}/ossutil-bin/ossutil');
-    expect(ossWorkflow).toContain('${GITHUB_PATH}');
     expect(existsSync('scripts/upload-aliyun-oss-assets.js')).toBe(true);
     expect(ossWorkflow).toContain('node scripts/upload-aliyun-oss-assets.js');
     expect(ossWorkflow.match(/upload_asset\(\)/g) || []).toHaveLength(0);
@@ -3521,9 +3519,6 @@ describe('standalone release packaging', () => {
     const uploadScript = readScript('scripts/upload-aliyun-oss-assets.js');
     expect(uploadScript).toContain("'--acl'");
     expect(uploadScript).toContain("'public-read'");
-    expect(ossWorkflow).toContain(
-      'curl -fsSL --connect-timeout 15 --max-time 300 "${OSSUTIL_URL}"',
-    );
     expect(ossWorkflow).toContain(
       'base_url="${ALIYUN_OSS_PUBLIC_BASE_URL}/releases/qwen-code/${RELEASE_TAG}"',
     );
