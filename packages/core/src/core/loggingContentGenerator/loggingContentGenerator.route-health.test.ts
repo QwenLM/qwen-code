@@ -26,6 +26,11 @@ import {
 import { retryContext } from '../../utils/retryContext.js';
 import { COMPRESS_PROMPT_PREFIX } from '../../utils/internalPromptIds.js';
 import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
+import { withModelObservationScope } from '../../telemetry/model-observation.js';
+import {
+  createManagedModelStatistics,
+  recordManagedModelObservation,
+} from '../../managed-runtime/managed-model-statistics.js';
 import {
   collect,
   content,
@@ -329,6 +334,120 @@ describe('LoggingContentGenerator model-route-health emission', () => {
       statusCode: 429,
       failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
     });
+  });
+
+  it('records Managed health under the requested model id across an echoed alias and a pre-response failure', async () => {
+    const statistics = createManagedModelStatistics();
+    const observe = vi.fn(
+      (event: Parameters<typeof recordManagedModelObservation>[1]) =>
+        recordManagedModelObservation(statistics, event),
+    );
+    const err503 = Object.assign(new Error('Service unavailable'), {
+      status: 503,
+    });
+    const makeSuccess = () =>
+      Object.assign(new GenerateContentResponse(), {
+        responseId: 'resp-alias',
+        modelVersion: 'test-model-2026',
+        candidates: [{ content: content('model', { text: 'ok' }) }],
+        usageMetadata: {
+          promptTokenCount: 100,
+          candidatesTokenCount: 20,
+          totalTokenCount: 120,
+        },
+      });
+    const gen = makeGenerator(
+      {
+        generateContent: vi
+          .fn()
+          .mockRejectedValueOnce(err503)
+          .mockResolvedValueOnce(makeSuccess())
+          .mockResolvedValueOnce(makeSuccess()),
+      },
+      { authType: AuthType.USE_OPENAI, model: 'test-model' },
+      'sess-managed-alias',
+    );
+    const call = (promptId: string) =>
+      gen.generateContent(
+        { model: 'test-model', contents: [userText('hi')] },
+        promptId,
+      );
+
+    await withModelObservationScope(
+      {
+        sessionId: 'sess-managed-alias',
+        source: 'main',
+        observe,
+        observationFailed: vi.fn(),
+      },
+      async () => {
+        await expect(call('prompt-fail')).rejects.toThrow(
+          'Service unavailable',
+        );
+        await call('prompt-ok-1');
+        await call('prompt-ok-2');
+      },
+    );
+
+    expect(statistics.models).toHaveLength(1);
+    expect(statistics.models[0]?.name).toBe('test-model');
+    expect(statistics.models[0]?.metrics.requests).toMatchObject({
+      total: 3,
+      success: 2,
+      error: 1,
+    });
+    expect(statistics.recent.map((sample) => sample.modelKey)).toEqual(
+      Array(3).fill(statistics.models[0]?.key),
+    );
+  });
+
+  it('keeps the requested model id for streamed responses echoing an alias', async () => {
+    const statistics = createManagedModelStatistics();
+    const observe = vi.fn(
+      (event: Parameters<typeof recordManagedModelObservation>[1]) =>
+        recordManagedModelObservation(statistics, event),
+    );
+    const gen = makeGenerator(
+      {
+        generateContentStream: vi.fn(async () =>
+          streamOf(
+            Object.assign(new GenerateContentResponse(), {
+              responseId: 'resp-stream-alias',
+              modelVersion: 'test-model-2026',
+              candidates: [{ content: content('model', { text: 'ok' }) }],
+              usageMetadata: {
+                promptTokenCount: 100,
+                candidatesTokenCount: 20,
+                totalTokenCount: 120,
+              },
+            }),
+          ),
+        ),
+      },
+      { authType: AuthType.USE_OPENAI, model: 'test-model' },
+      'sess-managed-stream-alias',
+    );
+
+    await withModelObservationScope(
+      {
+        sessionId: 'sess-managed-stream-alias',
+        source: 'main',
+        observe,
+        observationFailed: vi.fn(),
+      },
+      async () => {
+        await collect(
+          await gen.generateContentStream(
+            { model: 'test-model', contents: [userText('hi')] },
+            'prompt-stream-alias',
+          ),
+        );
+      },
+    );
+
+    expect(statistics.models).toHaveLength(1);
+    expect(statistics.models[0]?.name).toBe('test-model');
+    expect(statistics.models[0]?.metrics.requests.total).toBe(1);
   });
 
   it('forwards promptTokens and clamped cachedTokens while ignoring unreported default cache zeros', async () => {

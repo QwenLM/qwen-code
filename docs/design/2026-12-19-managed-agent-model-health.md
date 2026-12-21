@@ -56,7 +56,7 @@ Queries are encapsulated in a dedicated `persistence` class (`ManagedModelHealth
 
 `ManagedModelHealthAggregator` runs purely in `control-plane`:
 
-- **Model Resolution**: Maps each session's `models[].key -> models[].name`, ignoring entries where `name` is null or blank.
+- **Model Resolution**: Maps each session's `models[].key -> models[].name`, ignoring entries where `name` is null or blank. Session statistics record the stable requested model ID (`ModelInvocationObservation.model`); provider-echoed `modelVersion` aliases do not rename or split routes, so pre-response failures and alias-returning successes aggregate into one complete route.
 - **Sample Filtering & Deduplication**: Aggregates `recent[]` entries where `source == "main"` and `outcome != "cancelled"` (`"success"` vs `"error"` / `"interrupted"`), deduplicating globally by `executionId`. Samples with far-future timestamps (`at > nowMs + 60_000`) are ignored while tolerating bounded cross-replica clock skew.
 - **Windows**:
   - Live window: `windowMs = 900_000` (15 minutes).
@@ -69,7 +69,7 @@ Queries are encapsulated in a dedicated `persistence` class (`ManagedModelHealth
   - `ttftP95Ms` (rounded integer ms): nearest-rank percentile (`ceil(0.95 * n) - 1`).
   - `errorRate` (3 decimals, 0..1): `errors / requests`.
   - `retryRate` (3 decimals, 0..1): `retries / requests` where `backoffRetryOrdinal > 0` counts as a retry.
-  - `cacheReadRate` (3 decimals, 0..1): aggregated `cached / prompt` from `models[].metrics.tokens` across sessions contributing samples in the respective window, only when `usageKnown.prompt > 0 && usageKnown.cached == usageKnown.prompt && prompt > 0` (matching Web Shell's `bucketCacheKnown` rule so unreported cache counts are omitted rather than misreported as `0%`, while measured zero-cache responses still return `0.0`).
+  - `cacheReadRate` (3 decimals, 0..1): aggregated `cached / prompt` from `models[].metrics.tokens` across sessions contributing samples in the respective window, only when `usageKnown.prompt > 0 && usageKnown.cached == usageKnown.prompt && prompt > 0` (matching Web Shell's `bucketCacheKnown` rule so unreported cache counts are omitted rather than misreported as `0%`, while measured zero-cache responses still return `0.0`). When copying usage into `ModelInvocationObservation`, `cachedContentTokenCount` is dropped if `getGenAiUsageProvenance(reportedUsage)?.cachedInputTokensReported === false` (the placeholder zero synthesized by the OpenAI / Anthropic converters for absent cache fields), so `usageKnown.cached` only counts responses that actually reported cache usage while an explicitly reported zero remains measured.
   - `lastError`: display-safe closed-set mapping from `statusCode` / `failureKind` (`authentication_failed`, `payment_required`, `permission_denied`, `not_found`, `rate_limited`, `timeout`, `service_unavailable`, `server_error`, `invalid_request`, `network_error`, `unknown`), never exposing raw error message bodies.
 - **Status Classification** (strict precedence):
   1. `unknown`: `requests === 0` (even when `baseline` is present — historical baselines never synthesize a live green status).

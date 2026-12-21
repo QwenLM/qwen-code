@@ -661,7 +661,7 @@ export class LoggingContentGenerator implements ContentGenerator {
           ),
         );
         responseCompleted = true;
-        observation?.update(result.usageMetadata, result.modelVersion);
+        observation?.update(result.usageMetadata);
         observation?.finish(
           abortedBeforeResponseCompletion ? 'cancelled' : 'success',
         );
@@ -1289,7 +1289,7 @@ export class LoggingContentGenerator implements ContentGenerator {
           generationMs = now - firstVisibleAt;
         }
         resetSpanTimeout?.();
-        observation?.update(lastUsageMetadata, firstModelVersion, {
+        observation?.update(lastUsageMetadata, {
           ttftMs,
           generationMs,
         });
@@ -1300,7 +1300,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       streamCompleted = true;
       lifecycle.finish(abortedBeforeStreamCompletion ? 'cancelled' : 'success');
       refreshLateUsageMetadata();
-      observation?.update(lastUsageMetadata, firstModelVersion, {
+      observation?.update(lastUsageMetadata, {
         ttftMs,
         generationMs,
       });
@@ -1365,7 +1365,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       errorOccurred = true;
       lastError = error;
       refreshLateUsageMetadata();
-      observation?.update(lastUsageMetadata, firstModelVersion, {
+      observation?.update(lastUsageMetadata, {
         ttftMs,
         generationMs,
       });
@@ -1429,7 +1429,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         clearTimeout(spanEndTimeout);
       }
       refreshLateUsageMetadata();
-      observation?.update(lastUsageMetadata, firstModelVersion, {
+      observation?.update(lastUsageMetadata, {
         ttftMs,
         generationMs,
       });

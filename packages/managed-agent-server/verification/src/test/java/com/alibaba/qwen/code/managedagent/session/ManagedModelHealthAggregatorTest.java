@@ -301,6 +301,34 @@ class ManagedModelHealthAggregatorTest {
         assertThat(byModel.get("model-cache-zero").baseline().cacheReadRate()).isEqualTo(0.0);
     }
 
+    @Test
+    void aggregatesSuccessAndPreResponseFailureUnderOneRequestedModelId() {
+        ObjectNode stats = stats(NOW - 10_000L,
+                List.of(modelBucket("m", "test-model", 2, 1, 0, 0,
+                        300, 150, 80, 3_000, 2, 700, 2, 2_000, 80)),
+                List.of(
+                        recent("fail-1", "m", "main", "error", NOW - 30_000L, 100L, null, null, null, 0, 503, "http"),
+                        recent("ok-1", "m", "main", "success", NOW - 20_000L, 2_000L, 300L, 1_700L, 40L, 0, null, null),
+                        recent("ok-2", "m", "main", "success", NOW - 10_000L, 2_000L, 400L, 1_600L, 40L, 0, null, null)));
+
+        ModelHealthSnapshot snapshot = ManagedModelHealthAggregator.aggregate(
+                List.of(projection("s-alias", "ws-1", NOW - 10_000L, stats)),
+                NOW);
+
+        assertThat(snapshot.routes()).hasSize(1);
+        ModelRouteHealth route = snapshot.routes().getFirst();
+        assertThat(route.modelId()).isEqualTo("test-model");
+        assertThat(route.status()).isEqualTo("degraded");
+        assertThat(route.requests()).isEqualTo(3);
+        assertThat(route.errors()).isEqualTo(1);
+        assertThat(route.errorRate()).isEqualTo(0.333);
+        assertThat(route.ttftP50Ms()).isEqualTo(350L);
+        assertThat(route.ttftP95Ms()).isEqualTo(400L);
+        assertThat(route.outputTokensPerSec()).isEqualTo(20.0);
+        assertThat(route.generationTokensPerSec()).isEqualTo(24.2);
+        assertThat(route.cacheReadRate()).isEqualTo(0.5);
+    }
+
     private static SessionStatisticsProjection projection(
             String sessionId, String workspaceId, long settledAt, JsonNode stats) {
         return new SessionStatisticsProjection(sessionId, workspaceId, settledAt, "session.model_statistics.v1", stats);

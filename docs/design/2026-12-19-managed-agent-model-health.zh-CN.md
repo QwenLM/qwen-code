@@ -56,7 +56,7 @@ SQL 查询封装在 `persistence` 模块新增的独立类 `ManagedModelHealthQu
 
 `ManagedModelHealthAggregator` 在 `control-plane` 内纯无状态计算：
 
-- **模型标识映射**：基于各会话 `models[].key -> models[].name` 映射，忽略 `name` 为 `null` 或空白的条目。
+- **模型标识映射**：基于各会话 `models[].key -> models[].name` 映射，忽略 `name` 为 `null` 或空白的条目。会话统计始终使用稳定的请求模型 ID（`ModelInvocationObservation.model`）；供应商回传的 `modelVersion` 别名不会重命名或拆分路由，响应前失败与回传别名的成功调用会聚合为同一条完整路由。
 - **样本过滤与去重**：仅聚合 `recent[]` 中 `source == "main"` 且 `outcome != "cancelled"`（`"success"` 对比 `"error"` / `"interrupted"`）的样本，按 `executionId` 全局去重；容忍有界跨副本时钟偏斜（≤ 60s），忽略远未来时间戳（`at > nowMs + 60_000`）。
 - **时间窗口**：
   - 实时窗口：`windowMs = 900_000`（15 分钟）。
@@ -69,7 +69,7 @@ SQL 查询封装在 `persistence` 模块新增的独立类 `ManagedModelHealthQu
   - `ttftP95Ms`（四舍五入整数 ms）：nearest-rank 分位（`ceil(0.95 * n) - 1`）。
   - `errorRate`（3 位小数，0..1）：`errors / requests`。
   - `retryRate`（3 位小数，0..1）：`retries / requests`（`backoffRetryOrdinal > 0` 计为重试）。
-  - `cacheReadRate`（3 位小数，0..1）：对应窗口内贡献样本的会话在 `models[].metrics.tokens` 上累计的 `cached / prompt`，仅当 `usageKnown.prompt > 0 && usageKnown.cached == usageKnown.prompt && prompt > 0`（与 Web Shell 的 `bucketCacheKnown` 保持一致：未上报缓存计数时省略字段而非误报 `0%`，已上报的真实零缓存仍返回 `0.0`）。
+  - `cacheReadRate`（3 位小数，0..1）：对应窗口内贡献样本的会话在 `models[].metrics.tokens` 上累计的 `cached / prompt`，仅当 `usageKnown.prompt > 0 && usageKnown.cached == usageKnown.prompt && prompt > 0`（与 Web Shell 的 `bucketCacheKnown` 保持一致：未上报缓存计数时省略字段而非误报 `0%`，已上报的真实零缓存仍返回 `0.0`）。复制 usage 到 `ModelInvocationObservation` 时，若 `getGenAiUsageProvenance(reportedUsage)?.cachedInputTokensReported === false`（OpenAI / Anthropic 转换器为缺失缓存字段合成的占位 0），则丢弃 `cachedContentTokenCount`，因此 `usageKnown.cached` 只统计真正上报了缓存用量的响应，而显式上报的 0 仍保留为实测值。
   - `lastError`：按 `statusCode` / `failureKind` 映射到闭集展示安全原因（`authentication_failed`、`payment_required`、`permission_denied`、`not_found`、`rate_limited`、`timeout`、`service_unavailable`、`server_error`、`invalid_request`、`network_error`、`unknown`），绝不泄露原始错误正文。
 - **状态分级**（严格按优先级）：
   1. `unknown`：`requests === 0`（即便存在 `baseline` 也保持顶层 `unknown`，绝不用历史基线伪造实时绿灯）。
