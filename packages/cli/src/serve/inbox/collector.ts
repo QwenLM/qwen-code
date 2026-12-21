@@ -94,6 +94,31 @@ export function startInbox(
   const file = join(base, 'serve', 'inbox', `${scope}.json`);
   const events = restore(file);
   const observedSidecars = new WeakMap<WorkspaceRuntime, Set<string>>();
+  const listeners = new Set<() => void>();
+  const visibility = () =>
+    JSON.stringify(
+      registry
+        .list()
+        .filter((r) => r.trusted)
+        .map((r) => r.workspaceId)
+        .sort(),
+    );
+  let visible = '';
+  let notified = 0;
+  function notify(checkTrust = false) {
+    if (!listeners.size) return;
+    const next = checkTrust ? visibility() : visible;
+    if (notified === events.revision && visible === next) return;
+    visible = next;
+    notified = events.revision;
+    for (const listener of listeners) {
+      try {
+        listener();
+      } catch {
+        warn();
+      }
+    }
+  }
   let saved = 0;
   let stopped = false;
   let saving: Promise<void> | undefined;
@@ -154,6 +179,7 @@ export function startInbox(
       }
     }
     events.pruneCompleted();
+    notify(true);
     void flush();
   }
   async function reconcileDiskSessions() {
@@ -202,6 +228,7 @@ export function startInbox(
             }
             if (!nowLiveActive) {
               removeSession(runtime, sessionId);
+              notify();
             }
           }
         }
@@ -215,7 +242,10 @@ export function startInbox(
   async function sampleHealth() {
     try {
       const issues = await health();
-      if (!stopped) events.issues(issues);
+      if (!stopped) {
+        events.issues(issues);
+        notify();
+      }
     } catch {
       // Keep previous issues until a successful health sample.
     }
@@ -233,6 +263,16 @@ export function startInbox(
   void sampleHealth();
   void reconcileDiskSessions();
   return {
+    subscribe(listener: () => void) {
+      if (!listeners.size) {
+        visible = visibility();
+        notified = events.revision;
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     current: () =>
       events.current(
         new Set(
@@ -272,6 +312,7 @@ export function startInbox(
           !isRegularActiveTranscriptSync(runtime, sessionId)
         ) {
           removeSession(runtime, sessionId);
+          notify();
           return;
         }
       }
@@ -283,9 +324,11 @@ export function startInbox(
       }
       observedSidecars.set(runtime, seen);
       events.prs(runtime.workspaceId, sessionId, prs);
+      notify();
     },
     async stop() {
       stopped = true;
+      listeners.clear();
       clearInterval(timer);
       clearInterval(healthTimer);
       clearInterval(reconcileTimer);

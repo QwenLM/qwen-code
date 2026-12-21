@@ -159,6 +159,53 @@ describe('InboxEvents', () => {
 
 describe('daemon sampling', () => {
   afterEach(() => vi.useRealTimers());
+  it('notifies only on changes, including sidecars, visibility and removals', async () => {
+    vi.useFakeTimers();
+    const root = await mkdtemp(join(tmpdir(), 'notify-'));
+    const list = vi.fn<() => BridgeSessionSummary[]>(() => []);
+    const runtime = {
+      workspaceId: 'a',
+      workspaceCwd: idle.workspaceCwd,
+      trusted: true,
+      bridge: { listWorkspaceSessions: list },
+    };
+    const registry = {
+      primary: runtime,
+      list: () => [runtime],
+      getByWorkspaceId: () => runtime,
+    } as unknown as WorkspaceRegistry;
+    const inbox = startInbox(
+      registry,
+      root,
+      12345,
+      async () => [issue],
+      vi.fn(),
+    );
+    const changed = vi.fn();
+    const unsubscribe = inbox.subscribe(changed);
+    try {
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(changed).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 1000; i++)
+        inbox.observePrs(runtime as unknown as WorkspaceRuntime, 's', [pr]);
+      expect(changed).toHaveBeenCalledTimes(2);
+      runtime.trusted = false;
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(changed).toHaveBeenCalledTimes(3);
+      runtime.trusted = true;
+      await vi.advanceTimersByTimeAsync(3000);
+      list.mockReturnValue([{ ...idle, isArchived: true }]);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(changed).toHaveBeenCalledTimes(5);
+      unsubscribe();
+      list.mockReturnValue([{ ...idle, hasTurnError: true }]);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(changed).toHaveBeenCalledTimes(5);
+    } finally {
+      await inbox.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it('collects without GET, keeps missing rows, rechecks trust, drains and restores private snapshots', async () => {
     vi.useFakeTimers();
     const root = await mkdtemp(join(tmpdir(), 'inbox-'));

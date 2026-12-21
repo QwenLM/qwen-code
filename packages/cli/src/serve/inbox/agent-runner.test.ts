@@ -1,0 +1,397 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { InboxEvent } from './events.js';
+import {
+  startInboxAgentRunner,
+  type InboxAgentWork,
+  type InboxRunnerOptions,
+} from './agent-runner.js';
+
+let root: string;
+let runner: ReturnType<typeof startInboxAgentRunner>;
+beforeEach(() => {
+  vi.useFakeTimers();
+  root = mkdtempSync(join(tmpdir(), 'inbox-s2-'));
+});
+afterEach(() => {
+  runner?.stop();
+  vi.useRealTimers();
+  rmSync(root, { force: true, recursive: true });
+});
+
+function event(version: string, id = 'pr', workspaceId = 'a'): InboxEvent {
+  return {
+    id,
+    version,
+    workspaceId,
+    kind: 'pr_attention',
+    summary: 'signal',
+    occurredAt: Date.now(),
+  };
+}
+function row(
+  key: string,
+  phase: InboxAgentWork['phase'] = 'decide',
+  workspaceId = 'a',
+): InboxAgentWork {
+  return {
+    key,
+    workspaceId,
+    phase,
+    revision: 1,
+    attempts: 0,
+    requiredRefs: [{ id: workspaceId, version: 'existing' }],
+    changedAt: Date.now() - 5000,
+  };
+}
+function fixture() {
+  const settings: ReturnType<InboxRunnerOptions['settings']> = {
+    revision: 1,
+    mode: 'automatic',
+    workspaceIds: ['a', 'b'],
+    limits: {
+      maxConcurrentDecisions: 2,
+      maxConcurrentTasks: 2,
+      maxTasksPerWorkspace: 1,
+      maxModelCallsPerHour: 60,
+      maxNewSessionsPerDay: 10,
+      maxAttemptsPerCase: 2,
+    },
+  };
+  const rows = new Map<string, InboxAgentWork>();
+  let events: InboxEvent[] = ['a', 'b'].map((id) => event('existing', id, id));
+  let notify: (() => void) | undefined;
+  const accepted = new Set<string>();
+  const options = {
+    file: join(root, 'runner.json'),
+    settings: () => settings,
+    trusted: vi.fn((id: string) => id !== 'untrusted'),
+    inbox: {
+      current: () => events,
+      subscribe: (listener: () => void) => {
+        notify = listener;
+        return () => {
+          notify = undefined;
+        };
+      },
+    },
+    work: () => [...rows.values()],
+    accept: vi.fn((batch: readonly InboxEvent[]) => {
+      for (const e of batch) {
+        const ref = JSON.stringify([e.id, e.version]);
+        if (accepted.has(ref)) continue;
+        accepted.add(ref);
+        const key = e.workspaceId!;
+        rows.set(key, {
+          ...row(key, 'decide', key),
+          revision: accepted.size,
+          requiredRefs: [e],
+          changedAt: Date.now(),
+        });
+      }
+      return true;
+    }),
+    decide: vi.fn<InboxRunnerOptions['decide']>(async (work) => {
+      rows.delete(work.key);
+    }),
+    execute: vi.fn<InboxRunnerOptions['execute']>(async (work) => {
+      rows.delete(work.key);
+    }),
+  };
+  function emit(...next: InboxEvent[]) {
+    events = next;
+    notify?.();
+  }
+  function start() {
+    runner = startInboxAgentRunner(options);
+  }
+  return { settings, rows, options, emit, start };
+}
+
+it('baselines only on enable and coalesces related versions without idle calls', async () => {
+  const { settings, options, emit, start } = fixture();
+  settings.mode = 'off';
+  start();
+  emit(event('old'));
+  settings.mode = 'automatic';
+  runner.refresh();
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(options.accept).not.toHaveBeenCalled();
+  const change = event('new');
+  for (let i = 0; i < 1000; i++) emit(change);
+  expect(options.accept).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(4000);
+  emit(change, event('new', 'review'));
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(options.decide).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(options.decide).toHaveBeenCalledTimes(1);
+  expect(options.decide.mock.calls[0][0].revision).toBe(2);
+  runner.stop();
+  start();
+  emit(event('old'));
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(options.accept).toHaveBeenCalledTimes(2);
+  expect(runner.status()).toEqual({
+    mode: 'automatic',
+    queued: 0,
+    running: 0,
+    callsLastHour: 1,
+    createdLastDay: 0,
+  });
+  if (process.platform !== 'win32')
+    expect(statSync(options.file).mode & 0o777).toBe(0o600);
+});
+
+it('replays unacknowledged evidence after replacement and restart', async () => {
+  const { options, start, emit } = fixture();
+  start();
+  options.accept.mockReturnValueOnce(false);
+  const first = event('1');
+  emit(first);
+  expect(runner.status().lastError).toBeTruthy();
+  runner.stop();
+  const second = event('2');
+  emit(second);
+  start();
+  expect(options.accept).toHaveBeenLastCalledWith([first, second]);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(options.decide).toHaveBeenCalledTimes(1);
+});
+
+it('does not acknowledge rejected admission or decide from a partial batch', async () => {
+  const { options, start, emit } = fixture();
+  start();
+  options.accept.mockImplementationOnce(() => {
+    throw new Error('private');
+  });
+  emit(event('1'));
+  expect(runner.status().lastError).not.toContain('private');
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(options.accept).toHaveBeenCalledTimes(2);
+  expect(options.decide).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(options.decide).toHaveBeenCalledTimes(1);
+});
+
+it('serializes a new revision behind an outstanding decision even if abort is ignored', async () => {
+  const { options, start, emit } = fixture();
+  start();
+  let finish!: () => void;
+  options.decide.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  emit(event('1'));
+  await vi.advanceTimersByTimeAsync(5000);
+  emit(event('2'));
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(options.decide.mock.calls[0][2].aborted).toBe(true);
+  expect(options.decide).toHaveBeenCalledTimes(1);
+  expect(runner.status()).toMatchObject({ queued: 1, running: 1 });
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(options.decide.mock.calls.map(([work]) => work.revision)).toEqual([
+    1, 2,
+  ]);
+});
+
+it.each(['pause', 'revoke', 'settings', 'stop'])(
+  'cancels in-flight work on %s',
+  async (reason) => {
+    const { settings, options, start, emit } = fixture();
+    start();
+    options.decide.mockImplementationOnce(
+      (_work, _revision, signal) =>
+        new Promise((resolve) =>
+          signal.addEventListener('abort', () => resolve()),
+        ),
+    );
+    emit(event('1'));
+    await vi.advanceTimersByTimeAsync(5000);
+    if (reason === 'pause') settings.mode = 'off';
+    if (reason === 'revoke') options.trusted.mockReturnValue(false);
+    if (reason === 'settings') settings.revision++;
+    if (reason === 'stop') runner.stop();
+    runner.refresh();
+    expect(options.decide.mock.calls[0][2].aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(options.execute).not.toHaveBeenCalled();
+    expect(options.decide).toHaveBeenCalledTimes(reason === 'settings' ? 2 : 1);
+  },
+);
+
+it('reserves rolling budgets across restarts and wakes at expiry without input', async () => {
+  const { options, rows, settings, start } = fixture();
+  settings.limits.maxModelCallsPerHour =
+    settings.limits.maxNewSessionsPerDay = 1;
+  rows.set('1', row('1'));
+  rows.set('2', row('2', 'create'));
+  start();
+  await vi.advanceTimersByTimeAsync(100);
+  runner.stop();
+  rows.set('3', row('3'));
+  rows.set('4', row('4', 'create'));
+  start();
+  expect(runner.status()).toMatchObject({
+    queued: 2,
+    callsLastHour: 1,
+    createdLastDay: 1,
+  });
+  await vi.advanceTimersByTimeAsync(3600000 - 101);
+  expect(options.decide).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(options.decide).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(23 * 3600000 - 1);
+  expect(options.execute).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(options.execute).toHaveBeenCalledTimes(2);
+});
+
+it('counts recovered tasks and keeps decision slots separate', async () => {
+  const { rows, settings, options, start } = fixture();
+  settings.limits.maxConcurrentDecisions = 1;
+  rows.set('running', row('running', 'running'));
+  rows.set('same', row('same', 'execute'));
+  rows.set('other', row('other', 'execute', 'b'));
+  rows.set('1', row('1'));
+  rows.set('2', row('2'));
+  let finish!: () => void;
+  options.decide.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  start();
+  expect(runner.status()).toMatchObject({ queued: 2, running: 3 });
+  expect(options.execute.mock.calls.map(([work]) => work.key)).toEqual([
+    'other',
+  ]);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(options.decide).toHaveBeenCalledTimes(1);
+  rows.delete('running');
+  runner.refresh();
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(options.decide).toHaveBeenCalledTimes(2);
+  expect(options.execute.mock.calls.map(([work]) => work.key)).toEqual([
+    'other',
+    'same',
+  ]);
+});
+
+it('blocks untrusted, unauthorized, over-attempt and observe execution', () => {
+  const { rows, options, start, settings, emit } = fixture();
+  settings.workspaceIds = ['a', 'untrusted'];
+  settings.mode = 'observe';
+  rows.set('action', row('action', 'execute'));
+  start();
+  emit(
+    event('existing', 'a'),
+    event('bad', '1', 'untrusted'),
+    event('bad', '2', 'b'),
+  );
+  expect(options.accept).not.toHaveBeenCalled();
+  expect(options.execute).not.toHaveBeenCalled();
+  settings.mode = 'automatic';
+  rows.get('action')!.attempts = 2;
+  runner.refresh();
+  expect(options.execute).not.toHaveBeenCalled();
+});
+
+it('keeps both versions through a failed journal write before admission', () => {
+  const { options, start, emit } = fixture();
+  start();
+  rmSync(root, { recursive: true });
+  writeFileSync(root, 'blocked');
+  const first = event('1');
+  emit(first);
+  expect(options.accept).not.toHaveBeenCalled();
+  rmSync(root);
+  const second = event('2');
+  emit(second);
+  expect(options.accept).toHaveBeenCalledWith([first, second]);
+});
+
+it('blocks work when a reservation cannot be saved', () => {
+  const { options, start, rows } = fixture();
+  start();
+  rmSync(root, { recursive: true });
+  writeFileSync(root, 'blocked');
+  rows.set('1', row('1'));
+  runner.refresh();
+  expect(runner.status()).toMatchObject({
+    callsLastHour: 0,
+    lastError: expect.any(String),
+  });
+  expect(options.decide).not.toHaveBeenCalled();
+});
+
+it('aborts execution before admission but leaves recovered turns alone', async () => {
+  const { options, start, rows, settings } = fixture();
+  rows.set('1', row('1', 'execute'));
+  rows.set('2', row('2', 'running', 'b'));
+  options.execute.mockImplementationOnce(
+    (_work, _revision, signal) =>
+      new Promise((resolve) =>
+        signal.addEventListener('abort', () => resolve()),
+      ),
+  );
+  start();
+  settings.workspaceIds = ['b'];
+  runner.refresh();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(options.execute).toHaveBeenCalledTimes(1);
+  expect(options.execute.mock.calls[0][2].aborted).toBe(true);
+  expect(runner.status().running).toBe(1);
+});
+
+it('reports evidence lost inside the window without deciding', async () => {
+  const { options, start, emit } = fixture();
+  start();
+  emit(event('1'));
+  emit();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(options.decide).not.toHaveBeenCalled();
+  expect(runner.status()).toMatchObject({
+    queued: 1,
+    lastError: 'Inbox evidence no longer visible',
+  });
+});
+
+it('waits for explicit retry revision after a failed hook', async () => {
+  const { options, start, rows } = fixture();
+  options.decide.mockRejectedValueOnce(new Error('failed'));
+  rows.set('1', row('1'));
+  start();
+  await vi.advanceTimersByTimeAsync(0);
+  runner.refresh();
+  expect(options.decide).toHaveBeenCalledTimes(1);
+  expect(runner.status()).toMatchObject({
+    queued: 0,
+    lastError: 'Inbox work failed',
+  });
+  rows.get('1')!.revision++;
+  runner.refresh();
+  expect(options.decide).toHaveBeenCalledTimes(2);
+});
+
+it('fails closed on corrupt budget data', () => {
+  const { options, start, rows } = fixture();
+  rows.set('1', row('1'));
+  writeFileSync(options.file, '{}', { mode: 0o600 });
+  start();
+  expect(runner.status().lastError).toBeTruthy();
+  expect(options.decide).not.toHaveBeenCalled();
+});
