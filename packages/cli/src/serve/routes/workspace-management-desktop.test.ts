@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
@@ -108,5 +108,38 @@ describe('Desktop project registration', () => {
     expect('error' in result && result.error).toContain(path);
     expect('error' in result && result.error).toContain('use add');
     expect(await readdir(path)).toEqual(['user.txt']);
+  });
+
+  it('keeps the created folder and reports it when the persisted registration cannot be rolled back', async () => {
+    const primary = join(root, 'primary');
+    const path = join(root, 'Unresolved Project');
+    await mkdir(primary);
+    const store = new WorkspaceRegistrationStore(primary, join(root, 'qwen'));
+    const registry = createMockRegistry([
+      makeRuntime(primary, { primary: true }),
+    ]);
+    const { handle } = createApp({
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: store,
+      validateWorkspaceRuntimeForPublication: async () => {
+        throw new Error('publication failed');
+      },
+    });
+    vi.spyOn(store, 'removeById').mockRejectedValue(
+      new Error('registration store offline'),
+    );
+    const proposal = handle.previewDesktopProject({
+      operation: 'create',
+      path,
+    });
+
+    const result = await proposal.commit(() => undefined);
+    // Deleting the folder here would leave a registration pointing at nothing.
+    expect(await readdir(path)).toEqual([]);
+    expect((await store.read()).workspaces).toEqual([path]);
+    expect('error' in result && result.error).toContain(
+      'could not be rolled back',
+    );
+    expect('error' in result && result.error).toContain(path);
   });
 });

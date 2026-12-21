@@ -1141,6 +1141,44 @@ describe('MultiClientPermissionMediator — consensus', () => {
     expect(resolution).toEqual({ kind: 'cancelled', reason: 'timeout' });
   });
 
+  it('does not let an authenticated Desktop originator vote bypass the quorum', async () => {
+    const originatorDigest = createHash('sha256')
+      .update('originator-secret-proof-0123456789abcdef')
+      .digest();
+    const { mediator, events } = makeMediator('consensus');
+    const promise = mediator.request(
+      {
+        ...makeRecord(),
+        desktopProject: true,
+        desktopProjectOriginatorDigest: originatorDigest,
+      },
+      5_000,
+    );
+
+    expect(
+      mediator.vote({
+        ...makeVote(),
+        localDesktopRequest: true,
+        clientProofDigest: originatorDigest,
+      }),
+    ).toEqual({ kind: 'recorded', votesNeeded: 1 });
+    expect(events.map((e) => e.event.type)).toEqual([
+      'permission_partial_vote',
+    ]);
+
+    // Only the originator may vote on a Desktop project request, so the
+    // configured quorum stays out of reach and the request fails closed.
+    vi.advanceTimersByTime(5_000);
+    await expect(promise).resolves.toEqual({
+      kind: 'cancelled',
+      reason: 'timeout',
+    });
+    expect(events.map((e) => e.event.type)).toEqual([
+      'permission_partial_vote',
+      'permission_resolved',
+    ]);
+  });
+
   it('honors consensusQuorum override capped at M', async () => {
     const { audit } = makeRecordingAudit();
     const { emit } = makeRecordingEmit();

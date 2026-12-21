@@ -430,7 +430,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     }
     return new Promise<PermissionResolution>((resolve) => {
       // === BEGIN SYNCHRONOUS REGISTER (no awaits permitted) ===
-      const policy = record.desktopProject ? 'designated' : this.policy;
+      const policy = this.policy;
       const votersAtIssue = this.deps.votersForSession(record.sessionId);
       const pending: MediatorPending = {
         requestId: record.requestId,
@@ -598,6 +598,8 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       return { kind: 'unknown_request' };
     }
 
+    // Desktop project originator authentication is additive to the configured
+    // policy: it narrows who may vote, never how many votes resolve it.
     if (pending.desktopProject) {
       if (!vote.localDesktopRequest) {
         return this.rejectForbidden(

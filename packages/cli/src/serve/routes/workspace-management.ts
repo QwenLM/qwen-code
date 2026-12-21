@@ -1511,6 +1511,7 @@ export function registerWorkspaceManagementRoutes(
     res: WorkspaceResponse,
     desktop?: ReturnType<typeof previewDesktopProject> & {
       assertActive(): void;
+      registrationUnresolved?: boolean;
     },
   ): Promise<void> {
     const requestedCwd = body['cwd'];
@@ -2045,6 +2046,9 @@ export function registerWorkspaceManagementRoutes(
               workspaceRegistrationId(canonical),
             );
           } catch (rollbackErr) {
+            // The persisted registration may still exist, so the caller must
+            // not delete the folder it points at.
+            if (desktop) desktop.registrationUnresolved = true;
             writeStderrLine(
               `qwen serve: failed to roll back workspace persistence after runtime registration failure: ${
                 rollbackErr instanceof Error
@@ -2946,6 +2950,11 @@ export function registerWorkspaceManagementRoutes(
           let result: DesktopProjectResult = {
             error: 'Failed to register workspace.',
           };
+          const desktop = {
+            ...proposal,
+            assertActive,
+            registrationUnresolved: false,
+          };
           try {
             await registerLocalWorkspace(
               { cwd, persist: true },
@@ -2958,7 +2967,7 @@ export function registerWorkspaceManagementRoutes(
                   },
                 }),
               },
-              { ...proposal, assertActive },
+              desktop,
             );
           } catch (error) {
             result = {
@@ -2969,7 +2978,11 @@ export function registerWorkspaceManagementRoutes(
             };
           }
           if ('error' in result) {
-            if (proposal.cleanupCreatedDirectory() === 'remains') {
+            if (desktop.registrationUnresolved) {
+              result = {
+                error: `${result.error} The project registration could not be rolled back, so the folder at ${cwd} was left in place.`,
+              };
+            } else if (proposal.cleanupCreatedDirectory() === 'remains') {
               result = {
                 error: `${result.error} The folder was created at ${cwd} and remains on disk; use add to register it.`,
               };
