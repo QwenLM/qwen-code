@@ -7967,6 +7967,15 @@ async function runQwenServeImpl(
           freshSessionAdmission: totalSessionAdmission.admit,
           sessionLifecycle: (event) => {
             if (event.type === 'registered' && generationGuard.closed) return;
+            if (
+              event.type === 'removed' &&
+              provenance === 'live-conversation' &&
+              wsBridgeRef
+            ) {
+              (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
+                'standaloneSessionService'
+              ]?.releaseDirectoryPin(event.sessionId, wsBridgeRef);
+            }
             sessionOwnerIndex.handleBridgeSessionLifecycle(event);
           },
           ...(opts.maxPendingPromptsPerSession !== undefined
