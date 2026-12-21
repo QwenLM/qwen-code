@@ -9,16 +9,24 @@ import {
   createManagedFeishuDeps,
   feishuSettings,
 } from '@qwen-code/channel-feishu';
+import {
+  ManagedQqAdapter,
+  createManagedQqDeps,
+  qqSettings,
+} from '@qwen-code/channel-qqbot';
 import { loadSettings } from '../../config/settings.js';
+import { getPlugin } from './channel-registry.js';
 import {
   createManagedChannelDispatcherCommand,
   type ManagedChannelCommandSpec,
+  type ManagedChannelExtensionAdapterSpec,
 } from './managed-channel-command.js';
 import { managedDingtalkSpec } from './managed-dingtalk.js';
 import { managedEmailSpec } from './managed-email.js';
 import { managedGithubSpec } from './managed-github.js';
 import { managedWecomSpec } from './managed-wecom.js';
 import { resolveProxyUrl } from './proxy.js';
+import type { ParsedChannel } from './runtime.js';
 
 const managedFeishuSpec: ManagedChannelCommandSpec = {
   command: 'managed-feishu <name>',
@@ -47,6 +55,26 @@ const managedFeishuSpec: ManagedChannelCommandSpec = {
   },
 };
 
+const managedQqSpec: ManagedChannelCommandSpec = {
+  command: 'managed-qq <name>',
+  adapterType: 'qq',
+  label: 'QQ',
+  nameDescribe: 'The configured QQ channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane) => {
+    const resolved = qqSettings(channel.config, channel.name);
+    return new ManagedQqAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      settings: resolved,
+      controlPlane,
+      deps: createManagedQqDeps({ settings: resolved }),
+    });
+  },
+};
+
 // Adding a platform to the managed path is one entry here: the dispatcher resolves
 // the configured channel type against these specs, so no new per-platform command
 // file is needed.
@@ -56,7 +84,37 @@ const specs: readonly ManagedChannelCommandSpec[] = [
   managedGithubSpec,
   managedWecomSpec,
   managedFeishuSpec,
+  managedQqSpec,
 ];
 
-export const managedChannelCommand =
-  createManagedChannelDispatcherCommand(specs);
+async function resolveExtensionAdapter(
+  channel: ParsedChannel,
+): Promise<ManagedChannelExtensionAdapterSpec | undefined> {
+  const channelType = channel.config['type'];
+  if (typeof channelType !== 'string') return undefined;
+  const plugin = await getPlugin(channelType);
+  if (typeof plugin?.createManagedAdapter !== 'function') return undefined;
+  return {
+    label: plugin.displayName,
+    createAdapter: (parsed, controlPlane, cwd) => {
+      const settings = loadSettings(cwd);
+      const proxy = resolveProxyUrl(
+        undefined,
+        settings.merged.proxy as string | undefined,
+      );
+      return plugin.createManagedAdapter!({
+        name: parsed.name,
+        cwd: parsed.config.cwd,
+        config: parsed.config,
+        rawConfig: parsed.rawConfig,
+        controlPlane,
+        proxy,
+      });
+    },
+  };
+}
+
+export const managedChannelCommand = createManagedChannelDispatcherCommand(
+  specs,
+  { resolveExtensionAdapter },
+);
