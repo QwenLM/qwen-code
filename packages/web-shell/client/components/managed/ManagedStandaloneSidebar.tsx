@@ -41,7 +41,10 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
-import type { ManagedAgentSessionSummary } from './managed-agent-provider';
+import type {
+  ManagedAgentSessionSummary,
+  ManagedSessionSearchMatch,
+} from './managed-agent-provider';
 import {
   computeManagedStandaloneSearchItems,
   ManagedStandaloneSearchResults,
@@ -69,6 +72,9 @@ export function ManagedStandaloneSidebar({
   searchSessions,
   unfilteredSessions,
   settledSearchQuery,
+  searchMatches,
+  searchTruncated = false,
+  contentSearch = false,
   workspaceLabelMap,
   archiveState,
   onArchiveStateChange,
@@ -89,6 +95,9 @@ export function ManagedStandaloneSidebar({
   searchSessions?: readonly ManagedAgentSessionSummary[];
   unfilteredSessions?: readonly ManagedAgentSessionSummary[];
   settledSearchQuery?: string;
+  searchMatches?: ReadonlyMap<string, ManagedSessionSearchMatch>;
+  searchTruncated?: boolean;
+  contentSearch?: boolean;
   workspaceLabelMap?: ReadonlyMap<string, string>;
   archiveState?: 'unarchived' | 'archived';
   onArchiveStateChange?: (state: 'unarchived' | 'archived') => void;
@@ -143,6 +152,7 @@ export function ManagedStandaloneSidebar({
             settledQuery: settledSearchQuery,
             workspaceLabelMap,
             archiveState,
+            searchMatches,
           })
         : [],
     [
@@ -153,6 +163,7 @@ export function ManagedStandaloneSidebar({
       settledSearchQuery,
       workspaceLabelMap,
       archiveState,
+      searchMatches,
     ],
   );
   useEffect(() => {
@@ -298,8 +309,16 @@ export function ManagedStandaloneSidebar({
                 <Button
                   size="icon"
                   variant="ghost"
-                  aria-label={t('managed.titleSearch')}
-                  title={t('managed.titleSearch')}
+                  aria-label={
+                    contentSearch
+                      ? t('sidebar.search')
+                      : t('managed.titleSearch')
+                  }
+                  title={
+                    contentSearch
+                      ? t('sidebar.search')
+                      : t('managed.titleSearch')
+                  }
                   ref={search}
                   onClick={() => onSearch('')}
                 >
@@ -351,6 +370,7 @@ export function ManagedStandaloneSidebar({
                   keyboardMode={keyboardMode}
                   loading={effectiveSearchLoading}
                   error={searchError}
+                  truncated={searchTruncated}
                   archiveState={archiveState}
                   onArchiveStateChange={onArchiveStateChange}
                   onActiveIndexChange={setSelectedIndex}
