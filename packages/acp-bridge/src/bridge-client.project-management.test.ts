@@ -96,7 +96,8 @@ describe('BridgeClient project operations', () => {
   });
 
   it('rejects cancellation, a stale target, and attempts to force removal', async () => {
-    const { call, approve, request, execute, targetIsCurrent } = setup();
+    const { call, approve, request, execute, publish, targetIsCurrent } =
+      setup();
     request.mockResolvedValueOnce({ kind: 'option', optionId: 'cancel' });
     await approve();
     expect(publish).toHaveBeenCalledWith(
