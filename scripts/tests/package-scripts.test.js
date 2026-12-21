@@ -1047,11 +1047,11 @@ describe('package scripts', () => {
     );
     const job = workflow.jobs.install;
 
-    expect(job.strategy.matrix.os).toEqual([
-      'ubuntu-latest',
-      'macos-latest',
-      'windows-latest',
-    ]);
+    expect(job.strategy.matrix.os).toBe(
+      '${{ fromJSON((github.event_name == \'schedule\' || github.event_name == \'workflow_dispatch\') && \'["ubuntu-latest","macos-latest","windows-latest"]\' || \'["ubuntu-latest"]\') }}',
+    );
+    expect(workflow.on.schedule).toEqual([{ cron: '29 16 * * *' }]);
+    expect(workflow.on).toHaveProperty('workflow_dispatch');
     expect(job.strategy['fail-fast']).toBe(false);
     expect(
       job.steps.find(
@@ -1093,7 +1093,7 @@ describe('package scripts', () => {
     // while queued (GitHub keeps only one pending run per concurrency group
     // regardless of cancel-in-progress).
     expect(workflow.concurrency.group).toBe(
-      "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
+      "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
     );
     expect(workflow.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",

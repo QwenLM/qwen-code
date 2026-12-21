@@ -50,6 +50,8 @@ on:
       - 'scripts/prepare.js'
       - 'scripts/pnpm-package.js'
       - 'scripts/setup-worktree.js'
+  schedule:
+    - cron: '29 16 * * *' # 00:29 Asia/Shanghai
   workflow_dispatch:
 
 concurrency:
@@ -57,7 +59,7 @@ concurrency:
   # silently erase the only post-merge witness of a regression. Key pushes by
   # commit SHA because GitHub keeps only one pending run per group and cancels
   # an older queued run regardless of cancel-in-progress.
-  group: "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}"
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 permissions:
@@ -75,10 +77,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - 'ubuntu-latest'
-          - 'macos-latest'
-          - 'windows-latest'
+        os: >-
+          ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - name: 'Isolate runner HOME (self-hosted)'
         if: "${{ runner.environment == 'self-hosted' }}"
