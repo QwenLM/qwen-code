@@ -2363,10 +2363,19 @@ function extractOperationsFromTokens(
     return [];
   }
 
-  return extractShellArgumentOperations(
-    cmdName,
-    rawTokens.slice(idx + 1),
-    cwd,
+  return extractShellArgumentOperations(cmdName, rawTokens.slice(idx + 1), cwd);
+}
+
+/**
+ * Preserve backslash separators inside Windows drive-qualified `.exe` paths
+ * (both unquoted and double-quoted, at command start or after wrappers/env
+ * assignments) before POSIX escape decoding strips them during tokenization.
+ */
+function preserveWindowsExecutablePaths(simpleCommand: string): string {
+  return simpleCommand.replace(
+    /(^|\s)("(?:[a-z]:\\[^"<>|&;]+\.exe)"|[a-z]:\\[^\s"'<>|&;]+\.exe)(?=\s|[<>]|$)/gi,
+    (_match, lead: string, token: string) =>
+      `${lead}${token.replaceAll('\\', '/')}`,
   );
 }
 
@@ -2385,19 +2394,6 @@ function extractOperationsFromTokens(
  * @param simpleCommand - A single shell command without compound operators.
  * @param cwd           - Working directory for resolving relative paths.
  */
-/**
- * Preserve backslash separators inside Windows drive-qualified `.exe` paths
- * (both unquoted and double-quoted, at command start or after wrappers/env
- * assignments) before POSIX escape decoding strips them during tokenization.
- */
-function preserveWindowsExecutablePaths(simpleCommand: string): string {
-  return simpleCommand.replace(
-    /(^|\s)("(?:[a-z]:\\[^"<>|&;]+\.exe)"|[a-z]:\\[^\s"'<>|&;]+\.exe)(?=\s|[<>]|$)/gi,
-    (_match, lead: string, token: string) =>
-      `${lead}${token.replaceAll('\\', '/')}`,
-  );
-}
-
 export function extractShellOperations(
   simpleCommand: string,
   cwd: string,
