@@ -398,13 +398,13 @@ describe('qwen pr review runner routing', () => {
     expect(review.run).not.toContain('docker inspect');
     expect(review.run).toContain('-u SECURITY_GITHUB_TOKEN -u GITHUB_TOKEN');
     expect(review.run).toContain('if [ "$FORK_LIFECYCLE_REVIEW" = \'true\' ]');
-    // The loopback proxy keeps the literal loopback NO_PROXY. The ambient one
-    // already carries the model host (configure_qwen_network appends it), so
-    // inheriting it would send the proxy's upstream fetch direct and skip the
-    // runner's egress proxy on hosts that need one.
-    expect(review.run).toContain(
-      'NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \\',
-    );
+    for (const line of [
+      'RUNNER_NO_PROXY="${NO_PROXY:-${no_proxy:-}}"',
+      'proxy_no_proxy="${RUNNER_NO_PROXY:+${RUNNER_NO_PROXY},}127.0.0.1,localhost"',
+      'NO_PROXY="$proxy_no_proxy" no_proxy="$proxy_no_proxy" \\',
+    ]) {
+      expect(review.run).toContain(line);
+    }
     expect(agentLaunch).toContain(
       'QWEN_REVIEW_SALVAGE_POST=${QWEN_REVIEW_SALVAGE_POST:-}',
     );
