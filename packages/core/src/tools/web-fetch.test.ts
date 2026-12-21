@@ -1182,12 +1182,17 @@ describe('WebFetchTool', () => {
         'No text could be extracted from this binary content',
       );
       expect(result.llmContent).not.toContain('reads PDFs natively');
+      // The hint carries the read path's own refusal wording (fileUtils).
       expect(result.llmContent).toContain(
-        'Use a PDF utility through the sandboxed',
+        'PDF processing is unavailable in this sandbox mode. Use a PDF utility through the sandboxed Shell tool.',
       );
-      expect(result.llmContent).toContain(
-        'cannot process PDFs in this sandbox mode',
-      );
+      // The sandbox note must still read as a persisted-output stub, or
+      // microcompaction would orphan the saved PDF path.
+      expect(isPersistedOutputStub(result.llmContent as string)).toBe(true);
+      // The model-facing declaration must not promise native PDF reads either.
+      const declaration = new WebFetchTool(sandboxedConfig).description;
+      expect(declaration).toContain('read_file refuses PDFs in this mode');
+      expect(declaration).not.toContain('reads PDFs and images natively');
     });
 
     it('should sniff mislabeled PDFs (application/octet-stream) via magic bytes', async () => {

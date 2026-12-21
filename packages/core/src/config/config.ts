@@ -14120,17 +14120,15 @@ export class Config {
       });
     };
 
-    const registerHostSessionTools = async (): Promise<void> => {
-      if (this.isTodoWriteEnabled()) {
-        await registerLazy(ToolNames.TODO_WRITE, async () => {
-          const { TodoWriteTool } = await import('../tools/todoWrite.js');
-          return new TodoWriteTool(this);
+    // Shared by the ordinary and sandboxed registration paths so the two
+    // cannot drift: web_fetch outside bare mode, web_search through its gate.
+    const registerHostWebTools = async (): Promise<void> => {
+      if (!this.getBareMode()) {
+        await registerLazy(ToolNames.WEB_FETCH, async () => {
+          const { WebFetchTool } = await import('../tools/web-fetch.js');
+          return new WebFetchTool(this);
         });
       }
-      await registerLazy(ToolNames.WEB_FETCH, async () => {
-        const { WebFetchTool } = await import('../tools/web-fetch.js');
-        return new WebFetchTool(this);
-      });
       // WebSearch is opt-out: it registers whenever the gate can resolve a
       // usable backend — either configured explicitly, or derived from the
       // provider the main model runs on. `enabled: false` turns it off without
@@ -14139,6 +14137,16 @@ export class Config {
       // backend fails silently (`gate.silent`), since warning about a feature
       // the user never configured is noise.
       await this.syncWebSearchToolRegistration(registry, options?.forSubAgent);
+    };
+
+    const registerHostSessionTools = async (): Promise<void> => {
+      if (this.isTodoWriteEnabled()) {
+        await registerLazy(ToolNames.TODO_WRITE, async () => {
+          const { TodoWriteTool } = await import('../tools/todoWrite.js');
+          return new TodoWriteTool(this);
+        });
+      }
+      await registerHostWebTools();
     };
 
     const environment = this.getExecutionEnvironment();
@@ -14213,19 +14221,11 @@ export class Config {
         const { LSTool } = await import('../tools/ls.js');
         return new LSTool(this);
       });
-      // Host-side API tools, mirroring the non-sandbox path: web_fetch is
-      // skipped in bare mode (the normal path registers host session tools
-      // only outside bare mode), and web_search goes through its own gate,
-      // which also excludes bare/safe modes. Both run in the host process
-      // like the model transport; sandbox.md documents the egress and
-      // host-state implications.
-      if (!this.getBareMode()) {
-        await registerLazy(ToolNames.WEB_FETCH, async () => {
-          const { WebFetchTool } = await import('../tools/web-fetch.js');
-          return new WebFetchTool(this);
-        });
-      }
-      await this.syncWebSearchToolRegistration(registry, options?.forSubAgent);
+      // Host-side API tools, shared with the non-sandbox path (bare-guarded
+      // web_fetch + gated web_search). They run in the host process like the
+      // model transport; sandbox.md documents the egress and host-state
+      // implications.
+      await registerHostWebTools();
       await interaction.registerTools(this, registry, registerLazy, options);
       await registerExecIfEnabled();
       await registerStructuredOutputIfRequested();

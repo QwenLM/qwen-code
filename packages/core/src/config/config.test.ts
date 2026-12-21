@@ -3879,6 +3879,44 @@ describe('Server Config (config.ts)', () => {
         probe.mockRestore();
       }
     });
+
+    it('keeps web tools in sandboxed subagent registries', async () => {
+      const probe = vi
+        .spyOn(sandboxPolicy, 'probeShellSandbox')
+        .mockResolvedValue({
+          ...parameters().shellExecutionSandbox,
+          effectiveBackend: 'bwrap',
+          enforcement: 'full',
+        });
+      vi.stubEnv('DASHSCOPE_API_KEY', 'sk-test');
+      try {
+        const config = new Config({
+          ...parameters(),
+          authType: AuthType.USE_OPENAI,
+          model: 'qwen3.6-plus',
+          modelProvidersConfig: {
+            openai: [
+              {
+                id: 'qwen3.6-plus',
+                baseUrl: DASHSCOPE_URL,
+                envKey: 'DASHSCOPE_API_KEY',
+              },
+            ],
+          },
+        });
+        await config.initialize();
+        vi.mocked(ToolRegistry.prototype.registerFactory).mockClear();
+        await config.createToolRegistry(undefined, {
+          skipDiscovery: true,
+          forSubAgent: true,
+        });
+        expect(registeredToolNames()).toContain(ToolNames.WEB_FETCH);
+        expect(registeredToolNames()).toContain(ToolNames.WEB_SEARCH);
+      } finally {
+        vi.unstubAllEnvs();
+        probe.mockRestore();
+      }
+    });
   });
 
   describe('derived Config ownership', () => {

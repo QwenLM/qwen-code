@@ -123,11 +123,12 @@ function hasBinaryDownloadNote(content: string): boolean {
   const start = content.lastIndexOf('\n\n') + 2;
   if (!content.startsWith('[Binary content (', start)) return false;
   const note = content.slice(start);
+  // The trailing hint sentence varies by mode: the native read_file hint, or
+  // the sandbox PDF refusal wording owned by fileUtils. Accept any single
+  // capital-led sentence so a mode-specific hint never orphans the path.
   return (
     note.includes(') saved to ') &&
-    /[/\\]webfetch-\d+-[a-z0-9]{0,6}\.\w+\.(?: Use read_file to [^\r\n]+\.)?\]$/.test(
-      note,
-    )
+    /[/\\]webfetch-\d+-[a-z0-9]{0,6}\.\w+\.(?: [A-Z][^\r\n]+\.)?\]$/.test(note)
   );
 }
 
