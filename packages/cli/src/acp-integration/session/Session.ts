@@ -5,6 +5,10 @@
  */
 
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
+import {
+  isLedgerClearedInterruptedTail,
+  type PromptLedgerWitness,
+} from './prompt-ledger-witness.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -228,6 +232,7 @@ import {
   resolveMainSessionOutputStyle,
   wrapSystemReminder,
   buildSessionRecoveryPlanFromApiHistory,
+  type SessionRecoveryPlan,
   TURN_INTERRUPTION_HISTORY_TAIL_COUNT,
   evaluatePermissionFlow,
   buildPermissionCheckContext,
@@ -2437,6 +2442,7 @@ export class Session implements SessionContext {
       effort: ReasoningEffort,
     ) => Promise<void>,
     readonly clientCapabilities?: ClientCapabilities,
+    private readonly promptLedgerRecords?: PromptLedgerWitness,
   ) {
     this.usageHistory = new UsageHistory(config, id);
     this.sessionId = id;
@@ -6569,17 +6575,19 @@ export class Session implements SessionContext {
     }
   }
 
-  async #getTurnCancellation() {
+  async #readRecoveryTranscript() {
     const recorder = this.config.getChatRecordingService();
     if (!recorder) throw new Error('Recovery requires a session transcript');
-    return getLastApiPromptCancellation(
+    const transcript = await recorder.readActiveTranscriptChain();
+    const cancellation = getLastApiPromptCancellation(
       this.#getCurrentChat().getHistoryShallow(),
-      await recorder.readActiveTranscriptChain(),
+      transcript,
     );
+    return { cancellation, transcript };
   }
 
   async #isContinueBlocked(confirmCancellation?: unknown): Promise<boolean> {
-    const cancellation = await this.#getTurnCancellation();
+    const { cancellation } = await this.#readRecoveryTranscript();
     return (
       (cancellation !== undefined &&
         cancellation.confirmationId === undefined) ||
@@ -6626,30 +6634,29 @@ export class Session implements SessionContext {
   }
 
   getRecoveryStatus(): NonNullable<ServeSessionContextStatus['recovery']> {
-    const recoveryPlan = this.#getRecoveryPlan(false);
-    // A turn is still in flight, so there is no settled turn to continue.
-    // `pendingPrompt` alone misses the automatic turns: notification and cron
-    // turns run their own streaming loop under `notificationAbortController` /
-    // `cronAbortController` and never install it. Accepting there is not
-    // neutral — the bridge drives an accepted continuation through normal
-    // prompt admission, which aborts both controllers, so the recovery button
-    // would kill a healthy running turn.
-    //
-    // `closing` is checked alongside rather than by adopting `isTurnIdle()`:
-    // no `#hasActiveTurn()` member is set while a close gate is held
-    // (`beginClose()` / `dispose()`), yet `assertCanStartTurn()` rejects on it
-    // first — so accepting there is the same round trip this guard exists to
-    // prevent, just failing later. `isTurnIdle()` would also require
-    // `channelTaskCaptures.size === 0`, which `assertCanStartTurn()` does NOT
-    // reject, so taking it wholesale would suppress recovery while a channel
-    // task capture is queued for no admission-side reason.
+    return this.#recoveryStatusFromPlan(this.#getRecoveryPlan(false));
+  }
+
+  #recoveryStatusFromPlan(
+    recoveryPlan: SessionRecoveryPlan | undefined,
+  ): NonNullable<ServeSessionContextStatus['recovery']> {
+    const activeTurn = this.#hasActiveTurn();
+    // A running turn may still be waiting for a model response after a
+    // tool result. Hide transient interruptions but preserve degraded history.
+    // Use the admission guards, since isTurnIdle also counts queued captures.
+    const kind =
+      activeTurn &&
+      (recoveryPlan?.kind === 'interrupted_prompt' ||
+        recoveryPlan?.kind === 'interrupted_turn')
+        ? 'clean'
+        : (recoveryPlan?.kind ?? 'clean');
     return {
-      kind: recoveryPlan?.kind ?? 'clean',
+      kind,
       canContinue:
         recoveryPlan?.canContinue === true &&
         !this.closing &&
         !this.cwdRestorePending &&
-        !this.#hasActiveTurn(),
+        !activeTurn,
     };
   }
 
@@ -6659,10 +6666,29 @@ export class Session implements SessionContext {
     const initial = this.getRecoveryStatus();
     if (!initial.canContinue) return initial;
     try {
-      const cancellation = await this.#getTurnCancellation();
-      const status = this.getRecoveryStatus();
+      // Finish both reads before taking the recovery snapshot. The user may
+      // have started a different turn while the ledger was being read.
+      const ledger =
+        initial.kind === 'interrupted_prompt'
+          ? await this.promptLedgerRecords?.().catch(() => undefined)
+          : undefined;
+      const { cancellation, transcript } = await this.#readRecoveryTranscript();
+      // Re-classify after the await: a turn may have started while the
+      // cancellation check was in flight.
+      const recoveryPlan = this.#getRecoveryPlan(false);
+      const status = this.#recoveryStatusFromPlan(recoveryPlan);
       if (cancellation && !cancellation.confirmationId) {
         return { ...status, canContinue: false };
+      }
+      // Missing or ambiguous ledger evidence keeps the
+      // conservative kind. `status.canContinue` already implies the plan is
+      // present, but the classifier keeps a non-optional parameter.
+      if (
+        status.canContinue &&
+        recoveryPlan !== undefined &&
+        isLedgerClearedInterruptedTail(ledger, recoveryPlan, transcript)
+      ) {
+        return { kind: 'clean', canContinue: false };
       }
       return {
         ...status,
@@ -6693,15 +6719,21 @@ export class Session implements SessionContext {
     interruption: 'none' | 'interrupted_prompt' | 'interrupted_turn';
   }> {
     const recovery = await this.getRecoveryStatusForClient();
-    if (!recovery.canContinue && recovery.kind !== 'clean') {
+    if (
+      !recovery.canContinue &&
+      (recovery.kind !== 'clean' || this.#hasActiveTurn())
+    ) {
       // Name the veto that fired. `canContinue` collapses `closing` plus the
       // `#hasActiveTurn()` members into one boolean and the only UI
       // consumer renders nothing for it, so without this a leaked flag —
       // recovery disabled for the rest of the session — is indistinguishable
       // from a healthy automatic turn in flight. Logged here rather than in
       // `getRecoveryStatus()` to stay off the per-poll
-      // `buildSessionContextStatus` path, and gated on a non-clean kind so
-      // the ordinary "nothing to continue" no-op stays quiet.
+      // `buildSessionContextStatus` path, and gated so the ordinary
+      // "nothing to continue" no-op stays quiet. An in-flight turn now
+      // reports a clean kind (the in-flight gate above), so the veto — and a
+      // leaked flag masquerading as a healthy turn — is named off
+      // `#hasActiveTurn()` instead of the kind.
       debugLogger.debug('[Session] recovery canContinue vetoed', {
         kind: recovery.kind,
         closing: this.closing,

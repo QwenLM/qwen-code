@@ -157,7 +157,7 @@ describe('Session', () => {
           internals.pendingPrompt = new AbortController();
           try {
             await expect(statusWhileLoading).resolves.toEqual({
-              kind: 'interrupted_prompt',
+              kind: 'clean',
               canContinue: false,
             });
           } finally {
@@ -831,10 +831,10 @@ describe('Session', () => {
 
       expect(result).toEqual({
         accepted: false,
-        interruption: 'interrupted_prompt',
+        interruption: 'none',
       });
       expect(session.getRecoveryStatus()).toEqual({
-        kind: 'interrupted_prompt',
+        kind: 'clean',
         canContinue: false,
       });
       expect(promptSpy).not.toHaveBeenCalled();
@@ -943,12 +943,12 @@ describe('Session', () => {
 
       try {
         expect(session.getRecoveryStatus()).toEqual({
-          kind: 'interrupted_prompt',
+          kind: 'clean',
           canContinue: false,
         });
         expect(await session.continueLastTurn()).toEqual({
           accepted: false,
-          interruption: 'interrupted_prompt',
+          interruption: 'none',
         });
         expect(promptSpy).not.toHaveBeenCalled();
         expect(liveTurn.signal.aborted).toBe(false);
@@ -974,12 +974,12 @@ describe('Session', () => {
 
       try {
         expect(session.getRecoveryStatus()).toEqual({
-          kind: 'interrupted_prompt',
+          kind: 'clean',
           canContinue: false,
         });
         expect(await session.continueLastTurn()).toEqual({
           accepted: false,
-          interruption: 'interrupted_prompt',
+          interruption: 'none',
         });
         expect(liveTurn.signal.aborted).toBe(false);
       } finally {

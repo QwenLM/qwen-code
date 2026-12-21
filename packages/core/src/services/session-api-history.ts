@@ -828,8 +828,9 @@ export class SessionApiHistoryAccumulator {
       // Forking remaps prompt IDs. Only the copied record and the side-task
       // source together prove that this prompt belongs to the parent.
       if (
-        record.type === 'user' &&
-        !record.subtype &&
+        ((record.type === 'user' && !record.subtype) ||
+          record.type === 'tool_result' ||
+          record.type === 'assistant') &&
         this.sideTaskParentId &&
         record.forkedFrom?.sessionId === this.sideTaskParentId &&
         record.forkedFrom.messageUuid === record.uuid

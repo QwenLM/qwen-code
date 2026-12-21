@@ -264,6 +264,7 @@ import {
   DAEMON_ACP_NDJSON_LIMITS,
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
+import { createPromptLedgerWitness } from './session/prompt-ledger-witness.js';
 import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
 import {
   createAcpSessionStartProfiler,
@@ -18933,6 +18934,15 @@ class QwenAgent implements Agent {
           }
         : undefined,
       this.clientCapabilities,
+      createPromptLedgerWitness(config, sessionId, {
+        // The Conversations-runtime marker env is deleted from
+        // process.env at entry, before any session exists, so the
+        // exclusion must key off the provenance captured at
+        // construction, not the env.
+        ledgerWired:
+          process.env[QWEN_CODE_SERVE_ENV] === '1' &&
+          !this.conversationsRuntimeProvenance,
+      }),
     );
     if (options.deferAutomaticWorkUntilCwdRestore) {
       session.deferAutomaticWorkUntilCwdRestore();
