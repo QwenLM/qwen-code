@@ -217,6 +217,91 @@ export class ManagedContextMount {
   }
 
   /**
+   * Ensures a validated Workspace-relative directory exists below the pinned
+   * mount root without traversing or creating through any symbolic link, then
+   * returns the same canonical verified path as `resolve`. Used only during
+   * context installation on shared external workspaces.
+   */
+  async ensureDirectory(cwdRelative: string): Promise<string | undefined> {
+    try {
+      if (normalizeWorkspaceRelativePath(cwdRelative) !== cwdRelative) {
+        return undefined;
+      }
+    } catch {
+      return undefined;
+    }
+    if (cwdRelative === '.') {
+      return this.resolve('.');
+    }
+    const existing = await this.resolve(cwdRelative);
+    if (existing !== undefined) {
+      return existing;
+    }
+    if (!isHostAbsolute(this.#mountRoot)) {
+      return undefined;
+    }
+    try {
+      await this.verifyStorage?.();
+      const root = await fs.realpath(this.#mountRoot);
+      const rootStats = await fs.stat(root, { bigint: true });
+      if (!rootStats.isDirectory()) {
+        return undefined;
+      }
+      const pinned = this.#root;
+      if (pinned === undefined) {
+        this.#root = { dev: rootStats.dev, ino: rootStats.ino };
+      } else if (pinned.dev !== rootStats.dev || pinned.ino !== rootStats.ino) {
+        return undefined;
+      }
+      let current = root;
+      for (const segment of cwdRelative.split('/')) {
+        const next = path.join(current, segment);
+        const relative = path.relative(root, next);
+        if (relative === '' || !isContainedRelative(relative)) {
+          return undefined;
+        }
+        let stats;
+        try {
+          stats = await fs.lstat(next);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+            return undefined;
+          }
+          const liveRoot = await fs.realpath(this.#mountRoot);
+          const liveRootStats = await fs.stat(liveRoot, { bigint: true });
+          if (
+            liveRoot !== root ||
+            liveRootStats.dev !== rootStats.dev ||
+            liveRootStats.ino !== rootStats.ino ||
+            (await fs.realpath(current)) !== current
+          ) {
+            return undefined;
+          }
+          try {
+            await fs.mkdir(next, { mode: 0o700 });
+          } catch (mkdirError) {
+            if ((mkdirError as NodeJS.ErrnoException)?.code !== 'EEXIST') {
+              return undefined;
+            }
+          }
+          stats = await fs.lstat(next);
+        }
+        if (
+          stats.isSymbolicLink() ||
+          !stats.isDirectory() ||
+          (await fs.realpath(next)) !== next
+        ) {
+          return undefined;
+        }
+        current = next;
+      }
+    } catch {
+      return undefined;
+    }
+    return this.resolve(cwdRelative);
+  }
+
+  /**
    * The canonical mount root, or undefined when it is unreadable or its
    * device and inode no longer match the pinned ones. A binding whose own
    * directory stopped resolving is still judged against the location it
@@ -523,6 +608,10 @@ export function registerManagedContextRoutes(
     },
     handleManagedRuntimeJsonError,
   );
+  const allowMissingInstallDirectory =
+    transport === 'external' &&
+    boot.isolationClass === 'workspace' &&
+    !boot.privateRoot;
   app.post(
     contextRoute.path,
     managedRuntimeNoStore,
@@ -545,7 +634,9 @@ export function registerManagedContextRoutes(
         await installations.install(
           req.body,
           async (binding) =>
-            (await mount.resolve(binding.cwdRelative)) !== undefined,
+            (allowMissingInstallDirectory
+              ? await mount.ensureDirectory(binding.cwdRelative)
+              : await mount.resolve(binding.cwdRelative)) !== undefined,
           admissionOpen,
         ),
       );
