@@ -104,6 +104,58 @@ describe('bundled SKILL.md files', () => {
     }
   });
 
+  function readCatalog(
+    dir: string,
+    level: 'bundled' | 'project',
+    manager?: SkillManager,
+  ) {
+    const catalog: AvailableSkillEntry[] = [];
+    for (const name of fs.readdirSync(dir)) {
+      if (level === 'project' && /^(auto|learned)-skill-/.test(name)) {
+        continue;
+      }
+      const file = path.join(dir, name, 'SKILL.md');
+      if (!fs.existsSync(file)) continue;
+      const cfg = parseSkillContent(fs.readFileSync(file, 'utf8'), file);
+      if (cfg.disableModelInvocation) continue;
+      if (manager && !manager.isSkillActive({ ...cfg, level })) continue;
+      catalog.push({
+        name: cfg.name,
+        description: cfg.description,
+        whenToUse: cfg.whenToUse,
+        level,
+      });
+    }
+    return catalog;
+  }
+
+  it('excludes only reserved generated prefixes from the project budget', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-budget-'));
+    const keep = ['auto-skillset-keep', 'x-auto-skill-keep'];
+    const names = ['auto-skill-tmp', 'learned-skill-tmp', ...keep];
+    try {
+      for (const name of names) {
+        fs.mkdirSync(path.join(dir, name));
+        fs.writeFileSync(
+          path.join(dir, name, 'SKILL.md'),
+          `---\nname: ${name}\ndescription: Test skill\n---\nTest body.\n`,
+        );
+      }
+      expect(
+        readCatalog(dir, 'project')
+          .map((s) => s.name)
+          .sort(),
+      ).toEqual(keep);
+      expect(
+        readCatalog(dir, 'bundled')
+          .map((s) => s.name)
+          .sort(),
+      ).toEqual(names.sort());
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // Measure before runtime trimming: bundled and single-line descriptions
   // survive it verbatim. Shorten frontmatter before raising either budget.
   it('fits both model-invocable catalogs in the startup listing', () => {
@@ -113,27 +165,7 @@ describe('bundled SKILL.md files', () => {
       ['bundled', bundledDir, 2_900],
       ['project', projectDir, 4_440],
     ] as const) {
-      const catalog: AvailableSkillEntry[] = [];
-      for (const name of fs.readdirSync(dir)) {
-        if (level === 'project' && /^(auto|learned)-skill-/.test(name)) {
-          continue;
-        }
-        const file = path.join(dir, name, 'SKILL.md');
-        if (!fs.existsSync(file)) continue;
-        const cfg = parseSkillContent(fs.readFileSync(file, 'utf8'), file);
-        if (
-          cfg.disableModelInvocation ||
-          !manager.isSkillActive({ ...cfg, level })
-        ) {
-          continue;
-        }
-        catalog.push({
-          name: cfg.name,
-          description: cfg.description,
-          whenToUse: cfg.whenToUse,
-          level,
-        });
-      }
+      const catalog = readCatalog(dir, level, manager);
       expect(catalog.length).toBeGreaterThan(0);
       expect
         .soft(renderAvailableSkillsBlock(catalog).length)
@@ -147,7 +179,7 @@ describe('bundled SKILL.md files', () => {
 
   it.each([
     ['verify-pr', '深度验证这个 PR'],
-    ['verify-pr', '验证这个 PR'],
+    ['verify-pr', '发布报告'],
     ['verify-pr', '重新验证 PR'],
     ['codegraph', 'hotspots'],
     ['codegraph', 'module coupling'],
