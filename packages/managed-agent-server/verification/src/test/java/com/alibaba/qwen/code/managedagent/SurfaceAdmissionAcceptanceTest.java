@@ -541,6 +541,13 @@ public class SurfaceAdmissionAcceptanceTest {
                     }
                 }
             }
+            case SESSION_PR_OPERATOR -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "session_not_found");
+                expect(entry, READER, 403, "session_operation_forbidden");
+                expectAdmitted(entry, OPERATOR);
+                expectAdmitted(entry, OWNER_RANK);
+            }
             case READER_ACTOR -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 404, "session_not_found");
@@ -2110,6 +2117,11 @@ public class SurfaceAdmissionAcceptanceTest {
                     ? "{\"expected_compaction_revision\":0}"
                     : "{\"sessionId\":\"" + session + "\",\"idempotencyKey\":\""
                             + nextKey() + "\",\"expectedCompactionRevision\":0}";
+            case SESSION_PR_BIND -> "{\"sessionId\":\"" + session
+                    + "\",\"ref\":\"https://github.com/octocat/hello-world/pull/1\"}";
+            case SESSION_PR_UNBIND -> "{\"sessionId\":\"" + session
+                    + "\",\"number\":1,\"url\":\"https://github.com/octocat/hello-world/pull/1\"}";
+            case SESSION_PR_REFRESH -> "{\"sessionId\":\"" + session + "\"}";
             case SESSION_LIST -> "{}";
             case SESSION_GET -> "{\"sessionId\":\"" + session + "\"}";
             case USER_MESSAGE_QUERY -> "{\"sessionId\":\"" + session + "\"}";

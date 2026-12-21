@@ -130,9 +130,9 @@ public enum SurfaceRegistry {
             "/internal/managed-session-store/v1/sessions/{sessionId}/prs:record",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER, EnumSet.of(Capability.STORE_SESSION_PR_RECORD)),
     WEBSHELL_SESSION_PR_BIND(Method.POST, "/api/agent/web-shell/v1/sessions/prs/bind",
-            Surface.WEBSHELL, RuleClass.OPERATOR, EnumSet.of(Capability.SESSION_PR_BIND)),
+            Surface.WEBSHELL, RuleClass.SESSION_PR_OPERATOR, EnumSet.of(Capability.SESSION_PR_BIND)),
     WEBSHELL_SESSION_PR_UNBIND(Method.POST, "/api/agent/web-shell/v1/sessions/prs/unbind",
-            Surface.WEBSHELL, RuleClass.OPERATOR, EnumSet.of(Capability.SESSION_PR_UNBIND)),
+            Surface.WEBSHELL, RuleClass.SESSION_PR_OPERATOR, EnumSet.of(Capability.SESSION_PR_UNBIND)),
     WEBSHELL_SESSION_PR_REFRESH(Method.POST, "/api/agent/web-shell/v1/sessions/prs/refresh",
             Surface.WEBSHELL, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_PR_REFRESH)),
     WEBSHELL_WORKSPACE_GITHUB_PRS(Method.POST, "/api/agent/web-shell/v1/workspaces/github/prs/list",
@@ -1373,6 +1373,15 @@ public enum SurfaceRegistry {
          * that can read the Session.
          */
         TASK_OPERATOR,
+        /**
+         * Bound Session PR binding mutations (bind/unbind): a trusted actor
+         * ({@code 401 actor_required} without one) holding the read grant
+         * ({@code 404 session_not_found} below it) and OPERATOR or above on
+         * the bound Workspace ({@code 403 session_operation_forbidden}
+         * below). No shape gate or creator-keyed facts apply: an admitted
+         * operator reaches the route's own validation.
+         */
+        SESSION_PR_OPERATOR,
         /**
          * The lifecycle family (close, archive, unarchive and delete —
          * D4's OWNER): the Session's recorded owner ({@code

@@ -451,11 +451,11 @@ public class ManagedGitHubPrService {
         if (session.workspace() != null) {
             WorkspaceAccess access = workspaces.accessOf(tenantId, actorId, session.workspace().getWorkspaceId());
             if (!access.atLeast(WorkspaceAccess.OPERATOR)) {
-                throw new ManagedAgentException(403, "workspace_forbidden",
+                throw new ManagedAgentException(403, "session_operation_forbidden",
                         "Modifying Session pull requests requires Operator access.");
             }
         } else if (!workspaces.isSessionOwner(tenantId, actorId, session.sessionId())) {
-            throw new ManagedAgentException(403, "session_forbidden",
+            throw new ManagedAgentException(403, "session_operation_forbidden",
                     "Modifying Session pull requests requires Session ownership.");
         }
         return session;
