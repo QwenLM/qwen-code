@@ -137,6 +137,27 @@ describe('readAssistantFeedbackStore', () => {
     ).toEqual({ y: 'down' });
   });
 
+  it('keeps a pending retry when a delayed event describes an already-read write', () => {
+    writeAssistantFeedbackStore({ s: { t: 'up' } });
+    const oldValue = localStorage.getItem(ASSISTANT_FEEDBACK_STORAGE_KEY)!;
+    // Another tab's write lands before the click reads storage, but its
+    // storage event is still queued.
+    const newValue = JSON.stringify({ v: 1, s: { t: 'down' } });
+    localStorage.setItem(ASSISTANT_FEEDBACK_STORAGE_KEY, newValue);
+    failNextWrite();
+    saveAssistantFeedbackRating('s', 't', 'up');
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: ASSISTANT_FEEDBACK_STORAGE_KEY,
+        oldValue,
+        newValue,
+        storageArea: localStorage,
+      }),
+    );
+    saveAssistantFeedbackRating('s', 'u', 'down');
+    expect(readAssistantFeedbackStore()).toEqual({ s: { t: 'up', u: 'down' } });
+  });
+
   it('prefers a refilled session to the snapshot captured at eviction', () => {
     writeAssistantFeedbackStore({
       s: { x: 'up', y: 'down' },
@@ -149,7 +170,9 @@ describe('readAssistantFeedbackStore', () => {
 
   it('retries failed edits when the next click edits another session', () => {
     failNextWrite();
-    expect(saveAssistantFeedbackRating('s', 'pending', 'up')).toBeUndefined();
+    expect(saveAssistantFeedbackRating('s', 'pending', 'up').persisted).toBe(
+      false,
+    );
     saveAssistantFeedbackRating('other', 'new', 'down');
     expect(readAssistantFeedbackStore()).toEqual({
       s: { pending: 'up' },
@@ -245,8 +268,8 @@ describe('feedback across tabs at capacity', () => {
         saveAssistantFeedbackRating('session-0', 'turn-1', null);
       const add = () => saveAssistantFeedbackRating('new', 'turn', 'up');
       failNextWrite();
-      expect(clearFirst ? clear() : add()).toBeUndefined();
-      expect(clearFirst ? add() : clear()).toBeDefined();
+      expect((clearFirst ? clear() : add()).persisted).toBe(false);
+      expect((clearFirst ? add() : clear()).persisted).toBe(true);
       expect(readAssistantFeedbackStore()['new']).toEqual({ turn: 'up' });
 
       // Deliver the actual write to a tab with no local history.
@@ -347,6 +370,99 @@ describe('feedback across tabs at capacity', () => {
       'turn-2': 'down',
       'turn-3': 'up',
     });
+  });
+
+  it('keeps a pending retry through an unrelated-key removal event', () => {
+    failNextWrite();
+    saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'unrelated-key',
+        newValue: null,
+        storageArea: localStorage,
+      }),
+    );
+    saveAssistantFeedbackRating('other', 'new', 'up');
+    expect(readAssistantFeedbackStore()['session-0']).toEqual({
+      'turn-1': 'up',
+      'turn-2': 'down',
+    });
+  });
+
+  it('drops inherited eviction marks when another tab writes an unreadable payload', () => {
+    const before = localStorage.getItem(key)!;
+    saveAssistantFeedbackRating('new', 'turn', 'up');
+    const evicted = localStorage.getItem(key)!;
+    resetAssistantFeedbackCacheForTests();
+    receiveWrite(before);
+    failNextWrite();
+    saveAssistantFeedbackRating('session-0', 'turn-2', 'down');
+    localStorage.setItem(key, JSON.stringify({ v: 2 }));
+    receiveWrite(evicted);
+    localStorage.setItem(
+      key,
+      JSON.stringify({ v: 1, other: { keep: 'down' } }),
+    );
+    receiveWrite(JSON.stringify({ v: 2 }));
+    saveAssistantFeedbackRating('session-0', 'turn-3', 'up');
+    expect(readAssistantFeedbackStore()['session-0']).toEqual({
+      'turn-2': 'down',
+      'turn-3': 'up',
+    });
+  });
+});
+
+describe('storage listener lifecycle', () => {
+  const key = ASSISTANT_FEEDBACK_STORAGE_KEY;
+
+  it('detaches after the last pending turn is retired by a storage event', () => {
+    const stop = watchAssistantFeedbackStorage();
+    writeAssistantFeedbackStore({ s: { t1: 'up' } });
+    const oldValue = localStorage.getItem(key)!;
+    failNextWrite();
+    saveAssistantFeedbackRating('s', 't1', null);
+    localStorage.setItem(key, JSON.stringify({ v: 1 }));
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key,
+        oldValue,
+        newValue: localStorage.getItem(key),
+        storageArea: localStorage,
+      }),
+    );
+    const remove = vi.spyOn(window, 'removeEventListener');
+    stop();
+    expect(remove).toHaveBeenCalledWith('storage', expect.any(Function));
+  });
+
+  it('detaches after an eviction retires a failed clear', () => {
+    const stop = watchAssistantFeedbackStorage();
+    writeAssistantFeedbackStore(
+      storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS)),
+    );
+    const oldValue = localStorage.getItem(key)!;
+    failNextWrite();
+    saveAssistantFeedbackRating('session-0', 'turn-1', null);
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        v: 1,
+        ...storeOf(sessionIds(MAX_ASSISTANT_FEEDBACK_SESSIONS).slice(1)),
+        new: { turn: 'up' },
+        '': ['session-0'],
+      }),
+    );
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key,
+        oldValue,
+        newValue: localStorage.getItem(key),
+        storageArea: localStorage,
+      }),
+    );
+    const remove = vi.spyOn(window, 'removeEventListener');
+    stop();
+    expect(remove).toHaveBeenCalledWith('storage', expect.any(Function));
   });
 });
 

@@ -3,7 +3,6 @@ import {
   readAssistantFeedbackStore,
   saveAssistantFeedbackRating,
   watchAssistantFeedbackStorage,
-  setAssistantFeedbackRating,
   type AssistantFeedbackRating,
   type AssistantFeedbackStore,
 } from '../utils/assistantFeedback';
@@ -40,12 +39,9 @@ export function useAssistantFeedback(
   const rate = useCallback(
     (turnId: string, rating: AssistantFeedbackRating | null) => {
       if (!sessionId || !turnId) return;
-      const saved = saveAssistantFeedbackRating(sessionId, turnId, rating);
-      setStore(
-        (current) =>
-          saved ??
-          setAssistantFeedbackRating(current, sessionId, turnId, rating),
-      );
+      // Adopt the merged store even on a failed write: the module's replay,
+      // not this pane's possibly stale copy, is the shared truth.
+      setStore(saveAssistantFeedbackRating(sessionId, turnId, rating).store);
     },
     [sessionId],
   );

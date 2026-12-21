@@ -613,6 +613,47 @@ describe('useAssistantFeedback through the answer footer', () => {
     },
   );
 
+  it('adopts the merged store on a failed write instead of the stale pane copy', () => {
+    const calls: HostCall[] = [];
+    const renderPanes = (secondTurn: string) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <section data-pane="first">
+              <Transcript sessionId="shared-session" turnId="turn-a" />
+            </section>
+            <section data-pane="second">
+              <Transcript
+                sessionId="shared-session"
+                turnId={secondTurn}
+                onHostRate={(call) => calls.push(call)}
+              />
+            </section>
+          </I18nProvider>,
+        );
+      });
+    writeAssistantFeedbackStore({ 'shared-session': { 'turn-a': 'up' } });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    renderPanes('turn-b');
+    try {
+      rateInPane('first', 'Satisfied');
+      expect(readAssistantFeedbackStore()).toEqual({});
+      failNextWrite();
+      rateInPane('second', 'Not satisfied');
+      renderPanes('turn-a');
+      expect(isLitInPane('second', 'Satisfied')).toBe(false);
+      rateInPane('second', 'Satisfied');
+      expect(calls[calls.length - 1]).toEqual({
+        rating: 'up',
+        previousRating: undefined,
+      });
+    } finally {
+      unmount();
+    }
+  });
+
   it('keeps a failed clear of an on-disk session cleared when a sibling writes', () => {
     writeAssistantFeedbackStore({
       'shared-session': { 'turn-a': 'up' },

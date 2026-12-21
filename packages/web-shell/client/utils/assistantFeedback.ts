@@ -214,6 +214,9 @@ function keepMostRecentSessions(
 
 // Comparing just the final value misses a clear followed by a new rating
 // with the same value. Retire only the affected turns of a failed write.
+// A queued event can also describe a write that already landed before the
+// click read storage: when the snapshot baseline still equals the event's
+// new value, the retry is not superseded.
 function onFeedbackStorage(event: StorageEvent): void {
   if (event.key !== ASSISTANT_FEEDBACK_STORAGE_KEY && event.key !== null)
     return;
@@ -244,6 +247,15 @@ function onFeedbackStorage(event: StorageEvent): void {
     // Eviction moves the retry to an empty baseline. Only turns that differ
     // from the evicted copy should survive a later refill.
     const retry = failedWriteSnapshot(intended, undefined, stored);
+    if (
+      Object.keys(retry.intended).length === 0 &&
+      Object.keys(intended).length === 0
+    ) {
+      // A failed clear retired by eviction leaves nothing to replay. Drop the
+      // stale failed-write entry too; an empty one would pin the listener.
+      prunedSessions.delete(id);
+      continue;
+    }
     setBoundedMapEntry(
       prunedSessions,
       id,
@@ -262,10 +274,21 @@ function onFeedbackStorage(event: StorageEvent): void {
       ...snapshot.base,
       ...snapshot.intended,
     })) {
-      if (before[id]?.[turn] === after[id]?.[turn]) continue;
+      if (
+        before[id]?.[turn] === after[id]?.[turn] ||
+        snapshot.base[turn] === after[id]?.[turn]
+      )
+        continue;
       delete snapshot.base[turn];
       delete snapshot.intended[turn];
     }
+    // An inherited-only snapshot still replays eviction marks, so keep it.
+    if (
+      Object.keys(snapshot.base).length === 0 &&
+      Object.keys(snapshot.intended).length === 0 &&
+      !snapshot.inherited
+    )
+      prunedSessions.delete(id);
   }
   updateStorageListener();
 }
@@ -337,12 +360,13 @@ function parseFeedbackStore(
 
 // All panes share one retry state. Start with fresh storage, replay failed
 // edits once, and apply the new click last. Only reopen an evicted session
-// when it is itself being edited.
+// when it is itself being edited. The merged store is returned even when the
+// write fails so every pane renders the module's view, not a stale local copy.
 export function saveAssistantFeedbackRating(
   sessionId: string,
   turnId: string,
   rating: AssistantFeedbackRating | null,
-): AssistantFeedbackStore | undefined {
+): { store: AssistantFeedbackStore; persisted: boolean } {
   const previous = readAssistantFeedbackStore();
   const merged = { ...previous };
   const touched = new Set<string>();
@@ -357,9 +381,10 @@ export function saveAssistantFeedbackRating(
   }
   touched.add(sessionId);
   const next = setAssistantFeedbackRating(merged, sessionId, turnId, rating);
-  return writeAssistantFeedbackStore(next, touched, previous)
-    ? next
-    : undefined;
+  return {
+    store: next,
+    persisted: writeAssistantFeedbackStore(next, touched, previous),
+  };
 }
 
 function failedWriteSnapshot(
