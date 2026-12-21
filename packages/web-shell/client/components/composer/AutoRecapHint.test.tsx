@@ -85,3 +85,9 @@ it('deduplicates a matching suggestion outside the first list position', () => {
   expect(hint).not.toContain('Review changes');
   expect(hint).toContain('下一步见回复下方');
 });
+
+it('points at the composer when the recap matches the inline option beside a list', () => {
+  const hint = render('Run tests', 'Run tests', ['Review changes']);
+  expect(hint).not.toContain('回顾: Run tests');
+  expect(hint).toContain('下一步见输入框');
+});

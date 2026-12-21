@@ -12,7 +12,6 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
-  MANAGED_RUNTIME_WORKER_STANDBY_SIGNAL,
   readStandbyManagedRuntimeWorkerBoot,
   runManagedRuntimeAttestationWorker,
   type ManagedRuntimeWorkerBoot,
@@ -247,9 +246,10 @@ describe('Managed Runtime standby mode (real process)', () => {
       try {
         const reader = new LineReader(child);
         const standbyLine = await reader.nextLine();
-        expect(JSON.parse(standbyLine)).toEqual(
-          MANAGED_RUNTIME_WORKER_STANDBY_SIGNAL,
-        );
+        expect(JSON.parse(standbyLine)).toEqual({
+          type: 'standby',
+          version: 1,
+        });
 
         const exited = new Promise<[number | null, string | null]>((resolve) =>
           child.once('exit', (code, signal) => resolve([code, signal])),
@@ -273,9 +273,10 @@ describe('Managed Runtime standby mode (real process)', () => {
       try {
         const reader = new LineReader(child);
         const standbyLine = await reader.nextLine();
-        expect(JSON.parse(standbyLine)).toEqual(
-          MANAGED_RUNTIME_WORKER_STANDBY_SIGNAL,
-        );
+        expect(JSON.parse(standbyLine)).toEqual({
+          type: 'standby',
+          version: 1,
+        });
 
         const exited = new Promise<[number | null, string | null]>((resolve) =>
           child.once('exit', (code, signal) => resolve([code, signal])),
@@ -302,9 +303,10 @@ describe('Managed Runtime standby mode (real process)', () => {
 
         const reader = new LineReader(child);
         const standbyLine = await reader.nextLine();
-        expect(JSON.parse(standbyLine)).toEqual(
-          MANAGED_RUNTIME_WORKER_STANDBY_SIGNAL,
-        );
+        expect(JSON.parse(standbyLine)).toEqual({
+          type: 'standby',
+          version: 1,
+        });
 
         const boot: ManagedRuntimeWorkerBoot = {
           ...BASE_BOOT,
