@@ -742,6 +742,19 @@ jobs:
             echo "::error::review-agent must not have sudo privileges."
             exit 1
           fi
+          RUNNER_ROOT="$(cd "$GITHUB_WORKSPACE/../../.." && pwd)"
+          for secret_file in "$RUNNER_ROOT"/.credentials "$RUNNER_ROOT"/.credentials_rsaparams "$RUNNER_ROOT"/.runner; do
+            if [ -e "$secret_file" ]; then
+              ${AS_ROOT[@]+"${AS_ROOT[@]}"} chmod 600 "$secret_file"
+              if ${AS_ROOT[@]+"${AS_ROOT[@]}"} /usr/sbin/runuser -u review-agent -- test -r "$secret_file"; then
+                echo "::error::review-agent can read runner credential file: $secret_file"
+                exit 1
+              fi
+            fi
+          done
+          if [ -d "$RUNNER_ROOT/_diag" ]; then
+            ${AS_ROOT[@]+"${AS_ROOT[@]}"} chmod 700 "$RUNNER_ROOT/_diag"
+          fi
 
       # Self-hosted runners reuse $HOME, /tmp and the workspace, so a prior run
       # can bleed into this one: its agent session/memory (under QWEN_HOME),
@@ -2555,6 +2568,7 @@ jobs:
                 "QWEN_REVIEW_DEADLINE_RESERVE_SECONDS=$QWEN_REVIEW_DEADLINE_RESERVE_SECONDS"
               )
               AGENT_LAUNCH=(runuser -u review-agent -- env -i "${AGENT_ENV[@]}"
+                /usr/bin/setpriv --no-new-privs
                 /bin/bash --noprofile --norc -c 'cd -- "$GITHUB_WORKSPACE" && exec "$@"' agent-launch)
             fi
             set +e

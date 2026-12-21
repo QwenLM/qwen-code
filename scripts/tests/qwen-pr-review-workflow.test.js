@@ -340,6 +340,11 @@ describe('qwen pr review runner routing', () => {
     expect(installTools?.run).toContain(
       '/usr/sbin/runuser -u review-agent -- sudo -n true',
     );
+    expect(installTools?.run).toContain('chmod 600 "$secret_file"');
+    expect(installTools?.run).toContain(
+      '/usr/sbin/runuser -u review-agent -- test -r "$secret_file"',
+    );
+    expect(review.run).toContain('/usr/bin/setpriv --no-new-privs');
     expect(review.run).toContain('UPSTREAM_API_KEY_FILE="$proxy_key"');
     expect(review.run).toContain(
       'AGENT_LAUNCH=(runuser -u review-agent -- env -i',
