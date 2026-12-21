@@ -247,16 +247,57 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().getText()).toBe('old!git\nstatus');
   });
   it('keeps a pasted trailing newline when draft text follows the caret', async () => {
-    const { harness, core } = await mount();
+    const { harness, core, onSubmit } = await mount({ sessionId: 's1' });
     act(() => core().setShellMode(true));
     act(() => core().setText('echo third'));
     act(() => {
       editorView(harness).dispatch({ selection: { anchor: 0, head: 0 } });
     });
-    const event = dispatchEditorPaste(harness, '!echo first\necho second\n');
+    let event = dispatchEditorPaste(harness, '!echo first\necho second\n');
     expect(event.defaultPrevented).toBe(true);
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('echo first\necho second\necho third');
+    act(() => core().setText('echo third'));
+    act(() => {
+      editorView(harness).dispatch({ selection: { anchor: 0, head: 5 } });
+    });
+    event = dispatchEditorPaste(harness, '!echo first\necho second\n');
+    expect(event.defaultPrevented).toBe(true);
+    expect(core().shellMode).toBe(true);
+    expect(core().getText()).toBe('echo first\necho second\nthird');
+    act(() => core().submitText());
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!echo first\necho second\nthird',
+      undefined,
+      undefined,
+      expect.any(Function),
+      expect.objectContaining({ shellMode: true }),
+    );
+  });
+  it('keeps the selected command prefix when a bang-only newline paste is refused', async () => {
+    const { harness, core, onSubmit } = await mount({ sessionId: 's1' });
+    act(() => core().setShellMode(true));
+    act(() => core().setText('echo pwd'));
+    for (const paste of ['!\n', '!\r\n', '！\n']) {
+      act(() => {
+        editorView(harness).dispatch({ selection: { anchor: 0, head: 5 } });
+      });
+      const event = dispatchEditorPaste(harness, paste);
+      expect(event.defaultPrevented).toBe(true);
+      expect(core().shellMode).toBe(true);
+      expect(core().getText()).toBe('echo pwd');
+    }
+    act(() => {
+      editorView(harness).dispatch({ selection: { anchor: 0, head: 0 } });
+    });
+    act(() => core().submitText());
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!echo pwd',
+      undefined,
+      undefined,
+      expect.any(Function),
+      expect.objectContaining({ shellMode: true }),
+    );
   });
   it('swallows a bang-only desktop paste over a selection without deleting the draft', async () => {
     const { harness, core } = await mount();

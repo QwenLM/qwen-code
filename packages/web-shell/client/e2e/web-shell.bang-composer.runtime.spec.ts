@@ -322,12 +322,15 @@ test('real qwen serve keeps the separator when pasting a script before existing 
       await runtime.openSession(page);
       await page.getByTestId('composer-add-menu-trigger').click();
       await page.getByTestId('composer-add-menu-shell').click();
+      await expect(
+        page.locator('[data-web-shell-shell-mode-chip]'),
+      ).toBeVisible();
       const editor = page.locator(
         '[data-web-shell-composer-editor] .cm-content',
       );
       await editor.click();
       await editor.fill('echo third');
-      await page.keyboard.press('Control+Home');
+      await page.keyboard.press('ControlOrMeta+Home');
       await editor.evaluate((element, text) => {
         const event = new Event('paste', { bubbles: true, cancelable: true });
         Object.defineProperty(event, 'clipboardData', {
@@ -335,9 +338,6 @@ test('real qwen serve keeps the separator when pasting a script before existing 
         });
         element.dispatchEvent(event);
       }, '!echo first\necho second\n');
-      await expect(
-        page.locator('[data-web-shell-shell-mode-chip]'),
-      ).toBeVisible();
       await page
         .getByRole('button', { name: 'Send message', exact: true })
         .click();

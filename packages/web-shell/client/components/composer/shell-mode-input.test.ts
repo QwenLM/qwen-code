@@ -124,100 +124,75 @@ describe('shell-mode-input', () => {
     check('!', '', 0, 0, false, NONE, { shellModeEnabled: false });
   });
   it('resolves shell paste transitions', () => {
-    const base = {
-      shellModeEnabled: true,
-      draft: '',
+    const base = { shellModeEnabled: true, draft: '', selectionStart: 0 };
+    const paste = (
+      text: string,
+      shellMode: boolean,
+      extra: {
+        draft?: string;
+        selectionStart?: number;
+        selectionEnd?: number;
+        shellModeEnabled?: boolean;
+      } = {},
+    ) => resolveShellPaste({ ...base, shellMode, text, ...extra });
+    expect(paste('!git status', false)).toEqual({
+      text: 'git status',
+      enter: true,
+    });
+    expect(paste('！git status', false)).toEqual({
+      text: 'git status',
+      enter: true,
+    });
+    expect(paste('!git status\n', false)).toEqual({
+      text: 'git status',
+      enter: true,
+    });
+    expect(paste('!git\nstatus', false)).toBeNull();
+    expect(paste('git status', false)).toBeNull();
+    expect(
+      paste('!git', false, { draft: 'draft', selectionStart: 5 }),
+    ).toBeNull();
+    expect(
+      paste('!ls', false, { draft: 'echo hi', selectionStart: 0 }),
+    ).toBeNull();
+    expect(paste('!git status', true)).toEqual({
+      text: 'git status',
+      enter: false,
+    });
+    expect(paste('！git status', true)).toEqual({
+      text: 'git status',
+      enter: false,
+    });
+    expect(paste('!git\nstatus', true, { selectionStart: 0 })).toEqual({
+      text: 'git\nstatus',
+      enter: false,
+    });
+    const trailing = {
+      draft: 'echo third',
       selectionStart: 0,
+      selectionEnd: 0,
     };
-    expect(
-      resolveShellPaste({ ...base, shellMode: false, text: '!git status' }),
-    ).toEqual({
-      text: 'git status',
-      enter: true,
+    expect(paste('!git\nstatus\n', true, trailing)).toEqual({
+      text: 'git\nstatus\n',
+      enter: false,
     });
     expect(
-      resolveShellPaste({ ...base, shellMode: false, text: '！git status' }),
-    ).toEqual({
-      text: 'git status',
-      enter: true,
-    });
-    expect(
-      resolveShellPaste({ ...base, shellMode: false, text: '!git status\n' }),
-    ).toEqual({ text: 'git status', enter: true });
-    expect(
-      resolveShellPaste({ ...base, shellMode: false, text: '!git\nstatus' }),
-    ).toBeNull();
-    expect(
-      resolveShellPaste({ ...base, shellMode: false, text: 'git status' }),
-    ).toBeNull();
-    expect(
-      resolveShellPaste({
-        ...base,
-        shellMode: false,
-        text: '!git',
-        draft: 'draft',
-        selectionStart: 5,
-      }),
-    ).toBeNull();
-    expect(
-      resolveShellPaste({
-        ...base,
-        shellMode: false,
-        text: '!ls',
-        draft: 'echo hi',
-        selectionStart: 0,
-      }),
-    ).toBeNull();
-    expect(
-      resolveShellPaste({ ...base, shellMode: true, text: '!git status' }),
-    ).toEqual({ text: 'git status', enter: false });
-    expect(
-      resolveShellPaste({ ...base, shellMode: true, text: '！git status' }),
-    ).toEqual({ text: 'git status', enter: false });
-    expect(
-      resolveShellPaste({
-        ...base,
-        shellMode: true,
-        text: '!git\nstatus',
-        selectionStart: 0,
-      }),
+      paste('!git\nstatus\n', true, { ...trailing, selectionEnd: 10 }),
     ).toEqual({ text: 'git\nstatus', enter: false });
     expect(
-      resolveShellPaste({
-        ...base,
-        shellMode: true,
-        text: '!git\nstatus\n',
-        draft: 'echo third',
-        selectionStart: 0,
-        selectionEnd: 0,
-      }),
+      paste('!git\nstatus\n', true, { ...trailing, selectionEnd: 5 }),
     ).toEqual({ text: 'git\nstatus\n', enter: false });
-    expect(
-      resolveShellPaste({
-        ...base,
-        shellMode: true,
-        text: '!git\nstatus\n',
-        draft: 'echo third',
-        selectionStart: 0,
-        selectionEnd: 10,
-      }),
-    ).toEqual({ text: 'git\nstatus', enter: false });
-    expect(
-      resolveShellPaste({
-        ...base,
-        shellMode: true,
-        text: '!git',
-        selectionStart: 2,
-      }),
-    ).toBeNull();
-    expect(
-      resolveShellPaste({
-        ...base,
-        shellMode: true,
-        shellModeEnabled: false,
-        text: '!git',
-      }),
-    ).toBeNull();
+    for (const text of ['!\n', '!\r\n', '！\n']) {
+      expect(
+        paste(text, true, {
+          draft: 'echo pwd',
+          selectionStart: 0,
+          selectionEnd: 5,
+        }),
+      ).toEqual({ text: '', enter: false });
+    }
+    expect(paste('!git', true, { selectionStart: 2 })).toBeNull();
+    expect(paste('!git', true, { shellModeEnabled: false })).toBeNull();
   });
   it('resolves IME composition commits of leading bangs', () => {
     expect(

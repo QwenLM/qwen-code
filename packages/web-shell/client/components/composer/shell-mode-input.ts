@@ -113,7 +113,8 @@ export function resolveShellPaste({
   if (shellMode) {
     if (!startsWithShellBang(normalized) || selectionStart !== 0) return null;
     const stripped = stripLeadingShellBang(normalized);
-    const keepNewline = text !== normalized && selectionEnd < draft.length;
+    const keepNewline =
+      stripped !== '' && text !== normalized && selectionEnd < draft.length;
     return {
       text: keepNewline ? `${stripped}\n` : stripped,
       enter: false,
