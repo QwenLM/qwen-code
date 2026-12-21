@@ -63,6 +63,7 @@ import java.util.Optional;
 public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentStateStore {
     private final AgentEventJournal eventJournal;
     private final AgentMessageProjection messageProjection;
+    private final MessageHandoffReader messageHandoffReader;
     private final AgentSessionPolicies sessionPolicies;
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
@@ -136,12 +137,14 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {
-        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal(),
+        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.sessionContentSearch(),
+                assembly.eventJournal(),
                 assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows(),
                 assembly.turnPhaseTimings(), assembly.sessionPolicies(), assembly.lifecycleOperations(),
                 assembly.executionOperations());
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
+        this.messageHandoffReader = assembly.messageHandoffReader();
         this.sessionPolicies = assembly.sessionPolicies();
         this.sessionCommands = assembly.sessionCommands();
         this.sessionQueries = assembly.sessionQueries();
@@ -609,6 +612,13 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             isolation = Isolation.REPEATABLE_READ)
     public StoreModels.MessagePage findMessagePage(String tenantId, String sessionId, String cursor, int limit, boolean backward, long afterSequence) {
         return messageProjection.findMessagePage(tenantId, sessionId, cursor, limit, backward, afterSequence);
+    }
+
+    @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true,
+            isolation = Isolation.REPEATABLE_READ)
+    public StoreModels.MessageHandoffPage findMessageHandoffPage(String tenantId, String sessionId, String cursor, int limit) {
+        return messageHandoffReader.findMessageHandoffPage(tenantId, sessionId, cursor, limit);
     }
 
     @Transactional
