@@ -196,7 +196,7 @@ describe('deferred-channel-webhook-auth', () => {
 describe('loadChannelWebhookConfigRuntime', () => {
   afterEach(() => {
     vi.doUnmock('../commands/channel/runtime.js');
-    vi.doUnmock('../commands/channel/config-utils.js');
+    vi.doUnmock('@qwen-code/serve/support/commands/channel/config-utils.js');
     vi.resetModules();
   });
 
