@@ -54,7 +54,8 @@ describe('runSdkOption', () => {
   function setup(createSdkServer: (params: unknown) => unknown) {
     const markHostReady = vi.fn();
     const framework = {
-      getAppPlugins: () => ({ markHostReady }),
+      mode: 'daemon',
+      appPlugins: { whenCreated: async () => ({ markHostReady }) },
       createSdkServer,
     };
     const startupCoordinator = {

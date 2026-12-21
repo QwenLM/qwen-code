@@ -7,6 +7,7 @@
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import { readIndexHtml } from './test/indexHtmlTestUtils';
+import { withThemeBoot } from '../theme-build';
 
 /**
  * Parse the real index.html the way a browser does — inline scripts execute
@@ -18,15 +19,21 @@ import { readIndexHtml } from './test/indexHtmlTestUtils';
 function bootDocument(
   userAgent?: string,
   unsupportedFeature?: [string, string?],
+  theme?: 'light' | 'dark',
+  appearance?: string,
 ): JSDOM {
   // Drop only the module script's src: jsdom would try to fetch /main.tsx,
   // and the app never mounting is precisely the state under test.
-  const html = readIndexHtml().replace(' src="/main.tsx"', '');
+  const html = withThemeBoot(readIndexHtml()).replace(' src="/main.tsx"', '');
 
   return new JSDOM(html, {
     runScripts: 'dangerously',
-    url: 'http://localhost:5173/',
+    url: theme
+      ? `http://localhost:5173/?theme=${theme}`
+      : 'http://localhost:5173/',
     beforeParse(window) {
+      if (appearance)
+        window.localStorage.setItem('qwen-code-web-shell-presets', appearance);
       Object.defineProperty(window, 'CSS', {
         value: {
           supports: (property: string, value?: string) =>
@@ -131,6 +138,21 @@ describe('boot watchdog in a really parsed document', () => {
     dom.window.close();
   });
 
+  it.each([
+    [undefined, '#0d0d0d'],
+    ['light', '#f8f9fb'],
+  ] as const)(
+    'sets the browser color before mount for theme %s',
+    (theme, color) => {
+      const dom = bootDocument(undefined, undefined, theme);
+      const meta = dom.window.document.querySelector(
+        'meta[name="theme-color"]',
+      );
+      expect(meta?.getAttribute('content')).toBe(color);
+      dom.window.close();
+    },
+  );
+
   it('renders the fallback when a module fails to load', () => {
     const dom = bootDocument();
 
@@ -141,6 +163,50 @@ describe('boot watchdog in a really parsed document', () => {
     );
 
     expect(fallback(dom)?.textContent).toContain('504 (Outdated Optimize Dep)');
+    dom.window.close();
+  });
+
+  it('uses saved preset colors before the module loads and if it fails', () => {
+    const dom = bootDocument(
+      undefined,
+      undefined,
+      'light',
+      JSON.stringify({
+        light: 'classic-light',
+        overrides: { 'classic-light': { background: '#fffbef' } },
+      }),
+    );
+    const { document } = dom.window;
+    expect(
+      document
+        .querySelector('meta[name="theme-color"]')
+        ?.getAttribute('content'),
+    ).toBe('#fffbef');
+    expect(document.documentElement.style.backgroundColor).toBe(
+      'rgb(255, 251, 239)',
+    );
+    failResource(dom, 'http://localhost:5173/main.tsx', 'network failed');
+    const box = fallback(dom) as HTMLElement;
+    expect(box.style.backgroundColor).toBe('rgb(255, 251, 239)');
+    expect(
+      document.documentElement.style.getPropertyValue('--web-shell-text'),
+    ).toBe('#0a0a0b');
+    expect(box.style.color).toBe('rgb(26, 26, 26)');
+    const button = box.querySelector('button') as HTMLButtonElement;
+    expect(button.style.borderTopColor).toBe('rgb(204, 204, 204)');
+    expect(button.style.backgroundColor).toBe('rgb(245, 245, 245)');
+    dom.window.close();
+  });
+
+  it('paints the fallback with the light canvas and foreground palette', () => {
+    const dom = bootDocument(undefined, undefined, 'light');
+    failResource(dom, 'http://localhost:5173/main.tsx', 'network failed');
+    const box = fallback(dom) as HTMLElement;
+    expect(box.style.backgroundColor).toBe('rgb(248, 249, 251)');
+    expect(box.style.color).toBe('rgb(36, 39, 46)');
+    const button = box.querySelector('button') as HTMLButtonElement;
+    expect(button.style.borderTopColor).toBe('rgb(185, 195, 208)');
+    expect(button.style.backgroundColor).toBe('rgb(238, 241, 245)');
     dom.window.close();
   });
 

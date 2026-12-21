@@ -137,8 +137,8 @@ describe('bounded complete transcript index', () => {
       (filePath, visitor, options) =>
         consume(
           filePath,
-          async (line, nested) => {
-            await visitor(line, nested);
+          async (line) => {
+            await visitor(line);
             controller.abort();
           },
           options,

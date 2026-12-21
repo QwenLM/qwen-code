@@ -653,7 +653,13 @@ export class SessionPermissionManager {
     if (context?.canPrompt === false) {
       // 「禁止询问」必须表达成拒绝，而不是 undefined——后者会被当成
       // 「没有意见」并回退到会话 handler。
-      return async () => ({ kind: 'rejected' });
+      return async () => ({
+        kind: 'rejected',
+        reason:
+          'Tool use was denied: this call requires approval, but approval ' +
+          'requests are disabled in this execution context. The action was ' +
+          'NOT performed. Do not retry this call without a change in authorization.',
+      });
     }
     if (this.askHandler) return this.askHandler;
     const handler = this.options.askHandler;

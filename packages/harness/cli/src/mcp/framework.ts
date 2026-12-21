@@ -87,7 +87,7 @@ export function collectUserMcpRegistrations(
 
 /**
  * MCP servers of the plugins enabled at user level, built by the same
- * `pluginMcpRegistrations` as `SessionMcpManager.startPlugin`, so a session
+ * `pluginMcpRegistrations` as `SessionMcpManager.startPlugins`, so a session
  * that later loads the same plugin with the same config shares the pooled
  * connection (and one with a different config gets its own).
  *

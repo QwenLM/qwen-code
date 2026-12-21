@@ -21,8 +21,13 @@ import {
 } from '../modelInferenceError.js';
 import type { SettingsService } from '@qwen-code/resource';
 import type { CustomClient } from '../../client/customClient.js';
-import { MALFORMED_RESPONSE_CODE } from '../../client/clientError.js';
+import {
+  ClientError,
+  MALFORMED_RESPONSE_CODE,
+} from '../../client/clientError.js';
+import { isRecord } from '../../protocol/provider/qoder-api-error.js';
 import { isAbortErrorDeep } from '../../utils/errors.js';
+import { redactServerErrorText } from '../../utils/serverErrorRedaction.js';
 import type { ModelTransport } from '../transport/modelTransport.js';
 import type { ModelTransportManager } from '../transport/modelTransportManager.js';
 import type { CustomProviderConfig } from './customProviderConfig.js';
@@ -32,16 +37,8 @@ import {
 } from './modelConfigStore.js';
 import { CustomModelSelector } from './customModelSelector.js';
 
-const CUSTOM_PROVIDER_PROTOCOL_ERROR_CODE = '200006';
-const CUSTOM_PROVIDER_HTTP_ERROR_CODES: Readonly<
-  Partial<Record<number, string>>
-> = {
-  400: '200001',
-  403: '200002',
-  404: '200003',
-  405: '200004',
-  502: '200005',
-};
+const CUSTOM_PROVIDER_ERROR_CODE = '200001';
+const CUSTOM_PROVIDER_HTTP_ERROR_STATUSES = new Set([400, 403, 404, 405, 502]);
 
 export interface CreateCustomModelProviderOptions {
   readonly transportManager: ModelTransportManager;
@@ -149,20 +146,29 @@ export class CustomModelProvider implements ModelProvider {
       const cached = mappedErrors.get(error);
       if (cached) return cached;
       const providerCode = error.code?.trim() ? error.code : undefined;
-      const code =
+      const protocolError =
         error.kind === 'protocol' &&
-        (providerCode === undefined || providerCode === MALFORMED_RESPONSE_CODE)
-          ? CUSTOM_PROVIDER_PROTOCOL_ERROR_CODE
-          : (providerCode ??
-            (error.status !== undefined
-              ? CUSTOM_PROVIDER_HTTP_ERROR_CODES[error.status]
-              : undefined));
-      if (code === error.code) return error;
-      const mapped = new ModelInferenceError(error.message, {
-        ...error,
-        code,
-        cause: error.cause ?? error,
-      });
+        (providerCode === undefined ||
+          providerCode === MALFORMED_RESPONSE_CODE);
+      const httpError =
+        providerCode === undefined &&
+        error.status !== undefined &&
+        CUSTOM_PROVIDER_HTTP_ERROR_STATUSES.has(error.status);
+      if (!protocolError && !httpError) return error;
+      const rawMessage = this.getErrorMessage(error);
+      const apiKey = this.config.apiKey;
+      const message = redactServerErrorText(
+        apiKey ? rawMessage.split(apiKey).join('[REDACTED]') : rawMessage,
+      );
+      const mapped = Object.assign(
+        new ModelInferenceError(error.message, {
+          ...error,
+          code: CUSTOM_PROVIDER_ERROR_CODE,
+          cause: error.cause ?? error,
+        }),
+        // 复用 100400 的结构化说明链路，由 SDK 写入 error_message。
+        { providerError: { message } },
+      );
       mappedErrors.set(error, mapped);
       return mapped;
     };
@@ -181,6 +187,25 @@ export class CustomModelProvider implements ModelProvider {
         },
       },
     };
+  }
+
+  private getErrorMessage(error: ModelInferenceError): string {
+    const body =
+      error.cause instanceof ClientError ? error.cause.responseBody : undefined;
+    if (body) {
+      try {
+        const parsed: unknown = JSON.parse(body);
+        if (isRecord(parsed)) {
+          const message = isRecord(parsed['error'])
+            ? (parsed['error']['message'] ?? parsed['message'])
+            : parsed['message'];
+          if (typeof message === 'string' && message.trim()) return message;
+        }
+      } catch {
+        // 非 JSON 响应沿用已保留 HTTP 状态和响应预览的错误说明。
+      }
+    }
+    return error.message;
   }
 
   /** 通用协议映射之外只补密钥脱敏：上游错误体可能回显请求里的 key。 */

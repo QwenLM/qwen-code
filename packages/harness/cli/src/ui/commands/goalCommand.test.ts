@@ -78,10 +78,10 @@ describe('goalCommand', () => {
 
     const created = await goalCommand.action!(context, 'Create on A');
     expect(created).toMatchObject({ type: 'submit_prompt' });
-    expect(manager.setGoal).toHaveBeenCalledWith({
-      objective: 'Create on A',
-      maxTurns: undefined,
-    });
+    expect(manager.setGoal).toHaveBeenCalledWith(
+      { objective: 'Create on A', maxTurns: undefined },
+      { triggerSource: 'slash_set', reason: 'user' },
+    );
     const resume = goalCommand.subCommands!.find(
       (entry) => entry.name === 'resume',
     )!;
@@ -176,6 +176,7 @@ describe('goalCommand', () => {
 
       expect(mgr.setGoal).toHaveBeenCalledWith(
         expect.objectContaining({ objective: 'Fix the authentication bug' }),
+        { triggerSource: 'slash_set', reason: 'user' },
       );
     });
 
@@ -257,6 +258,7 @@ describe('goalCommand', () => {
           objective: 'Do work',
           maxTurns: 10,
         }),
+        { triggerSource: 'slash_set', reason: 'user' },
       );
     });
 
@@ -271,6 +273,7 @@ describe('goalCommand', () => {
         expect.objectContaining({
           objective: '多执行几轮 --max-turn 5',
         }),
+        { triggerSource: 'slash_set', reason: 'user' },
       );
     });
 
@@ -285,6 +288,7 @@ describe('goalCommand', () => {
       expect(result).toMatchObject({ type: 'submit_prompt' });
       expect(mgr.setGoal).toHaveBeenCalledWith(
         expect.objectContaining({ objective }),
+        { triggerSource: 'slash_set', reason: 'user' },
       );
     });
 
@@ -316,6 +320,7 @@ describe('goalCommand', () => {
 
       expect(mgr.setGoal).toHaveBeenCalledWith(
         expect.objectContaining({ maxTurns: -1 }),
+        expect.anything(),
       );
       expect(content).toContain('turns used 0/unlimited');
       expect(content).toContain('turn limit: unlimited |');
@@ -338,6 +343,7 @@ describe('goalCommand', () => {
       expect(result).toMatchObject({ type: 'submit_prompt' });
       expect(mgr.setGoal).toHaveBeenCalledWith(
         expect.objectContaining({ objective: 'Fix the authentication bug' }),
+        { triggerSource: 'slash_set', reason: 'user' },
       );
       expect(ctx.ui.addItem).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -356,10 +362,8 @@ describe('goalCommand', () => {
       await goalCommand.action!(ctx, 'set Do work --turns 10');
 
       expect(mgr.setGoal).toHaveBeenCalledWith(
-        expect.objectContaining({
-          objective: 'Do work',
-          maxTurns: 10,
-        }),
+        expect.objectContaining({ objective: 'Do work', maxTurns: 10 }),
+        { triggerSource: 'slash_set', reason: 'user' },
       );
     });
 
@@ -604,6 +608,7 @@ describe('goalCommand', () => {
       expect(mgr.activateAfterResume).toHaveBeenCalledWith(
         expect.objectContaining({
           grantFreshBudget: true,
+          triggerSource: 'slash_resume',
         }),
       );
       expect(result).toMatchObject({ type: 'submit_prompt', isMeta: true });

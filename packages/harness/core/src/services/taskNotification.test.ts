@@ -119,6 +119,30 @@ describe('taskNotification', () => {
       expect(xml).toContain('<result>Done &lt;ok&gt; &amp; ready</result>');
     });
 
+    it('should include escaped agent-id when provided and omit when absent', () => {
+      const xml = buildTaskNotificationXml({
+        taskId: 'run-2',
+        agentId: 'worker<1>&a',
+        outputPath: '/tmp/agent.jsonl',
+        status: 'completed',
+        summary: 'Agent finished',
+      });
+
+      expect(xml).toContain('<agent-id>worker&lt;1&gt;&amp;a</agent-id>');
+      expect(parseTaskNotificationXml(xml)).toMatchObject({
+        taskId: 'run-2',
+        agentId: 'worker<1>&a',
+      });
+
+      const withoutAgent = buildTaskNotificationXml({
+        taskId: 'run-2',
+        outputPath: '/tmp/agent.jsonl',
+        status: 'completed',
+        summary: 'Agent finished',
+      });
+      expect(withoutAgent).not.toContain('<agent-id>');
+    });
+
     it('should include subagent usage in the reference layout', () => {
       const xml = buildTaskNotificationXml({
         taskId: 'agent-1',

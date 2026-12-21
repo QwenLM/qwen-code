@@ -71,7 +71,7 @@ export interface UIActions {
     value: string,
     imagePastedContents?: Record<number, PastedContent>,
     preExpansionText?: string,
-    slashCommandSource?: import('../commands/types.js').SlashCommandSource,
+    slashCommandSource?: import('@qwen-code/core').SlashCommandSource,
     suppressWorkflowKeyword?: boolean,
   ) => Promise<void>;
   handleClearScreen: () => void;

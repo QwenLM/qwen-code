@@ -54,6 +54,9 @@ let taskActivityKey = 'monitor:running';
 let taskActivityActive = false;
 let refreshTrigger = 0;
 let workflowsEnabled = false;
+let scheduledTaskActivityKey = '';
+let hasRunningBackgroundTasks = false;
+const scheduledTasksHandler = vi.fn();
 let latestTasks: DaemonSessionTaskWithWorkflowStatus[] = [];
 
 function deferred<T>(): Deferred<T> {
@@ -108,6 +111,13 @@ function monitor(
   };
 }
 
+const onSnapshotReceived = vi.fn();
+let snapshotCallback: (at: number) => void = onSnapshotReceived;
+const renderedSessions: Array<{
+  sessionId: string | undefined;
+  taskIds: string[];
+}> = [];
+
 function Harness() {
   latestTasks = useBackgroundTasks(
     sessionId,
@@ -116,7 +126,16 @@ function Harness() {
     connected,
     refreshTrigger,
     workflowsEnabled,
+    scheduledTasksHandler,
+    scheduledTaskActivityKey,
+    snapshotCallback,
+    false,
+    hasRunningBackgroundTasks,
   );
+  renderedSessions.push({
+    sessionId,
+    taskIds: latestTasks.map((task) => task.id),
+  });
   return null;
 }
 
@@ -144,7 +163,12 @@ beforeEach(() => {
   taskActivityActive = false;
   refreshTrigger = 0;
   workflowsEnabled = false;
+  scheduledTaskActivityKey = '';
+  hasRunningBackgroundTasks = false;
+  scheduledTasksHandler.mockReset();
   latestTasks = [];
+  snapshotCallback = onSnapshotReceived;
+  renderedSessions.length = 0;
   sdkMock.actions.getTasks.mockReset();
   sdkMock.actions.getWorkflowTasks.mockReset();
   sdkMock.ownerVersion = 0;
@@ -179,6 +203,19 @@ it('keeps task rows while paused and reloads after the daemon and session reconn
   await rerenderHarness();
   expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
   expect(latestTasks.map((task) => task.id)).toEqual(['m2']);
+});
+
+it('distinguishes an unsupported legacy snapshot from a supported empty one', async () => {
+  sdkMock.actions.getTasks.mockResolvedValue(snapshot('session-a'));
+  await renderHarness();
+  expect(scheduledTasksHandler).not.toHaveBeenCalled();
+
+  sdkMock.actions.getTasks.mockResolvedValue({
+    ...snapshot('session-a'),
+    scheduledTasks: [],
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(3_000));
+  expect(scheduledTasksHandler).toHaveBeenCalledExactlyOnceWith([]);
 });
 
 it('uses the opt-in task snapshot when workflows are enabled', async () => {
@@ -462,6 +499,30 @@ describe('useBackgroundTasks', () => {
     expect(sdkMock.actions.getTasks.mock.calls.length).toBeGreaterThan(0);
     // `monitor()` stamps startTime from the clock, so compare identity.
     expect(latestTasks.map((task) => task.id)).toEqual(['monitor-b']);
+    expect(
+      renderedSessions
+        .filter((rendered) => rendered.sessionId === 'session-b')
+        .every((rendered) => !rendered.taskIds.includes('monitor-a')),
+    ).toBe(true);
+  });
+
+  it('does not rearm polling when the snapshot receipt callback identity changes', async () => {
+    onSnapshotReceived.mockClear();
+    sdkMock.actions.getTasks.mockResolvedValue(
+      snapshot('session-a', [monitor('m1', 'running')]),
+    );
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    expect(onSnapshotReceived).toHaveBeenCalledTimes(1);
+    const nextCallback = vi.fn();
+    snapshotCallback = nextCallback;
+    await rerenderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(nextCallback).toHaveBeenCalledTimes(1);
+    expect(onSnapshotReceived).toHaveBeenCalledTimes(1);
   });
 
   it('keeps same-session polling paused across an attachment change', async () => {
@@ -483,6 +544,46 @@ describe('useBackgroundTasks', () => {
     await act(async () => vi.advanceTimersByTimeAsync(3_000));
 
     expect(sdkMock.actions.getTasks).not.toHaveBeenCalled();
+  });
+
+  it('rearms polling from the durable live flag after a disconnect failure when the task panel closes', async () => {
+    taskActivityKey = '';
+    taskActivityActive = false;
+    hasRunningBackgroundTasks = true;
+    const running = monitor('bg-rearm', 'running');
+    sdkMock.actions.getTasks
+      .mockRejectedValueOnce(
+        new Error('Get tasks failed: Daemon session is not connected'),
+      )
+      .mockResolvedValue(snapshot('session-a', [running]));
+
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(latestTasks).toEqual([]);
+
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(TASKS_STATUS_ACTIVE_EVENT, {
+          detail: { active: true, sessionId: 'session-a' },
+        }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(TASKS_STATUS_ACTIVE_EVENT, {
+          detail: { active: false, sessionId: 'session-a' },
+        }),
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+    expect(latestTasks).toEqual([running]);
   });
 
   it('keeps polling after a transient task refresh failure', async () => {
@@ -552,6 +653,7 @@ describe('useBackgroundTasks', () => {
   });
 
   it('ignores an old response and starts polling the new session immediately', async () => {
+    onSnapshotReceived.mockClear();
     const sessionA = deferred<DaemonSessionTasksStatus>();
     const sessionB = deferred<DaemonSessionTasksStatus>();
     const runningMonitor = monitor('monitor-b', 'running');
@@ -581,11 +683,13 @@ describe('useBackgroundTasks', () => {
       await sessionA.promise;
     });
     expect(latestTasks).toEqual([]);
+    expect(onSnapshotReceived).not.toHaveBeenCalled();
 
     await act(async () => {
       sessionB.resolve(snapshot('session-b', [runningMonitor]));
       await sessionB.promise;
     });
+    expect(onSnapshotReceived).toHaveBeenCalledExactlyOnceWith(Date.now());
 
     expect(latestTasks).toEqual([runningMonitor]);
 
@@ -596,6 +700,24 @@ describe('useBackgroundTasks', () => {
     expect(sdkMock.actions.getTasks).toHaveBeenLastCalledWith({
       silent: true,
     });
+  });
+
+  it('hides previous owner tasks on the switch render', async () => {
+    sdkMock.actions.getTasks.mockResolvedValue(
+      snapshot('session-a', [monitor('monitor-a', 'running')]),
+    );
+    await renderHarness();
+    expect(latestTasks.map((task) => task.id)).toEqual(['monitor-a']);
+    sdkMock.actions.getTasks.mockReturnValueOnce(new Promise(() => {}));
+    renderedSessions.length = 0;
+    sdkMock.ownerVersion += 1;
+    await rerenderHarness();
+    expect(renderedSessions.length).toBeGreaterThan(0);
+    expect(
+      renderedSessions.every(
+        (rendered) => !rendered.taskIds.includes('monitor-a'),
+      ),
+    ).toBe(true);
   });
 
   it('ignores an old attachment response when the session id is unchanged', async () => {
@@ -637,5 +759,296 @@ describe('useBackgroundTasks', () => {
       await oldRequest.promise;
     });
     expect(latestTasks).toEqual([runningMonitor]);
+  });
+
+  it('opens the shared snapshot channel for scheduled-task activity without a second request path', async () => {
+    taskActivityKey = '';
+    sdkMock.actions.getTasks.mockResolvedValue({
+      ...snapshot('session-a'),
+      scheduledTasks: [
+        {
+          id: 'session-wakeup-1',
+          source: 'wakeup',
+          cronExpr: '@wakeup',
+          prompt: 'continue checking',
+          recurring: false,
+          createdAt: 100,
+          expiresAt: null,
+          lastFiredAt: null,
+          nextRunAt: 10_000,
+        },
+      ],
+    });
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).not.toHaveBeenCalled();
+
+    scheduledTaskActivityKey = 'wakeup:create:completed';
+    await rerenderHarness();
+
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledExactlyOnceWith({
+      silent: true,
+    });
+    expect(scheduledTasksHandler).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ id: 'session-wakeup-1', source: 'wakeup' }),
+    ]);
+  });
+
+  it('keeps the background-task cadence when schedules are also pending', async () => {
+    vi.useFakeTimers();
+    sdkMock.actions.getTasks.mockResolvedValue({
+      ...snapshot('session-a', [monitor('monitor-live', 'running')]),
+      scheduledTasks: [
+        {
+          id: 'pending-cron',
+          source: 'cron',
+          cronExpr: '*/5 * * * *',
+          prompt: 'keep polling',
+          recurring: true,
+          createdAt: 100,
+          expiresAt: null,
+          lastFiredAt: null,
+          nextRunAt: 90_000,
+          enabled: true,
+        },
+      ],
+    });
+    taskActivityActive = true;
+    scheduledTaskActivityKey = 'create-cron';
+    await renderHarness();
+
+    await act(() => vi.advanceTimersByTimeAsync(2_999));
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses a bounded 30-second cadence for pending schedules and settles after an external stop', async () => {
+    vi.useFakeTimers();
+    let pending = true;
+    sdkMock.actions.getTasks.mockImplementation(() => {
+      const result = snapshot('session-a', [
+        monitor('settled-background', 'completed'),
+      ]);
+      result.scheduledTasks = pending
+        ? [
+            {
+              id: 'pending-wakeup',
+              source: 'wakeup',
+              cronExpr: '@wakeup',
+              prompt: 'continue checking',
+              recurring: false,
+              createdAt: 100,
+              expiresAt: null,
+              lastFiredAt: null,
+              nextRunAt: 90_000,
+              enabled: true,
+            },
+          ]
+        : [];
+      return Promise.resolve(result);
+    });
+    taskActivityKey = 'scheduled-activity';
+    scheduledTaskActivityKey = 'create-wakeup';
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(29_000));
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+
+    pending = false;
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+    expect(scheduledTasksHandler).toHaveBeenLastCalledWith([]);
+
+    // Even with a retained terminal task row, the external stop is observed
+    // before polling settles; no later read may resurrect it.
+    await act(() => vi.advanceTimersByTimeAsync(9_000));
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-syncs immediately when scheduledTaskActivityKey changes while polling at 30s cadence', async () => {
+    vi.useFakeTimers();
+    sdkMock.actions.getTasks.mockImplementation(() => {
+      const result = snapshot('session-a', []);
+      result.scheduledTasks = [
+        {
+          id: 'active-cron',
+          source: 'cron',
+          cronExpr: '*/5 * * * *',
+          prompt: 'watch',
+          recurring: true,
+          createdAt: 100,
+          expiresAt: null,
+          lastFiredAt: null,
+          nextRunAt: 90_000,
+          enabled: true,
+        },
+      ];
+      return Promise.resolve(result);
+    });
+    scheduledTaskActivityKey = 'create-1';
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+
+    // Settled at the 30s cadence; a new cron_delete/cron_create bumps
+    // scheduledTaskActivityKey and must trigger an immediate refresh without
+    // waiting for the 30s timer.
+    scheduledTaskActivityKey = 'create-1|delete-1';
+    await rerenderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetches and polls immediately on cold start when taskActivityKey is empty but hasRunningBackgroundTasks is true', async () => {
+    taskActivityKey = '';
+    taskActivityActive = false;
+    hasRunningBackgroundTasks = true;
+    const runningShell: DaemonSessionTaskStatus = {
+      kind: 'shell',
+      id: 'shell-cold',
+      label: 'Watch CI',
+      description: 'Watch PR checks',
+      status: 'running',
+      startTime: Date.now(),
+      runtimeMs: 12_000,
+      command: 'node ~/.qwen/scripts/gh-pr-watch.mjs 20427',
+      cwd: '/work/qwen-code',
+    };
+    sdkMock.actions.getTasks.mockResolvedValue(
+      snapshot('session-a', [runningShell]),
+    );
+
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    expect(latestTasks).toEqual([runningShell]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+  });
+
+  it('wakes polling on false -> true transition and settles on true -> false', async () => {
+    taskActivityKey = '';
+    taskActivityActive = false;
+    hasRunningBackgroundTasks = false;
+    const running = monitor('m-wake', 'running');
+    const finished = monitor('m-wake', 'completed');
+    sdkMock.actions.getTasks
+      .mockResolvedValueOnce(snapshot('session-a', [running]))
+      .mockResolvedValueOnce(snapshot('session-a', [finished]));
+
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).not.toHaveBeenCalled();
+
+    hasRunningBackgroundTasks = true;
+    await rerenderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    expect(latestTasks).toEqual([running]);
+
+    hasRunningBackgroundTasks = false;
+    await rerenderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+    expect(latestTasks).toEqual([finished]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_000);
+    });
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps polling while hasRunningBackgroundTasks stays true across sequential tasks', async () => {
+    taskActivityKey = '';
+    taskActivityActive = false;
+    hasRunningBackgroundTasks = true;
+    const runningA = monitor('bg-A', 'running');
+    const doneA = monitor('bg-A', 'completed');
+    const runningB = monitor('bg-B', 'running');
+    sdkMock.actions.getTasks
+      .mockResolvedValueOnce(snapshot('session-a', [runningA]))
+      .mockResolvedValueOnce(snapshot('session-a', [doneA]))
+      .mockResolvedValue(snapshot('session-a', [runningB]));
+
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    expect(latestTasks).toEqual([runningA]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+    expect(latestTasks).toEqual([doneA]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(3);
+    expect(latestTasks).toEqual([runningB]);
+  });
+
+  it('keeps polling through empty snapshots while hasRunningBackgroundTasks stays true', async () => {
+    taskActivityKey = '';
+    taskActivityActive = false;
+    hasRunningBackgroundTasks = true;
+    const runningB = monitor('bg-B', 'running');
+    let calls = 0;
+    sdkMock.actions.getTasks.mockImplementation(async () => {
+      calls += 1;
+      return calls <= 4
+        ? snapshot('session-a', [])
+        : snapshot('session-a', [runningB]);
+    });
+
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+    expect(latestTasks).toEqual([]);
+
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+    }
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(5);
+    expect(latestTasks).toEqual([runningB]);
+  });
+
+  it('cleans up stale session responses and resumes polling cleanly across session switches and disconnects', async () => {
+    taskActivityKey = '';
+    taskActivityActive = false;
+    hasRunningBackgroundTasks = true;
+    const reqA = deferred<DaemonSessionTasksStatus>();
+    const runningB = monitor('m-b', 'running');
+    sdkMock.actions.getTasks
+      .mockReturnValueOnce(reqA.promise)
+      .mockResolvedValue(snapshot('session-b', [runningB]));
+
+    await renderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(1);
+
+    sessionId = 'session-b';
+    sdkMock.ownerVersion += 1;
+    await rerenderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+    expect(latestTasks).toEqual([runningB]);
+
+    // Late response for session-a must not overwrite session-b tasks.
+    await act(async () => {
+      reqA.resolve(snapshot('session-a', [monitor('m-a', 'running')]));
+      await reqA.promise;
+    });
+    expect(latestTasks).toEqual([runningB]);
+
+    // Disconnect pauses polling; reconnect resumes immediately while flag stays true.
+    connected = false;
+    await rerenderHarness();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_000);
+    });
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(2);
+
+    connected = true;
+    await rerenderHarness();
+    expect(sdkMock.actions.getTasks).toHaveBeenCalledTimes(3);
   });
 });

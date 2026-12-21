@@ -32,7 +32,7 @@ export type CompactSummaryParseResult =
  * Compact formatter: remove only the first
  * case-sensitive paired analysis block, then format the first paired summary.
  * Validate text before formatting; even an empty formatted result is accepted.
- * Parse modes are metadata only and never impose a tag requirement.
+ * Parse modes are telemetry only and never impose a tag requirement.
  */
 export function parseCompactSummary(raw: string): CompactSummaryParseResult {
   if (!raw.trim()) return { summary: null, mode: 'empty' };

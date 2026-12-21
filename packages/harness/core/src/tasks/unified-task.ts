@@ -66,6 +66,7 @@ export interface BashUnifiedTask extends UnifiedTaskBase {
   kind?: 'bash' | 'monitor';
   command: string;
   exitCode?: number;
+  terminationError?: string;
   isBackgrounded: boolean;
   /** Live output buffer. May be mutated in place for performance. */
   output: string;

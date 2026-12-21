@@ -447,10 +447,24 @@ export async function startTelemetrySdk(
     metricReaders: metricReader ? [metricReader] : [],
     instrumentations: [
       new HttpInstrumentation({
+        // In-memory pull-mode local dispatch already runs through
+        // `daemonTelemetryMiddleware` (`qwen-code.daemon.request`); skip the
+        // synthetic node:http pair so it does not emit duplicate detached spans.
+        ignoreIncomingRequestHook: (req) =>
+          req.headers['x-qwen-local-dispatch'] === '1',
         // OTLP HTTP exporter uses node:http (patched here, not by undici).
         // Without this, every OTLP upload batch creates a parasitic client
         // span that itself gets exported → feedback loop.
         ignoreOutgoingRequestHook: (req) => {
+          const reqHeaders = req.headers;
+          if (
+            reqHeaders &&
+            !Array.isArray(reqHeaders) &&
+            (reqHeaders as Record<string, unknown>)['x-qwen-local-dispatch'] ===
+              '1'
+          ) {
+            return true;
+          }
           if (otlpUrlPrefixes.length === 0) return false;
           // Protocol must be known to compare reliably. The previous
           // `|| 'http'` fallback silently mis-bucketed HTTPS requests as
@@ -506,11 +520,14 @@ export async function startTelemetrySdk(
       // and the trace tree terminates at the qwen-code process boundary.
       new UndiciInstrumentation({
         ignoreRequestHook: (request) => {
-          if (otlpUrlPrefixes.length === 0) return false;
           const path =
             typeof request.path === 'string'
               ? stripPathSuffix(request.path)
               : '';
+          if (path === '/internal/managed-harness-work/v1/poll') {
+            return true;
+          }
+          if (otlpUrlPrefixes.length === 0) return false;
           return matchesOtlpPrefix(request.origin, path);
         },
       }),

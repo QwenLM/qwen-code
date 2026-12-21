@@ -9,7 +9,7 @@ import type {
   AgentAdapterEvent,
   SessionAgentPermissionPrompt,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '../../../runtime/agent-session-source.js';
+import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { createQwenAcpAdapter, type QwenAcpAdapterBridge } from './qwen-acp.js';
 
 const WS = '/ws';
@@ -199,6 +199,9 @@ describe('createQwenAcpAdapter', () => {
 
     await vi.waitFor(() => expect(turn.promptId).toBeDefined());
     // The stop signal reaches the bridge with the prompt.
+    expect(bridge.sendPrompt.mock.calls[0]![1]).toMatchObject({
+      _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+    });
     expect(bridge.sendPrompt.mock.calls[0]![2]).toBe(controller.signal);
     feed.push(permissionEvent('p1'));
     await vi.waitFor(() => expect(asked).toEqual(['p1']));
@@ -213,7 +216,7 @@ describe('createQwenAcpAdapter', () => {
         SESSION_ID,
         'p1',
         { outcome: { outcome: 'cancelled' } },
-        undefined,
+        { abandonedPermission: true },
       ),
     );
 
@@ -224,7 +227,7 @@ describe('createQwenAcpAdapter', () => {
         SESSION_ID,
         'p2',
         { outcome: { outcome: 'cancelled' } },
-        undefined,
+        { abandonedPermission: true },
       ),
     );
     expect(asked).toEqual(['p1']);

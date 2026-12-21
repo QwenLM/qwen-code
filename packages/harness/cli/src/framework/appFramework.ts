@@ -71,7 +71,8 @@ export abstract class AppFramework {
     const setupShell = startupProfiler.start('setup_shell');
     try {
       await traceStartupStepAsync('framework.setup_shell', async () => {
-        this.stopBackgroundPreparation = await this.prepareEnvironment(signal);
+        this.stopBackgroundPreparation =
+          await this.prepareEnvironment(signal);
         signal.throwIfAborted();
         await setShellIfWindows();
       });

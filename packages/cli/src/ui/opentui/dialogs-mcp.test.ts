@@ -18,7 +18,7 @@ vi.mock('@opentui/core', () => ({
   MouseButton: { LEFT: 0 },
 }));
 
-import { MCPServerStatus } from '@qwen-code/qwen-code-core';
+import { MCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import {
   buildMcpServerActions,
   clampNavIndex,

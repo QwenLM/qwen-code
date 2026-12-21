@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Config } from '@qwen-code/core';
+import type { Config, StartupSummaryReportParams } from '@qwen-code/core';
 import type { Settings } from '../config/settings.js';
 import { registerCleanup } from '../utils/cleanup.js';
 import {
@@ -13,7 +13,7 @@ import {
   startDeferredStartupCleanup,
 } from '../utils/deferredStartupTasks.js';
 import {
-  runAfterAuthAttemptStartup as runAfterAuthAttemptStartupLifecycle,
+  flushStartupMetrics as flushStartupMetricsLifecycle,
   runAfterConfigInitializedStartup as runAfterConfigInitializedStartupLifecycle,
 } from '../core/startupLifecycle.js';
 import type { StartupCleanupPhase, StartupPolicy } from './startupPolicy.js';
@@ -61,16 +61,19 @@ export class StartupCoordinator {
     });
   }
 
-  async runAfterAuthAttemptStartup(config: Config): Promise<void> {
-    await runAfterAuthAttemptStartupLifecycle(config);
-  }
-
   async runAfterConfigInitializedStartup(config: Config): Promise<boolean> {
     return runAfterConfigInitializedStartupLifecycle(config);
+  }
+
+  async flushStartupMetrics(
+    config: Config,
+    summary?: Partial<StartupSummaryReportParams>,
+  ): Promise<boolean> {
+    return flushStartupMetricsLifecycle(config, summary);
   }
 }
 
 export {
-  runAfterAuthAttemptStartupLifecycle as runAfterAuthAttemptStartup,
+  flushStartupMetricsLifecycle as flushStartupMetrics,
   runAfterConfigInitializedStartupLifecycle as runAfterConfigInitializedStartup,
 };

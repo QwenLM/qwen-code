@@ -24,36 +24,41 @@ const sessionServiceConstructions = vi.hoisted(
   () => [] as Array<{ cwd: string; runtimeBaseDir?: string }>,
 );
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    SessionService: class {
-      constructor(
-        private readonly cwd: string,
-        options?: { runtimeBaseDir?: string },
-      ) {
-        sessionServiceConstructions.push({
-          cwd,
-          ...(options?.runtimeBaseDir
-            ? { runtimeBaseDir: options.runtimeBaseDir }
-            : {}),
-        });
-      }
+vi.mock(
+  '@qwen-code/qwen-code-core/services/sessionService.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/sessionService.js')
+      >();
+    return {
+      ...actual,
+      SessionService: class {
+        constructor(
+          private readonly cwd: string,
+          options?: { runtimeBaseDir?: string },
+        ) {
+          sessionServiceConstructions.push({
+            cwd,
+            ...(options?.runtimeBaseDir
+              ? { runtimeBaseDir: options.runtimeBaseDir }
+              : {}),
+          });
+        }
 
-      loadSession(sessionId: string) {
-        return Promise.resolve(sessionData.get(sessionId));
-      }
+        loadSession(sessionId: string) {
+          return Promise.resolve(sessionData.get(sessionId));
+        }
 
-      listSessions() {
-        const result = sessionLists.get(this.cwd);
-        if (result instanceof Error) return Promise.reject(result);
-        return Promise.resolve(result ?? { items: [], hasMore: false });
-      }
-    },
-  };
-});
+        listSessions() {
+          const result = sessionLists.get(this.cwd);
+          if (result instanceof Error) return Promise.reject(result);
+          return Promise.resolve(result ?? { items: [], hasMore: false });
+        }
+      },
+    };
+  },
+);
 
 const temporaryDirectories: string[] = [];
 

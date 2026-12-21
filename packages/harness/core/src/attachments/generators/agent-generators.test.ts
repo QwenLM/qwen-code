@@ -21,7 +21,7 @@ function makeCtx(): AttachmentToolUseContext {
     cwd: '/test',
     isFirstTurnSeedDone: false,
     loadedNestedMemoryPaths: new Set(),
-    sentSkillNames: new Map(),
+    sentSkillFingerprints: new Map(),
     pendingHookOutputs: [],
     pendingHookAttachments: [],
     postCompactCandidates: null,

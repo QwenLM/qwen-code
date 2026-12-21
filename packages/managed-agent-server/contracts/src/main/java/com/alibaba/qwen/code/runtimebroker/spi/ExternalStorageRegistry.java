@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.spi;
 
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 
 import java.nio.charset.StandardCharsets;
@@ -34,11 +35,24 @@ public interface ExternalStorageRegistry {
     static RegisteredExternalStorage decodeRegistration(String encoded) {
         var root = JsonCodec.parseObject(
                 encoded.getBytes(StandardCharsets.UTF_8), "External registration");
+        if ("ephemeral".equals(root.get("kind"))) {
+            if (!root.keySet().equals(Set.of("kind", "tenantId", "providerId", "workspaceId",
+                    "mountRoot", "registrationRevision"))
+                    || !(root.get("registrationRevision") instanceof Number revision)
+                    || !(revision instanceof Long || revision instanceof Integer)) {
+                throw new IllegalArgumentException("Invalid ephemeral Workspace registration.");
+            }
+            return new RegisteredExternalStorage((String) root.get("providerId"), null,
+                    revision.longValue(), (String) root.get("workspaceId"), (String) root.get("mountRoot"),
+                    (String) root.get("mountRoot"), (String) root.get("tenantId"));
+        }
         if (!root.keySet().equals(Set.of("identity", "alias"))
                 || !(root.get("identity") instanceof Map<?, ?> identity)
                 || !(root.get("alias") instanceof Map<?, ?> alias)
                 || !identity.keySet().equals(Set.of("providerId", "physicalKey", "registrationRevision"))
-                || !alias.keySet().equals(Set.of("tenantWorkspaceId", "aliasPath", "mountRoot"))
+                || !alias.keySet().equals(alias.containsKey("isolationClass")
+                        ? Set.of("tenantWorkspaceId", "aliasPath", "mountRoot", "isolationClass")
+                        : Set.of("tenantWorkspaceId", "aliasPath", "mountRoot"))
                 || !(identity.get("registrationRevision") instanceof Number revision)
                 || !(revision instanceof Long || revision instanceof Integer)) {
             throw new IllegalArgumentException("Invalid external storage registration.");
@@ -46,13 +60,13 @@ public interface ExternalStorageRegistry {
         return new RegisteredExternalStorage((String) identity.get("providerId"),
                 (String) identity.get("physicalKey"), revision.longValue(),
                 (String) alias.get("tenantWorkspaceId"), (String) alias.get("aliasPath"),
-                (String) alias.get("mountRoot"));
+                (String) alias.get("mountRoot"), null, (String) alias.get("isolationClass"));
     }
 
     /** One persisted registration, in the shape the boot document needs. */
     public record RegisteredExternalStorage(String providerId, String physicalKey,
             long registrationRevision, String tenantWorkspaceId,
-            String aliasPath, String mountRoot) {
+            String aliasPath, String mountRoot, String ephemeralTenantId, String isolationClass) {
         /**
          * Largest integer both sides of the wire represent exactly (2^53-1),
          * mirrored from the persisted registration record; the two must agree
@@ -60,10 +74,23 @@ public interface ExternalStorageRegistry {
          */
         public static final long MAX_REGISTRATION_REVISION = 9_007_199_254_740_991L;
 
+        public RegisteredExternalStorage(String providerId, String physicalKey, long registrationRevision,
+                String tenantWorkspaceId, String aliasPath, String mountRoot) {
+            this(providerId, physicalKey, registrationRevision, tenantWorkspaceId, aliasPath, mountRoot, null, null);
+        }
+
+        public RegisteredExternalStorage(String providerId, String physicalKey, long registrationRevision,
+                String tenantWorkspaceId, String aliasPath, String mountRoot, String ephemeralTenantId) {
+            this(providerId, physicalKey, registrationRevision, tenantWorkspaceId, aliasPath, mountRoot, ephemeralTenantId, null);
+        }
+
         public RegisteredExternalStorage {
             if (providerId == null || !providerId.matches("[A-Za-z0-9._-]{1,128}")
-                    || physicalKey == null || !physicalKey.matches("[A-Za-z0-9._-]{1,128}")
+                    || (ephemeralTenantId == null
+                            ? physicalKey == null || !physicalKey.matches("[A-Za-z0-9._-]{1,128}")
+                            : physicalKey != null || !ephemeralTenantId.matches("[A-Za-z0-9._:-]{1,128}"))
                     || tenantWorkspaceId == null || !tenantWorkspaceId.matches("[A-Za-z0-9._-]{1,128}")
+                    || isolationClass != null && (ephemeralTenantId != null || !"session".equals(isolationClass) && !"workspace".equals(isolationClass))
                     || !registeredPath(aliasPath) || !registeredPath(mountRoot) || registrationRevision < 1
                     || registrationRevision > MAX_REGISTRATION_REVISION) {
                 throw new IllegalArgumentException(
@@ -71,7 +98,34 @@ public interface ExternalStorageRegistry {
             }
         }
 
+        public boolean ephemeral() {
+            return ephemeralTenantId != null;
+        }
+
+        public String storageKind() {
+            return ephemeral() ? "EPHEMERAL" : "EXTERNAL";
+        }
+
+        public Map<String, Object> bootStorage(RuntimeProvisionSeed seed) {
+            if (ephemeral()) {
+                return Map.of("kind", "ephemeral", "workspaceId", tenantWorkspaceId,
+                        "mountRoot", mountRoot, "registrationRevision", registrationRevision,
+                        "provisionRequestId", seed.getProvisionRequestId(),
+                        "runtimeIncarnation", seed.getGatewayIncarnation());
+            }
+            return Map.of("kind", "external", "physicalKey", physicalKey,
+                    "aliasPath", aliasPath, "mountRoot", mountRoot,
+                    "registrationRevision", registrationRevision);
+        }
+
         public String ownerKey() {
+            if (ephemeral()) {
+                // Ephemeral workspaces share the canonical physical-ref encoding
+                // used for the physical_id column, not the former hashed-key form.
+                return ManagedIdentityRefs.ref(
+                        ManagedIdentityRefs.PHYSICAL_REF_BYTES,
+                        "ephemeral-workspace/1", providerId, ephemeralTenantId, tenantWorkspaceId);
+            }
             return ManagedIdentityRefs.ref(
                     ManagedIdentityRefs.PHYSICAL_REF_BYTES,
                     "external-storage/1", providerId, physicalKey);

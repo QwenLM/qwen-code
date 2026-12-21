@@ -44,6 +44,7 @@ function queuedPrompt(
     approve: vi.fn(),
     reject: vi.fn(),
     abort: vi.fn(),
+    noteFirstInteraction: vi.fn(),
   };
 }
 
@@ -168,6 +169,7 @@ describe('PermissionQueue', () => {
       approve: vi.fn(),
       reject: vi.fn(),
       abort: vi.fn(),
+      noteFirstInteraction: vi.fn(),
     };
     const view = await renderWithProviders(<PermissionQueue items={[item]} />);
     try {

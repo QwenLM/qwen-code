@@ -5,9 +5,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
-import type { ScriptCallSummary, ScriptImage, ScriptResult } from './types.js';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { renderUndeliveredReceipt, type UndeliveredReceipt } from './report.js';
+import type {
+  ScriptCallSummary,
+  ScriptImage,
+  ScriptResult,
+  ScriptStatus,
+  ScriptUsage,
+} from './types.js';
+import { isMcpToolName } from '../mcp/tools/mcp-names.js';
 import type { CodeModeSummary } from './host.js';
+import {
+  emitCodeModeGuardRejected,
+  emitCodeModeScriptEvent,
+  type CodeModeCancelReason,
+  type CodeModeEventOrigin,
+  type CodeModeWaitReason,
+} from './events.js';
 import type {
   QueryLifecycle,
   ToolAdmissionGuard,
@@ -37,6 +52,42 @@ export interface CellSlice {
   output: string[];
   images: ScriptImage[];
   completion?: CellCompletion;
+  waitReason: CodeModeWaitReason;
+}
+
+/** Input that should end a wait early; the script keeps running. */
+export interface CellInputWatch {
+  /** Whether input this cell has not reported yet is waiting. */
+  hasInput(): boolean;
+  subscribe(listener: () => void): () => void;
+}
+
+/** Unread output shown live is bounded; the poll result carries all of it. */
+const LIVE_OUTPUT_ITEMS = 20;
+const LIVE_OUTPUT_CHARS = 4000;
+
+/** Commits a finished script's store writes as its result is delivered; a failed commit leaves it incomplete. */
+export function commitDeliveredStore({ summary }: CellCompletion): void {
+  const pending = summary.pendingStore;
+  if (!pending) return;
+  summary.pendingStore = undefined;
+  try {
+    pending.commit();
+    summary.storeWrites = pending.writes;
+  } catch (error) {
+    summary.stopReason =
+      error instanceof Error ? error.message : 'Unable to commit script state';
+  }
+}
+
+/** A script that returned while its scope still had to stop something did not complete. */
+export function completionStatus({
+  result,
+  summary,
+}: CellCompletion): ScriptStatus {
+  return result.status === 'completed' && summary.stopReason
+    ? 'incomplete'
+    : result.status;
 }
 
 /**
@@ -45,7 +96,11 @@ export interface CellSlice {
  * and retires when its query ends.
  */
 export class CodeModeCell {
-  rootToolUseId?: string;
+  /** The CodeMode call that started this cell; events without a poll are attributed to it. */
+  origin: CodeModeEventOrigin = {};
+  usage: ScriptUsage = { resultBytes: 0, lookups: 0 };
+  /** Command queue revision at the last wait that returned for input, so one input ends one wait. */
+  inputRevision = -1;
   readonly id = randomUUID();
   /** Child calls carry this scheduler ID; the admission guard lets them through. */
   readonly toolCallScopeId = `codemode:${this.id}`;
@@ -68,18 +123,35 @@ export class CodeModeCell {
   private hookAttachmentCursor = 0;
   private polling = false;
   private completion?: CellCompletion;
+  /** The completion reached a poll, whose result reports it. */
+  private reported = false;
   private finished!: Promise<CellCompletion>;
-  private readonly retireWithQuery = () => this.retire();
-  private readonly guard: ToolAdmissionGuard = (request) =>
-    request.name === CODE_MODE_TOOL_NAME ||
-    request.name === CODE_MODE_WAIT_TOOL_NAME ||
-    request.toolCallScopeId === this.toolCallScopeId
-      ? undefined
-      : `CodeMode cell ${this.id} owns this agent's tool execution. Call ${CODE_MODE_WAIT_TOOL_NAME} with this cell_id to wait, or with cancel: true to stop it, before calling another tool.`;
+  private readonly retireWithQuery = () =>
+    this.retire(this.lifecycle.signal.aborted ? 'interrupt' : 'turn_end');
+  private readonly guard: ToolAdmissionGuard = (request) => {
+    if (
+      request.name === CODE_MODE_TOOL_NAME ||
+      request.name === CODE_MODE_WAIT_TOOL_NAME ||
+      request.toolCallScopeId === this.toolCallScopeId
+    )
+      return undefined;
+    emitCodeModeGuardRejected(
+      {
+        ...this.origin,
+        promptId: request.prompt_id ?? this.origin.promptId,
+        callId: request.callId,
+      },
+      request.name,
+      isMcpToolName(request.name) ? 'mcp' : 'builtin',
+    );
+    return `CodeMode cell ${this.id} owns this agent's tool execution. Call ${CODE_MODE_WAIT_TOOL_NAME} with this cell_id to wait, or with cancel: true to stop it, before calling another tool.`;
+  };
 
   constructor(
     private readonly lifecycle: QueryLifecycle,
     private readonly releaseOwner: () => void,
+    /** Keeps a receipt for the agent's next turn. */
+    private readonly keepReceipt?: (receipt: string) => void,
   ) {
     lifecycle.cleanups.add(this.retireWithQuery);
     lifecycle.admissionGuards.add(this.guard);
@@ -122,17 +194,38 @@ export class CodeModeCell {
 
   /** Forwards live progress to the current poller, omitting children it has already shown. */
   publish(output: ToolLiveOutput): void {
-    this.onUpdate?.(
-      isCodeModeDisplay(output)
-        ? {
-            ...output,
-            children: output.children.filter(
-              (child) => this.shownChildren.get(child.callId) !== child,
-            ),
-            totalCalls: output.children.length,
-          }
-        : output,
-    );
+    const { onUpdate } = this;
+    if (!onUpdate) return;
+    if (!isCodeModeDisplay(output)) {
+      onUpdate(output);
+      return;
+    }
+    // Output the poller has not returned yet, so a waiting user sees it as it is printed.
+    // Items are cut before joining so one large print is not copied on every update.
+    const unread = this.output
+      .slice(Math.max(this.cursor, this.output.length - LIVE_OUTPUT_ITEMS))
+      .map((item) => item.slice(-LIVE_OUTPUT_CHARS))
+      .join('\n')
+      .slice(-LIVE_OUTPUT_CHARS);
+    onUpdate({
+      ...output,
+      children: output.children.filter(
+        (child) => this.shownChildren.get(child.callId) !== child,
+      ),
+      totalCalls: output.children.length,
+      ...(unread ? { summary: unread } : {}),
+    });
+  }
+
+  /** Records one script output item and shows it to a waiting poller. */
+  print(text: string): void {
+    this.output.push(text);
+    if (!this.onUpdate) return;
+    this.publish({
+      isCodeModeDisplay: true,
+      status: 'running',
+      children: this.getProgress?.().children ?? [],
+    });
   }
 
   /** One receipt feeds both transcript children and the returned display. */
@@ -182,11 +275,53 @@ export class CodeModeCell {
     return this.completion !== undefined;
   }
 
-  async retire(): Promise<void> {
+  /** `reason` names who stopped a cell that no poll saw finish. */
+  async retire(
+    reason: Exclude<CodeModeCancelReason, 'explicit'> = 'turn_end',
+  ): Promise<void> {
     await this.cancel();
     this.releaseOwner();
     this.lifecycle.cleanups.delete(this.retireWithQuery);
     this.lifecycle.admissionGuards.delete(this.guard);
+    if (this.reported || !this.completion) return;
+    this.reported = true;
+    const { result, summary } = this.completion;
+    const status = completionStatus(this.completion);
+    emitCodeModeScriptEvent(this.origin, {
+      cellId: this.id,
+      status,
+      errorKind: result.errorKind,
+      calls: summary.calls,
+      pendingCalls: result.pendingCalls?.length ?? 0,
+      durationMs: performance.now() - this.started,
+      outputBytes: 0,
+      truncated: false,
+      ...this.usage,
+      search: summary.search,
+      cancelReason: reason,
+      undelivered: true,
+    });
+    if (reason !== 'session_reset') this.leaveReceipt(reason);
+  }
+
+  /** Records what the script did for the next turn, when the model will not see this result. */
+  leaveReceipt(reason: UndeliveredReceipt['reason']): void {
+    if (!this.completion) return;
+    const { result, summary } = this.completion;
+    this.keepReceipt?.(
+      renderUndeliveredReceipt({
+        cellId: this.id,
+        status: completionStatus(this.completion),
+        reason,
+        error: result.error ?? summary.stopReason,
+        calls: summary.calls,
+        pendingCalls: result.pendingCalls,
+        durationMs: performance.now() - this.started,
+        storeWrites: summary.storeWrites,
+        discardedStoreWrites: summary.pendingStore?.writes,
+        fence: randomBytes(8).toString('hex'),
+      }),
+    );
   }
 
   async cancel(): Promise<void> {
@@ -200,8 +335,9 @@ export class CodeModeCell {
     onUpdate?: ToolUseContext['updateOutput'];
     /** Stop the script first and wait for its scope to settle. */
     cancel?: boolean;
+    input?: CellInputWatch;
   }): Promise<CellSlice> {
-    const { yieldMs, signal } = options;
+    const { yieldMs, signal, input } = options;
     if (this.polling)
       throw new Error('This CodeMode cell already has a pending wait');
     this.polling = true;
@@ -210,6 +346,8 @@ export class CodeModeCell {
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: (() => void) | undefined;
+    let woken = false;
     try {
       if (options.cancel) await this.cancel();
       if (!this.done && yieldMs > 0)
@@ -217,6 +355,15 @@ export class CodeModeCell {
           this.finished,
           new Promise<void>((resolve) => {
             timer = setTimeout(resolve, yieldMs);
+            if (!input) return;
+            const check = () => {
+              if (!input.hasInput()) return;
+              woken = true;
+              resolve();
+            };
+            unsubscribe = input.subscribe(check);
+            // Input queued before the wait started ends it at once.
+            check();
           }),
         ]);
       // Cancellation must settle the scope before its owner continues.
@@ -225,13 +372,18 @@ export class CodeModeCell {
       this.cursor = this.output.length;
       const images = this.images.slice(this.imageCursor);
       this.imageCursor = this.images.length;
+      if (!this.completion)
+        return { output, images, waitReason: woken ? 'input' : 'timer' };
+      this.reported = true;
       return {
         output,
         images,
-        ...(this.completion ? { completion: this.completion } : {}),
+        completion: this.completion,
+        waitReason: 'completed',
       };
     } finally {
       clearTimeout(timer);
+      unsubscribe?.();
       signal.removeEventListener('abort', abort);
       this.onUpdate = undefined;
       this.polling = false;

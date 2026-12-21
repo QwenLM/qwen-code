@@ -4,6 +4,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+
 /**
  * ACP 宿主：协议入口与胶水层。
  *
@@ -43,6 +44,10 @@ import {
   type FileSystemService,
 } from '@qwen-code/core';
 import { getAcpErrorMessage } from './acpErrors.js';
+import {
+  addQuotaToPromptError,
+  addQuotaToPromptResponse,
+} from './acpSessionQuota.js';
 import { getPreferredReasoningEffort } from '../utils/modelPreference.js';
 import {
   createDefaultAcpModelAdapter,
@@ -64,10 +69,10 @@ import {
 import { AcpFileSystemService } from './fileSystemService.js';
 import { flattenConfigOptionValues } from './acpSupport.js';
 import { permissionModeIdToSdk } from '../session/permissionMode.js';
-import { runAfterAuthAttemptStartup } from '../core/startupLifecycle.js';
 import { resolveAcpPromptContent } from './acpPromptContent.js';
 import type { ThreadInferencePreparation } from '../thread-manager/thread-session/contract/hostContext.js';
 import type { ThreadManager } from '../thread-manager/threadManager.js';
+
 import type { CliArgs } from '../config/config.js';
 import {
   registerCleanup,
@@ -91,6 +96,9 @@ export interface AcpServerParams {
   /** Framework 发起的 ThreadManager 初始化；会话 open 之前等它结算。 */
   readonly managerReady: Promise<unknown>;
   readonly worktreeStartupRequest?: WorktreeStartupRequest;
+  /** Root config used for startup telemetry; session rows override session_id. */
+  /** Fired after the ACP initialize response is built, without delaying it. */
+  readonly onInitialized?: () => void | Promise<void>;
 }
 
 const sessionDirectoryMethods = new Set<string>([
@@ -200,6 +208,7 @@ export class AcpServer {
   protected readonly connection: acp.AgentSideConnection;
   protected readonly manager: ThreadManager;
   protected readonly managerReady: Promise<unknown>;
+  private readonly onInitialized: (() => void | Promise<void>) | undefined;
   private pendingWorktreeStartupRequest: WorktreeStartupRequest | undefined;
   private worktreeStartupRequestResolved: boolean;
 
@@ -208,6 +217,7 @@ export class AcpServer {
     this.connection = params.connection;
     this.manager = params.manager;
     this.managerReady = params.managerReady;
+    this.onInitialized = params.onInitialized;
     this.pendingWorktreeStartupRequest = params.worktreeStartupRequest;
     this.worktreeStartupRequestResolved =
       params.worktreeStartupRequest !== undefined;
@@ -238,6 +248,11 @@ export class AcpServer {
       agentInfo: this.buildAgentInfo(version),
       agentCapabilities: this.buildAgentCapabilities(),
     };
+    if (this.onInitialized) {
+      void Promise.resolve()
+        .then(() => this.onInitialized?.())
+        .catch(() => undefined);
+    }
     return response;
   }
 
@@ -378,6 +393,26 @@ export class AcpServer {
   async prompt(params: acp.PromptRequest): Promise<acp.PromptResponse> {
     await this.ensureAuthenticated();
     const state = this.requireSessionState(params.sessionId);
+    if (!this.readSessionQuota) return this.executePrompt(state, params);
+
+    // A bound session can terminate while the prompt is pending.
+    const session = this.manager.get(state.sessionId);
+    let response: acp.PromptResponse;
+    try {
+      response = await this.executePrompt(state, params);
+    } catch (error) {
+      const quota = await this.tryReadSessionQuota(state.sessionId, session);
+      if (!quota) throw error;
+      throw addQuotaToPromptError(error, quota);
+    }
+    const quota = await this.tryReadSessionQuota(state.sessionId, session);
+    return quota ? addQuotaToPromptResponse(response, quota) : response;
+  }
+
+  private async executePrompt(
+    state: AcpSessionState,
+    params: acp.PromptRequest,
+  ): Promise<acp.PromptResponse> {
     state.active = true;
 
     const blockedCommand = this.findBlockedPromptCommand(params.prompt);
@@ -406,6 +441,8 @@ export class AcpServer {
       userMessageUuid,
       getSingleTextPrompt(params.prompt),
     );
+    // Submission can still be pending when the host rejects the prompt.
+    void handle.promise.catch(() => {});
     const message: ThreadUserMessage = {
       type: 'user',
       message: {
@@ -710,23 +747,10 @@ export class AcpServer {
     const resolved = await this.resolveAcpTranscriptSession(
       projectRoot,
       request.sessionId,
-    ).then((result) => {
-      try {
-        const candidate = result.resumeCandidate;
-        if (
-          candidate &&
-          candidate.snapshot.size > candidate.attempt.limits.maxRetainedBytes
-        ) {
-          throw new ResumeReadError('unsafe');
-        }
-        return {
-          sessionPath: result.sessionPath,
-          sessionInfo: result.sessionInfo,
-        };
-      } finally {
-        result.resumeCandidate?.attempt.finish();
-        result.resumeAttempt?.finish();
-      }
+    ).then(({ sessionPath, sessionInfo, resumeCandidate, resumeAttempt }) => {
+      resumeCandidate?.attempt.finish();
+      resumeAttempt?.finish();
+      return { sessionPath, sessionInfo };
     });
     const forkSessionId = randomUUID();
     const sourceProjectRoot =
@@ -950,8 +974,8 @@ export class AcpServer {
         options.worktreeRequest,
       );
     }
+
     const sessionConfig = this.requireConfig(state);
-    await runAfterAuthAttemptStartup(sessionConfig);
     disableAskUserQuestionWithoutElicitation(
       sessionConfig,
       state.clientCapabilities,
@@ -962,6 +986,7 @@ export class AcpServer {
       supportsCommandsChanged: true,
       supportsAvailableModelsUpdate: true,
     };
+
     const initialized = await this.manager.initialize(
       state.callContext,
       state.sessionId,
@@ -1158,6 +1183,27 @@ export class AcpServer {
   }
 
   protected async ensureAuthenticated(): Promise<void> {}
+
+  protected readSessionQuota?(
+    sessionId: string,
+    session?: { requireConfig(): Config },
+  ): Promise<Record<string, unknown> | undefined>;
+
+  private async tryReadSessionQuota(
+    sessionId: string,
+    session: { requireConfig(): Config } | undefined,
+  ): Promise<Record<string, unknown> | undefined> {
+    try {
+      const quota = await this.readSessionQuota?.(sessionId, session);
+      return quota && Object.keys(quota).length ? quota : undefined;
+    } catch (error) {
+      runLogger.warn('[acp] Failed to read session quota', {
+        sessionId,
+        error,
+      });
+      return undefined;
+    }
+  }
 
   protected async ensureAuthReady(): Promise<void> {}
 

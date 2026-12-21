@@ -9,8 +9,7 @@ import type { LocalAgentDefinition } from '../agents/types.js';
 import type { OutputStyleConfig } from '../prompts/outputStyles/types.js';
 import type { AnyDeclarativeTool } from '../tools/tools.js';
 import { raceWithAbortSignal } from '../utils/abort-race.js';
-import { startupProfiler } from '../utils/startupProfiler.js';
-
+import { startupProfiler } from '../startup/startupProfiler.js';
 import type {
   BuiltinPlugin,
   BuiltinPluginContext,

@@ -1,7 +1,11 @@
 package com.alibaba.qwen.code.runtimebroker;
 
 import java.time.Duration;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 /** Persistence boundary for physical Runtime generations. */
 public interface RuntimeBindingRepository {
@@ -143,14 +147,80 @@ public interface RuntimeBindingRepository {
 
     public List<RuntimeBindingRecord> findByStorage(String tenantId, String storageId, String afterBindingId, int limit);
 
+    /**
+     * Finds the active binding matching {@code leaseId} within the given tenant
+     * and storage without scanning and decrypting unrelated historical rows.
+     */
+    public default Optional<RuntimeBindingRecord> findActiveByLeaseId(
+            String tenantId, String storageId, String leaseId) {
+        if (tenantId == null || storageId == null || leaseId == null) {
+            return Optional.empty();
+        }
+        String cursor = null;
+        RuntimeBindingRecord match = null;
+        for (int page = 0; page < 10; page++) {
+            List<RuntimeBindingRecord> batch = findByStorage(tenantId, storageId, cursor, 100);
+            if (batch.isEmpty()) {
+                break;
+            }
+            for (RuntimeBindingRecord record : batch) {
+                boolean matchesLease = record != null && record.isActive()
+                        && ((record.getLease() != null && leaseId.equals(record.getLease().getLeaseId()))
+                                || (record.getProvisionSeed() != null && leaseId.equals(record.getProvisionSeed().getLeaseId())));
+                if (matchesLease) {
+                    if (match != null) {
+                        return Optional.empty();
+                    }
+                    match = record;
+                }
+            }
+            if (batch.size() < 100) {
+                break;
+            }
+            cursor = batch.get(batch.size() - 1).getBindingId();
+        }
+        return Optional.ofNullable(match);
+    }
+
     public RuntimeBindingRecord findOrCreate(RuntimeProvisionRequest request);
 
     public RuntimeBindingRecord findActive(RuntimeProvisionRequest request);
+
+    /**
+     * Returns the durable generation that most recently represented this
+     * request, including a released generation. Trusted saved-runtime
+     * recovery uses this to distinguish "never provisioned" from "the
+     * original generation was retired"; normal admission uses
+     * {@link #findActive(RuntimeProvisionRequest)}. Implementations must not
+     * fall back to {@code findActive}: after a retirement that fallback
+     * reports "never provisioned" for a request that was provisioned.
+     */
+    public RuntimeBindingRecord findLatestForRequest(RuntimeProvisionRequest request);
 
     public List<RuntimeBindingRecord> findActiveByIsolationKey(RuntimeScope scope,
             String isolationKey);
 
     public RuntimeBindingRecord findById(String bindingId);
+
+    /**
+     * Returns active {@code bindingId -> provisionRequestId} entries among
+     * {@code bindingIds} (excluding {@code RELEASED} and {@code FAILED}).
+     */
+    public default Map<String, String> findActiveProvisionRequests(
+            Collection<String> bindingIds) {
+        if (bindingIds == null || bindingIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> active = new HashMap<>();
+        for (String bindingId : bindingIds) {
+            RuntimeBindingRecord record = findById(bindingId);
+            if (record != null && record.isActive() && record.getProvisionSeed() != null) {
+                active.put(record.getBindingId(),
+                        record.getProvisionSeed().getProvisionRequestId());
+            }
+        }
+        return Map.copyOf(active);
+    }
 
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement);

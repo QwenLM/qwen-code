@@ -125,7 +125,7 @@ export const planCommand: SlashCommand = {
     // Toggle — if already in plan, exit it.
     if (config.isPlanMode()) {
       config.planStateManager.exit();
-      config.notifyPlanStateChanged();
+      config.notifyPlanStateChanged('slash_command');
       coreEvents.emitFeedback('info', 'Exited Plan Mode.');
       return;
     }
@@ -140,7 +140,7 @@ export const planCommand: SlashCommand = {
     // Enter plan state via PlanStateManager (not setPermissionMode).
     config.planStateManager.enter();
     config.resetPreApprovedPrompts?.();
-    config.notifyPlanStateChanged();
+    config.notifyPlanStateChanged('slash_command');
     coreEvents.emitFeedback('info', 'Switched to Plan Mode.');
 
     if (context.invocation?.args) {

@@ -292,7 +292,7 @@ describe('shared non-conversation ancestry', () => {
       attempt.finish();
       vi.restoreAllMocks();
     }
-    const next = await beginResumeRead({ limits: { timeoutMs: 100 } });
+    const next = await beginResumeRead({ signal: AbortSignal.timeout(100) });
     next.finish();
   });
 

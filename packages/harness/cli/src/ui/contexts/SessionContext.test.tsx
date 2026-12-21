@@ -10,10 +10,10 @@ import { render } from '../../test-utils/render.js';
 import {
   SessionStatsProvider,
   useSessionStats,
-  type SessionStats,
+  type SessionMetrics,
 } from './SessionContext.js';
 import { describe, it, expect, vi } from 'vitest';
-import { sessionStatsService } from '@qwen-code/core';
+import { uiTelemetryService } from '@qwen-code/core';
 
 class ErrorBoundary extends Component<
   { children: ReactNode; onError: (error: Error) => void },
@@ -69,12 +69,12 @@ describe('SessionStatsContext', () => {
     const stats = contextRef.current?.stats;
 
     expect(stats?.sessionStartTime).toBeInstanceOf(Date);
-    expect(stats?.stats).toBeDefined();
-    expect(stats?.stats.models).toEqual({});
+    expect(stats?.metrics).toBeDefined();
+    expect(stats?.metrics.models).toEqual({});
     unmount();
   });
 
-  it('should update stats when the sessionStatsService emits an update', async () => {
+  it('should update metrics when the uiTelemetryService emits an update', async () => {
     const contextRef: MutableRefObject<
       ReturnType<typeof useSessionStats> | undefined
     > = { current: undefined };
@@ -85,7 +85,7 @@ describe('SessionStatsContext', () => {
       </SessionStatsProvider>,
     );
 
-    const newStats: SessionStats = {
+    const newMetrics: SessionMetrics = {
       models: {
         'gemini-pro': {
           api: {
@@ -138,19 +138,19 @@ describe('SessionStatsContext', () => {
     };
 
     act(() => {
-      sessionStatsService.emit('update', {
-        stats: newStats,
+      uiTelemetryService.emit('update', {
+        metrics: newMetrics,
         lastPromptTokenCount: 100,
       });
     });
 
     const stats = contextRef.current?.stats;
-    expect(stats?.stats).toEqual(newStats);
+    expect(stats?.metrics).toEqual(newMetrics);
     expect(stats?.lastPromptTokenCount).toBe(100);
     unmount();
   });
 
-  it('should not update stats if the data is the same', async () => {
+  it('should not update metrics if the data is the same', async () => {
     const contextRef: MutableRefObject<
       ReturnType<typeof useSessionStats> | undefined
     > = { current: undefined };
@@ -170,7 +170,7 @@ describe('SessionStatsContext', () => {
 
     expect(renderCount).toBe(1);
 
-    const stats: SessionStats = {
+    const metrics: SessionMetrics = {
       models: {
         'gemini-pro': {
           api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 100 },
@@ -201,19 +201,19 @@ describe('SessionStatsContext', () => {
     };
 
     act(() => {
-      sessionStatsService.emit('update', { stats, lastPromptTokenCount: 10 });
+      uiTelemetryService.emit('update', { metrics, lastPromptTokenCount: 10 });
     });
 
     expect(renderCount).toBe(2);
 
     act(() => {
-      sessionStatsService.emit('update', { stats, lastPromptTokenCount: 10 });
+      uiTelemetryService.emit('update', { metrics, lastPromptTokenCount: 10 });
     });
 
     expect(renderCount).toBe(2);
 
-    const newStats = {
-      ...stats,
+    const newMetrics = {
+      ...metrics,
       models: {
         'gemini-pro': {
           api: { totalRequests: 2, totalErrors: 0, totalLatencyMs: 200 },
@@ -230,8 +230,8 @@ describe('SessionStatsContext', () => {
       },
     };
     act(() => {
-      sessionStatsService.emit('update', {
-        stats: newStats,
+      uiTelemetryService.emit('update', {
+        metrics: newMetrics,
         lastPromptTokenCount: 20,
       });
     });
@@ -240,7 +240,7 @@ describe('SessionStatsContext', () => {
     unmount();
   });
 
-  it('should update session ID and reset stats when the sessionStatsService emits a clear event', async () => {
+  it('should update session ID and reset stats when the uiTelemetryService emits a clear event', async () => {
     const contextRef: MutableRefObject<
       ReturnType<typeof useSessionStats> | undefined
     > = { current: undefined };
@@ -255,7 +255,7 @@ describe('SessionStatsContext', () => {
     const newSessionId = 'new-session-id';
 
     act(() => {
-      sessionStatsService.emit('clear', newSessionId);
+      uiTelemetryService.emit('clear', newSessionId);
     });
 
     const stats = contextRef.current?.stats;

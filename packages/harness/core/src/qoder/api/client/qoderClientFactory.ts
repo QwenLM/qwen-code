@@ -12,6 +12,7 @@ import type { QoderAccountRegion } from '../regions.js';
 import {
   resolveQoderAccountRegion,
   resolveQoderRegionEndpoints,
+  resolveQoderRegionHeaders,
 } from '../regions.js';
 import {
   QoderCredentialStore,
@@ -76,6 +77,7 @@ export function createQoderClient(
     options.gatewayBaseUrl ??
     resolveQoderRegionEndpoints(region, env).gatewayBaseUrl
   ).replace(/\/+$/, '');
+  const headers = resolveQoderRegionHeaders(region, gatewayBaseUrl);
   const generateId = options.generateId ?? randomUUID;
   const pipeline = buildQoderOutboundPipeline({
     tokenProvider,
@@ -99,9 +101,10 @@ export function createQoderClient(
         ? { requestTimeoutMs: options.requestTimeoutMs }
         : {}),
     }),
-    models: new QoderModelsApiImpl(pipeline, { gatewayBaseUrl }),
+    models: new QoderModelsApiImpl(pipeline, { gatewayBaseUrl, headers }),
     inference: new QoderInferenceApiImpl(pipeline, {
       gatewayBaseUrl,
+      headers,
       generateId,
     }),
   };

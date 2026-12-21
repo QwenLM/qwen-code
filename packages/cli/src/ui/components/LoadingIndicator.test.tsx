@@ -287,6 +287,17 @@ describe('<LoadingIndicator />', () => {
       );
       expect(lastFrame()?.includes('\n')).toBe(true);
     });
+
+    it('keeps spinner and timer on a single line on a narrow terminal when no phrase is shown', () => {
+      const { lastFrame } = renderWithContext(
+        <LoadingIndicator elapsedTime={5} />,
+        StreamingState.Responding,
+        79,
+      );
+      const output = lastFrame();
+      expect(output?.includes('\n')).toBe(false);
+      expect(output).toContain('(5s · esc to cancel)');
+    });
   });
 
   describe('token display', () => {

@@ -35,8 +35,8 @@ export function mergeModelConfig(
 }
 
 /**
- * 按所选模型能力把配置修正为合法值，并补齐 effort / contextWindow 默认。
- * effort 'none' 视为显式关闭思考，始终放行；sampling 无能力元数据，原样透传。
+ * 已传入的 effort 原样保留，任务路由的实际模型能力可能不同于本地模型目录。
+ * 未传 effort 时按所选模型补默认值；contextWindow 仍按能力修正，sampling 原样透传。
  */
 export function resolveSelectedModelConfig(
   model: Model,
@@ -45,15 +45,13 @@ export function resolveSelectedModelConfig(
   const reasoning = model.capabilities.reasoning;
   const efforts = reasoning.supportedEfforts;
   const requested = preferences.reasoning?.effort;
-  const effort = !reasoning.supported
-    ? 'none'
-    : requested === 'none'
+  const effort =
+    requested ??
+    (!reasoning.supported
       ? 'none'
-      : [
-          requested,
-          model.defaultModelConfig?.reasoning?.effort,
-          'medium' as const,
-        ].find((value) => value !== undefined && efforts.includes(value));
+      : [model.defaultModelConfig?.reasoning?.effort, 'medium' as const].find(
+          (value) => value !== undefined && efforts.includes(value),
+        ));
   const windows = model.capabilities.contextWindows
     .map(({ tokens }) => tokens)
     .filter((window) => Number.isSafeInteger(window) && window > 0);

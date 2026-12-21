@@ -2168,6 +2168,16 @@ export function createSettingsSchema({
       description: 'Settings for built-in and custom tools.',
       showInDialog: false,
       properties: {
+        pdfWasmEnabled: {
+          type: 'boolean',
+          label: 'Built-in PDF Fallback',
+          category: 'Tools',
+          requiresRestart: false,
+          default: undefined as boolean | undefined,
+          description:
+            'Allow the bundled PDF engine when local Poppler tools are unavailable. The PDF environment override takes precedence, followed by this setting, the remote feature gate, and off by default.',
+          showInDialog: false,
+        },
         shell: {
           type: 'object',
           label: 'Shell',
@@ -2886,10 +2896,11 @@ export function createSettingsSchema({
           type: 'array',
           label: 'Disabled Skills',
           category: 'Advanced',
-          requiresRestart: true,
+          requiresRestart: false,
           default: [] as string[],
-          description: 'List of disabled skills.',
+          description: 'Legacy disabled skill names. New edits use skillOverrides.',
           showInDialog: false,
+          deprecated: true,
           items: { type: 'string' },
           mergeStrategy: MergeStrategy.UNION,
         },
@@ -2912,7 +2923,10 @@ export function createSettingsSchema({
       label: 'Skill Visibility Overrides',
       category: 'Advanced',
       requiresRestart: false,
-      default: {} as Record<string, string>,
+      default: {} as Record<
+        string,
+        'on' | 'name-only' | 'user-invocable-only' | 'off'
+      >,
       description:
         'Per-skill visibility overrides. Maps skill names to visibility: ' +
         '"on" (fully visible), "off" (hidden from model and rejected on invoke), ' +
@@ -2920,6 +2934,15 @@ export function createSettingsSchema({
         '"user-invocable-only" (hidden from model but invocable via slash command).',
       showInDialog: false,
       mergeStrategy: MergeStrategy.SHALLOW_MERGE,
+      additionalProperties: {
+        type: 'enum',
+        options: [
+          { value: 'on', label: 'On' },
+          { value: 'name-only', label: 'Name only' },
+          { value: 'user-invocable-only', label: 'User invocable only' },
+          { value: 'off', label: 'Off' },
+        ],
+      },
     },
 
     skillListingMaxDescChars: {
@@ -3190,6 +3213,28 @@ export function createSettingsSchema({
           default: [],
           description:
             'Hooks that execute when a session ends. Can perform cleanup or persist session data.',
+          showInDialog: false,
+          ref: 'HookDefinitionArray',
+          mergeStrategy: MergeStrategy.CONCAT,
+        },
+        PreModelSwitch: {
+          type: 'array',
+          label: 'Pre-Model-Switch Hooks',
+          category: 'Advanced',
+          requiresRestart: false,
+          default: [],
+          description: 'Notification hooks that run before an explicit session model change without vetoing it.',
+          showInDialog: false,
+          ref: 'HookDefinitionArray',
+          mergeStrategy: MergeStrategy.CONCAT,
+        },
+        PostModelSwitch: {
+          type: 'array',
+          label: 'Post-Model-Switch Hooks',
+          category: 'Advanced',
+          requiresRestart: false,
+          default: [],
+          description: 'Hooks that run after an explicit session model change and can provide context for a later request.',
           showInDialog: false,
           ref: 'HookDefinitionArray',
           mergeStrategy: MergeStrategy.CONCAT,

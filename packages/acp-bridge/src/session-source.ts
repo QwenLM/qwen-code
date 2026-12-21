@@ -36,6 +36,23 @@ export function isScheduledTaskRunSource(
   );
 }
 
+/**
+ * Creator attribution the daemon gives a fresh workspace sub-session: made by
+ * a session's `create_sub_session` tool, or sent there by a person. Apart from
+ * attribution these children behave like sessions with no source, so lists
+ * under `default` and the lineage rules treat both values as absent. The
+ * web-shell mirrors them literally — it cannot import this package.
+ */
+export const SUB_SESSION_SOURCE_TYPE = 'sub_session';
+export const WORKSPACE_SEND_SOURCE_TYPE = 'workspace_send';
+
+export function isWorkspaceSubSessionSourceType(sourceType: unknown): boolean {
+  return (
+    sourceType === SUB_SESSION_SOURCE_TYPE ||
+    sourceType === WORKSPACE_SEND_SOURCE_TYPE
+  );
+}
+
 export function parseSessionSource(
   sourceType: unknown,
   sourceId: unknown,

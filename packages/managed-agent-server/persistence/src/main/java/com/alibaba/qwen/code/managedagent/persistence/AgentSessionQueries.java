@@ -33,6 +33,7 @@ import java.util.Optional;
 import java.util.Set;
 
 final class AgentSessionQueries {
+    private static final int SESSION_BATCH = 500;
     private final AgentStoreRows storeRows;
     private final WorktreeFiles worktreeFiles;
     private final JdbcTemplate jdbc;
@@ -56,6 +57,14 @@ final class AgentSessionQueries {
     static final String QUALIFIED_TURN_SUMMARY_COLUMNS =
             "turn_record." + String.join(", turn_record.",
                     TURN_SUMMARY_COLUMNS.split(", "));
+
+    boolean hasExternalPackageChildAdmission(String tenantId, String sessionId) {
+        return ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenantId, sessionId);
+    }
+
+    Set<String> externalPackageChildAdmissions(String tenantId, List<String> sessionIds) {
+        return ManagedReceipts.externalPackageChildAdmissions(jdbc, tenantId, sessionIds);
+    }
 
     JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
         return JdbcSessionWorktreeStore.descriptor(worktreeFiles, jdbc, tenantId, sessionId);
@@ -95,6 +104,37 @@ final class AgentSessionQueries {
                             result.getInt("child_depth"));
                 }, tenantId, sessionId);
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    Map<String, StoreModels.SessionLineage> findChildLineages(String tenantId,
+            List<String> sessionIds) {
+        if (sessionIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> unique = sessionIds.stream().distinct().toList();
+        Map<String, StoreModels.SessionLineage> lineages = new HashMap<>();
+        for (int from = 0; from < unique.size(); from += SESSION_BATCH) {
+            List<String> batch = unique.subList(from, Math.min(unique.size(), from + SESSION_BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() + 1);
+            arguments.add(tenantId);
+            arguments.addAll(batch);
+            jdbc.query(
+                    "SELECT session_id, parent_session_id, root_session_id,"
+                            + " parent_child_run_id, child_depth"
+                            + " FROM ma_session"
+                            + " WHERE tenant_id = ? AND session_id IN ("
+                            + AgentStoreRows.placeholders(batch.size())
+                            + ") AND parent_session_id IS NOT NULL",
+                    (RowCallbackHandler) result -> lineages.put(
+                            result.getString("session_id"),
+                            new StoreModels.SessionLineage(
+                                    result.getString("parent_session_id"),
+                                    result.getString("root_session_id"),
+                                    result.getString("parent_child_run_id"),
+                                    result.getInt("child_depth"))),
+                    arguments.toArray());
+        }
+        return lineages;
     }
 
     boolean hasCompletedWorkspaceClose(String tenantId, String sessionId) {
@@ -476,7 +516,7 @@ final class AgentSessionQueries {
                     if (("qwen-code".equals(row.getString("agent_id"))
                             ? row.getString("agent_definition_digest") != null
                             : row.getString("agent_definition_digest") == null) || row.getString("workspace_id") == null
-                            || !(WorkspaceToolProfiles.EXTERNAL_FILES.equals(row.getString("tool_profile"))
+                            || !(WorkspaceToolProfiles.isExternal(row.getString("tool_profile"))
                                     ? "qwen-code".equals(row.getString("agent_id")) && row.getString("agent_definition_digest") == null
                                             && row.getString("parent_session_id") == null && row.getInt("public_child_agents_version") == 0
                                     : WorkspaceToolProfiles.FILES.equals(row.getString("tool_profile"))

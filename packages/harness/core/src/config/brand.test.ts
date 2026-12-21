@@ -6,6 +6,8 @@
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { BusinessProduct } from '../qoder/business-info.js';
+import { getVersionSync } from '../utils/version.js';
 import {
   BRAND_ENV_PREFIX,
   BRAND_FIXED_ENV_PREFIX,
@@ -14,10 +16,13 @@ import {
   DEFAULT_CLIENT_TYPE,
   DEFAULT_SCENE,
   ENV_AGENT_SDK_ENTRYPOINT,
+  ENV_AGENT_SDK_LANGUAGE,
+  ENV_AGENT_SDK_VERSION,
   ENV_BUSINESS_PRODUCT,
   ENV_BUSINESS_SUB_TASK,
   ENV_BUSINESS_TYPE,
   ENV_CLIENT_TYPE,
+  ENV_INTEGRATION_ID,
   ENV_JB_IDE,
   ENV_SCENE,
   getClientMetadata,
@@ -34,6 +39,7 @@ async function importBrandForSite(site: 'global' | 'cn') {
 
 describe('business product configuration', () => {
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.resetModules();
   });
 
@@ -44,9 +50,8 @@ describe('business product configuration', () => {
       const previous = process.env[brand.ENV_BUSINESS_PRODUCT];
       try {
         process.env[brand.ENV_BUSINESS_PRODUCT] = 'legacy-product';
-        expect(brand.getClientMetadata().business_product).toBe(
-          'legacy-product',
-        );
+        vi.stubEnv(brand.ENV_AGENT_SDK_ENTRYPOINT, '1');
+        expect(brand.getClientMetadata().business_product).toBe('qoder_agent_sdk');
         brand.configureBusinessProduct('app');
         brand.configureBusinessProduct('app');
         expect(brand.getClientMetadata().business_product).toBe('app');
@@ -60,10 +65,78 @@ describe('business product configuration', () => {
       }
     },
   );
+
+  it.each(
+    Object.values(BusinessProduct).filter((product) => product !== BusinessProduct.CLI),
+  )('握手 product=%s 保留对应枚举值', async (product) => {
+    vi.resetModules();
+    const brand = await import('./brand.js');
+    brand.configureBusinessProduct(product);
+    expect(brand.getConfiguredBusinessProduct()).toBe(product);
+    expect(brand.resolveBusinessProduct()).toBe(product);
+    expect(brand.getClientMetadata().business_product).toBe(product);
+  });
+
+  it.each(['brand', 'business-info', 'version'])(
+    '先加载 %s 时枚举与品牌字段均可读取',
+    async (entrypoint) => {
+      vi.resetModules();
+      if (entrypoint === 'brand') await import('./brand.js');
+      else if (entrypoint === 'business-info') await import('../qoder/business-info.js');
+      else await import('../utils/version.js');
+      const brand = await import('./brand.js');
+      const business = await import('../qoder/business-info.js');
+      expect(typeof business.BusinessProduct).toBe('object');
+      expect(business.BusinessProductCLI).toBe(business.BusinessProduct.CLI);
+      expect(business.BUSINESS_ENV_CLI_VERSION_FIELD).toBe(
+        brand.BUSINESS_ENV_CLI_VERSION_FIELD,
+      );
+      brand.configureBusinessProduct(business.BusinessProduct.CLI);
+      expect(brand.getConfiguredBusinessProduct()).toBe(
+        business.BusinessProduct.QODER_AGENR_SDK,
+      );
+    },
+  );
+
+  it.each(['cli', 'unknown-product', 'agent_sdk', ''])(
+    '握手产品 %s 在写入时回退到 qoder_agent_sdk',
+    async (product) => {
+      vi.resetModules();
+      const brand = await import('./brand.js');
+      brand.configureBusinessProduct(product);
+      expect(brand.getConfiguredBusinessProduct()).toBe('qoder_agent_sdk');
+      expect(brand.getClientMetadata().business_product).toBe('qoder_agent_sdk');
+    },
+  );
+
+  it('按归一后的产品判断幂等，冲突不覆盖已有产品', async () => {
+    vi.resetModules();
+    const brand = await import('./brand.js');
+    brand.configureBusinessProduct('cli');
+    brand.configureBusinessProduct('unknown-product');
+    brand.configureBusinessProduct('qoder_agent_sdk');
+    expect(brand.getConfiguredBusinessProduct()).toBe('qoder_agent_sdk');
+    expect(() => brand.configureBusinessProduct('app')).toThrow('cannot be changed');
+    expect(brand.getConfiguredBusinessProduct()).toBe('qoder_agent_sdk');
+  });
+
+  it.each([undefined, '1'])('无握手产品时按 SDK 宿主判定兜底（%s）', async (entrypoint) => {
+    vi.resetModules();
+    const brand = await import('./brand.js');
+    vi.stubEnv(brand.ENV_AGENT_SDK_ENTRYPOINT, entrypoint);
+    vi.stubEnv(brand.ENV_BUSINESS_PRODUCT, 'app');
+    expect(brand.resolveBusinessProduct()).toBe(
+      entrypoint ? 'qoder_agent_sdk' : 'cli',
+    );
+  });
 });
 
 describe('business version configuration', () => {
-  afterEach(() => vi.resetModules());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
 
   it('未配置时不提供宿主版本', async () => {
     vi.resetModules();
@@ -83,6 +156,28 @@ describe('business version configuration', () => {
     );
     expect(brand.getConfiguredBusinessVersion()).toBe('9.8.7-beta.1+build.42');
     expect(brand.getClientMetadata()).toEqual(metadata);
+  });
+
+  it.each(['cli', 'app', 'unknown-product'])('按 product=%s 求解业务版本', async (product) => {
+    vi.resetModules();
+    const brand = await import('./brand.js');
+    brand.configureBusinessProduct(product);
+    expect(brand.getClientMetadata()).not.toHaveProperty('business_version');
+    brand.configureBusinessVersion('host-version');
+    expect(brand.getClientMetadata().business_version).toBe('host-version');
+  });
+
+  it.each(['cli-version', undefined])('CLI 业务版本只读同步版本来源（%s）', async (cliVersion) => {
+    vi.resetModules();
+    const brand = await import('./brand.js');
+    const version = await import('../utils/version.js');
+    vi.stubEnv(brand.ENV_AGENT_SDK_ENTRYPOINT, undefined);
+    vi.spyOn(version, 'getVersionSync').mockReturnValue(cliVersion);
+    brand.configureBusinessVersion('host-version');
+    const metadata = brand.getClientMetadata();
+    expect(metadata.business_product).toBe(BusinessProduct.CLI);
+    expect(metadata.business_version).toBe(cliVersion);
+    if (cliVersion === undefined) expect(metadata).not.toHaveProperty('business_version');
   });
 });
 
@@ -136,6 +231,7 @@ describe('getClientMetadata', () => {
     expect(getClientMetadata()).toEqual({
       client_type: DEFAULT_CLIENT_TYPE,
       business_product: DEFAULT_BUSINESS_PRODUCT,
+      business_version: getVersionSync(),
       business_type: DEFAULT_BUSINESS_TYPE,
       scene: DEFAULT_SCENE,
     });
@@ -149,7 +245,8 @@ describe('getClientMetadata', () => {
 
     expect(getClientMetadata()).toEqual({
       client_type: '99',
-      business_product: 'work',
+      business_product: DEFAULT_BUSINESS_PRODUCT,
+      business_version: getVersionSync(),
       business_type: 'chat',
       scene: 'assistant',
     });
@@ -164,6 +261,7 @@ describe('getClientMetadata', () => {
     expect(getClientMetadata()).toEqual({
       client_type: DEFAULT_CLIENT_TYPE,
       business_product: DEFAULT_BUSINESS_PRODUCT,
+      business_version: getVersionSync(),
       business_type: DEFAULT_BUSINESS_TYPE,
       scene: 'assistant',
     });
@@ -180,10 +278,24 @@ describe('getClientMetadata', () => {
   });
 
   it('uses the site-independent namespace for host integration env vars', () => {
+    expect(ENV_INTEGRATION_ID).toBe(`${BRAND_FIXED_ENV_PREFIX}INTEGRATION_ID`);
     expect(ENV_AGENT_SDK_ENTRYPOINT).toBe(
       `${BRAND_FIXED_ENV_PREFIX}AGENT_SDK_ENTRYPOINT`,
     );
+    expect(ENV_AGENT_SDK_VERSION).toBe(
+      `${BRAND_FIXED_ENV_PREFIX}AGENT_SDK_VERSION`,
+    );
+    expect(ENV_AGENT_SDK_LANGUAGE).toBe(
+      `${BRAND_FIXED_ENV_PREFIX}AGENT_SDK_LANGUAGE`,
+    );
     expect(ENV_JB_IDE).toBe('JB_IDE');
+  });
+
+  it('does not use product attribution as backend client identity', () => {
+    const metadata = getClientMetadata();
+    vi.stubEnv(ENV_INTEGRATION_ID, '550e8400-e29b-41d4-a716-446655440000');
+    expect(getClientMetadata()).toEqual(metadata);
+    expect(getClientMetadata()).not.toHaveProperty('integration_id');
   });
 });
 

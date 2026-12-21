@@ -26,6 +26,7 @@ mode="${3:-profile}"
 case "$mode" in
   profile) classifier='classify-profile.mjs'; truncated='full' ;;
   platform) classifier='classify-platform-sensitivity.mjs'; truncated='true' ;;
+  web_shell_smoke) classifier='classify-web-shell-smoke.mjs'; truncated='true' ;;
   *) echo "classify-pr-profile: unknown mode '${mode}'" >&2; exit 3 ;;
 esac
 

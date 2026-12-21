@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { logSafe } from './json-rpc.js';
 import {
   ACP_PRE_ATTACH_MAX_FRAMES_PER_CONNECTION,

@@ -18,7 +18,6 @@ import type {
   EnvInfo,
 } from '../qoder/business-info.js';
 import {
-  BusinessProductCLI,
   BusinessTypeAgent,
   BusinessTypeCodeReview,
   BusinessStageInit,
@@ -30,12 +29,7 @@ import {
   BUSINESS_ENV_CLI_VERSION_FIELD,
   applyBusinessSubTask,
 } from '../qoder/business-info.js';
-import {
-  ENV_BUSINESS_PRODUCT,
-  getConfiguredBusinessProduct,
-  getConfiguredBusinessVersion,
-  ENV_BUSINESS_TYPE,
-} from '../config/brand.js';
+import { getClientMetadata } from '../config/brand.js';
 import type { Terminal } from './query-event.js';
 import { getVersion } from '../utils/version.js';
 import {
@@ -223,7 +217,6 @@ export class AgentLifecycleState {
     const businessInfo = businessInfoOverride
       ? { ...businessInfoOverride }
       : createBusinessInfo(
-          version,
           sessionId,
           prompt,
           querySource,
@@ -290,7 +283,7 @@ export class AgentLifecycleState {
         )
       : {
           ...applyBusinessSubTask(
-            createBusinessInfo(version, sessionId, prompt),
+            createBusinessInfo(sessionId, prompt),
             undefined,
             subagentBusinessSubTask,
           ),
@@ -372,9 +365,10 @@ export function resolveBusinessIdentity(): {
   product: BusinessProduct;
   type: BusinessType;
 } {
+  const metadata = getClientMetadata();
   return {
-    product: getConfiguredBusinessProduct() ?? process.env[ENV_BUSINESS_PRODUCT] ?? BusinessProductCLI,
-    type: process.env[ENV_BUSINESS_TYPE] ?? BusinessTypeAgent,
+    product: metadata.business_product,
+    type: metadata.business_type,
   };
 }
 
@@ -382,21 +376,20 @@ export function resolveBusinessIdentity(): {
  * 初始化 BusinessInfo，对齐 Go CLI StartBusiness() 逻辑。
  */
 function createBusinessInfo(
-  version: string,
   sessionId: string,
   prompt: string,
   querySource?: string,
   businessId?: string,
   businessType?: string,
 ): BusinessInfo {
-  const identity = resolveBusinessIdentity();
-  const product = identity.product;
-  const type = businessType ?? identity.type;
-  const businessVersion = getConfiguredBusinessVersion() ?? version;
+  const metadata = getClientMetadata();
+  const product = metadata.business_product;
+  const type = businessType ?? metadata.business_type;
+  const businessVersion = metadata.business_version;
   return applyBusinessSubTask(
     {
       product,
-      version: businessVersion,
+      ...(businessVersion !== undefined ? { version: businessVersion } : {}),
       type,
       id: businessId || randomUUID(),
       name: getBusinessName(type, sessionId, prompt),
@@ -481,7 +474,6 @@ export async function createQueryBusinessInfo(
 ): Promise<BusinessInfo> {
   return {
     ...createBusinessInfo(
-      await getVersion(),
       sessionId,
       prompt,
       querySource,

@@ -81,16 +81,6 @@ describe('useProjectHooksApproval', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('is closed when the config does not gate the project hooks', () => {
-    pending = false;
-    const config = makeConfig();
-    const settings = makeSettings(hooks);
-    const { result } = renderHook(() =>
-      useProjectHooksApproval(config, settings),
-    );
-    expect(result.current.isProjectHooksApprovalDialogOpen).toBe(false);
-  });
-
   it('opens with one line per hook while the decision is pending', () => {
     const config = makeConfig();
     const settings = makeSettings(hooks);

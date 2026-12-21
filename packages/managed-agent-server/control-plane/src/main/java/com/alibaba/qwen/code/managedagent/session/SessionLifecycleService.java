@@ -1,11 +1,13 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.RetiredWorkspace;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCwdOperation;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSessionCloseProof;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellCwdOperation;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
@@ -13,11 +15,14 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Admits the durable close, archive and delete operations and reads them
@@ -85,6 +90,15 @@ public class SessionLifecycleService {
                 admission.replayed());
     }
 
+    /** Embedded host only. Public callers cannot supply permanent-retirement authority. */
+    public PublicCommandOperation admitRetiredWorkspaceDelete(String tenantId, String actorId,
+            String idempotencyKey, String sessionId, RetiredWorkspace retired) {
+        Objects.requireNonNull(retired);
+        OperationAdmission admission = admit(tenantId, actorId,
+                idempotencyKey, sessionId, OperationKind.DELETE, retired);
+        return publicOperation(admission.operation(), admission.replayed());
+    }
+
     // The read-back shape is chosen by kind: a cwd change answers with its
     // own contract, every other kind with the command operation.
     public Object getPublicOperation(String tenantId, String actorId,
@@ -97,6 +111,18 @@ public class SessionLifecycleService {
         return operation.kind() == OperationKind.CWD_CHANGE
                 ? publicCwdOperation(operation, false)
                 : publicOperation(operation, false);
+    }
+
+    public PublicSessionCloseProof getPublicCloseProof(String tenantId, String actorId,
+            String sessionId, String operationId) {
+        OperationRecord operation = operation(tenantId, actorId, sessionId, operationId);
+        List<RuntimeDrainReceipt> receipts = List.of();
+        if ("COMPLETED".equals(operation.state())
+                && (operation.kind() == OperationKind.CLOSE || operation.kind() == OperationKind.DELETE)
+                && runtimeWarmer != null) {
+            receipts = runtimeWarmer.drainHarnessReceipts(tenantId, sessionId).toCompletableFuture().join();
+        }
+        return new PublicSessionCloseProof(publicOperation(operation, false), receipts);
     }
 
     public Object getWebShellOperation(String tenantId, String actorId,
@@ -155,6 +181,11 @@ public class SessionLifecycleService {
 
     private OperationAdmission admit(String tenantId, String actorId,
             String idempotencyKey, String sessionId, OperationKind kind) {
+        return admit(tenantId, actorId, idempotencyKey, sessionId, kind, null);
+    }
+
+    private OperationAdmission admit(String tenantId, String actorId,
+            String idempotencyKey, String sessionId, OperationKind kind, RetiredWorkspace retired) {
         ManagedAgentService.validateIdempotencyKey(idempotencyKey);
         SessionRecord session = store.requireSession(tenantId, sessionId);
         sessions.requireReadGrant(session, actorId);
@@ -162,10 +193,12 @@ public class SessionLifecycleService {
         OperationAdmission admission;
         if (session.workspace() != null) {
             boolean activeLifecycle = usesLifecycleProtocol(session, kind);
-            admission = store.beginWorkspaceLifecycle(tenantId, sessionId, kind, actorId, actorDigest(actorId),
-                    idempotencyKey, digest, activeLifecycle ? coordinator.supportsWorkspaceLifecycle(session)
-                            : kind == OperationKind.CLOSE && RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace()),
-                    activeLifecycle ? WorkspaceToolProfiles.lifecycleProtocol(session.toolProfile()) : 0);
+            boolean supported = activeLifecycle ? coordinator.supportsWorkspaceLifecycle(session)
+                    : kind == OperationKind.CLOSE && RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace());
+            int protocol = activeLifecycle ? WorkspaceToolProfiles.lifecycleProtocol(session.toolProfile()) : 0;
+            admission = retired == null
+                    ? store.beginWorkspaceLifecycle(tenantId, sessionId, kind, actorId, actorDigest(actorId), idempotencyKey, digest, supported, protocol)
+                    : store.beginRetiredWorkspaceDelete(tenantId, sessionId, actorId, actorDigest(actorId), idempotencyKey, digest, supported, protocol, retired);
         } else {
             sessions.requireLegacyWorkspace(tenantId, actorId, sessionId);
             admission = store.beginOperation(tenantId, sessionId, kind, actorDigest(actorId), idempotencyKey, digest);

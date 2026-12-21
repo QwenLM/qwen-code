@@ -115,9 +115,16 @@ describe('ProjectHooksApprovalCard', () => {
       hooks: [],
     });
     const element = await mount();
-    const panel = element.querySelector<HTMLDivElement>(
-      '[data-web-shell-permission-panel]',
-    )!;
+    const panel = await vi.waitFor(
+      () => {
+        const found = element.querySelector<HTMLDivElement>(
+          '[data-web-shell-permission-panel]',
+        );
+        if (!found) throw new Error('approval panel not mounted yet');
+        return found;
+      },
+      { timeout: 5_000 },
+    );
     // Dispatch inside a macrotask so React's discrete-event flush runs
     // outside act (act never drains while the poll interval is live).
     await new Promise((resolve) => {

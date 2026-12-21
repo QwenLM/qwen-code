@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -20,9 +21,18 @@ describe('pr force-push reminder workflow', () => {
     'utf8',
   );
 
-  it('triggers only on pull_request_target synchronize', () => {
-    expect(workflow).toContain('pull_request_target:');
-    expect(workflow).toContain("- 'synchronize'");
+  it('is called only for pull_request_target synchronize', () => {
+    const triage = parse(
+      readFileSync(
+        path.join(repoRoot, '.github/workflows/qwen-triage.yml'),
+        'utf8',
+      ),
+    );
+    expect(Object.keys(parse(workflow).on)).toEqual(['workflow_call']);
+    expect(triage.jobs['pr-force-push-reminder'].if).toBe(
+      "github.event_name == 'pull_request_target' && github.event.action == 'synchronize'",
+    );
+    expect(triage.jobs['pr-force-push-reminder'].concurrency).toBeUndefined();
     // Must not check out or run PR code: a github-script-only job needs no
     // checkout, which is what keeps pull_request_target safe from pwn-requests.
     expect(workflow).not.toContain('actions/checkout');

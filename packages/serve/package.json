@@ -1,0 +1,50 @@
+{
+  "name": "@qwen-code/serve",
+  "private": true,
+  "version": "0.30.9",
+  "description": "The daemon behind qwen serve",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QwenLM/qwen-code.git",
+    "directory": "packages/serve"
+  },
+  "type": "module",
+  "exports": {
+    "./*": "./dist/*"
+  },
+  "scripts": {
+    "build": "node ../../scripts/build_package.js",
+    "test": "vitest run",
+    "test:ci": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^0.22.1",
+    "@google/genai": "2.6.0",
+    "@qwen-code/acp-bridge": "file:../acp-bridge",
+    "@qwen-code/qwen-code-core": "file:../core",
+    "@qwen-code/sdk": "file:../sdk-typescript",
+    "@qwen-code/settings": "file:../settings",
+    "@qwen-code/web-templates": "file:../web-templates",
+    "ansi-regex": "^6.2.2",
+    "command-exists": "^1.2.9",
+    "proper-lockfile": "^4.1.2",
+    "remark-gfm": "^4.0.0",
+    "remark-math": "^6.0.0",
+    "remark-parse": "^11.0.0",
+    "saxes": "6.0.0",
+    "string-width": "^7.1.0",
+    "strip-ansi": "^7.1.0",
+    "strip-json-comments": "^3.1.1",
+    "undici": "^7.30.2",
+    "unified": "^11.0.0",
+    "ws": "^8.23.0",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/command-exists": "^1.2.3",
+    "@types/yargs": "^17.0.32",
+    "typescript": "^5.0.0",
+    "vitest": "^3.1.1"
+  }
+}

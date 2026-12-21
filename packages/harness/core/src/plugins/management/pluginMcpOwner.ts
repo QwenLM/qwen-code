@@ -11,7 +11,8 @@ import { getLoadedPluginId } from './pluginDependencies.js';
 /**
  * The plugin as its MCP servers are registered (see `pluginMcpRegistrations`).
  * A projection, not the loader model: the MCP registration only needs this
- * stable identity and the servers the plugin declares.
+ * stable identity and the servers the plugin declares. Version is part of the
+ * pool identity, so every caller projects it from the same manifest.
  */
 export function toMcpPluginOwner(plugin: LoadedPlugin): McpPluginOwner {
   return {
@@ -19,5 +20,8 @@ export function toMcpPluginOwner(plugin: LoadedPlugin): McpPluginOwner {
     path: plugin.path,
     mcpServers: plugin.mcpServers,
     id: getLoadedPluginId(plugin),
+    ...(plugin.manifest.version !== undefined && {
+      version: plugin.manifest.version,
+    }),
   };
 }

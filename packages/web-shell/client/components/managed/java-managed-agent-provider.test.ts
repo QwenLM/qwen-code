@@ -183,6 +183,28 @@ describe('createJavaManagedAgentProvider', () => {
     }
   });
 
+  it('projects the userShell capability only when the server advertises it', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'https://product.example',
+      productScope: 'tenant:actor',
+      fetch: fetchImpl,
+    });
+    for (const advertised of [true, false]) {
+      fetchImpl.mockResolvedValueOnce(
+        jsonResponse({
+          sessionId: 's1',
+          status: 'closed',
+          createdAt: 1,
+          updatedAt: 2,
+          ...(advertised ? { capabilities: { userShell: true } } : {}),
+        }),
+      );
+      const summary = await provider.getSession('s1', { clientId: 'c' });
+      expect(summary.capabilities.userShell === true).toBe(advertised);
+    }
+  });
+
   it('submits and reads a compression operation through the product routes', async () => {
     const operation = {
       operationId: 'compression-1',
@@ -499,6 +521,41 @@ describe('createJavaManagedAgentProvider', () => {
       'Bearer scoped',
     );
     expect(JSON.parse(String(init?.body))).toEqual({ sessionId: 'session-a' });
+  });
+
+  it('reads the selected Session Hooks via the public catalog with authentication and cancellation', async () => {
+    const catalog = {
+      object: 'agent.hook_catalog',
+      session_id: 'session/a',
+      catalogs: [],
+    };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(catalog))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'https://product.example/managed',
+      fetch: fetchImpl,
+      getHeaders: () => ({ authorization: 'Bearer scoped' }),
+    });
+    const signal = new AbortController().signal;
+    expect(
+      await provider.hooks!.list('session/a', { clientId: 'client', signal }),
+    ).toEqual(catalog);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe(
+      'https://product.example/managed/v1/agents/sessions/session%2Fa/hook-catalog',
+    );
+    expect(init?.method).toBe('GET');
+    expect(init?.body).toBeUndefined();
+    expect(init?.signal).toBe(signal);
+    expect(init?.credentials).toBe('include');
+    expect(new Headers(init?.headers).get('authorization')).toBe(
+      'Bearer scoped',
+    );
+    await expect(
+      provider.hooks!.list('session/a', { clientId: 'client', signal }),
+    ).rejects.toMatchObject({ status: 403 });
   });
 
   it('preserves Workspace registration keys and validates directory and operation identities', async () => {
@@ -2175,7 +2232,11 @@ describe('createJavaManagedAgentProvider', () => {
       expect.objectContaining({
         id: 2,
         type: 'assistant_delta',
-        data: { itemId: 'output-1', text: 'world' },
+        data: {
+          itemId: 'output-1',
+          contentPartId: 'output-part-1',
+          text: 'world',
+        },
         assembledFromItem: true,
       }),
       expect.objectContaining({ id: 4, type: 'completed' }),
