@@ -11344,6 +11344,7 @@ export function WebShellSidebar({
                                     const showInlineNewTask =
                                       ws.trusted &&
                                       (!isTouchActions ||
+                                        !isUltraNarrowHost ||
                                         !showWorkspaceMenu ||
                                         !effectiveMenuActions.newSession);
                                     const touchGitSummary = gitStatus

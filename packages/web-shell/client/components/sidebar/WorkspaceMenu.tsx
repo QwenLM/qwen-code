@@ -209,6 +209,22 @@ export function WorkspaceMenu({
     ]);
   }
   const primary: ReactNode[] = [];
+  if (actions.newSession) {
+    primary.push(
+      <DropdownMenuItem key="new" onSelect={actions.newSession}>
+        <SquarePenIcon />
+        {t('sidebar.newTask')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.newWorktreeSession) {
+    primary.push(
+      <DropdownMenuItem key="worktree" onSelect={actions.newWorktreeSession}>
+        <GitForkIcon />
+        {t('sidebar.newWorktreeTask')}
+      </DropdownMenuItem>,
+    );
+  }
   if (actions.rename) {
     primary.push(
       <DropdownMenuItem key="rename" onSelect={actions.rename}>
@@ -238,22 +254,6 @@ export function WorkspaceMenu({
       <DropdownMenuItem key="open-terminal" onSelect={actions.openTerminal}>
         <TerminalIcon />
         {t('sidebar.openWorkspaceTerminal')}
-      </DropdownMenuItem>,
-    );
-  }
-  if (actions.newSession) {
-    primary.push(
-      <DropdownMenuItem key="new" onSelect={actions.newSession}>
-        <SquarePenIcon />
-        {t('sidebar.newTask')}
-      </DropdownMenuItem>,
-    );
-  }
-  if (actions.newWorktreeSession) {
-    primary.push(
-      <DropdownMenuItem key="worktree" onSelect={actions.newWorktreeSession}>
-        <GitForkIcon />
-        {t('sidebar.newWorktreeTask')}
       </DropdownMenuItem>,
     );
   }
