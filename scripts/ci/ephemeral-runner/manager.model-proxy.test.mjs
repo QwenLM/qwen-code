@@ -89,7 +89,7 @@ async function minimalFixture(t) {
   return { config, calls, command };
 }
 
-test('modelProxy rejects shared ecs-qwen-ephemeral label and missing dockerHost bindHost', async (t) => {
+test('modelProxy rejects a shared label, a missing bindHost, and a missing model allowlist', async (t) => {
   const f = await minimalFixture(t);
   const keyFile = join(f.config.stateDir, 'model.key');
   await writeFile(keyFile, 'real-key\n', { mode: 0o600 });
@@ -119,6 +119,21 @@ test('modelProxy rejects shared ecs-qwen-ephemeral label and missing dockerHost 
         },
       }),
     /modelProxy\.bindHost is required/,
+  );
+
+  // An omitted allowlist would start the proxy with model validation off
+  // entirely, so it is rejected rather than defaulted.
+  assert.throws(
+    () =>
+      createManager({
+        ...f.config,
+        labels: ['self-hosted', 'ecs-review-ephemeral'],
+        modelProxy: {
+          upstreamBaseUrl: 'https://example.invalid/v1',
+          upstreamApiKeyFile: keyFile,
+        },
+      }),
+    /allowedModels is required/,
   );
 });
 
@@ -157,6 +172,7 @@ test('modelProxy injects distinct per-slot short tokens and revokes on cleanup',
       modelProxy: {
         upstreamBaseUrl: 'https://example.invalid/v1',
         upstreamApiKeyFile: keyFile,
+        allowedModels: ['test-model'],
         maxRequests: 250,
         maxConcurrent: 4,
       },
@@ -223,6 +239,7 @@ test('modelProxy fails closed when proxy close fails during cleanup', async (t) 
       modelProxy: {
         upstreamBaseUrl: 'https://example.invalid/v1',
         upstreamApiKeyFile: keyFile,
+        allowedModels: ['test-model'],
       },
     },
     { command: f.command, startModelProxy },

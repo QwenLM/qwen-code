@@ -235,13 +235,17 @@ function validate(c) {
       (typeof clientHost !== 'string' || !clientHost || /\s/.test(clientHost))
     )
       throw new Error('Invalid modelProxy.clientHost');
+    // Required, unlike its siblings: an omitted allowlist is not a default
+    // the proxy fills in but "any model" — the opposite of the bounded
+    // per-slot access this pool exists to hand out.
     if (
-      allowedModels !== undefined &&
-      (!Array.isArray(allowedModels) ||
-        !allowedModels.length ||
-        !allowedModels.every((m) => typeof m === 'string' && m.length > 0))
+      !Array.isArray(allowedModels) ||
+      !allowedModels.length ||
+      !allowedModels.every((m) => typeof m === 'string' && m.length > 0)
     )
-      throw new Error('Invalid modelProxy.allowedModels');
+      throw new Error(
+        'modelProxy.allowedModels is required and must be a nonempty list',
+      );
     if (
       maxRequests !== undefined &&
       (!Number.isInteger(maxRequests) || maxRequests < 1)
