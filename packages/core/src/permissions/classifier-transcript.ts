@@ -35,6 +35,7 @@ import type { Content, Part } from '@google/genai';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import {
   canonicalToolName,
+  CREATE_PROJECT_TOOL_NAME,
   resolveBuiltinToolName,
   resolveRegisteredToolName,
   ToolNames,
@@ -369,7 +370,7 @@ function projectFunctionArgs(
   // A later prompt may no longer have the originating tool's projection.
   if (
     normalizedName === ToolNames.ASK_USER_QUESTION_ASYNC ||
-    normalizedName === ToolNames.CREATE_PROJECT
+    normalizedName === CREATE_PROJECT_TOOL_NAME
   ) {
     return {};
   }

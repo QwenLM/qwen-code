@@ -47,7 +47,6 @@ export const ToolNames = {
   CRON_DELETE: 'cron_delete',
   AUTOFIX_PR: 'autofix_pr',
   LOOP_WAKEUP: 'loop_wakeup',
-  CREATE_PROJECT: 'create_project',
   CREATE_SUB_SESSION: 'create_sub_session',
   LIST_SUB_SESSIONS: 'list_sub_sessions',
   WAIT_SUB_SESSIONS: 'wait_sub_sessions',
@@ -102,6 +101,8 @@ export const ToolNames = {
   DISPLAY_IMAGE: 'display_image',
   PRUNE_TOOL_RESULT: 'prune_tool_result',
 } as const;
+
+export const CREATE_PROJECT_TOOL_NAME = 'create_project';
 
 /**
  * The only tools an agent-host session declares and runs. The Host is
