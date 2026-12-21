@@ -26,10 +26,20 @@ import lockfile from 'proper-lockfile';
 const OWNER_DIRECTORY = 0o700;
 const OWNER_FILE = 0o600;
 const STORAGE_META_FILE = 'storage-meta.json';
+const RESET_IN_PROGRESS_FILE = '.reset-in-progress.json';
 const BACKUPS_DIR = 'backups';
 const BACKUP_MANIFEST_FILE = 'backup-manifest.json';
 const DEFAULT_MAX_PRE_UPGRADE_BACKUPS = 5;
 const MAX_DIAGNOSTIC_LOG_BYTES = 64 * 1024;
+const MAX_CONTROL_FILE_BYTES = 16 * 1024;
+
+interface ResetInProgressMarker {
+  schemaVersion: 1;
+  archivePath: string;
+  startedAt: string;
+  hadDatabase: boolean;
+  hadWorkspaces: boolean;
+}
 
 export type ManagedLocalBackupKind =
   | 'pre-upgrade'
@@ -834,6 +844,119 @@ async function cleanupAbandonedBackupTemps(backupsDir: string): Promise<void> {
   }
 }
 
+type ParsedResetMarkerResult =
+  | { kind: 'absent' }
+  | { kind: 'corrupt'; markerPath: string }
+  | { kind: 'valid'; markerPath: string; marker: ResetInProgressMarker };
+
+async function readResetInProgressMarker(
+  canonicalDir: string,
+): Promise<ParsedResetMarkerResult> {
+  const markerPath = path.join(canonicalDir, RESET_IN_PROGRESS_FILE);
+  if (!(await assertNotSymlinkIfExists(markerPath))) {
+    return { kind: 'absent' };
+  }
+  try {
+    const info = await lstat(markerPath);
+    if (!info.isFile() || info.size > MAX_CONTROL_FILE_BYTES) {
+      return { kind: 'corrupt', markerPath };
+    }
+    const parsed: unknown = JSON.parse(await readFile(markerPath, 'utf8'));
+    if (!isObjectRecord(parsed) || parsed['schemaVersion'] !== 1) {
+      return { kind: 'corrupt', markerPath };
+    }
+    const archivePath = parsed['archivePath'];
+    const startedAt = parsed['startedAt'];
+    const hadDatabase = parsed['hadDatabase'];
+    const hadWorkspaces = parsed['hadWorkspaces'];
+    if (
+      typeof archivePath !== 'string' ||
+      !archivePath.trim() ||
+      typeof startedAt !== 'string' ||
+      !startedAt.trim() ||
+      typeof hadDatabase !== 'boolean' ||
+      typeof hadWorkspaces !== 'boolean'
+    ) {
+      return { kind: 'corrupt', markerPath };
+    }
+    const resolvedArchive = resolveBackupTarget(canonicalDir, archivePath);
+    if (
+      resolvedArchive !== path.resolve(archivePath) ||
+      !path.basename(resolvedArchive).startsWith('archived-reset-')
+    ) {
+      return { kind: 'corrupt', markerPath };
+    }
+    return {
+      kind: 'valid',
+      markerPath,
+      marker: {
+        schemaVersion: 1,
+        archivePath: resolvedArchive,
+        startedAt,
+        hadDatabase,
+        hadWorkspaces,
+      },
+    };
+  } catch {
+    return { kind: 'corrupt', markerPath };
+  }
+}
+
+async function checkInterruptedResetMarker(
+  canonicalDir: string,
+  liveMeta: ManagedLocalStorageMeta | undefined,
+  dbFiles: string[],
+): Promise<void> {
+  const parsed = await readResetInProgressMarker(canonicalDir);
+  if (parsed.kind === 'absent') {
+    return;
+  }
+  if (parsed.kind === 'corrupt') {
+    throw new Error(
+      `Interrupted local storage reset detected (${parsed.markerPath} is corrupt); refusing to start. Inspect ${path.join(canonicalDir, BACKUPS_DIR)} before restarting.`,
+    );
+  }
+  const { markerPath, marker } = parsed;
+  const entries = await readdir(canonicalDir);
+  const hasDisplacedDb = entries.some((name) =>
+    name.startsWith('.tmp-displaced-db-'),
+  );
+  const workspacesDir = path.join(canonicalDir, 'workspaces');
+  const hasWorkspacesDir = await assertNotSymlinkIfExists(workspacesDir);
+  let workspacesEmpty = true;
+  if (hasWorkspacesDir) {
+    const wsInfo = await lstat(workspacesDir);
+    workspacesEmpty =
+      wsInfo.isDirectory() && (await readdir(workspacesDir)).length === 0;
+  }
+  // If both directories and storage-meta.json were already committed and the
+  // process died right before removing the marker, clean up the stale marker.
+  if (
+    liveMeta?.lastArchiveResetPath === marker.archivePath &&
+    dbFiles.length === 0 &&
+    !hasDisplacedDb &&
+    workspacesEmpty
+  ) {
+    for (const name of entries) {
+      if (
+        name.startsWith('.tmp-empty-db-') ||
+        name.startsWith('.tmp-empty-workspaces-')
+      ) {
+        await rm(path.join(canonicalDir, name), {
+          recursive: true,
+          force: true,
+        }).catch(() => {});
+      }
+    }
+    await rm(markerPath, { force: true });
+    return;
+  }
+  throw new Error(
+    `Interrupted local storage reset detected (archive: ${marker.archivePath}); refusing to start with potentially mismatched database and workspaces. ` +
+      `Re-run 'qwen serve --managed --reset-local-storage' to finish the reset, or restore database/ and workspaces/ from ${marker.archivePath} and remove ${markerPath}.`,
+  );
+}
+
 async function checkInterruptedDatabaseSwap(
   canonicalDir: string,
   dbFiles: string[],
@@ -851,7 +974,8 @@ async function checkInterruptedDatabaseSwap(
       }
     } else if (
       name.startsWith('.tmp-restore-db-') ||
-      name.startsWith('.tmp-empty-db-')
+      name.startsWith('.tmp-empty-db-') ||
+      name.startsWith('.tmp-empty-workspaces-')
     ) {
       const fullPath = path.join(canonicalDir, name);
       const info = await lstat(fullPath);
@@ -1059,6 +1183,8 @@ export async function prepareManagedLocalStorageForStartup(
   const canonical = await resolveSafeDataDirectory(dataDirectory);
   const dbFiles = await listDatabaseRegularFiles(canonical);
   const { meta, corrupt } = await readManagedLocalStorageMeta(canonical);
+
+  await checkInterruptedResetMarker(canonical, meta, dbFiles);
 
   if (databaseEngine === 'mysql') {
     if (!options.databaseTarget) {
@@ -1641,7 +1767,10 @@ function probeTcpPort(port: number): Promise<boolean> {
   });
 }
 
-async function assertNoLiveDatabaseUser(canonicalDir: string): Promise<void> {
+async function assertNoLiveDatabaseUser(
+  canonicalDir: string,
+  options?: { validatedPorts?: { javaPort: number; harnessPort: number } },
+): Promise<void> {
   const dbDir = path.join(canonicalDir, 'database');
   if (await assertNotSymlinkIfExists(dbDir)) {
     const entries = await readdir(dbDir).catch(() => [] as string[]);
@@ -1652,32 +1781,58 @@ async function assertNoLiveDatabaseUser(canonicalDir: string): Promise<void> {
       );
     }
   }
-  const statePath = path.join(canonicalDir, 'state.json');
-  if (!(await assertNotSymlinkIfExists(statePath))) {
-    return;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(await readFile(statePath, 'utf8'));
-  } catch {
-    return;
-  }
-  if (!isObjectRecord(parsed)) {
-    return;
-  }
-  for (const [portKey, label] of [
-    ['javaPort', 'control plane'],
-    ['harnessPort', 'hosted harness'],
-  ] as const) {
-    const port = parsed[portKey];
-    if (
-      typeof port !== 'number' ||
-      !Number.isInteger(port) ||
-      port <= 0 ||
-      port > 65535
-    ) {
-      continue;
+  const portsToProbe: Array<{ port: number; label: string }> = [];
+  if (options?.validatedPorts) {
+    portsToProbe.push(
+      { port: options.validatedPorts.javaPort, label: 'control plane' },
+      { port: options.validatedPorts.harnessPort, label: 'hosted harness' },
+    );
+  } else {
+    const statePath = path.join(canonicalDir, 'state.json');
+    if (!(await assertNotSymlinkIfExists(statePath))) {
+      return;
     }
+    const stateInfo = await lstat(statePath);
+    if (!stateInfo.isFile() || stateInfo.size > MAX_CONTROL_FILE_BYTES) {
+      throw new Error(
+        `Managed state.json must be a regular file at ${statePath}; refusing to modify local storage.`,
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await readFile(statePath, 'utf8'));
+    } catch {
+      throw new Error(
+        `Managed state.json is corrupt or unreadable at ${statePath}; refusing to modify local storage.`,
+      );
+    }
+    if (!isObjectRecord(parsed)) {
+      throw new Error(
+        `Managed state.json is invalid at ${statePath}; refusing to modify local storage.`,
+      );
+    }
+    for (const [portKey, label] of [
+      ['javaPort', 'control plane'],
+      ['harnessPort', 'hosted harness'],
+    ] as const) {
+      const port = parsed[portKey];
+      if (port === undefined) {
+        continue;
+      }
+      if (
+        typeof port !== 'number' ||
+        !Number.isInteger(port) ||
+        port <= 0 ||
+        port > 65535
+      ) {
+        throw new Error(
+          `Managed state.json has invalid ${portKey} at ${statePath}; refusing to modify local storage.`,
+        );
+      }
+      portsToProbe.push({ port, label });
+    }
+  }
+  for (const { port, label } of portsToProbe) {
     if (await probeTcpPort(port)) {
       throw new Error(
         `Managed local ${label} appears to be running on 127.0.0.1:${port}; stop qwen serve --managed before restoring or resetting the database.`,
@@ -1801,6 +1956,9 @@ export async function restoreManagedLocalBackup(
   const stagedDbDir = path.join(canonical, `.tmp-restore-db-${randomUUID()}`);
   try {
     await assertNoLiveDatabaseUser(canonical);
+    const liveDbFiles = await listDatabaseRegularFiles(canonical);
+    const { meta: liveMeta } = await readManagedLocalStorageMeta(canonical);
+    await checkInterruptedResetMarker(canonical, liveMeta, liveDbFiles);
     const backupDir = resolveBackupTarget(canonical, backupNameOrPath);
     const manifest = await verifyBackupDirectoryIntegrity(backupDir);
     const dbEntries = manifest.files.filter((entry) =>
@@ -1916,7 +2074,13 @@ export async function restoreManagedLocalBackup(
 
 export async function archiveAndResetManagedLocalDatabase(
   dataDirectory: string,
-  options?: { reasonNote?: string; now?: () => Date },
+  options?: {
+    reasonNote?: string;
+    now?: () => Date;
+    validateStateBeforeReset?: (
+      canonicalDir: string,
+    ) => Promise<{ javaPort: number; harnessPort: number }>;
+  },
 ): Promise<ArchiveAndResetManagedLocalDatabaseResult> {
   const canonical = await resolveSafeDataDirectory(dataDirectory);
   const lock = await acquireExclusiveLauncherLock(canonical);
@@ -1926,7 +2090,10 @@ export async function archiveAndResetManagedLocalDatabase(
     `.tmp-empty-workspaces-${randomUUID()}`,
   );
   const workspacesDir = path.join(canonical, 'workspaces');
+  const markerPath = path.join(canonical, RESET_IN_PROGRESS_FILE);
   let archivePath: string | undefined;
+  let createdArchiveInThisAttempt = false;
+  let markerWrittenInThisAttempt = false;
   let workspacesMovedToArchive = false;
   let workspacesReplacedWithEmpty = false;
 
@@ -1949,7 +2116,10 @@ export async function archiveAndResetManagedLocalDatabase(
   };
 
   try {
-    await assertNoLiveDatabaseUser(canonical);
+    const validatedPorts = options?.validateStateBeforeReset
+      ? await options.validateStateBeforeReset(canonical)
+      : undefined;
+    await assertNoLiveDatabaseUser(canonical, { validatedPorts });
     const { meta: existingMeta, corrupt: metaCorrupt } =
       await readManagedLocalStorageMeta(canonical);
     if (existingMeta?.databaseEngine === 'mysql') {
@@ -1971,35 +2141,96 @@ export async function archiveAndResetManagedLocalDatabase(
       hasWorkspacesContent = (await readdir(workspacesDir)).length > 0;
     }
 
-    if (dbFiles.length === 0 && !hasWorkspacesContent && !metaCorrupt) {
-      return {
-        archivePath: undefined,
-        archivedFiles: [],
-        databaseReset: false,
-        workspacesReset: false,
-      };
+    const interruptedMarker = await readResetInProgressMarker(canonical);
+    if (interruptedMarker.kind === 'corrupt') {
+      throw new Error(
+        `Interrupted local storage reset detected (${interruptedMarker.markerPath} is corrupt); refusing to reset. Inspect ${path.join(canonical, BACKUPS_DIR)} manually.`,
+      );
     }
 
+    const now = (options?.now ?? (() => new Date()))();
     let archivedFiles: string[] = [];
     let archiveHasMeta = false;
     let previousMetaRaw: Buffer | undefined;
-    const now = (options?.now ?? (() => new Date()))();
-    const snapshot = await createAtomicSnapshot({
-      dataDirectory: canonical,
-      kind: 'archived-reset',
-      reason: 'manual-reset',
-      note:
-        options?.reasonNote ??
-        'Explicit non-destructive local storage archive and reset',
-      archivedWorkspaces: hasWorkspacesContent,
-      now,
-    });
-    await verifyBackupDirectoryIntegrity(snapshot.path);
-    archivePath = snapshot.path;
-    archivedFiles = snapshot.manifest.files.map((entry) => entry.relativePath);
-    archiveHasMeta = snapshot.manifest.files.some(
-      (entry) => entry.relativePath === STORAGE_META_FILE,
-    );
+    let shouldMoveWorkspaces = hasWorkspacesContent;
+    let archivedWorkspacesAlreadyPresent = false;
+    let hadDatabaseForReturn = dbFiles.length > 0;
+    let hadWorkspacesForReturn = hasWorkspacesContent;
+
+    if (interruptedMarker.kind === 'valid') {
+      // Resume an interrupted reset using the already-verified archive rather
+      // than taking a second snapshot over a half-emptied directory.
+      const existingArchive = interruptedMarker.marker.archivePath;
+      const manifest = await verifyBackupDirectoryIntegrity(existingArchive);
+      if (manifest.kind !== 'archived-reset') {
+        throw new Error(
+          `Interrupted local storage reset marker points to a non-reset backup (${existingArchive}); refusing to resume.`,
+        );
+      }
+      archivePath = existingArchive;
+      archivedFiles = manifest.files.map((entry) => entry.relativePath);
+      archiveHasMeta = manifest.files.some(
+        (entry) => entry.relativePath === STORAGE_META_FILE,
+      );
+      const archivedWorkspacesPath = path.join(existingArchive, 'workspaces');
+      archivedWorkspacesAlreadyPresent = await assertNotSymlinkIfExists(
+        archivedWorkspacesPath,
+      );
+      if (archivedWorkspacesAlreadyPresent && hasWorkspacesContent) {
+        throw new Error(
+          `Interrupted local storage reset has non-empty workspaces in both ${workspacesDir} and ${archivedWorkspacesPath}; resolve the conflict manually before retrying.`,
+        );
+      }
+      if (!interruptedMarker.marker.hadWorkspaces && hasWorkspacesContent) {
+        throw new Error(
+          `Interrupted local storage reset originally had no workspaces, but ${workspacesDir} now contains files; inspect ${existingArchive} and ${workspacesDir} before retrying.`,
+        );
+      }
+      shouldMoveWorkspaces =
+        hasWorkspacesContent && !archivedWorkspacesAlreadyPresent;
+      hadDatabaseForReturn =
+        interruptedMarker.marker.hadDatabase || dbFiles.length > 0;
+      hadWorkspacesForReturn =
+        interruptedMarker.marker.hadWorkspaces ||
+        archivedWorkspacesAlreadyPresent ||
+        hasWorkspacesContent;
+    } else {
+      if (metaCorrupt && dbFiles.length === 0 && hasWorkspacesContent) {
+        throw new Error(
+          `Cannot reset local storage: ${path.join(canonical, STORAGE_META_FILE)} is corrupt and no embedded H2 database files exist to confirm that ${workspacesDir} belongs to H2 rather than an external MySQL database. Restore ${STORAGE_META_FILE} before resetting.`,
+        );
+      }
+
+      if (dbFiles.length === 0 && !hasWorkspacesContent && !metaCorrupt) {
+        return {
+          archivePath: undefined,
+          archivedFiles: [],
+          databaseReset: false,
+          workspacesReset: false,
+        };
+      }
+
+      const snapshot = await createAtomicSnapshot({
+        dataDirectory: canonical,
+        kind: 'archived-reset',
+        reason: 'manual-reset',
+        note:
+          options?.reasonNote ??
+          'Explicit non-destructive local storage archive and reset',
+        archivedWorkspaces: hasWorkspacesContent,
+        now,
+      });
+      await verifyBackupDirectoryIntegrity(snapshot.path);
+      archivePath = snapshot.path;
+      createdArchiveInThisAttempt = true;
+      archivedFiles = snapshot.manifest.files.map(
+        (entry) => entry.relativePath,
+      );
+      archiveHasMeta = snapshot.manifest.files.some(
+        (entry) => entry.relativePath === STORAGE_META_FILE,
+      );
+    }
+
     if (!archiveHasMeta) {
       const metaPath = path.join(canonical, STORAGE_META_FILE);
       if (await assertNotSymlinkIfExists(metaPath)) {
@@ -2011,15 +2242,30 @@ export async function archiveAndResetManagedLocalDatabase(
     }
 
     lock.assertHeld();
+    if (interruptedMarker.kind === 'absent') {
+      const marker: ResetInProgressMarker = {
+        schemaVersion: 1,
+        archivePath,
+        startedAt: now.toISOString(),
+        hadDatabase: dbFiles.length > 0,
+        hadWorkspaces: hasWorkspacesContent,
+      };
+      await writeJsonAtomically(markerPath, marker);
+      markerWrittenInThisAttempt = true;
+    }
+
     await mkdir(emptyDbDir, { mode: OWNER_DIRECTORY });
     await chmod(emptyDbDir, OWNER_DIRECTORY);
-    if (hasWorkspacesContent) {
+    if (shouldMoveWorkspaces) {
       await mkdir(emptyWorkspacesDir, { mode: OWNER_DIRECTORY });
       await chmod(emptyWorkspacesDir, OWNER_DIRECTORY);
       await rename(workspacesDir, path.join(archivePath, 'workspaces'));
       workspacesMovedToArchive = true;
       await rename(emptyWorkspacesDir, workspacesDir);
       workspacesReplacedWithEmpty = true;
+      await chmod(workspacesDir, OWNER_DIRECTORY);
+    } else if (!hasWorkspacesDir) {
+      await mkdir(workspacesDir, { recursive: true, mode: OWNER_DIRECTORY });
       await chmod(workspacesDir, OWNER_DIRECTORY);
     }
 
@@ -2057,19 +2303,50 @@ export async function archiveAndResetManagedLocalDatabase(
       },
     );
 
+    // Clean any stale displaced/temp directories left by an earlier crashed
+    // reset attempt now that both directories and metadata are committed.
+    for (const entry of await readdir(canonical)) {
+      if (
+        entry.startsWith('.tmp-displaced-db-') ||
+        entry.startsWith('.tmp-empty-db-') ||
+        entry.startsWith('.tmp-empty-workspaces-')
+      ) {
+        await rm(path.join(canonical, entry), {
+          recursive: true,
+          force: true,
+        }).catch(() => {});
+      }
+    }
+    await rm(markerPath, { force: true });
+
     return {
       archivePath,
       archivedFiles: [
         ...archivedFiles,
-        ...(hasWorkspacesContent ? ['workspaces/'] : []),
+        ...(hadWorkspacesForReturn ? ['workspaces/'] : []),
       ],
-      databaseReset: dbFiles.length > 0,
-      workspacesReset: hasWorkspacesContent,
+      databaseReset: hadDatabaseForReturn,
+      workspacesReset: hadWorkspacesForReturn,
     };
   } catch (error) {
     const workspacesSafelyRestored = await rollbackWorkspaces();
-    if (workspacesSafelyRestored && archivePath) {
-      await rm(archivePath, { recursive: true, force: true }).catch(() => {});
+    const remainingEntries = await readdir(canonical).catch(
+      () => [] as string[],
+    );
+    const hasDisplacedDb = remainingEntries.some((entry) =>
+      entry.startsWith('.tmp-displaced-db-'),
+    );
+    if (
+      createdArchiveInThisAttempt &&
+      workspacesSafelyRestored &&
+      !hasDisplacedDb
+    ) {
+      if (markerWrittenInThisAttempt) {
+        await rm(markerPath, { force: true }).catch(() => {});
+      }
+      if (archivePath) {
+        await rm(archivePath, { recursive: true, force: true }).catch(() => {});
+      }
     }
     await rm(emptyDbDir, { recursive: true, force: true }).catch(() => {});
     await rm(emptyWorkspacesDir, { recursive: true, force: true }).catch(

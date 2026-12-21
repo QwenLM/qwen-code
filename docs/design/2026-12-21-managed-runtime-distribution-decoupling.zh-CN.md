@@ -102,7 +102,7 @@
 - 未开启严格模式（`QWEN_MANAGED_LOCAL_STRICT_RUNTIME` 未设为 `1`/`true`）。
 - 远程下载失败类别属于可用性故障：
   - `'unpublished'`（如 OSS 403/404 + GitHub 404，制品未发布），
-  - `'network'`（断网、DNS、超时、5xx、全镜像代理 403），或
+  - `'network'`（断网、DNS、超时、5xx、全镜像代理 403，或收到 HTTP 200 响应头后的响应体中途断流），或
   - `'mixed-not-found-network'`（单镜像 404 + 另一镜像网络失败）。
 
 以下场景**严格禁止回退（必须 fail-closed）**：
@@ -114,8 +114,9 @@
 扫描 `~/.qwen/managed-runtime/` 的候选筛选规则：
 
 - 忽略隐藏目录、非精确语义版本目录名及任何符号链接（对版本目录、`<target>` 目录、`manifest.json`、`server.jar` 逐级 `lstat` 校验）。
+- 排除高于目标 `runtimeVersion` 的候选（`semver.gt(candidate, target)`）：共享缓存可能包含其他目录留下的更高版本预发布/正式版，自动选用可能带有目标版本尚未包含的 Flyway 迁移，导致离线把库前向升级后在镜像恢复切回目标版本时被降级保护挡住。
 - 要求 `schemaVersion === 1`、`<target>` 匹配、`javaMajor === 21`、`effectiveRuntimeVersion === <目录名>`、**`effectiveProtocolVersion === target.protocolVersion`**、`actualSha256 === manifest.serverSha256` 且 Java 21 校验通过。
-- 在所有通过校验的同协议候选中，按语义版本降序选择最新版本（稳定版优先于预发布版）。
+- 在所有通过校验且 `<= runtimeVersion` 的同协议候选中：当目标为稳定版时，稳定版候选整体优先于预发布版候选，组内按语义版本降序（`semver.rcompare`）选取最新可用版本。
 - **显式可见性**：
   - 在 `stderr` 输出清晰醒目的告警，说明首选 runtime 版本不可下载的原因、回退采用的本机缓存版本及 `protocolVersion`。
   - 在 `ManagedLocalRuntime.fallbackFrom` 记录回退来源，并通过 `readManagedLocalRuntimeMetadata` 透出实际 `runtimeVersion` 与 `protocolVersion`。
@@ -140,15 +141,19 @@
 2. 拒绝外部 MySQL 模式（无论来自 `--managed-db-*`、`QWEN_MANAGED_LOCAL_DB_*` 还是 `storage-meta.json` 已绑定的 `databaseEngine: "mysql"`）。
 3. 执行时机位于参数校验、数据库配置解析、runtime 解析与 WebShell 资产检查**之后**、`openManagedLocalState` **之前**，避免启动前提未满足时提前改动数据目录。
 4. 执行完整的数据目录安全校验（路径规范化、拒绝 symlink 根目录、拒绝位于 Git worktree 内、拒绝缺少 `state.json` 的非空目录）。
-5. 独占获取 `.launcher.lock`（`retries: 0`）；若存在 `database/*.lock.db`、`state.json` 记录的 `javaPort` 或 `harnessPort` 在 `127.0.0.1` 仍有活跃监听、或 `database` / `workspaces` 为符号链接，一律 fail-closed 拒绝。
+5. 独占获取 `.launcher.lock`（`retries: 0`）；在持有锁内复用与正常启动完全一致的文件类型、`0600` 权限、16 KiB 大小上限与 `validateManagedLocalState` 校验现有 `state.json`（损坏或不完整在移动任何数据前直接拒绝），基于校验后的 `javaPort` 与 `harnessPort` 探测 `127.0.0.1` 活跃监听，检查 `database/*.lock.db`，拒绝 `database` / `workspaces` 符号链接，并在 `storage-meta.json` 损坏且无 H2 文件但存在工作区内容时拒绝复位（无法确认工作区归属于 H2 而非外部 MySQL）。
 
-#### 原子归档与失败回滚协议
+#### 原子归档、崩溃中断标记与失败回滚协议
 
-1. 若 `database/` 与 `workspaces/` 均无内容且 `storage-meta.json` 未损坏，不做多余空归档，输出提示后正常进入干净初始化。
-2. 通过 `createAtomicSnapshot` 在 `<dataDir>/backups/archived-reset-<timestamp>-<shortId>/` 原子创建并通过完整性校验的归档快照（暂存于 `.tmp-archived-reset-<uuid>`，权限 `0o700`），包含经 SHA-256 校验的 `database/*`、`state.json`、`storage-meta.json` 副本及 `backup-manifest.json`（`kind: 'archived-reset'`，含 `archivedWorkspaces: true/false`）。活动 `<dataDir>/state.json` 全程原样保留，不改动安装身份 `installationId`、端口、签名密钥与访问 token。
-3. 若 `workspaces/` 非空，执行同文件系统 O(1) 原子 `rename`：`workspaces/` → `<archivePath>/workspaces`，并替换为全新空目录 `workspaces/`（`0o700`），无需复制大体积工作区，也不会被用户项目内部符号链接阻断。
-4. 通过 `replaceDatabaseDirectoryWithRollback` 将 `database/` 原子替换为全新空目录（`0o700`），同步更新活动 `storage-meta.json`（清除旧的 `lastSuccessfulCliVersion` / `lastSuccessfulRuntimeFingerprint`，写入 `lastArchiveResetPath`、`lastBackupPath`、`lastBackupAt` 与 `lastBackupReason: 'manual-reset'`），并在提交前核实 `.launcher.lock` 未受损。
-5. **任意步骤异常或锁受损时完整回滚**：恢复原始 `database/` 与 `storage-meta.json`，将 `<archivePath>/workspaces` 原子移回原位，仅在活动 `workspaces/` 安全恢复后清理未提交的归档目录。
+1. 若上一次复位中途崩溃并遗留 `.reset-in-progress.json`：
+   - 正常启动（`prepareManagedLocalStorageForStartup`）与备份恢复在触碰数据库/工作区前优先检查 `.reset-in-progress.json`。若两个目录与 `storage-meta.json`（`lastArchiveResetPath`）均已提交且仅在清除标记前中断，则自动清理陈旧标记；否则一律 fail-closed 拒绝启动并指出归档路径，彻底阻止旧数据库配上空工作区启动。
+   - 重新运行 `qwen serve --managed --reset-local-storage` 会校验 `.reset-in-progress.json` 指向的既有归档，续完剩余目录替换与元数据提交（不覆盖已归档的 `workspaces/`），全部提交后清除标记。
+2. 否则，若 `database/` 与 `workspaces/` 均无内容且 `storage-meta.json` 未损坏，不做多余空归档，输出提示后正常进入干净初始化。
+3. 通过 `createAtomicSnapshot` 在 `<dataDir>/backups/archived-reset-<timestamp>-<shortId>/` 原子创建并通过完整性校验的归档快照（暂存于 `.tmp-archived-reset-<uuid>`，权限 `0o700`），包含经 SHA-256 校验的 `database/*`、`state.json`、`storage-meta.json` 副本及 `backup-manifest.json`（`kind: 'archived-reset'`，含 `archivedWorkspaces: true/false`）。活动 `<dataDir>/state.json` 全程原样保留，不改动安装身份 `installationId`、端口、签名密钥与访问 token。
+4. 在移动 `workspaces/` 或 `database/` **之前**，原子写入 `<dataDir>/.reset-in-progress.json`（`writeJsonAtomically`）持久化记录已校验的 `archivePath`。
+5. 若 `workspaces/` 非空，执行同文件系统 O(1) 原子 `rename`：`workspaces/` → `<archivePath>/workspaces`，并替换为全新空目录 `workspaces/`（`0o700`），无需复制大体积工作区，也不会被用户项目内部符号链接阻断。
+6. 通过 `replaceDatabaseDirectoryWithRollback` 将 `database/` 原子替换为全新空目录（`0o700`），同步更新活动 `storage-meta.json`（清除旧的 `lastSuccessfulCliVersion` / `lastSuccessfulRuntimeFingerprint`，写入 `lastArchiveResetPath`、`lastBackupPath`、`lastBackupAt` 与 `lastBackupReason: 'manual-reset'`），并在提交前核实 `.launcher.lock` 未受损；仅在两个目录与元数据均提交后再清除 `.reset-in-progress.json`。
+7. **任意步骤异常或锁受损时完整回滚**：恢复原始 `database/` 与 `storage-meta.json`，将 `<archivePath>/workspaces` 原子移回原位，仅当本次尝试新建了归档且活动目录安全恢复后才清理未提交的归档目录与 `.reset-in-progress.json`。
 
 本地启动失败诊断文案（`managed-local-storage-doctor.ts`）同步优先推荐 `qwen serve --managed --reset-local-storage`（自定义数据目录时自动携带 `--managed-data-dir <dir>`），同时保留手动归档步骤说明。
 

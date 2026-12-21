@@ -409,11 +409,13 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/managed-local-runtime.ts',
     {
       reason:
-        'The foreground Managed launcher resolves its version-matched runtime and Java from deployment-owned process settings before any Workspace exists.',
+        'The foreground Managed launcher resolves its version-matched runtime and Java from deployment-owned process settings before any Workspace exists, checks DEV to decide whether to append source-checkout hints to diagnostics, and reads QWEN_MANAGED_LOCAL_STRICT_RUNTIME to disable compatible cache fallback.',
       accesses: {
+        'key:DEV': 1,
         'key:JAVA_HOME': 1,
         'key:PATH': 1,
         'key:QWEN_MANAGED_LOCAL_RUNTIME_DIR': 1,
+        'key:QWEN_MANAGED_LOCAL_STRICT_RUNTIME': 1,
       },
     },
   ],

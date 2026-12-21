@@ -102,7 +102,7 @@ Fallback is considered **only** when all of the following hold:
 - Strict mode is not enabled (`QWEN_MANAGED_LOCAL_STRICT_RUNTIME` is unset or not truthy `1`/`true`).
 - The remote download failed with an availability error category:
   - `'unpublished'` (e.g. OSS 403/404 + GitHub 404),
-  - `'network'` (offline, DNS, timeout, 5xx, proxy 403 on all mirrors), or
+  - `'network'` (offline, DNS, timeout, 5xx, proxy 403 on all mirrors, or mid-body stream disconnects after HTTP 200 headers), or
   - `'mixed-not-found-network'`.
 
 Fallback is **strictly forbidden (fail-closed)** when:
@@ -114,8 +114,9 @@ Fallback is **strictly forbidden (fail-closed)** when:
 Candidate selection rules when scanning `~/.qwen/managed-runtime/`:
 
 - Ignore hidden entries, non-exact-semver directory names, and symlinks (`lstat` checks on version directory, `<target>` directory, `manifest.json`, and `server.jar`).
+- Exclude candidates newer than the requested `runtimeVersion` (`semver.gt(candidate, target)`): shared caches may hold a newer prerelease or release carrying newer Flyway migrations that would forward-migrate the local database and block returning to the target version once mirrors recover.
 - Require `schemaVersion === 1`, matching `<target>`, `javaMajor === 21`, `effectiveRuntimeVersion === <dirName>`, **`effectiveProtocolVersion === target.protocolVersion`**, `actualSha256 === manifest.serverSha256`, and valid Java 21 (bundled or verified system Java).
-- Sort valid candidates by semantic version descending (stable > prerelease) and pick the newest verified runtime.
+- Sort valid candidates `<= runtimeVersion` by preferring stable releases over prereleases when the target itself is stable, then descending by semantic version (`semver.rcompare`), and pick the newest verified runtime.
 - **Explicit visibility**:
   - Emit a prominent warning on `stderr` naming the unavailable requested runtime version, the failure reason, the fallback cached runtime version, and `protocolVersion`.
   - Populate `ManagedLocalRuntime.fallbackFrom` and surface `runtimeVersion` and `protocolVersion` through `readManagedLocalRuntimeMetadata`.
@@ -140,15 +141,19 @@ Command: `qwen serve --managed --reset-local-storage` (compatible with `--manage
 2. Rejects external MySQL mode (whether configured via `--managed-db-*`, `QWEN_MANAGED_LOCAL_DB_*`, or persisted `storage-meta.json` `databaseEngine: "mysql"`).
 3. Runs **after** front-door validation, database config resolution, runtime resolution, and WebShell asset verification, and **before** `openManagedLocalState` — ensuring no archive/reset occurs if startup prerequisites are broken.
 4. Enforces data-directory safety (`canonicalizeBeforeCreate`, no symlink root, outside Git worktrees, refuses non-empty directory missing `state.json`).
-5. Acquires `.launcher.lock` exclusively (`retries: 0`), refuses if any `database/*.lock.db` exists, refuses if `state.json`'s `javaPort` or `harnessPort` is actively listening on `127.0.0.1`, and refuses if `database` or `workspaces` is a symlink.
+5. Acquires `.launcher.lock` exclusively (`retries: 0`), validates existing `state.json` under the lock using the same file-type, `0600` permission, 16 KiB size, and `validateManagedLocalState` checks as normal startup (refusing corrupt/incomplete `state.json` before any snapshot or move), refuses if any `database/*.lock.db` exists, probes the validated `javaPort` and `harnessPort` on `127.0.0.1`, refuses if `database` or `workspaces` is a symlink, and refuses if `storage-meta.json` is corrupt while `database/` has no H2 files and `workspaces/` is non-empty (cannot prove workspaces belong to H2 rather than MySQL).
 
-#### Atomic Archive & Rollback Protocol
+#### Atomic Archive, Crash-Safety Marker & Rollback Protocol
 
-1. If `database/` and `workspaces/` have no entries and `storage-meta.json` is not corrupt, perform a no-op reset (print notice and continue clean initialization).
-2. Create and integrity-verify an atomic snapshot via `createAtomicSnapshot` under `<dataDir>/backups/archived-reset-<timestamp>-<shortId>/` (staged in `.tmp-archived-reset-<uuid>`, mode `0o700`), containing verified copies of `database/*`, `state.json`, `storage-meta.json`, and `backup-manifest.json` (`kind: 'archived-reset'`, `archivedWorkspaces: true/false`). Live `<dataDir>/state.json` is never modified or moved, preserving `installationId`, ports, signing keys, and access tokens.
-3. If `workspaces/` is non-empty, atomically `rename` `workspaces/` → `<archivePath>/workspaces` and replace it with a fresh empty `workspaces/` (`0o700`). Directory `rename` is O(1) on the same filesystem and preserves nested user project files without copying or choking on large trees.
-4. Atomically swap `database/` to a fresh empty `database/` (`0o700`) via `replaceDatabaseDirectoryWithRollback`, updating live `storage-meta.json` (clearing stale `lastSuccessfulCliVersion` / `lastSuccessfulRuntimeFingerprint`, recording `lastArchiveResetPath`, `lastBackupPath`, `lastBackupAt`, and `lastBackupReason: 'manual-reset'`) and verifying `.launcher.lock` is still held before commit.
-5. **Rollback on any failure or lock compromise**: restore original `database/` and `storage-meta.json`, atomically move `<archivePath>/workspaces` back to `workspaces/`, and remove the uncommitted archive directory only after live `workspaces/` has been safely restored.
+1. If an earlier reset crashed and left `.reset-in-progress.json`:
+   - Normal startup (`prepareManagedLocalStorageForStartup`) and backup restore check `.reset-in-progress.json` before touching database/workspaces. If both directories and `storage-meta.json` (`lastArchiveResetPath`) were already committed and only marker cleanup was interrupted, the stale marker is removed; otherwise startup fails closed naming the archive path so an old database can never boot with an emptied `workspaces/`.
+   - Re-running `qwen serve --managed --reset-local-storage` verifies the existing archive referenced by `.reset-in-progress.json`, resumes the remaining directory swap and metadata commit without overwriting already-archived `workspaces/`, and removes the marker once committed.
+2. Otherwise, if `database/` and `workspaces/` have no entries and `storage-meta.json` is not corrupt, perform a no-op reset (print notice and continue clean initialization).
+3. Create and integrity-verify an atomic snapshot via `createAtomicSnapshot` under `<dataDir>/backups/archived-reset-<timestamp>-<shortId>/` (staged in `.tmp-archived-reset-<uuid>`, mode `0o700`), containing verified copies of `database/*`, `state.json`, `storage-meta.json`, and `backup-manifest.json` (`kind: 'archived-reset'`, `archivedWorkspaces: true/false`). Live `<dataDir>/state.json` is never modified or moved, preserving `installationId`, ports, signing keys, and access tokens.
+4. Persist `<dataDir>/.reset-in-progress.json` atomically (`writeJsonAtomically`) recording the verified `archivePath` **before** moving `workspaces/` or `database/`.
+5. If `workspaces/` is non-empty, atomically `rename` `workspaces/` → `<archivePath>/workspaces` and replace it with a fresh empty `workspaces/` (`0o700`). Directory `rename` is O(1) on the same filesystem and preserves nested user project files without copying or choking on large trees.
+6. Atomically swap `database/` to a fresh empty `database/` (`0o700`) via `replaceDatabaseDirectoryWithRollback`, updating live `storage-meta.json` (clearing stale `lastSuccessfulCliVersion` / `lastSuccessfulRuntimeFingerprint`, recording `lastArchiveResetPath`, `lastBackupPath`, `lastBackupAt`, and `lastBackupReason: 'manual-reset'`) and verifying `.launcher.lock` is still held before commit. Remove `.reset-in-progress.json` only after both directories and `storage-meta.json` are committed.
+7. **Rollback on any failure or lock compromise**: restore original `database/` and `storage-meta.json`, atomically move `<archivePath>/workspaces` back to `workspaces/`, and remove the uncommitted archive and `.reset-in-progress.json` only when this attempt created the archive and both live directories are safely restored.
 
 Startup failure diagnostics (`managed-local-storage-doctor.ts`) now recommend `qwen serve --managed --reset-local-storage` (including `--managed-data-dir <dir>` for custom directories) alongside the existing manual archive instructions.
 

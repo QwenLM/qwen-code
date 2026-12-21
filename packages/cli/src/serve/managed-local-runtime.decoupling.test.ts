@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import http from 'node:http';
 import {
   chmod,
   mkdir,
@@ -504,6 +505,183 @@ describe.skipIf(process.platform === 'win32')(
       await expect(resolveManagedLocalRuntime(cliEntry)).rejects.toThrow(
         /must not be a symbolic link/u,
       );
+    });
+
+    it('reports symlinked manifest.json with a symlink-specific verification error on the installed path', async () => {
+      const installedDir = path.join(
+        directory,
+        'home',
+        'managed-runtime',
+        '0.30.9',
+        target,
+      );
+      await mkdir(installedDir, { recursive: true });
+      const externalManifest = path.join(directory, 'external-manifest.json');
+      const jar = makeJar('symlinked-manifest');
+      await writeFile(path.join(installedDir, 'server.jar'), jar, {
+        mode: 0o600,
+      });
+      await writeFile(
+        externalManifest,
+        JSON.stringify({
+          schemaVersion: 1,
+          cliVersion: '0.30.9',
+          runtimeVersion: '0.30.9',
+          protocolVersion: 1,
+          target,
+          javaMajor: 21,
+          javaSource: 'system',
+          serverSha256: sha256(jar),
+        }),
+        { mode: 0o600 },
+      );
+      await symlink(externalManifest, path.join(installedDir, 'manifest.json'));
+      setServeHost({ getVersion: async () => '0.30.9' });
+
+      await expect(resolveManagedLocalRuntime(cliEntry)).rejects.toThrow(
+        /manifest\.json must not be a symbolic link/u,
+      );
+    });
+
+    it('excludes cached runtimes newer than target and prefers stable caches for stable targets', async () => {
+      const jar0309 = makeJar('runtime-0.30.9-stable');
+      const jar03010Rc1 = makeJar('runtime-0.30.10-rc.1');
+      const jar0310Rc1 = makeJar('runtime-0.31.0-rc.1-future');
+      await installCachedRuntime({
+        version: '0.30.9',
+        jarBytes: jar0309,
+        protocolVersion: 1,
+      });
+      await installCachedRuntime({
+        version: '0.30.10-rc.1',
+        jarBytes: jar03010Rc1,
+        protocolVersion: 1,
+      });
+      await installCachedRuntime({
+        version: '0.31.0-rc.1',
+        jarBytes: jar0310Rc1,
+        protocolVersion: 1,
+      });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response('', { status: 404 })),
+      );
+      setServeHost({ getVersion: async () => '0.30.10' });
+
+      // For stable target 0.30.10, exclude future 0.31.0-rc.1 and prefer stable 0.30.9 over 0.30.10-rc.1.
+      const resolvedStable = await resolveManagedLocalRuntime(
+        cliEntry,
+        undefined,
+        {
+          bundledManifest: {
+            schemaVersion: 1,
+            protocolVersion: 1,
+            runtimeVersion: null,
+            serverSha256: null,
+          },
+        },
+      );
+      expect(resolvedStable.runtimeVersion).toBe('0.30.9');
+
+      // For prerelease target 0.30.10-rc.2, exclude newer 0.31.0-rc.1 and choose 0.30.10-rc.1 over 0.30.9.
+      setServeHost({ getVersion: async () => '0.30.10-rc.2' });
+      const resolvedPre = await resolveManagedLocalRuntime(
+        cliEntry,
+        undefined,
+        {
+          bundledManifest: {
+            schemaVersion: 1,
+            protocolVersion: 1,
+            runtimeVersion: null,
+            serverSha256: null,
+          },
+        },
+      );
+      expect(resolvedPre.runtimeVersion).toBe('0.30.10-rc.1');
+
+      // If only a newer cached runtime exists, fail closed instead of forward-migrating local storage.
+      await rm(path.join(directory, 'home', 'managed-runtime', '0.30.9'), {
+        recursive: true,
+        force: true,
+      });
+      await rm(
+        path.join(directory, 'home', 'managed-runtime', '0.30.10-rc.1'),
+        { recursive: true, force: true },
+      );
+      setServeHost({ getVersion: async () => '0.30.10' });
+      await expect(
+        resolveManagedLocalRuntime(cliEntry, undefined, {
+          bundledManifest: {
+            schemaVersion: 1,
+            protocolVersion: 1,
+            runtimeVersion: null,
+            serverSha256: null,
+          },
+        }),
+      ).rejects.toThrow(/newer than target v0\.30\.10/u);
+    });
+
+    it('falls back to a verified compatible cache when both mirrors disconnect mid-body', async () => {
+      const cachedJar = makeJar('cached-0.30.9-fallback');
+      const cachedDir = await installCachedRuntime({
+        version: '0.30.9',
+        jarBytes: cachedJar,
+        protocolVersion: 1,
+      });
+      const partialBody = Buffer.concat([
+        Buffer.from('504b0304', 'hex'),
+        Buffer.alloc(10 * 1024, 0x42),
+      ]);
+      const expectedTargetJar = makeJar('target-0.30.10');
+      const targetDigest = sha256(expectedTargetJar);
+      const server = http.createServer((req, res) => {
+        if (req.url?.endsWith('.sha256')) {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end(`${targetDigest}  qwen-managed-agent-server-0.30.10.jar\n`);
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/java-archive',
+          'Content-Length': String(100 * 1024),
+        });
+        res.write(partialBody, () => {
+          req.socket.destroy();
+        });
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, '127.0.0.1', resolve),
+      );
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        server.close();
+        throw new Error('Failed to bind local HTTP server');
+      }
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+      const nativeFetch = globalThis.fetch;
+      try {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+            const url = String(input);
+            return nativeFetch(`${baseUrl}/${path.basename(url)}`, init);
+          }),
+        );
+        setServeHost({ getVersion: async () => '0.30.10' });
+        const resolved = await resolveManagedLocalRuntime(cliEntry, undefined, {
+          bundledManifest: {
+            schemaVersion: 1,
+            protocolVersion: 1,
+            runtimeVersion: '0.30.10',
+            serverSha256: targetDigest,
+          },
+        });
+        expect(resolved.runtimeVersion).toBe('0.30.9');
+        expect(resolved.serverJar).toBe(path.join(cachedDir, 'server.jar'));
+        expect(resolved.fallbackFrom?.reason).toBe('network');
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
     });
   },
 );

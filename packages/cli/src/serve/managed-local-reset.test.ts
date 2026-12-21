@@ -4,18 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawnSync } from 'node:child_process';
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { resetServeHost, setServeHost } from '@qwen-code/serve/host.js';
@@ -407,6 +411,312 @@ describe.skipIf(process.platform === 'win32')(
       expect(stderrWrites.join('')).toContain(
         'qwen serve: --reset-local-storage requires --managed.',
       );
+    });
+
+    it('rejects corrupt, incomplete, or world-readable state.json before touching database or workspaces', async () => {
+      setServeHost({ getVersion: async () => '0.30.9' });
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-reset-bad-state-'),
+      );
+      const makeDirWithPayload = async (name: string) => {
+        const dir = path.join(temporary!, name);
+        const opened = await openManagedLocalState(dir, {
+          cliVersion: '0.30.9',
+        });
+        await opened.release();
+        await writeFile(
+          path.join(dir, 'database', 'managed.mv.db'),
+          'live-db',
+          {
+            mode: 0o600,
+          },
+        );
+        await mkdir(path.join(dir, 'workspaces', 'ws-1'), {
+          recursive: true,
+          mode: 0o700,
+        });
+        await writeFile(
+          path.join(dir, 'workspaces', 'ws-1', 'keep.txt'),
+          'keep',
+          { mode: 0o600 },
+        );
+        return dir;
+      };
+
+      // 1. Truncated JSON ("{") must fail before creating backups or moving live files.
+      const truncatedDir = await makeDirWithPayload('truncated');
+      await writeFile(path.join(truncatedDir, 'state.json'), '{', {
+        mode: 0o600,
+      });
+      await expect(
+        resetManagedLocalStorageBeforeStartup(truncatedDir),
+      ).rejects.toThrow();
+      expect(
+        await readFile(
+          path.join(truncatedDir, 'database', 'managed.mv.db'),
+          'utf8',
+        ),
+      ).toBe('live-db');
+      expect(
+        await readFile(
+          path.join(truncatedDir, 'workspaces', 'ws-1', 'keep.txt'),
+          'utf8',
+        ),
+      ).toBe('keep');
+      expect((await readdir(truncatedDir)).includes('backups')).toBe(false);
+
+      // 2. Incomplete JSON missing required fields must fail before modifying live files.
+      const incompleteDir = await makeDirWithPayload('incomplete');
+      await writeFile(
+        path.join(incompleteDir, 'state.json'),
+        JSON.stringify({ schemaVersion: 1, javaPort: 18421 }),
+        { mode: 0o600 },
+      );
+      await expect(
+        resetManagedLocalStorageBeforeStartup(incompleteDir),
+      ).rejects.toThrow(/Invalid local state/u);
+      expect(
+        await readFile(
+          path.join(incompleteDir, 'workspaces', 'ws-1', 'keep.txt'),
+          'utf8',
+        ),
+      ).toBe('keep');
+
+      // 3. Permissive state.json mode (0644) must fail before modifying live files.
+      const permDir = await makeDirWithPayload('bad-mode');
+      await chmod(path.join(permDir, 'state.json'), 0o644);
+      await expect(
+        resetManagedLocalStorageBeforeStartup(permDir),
+      ).rejects.toThrow(/private regular file \(mode 0600\)/u);
+      expect(
+        await readFile(path.join(permDir, 'database', 'managed.mv.db'), 'utf8'),
+      ).toBe('live-db');
+    });
+
+    it('refuses to reset workspaces when storage-meta.json is corrupt and no H2 database files exist (MySQL ownership protection)', async () => {
+      setServeHost({ getVersion: async () => '0.30.9' });
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-reset-mysql-corrupt-'),
+      );
+      const dir = path.join(temporary, 'mysql-corrupt');
+      const opened = await openManagedLocalState(dir, {
+        cliVersion: '0.30.9',
+        database: {
+          engine: 'mysql',
+          url: 'jdbc:mysql://127.0.0.1:3306/qwen_managed',
+          username: 'qwen',
+          password: 'secret',
+          displayTarget: 'mysql://127.0.0.1:3306/qwen_managed',
+        },
+      });
+      await opened.release();
+      await mkdir(path.join(dir, 'workspaces', 'ws-mysql'), {
+        recursive: true,
+        mode: 0o700,
+      });
+      await writeFile(
+        path.join(dir, 'workspaces', 'ws-mysql', 'project.txt'),
+        'mysql-owned',
+        { mode: 0o600 },
+      );
+      // Corrupt storage-meta.json; without H2 database files, reset cannot assume ownership.
+      await writeFile(path.join(dir, 'storage-meta.json'), '{corrupt', {
+        mode: 0o600,
+      });
+
+      await expect(resetManagedLocalStorageBeforeStartup(dir)).rejects.toThrow(
+        /cannot reset local storage.*corrupt.*confirm.*belongs to H2/iu,
+      );
+      expect(
+        await readFile(
+          path.join(dir, 'workspaces', 'ws-mysql', 'project.txt'),
+          'utf8',
+        ),
+      ).toBe('mysql-owned');
+      expect(await readFile(path.join(dir, 'storage-meta.json'), 'utf8')).toBe(
+        '{corrupt',
+      );
+      await expect(
+        openManagedLocalState(dir, { cliVersion: '0.30.9' }),
+      ).rejects.toThrow(/storage metadata.*corrupt/iu);
+    });
+
+    it('blocks booting old database with emptied workspaces when reset crashes mid-way in a child process, and allows resuming reset cleanly', async () => {
+      setServeHost({ getVersion: async () => '0.30.9' });
+      temporary = await mkdtemp(path.join(os.tmpdir(), 'managed-reset-crash-'));
+      const dataDir = path.join(temporary, 'managed-local');
+      const opened = await openManagedLocalState(dataDir, {
+        cliVersion: '0.30.9',
+      });
+      const originalState = opened.state;
+      await opened.release();
+
+      const originalDb = Buffer.from('ORIGINAL-H2-CONTENT');
+      await writeFile(
+        path.join(dataDir, 'database', 'managed.mv.db'),
+        originalDb,
+        { mode: 0o600 },
+      );
+      const wsDir = path.join(dataDir, 'workspaces', 'ws-important');
+      await mkdir(wsDir, { recursive: true, mode: 0o700 });
+      await writeFile(path.join(wsDir, 'work.txt'), 'precious-work', {
+        mode: 0o600,
+      });
+      await recordManagedLocalStorageReady(dataDir, {
+        cliVersion: '0.30.9',
+      });
+
+      const currentDir = path.dirname(fileURLToPath(import.meta.url));
+      const stateModulePath = path.join(currentDir, 'managed-local-state.ts');
+      const cliPackageRoot = path.resolve(currentDir, '..', '..');
+      const crashScript = `
+        import fsPromises from 'node:fs/promises';
+        import { syncBuiltinESMExports } from 'node:module';
+        import path from 'node:path';
+        const origRename = fsPromises.rename;
+        fsPromises.rename = async function (oldPath, newPath, ...rest) {
+          const result = await origRename.call(this, oldPath, newPath, ...rest);
+          if (
+            path.basename(String(oldPath)) === 'workspaces' &&
+            path.basename(String(newPath)) === 'workspaces'
+          ) {
+            process.exit(42);
+          }
+          return result;
+        };
+        syncBuiltinESMExports();
+        const mod = await import(process.env.TARGET_STATE_MODULE);
+        await mod.resetManagedLocalStorageBeforeStartup(process.env.TARGET_DATA_DIR);
+      `;
+      const child = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', '--input-type=module', '-e', crashScript],
+        {
+          cwd: cliPackageRoot,
+          env: {
+            ...process.env,
+            TARGET_STATE_MODULE: stateModulePath,
+            TARGET_DATA_DIR: dataDir,
+          },
+          encoding: 'utf8',
+          timeout: 30_000,
+        },
+      );
+      expect(child.status).toBe(42);
+
+      // Simulate stale launcher lock expiration after the hard crash.
+      const lockPath = path.join(dataDir, '.launcher.lock');
+      const staleTime = new Date(Date.now() - 300_000);
+      await utimes(lockPath, staleTime, staleTime).catch(() => {});
+
+      // Marker must exist and block normal startup so old DB never pairs with empty workspaces.
+      const entriesAfterCrash = await readdir(dataDir);
+      expect(entriesAfterCrash).toContain('.reset-in-progress.json');
+      const marker = JSON.parse(
+        await readFile(path.join(dataDir, '.reset-in-progress.json'), 'utf8'),
+      ) as { archivePath: string };
+      expect(
+        await readFile(path.join(dataDir, 'database', 'managed.mv.db')),
+      ).toEqual(originalDb);
+      expect(
+        await readFile(
+          path.join(
+            marker.archivePath,
+            'workspaces',
+            'ws-important',
+            'work.txt',
+          ),
+          'utf8',
+        ),
+      ).toBe('precious-work');
+
+      await expect(
+        openManagedLocalState(dataDir, { cliVersion: '0.30.9' }),
+      ).rejects.toThrow(
+        new RegExp(
+          `Interrupted local storage reset detected.*${path.basename(marker.archivePath)}`,
+          'u',
+        ),
+      );
+
+      // Re-running --reset-local-storage resumes using the same archive and commits cleanly.
+      const resumed = await resetManagedLocalStorageBeforeStartup(dataDir);
+      expect(resumed.archivePath).toBe(marker.archivePath);
+      expect(resumed.databaseReset).toBe(true);
+      expect(resumed.workspacesReset).toBe(true);
+      expect(await readdir(path.join(dataDir, 'database'))).toEqual([]);
+      expect(await readdir(path.join(dataDir, 'workspaces'))).toEqual([]);
+      expect((await readdir(dataDir)).includes('.reset-in-progress.json')).toBe(
+        false,
+      );
+      expect(
+        await readFile(
+          path.join(marker.archivePath, 'database', 'managed.mv.db'),
+        ),
+      ).toEqual(originalDb);
+      expect(
+        await readFile(
+          path.join(
+            marker.archivePath,
+            'workspaces',
+            'ws-important',
+            'work.txt',
+          ),
+          'utf8',
+        ),
+      ).toBe('precious-work');
+
+      // Normal startup now succeeds with preserved installation identity.
+      const reopened = await openManagedLocalState(dataDir, {
+        cliVersion: '0.30.9',
+      });
+      expect(reopened.state).toEqual(originalState);
+      await reopened.release();
+
+      // If a crash left only a stale marker after full commit, normal startup cleans it and proceeds.
+      await writeFile(
+        path.join(dataDir, '.reset-in-progress.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          archivePath: marker.archivePath,
+          startedAt: new Date().toISOString(),
+          hadDatabase: true,
+          hadWorkspaces: true,
+        }),
+        { mode: 0o600 },
+      );
+      const cleaned = await openManagedLocalState(dataDir, {
+        cliVersion: '0.30.9',
+      });
+      await cleaned.release();
+      expect((await readdir(dataDir)).includes('.reset-in-progress.json')).toBe(
+        false,
+      );
+
+      // A marker pointing at a non-reset backup directory must fail closed on both startup and reset.
+      const fakePreUpgrade = path.join(
+        dataDir,
+        'backups',
+        'pre-upgrade-20261221T000000Z-aaaa',
+      );
+      await mkdir(fakePreUpgrade, { recursive: true, mode: 0o700 });
+      await writeFile(
+        path.join(dataDir, '.reset-in-progress.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          archivePath: fakePreUpgrade,
+          startedAt: new Date().toISOString(),
+          hadDatabase: true,
+          hadWorkspaces: false,
+        }),
+        { mode: 0o600 },
+      );
+      await expect(
+        openManagedLocalState(dataDir, { cliVersion: '0.30.9' }),
+      ).rejects.toThrow(/\.reset-in-progress\.json is corrupt/u);
+      await expect(
+        resetManagedLocalStorageBeforeStartup(dataDir),
+      ).rejects.toThrow(/\.reset-in-progress\.json is corrupt/u);
     });
   },
 );

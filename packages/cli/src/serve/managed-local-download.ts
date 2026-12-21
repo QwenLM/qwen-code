@@ -90,6 +90,41 @@ function toLocalError(error: unknown): MirrorAttemptError {
   );
 }
 
+const NETWORK_OR_STREAM_ERROR_CODES = new Set([
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ABORT_ERR',
+]);
+
+function isNetworkOrStreamAbortError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (
+    error instanceof TypeError ||
+    error.name === 'AbortError' ||
+    error.name === 'TimeoutError'
+  ) {
+    return true;
+  }
+  const code = (error as NodeJS.ErrnoException).code;
+  if (
+    typeof code === 'string' &&
+    (NETWORK_OR_STREAM_ERROR_CODES.has(code) || code.startsWith('UND_ERR_'))
+  ) {
+    return true;
+  }
+  const cause = (error as { cause?: unknown }).cause;
+  return cause !== undefined && cause !== error
+    ? isNetworkOrStreamAbortError(cause)
+    : false;
+}
+
 async function download(
   url: string,
   destination: string,
@@ -131,6 +166,7 @@ async function download(
   }
   const digest = createHash('sha256');
   let received = 0;
+  let firstErrorSource: 'source' | 'destination' | undefined;
   let destinationError: unknown;
   let destinationStream: ReturnType<typeof createWriteStream>;
   try {
@@ -142,12 +178,26 @@ async function download(
     await response.body.cancel();
     throw toLocalError(error);
   }
+  const sourceStream = Readable.fromWeb(
+    response.body as ReadableStream<Uint8Array>,
+  );
+  // pipeline() propagates upstream read failures onto destinationStream.destroy(),
+  // so track which side emitted an error first to avoid misclassifying mid-body
+  // network disconnects as local filesystem errors.
+  sourceStream.on('error', () => {
+    if (firstErrorSource === undefined) {
+      firstErrorSource = 'source';
+    }
+  });
   destinationStream.on('error', (error) => {
+    if (firstErrorSource === undefined) {
+      firstErrorSource = 'destination';
+    }
     destinationError = error;
   });
   try {
     await pipeline(
-      Readable.fromWeb(response.body as ReadableStream<Uint8Array>),
+      sourceStream,
       new Transform({
         transform(chunk: Buffer, _encoding, callback) {
           received += chunk.length;
@@ -168,7 +218,13 @@ async function download(
     );
   } catch (error) {
     if (error instanceof MirrorAttemptError) throw error;
-    if (destinationError !== undefined) throw toLocalError(destinationError);
+    if (
+      firstErrorSource === 'destination' &&
+      destinationError !== undefined &&
+      !isNetworkOrStreamAbortError(destinationError)
+    ) {
+      throw toLocalError(destinationError);
+    }
     throw new MirrorAttemptError(
       error instanceof Error ? error.message : String(error),
       'network',
@@ -322,6 +378,7 @@ export async function installManagedLocalRuntime(
             `${JSON.stringify(
               {
                 schemaVersion: 1,
+                // Keep legacy cliVersion equal to runtimeVersion so older CLIs sharing the same runtime cache directory still validate it.
                 cliVersion: runtimeVersion,
                 runtimeVersion,
                 protocolVersion,

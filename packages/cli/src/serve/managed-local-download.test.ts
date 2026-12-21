@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import http from 'node:http';
 import {
   lstat,
   mkdir,
@@ -416,4 +417,103 @@ describe('Managed server first-use download', () => {
       expect(await readdir(root)).toEqual([]);
     },
   );
+
+  it('classifies mid-body HTTP disconnects as network errors (both unpinned and pinned) and tries the second mirror', async () => {
+    const partialBody = Buffer.concat([
+      Buffer.from('504b0304', 'hex'),
+      Buffer.alloc(10 * 1024, 0x41),
+    ]);
+    const truncatingServer = http.createServer((req, res) => {
+      if (req.url?.endsWith('.sha256')) {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end(`${digest}  ${name}\n`);
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/java-archive',
+        'Content-Length': String(100 * 1024),
+      });
+      res.write(partialBody, () => {
+        req.socket.destroy();
+      });
+    });
+    await new Promise<void>((resolve) =>
+      truncatingServer.listen(0, '127.0.0.1', resolve),
+    );
+    const addr = truncatingServer.address();
+    if (!addr || typeof addr === 'string') {
+      truncatingServer.close();
+      throw new Error('Failed to bind local HTTP server');
+    }
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const realFetch = globalThis.fetch;
+    // Use real Node fetch against the local truncating HTTP server.
+    vi.unstubAllGlobals();
+    const nativeFetch = globalThis.fetch;
+    try {
+      // 1. First mirror disconnects mid-body, second mirror succeeds (unpinned).
+      const requestedHosts: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input);
+          const host = new URL(url).hostname;
+          requestedHosts.push(
+            `${host}:${url.endsWith('.sha256') ? 'sha' : 'jar'}`,
+          );
+          if (host === 'qwen-code-assets.oss-cn-hangzhou.aliyuncs.com') {
+            return nativeFetch(`${baseUrl}/${path.basename(url)}`, init);
+          }
+          return response(url);
+        }),
+      );
+      await install();
+      expect(requestedHosts).toEqual([
+        'qwen-code-assets.oss-cn-hangzhou.aliyuncs.com:sha',
+        'qwen-code-assets.oss-cn-hangzhou.aliyuncs.com:jar',
+        'github.com:sha',
+        'github.com:jar',
+      ]);
+      expect(await readFile(path.join(directory, 'server.jar'))).toEqual(jar);
+
+      // 2. Both mirrors disconnect mid-body (both unpinned and pinned) -> network, not filesystem.
+      for (const pinned of [false, true]) {
+        const bothBrokenDir = path.join(
+          root,
+          pinned ? 'both-broken-pinned' : 'both-broken-unpinned',
+          target,
+        );
+        const hostsTried: string[] = [];
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+            const url = String(input);
+            hostsTried.push(new URL(url).hostname);
+            return nativeFetch(`${baseUrl}/${path.basename(url)}`, init);
+          }),
+        );
+        const err = await installManagedLocalRuntime(
+          version,
+          target,
+          bothBrokenDir,
+          pinned ? { expectedServerSha256: digest } : undefined,
+        ).catch((error: unknown) => error);
+        expect(err).toBeInstanceOf(ManagedLocalDownloadError);
+        const downloadErr = err as ManagedLocalDownloadError;
+        expect(downloadErr.category).toBe('network');
+        expect(downloadErr.message).not.toContain('local filesystem error');
+        expect(new Set(hostsTried)).toEqual(
+          new Set([
+            'qwen-code-assets.oss-cn-hangzhou.aliyuncs.com',
+            'github.com',
+          ]),
+        );
+      }
+    } finally {
+      vi.stubGlobal('fetch', realFetch);
+      await new Promise<void>((resolve) =>
+        truncatingServer.close(() => resolve()),
+      );
+    }
+  });
 });

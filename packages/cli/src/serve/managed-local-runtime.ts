@@ -18,7 +18,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { rcompare, valid } from 'semver';
+import { gt, prerelease, rcompare, valid } from 'semver';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { getServeHost } from '@qwen-code/serve/host.js';
@@ -441,14 +441,24 @@ async function verifyRuntimeDirectory(params: {
       );
     }
   }
+  if (params.requireNoSymlinks) {
+    let manifestStats;
+    try {
+      manifestStats = await lstat(manifestPath);
+    } catch {
+      throw formatMissingManifestError(params);
+    }
+    if (manifestStats.isSymbolicLink()) {
+      throw new Error(
+        `Managed runtime verification failed: ${manifestPath} must not be a symbolic link.`,
+      );
+    }
+    if (!manifestStats.isFile()) {
+      throw formatMissingManifestError(params);
+    }
+  }
   let manifest: unknown;
   try {
-    if (params.requireNoSymlinks) {
-      const manifestStats = await lstat(manifestPath);
-      if (!manifestStats.isFile() || manifestStats.isSymbolicLink()) {
-        throw new Error('manifest.json is not a regular file');
-      }
-    }
     manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   } catch {
     throw formatMissingManifestError(params);
@@ -582,11 +592,15 @@ async function findCompatibleCachedRuntime(params: {
   } catch {
     return { rejectedReasons: [] };
   }
+  const targetVersion = params.runtimeTarget.runtimeVersion;
+  const targetIsValidSemver = valid(targetVersion) === targetVersion;
+  const targetIsPrerelease =
+    targetIsValidSemver && prerelease(targetVersion) !== null;
   const candidateVersions: string[] = [];
   const rejectedReasons: string[] = [];
   for (const entry of versionEntries) {
     if (entry.startsWith('.')) continue;
-    if (entry === params.runtimeTarget.runtimeVersion) continue;
+    if (entry === targetVersion) continue;
     if (valid(entry) !== entry) continue;
     const versionDir = path.join(params.runtimeRoot, entry);
     let versionStats;
@@ -611,9 +625,27 @@ async function findCompatibleCachedRuntime(params: {
       rejectedReasons.push(`v${entry}: unreadable cache directory`);
       continue;
     }
+    // Never auto-select a runtime newer than the target version: shared caches
+    // may hold a future release with newer Flyway migrations that would upgrade
+    // this data directory and block switching back once mirrors recover.
+    if (targetIsValidSemver && gt(entry, targetVersion)) {
+      rejectedReasons.push(
+        `v${entry}: newer than target v${targetVersion} (skipped to avoid forward-migrating local database)`,
+      );
+      continue;
+    }
     candidateVersions.push(entry);
   }
-  candidateVersions.sort((left, right) => rcompare(left, right));
+  candidateVersions.sort((left, right) => {
+    if (!targetIsPrerelease) {
+      const leftPre = prerelease(left) !== null;
+      const rightPre = prerelease(right) !== null;
+      if (leftPre !== rightPre) {
+        return leftPre ? 1 : -1;
+      }
+    }
+    return rcompare(left, right);
+  });
 
   for (const candidateVersion of candidateVersions) {
     const candidateDir = path.join(
