@@ -274,6 +274,7 @@ export type ProjectOperation =
       path: string;
       name?: string;
       url?: string;
+      expectedDirectory?: { dev: number; ino: number };
     }
   | { action: 'rename'; id: string; name: string }
   | { action: 'remove'; id: string };
@@ -854,7 +855,13 @@ export interface BridgeOptions {
   onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler;
   projectManagement?: {
     available: () => boolean;
-    bindRemovalTarget: (id: string) => (() => boolean) | undefined;
+    bindRemovalTarget: (id: string) =>
+      | {
+          name: string;
+          path: string;
+          isCurrent: () => boolean;
+        }
+      | undefined;
     execute: (
       operation: ProjectOperation,
       assertCurrent: () => void,

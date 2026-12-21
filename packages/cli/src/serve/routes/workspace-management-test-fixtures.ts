@@ -39,6 +39,17 @@ export function createMockRegistry(
       Object.freeze(
         runtimes.filter((runtime) => !draining.has(runtime)),
       ) as readonly WorkspaceRuntime[],
+    listAllEntries: () =>
+      runtimes.map((runtime) => ({
+        workspaceId: runtime.workspaceId,
+        workspaceCwd: runtime.workspaceCwd,
+        displayName: runtime.displayName,
+        primary: runtime.primary,
+        removable: runtime.removable,
+        internal: runtime.provenance === 'live-conversation',
+        state: draining.has(runtime) ? 'draining' : 'active',
+        current: { runtime },
+      })),
     listManaged: () =>
       Object.freeze([...runtimes]) as readonly WorkspaceRuntime[],
     getByWorkspaceCwd: (cwd: string) => {

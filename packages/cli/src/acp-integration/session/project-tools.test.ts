@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   Config,
   DeclarativeTool,
@@ -102,18 +105,28 @@ describe('project tools', () => {
       ).toThrow('Only a Git clone accepts url');
       const args = {
         kind: 'git',
-        path: '/tmp/example',
+        path: join(tmpdir(), 'example'),
         name: 'Example',
         url: 'https://example.org/repo',
       };
       const invocation = create.build(args);
       expect(invocation.requiresUserInteraction?.()).toBe(false);
-      expect((await invocation.getConfirmationDetails(signal)).type).toBe(
-        'info',
-      );
+      const canonical = join(realpathSync.native(tmpdir()), 'example');
+      expect(await invocation.getConfirmationDetails(signal)).toMatchObject({
+        type: 'info',
+        prompt: expect.stringContaining(JSON.stringify(canonical)),
+      });
       await invocation.execute(signal);
       expect(host.execute).toHaveBeenCalledExactlyOnceWith(
-        { ...args, action: 'create' },
+        {
+          ...args,
+          path: canonical,
+          expectedDirectory: {
+            dev: expect.any(Number),
+            ino: expect.any(Number),
+          },
+          action: 'create',
+        },
         signal,
         undefined,
       );

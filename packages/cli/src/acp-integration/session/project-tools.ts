@@ -27,11 +27,15 @@ import {
   ToolConfirmationOutcome,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { toolCallIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
+import { prepareLocalProjectTarget } from '../../runtime/local-project-target.js';
 import { hasGitUrlCredentials } from '../../runtime/git-url-credentials.js';
 
 type Action = ProjectOperation['action'];
 type ProjectParams =
-  | Omit<Extract<ProjectOperation, { action: 'create' }>, 'action'>
+  | Omit<
+      Extract<ProjectOperation, { action: 'create' }>,
+      'action' | 'expectedDirectory'
+    >
   | Omit<Extract<ProjectOperation, { action: 'rename' }>, 'action'>
   | Omit<Extract<ProjectOperation, { action: 'remove' }>, 'action'>
   | Record<string, never>;
@@ -138,6 +142,16 @@ class ProjectToolInvocation extends BaseToolInvocation<
   ToolResult
 > {
   private approvedRemovalId?: string;
+  private preparedCreate?: Extract<ProjectOperation, { action: 'create' }>;
+
+  private resolvedOperation(): ProjectOperation {
+    if (this.operation.action !== 'create') return this.operation;
+    this.preparedCreate ??= {
+      ...this.operation,
+      ...prepareLocalProjectTarget(this.operation.path, this.operation.kind),
+    };
+    return this.preparedCreate;
+  }
 
   constructor(
     params: ProjectParams,
@@ -148,15 +162,26 @@ class ProjectToolInvocation extends BaseToolInvocation<
   }
 
   getDescription(): string {
-    return operationDescription(this.operation);
+    return operationDescription(this.preparedCreate ?? this.operation);
   }
 
   override requiresUserInteraction(): boolean {
     return this.operation.action === 'remove';
   }
 
-  override getDefaultPermission(): Promise<PermissionDecision> {
-    return Promise.resolve(this.operation.action === 'list' ? 'allow' : 'ask');
+  override async getDefaultPermission(
+    signal?: AbortSignal,
+  ): Promise<PermissionDecision> {
+    signal?.throwIfAborted();
+    const blocker = this.blocker();
+    if (!blocker) this.resolvedOperation();
+    return this.operation.action === 'list' ? 'allow' : 'ask';
+  }
+
+  getPermissionMatchParams(): Record<string, unknown> {
+    return this.preparedCreate
+      ? { ...this.params, path: this.preparedCreate.path }
+      : { ...this.params };
   }
 
   private blocker(): string | undefined {
@@ -179,7 +204,7 @@ class ProjectToolInvocation extends BaseToolInvocation<
       throw new StructuredToolError(blocker, ToolErrorType.EXECUTION_DENIED);
     }
 
-    const { operation } = this;
+    const operation = this.resolvedOperation();
     this.approvedRemovalId = undefined;
     return {
       type: 'info',
@@ -217,7 +242,11 @@ class ProjectToolInvocation extends BaseToolInvocation<
       );
     }
     try {
-      const result = await this.host.execute(operation, signal, toolCallId);
+      const result = await this.host.execute(
+        this.resolvedOperation(),
+        signal,
+        toolCallId,
+      );
       const text = JSON.stringify(result);
       return {
         llmContent: text,

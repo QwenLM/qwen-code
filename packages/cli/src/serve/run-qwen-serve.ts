@@ -6400,9 +6400,15 @@ async function runQwenServeImpl(
           )
             return;
           const name = target.displayName;
-          return () =>
-            registry?.getManagedByWorkspaceId(id) === target &&
-            target.displayName === name;
+          return {
+            name:
+              name ??
+              (path.basename(target.workspaceCwd) || target.workspaceCwd),
+            path: target.workspaceCwd,
+            isCurrent: () =>
+              registry?.getManagedByWorkspaceId(id) === target &&
+              target.displayName === name,
+          };
         },
         async execute(operation, assertCurrent, signal) {
           assertCurrent();

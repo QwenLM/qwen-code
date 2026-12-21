@@ -5,10 +5,19 @@
  */
 
 import { realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { prepareLocalProjectTarget } from '../../runtime/local-project-target.js';
 import { createWorkspaceGitCloner } from '../workspace-git-clone.js';
 import { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
 import {
@@ -72,6 +81,76 @@ describe('Desktop project operations', () => {
         expect.objectContaining({ path, name: 'Example' }),
       ],
     });
+  });
+
+  it('lists unavailable visible projects and omits internal ones', async () => {
+    const registry = createMockRegistry([primary]);
+    const base = registry.listAllEntries()[0]!;
+    vi.spyOn(registry, 'listAllEntries').mockReturnValue([
+      base,
+      {
+        ...base,
+        workspaceId: 'blocked',
+        state: 'blocked',
+        primary: false,
+        removable: true,
+        current: undefined,
+      },
+      {
+        ...base,
+        workspaceId: 'starting',
+        state: 'transitioning',
+        primary: false,
+        current: undefined,
+      },
+      { ...base, workspaceId: 'internal', internal: true },
+    ]);
+    const { handle } = setup({ workspaceRegistry: registry });
+    const result = await handle.projectOperation({ action: 'list' }, () => {});
+    expect(result.projects).toEqual([
+      expect.objectContaining({ id: primary.workspaceId }),
+      expect.objectContaining({
+        id: 'blocked',
+        trusted: false,
+        removable: false,
+      }),
+      expect.objectContaining({
+        id: 'starting',
+        trusted: false,
+        removable: false,
+      }),
+    ]);
+  });
+
+  it('reports that renaming the primary is limited to the current run', async () => {
+    const { handle } = setup();
+    expect(
+      await handle.projectOperation(
+        { action: 'rename', id: primary.workspaceId, name: 'Current run' },
+        () => {},
+      ),
+    ).toMatchObject({
+      changed: true,
+      persisted: false,
+      project: { name: 'Current run' },
+      message: expect.stringContaining('until the daemon restarts'),
+    });
+    expect((await store.read()).workspaces).toEqual([]);
+  });
+
+  it('does not register a folder replaced after project approval', async () => {
+    const { handle } = setup();
+    const path = join(root, 'existing');
+    await mkdir(path);
+    const approved = prepareLocalProjectTarget(path, 'existing');
+    await rename(path, join(root, 'previous'));
+    await mkdir(path);
+    const result = await handle.projectOperation(
+      { action: 'create', kind: 'existing', ...approved },
+      () => {},
+    );
+    expect(result).toHaveProperty('code');
+    expect((await store.read()).workspaces).toEqual([]);
   });
 
   it('creates only the approved folder and reports its path on persistence failure', async () => {

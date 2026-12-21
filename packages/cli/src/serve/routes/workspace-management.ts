@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { assertLocalProjectDirectory } from '../../runtime/local-project-target.js';
 import {
   readWorkspaceActivity,
   type WorkspaceRemovalActivity,
@@ -890,18 +891,6 @@ export function registerWorkspaceManagementRoutes(
     }
   };
 
-  const assertDirectoryCurrent = (cwd: string, approved: Stats): void => {
-    const current = lstatSync(cwd);
-    if (
-      !current.isDirectory() ||
-      current.dev !== approved.dev ||
-      current.ino !== approved.ino ||
-      realpathSync.native(cwd) !== cwd
-    ) {
-      throw new Error('Workspace directory changed before registration');
-    }
-  };
-
   /** Creates and registers one trusted, process-local daemon-owned workspace. */
   const createScratchWorkspace = async (res: Response): Promise<void> => {
     if (!createWorkspaceRuntime || !managedScratchRoot || !runtimeRemoval) {
@@ -1704,7 +1693,7 @@ export function registerWorkspaceManagementRoutes(
     const assertCanCommit = checkModelCaller
       ? () => {
           checkModelCaller();
-          assertDirectoryCurrent(canonical, directory);
+          assertLocalProjectDirectory(canonical, directory);
         }
       : undefined;
 
@@ -2231,21 +2220,24 @@ export function registerWorkspaceManagementRoutes(
     operationStarted();
     try {
       assertCanCommit?.();
+      let persisted = false;
       if (
         workspaceRegistrationStore &&
         runtime.registrationIds !== undefined &&
         runtime.registrationIds.length > 0
       ) {
         try {
-          await workspaceRegistrationStore.setDisplayNameByIds(
-            runtime.registrationIds,
-            displayName,
-            ...(assertCanCommit ? [assertCanCommit] : []),
-          );
+          persisted =
+            (await workspaceRegistrationStore.setDisplayNameByIds(
+              runtime.registrationIds,
+              displayName,
+              ...(assertCanCommit ? [assertCanCommit] : []),
+            )) > 0;
         } catch (err) {
           if (!(err instanceof WorkspaceRegistrationStoreCommittedError)) {
             throw err;
           }
+          persisted = true;
           try {
             writeStderrLine(`qwen serve: ${err.message}`);
           } catch {
@@ -2261,6 +2253,7 @@ export function registerWorkspaceManagementRoutes(
       workspaceRegistry.syncRuntimeMetadata(runtime);
       return {
         status: 200,
+        persisted,
         body: {
           id: runtime.workspaceId,
           cwd: runtime.workspaceCwd,
@@ -3052,9 +3045,20 @@ export function registerWorkspaceManagementRoutes(
     if (request.action === 'list') {
       return {
         projects: workspaceRegistry
-          .list()
-          .filter((runtime) => !isInternalWorkspaceRuntime(runtime))
-          .map(projectInfo),
+          .listAllEntries()
+          .filter((entry) => !entry.internal)
+          .map((entry) => ({
+            id: entry.workspaceId,
+            path: entry.workspaceCwd,
+            name:
+              entry.displayName ??
+              (basename(entry.workspaceCwd) || entry.workspaceCwd),
+            trusted:
+              entry.state === 'active' &&
+              entry.current?.runtime.trusted === true,
+            removable:
+              entry.state === 'active' && entry.removable && !entry.primary,
+          })),
       };
     }
     if (request.action === 'rename' || request.action === 'remove') {
@@ -3071,7 +3075,15 @@ export function registerWorkspaceManagementRoutes(
         if ('error' in result.body) {
           return { code: result.body.code, message: result.body.error };
         }
-        return { changed: true, project: projectInfo(runtime) };
+        const persisted = 'persisted' in result && result.persisted === true;
+        return {
+          changed: true,
+          project: projectInfo(runtime),
+          persisted,
+          ...(!persisted && {
+            message: 'The display name applies until the daemon restarts.',
+          }),
+        };
       }
       const result = await removeWorkspace(runtime, false, checkCaller);
       if ('error' in result.body) {
@@ -3090,14 +3102,22 @@ export function registerWorkspaceManagementRoutes(
       };
     }
 
-    const { path, kind, url } = request;
+    const { path, kind, url, expectedDirectory } = request;
     const displayName =
       request.name === undefined
         ? undefined
         : normalizeWorkspaceDisplayName(request.name);
     let jobId: string | undefined;
     let created = false;
-    let checkTarget = checkCaller;
+    let checkTarget = () => {
+      checkCaller();
+      if (expectedDirectory) {
+        assertLocalProjectDirectory(
+          kind === 'existing' ? path : dirname(path),
+          expectedDirectory,
+        );
+      }
+    };
     let reservation: ProjectTargetReservation | undefined;
     try {
       if (kind !== 'existing') {
@@ -3121,10 +3141,10 @@ export function registerWorkspaceManagementRoutes(
         }
         const parent = dirname(path);
         try {
-          const parentIdentity = lstatSync(parent);
+          const parentIdentity = expectedDirectory ?? lstatSync(parent);
           const checkParent = () => {
             checkCaller();
-            assertDirectoryCurrent(parent, parentIdentity);
+            assertLocalProjectDirectory(parent, parentIdentity);
           };
           checkTarget = checkParent;
           checkTarget();
@@ -3236,7 +3256,7 @@ export function registerWorkspaceManagementRoutes(
           const directory = lstatSync(path);
           checkTarget = () => {
             checkParent();
-            assertDirectoryCurrent(path, directory);
+            assertLocalProjectDirectory(path, directory);
           };
         } catch (error) {
           return {

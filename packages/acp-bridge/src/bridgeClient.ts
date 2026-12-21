@@ -321,7 +321,7 @@ function isDaemonLinkName(value: unknown): value is string {
 
 function parseProjectOperation(value: unknown): ProjectOperation {
   if (isRecord(value)) {
-    const { action, id, name, kind, path, url } = value;
+    const { action, id, name, kind, path, url, expectedDirectory } = value;
     const only = (...keys: string[]) =>
       Object.keys(value).every((key) => keys.includes(key));
     if (action === 'list' && only('action')) return { action };
@@ -338,7 +338,12 @@ function parseProjectOperation(value: unknown): ProjectOperation {
       action === 'create' &&
       typeof path === 'string' &&
       (name === undefined || typeof name === 'string') &&
-      only('action', 'kind', 'path', 'name', 'url') &&
+      only('action', 'kind', 'path', 'name', 'url', 'expectedDirectory') &&
+      isRecord(expectedDirectory) &&
+      typeof expectedDirectory['dev'] === 'number' &&
+      Number.isSafeInteger(expectedDirectory['dev']) &&
+      typeof expectedDirectory['ino'] === 'number' &&
+      Number.isSafeInteger(expectedDirectory['ino']) &&
       (kind === 'git'
         ? typeof url === 'string'
         : (kind === 'empty' || kind === 'existing') && url === undefined)
@@ -347,6 +352,10 @@ function parseProjectOperation(value: unknown): ProjectOperation {
         action,
         kind: kind as 'git' | 'empty' | 'existing',
         path,
+        expectedDirectory: {
+          dev: expectedDirectory['dev'],
+          ino: expectedDirectory['ino'],
+        },
         ...(name === undefined ? {} : { name }),
         ...(typeof url === 'string' ? { url } : {}),
       };
@@ -1328,7 +1337,7 @@ export class BridgeClient implements Client {
       isProjectRemoval && isRecord(input) && typeof input['id'] === 'string'
         ? input['id']
         : undefined;
-    const targetIsCurrent =
+    const removalTarget =
       removalId &&
       permissionPromptId &&
       !appClientId &&
@@ -1338,9 +1347,25 @@ export class BridgeClient implements Client {
       this.canManageProjects(entry, permissionPromptId)
         ? this.projectManagement?.bindRemovalTarget(removalId)
         : undefined;
-    if (isProjectRemoval && !targetIsCurrent) {
+    if (isProjectRemoval && !removalTarget) {
       return { outcome: { outcome: 'cancelled' } };
     }
+    const targetIsCurrent = removalTarget?.isCurrent;
+    const toolCall = removalTarget
+      ? {
+          ...params.toolCall,
+          title: `Remove project ${JSON.stringify(removalTarget.name)}`,
+          content: [
+            {
+              type: 'content' as const,
+              content: {
+                type: 'text' as const,
+                text: `Remove ${JSON.stringify(removalTarget.name)} at ${JSON.stringify(removalTarget.path)} from the sidebar. The folder and its files will be kept.`,
+              },
+            },
+          ],
+        }
+      : params.toolCall;
     // Reserve model permission capacity within the existing session cap.
     if (
       appClientId &&
@@ -1402,7 +1427,7 @@ export class BridgeClient implements Client {
         ...(backgroundTurn ? { backgroundTurn } : {}),
         requestId,
         sessionId: entry.sessionId,
-        toolCall: params.toolCall,
+        toolCall,
         options,
       },
       ...(permissionOriginator
@@ -1416,6 +1441,7 @@ export class BridgeClient implements Client {
     try {
       interaction = pendingInteractionFromRequest(requestId, {
         ...params,
+        toolCall,
         options,
       });
     } catch (error) {

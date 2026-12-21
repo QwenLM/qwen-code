@@ -40,7 +40,11 @@ function setup() {
   args[9] = (id) => id === entry.sessionId;
   args[35] = {
     available: () => true,
-    bindRemovalTarget: () => targetIsCurrent,
+    bindRemovalTarget: () => ({
+      name: 'Reading List',
+      path: '/projects/reading',
+      isCurrent: targetIsCurrent,
+    }),
     execute,
   };
   const bridge = new BridgeClient(...args);
@@ -95,6 +99,25 @@ describe('BridgeClient project operations', () => {
     const { call, approve, request, execute, targetIsCurrent } = setup();
     request.mockResolvedValueOnce({ kind: 'option', optionId: 'cancel' });
     await approve();
+    expect(publish).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'permission_request',
+        data: expect.objectContaining({
+          toolCall: expect.objectContaining({
+            title: 'Remove project "Reading List"',
+            content: [
+              {
+                type: 'content',
+                content: {
+                  type: 'text',
+                  text: expect.stringContaining('/projects/reading'),
+                },
+              },
+            ],
+          }),
+        }),
+      }),
+    );
     await expect(call(removal, 'call')).rejects.toMatchObject({ code: -32602 });
     await approve();
     await expect(
