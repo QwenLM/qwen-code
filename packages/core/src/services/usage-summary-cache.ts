@@ -23,27 +23,34 @@ import type { UsageSummaryRecord } from './usageHistoryService.js';
 const version = 2;
 const filename = `usage-summary.v${version}.json`;
 const maxBytes = 64 * 1024 * 1024;
-const defaultLimits = {
-  maxEntries: 10_000,
-  maxEntryBytes: 4 * 1024 * 1024,
-  historyMaxEntries: 50_000,
-  historyMaxBytes: 256 * 1024 * 1024,
-};
-let limits = { ...defaultLimits };
+export interface UsageSummaryCacheLimits {
+  maxEntries: number;
+  maxEntryBytes: number;
+  historyMaxEntries: number;
+  historyMaxBytes: number;
+}
+export const DEFAULT_USAGE_SUMMARY_CACHE_LIMITS: Readonly<UsageSummaryCacheLimits> =
+  Object.freeze({
+    maxEntries: 10_000,
+    maxEntryBytes: 4 * 1024 * 1024,
+    historyMaxEntries: 50_000,
+    historyMaxBytes: 256 * 1024 * 1024,
+  });
+let limits: UsageSummaryCacheLimits = { ...DEFAULT_USAGE_SUMMARY_CACHE_LIMITS };
 export function setUsageSummaryCacheLimitsForTest(
-  overrides?: Partial<typeof defaultLimits>,
+  overrides?: Partial<UsageSummaryCacheLimits>,
 ): void {
   if (!overrides) {
-    limits = { ...defaultLimits };
+    limits = { ...DEFAULT_USAGE_SUMMARY_CACHE_LIMITS };
     return;
   }
   limits = {
-    ...defaultLimits,
+    ...DEFAULT_USAGE_SUMMARY_CACHE_LIMITS,
     ...overrides,
     historyMaxEntries:
       overrides.historyMaxEntries ??
       overrides.maxEntries ??
-      defaultLimits.historyMaxEntries,
+      DEFAULT_USAGE_SUMMARY_CACHE_LIMITS.historyMaxEntries,
   };
 }
 

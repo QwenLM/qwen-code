@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import * as zlib from 'node:zlib';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import { openNoFollow, openNoFollowWrite } from '../utils/no-follow-open.js';
@@ -29,6 +30,8 @@ const MAX_RUST_LEDGER_APPEND_RETRIES = 2;
 const DEFAULT_RUST_APPEND_RETRY_MIN_BYTES = 4 * 1024 * 1024;
 const DEFAULT_ACTIVE_CHECKPOINT_MIN_BYTES = 256 * 1024;
 const ACTIVE_CHECKPOINT_DELTA_BYTES = 1024 * 1024;
+const PREFIX_CRC_CHUNK_BYTES = 1024 * 1024;
+const CRC32_HEX_RE = /^[0-9a-f]{8}$/;
 
 export interface MonthTableDiskBody {
   incompleteEvidence: boolean;
@@ -39,6 +42,15 @@ export interface MonthTableDiskBody {
   latestDayRecords?: TokenUsageRecord[];
 }
 
+export interface ActiveMonthPrefixCrcState {
+  /** CRC32 hex digests of each full `PREFIX_CRC_CHUNK_BYTES` chunk in the prefix. */
+  chunkCrcs: string[];
+  /** Incremental CRC32 of bytes after the last full chunk up to `hashedBytes`. */
+  tailCrc: number;
+  /** Committed prefix length covered by `chunkCrcs` + `tailCrc`. */
+  hashedBytes: number;
+}
+
 export interface ActiveMonthIncrementalState {
   filePath: string;
   stats: fs.Stats;
@@ -47,6 +59,7 @@ export interface ActiveMonthIncrementalState {
   parsedBytes: number;
   /** Last `parsedBytes` written to the on-disk active-month checkpoint. */
   persistedBytes?: number;
+  prefixCrc: ActiveMonthPrefixCrcState;
   headAnchorBytes: Buffer;
   tailAnchorOffset: number;
   tailAnchorBytes: Buffer;
@@ -100,6 +113,8 @@ export interface ActiveMonthDiskCheckpoint {
   headAnchorHex: string;
   tailAnchorOffset: number;
   tailAnchorHex: string;
+  prefixChunkCrcs: string[];
+  prefixTailCrc: string;
   dropped: boolean;
   incompleteEvidence: boolean;
   validCount: number;
@@ -211,6 +226,189 @@ export function canResumeActiveMonthIncrementally(
     return false;
   }
   return stats.size > state.parsedBytes;
+}
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Value(data: Buffer, value = 0): number {
+  const nativeCrc32 = zlib.crc32 as
+    | ((input: Buffer, seed?: number) => number)
+    | undefined;
+  if (typeof nativeCrc32 === 'function') {
+    return nativeCrc32(data, value) >>> 0;
+  }
+  let crc = (value ^ 0xffffffff) >>> 0;
+  for (let i = 0; i < data.length; i++) {
+    crc = (CRC32_TABLE[(crc ^ data[i]!) & 0xff]! ^ (crc >>> 8)) >>> 0;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function crc32Hex(value: number): string {
+  return value.toString(16).padStart(8, '0');
+}
+
+export function createEmptyActiveMonthPrefixCrc(): ActiveMonthPrefixCrcState {
+  return { chunkCrcs: [], tailCrc: 0, hashedBytes: 0 };
+}
+
+export function cloneActiveMonthPrefixCrc(
+  state: ActiveMonthPrefixCrcState,
+): ActiveMonthPrefixCrcState {
+  return {
+    chunkCrcs: [...state.chunkCrcs],
+    tailCrc: state.tailCrc,
+    hashedBytes: state.hashedBytes,
+  };
+}
+
+export function appendActiveMonthPrefixCrcBytes(
+  state: ActiveMonthPrefixCrcState,
+  bytes: Buffer,
+): void {
+  let offset = 0;
+  let inChunk = state.hashedBytes % PREFIX_CRC_CHUNK_BYTES;
+  let tailCrc = state.tailCrc;
+  while (offset < bytes.length) {
+    const take = Math.min(
+      bytes.length - offset,
+      PREFIX_CRC_CHUNK_BYTES - inChunk,
+    );
+    tailCrc = crc32Value(bytes.subarray(offset, offset + take), tailCrc);
+    offset += take;
+    inChunk += take;
+    state.hashedBytes += take;
+    if (inChunk === PREFIX_CRC_CHUNK_BYTES) {
+      state.chunkCrcs.push(crc32Hex(tailCrc));
+      tailCrc = 0;
+      inChunk = 0;
+    }
+  }
+  state.tailCrc = tailCrc;
+}
+
+export async function computeActiveMonthPrefixCrcFromFile(
+  filePath: string,
+  endOffset: number,
+): Promise<ActiveMonthPrefixCrcState | undefined> {
+  if (endOffset < 0) return undefined;
+  if (endOffset === 0) return createEmptyActiveMonthPrefixCrc();
+  let handle: fs.promises.FileHandle | undefined;
+  try {
+    handle = await fs.promises.open(filePath, 'r');
+    const state = createEmptyActiveMonthPrefixCrc();
+    const buf = Buffer.allocUnsafe(PREFIX_CRC_CHUNK_BYTES);
+    let offset = 0;
+    while (offset < endOffset) {
+      const chunkLen = Math.min(PREFIX_CRC_CHUNK_BYTES, endOffset - offset);
+      let got = 0;
+      while (got < chunkLen) {
+        const { bytesRead } = await handle.read(
+          buf,
+          got,
+          chunkLen - got,
+          offset + got,
+        );
+        if (!bytesRead) return undefined;
+        got += bytesRead;
+      }
+      appendActiveMonthPrefixCrcBytes(state, buf.subarray(0, chunkLen));
+      offset += chunkLen;
+    }
+    return state;
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => {
+      // Best-effort close.
+    });
+  }
+}
+
+async function verifyActiveMonthPrefixCrcs(
+  filePath: string,
+  chunkCrcs: readonly string[],
+  tailCrcHex: string,
+  parsedBytes: number,
+): Promise<boolean> {
+  const expectedFullChunks = Math.floor(parsedBytes / PREFIX_CRC_CHUNK_BYTES);
+  if (chunkCrcs.length !== expectedFullChunks) return false;
+  const tailLength = parsedBytes - expectedFullChunks * PREFIX_CRC_CHUNK_BYTES;
+  if (tailLength === 0 ? tailCrcHex !== '' : !CRC32_HEX_RE.test(tailCrcHex)) {
+    return false;
+  }
+  let handle: fs.promises.FileHandle | undefined;
+  try {
+    handle = await fs.promises.open(filePath, 'r');
+    const buf = Buffer.allocUnsafe(PREFIX_CRC_CHUNK_BYTES);
+    let offset = 0;
+    for (const expectedCrc of chunkCrcs) {
+      let got = 0;
+      while (got < PREFIX_CRC_CHUNK_BYTES) {
+        const { bytesRead } = await handle.read(
+          buf,
+          got,
+          PREFIX_CRC_CHUNK_BYTES - got,
+          offset + got,
+        );
+        if (!bytesRead) return false;
+        got += bytesRead;
+      }
+      if (crc32Hex(crc32Value(buf)) !== expectedCrc) return false;
+      offset += PREFIX_CRC_CHUNK_BYTES;
+    }
+    if (tailLength > 0) {
+      let got = 0;
+      while (got < tailLength) {
+        const { bytesRead } = await handle.read(
+          buf,
+          got,
+          tailLength - got,
+          offset + got,
+        );
+        if (!bytesRead) return false;
+        got += bytesRead;
+      }
+      if (crc32Hex(crc32Value(buf.subarray(0, tailLength))) !== tailCrcHex) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => {
+      // Best-effort close.
+    });
+  }
+}
+
+export async function verifyActiveMonthPrefixCrcState(
+  filePath: string,
+  state: ActiveMonthPrefixCrcState,
+  parsedBytes: number,
+): Promise<boolean> {
+  if (state.hashedBytes !== parsedBytes) return false;
+  const expectedFullChunks = Math.floor(parsedBytes / PREFIX_CRC_CHUNK_BYTES);
+  if (state.chunkCrcs.length !== expectedFullChunks) return false;
+  const tailLength = parsedBytes - expectedFullChunks * PREFIX_CRC_CHUNK_BYTES;
+  const tailHex = tailLength === 0 ? '' : crc32Hex(state.tailCrc);
+  return verifyActiveMonthPrefixCrcs(
+    filePath,
+    state.chunkCrcs,
+    tailHex,
+    parsedBytes,
+  );
 }
 
 async function readExactRange(
@@ -353,6 +551,7 @@ export async function readTokenUsageByteRange(options: {
   initialHeadAnchorBytes?: Buffer;
   initialTailAnchorBytes?: Buffer;
   isValidRecord: (value: unknown) => value is TokenUsageRecord;
+  onCommittedBytes?: (bytes: Buffer) => void;
 }): Promise<IncrementalRangeReadResult> {
   const {
     filePath,
@@ -361,6 +560,7 @@ export async function readTokenUsageByteRange(options: {
     initialHeadAnchorBytes,
     initialTailAnchorBytes,
     isValidRecord,
+    onCommittedBytes,
   } = options;
 
   let headAnchor: Buffer =
@@ -431,11 +631,13 @@ export async function readTokenUsageByteRange(options: {
         const fullLineBuf =
           carry.length > 0 ? Buffer.concat([carry, segmentNoNl]) : segmentNoNl;
         if (carry.length > 0) {
+          onCommittedBytes?.(carry);
           headAnchor = appendHeadAnchor(headAnchor, carry);
           rollingAnchor = appendRollingAnchor(rollingAnchor, carry);
           completeEndBytes += carry.length;
           carry = Buffer.alloc(0);
         }
+        onCommittedBytes?.(segmentWithNl);
         headAnchor = appendHeadAnchor(headAnchor, segmentWithNl);
         rollingAnchor = appendRollingAnchor(rollingAnchor, segmentWithNl);
         completeEndBytes += segmentWithNl.length;
@@ -746,6 +948,22 @@ function isValidActiveCheckpoint(
   ) {
     return false;
   }
+  const expectedFullChunks = Math.floor(parsedBytes / PREFIX_CRC_CHUNK_BYTES);
+  const tailLength = parsedBytes - expectedFullChunks * PREFIX_CRC_CHUNK_BYTES;
+  const chunkCrcs = value['prefixChunkCrcs'];
+  if (
+    !Array.isArray(chunkCrcs) ||
+    chunkCrcs.length !== expectedFullChunks ||
+    !chunkCrcs.every(
+      (crc) => typeof crc === 'string' && CRC32_HEX_RE.test(crc),
+    ) ||
+    typeof value['prefixTailCrc'] !== 'string' ||
+    (tailLength === 0
+      ? value['prefixTailCrc'] !== ''
+      : !CRC32_HEX_RE.test(value['prefixTailCrc']))
+  ) {
+    return false;
+  }
   return isValidDiskSummaryBody(value, expected);
 }
 
@@ -991,6 +1209,21 @@ export async function readActiveMonthDiskCheckpoint(options: {
     if (!anchorsValid) {
       return undefined;
     }
+    const exactUnchanged =
+      options.stats.size === parsed.size &&
+      options.stats.mtimeMs === parsed.mtimeMs &&
+      options.stats.ctimeMs === parsed.ctimeMs;
+    if (
+      !exactUnchanged &&
+      !(await verifyActiveMonthPrefixCrcs(
+        options.filePath,
+        parsed.prefixChunkCrcs,
+        parsed.prefixTailCrc,
+        parsed.parsedBytes,
+      ))
+    ) {
+      return undefined;
+    }
     return {
       checkpoint: parsed,
       headAnchorBytes,
@@ -1155,6 +1388,13 @@ export function hydrateActiveMonthCheckpointState(
     timeZone: checkpoint.timeZone,
     parsedBytes: checkpoint.parsedBytes,
     persistedBytes: checkpoint.parsedBytes,
+    prefixCrc: {
+      chunkCrcs: [...checkpoint.prefixChunkCrcs],
+      tailCrc: checkpoint.prefixTailCrc
+        ? parseInt(checkpoint.prefixTailCrc, 16) >>> 0
+        : 0,
+      hashedBytes: checkpoint.parsedBytes,
+    },
     headAnchorBytes,
     tailAnchorOffset: checkpoint.tailAnchorOffset,
     tailAnchorBytes,
@@ -1190,6 +1430,14 @@ export async function maybePersistActiveMonthDiskCheckpoint(options: {
   ) {
     return;
   }
+  if (
+    state.prefixCrc.hashedBytes !== checkpointBytes ||
+    state.prefixCrc.chunkCrcs.length !==
+      Math.floor(checkpointBytes / PREFIX_CRC_CHUNK_BYTES)
+  ) {
+    return;
+  }
+  const tailLength = checkpointBytes % PREFIX_CRC_CHUNK_BYTES;
   const checkpoint: ActiveMonthDiskCheckpoint = {
     version: DISK_CACHE_VERSION,
     month,
@@ -1204,6 +1452,8 @@ export async function maybePersistActiveMonthDiskCheckpoint(options: {
     headAnchorHex: state.headAnchorBytes.toString('hex'),
     tailAnchorOffset: state.tailAnchorOffset,
     tailAnchorHex: state.tailAnchorBytes.toString('hex'),
+    prefixChunkCrcs: state.prefixCrc.chunkCrcs,
+    prefixTailCrc: tailLength === 0 ? '' : crc32Hex(state.prefixCrc.tailCrc),
     dropped: state.dropped,
     ...serializeBody(state.monthTable),
   };

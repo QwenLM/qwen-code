@@ -23,10 +23,14 @@ import {
 } from './usage-scanner.js';
 import {
   aggregateMonthWithRustRetry,
+  appendActiveMonthPrefixCrcBytes,
   canResumeActiveMonthIncrementally,
   canReuseActiveMonthUnchanged,
   clearActiveMonthCache,
+  cloneActiveMonthPrefixCrc,
   commitActiveMonthState,
+  computeActiveMonthPrefixCrcFromFile,
+  createEmptyActiveMonthPrefixCrc,
   getActiveMonthCache,
   getCurrentLocalTimeZone,
   hydrateActiveMonthCheckpointState,
@@ -36,6 +40,7 @@ import {
   readCompletedMonthDiskSummary,
   readTokenUsageByteRange,
   removeActiveMonthDiskCheckpoint,
+  verifyActiveMonthPrefixCrcState,
   verifyFileAnchors,
   writeCompletedMonthDiskSummary,
   type ActiveMonthIncrementalState,
@@ -1188,6 +1193,11 @@ async function loadActiveMonthWithIncrementalCache(options: {
   let trailingRecords: TokenUsageRecord[] = [];
   let trailingDropped = false;
   let bytesRead = stats.size;
+  const metadataUnchanged =
+    existing !== undefined &&
+    stats.size === existing.stats.size &&
+    stats.mtimeMs === existing.stats.mtimeMs &&
+    stats.ctimeMs === existing.stats.ctimeMs;
 
   if (existing && canReuseActiveMonthUnchanged(existing, stats, timeZone)) {
     if (hydratedFromDisk) {
@@ -1201,15 +1211,22 @@ async function loadActiveMonthWithIncrementalCache(options: {
     existing &&
     canResumeActiveMonthIncrementally(existing, stats, timeZone) &&
     (hydratedFromDisk ||
-      (await verifyFileAnchors(
-        filePath,
-        existing.headAnchorBytes,
-        existing.tailAnchorOffset,
-        existing.tailAnchorBytes,
-      )))
+      (metadataUnchanged
+        ? await verifyFileAnchors(
+            filePath,
+            existing.headAnchorBytes,
+            existing.tailAnchorOffset,
+            existing.tailAnchorBytes,
+          )
+        : await verifyActiveMonthPrefixCrcState(
+            filePath,
+            existing.prefixCrc,
+            existing.parsedBytes,
+          )))
   ) {
     const expectedStart = existing.parsedBytes;
     const expectedDeltaBytes = stats.size - expectedStart;
+    const nextPrefixCrc = cloneActiveMonthPrefixCrc(existing.prefixCrc);
     const delta = await readTokenUsageByteRange({
       filePath,
       startByte: expectedStart,
@@ -1217,16 +1234,21 @@ async function loadActiveMonthWithIncrementalCache(options: {
       initialHeadAnchorBytes: existing.headAnchorBytes,
       initialTailAnchorBytes: existing.tailAnchorBytes,
       isValidRecord: isTokenUsageRecord,
+      onCommittedBytes: (bytes) =>
+        appendActiveMonthPrefixCrcBytes(nextPrefixCrc, bytes),
     });
     const currentEntry = activeCache.get(filePath);
     if (
       delta.bytesReadTotal === expectedDeltaBytes &&
       (hydratedFromDisk ||
-        (currentEntry === existing && existing.parsedBytes === expectedStart))
+        (currentEntry === existing &&
+          existing.parsedBytes === expectedStart)) &&
+      nextPrefixCrc.hashedBytes === delta.completeEndBytes
     ) {
       for (const record of delta.committedRecords) {
         recordToMonthTable(existing.monthTable, record);
       }
+      existing.prefixCrc = nextPrefixCrc;
       existing.parsedBytes = delta.completeEndBytes;
       existing.headAnchorBytes = delta.headAnchorBytes;
       existing.tailAnchorOffset = delta.tailAnchorOffset;
@@ -1261,6 +1283,7 @@ async function loadActiveMonthWithIncrementalCache(options: {
         stats: effectiveStats,
         timeZone,
         parsedBytes: 0,
+        prefixCrc: createEmptyActiveMonthPrefixCrc(),
         headAnchorBytes: Buffer.alloc(0),
         tailAnchorOffset: 0,
         tailAnchorBytes: Buffer.alloc(0),
@@ -1284,28 +1307,38 @@ async function loadActiveMonthWithIncrementalCache(options: {
         });
         effectiveStats = attempt.effectiveStats;
         if (attempt.result !== null && attempt.anchors) {
-          applyRustTokenLedgerResult(monthTable, attempt.result, filePath);
-          state = {
+          const rustPrefixCrc = await computeActiveMonthPrefixCrcFromFile(
             filePath,
-            stats: effectiveStats,
-            timeZone,
-            parsedBytes: effectiveStats.size,
-            headAnchorBytes: attempt.anchors.headAnchorBytes,
-            tailAnchorOffset: attempt.anchors.tailAnchorOffset,
-            tailAnchorBytes: attempt.anchors.tailAnchorBytes,
-            monthTable,
-            dropped: attempt.result.dropped > 0,
-          };
-          bytesRead = effectiveStats.size;
-          usedRust = true;
+            effectiveStats.size,
+          );
+          if (rustPrefixCrc) {
+            applyRustTokenLedgerResult(monthTable, attempt.result, filePath);
+            state = {
+              filePath,
+              stats: effectiveStats,
+              timeZone,
+              parsedBytes: effectiveStats.size,
+              prefixCrc: rustPrefixCrc,
+              headAnchorBytes: attempt.anchors.headAnchorBytes,
+              tailAnchorOffset: attempt.anchors.tailAnchorOffset,
+              tailAnchorBytes: attempt.anchors.tailAnchorBytes,
+              monthTable,
+              dropped: attempt.result.dropped > 0,
+            };
+            bytesRead = effectiveStats.size;
+            usedRust = true;
+          }
         }
       }
       if (!usedRust) {
+        const prefixCrc = createEmptyActiveMonthPrefixCrc();
         const full = await readTokenUsageByteRange({
           filePath,
           startByte: 0,
           endByteInclusive: effectiveStats.size - 1,
           isValidRecord: isTokenUsageRecord,
+          onCommittedBytes: (bytes) =>
+            appendActiveMonthPrefixCrcBytes(prefixCrc, bytes),
         });
         for (const record of full.committedRecords) {
           recordToMonthTable(monthTable, record);
@@ -1315,6 +1348,7 @@ async function loadActiveMonthWithIncrementalCache(options: {
           stats: effectiveStats,
           timeZone,
           parsedBytes: full.completeEndBytes,
+          prefixCrc,
           headAnchorBytes: full.headAnchorBytes,
           tailAnchorOffset: full.tailAnchorOffset,
           tailAnchorBytes: full.tailAnchorBytes,

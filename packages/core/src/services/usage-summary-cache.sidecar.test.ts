@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_USAGE_SUMMARY_CACHE_LIMITS,
   getUsageSummaryCachePath,
   loadPersistedUsageHistoryCached,
   readPersistedUsageSummaryCache,
@@ -165,6 +166,16 @@ describe('usage-summary-cache sidecarStamp and history limits', () => {
 
     const loaded = await readPersistedUsageSummaryCache(root);
     expect(loaded.size).toBe(0);
+  });
+
+  it('defaults persisted history budgets above the legacy 64 MiB / 10k summary limits', () => {
+    expect(DEFAULT_USAGE_SUMMARY_CACHE_LIMITS.historyMaxEntries).toBe(50_000);
+    expect(DEFAULT_USAGE_SUMMARY_CACHE_LIMITS.historyMaxBytes).toBe(
+      256 * 1024 * 1024,
+    );
+    expect(DEFAULT_USAGE_SUMMARY_CACHE_LIMITS.historyMaxBytes).toBeGreaterThan(
+      64 * 1024 * 1024,
+    );
   });
 
   it('retains persisted usage_record.jsonl incremental cache up to the dedicated history byte/entry budget', async () => {

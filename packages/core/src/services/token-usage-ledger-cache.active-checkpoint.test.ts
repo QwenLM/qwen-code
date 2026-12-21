@@ -183,6 +183,202 @@ describe('token-usage active-month disk checkpoint & Rust append retry', () => {
     expect(fs.existsSync(ckptPath)).toBe(false);
   });
 
+  it('rejects active checkpoint when a middle line is rewritten in place before an append', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const records = Array.from({ length: 5000 }, (_, i) =>
+      makeRecord({
+        id: `r-${String(i).padStart(4, '0')}`,
+        executionId: `e-${i}`,
+        localDate: '2026-12-21',
+        localMonth: month,
+      }),
+    );
+    const lines = records.map((record) => JSON.stringify(record));
+    fs.writeFileSync(file, `${lines.join('\n')}\n`, 'utf8');
+    const originalSize = fs.statSync(file).size;
+    expect(originalSize).toBeGreaterThan(1024 * 1024);
+
+    await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    const ckptPath = _getActiveMonthDiskCheckpointPathForTest(root, month);
+    expect(fs.existsSync(ckptPath)).toBe(true);
+    const ckpt = JSON.parse(fs.readFileSync(ckptPath, 'utf8')) as {
+      prefixChunkCrcs: string[];
+      prefixTailCrc: string;
+    };
+    expect(ckpt.prefixChunkCrcs.length).toBeGreaterThanOrEqual(1);
+
+    // Rewrite a middle line inside the first CRC chunk with identical byte length
+    // (100 -> 900 keeps digits identical), then append a new record.
+    const targetIndex = 1000;
+    const rewritten = makeRecord({
+      id: records[targetIndex]!.id,
+      executionId: records[targetIndex]!.executionId,
+      localDate: '2026-12-21',
+      localMonth: month,
+      inputTokens: 900,
+    });
+    const rewrittenLine = JSON.stringify(rewritten);
+    expect(Buffer.byteLength(rewrittenLine)).toBe(
+      Buffer.byteLength(lines[targetIndex]!),
+    );
+    lines[targetIndex] = rewrittenLine;
+    fs.writeFileSync(file, `${lines.join('\n')}\n`, 'utf8');
+    expect(fs.statSync(file).size).toBe(originalSize);
+    fs.appendFileSync(
+      file,
+      `${JSON.stringify(
+        makeRecord({
+          id: 'r-appended',
+          executionId: 'e-appended',
+          localDate: '2026-12-21',
+          localMonth: month,
+          inputTokens: 300,
+        }),
+      )}\n`,
+      'utf8',
+    );
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const reread = await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect((streamSpy.mock.calls[0]?.[1] as { start?: number }).start).toBe(0);
+    const totals = reread.get('2026-12-21')?.get('qwen-max');
+    expect(totals?.inputTokens).toBe(5000 * 100 + 800 + 300);
+    expect(totals?.totalTokens).toBe(5000 * 120 + 800 + 320);
+  });
+
+  it('rejects a small active checkpoint when a middle line is rewritten in place before an append', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const records = Array.from({ length: 9 }, (_, i) =>
+      makeRecord({
+        id: `r-${i}`,
+        executionId: `e-${i}`,
+        localDate: '2026-12-21',
+        localMonth: month,
+        inputTokens: 100,
+        outputTokens: 20,
+      }),
+    );
+    const lines = records.map((record) => JSON.stringify(record));
+    fs.writeFileSync(file, `${lines.join('\n')}\n`, 'utf8');
+    await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    const ckptPath = _getActiveMonthDiskCheckpointPathForTest(root, month);
+    const ckpt = JSON.parse(fs.readFileSync(ckptPath, 'utf8')) as {
+      prefixChunkCrcs: string[];
+      prefixTailCrc: string;
+    };
+    expect(ckpt.prefixChunkCrcs).toEqual([]);
+    expect(ckpt.prefixTailCrc).toMatch(/^[0-9a-f]{8}$/);
+
+    const targetIndex = 4;
+    const rewritten = makeRecord({
+      id: records[targetIndex]!.id,
+      executionId: records[targetIndex]!.executionId,
+      localDate: '2026-12-21',
+      localMonth: month,
+      inputTokens: 900,
+      outputTokens: 20,
+    });
+    const rewrittenLine = JSON.stringify(rewritten);
+    expect(Buffer.byteLength(rewrittenLine)).toBe(
+      Buffer.byteLength(lines[targetIndex]!),
+    );
+    lines[targetIndex] = rewrittenLine;
+    fs.writeFileSync(file, `${lines.join('\n')}\n`, 'utf8');
+    fs.appendFileSync(
+      file,
+      `${JSON.stringify(
+        makeRecord({
+          id: 'r-appended',
+          executionId: 'e-appended',
+          localDate: '2026-12-21',
+          localMonth: month,
+          inputTokens: 300,
+          outputTokens: 0,
+        }),
+      )}\n`,
+      'utf8',
+    );
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const reread = await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect((streamSpy.mock.calls[0]?.[1] as { start?: number }).start).toBe(0);
+    const totals = reread.get('2026-12-21')?.get('qwen-max');
+    expect(totals?.inputTokens).toBe(8 * 100 + 900 + 300);
+    expect(totals?.totalTokens).toBe(8 * 120 + 920 + 300);
+  });
+
+  it('rejects a same-size middle rewrite when the checkpoint ends in a trailing partial line', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const r1 = makeRecord({
+      id: 'r-0',
+      executionId: 'e-0',
+      localDate: '2026-12-21',
+      localMonth: month,
+    });
+    const r2 = makeRecord({
+      id: 'r-1',
+      executionId: 'e-1',
+      localDate: '2026-12-22',
+      localMonth: month,
+    });
+    const completeLines = `${JSON.stringify(r1)}\n${JSON.stringify(r2)}`;
+    const trailingPartial = '{"schemaVersion":1,"id":"partial"';
+    fs.writeFileSync(file, `${completeLines}\n${trailingPartial}`, 'utf8');
+    const originalSize = fs.statSync(file).size;
+
+    await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    const ckptPath = _getActiveMonthDiskCheckpointPathForTest(root, month);
+    const ckpt = JSON.parse(fs.readFileSync(ckptPath, 'utf8')) as {
+      size: number;
+      parsedBytes: number;
+    };
+    expect(ckpt.size).toBe(originalSize);
+    expect(ckpt.parsedBytes).toBeLessThan(ckpt.size);
+
+    const r1Rewritten = makeRecord({
+      id: 'r-0',
+      executionId: 'e-0',
+      localDate: '2026-12-21',
+      localMonth: month,
+      inputTokens: 900,
+    });
+    const rewrittenR1 = JSON.stringify(r1Rewritten);
+    expect(Buffer.byteLength(rewrittenR1)).toBe(
+      Buffer.byteLength(JSON.stringify(r1)),
+    );
+    const prevMtime = fs.statSync(file).mtimeMs;
+    fs.writeFileSync(
+      file,
+      `${rewrittenR1}\n${JSON.stringify(r2)}\n${trailingPartial}`,
+      'utf8',
+    );
+    const bumped = new Date(prevMtime + 5_000);
+    fs.utimesSync(file, bumped, bumped);
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const reread = await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect((streamSpy.mock.calls[0]?.[1] as { start?: number }).start).toBe(0);
+    expect(reread.get('2026-12-21')?.get('qwen-max')?.inputTokens).toBe(900);
+  });
+
   it('retries Rust aggregation on a concurrent append for large active ledgers without falling back to full JS streaming', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
