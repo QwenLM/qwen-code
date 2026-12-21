@@ -2619,11 +2619,85 @@ globalThis.fetch = async (url) => {
     declaredMissingRes.stderr,
     /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
   );
+  // A present but malformed NATIVE_PLATFORM_SPECS export is a broken matrix,
+  // not an early release: the strict table still demands the x64 helper.
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'malformed-x64-rg');
+  fs.mkdirSync(legacyScanDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(legacyScanDir, 'qwen-session-scan'),
+    'malformed-arm64-scan',
+  );
+  for (const malformed of ["'not-an-array'", 'null']) {
+    fs.writeFileSync(
+      legacyReleaseMatrix,
+      `export const NATIVE_PLATFORM_SPECS = ${malformed};\n`,
+    );
+    const malformedRes = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.notEqual(malformedRes.status, 0, malformed);
+    assert.match(
+      malformedRes.stderr,
+      /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+    );
+  }
   fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
     recursive: true,
     force: true,
   });
   fs.rmSync(path.join(sourceRoot, 'scripts'), { recursive: true, force: true });
+
+  // Default local packaging (QWEN_CODE_ROOT unset) reads this repository's own
+  // manifest, so a missing required helper fails closed there too.
+  const repoVendorRg = path.join(
+    directory,
+    'packages',
+    'core',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  fs.cpSync(path.join(sourceRoot, 'dist'), path.join(directory, 'dist'), {
+    recursive: true,
+  });
+  fs.cpSync(
+    path.join(sourceRoot, 'package.json'),
+    path.join(directory, 'package.json'),
+  );
+  fs.cpSync(path.join(sourceRoot, 'LICENSE'), path.join(directory, 'LICENSE'));
+  fs.mkdirSync(path.dirname(repoVendorRg), { recursive: true });
+  fs.writeFileSync(repoVendorRg, 'repo-root-x64-rg');
+  const repoMatrix = path.join(directory, 'scripts', 'release-packages.mjs');
+  fs.mkdirSync(path.dirname(repoMatrix), { recursive: true });
+  fs.writeFileSync(
+    repoMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['ripgrep', 'session-scan'] }];\n",
+  );
+  const envWithoutRoot = { ...env };
+  delete envWithoutRoot.QWEN_CODE_ROOT;
+  const repoManifestRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: envWithoutRoot,
+  });
+  assert.notEqual(repoManifestRes.status, 0);
+  assert.match(
+    repoManifestRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
+  // Without a manifest the older-checkout tolerance still applies.
+  fs.rmSync(repoMatrix);
+  const noManifestRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: envWithoutRoot,
+  });
+  assert.equal(noManifestRes.status, 0, noManifestRes.stderr);
+  for (const rel of ['dist', 'scripts', 'packages/core', 'LICENSE']) {
+    fs.rmSync(path.join(directory, rel), { recursive: true, force: true });
+  }
+  fs.rmSync(path.join(directory, 'package.json'), { force: true });
 
   // Restore darwin-x64 fixture state for the final LICENSE-failure assertion.
   fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });

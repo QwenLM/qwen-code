@@ -27,18 +27,19 @@ if (refreshChecksums !== -1) {
   console.log(`Refreshed desktop runtime checksums at ${root}`);
   process.exit(0);
 }
-// QWEN_CODE_ROOT may point at an older checkout whose release matrix predates
-// the x64 session-scan helpers (0.30.8 declares ripgrep only there). When the
-// selected checkout carries its own matrix, let it decide which tools it must
-// ship; isolated fixtures without that module fall back to the table above.
-const sourceReleaseModule =
-  process.env.QWEN_CODE_ROOT &&
-  fs.existsSync(path.join(sourceRoot, 'scripts', 'release-packages.mjs'))
-    ? await import(
-        pathToFileURL(path.join(sourceRoot, 'scripts', 'release-packages.mjs'))
-          .href
-      ).catch(() => null)
-    : null;
+// sourceRoot is this repository unless QWEN_CODE_ROOT points at another
+// checkout, which may predate the x64 session-scan helpers (0.30.8 declares
+// ripgrep only there). Let the selected checkout's own matrix decide which
+// tools it must ship; isolated fixtures without that module fall back to the
+// table above.
+const sourceReleaseModule = fs.existsSync(
+  path.join(sourceRoot, 'scripts', 'release-packages.mjs'),
+)
+  ? await import(
+      pathToFileURL(path.join(sourceRoot, 'scripts', 'release-packages.mjs'))
+        .href
+    ).catch(() => null)
+  : null;
 fs.mkdirSync(runtimeDir, { recursive: true });
 recoverInterruptedRuntime();
 const stagingRoot = fs.mkdtempSync(path.join(runtimeDir, '.prepare-'));
@@ -592,9 +593,12 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
       )?.requiredTools
     : undefined;
   const hasExplicitDeclaration = Array.isArray(declaredTools);
-  // Early releases (e.g. v0.29.4) load release-packages.mjs but predate
-  // NATIVE_PLATFORM_SPECS; their tool set is the pre-S3 table pinned here.
-  const earlyRelease = sourceReleaseModule !== null && !declaresPlatforms;
+  // Early releases (e.g. v0.29.4) load release-packages.mjs without exporting
+  // NATIVE_PLATFORM_SPECS at all; their tool set is the pre-S3 table pinned
+  // here. A present but malformed export is a broken matrix, not an early one.
+  const earlyRelease =
+    sourceReleaseModule !== null &&
+    !Object.hasOwn(sourceReleaseModule, 'NATIVE_PLATFORM_SPECS');
   const requiredTools = hasExplicitDeclaration
     ? declaredTools
     : earlyRelease && LATE_SESSION_SCAN_TARGETS.has(runtimeTarget)
