@@ -1103,13 +1103,17 @@ jobs:
 
       - name: 'Install Qwen CLI if missing'
         if: "steps.context.outputs.should_run == 'true'"
+        env:
+          UNTRUSTED_PR: '${{ needs.review-trust.outputs.untrusted }}'
         run: |-
           set -euo pipefail
           if command -v qwen >/dev/null 2>&1; then
             qwen --version
             exit 0
           fi
-          if [ ! -w "$(npm prefix -g)/lib/node_modules" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+          # Root install only in the disposable fork container, whose runner UID
+          # cannot write the global prefix; trusted pool members stay unprivileged.
+          if [ "${UNTRUSTED_PR:-false}" = 'true' ] && [ ! -w "$(npm prefix -g)/lib/node_modules" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
             sudo -n --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'
           else
             npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'
