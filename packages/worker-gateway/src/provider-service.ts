@@ -16,6 +16,7 @@ import type { WorkerService } from './worker-service.js';
 
 export type ProviderRuntimeState = 'RUNNING' | 'STARTING' | 'GONE' | 'UNKNOWN';
 export type StorageContinuity = 'confirms' | 'denies' | 'unknown';
+export type ExternalProviderHandle = string | Record<string, unknown>;
 
 export interface ExternalProviderStorageEvidence {
   readonly storageRef: string;
@@ -25,7 +26,7 @@ export interface ExternalProviderStorageEvidence {
 
 export interface ExternalProviderResponse {
   readonly protocolVersion: 1;
-  readonly handle: string;
+  readonly handle: ExternalProviderHandle;
   readonly state: ProviderRuntimeState;
   readonly endpoint?: string;
   readonly storage?: ExternalProviderStorageEvidence;
@@ -54,6 +55,49 @@ function asNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0
     ? value.trim()
     : null;
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  if (value && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      sorted[key] = canonicalizeValue((value as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function normalizeHandle(
+  value: unknown,
+): { readonly key: string; readonly raw: ExternalProviderHandle } | null {
+  const str = asNonEmptyString(value);
+  if (str !== null) {
+    return { key: str, raw: str };
+  }
+  const obj = asObject(value);
+  if (obj !== null && Object.keys(obj).length > 0) {
+    const canonical = canonicalizeValue(obj) as Record<string, unknown>;
+    return { key: `json:${JSON.stringify(canonical)}`, raw: canonical };
+  }
+  return null;
+}
+
+function decodeStoredHandle(stored: string): ExternalProviderHandle {
+  if (stored.startsWith('json:')) {
+    try {
+      const parsed: unknown = JSON.parse(stored.slice('json:'.length));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Fall back to literal string if unparseable.
+    }
+  }
+  return stored;
 }
 
 function requireProtocolVersionOne(body: Record<string, unknown>): void {
@@ -205,8 +249,12 @@ export class ExternalProviderService {
       );
     }
 
-    const requestedHandle = asNonEmptyString(body['handle']) ?? newHandleId();
-    const existingByHandle = this.#store.findLeaseByHandle(requestedHandle);
+    const normalizedHandle = normalizeHandle(body['handle']);
+    const handleKey = normalizedHandle ? normalizedHandle.key : newHandleId();
+    const handleValue: ExternalProviderHandle = normalizedHandle
+      ? normalizedHandle.raw
+      : handleKey;
+    const existingByHandle = this.#store.findLeaseByHandle(handleKey);
     if (existingByHandle && existingByHandle.leaseId !== translated.leaseId) {
       throw new GatewayError(
         409,
@@ -227,6 +275,13 @@ export class ExternalProviderService {
       body: JSON.stringify({
         canonicalRoot: workspace.canonicalRoot,
         boot: translated.workerBoot,
+        externalStorage: {
+          kind: 'external',
+          physicalKey: workspace.physicalKey,
+          aliasPath: workspace.virtualMountRoot,
+          mountRoot: workspace.virtualMountRoot,
+          registrationRevision: workspace.registrationRevision,
+        },
       }),
       timeoutMs: this.#controlTimeoutMs,
     });
@@ -256,7 +311,7 @@ export class ExternalProviderService {
       leaseId: translated.leaseId,
       leaseTokenHash: sha256Hex(translated.leaseToken),
       leaseEpoch: translated.leaseEpoch,
-      handle: requestedHandle,
+      handle: handleKey,
       runtimeInstanceId: translated.runtimeInstanceId,
       runtimeIncarnation: translated.runtimeIncarnation,
       provisionRequestId,
@@ -279,7 +334,7 @@ export class ExternalProviderService {
 
     return {
       protocolVersion: 1,
-      handle: requestedHandle,
+      handle: handleValue,
       state: 'RUNNING',
       endpoint: proxyOrigin,
       storage: {
@@ -294,9 +349,9 @@ export class ExternalProviderService {
     body: Record<string, unknown>,
   ): Promise<ExternalProviderResponse> {
     requireProtocolVersionOne(body);
-    const handle = asNonEmptyString(body['handle']);
+    const normalizedHandle = normalizeHandle(body['handle']);
     const provisionRequestId = asNonEmptyString(body['provisionRequestId']);
-    if (!handle && !provisionRequestId) {
+    if (!normalizedHandle && !provisionRequestId) {
       throw new GatewayError(
         400,
         'invalid_observe_request',
@@ -305,14 +360,16 @@ export class ExternalProviderService {
     }
 
     const lease =
-      (handle ? this.#store.findLeaseByHandle(handle) : null) ??
+      (normalizedHandle
+        ? this.#store.findLeaseByHandle(normalizedHandle.key)
+        : null) ??
       (provisionRequestId
         ? this.#store.findLeaseByProvisionRequestId(provisionRequestId)
         : null);
     if (!lease) {
       return {
         protocolVersion: 1,
-        handle: handle ?? provisionRequestId!,
+        handle: normalizedHandle ? normalizedHandle.raw : provisionRequestId!,
         state: 'GONE',
       };
     }
@@ -321,7 +378,7 @@ export class ExternalProviderService {
     if (identity && lease.identity && identity !== lease.identity) {
       return {
         protocolVersion: 1,
-        handle: lease.handle,
+        handle: decodeStoredHandle(lease.handle),
         state: 'GONE',
       };
     }
@@ -333,9 +390,9 @@ export class ExternalProviderService {
     body: Record<string, unknown>,
   ): Promise<ExternalProviderResponse> {
     requireProtocolVersionOne(body);
-    const handle = asNonEmptyString(body['handle']);
+    const normalizedHandle = normalizeHandle(body['handle']);
     const provisionRequestId = asNonEmptyString(body['provisionRequestId']);
-    if (!handle) {
+    if (!normalizedHandle) {
       throw new GatewayError(
         400,
         'invalid_reattach_request',
@@ -344,14 +401,14 @@ export class ExternalProviderService {
     }
 
     const lease =
-      this.#store.findLeaseByHandle(handle) ??
+      this.#store.findLeaseByHandle(normalizedHandle.key) ??
       (provisionRequestId
         ? this.#store.findLeaseByProvisionRequestId(provisionRequestId)
         : null);
     if (!lease) {
       return {
         protocolVersion: 1,
-        handle,
+        handle: normalizedHandle.raw,
         state: 'GONE',
       };
     }
@@ -360,7 +417,7 @@ export class ExternalProviderService {
     if (identity && lease.identity && identity !== lease.identity) {
       return {
         protocolVersion: 1,
-        handle: lease.handle,
+        handle: decodeStoredHandle(lease.handle),
         state: 'GONE',
       };
     }
@@ -373,7 +430,7 @@ export class ExternalProviderService {
         // Endpoint identity changed beyond this gateway origin; do not forge adoption.
         return {
           protocolVersion: 1,
-          handle: lease.handle,
+          handle: decodeStoredHandle(lease.handle),
           state: 'GONE',
         };
       }
@@ -386,10 +443,11 @@ export class ExternalProviderService {
   async #observeLease(
     lease: RuntimeLeaseRecord,
   ): Promise<ExternalProviderResponse> {
+    const publicHandle = decodeStoredHandle(lease.handle);
     if (lease.state === 'STOPPED') {
       return {
         protocolVersion: 1,
-        handle: lease.handle,
+        handle: publicHandle,
         state: 'GONE',
       };
     }
@@ -408,7 +466,7 @@ export class ExternalProviderService {
       this.#store.updateLeaseState(lease.leaseId, 'STOPPED', this.#now());
       return {
         protocolVersion: 1,
-        handle: lease.handle,
+        handle: publicHandle,
         state: 'GONE',
       };
     }
@@ -422,7 +480,7 @@ export class ExternalProviderService {
       // adoptable while waiting for the personal machine to reconnect.
       return {
         protocolVersion: 1,
-        handle: lease.handle,
+        handle: publicHandle,
         state: 'UNKNOWN',
       };
     }
@@ -444,13 +502,13 @@ export class ExternalProviderService {
       if (isGatewayError(error) && error.status === 503) {
         return {
           protocolVersion: 1,
-          handle: lease.handle,
+          handle: publicHandle,
           state: 'UNKNOWN',
         };
       }
       return {
         protocolVersion: 1,
-        handle: lease.handle,
+        handle: publicHandle,
         state: 'UNKNOWN',
       };
     }
@@ -458,7 +516,7 @@ export class ExternalProviderService {
     if (reply.status < 200 || reply.status >= 300) {
       return {
         protocolVersion: 1,
-        handle: lease.handle,
+        handle: publicHandle,
         state: 'UNKNOWN',
       };
     }
@@ -469,7 +527,7 @@ export class ExternalProviderService {
     } catch {
       return {
         protocolVersion: 1,
-        handle: lease.handle,
+        handle: publicHandle,
         state: 'UNKNOWN',
       };
     }
@@ -484,7 +542,7 @@ export class ExternalProviderService {
       this.#store.updateLeaseState(lease.leaseId, 'STOPPED', this.#now());
       return {
         protocolVersion: 1,
-        handle: lease.handle,
+        handle: publicHandle,
         state: 'GONE',
       };
     }
@@ -500,14 +558,14 @@ export class ExternalProviderService {
         this.#store.updateLeaseState(lease.leaseId, 'STOPPED', this.#now());
         return {
           protocolVersion: 1,
-          handle: lease.handle,
+          handle: publicHandle,
           state: 'GONE',
         };
       }
       const proxyOrigin = requireStrictOrigin(this.#getProxyOrigin());
       return {
         protocolVersion: 1,
-        handle: lease.handle,
+        handle: publicHandle,
         state: 'RUNNING',
         endpoint: proxyOrigin,
         storage: {
@@ -520,7 +578,7 @@ export class ExternalProviderService {
 
     return {
       protocolVersion: 1,
-      handle: lease.handle,
+      handle: publicHandle,
       state: 'UNKNOWN',
     };
   }

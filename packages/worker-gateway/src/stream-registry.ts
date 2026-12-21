@@ -313,7 +313,7 @@ export class WorkerStreamRegistry {
 
           if (type === 'hello') {
             this.#sendJson(registered, {
-              type: 'hello.ack',
+              type: 'welcome',
               nodeId: worker.nodeId,
               connectionId,
               tokenGeneration: worker.tokenGeneration,

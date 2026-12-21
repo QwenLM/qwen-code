@@ -669,4 +669,179 @@ describe('Worker Gateway E2E', () => {
     });
     expect(Object.hasOwn(observeGone.json, 'storage')).toBe(false);
   });
+
+  it('supports Java object handles, externalStorage PROVISION payload, and publication:stop-drained', async () => {
+    const javaServer = await startMockJavaWorkspaceServer(
+      'X-Qwen-Operator-Token',
+      'java-op-secret',
+    );
+    activeCleanups.push(() => javaServer.close());
+
+    const gateway = await createWorkerGateway({
+      dbPath: ':memory:',
+      providerToken: 'java-provider-secret',
+      providerId: 'worker-gateway',
+      managementToken: 'mgmt-secret',
+      javaWorkspaceApi: {
+        baseUrl: javaServer.baseUrl,
+        operatorAuth: {
+          token: 'java-op-secret',
+          headerName: 'X-Qwen-Operator-Token',
+        },
+      },
+    });
+    activeCleanups.push(() => gateway.close());
+
+    const enrollTokenRes = await postJson(
+      `${gateway.publicUrl}/v1/personal-workers/enrollment-tokens`,
+      { displayName: 'ObjHandleMac' },
+      actorHeaders('tenant-a', 'alice', 'mgmt-secret'),
+    );
+    const enrolled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/enroll`,
+      {
+        enrollmentToken: enrollTokenRes.json['enrollmentToken'],
+        displayName: 'ObjHandleMac',
+        platform: 'darwin',
+        clientVersion: '0.31.0',
+        protocolVersion: 1,
+      },
+    );
+    const nodeId = String(enrolled.json['nodeId']);
+    const deviceToken = String(enrolled.json['deviceToken']);
+
+    let sawExternalStorage = false;
+    let sawStopDrained = false;
+    const worker = await connectSimulatedWorker({
+      publicUrl: gateway.publicUrl,
+      deviceToken,
+      connectionId: 'obj-conn-1',
+      onRequest: (req) => {
+        const bodyObj = JSON.parse(String(req['body'] ?? '{}')) as Record<
+          string,
+          unknown
+        >;
+        if (req['kind'] === 'PROBE_DIR') {
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              allowed: true,
+              exists: true,
+              canonicalPath: '/tmp/我的 项目',
+            }),
+          };
+        }
+        if (req['kind'] === 'REGISTER_STORAGE') {
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              allowed: true,
+              canonicalRoot: '/tmp/我的 项目',
+              markerId: 'marker-obj-1',
+            }),
+          };
+        }
+        if (req['kind'] === 'PROVISION') {
+          const ext = bodyObj['externalStorage'] as
+            | Record<string, unknown>
+            | undefined;
+          const bootObj = bodyObj['boot'] as Record<string, unknown>;
+          sawExternalStorage =
+            ext?.['kind'] === 'external' &&
+            typeof ext?.['registrationRevision'] === 'number';
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              type: 'ready',
+              version: 2,
+              managedContext: 'managed-context/1',
+              runtimeInstanceId: bootObj['runtimeInstanceId'],
+              runtimeIncarnation: bootObj['runtimeIncarnation'],
+              leaseId: bootObj['leaseId'],
+              epoch: bootObj['epoch'],
+              url: 'http://127.0.0.1:41235',
+            }),
+          };
+        }
+        if (
+          req['path'] ===
+          '/internal/managed-runtime/v2/publication:stop-drained'
+        ) {
+          sawStopDrained = true;
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ stopped: true }),
+          };
+        }
+        return { status: 200, headers: {}, body: '{}' };
+      },
+    });
+    activeCleanups.push(() => worker.close());
+
+    const wsReg = await postJson(
+      `${gateway.publicUrl}/v1/personal-workers/workspaces`,
+      {
+        nodeId,
+        path: '/tmp/我的 项目',
+        displayName: 'ObjHandleProj',
+        idempotencyKey: 'obj-idem-1',
+      },
+      actorHeaders('tenant-a', 'alice', 'mgmt-secret'),
+    );
+    expect(wsReg.status).toBe(200);
+    const workspaceId = String(wsReg.json['workspaceId']);
+    const virtualMountRoot = String(wsReg.json['virtualMountRoot']);
+    const physicalKey = String(wsReg.json['physicalKey']);
+
+    const javaHandle = { requestId: 'prov-obj-1' };
+    const provBody = {
+      ...buildJavaProvisionBody({
+        tenantId: 'tenant-a',
+        workspaceId,
+        virtualMountRoot,
+        physicalKey,
+        handle: 'placeholder',
+        leaseId: 'lease-obj-1',
+        leaseToken: 'lease-tok-obj-1',
+        leaseEpoch: 1,
+        runtimeInstanceId: 'rt-obj-1',
+        runtimeIncarnation: 'inc-obj-1',
+        provisionRequestId: 'prov-obj-1',
+      }),
+      handle: javaHandle,
+    };
+    const provisioned = await postJson(
+      `${gateway.providerUrl}/provision`,
+      provBody,
+      { Authorization: 'Bearer java-provider-secret' },
+    );
+    expect(provisioned.status).toBe(200);
+    expect(provisioned.json['handle']).toEqual(javaHandle);
+    expect(sawExternalStorage).toBe(true);
+
+    const stopped = await postJson(
+      `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:stop-drained`,
+      {},
+      {
+        Authorization: 'Bearer lease-tok-obj-1',
+        'X-Qwen-Managed-Lease-Id': 'lease-obj-1',
+        'X-Qwen-Managed-Lease-Epoch': '1',
+      },
+    );
+    expect(stopped.status).toBe(200);
+    expect(sawStopDrained).toBe(true);
+
+    const observedAfterStop = await postJson(
+      `${gateway.providerUrl}/observe`,
+      { protocolVersion: 1, handle: javaHandle },
+      { Authorization: 'Bearer java-provider-secret' },
+    );
+    expect(observedAfterStop.status).toBe(200);
+    expect(observedAfterStop.json['handle']).toEqual(javaHandle);
+    expect(observedAfterStop.json['state']).toBe('GONE');
+  });
 });

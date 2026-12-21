@@ -972,7 +972,8 @@ export async function createWorkerGateway(
     });
 
     if (
-      pathname === '/internal/managed-runtime/v2/stop-drained' &&
+      (pathname === '/internal/managed-runtime/v2/publication:stop-drained' ||
+        pathname === '/internal/managed-runtime/v2/stop-drained') &&
       reply.status >= 200 &&
       reply.status < 300
     ) {
@@ -1045,20 +1046,25 @@ export async function createWorkerGateway(
       writeUpgradeHttpError(socket, 400, 'Bad Request');
       return;
     }
-    const sessionId = url.searchParams.get('sessionId')?.trim() ?? '';
-    const replay = url.searchParams.get('replay')?.trim() || undefined;
     const rawCwd = url.searchParams.get('cwd')?.trim() || undefined;
     let mappedCwd: string | undefined;
+    let sessionId = url.searchParams.get('sessionId')?.trim() ?? '';
+    const replay = url.searchParams.get('replay')?.trim() || undefined;
     if (rawCwd) {
-      try {
-        mappedCwd = mapVirtualPathToHost(
-          rawCwd,
-          leaseCtx.lease.virtualMountRoot,
-          leaseCtx.lease.canonicalRoot,
-        );
-      } catch {
-        writeUpgradeHttpError(socket, 400, 'Bad Request');
-        return;
+      if (rawCwd.startsWith('/')) {
+        try {
+          mappedCwd = mapVirtualPathToHost(
+            rawCwd,
+            leaseCtx.lease.virtualMountRoot,
+            leaseCtx.lease.canonicalRoot,
+          );
+        } catch {
+          writeUpgradeHttpError(socket, 400, 'Bad Request');
+          return;
+        }
+      } else if (!sessionId) {
+        // Java TerminalRelayHandler passes the Managed sessionId in the `cwd` query parameter.
+        sessionId = rawCwd;
       }
     }
 

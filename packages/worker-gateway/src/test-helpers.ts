@@ -144,7 +144,7 @@ export async function connectSimulatedWorker(params: {
         unknown
       >;
       const type = frame['type'];
-      if (type === 'hello.ack') {
+      if (type === 'welcome') {
         resolve();
         return;
       }
