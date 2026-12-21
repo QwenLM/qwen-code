@@ -2290,8 +2290,8 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     // worktreeChecked: the admission's own transaction found the worktree
-    // ready, so a re-read here would only repeat it; the dispatcher checks
-    // again after its claim either way.
+    // ready, so a re-read here would only repeat it; the dispatcher's claim
+    // checks it again either way.
     private void dispatch(String tenantId, Admission admission,
             boolean workspaceBound, boolean worktreeChecked) {
         // A replay answers while the Harness is down or the Workspace files
