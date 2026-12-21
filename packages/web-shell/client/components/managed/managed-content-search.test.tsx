@@ -241,7 +241,7 @@ describe('Managed full-text content search (B2-S2)', () => {
         clientId: 'client-1',
         query: 'billing',
         workspaceId: 'ws-b',
-        limit: 20,
+        limit: 1,
       });
       expect(first.truncated).toBe(true);
       expect(first.hits.map((h) => h.session.sessionId)).toEqual(['ms-2']);
@@ -264,6 +264,181 @@ describe('Managed full-text content search (B2-S2)', () => {
       ]);
     },
   );
+
+  it('pages through up to 5 cursor pages on legacy 404 fallback for workspaceId and unassignedOnly scopes', async () => {
+    const cursors: Array<string | undefined> = [];
+    const pages: Record<
+      string,
+      { data: ReturnType<typeof javaSession>[]; nextCursor?: string }
+    > = {
+      __first__: {
+        data: [
+          javaSession('b-1', 'Billing beta 1', 'ws-beta'),
+          javaSession('b-2', 'Billing beta 2', 'ws-beta'),
+        ],
+        nextCursor: 'c2',
+      },
+      c2: {
+        data: [
+          javaSession('a-1', 'Billing alpha 1', 'ws-alpha'),
+          javaSession('u-1', 'Billing unassigned 1', undefined),
+        ],
+      },
+    };
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input.toString(),
+        );
+        if (url.pathname.endsWith('/sessions/search')) {
+          return jsonResponse({ error: { code: 'not_found' } }, 404);
+        }
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        cursors.push(body.cursor);
+        const page = pages[body.cursor ?? '__first__'] ?? { data: [] };
+        return jsonResponse({
+          data: page.data,
+          hasMore: Boolean(page.nextCursor),
+          ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+        });
+      },
+    );
+
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'http://legacy-paged.test',
+      fetch: fetchMock as typeof fetch,
+    });
+
+    const alpha = await provider.searchSessions!({
+      clientId: 'c1',
+      query: 'billing',
+      workspaceId: 'ws-alpha',
+      limit: 5,
+    });
+    expect(alpha.hits.map((h) => h.session.sessionId)).toEqual(['a-1']);
+    expect(alpha.truncated).toBe(false);
+    expect(cursors).toEqual([undefined, 'c2']);
+
+    cursors.length = 0;
+    const unassigned = await provider.searchSessions!({
+      clientId: 'c1',
+      query: 'billing',
+      unassignedOnly: true,
+      limit: 5,
+    });
+    expect(unassigned.hits.map((h) => h.session.sessionId)).toEqual(['u-1']);
+    expect(unassigned.truncated).toBe(false);
+    expect(cursors).toEqual([undefined, 'c2']);
+
+    // Cap at 5 pages when scoped hits stay absent and mark truncated=true.
+    const capCursors: Array<string | undefined> = [];
+    const capFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input.toString(),
+        );
+        if (url.pathname.endsWith('/sessions/search')) {
+          return jsonResponse({ error: { code: 'not_found' } }, 404);
+        }
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        capCursors.push(body.cursor);
+        const idx = capCursors.length;
+        return jsonResponse({
+          data: [javaSession(`beta-${idx}`, `Billing beta ${idx}`, 'ws-beta')],
+          hasMore: true,
+          nextCursor: `p${idx + 1}`,
+        });
+      },
+    );
+    const cappedProvider = createJavaManagedAgentProvider({
+      baseUrl: 'http://legacy-capped.test',
+      fetch: capFetch as typeof fetch,
+    });
+    const capped = await cappedProvider.searchSessions!({
+      clientId: 'c1',
+      query: 'billing',
+      workspaceId: 'ws-alpha',
+      limit: 5,
+    });
+    expect(capped.hits).toEqual([]);
+    expect(capped.truncated).toBe(true);
+    expect(capCursors).toEqual([undefined, 'p2', 'p3', 'p4', 'p5']);
+
+    // Stop early once limit is reached, and stop on stuck cursors without looping forever.
+    const limitCursors: Array<string | undefined> = [];
+    const limitFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input.toString(),
+        );
+        if (url.pathname.endsWith('/sessions/search')) {
+          return jsonResponse({ error: { code: 'not_found' } }, 404);
+        }
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        limitCursors.push(body.cursor);
+        if (!body.cursor) {
+          return jsonResponse({
+            data: [javaSession('a-1', 'Billing alpha 1', 'ws-alpha')],
+            hasMore: true,
+            nextCursor: 'p2',
+          });
+        }
+        return jsonResponse({
+          data: [
+            javaSession('a-2', 'Billing alpha 2', 'ws-alpha'),
+            javaSession('a-3', 'Billing alpha 3', 'ws-alpha'),
+          ],
+          hasMore: true,
+          nextCursor: 'p3',
+        });
+      },
+    );
+    const limitProvider = createJavaManagedAgentProvider({
+      baseUrl: 'http://legacy-limit.test',
+      fetch: limitFetch as typeof fetch,
+    });
+    const limited = await limitProvider.searchSessions!({
+      clientId: 'c1',
+      query: 'billing',
+      workspaceId: 'ws-alpha',
+      limit: 2,
+    });
+    expect(limited.hits.map((h) => h.session.sessionId)).toEqual([
+      'a-1',
+      'a-2',
+    ]);
+    expect(limited.truncated).toBe(true);
+    expect(limitCursors).toEqual([undefined, 'p2']);
+
+    // Stuck cursor halts instead of re-fetching the same cursor forever.
+    let stuckCalls = 0;
+    const stuckProvider = createJavaManagedAgentProvider({
+      baseUrl: 'http://legacy-stuck.test',
+      fetch: (async (input: RequestInfo | URL) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input.toString(),
+        );
+        if (url.pathname.endsWith('/sessions/search')) {
+          return jsonResponse({ error: { code: 'not_found' } }, 404);
+        }
+        stuckCalls += 1;
+        return jsonResponse({
+          data: [javaSession('a-dup', 'Billing alpha dup', 'ws-alpha')],
+          hasMore: true,
+          nextCursor: 'stuck-cursor',
+        });
+      }) as typeof fetch,
+    });
+    const stuck = await stuckProvider.searchSessions!({
+      clientId: 'c1',
+      query: 'billing',
+      workspaceId: 'ws-alpha',
+      limit: 5,
+    });
+    expect(stuckCalls).toBe(2);
+    expect(stuck.hits.map((h) => h.session.sessionId)).toEqual(['a-dup']);
+    expect(stuck.truncated).toBe(true);
+  });
 
   it('rethrows non-fallback HTTP 500 errors without disabling future content searches', async () => {
     let attempts = 0;
