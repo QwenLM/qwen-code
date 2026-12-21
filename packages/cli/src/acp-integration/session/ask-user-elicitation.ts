@@ -78,7 +78,7 @@ export function shouldUseFormElicitationForAskUser(
 const TRAILING_RECOMMENDED_MARKER_RE =
   /[（(]\s*(?:recommended|推荐|推薦|推奨|おすすめ|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。!！?？,，、;；:：]*$/iu;
 
-function formatAskUserOptionTitle(
+export function formatAskUserOptionTitle(
   label: string,
   recommended?: boolean,
 ): string {
@@ -92,7 +92,7 @@ function formatAskUserOptionTitle(
   return stripped ? `${stripped} (Recommended)` : '(Recommended)';
 }
 
-function uniqueQuestionOptions(
+export function uniqueQuestionOptions(
   options: readonly AskUserQuestionOption[] | undefined,
 ): AskUserQuestionOption[] {
   if (!Array.isArray(options) || options.length === 0) return [];
