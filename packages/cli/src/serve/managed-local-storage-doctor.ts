@@ -2370,11 +2370,19 @@ export async function archiveAndResetManagedLocalDatabase(
     }
 
     lock.assertHeld();
+    const existingDisplacedNames = new Set(
+      verifiedDisplacedDirsToClean.map((dir) => path.basename(dir)),
+    );
+    const markerDisplacedName =
+      interruptedMarker.kind === 'valid'
+        ? interruptedMarker.marker.displacedDbName
+        : undefined;
     const plannedDisplacedDbName =
       dbFiles.length > 0
-        ? (interruptedMarker.kind === 'valid' &&
-            interruptedMarker.marker.displacedDbName) ||
-          `.tmp-displaced-db-${randomUUID()}`
+        ? markerDisplacedName &&
+          !existingDisplacedNames.has(markerDisplacedName)
+          ? markerDisplacedName
+          : `.tmp-displaced-db-${randomUUID()}`
         : undefined;
     if (interruptedMarker.kind === 'absent') {
       const marker: ResetInProgressMarker = {
@@ -2391,7 +2399,7 @@ export async function archiveAndResetManagedLocalDatabase(
       markerWrittenInThisAttempt = true;
     } else if (
       plannedDisplacedDbName &&
-      !interruptedMarker.marker.displacedDbName
+      interruptedMarker.marker.displacedDbName !== plannedDisplacedDbName
     ) {
       await writeJsonAtomically(markerPath, {
         ...interruptedMarker.marker,

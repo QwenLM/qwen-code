@@ -750,6 +750,17 @@ export async function resolveManagedLocalRuntime(
           ) {
             throw downloadError;
           }
+          if (runtimeTarget.pinnedServerSha256 !== undefined) {
+            throw new ManagedLocalDownloadError(
+              `${downloadError.message} Compatible cache fallback is disabled because this CLI pins serverSha256 for v${runtimeTarget.runtimeVersion}.`,
+              {
+                category: downloadError.category,
+                runtimeVersion: downloadError.runtimeVersion,
+                target: downloadError.target,
+                mirrorDetails: downloadError.mirrorDetails,
+              },
+            );
+          }
           const scan = await findCompatibleCachedRuntime({
             runtimeRoot,
             target,

@@ -1000,6 +1000,38 @@ describe.skipIf(process.platform === 'win32')(
         false,
       );
 
+      // Positive 2b (A5): coexisting matching live database/ AND matching ownDisplacedDir both present -> swaps to a fresh displaced name cleanly without ENOTEMPTY and cleans both after commit.
+      await writeFile(
+        path.join(dataDir, 'database', 'managed.mv.db'),
+        mvBytes,
+        {
+          mode: 0o600,
+        },
+      );
+      await writeFile(
+        path.join(dataDir, 'database', 'managed.trace.db'),
+        traceBytes,
+        { mode: 0o600 },
+      );
+      await mkdir(ownDisplacedDir, { mode: 0o700 });
+      await writeFile(path.join(ownDisplacedDir, 'managed.mv.db'), mvBytes, {
+        mode: 0o600,
+      });
+      await writeFile(
+        path.join(ownDisplacedDir, 'managed.trace.db'),
+        traceBytes,
+        { mode: 0o600 },
+      );
+      await writeMarker(ownDisplacedName);
+      const recoveredCoexisting =
+        await resetManagedLocalStorageBeforeStartup(dataDir);
+      expect(recoveredCoexisting.archivePath).toBe(archivePath);
+      expect(await readdir(path.join(dataDir, 'database'))).toEqual([]);
+      expect((await readdir(dataDir)).includes(ownDisplacedName)).toBe(false);
+      expect((await readdir(dataDir)).includes('.reset-in-progress.json')).toBe(
+        false,
+      );
+
       // Positive 3 (macOS real chflags uchg reproduction): only managed.trace.db immutable -> managed.mv.db unlinked, trace returns EPERM -> nouchg -> retry finishes & boots.
       if (process.platform === 'darwin') {
         await writeFile(

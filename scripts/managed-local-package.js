@@ -15,9 +15,12 @@ const BUNDLED_RUNTIME_MANIFEST_PATH = path.resolve(
   '../packages/cli/src/serve/managed-runtime-manifest.json',
 );
 
-function readDefaultProtocolVersion() {
+function readBundledRuntimeDefaults() {
   if (!fs.existsSync(BUNDLED_RUNTIME_MANIFEST_PATH)) {
-    return DEFAULT_PROTOCOL_VERSION;
+    return {
+      protocolVersion: DEFAULT_PROTOCOL_VERSION,
+      runtimeVersion: undefined,
+    };
   }
   const parsed = JSON.parse(
     fs.readFileSync(BUNDLED_RUNTIME_MANIFEST_PATH, 'utf8'),
@@ -33,7 +36,20 @@ function readDefaultProtocolVersion() {
       `Invalid protocolVersion in ${BUNDLED_RUNTIME_MANIFEST_PATH}.`,
     );
   }
-  return parsed.protocolVersion;
+  const rawRuntimeVersion = parsed.runtimeVersion;
+  if (
+    rawRuntimeVersion !== null &&
+    rawRuntimeVersion !== undefined &&
+    (typeof rawRuntimeVersion !== 'string' || !rawRuntimeVersion.trim())
+  ) {
+    throw new Error(
+      `Invalid runtimeVersion in ${BUNDLED_RUNTIME_MANIFEST_PATH}.`,
+    );
+  }
+  return {
+    protocolVersion: parsed.protocolVersion,
+    runtimeVersion: rawRuntimeVersion ?? undefined,
+  };
 }
 
 const TARGETS = new Map([
@@ -48,18 +64,25 @@ export function copyManagedLocalRuntime({
   serverJar,
   jreHome,
   version,
-  runtimeVersion = version,
-  protocolVersion = readDefaultProtocolVersion(),
+  runtimeVersion,
+  protocolVersion,
   target,
   runtime,
 }) {
+  const defaults = readBundledRuntimeDefaults();
+  const effectiveRuntimeVersion =
+    runtimeVersion ?? defaults.runtimeVersion ?? version;
+  const effectiveProtocolVersion = protocolVersion ?? defaults.protocolVersion;
   const expected = TARGETS.get(target);
   if (!expected || runtime !== 'node') {
     throw new Error(
       'Managed local packages require native Linux/macOS and the Node runtime.',
     );
   }
-  if (!Number.isInteger(protocolVersion) || protocolVersion < 1) {
+  if (
+    !Number.isInteger(effectiveProtocolVersion) ||
+    effectiveProtocolVersion < 1
+  ) {
     throw new Error(
       'Managed local packages require a positive integer protocolVersion.',
     );
@@ -107,8 +130,8 @@ export function copyManagedLocalRuntime({
   const manifest = {
     schemaVersion: 1,
     cliVersion: version,
-    runtimeVersion,
-    protocolVersion,
+    runtimeVersion: effectiveRuntimeVersion,
+    protocolVersion: effectiveProtocolVersion,
     target,
     javaMajor: 21,
     javaSource: jreHome ? 'bundled' : 'system',

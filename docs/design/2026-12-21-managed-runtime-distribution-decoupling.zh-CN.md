@@ -21,7 +21,7 @@
 2. **以清单 SHA-256 为信任根**：当清单固化了 `serverSha256` 时，下载校验与已安装缓存 JAR 校验均直接以该固化哈希为唯一信任根，不再信任远端 `.sha256` 文件。
 3. **显式、fail-closed 的兼容缓存回退**：当首选 `runtimeVersion` 未安装且远端镜像不可达或尚未发布新制品时，允许显式回退到本机同 `protocolVersion` 且完整性校验通过的最新缓存；对完整性校验失败、协议不兼容、本地文件系统错误、首选缓存已损坏、explicit/colocated 覆盖目录异常及严格模式继续 fail-closed。
 4. **面向普通用户的诊断文案优化**：默认下载失败与缺包报错不再推销 `QWEN_MANAGED_LOCAL_RUNTIME_DIR` / `npm run dev:managed-local`，改为清晰的镜像状态、重试、升级/回退版本与兼容缓存指引；保留环境变量覆盖能力，仅在开发模式展示源码仓指引。
-5. **一键安全归档复位能力（`--reset-local-storage`）**：在 `qwen serve --managed` 提供 `--reset-local-storage`，在确认无运行中进程/锁/端口冲突后，原子将 `database` 与 `workspaces` 移入 `<dataDir>/backups/archived-reset-<timestamp>/`，保留 `state.json` 并干净初始化重启。
+5. **一键安全归档复位能力（`--reset-local-storage`）**：在 `qwen serve --managed` 提供 `--reset-local-storage`，在确认无运行中进程/锁/端口冲突后，原子将 `database` 与 `workspaces` 移入 `<dataDir>/backups/archived-reset-<timestamp>-<shortId>/`，保留 `state.json` 并干净初始化重启。
 6. **跨版本 H2 升级烟测**：在 Java `verification` 模块补充独立烟测，基于真实生产迁移链（`V1..VN`）覆盖从每一个历史版本升级至最新版、重启幂等与降级拒绝。
 
 ### 非目标
@@ -107,6 +107,7 @@
 
 以下场景**严格禁止回退（必须 fail-closed）**：
 
+- 内嵌清单固化了 `serverSha256`（回退至其他未固化缓存会绕过 SHA-256 信任根）。
 - 下载失败类别为 `'verification'`（远端制品校验失败或固化 SHA-256 不匹配）或 `'filesystem'`（本地磁盘/权限错误）。
 - 首选目标缓存目录已存在于磁盘，但完整性或协议校验失败。
 - 设置了 `QWEN_MANAGED_LOCAL_STRICT_RUNTIME=1`（或 `true`）。

@@ -21,7 +21,7 @@ Status: Implemented, 2026-12-21.
 2. **Pinned SHA-256 trust root.** When `serverSha256` is pinned in the embedded manifest, verify both downloaded bytes and already-installed cached JARs directly against the pinned digest rather than trusting a remote `.sha256` file.
 3. **Explicit, fail-closed compatible cache fallback.** When the target runtime is not installed locally and remote mirrors are unreachable or have not published the artifact yet, allow explicit fallback to the newest verified local cache matching `protocolVersion`. Keep fail-closed semantics for integrity failures, protocol mismatches, local filesystem errors, damaged target caches, explicit/colocated overrides, and strict mode.
 4. **End-user-focused diagnostics.** Replace source-checkout tips in default download/runtime errors with actionable mirror-status, retry, upgrade/downgrade, and fallback guidance, while retaining environment-variable support and showing developer tips only in dev mode.
-5. **One-command safe archive reset (`--reset-local-storage`).** Add `qwen serve --managed --reset-local-storage` to verify no live instance/lock/port conflict, atomically archive both `database` and `workspaces` into `<dataDir>/backups/archived-reset-<timestamp>/` while preserving `state.json`, and cleanly initialize on restart.
+5. **One-command safe archive reset (`--reset-local-storage`).** Add `qwen serve --managed --reset-local-storage` to verify no live instance/lock/port conflict, atomically archive both `database` and `workspaces` into `<dataDir>/backups/archived-reset-<timestamp>-<shortId>/` while preserving `state.json`, and cleanly initialize on restart.
 6. **Cross-version H2 upgrade smoke test.** Add a Java verification smoke test covering real production migration chains (`V1..VN`) from every historical version to the latest version, restart idempotency, and downgrade rejection.
 
 ### Non-Goals
@@ -107,6 +107,7 @@ Fallback is considered **only** when all of the following hold:
 
 Fallback is **strictly forbidden (fail-closed)** when:
 
+- The embedded manifest pins `serverSha256` (falling back to an unpinned cached version would bypass the SHA-256 trust root).
 - Download failed with `'verification'` (tampered/corrupted remote payload or pinned SHA-256 mismatch) or `'filesystem'` (local disk/permission error).
 - The preferred target directory exists on disk but fails integrity or protocol checks.
 - `QWEN_MANAGED_LOCAL_STRICT_RUNTIME=1` (or `true`) is set.

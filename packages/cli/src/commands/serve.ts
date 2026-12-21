@@ -337,7 +337,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'boolean',
         default: false,
         description:
-          'Archive embedded local H2 database and workspaces into <dataDir>/backups/archived-reset-<timestamp>/ while keeping state.json, then initialize fresh local storage (requires --managed; incompatible with external MySQL).',
+          'Archive embedded local H2 database and workspaces into <dataDir>/backups/archived-reset-<timestamp>-<shortId>/ while keeping state.json, then initialize fresh local storage (requires --managed; incompatible with external MySQL).',
       })
       .option('managed-db-url', {
         type: 'string',

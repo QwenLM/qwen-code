@@ -668,17 +668,61 @@ describe.skipIf(process.platform === 'win32')(
           }),
         );
         setServeHost({ getVersion: async () => '0.30.10' });
+        // Unpinned manifest falls back cleanly on mid-body disconnect (classified as network).
         const resolved = await resolveManagedLocalRuntime(cliEntry, undefined, {
           bundledManifest: {
             schemaVersion: 1,
             protocolVersion: 1,
-            runtimeVersion: '0.30.10',
-            serverSha256: targetDigest,
+            runtimeVersion: null,
+            serverSha256: null,
           },
         });
         expect(resolved.runtimeVersion).toBe('0.30.9');
         expect(resolved.serverJar).toBe(path.join(cachedDir, 'server.jar'));
         expect(resolved.fallbackFrom?.reason).toBe('network');
+
+        // Pinned serverSha256 trust root must NEVER be bypassed by falling back to an unpinned cache (offline, unpublished, or mid-body disconnect).
+        const pinnedManifest = {
+          schemaVersion: 1,
+          protocolVersion: 1,
+          runtimeVersion: '0.30.10',
+          serverSha256: targetDigest,
+        };
+        await expect(
+          resolveManagedLocalRuntime(cliEntry, undefined, {
+            bundledManifest: pinnedManifest,
+          }),
+        ).rejects.toThrow(
+          /Compatible cache fallback is disabled because this CLI pins serverSha256/u,
+        );
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (url: string) =>
+            String(url).includes('aliyuncs.com')
+              ? new Response('', { status: 403 })
+              : new Response('', { status: 404 }),
+          ),
+        );
+        await expect(
+          resolveManagedLocalRuntime(cliEntry, undefined, {
+            bundledManifest: pinnedManifest,
+          }),
+        ).rejects.toThrow(
+          /Compatible cache fallback is disabled because this CLI pins serverSha256/u,
+        );
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => {
+            throw new TypeError('fetch failed');
+          }),
+        );
+        await expect(
+          resolveManagedLocalRuntime(cliEntry, undefined, {
+            bundledManifest: pinnedManifest,
+          }),
+        ).rejects.toThrow(
+          /Compatible cache fallback is disabled because this CLI pins serverSha256/u,
+        );
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
