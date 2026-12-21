@@ -1505,6 +1505,20 @@ export interface BridgeSessionCatalogVersion {
 }
 
 /**
+ * In-memory equality token for live workspace session-list summaries.
+ * Unlike {@link BridgeSessionCatalogVersion}, `revision` advances on EVERY
+ * change that can alter `listWorkspaceSessions(workspaceCwd)` output —
+ * including volatile runtime fields (`hasActivePrompt`, `pendingInteractions`,
+ * `activeWorkState`, `clientCount`, `retryStatus`, `turnError`, `artifactCount`,
+ * etc.) and wall-clock `activeWorkState` freshness expiry.
+ */
+export interface BridgeLiveSessionSummaryVersion {
+  readonly generation: string;
+  readonly revision: number;
+  readonly workspaceMatched: boolean;
+}
+
+/**
  * A session's live canonical Goal state, as reported by the `qwen --acp`
  * child. `active` remains as a compatibility projection for existing hosts.
  */
@@ -2996,6 +3010,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * call never mutates a previously returned version.
    */
   getSessionCatalogVersion(): BridgeSessionCatalogVersion;
+  /**
+   * Current live-summary revision token for `workspaceCwd`. Callers caching
+   * derived fingerprints of `listWorkspaceSessions(workspaceCwd)` may reuse a
+   * cached value only when the full `(generation, revision, workspaceMatched)`
+   * tuple matches before and after the snapshot read.
+   */
+  getLiveSessionSummaryVersion?(
+    workspaceCwd: string,
+  ): BridgeLiveSessionSummaryVersion;
 
   /**
    * Advance the session-catalog revision. Marks daemon-observed catalog
