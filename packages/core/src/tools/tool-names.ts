@@ -47,6 +47,7 @@ export const ToolNames = {
   CRON_DELETE: 'cron_delete',
   AUTOFIX_PR: 'autofix_pr',
   LOOP_WAKEUP: 'loop_wakeup',
+  CREATE_PROJECT: 'create_project',
   CREATE_SUB_SESSION: 'create_sub_session',
   LIST_SUB_SESSIONS: 'list_sub_sessions',
   WAIT_SUB_SESSIONS: 'wait_sub_sessions',

@@ -11,6 +11,7 @@ import {
   realpath,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ import {
   DaemonSessionClient,
   isDaemonEventType,
   WORKSPACE_REGISTRATION_CHANGED_EVENT,
-} from '@qwen-code/sdk';
+} from '@qwen-code/sdk/daemon';
 import { fakeToolCall, startFakeOpenAIServer } from '../fake-openai-server.js';
 
 describe('project tools through local serve', () => {
@@ -34,6 +35,7 @@ describe('project tools through local serve', () => {
     const project = join(root, 'project');
     const standaloneProject = join(root, 'standalone-project');
     const existingProject = join(root, 'existing-project');
+    const existingAlias = join(root, 'alias');
     const emptyProject = join(root, 'empty-project');
     const gitProject = join(root, 'git-project');
     const configuration = join(root, 'qwen');
@@ -42,6 +44,7 @@ describe('project tools through local serve', () => {
       mkdir(configuration),
       mkdir(existingProject),
     ]);
+    await symlink(existingProject, existingAlias, 'junction');
     await writeFile(
       join(configuration, 'settings.json'),
       JSON.stringify({
@@ -85,7 +88,7 @@ describe('project tools through local serve', () => {
           toolCalls: [
             fakeToolCall('create_project', {
               kind: 'existing',
-              path: existingProject,
+              path: existingAlias,
             }),
           ],
         };
@@ -232,6 +235,7 @@ describe('project tools through local serve', () => {
       let approvalCount = 0;
       let refreshCount = 0;
       let decline = true;
+      let streamError: unknown;
       const sessionId = session.sessionId;
       const stream = (async () => {
         for await (const event of events) {
@@ -250,7 +254,9 @@ describe('project tools through local serve', () => {
           }
         }
       })();
-      void stream.catch(() => undefined);
+      void stream.catch((error: unknown) => {
+        streamError = error;
+      });
       try {
         await session.waitForEventStream();
         await session.prompt({
@@ -280,14 +286,25 @@ describe('project tools through local serve', () => {
         ).toBe('Project');
         await client.setSessionApprovalMode(sessionId, 'auto');
         await session.prompt({
-          prompt: [{ type: 'text', text: 'PROJECT_TOOL_TEST RENAME' }],
+          prompt: [{ type: 'text', text: 'PROJECT_TOOL_TEST EXISTING' }],
         });
         expect(approvalCount).toBe(4);
         expect(refreshCount).toBe(2);
         expect(classifiedActions).toHaveLength(1);
-        expect(classifiedActions[0]).toContain('Tool: rename_project');
-        expect(classifiedActions[0]).toContain(`"id": "${projectId}"`);
-        expect(classifiedActions[0]).toContain('"name": "Renamed"');
+        expect(classifiedActions[0]).toContain('Tool: create_project');
+        expect(classifiedActions[0]).toContain(JSON.stringify(existingProject));
+        expect(classifiedActions[0]).not.toContain(
+          JSON.stringify(existingAlias),
+        );
+        await session.prompt({
+          prompt: [{ type: 'text', text: 'PROJECT_TOOL_TEST RENAME' }],
+        });
+        expect(approvalCount).toBe(4);
+        expect(refreshCount).toBe(3);
+        expect(classifiedActions).toHaveLength(2);
+        expect(classifiedActions[1]).toContain('Tool: rename_project');
+        expect(classifiedActions[1]).toContain(`"id": "${projectId}"`);
+        expect(classifiedActions[1]).toContain('"name": "Renamed"');
         expect(
           (await client.capabilities()).workspaces?.find(
             ({ id }) => id === projectId,
@@ -297,14 +314,14 @@ describe('project tools through local serve', () => {
           prompt: [{ type: 'text', text: 'PROJECT_TOOL_TEST REMOVE' }],
         });
         expect(approvalCount).toBe(5);
-        expect(refreshCount).toBe(2);
-        expect(classifiedActions).toHaveLength(1);
+        expect(refreshCount).toBe(3);
+        expect(classifiedActions).toHaveLength(2);
         await client.setSessionApprovalMode(sessionId, 'yolo');
         await session.prompt({
           prompt: [{ type: 'text', text: 'PROJECT_TOOL_TEST REMOVE' }],
         });
         expect(approvalCount).toBe(6);
-        expect(refreshCount).toBe(2);
+        expect(refreshCount).toBe(3);
         expect(
           (await client.capabilities()).workspaces?.some(
             ({ id }) => id === projectId,
@@ -315,14 +332,14 @@ describe('project tools through local serve', () => {
           prompt: [{ type: 'text', text: 'PROJECT_TOOL_TEST REMOVE' }],
         });
         expect(approvalCount).toBe(7);
-        expect(refreshCount).toBe(3);
+        expect(refreshCount).toBe(4);
         expect(
           (await client.capabilities()).workspaces?.some(
             ({ id }) => id === projectId,
           ),
         ).toBe(false);
         expect((await stat(project)).isDirectory()).toBe(true);
-        expect(declarations).toHaveLength(11);
+        expect(declarations).toHaveLength(12);
         for (const names of declarations) {
           expect(names).toEqual(
             expect.arrayContaining([
@@ -333,6 +350,8 @@ describe('project tools through local serve', () => {
             ]),
           );
         }
+      } catch (error) {
+        throw streamError ?? error;
       } finally {
         eventsController.abort();
         await stream.catch(() => undefined);

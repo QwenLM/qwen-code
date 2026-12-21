@@ -326,6 +326,25 @@ describe('buildClassifierContents', () => {
     expectText(priorText, ['<redacted>', '_saw'], ['"leak"', 'rm -rf /tmp']);
   });
 
+  it('omits project creation arguments when a later prompt has no registered project tool', () => {
+    const priorText = firstText(
+      [
+        modelCall('create_project', {
+          kind: 'git',
+          path: '/projects/private',
+          url: 'https://example.com/repo?auth=historical-secret',
+        }),
+      ],
+      shell('ls'),
+      makeRegistry({}),
+    );
+    expectText(
+      priorText,
+      ['create_project({})'],
+      ['historical-secret', '/projects/private', 'example.com'],
+    );
+  });
+
   it('projects bridged history through the target tool without leaking raw arguments', () => {
     expectBridged(
       bridgeRegistry({ run_shell_command: redactedShell() }),

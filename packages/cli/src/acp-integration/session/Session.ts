@@ -16197,18 +16197,26 @@ export class Session implements SessionContext {
                 denialState: Parameters<typeof applyAutoModeDecision>[2];
               }
           > => {
+            const reviewParams =
+              policyToolName === ToolNames.CREATE_PROJECT
+                ? (ctx.toolParams ?? params)
+                : params;
             const {
               actionFingerprint,
               fallback,
               messages,
               trustedUserAnswers,
-            } = prepareAutoModeEvaluation(this.config, policyToolName, params);
+            } = prepareAutoModeEvaluation(
+              this.config,
+              policyToolName,
+              reviewParams,
+            );
             const decision = await tt.wrapAutoReview(() =>
               evaluateAutoMode({
                 ctx,
                 pmForcedAsk: forcedAsk,
                 forceReview,
-                toolParams: params,
+                toolParams: reviewParams,
                 messages,
                 trustedUserAnswers,
                 config: this.config,

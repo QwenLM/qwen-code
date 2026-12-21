@@ -16,6 +16,7 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import { codeModeFields } from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   StructuredToolError,
   ToolErrorType,
@@ -52,7 +53,7 @@ const toolDefinitions = {
     required: [],
   },
   create: {
-    name: 'create_project',
+    name: ToolNames.CREATE_PROJECT,
     title: 'Create project',
     description:
       'Add a local project to the Qwen Code sidebar when the user asks. Register an existing folder, make an empty folder, or clone a Git repository into a new folder. The current chat stays open. After an uncertain result, check list_projects before attempting another creation.',

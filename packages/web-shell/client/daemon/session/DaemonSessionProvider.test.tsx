@@ -4961,7 +4961,9 @@ describe('DaemonSessionProvider', () => {
             <DaemonSessionProvider
               sessionId={session.sessionId}
               sessionContext={
-                kind === 'standalone' ? { kind: 'standalone' } : undefined
+                kind === 'standalone'
+                  ? { kind: 'standalone' }
+                  : { kind: 'workspace', cwd: session.workspaceCwd }
               }
               suppressOwnUserEcho
             >
