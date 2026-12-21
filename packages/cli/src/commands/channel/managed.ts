@@ -5,6 +5,11 @@
  */
 
 import {
+  ManagedDwsAdapter,
+  createManagedDwsDeps,
+  dwsSettings,
+} from '@qwen-code/channel-dws';
+import {
   ManagedFeishuAdapter,
   createManagedFeishuDeps,
   feishuSettings,
@@ -109,6 +114,28 @@ const managedQqSpec: ManagedChannelCommandSpec = {
   },
 };
 
+const managedDwsSpec: ManagedChannelCommandSpec = {
+  command: 'managed-dws <name>',
+  adapterType: 'dws',
+  label: 'DWS',
+  nameDescribe: 'The configured DWS channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane) => {
+    const settings = dwsSettings(channel.config);
+    return new ManagedDwsAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      controlPlane,
+      deps: createManagedDwsDeps({
+        executable: settings.executable,
+        profile: settings.profile,
+      }),
+    });
+  },
+};
+
 // Adding a platform to the managed path is one entry here: the dispatcher resolves
 // the configured channel type against these specs, so no new per-platform command
 // file is needed.
@@ -120,6 +147,7 @@ const specs: readonly ManagedChannelCommandSpec[] = [
   managedFeishuSpec,
   managedWeixinSpec,
   managedQqSpec,
+  managedDwsSpec,
 ];
 
 async function resolveExtensionAdapter(

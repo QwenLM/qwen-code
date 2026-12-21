@@ -51,13 +51,17 @@ function describeCommand(tool: ACPToolCall) {
   }
   // Never echo arbitrary arguments, inline scripts, assignments or URL credentials.
   const head = command.slice(0, 256).replace(/^[ \t]+/, '');
-  const raw = command.length > 256 ? head.replace(/[^ \t;&|\r\n]+$/, '') : head;
-  const prefix = raw
-    .replace(/^cd[ \t]+[\w./-]+[ \t]*&&[ \t]*/, '')
-    .replace(/^(?:[A-Za-z_]\w*=[\w./:-]+[ \t]+)+/, '')
+  const raw =
+    command.length > 256 && /[^ \t;&|\r\n]/.test(command.charAt(256))
+      ? head.replace(/[^ \t;&|\r\n]+$/, '')
+      : head;
+  const afterCd = raw.replace(/^cd[ \t]+[\w./-]+[ \t]*&&[ \t]*/, '');
+  const afterEnv = afterCd.replace(/^(?:[A-Za-z_]\w*=[\w./:-]+[ \t]+)+/, '');
+  const prefix = afterEnv
     .replace(/^timeout[ \t]+\d+[smhd]?[ \t]+/, '')
     .replace(/^corepack[ \t]+(?=(?:pnpm|yarn)[ \t])/, '')
     .replace(/^npx[ \t]+(?=(?:vitest|tsc)(?:[ \t]|$))/, '');
+  const strippedWrapper = afterCd !== raw || prefix !== afterEnv;
   const [program, action, script] = prefix
     .split(/[;&|\r\n]/, 1)[0]
     .split(/[ \t]+/, 3);
@@ -73,7 +77,7 @@ function describeCommand(tool: ACPToolCall) {
   ) {
     const pair =
       command.length <= 256 &&
-      /^git[ \t]+[\w-]+(?:[ \t]+[\w./-]+)*[ \t]*&&[ \t]*git[ \t]+[\w-]+(?:[ \t]+[\w./-]+)*[ \t]*$/.test(
+      /^git[ \t]+(?:status|diff|log|show|fetch|pull|push|commit)(?:[ \t]+[\w./-]+)*[ \t]*&&[ \t]*git[ \t]+(?:status|diff|log|show|fetch|pull|push|commit)(?:[ \t]+[\w./-]+)*[ \t]*$/.test(
         prefix,
       );
     return { core: `git ${action}${pair ? ' +1' : ''}` };
@@ -89,7 +93,7 @@ function describeCommand(tool: ACPToolCall) {
   if (program === 'mvn' && action === 'test') return { core: 'mvn test' };
   if (
     /^(cd|timeout|corepack|npx)$/.test(program) ||
-    (prefix !== raw &&
+    (strippedWrapper &&
       !/^(tsc|vitest|node|python3|mvn|git|gh|npm|pnpm|yarn)$/.test(program))
   ) {
     return { core: 'Shell' };
@@ -128,6 +132,7 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
             className={styles.row}
             key={tool.callId}
             data-waiting={seconds !== undefined || undefined}
+            data-has-command={showSecondaryRow || undefined}
           >
             <span className={styles.label}>
               {seconds === undefined ? (
