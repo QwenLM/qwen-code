@@ -121,6 +121,41 @@ function findControlByLabel<T extends HTMLElement>(
   return control;
 }
 
+function seedFallbackNotice(
+  container: HTMLElement,
+  labelSubstring: string,
+): void {
+  const input = findControlByLabel<HTMLInputElement>(container, labelSubstring);
+  setTextInput(input, 'bad\u0007id');
+  act(() =>
+    input.parentElement!.querySelector<HTMLButtonElement>('button')!.click(),
+  );
+}
+
+function renderCardWithUpdater(
+  initialProps: AutofixPrSettingsCardProps,
+  language: WebShellLanguage = 'en',
+): {
+  container: HTMLElement;
+  update: (props: AutofixPrSettingsCardProps) => void;
+} {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  const update = (props: AutofixPrSettingsCardProps) => {
+    act(() => {
+      root.render(
+        <I18nProvider language={language}>
+          <AutofixPrSettingsCard {...props} />
+        </I18nProvider>,
+      );
+    });
+  };
+  update(initialProps);
+  return { container, update };
+}
+
 function setTextInput(
   el: HTMLInputElement | HTMLTextAreaElement,
   value: string,
@@ -261,6 +296,457 @@ describe('AutofixPrSettingsCard', () => {
 
     expect(maxPushesInput.value).toBe('20');
     expect(discardBtn.disabled).toBe(true);
+  });
+
+  it('clears the fallback editor pending input and notice on discard', () => {
+    const container = renderCard(
+      {
+        settings: makeSettings(),
+        scope: 'user',
+        onSaveSetting: vi.fn(),
+      },
+      'en',
+    );
+    const discardBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Discard'))!;
+
+    // Pending text plus a dirty field so Discard becomes available.
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models'),
+      'pending-model(p)',
+    );
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '45',
+    );
+    act(() => discardBtn.click());
+    const resetInput = findControlByLabel<HTMLInputElement>(
+      container,
+      'Repair Failover Models',
+    );
+    expect(resetInput.value).toBe('');
+
+    // Second pass: the notice stays visible until Discard is actually clicked.
+    seedFallbackNotice(container, 'Repair Failover Models');
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '46',
+    );
+    expect(container.textContent).toContain('Skipped empty entries');
+    act(() => discardBtn.click());
+    expect(container.textContent).not.toContain('Skipped empty entries');
+  });
+
+  it('clears both fallback editors when a clean card receives a new server snapshot', () => {
+    const onSaveSetting = vi.fn();
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models'),
+      'pending-repair(p)',
+    );
+    seedFallbackNotice(container, 'Audit Failover Models');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('pending-repair(p)');
+    expect(container.textContent).toContain('Skipped empty entries');
+
+    // A fresh settings array with unchanged values must not reset the editors.
+    update({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('pending-repair(p)');
+    expect(container.textContent).toContain('Skipped empty entries');
+
+    // A clean card (no local edits) mirrors the new server snapshot.
+    update({
+      settings: makeSettings(
+        { repair: { fallbackModelServiceIds: ['server-model(p)'] } },
+        { maxPushes: 33 },
+      ),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    expect(container.textContent).toContain('server-model(p)');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Audit Failover Models')
+        .value,
+    ).toBe('');
+    expect(container.textContent).not.toContain('Skipped empty entries');
+  });
+
+  it('defers a server snapshot update while dirty without resetting the editors', () => {
+    const onSaveSetting = vi.fn();
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '45',
+    );
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models'),
+      'pending-repair(p)',
+    );
+
+    update({
+      settings: makeSettings(
+        { repair: { fallbackModelServiceIds: ['server-model(p)'] } },
+        { maxPushes: 33 },
+      ),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    // Dirty local edits win until an explicit discard.
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes').value,
+    ).toBe('45');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('pending-repair(p)');
+    expect(container.textContent).not.toContain('server-model(p)');
+
+    const discardBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Discard'))!;
+    act(() => discardBtn.click());
+
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes').value,
+    ).toBe('33');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('');
+    expect(container.textContent).toContain('server-model(p)');
+  });
+
+  it('reconciles a server snapshot that arrives while a save is in flight', async () => {
+    let resolveSave!: (res: { requiresRestart: boolean }) => void;
+    const onSaveSetting = vi.fn(
+      () =>
+        new Promise<{ requiresRestart: boolean }>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '45',
+    );
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models'),
+      'pending-repair(p)',
+    );
+    const saveBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Save changes'))!;
+    act(() => saveBtn.click());
+
+    // The reloaded snapshot lands while the save promise is still pending.
+    update({
+      settings: makeSettings(undefined, { maxPushes: 45 }),
+      scope: 'user',
+      onSaveSetting,
+    });
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('pending-repair(p)');
+
+    await act(async () => {
+      resolveSave({ requiresRestart: false });
+    });
+
+    expect(onSaveSetting).toHaveBeenCalledTimes(1);
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('');
+    // Re-delivering the same snapshot after the save settled must not revive
+    // the cleared editor-local state.
+    update({
+      settings: makeSettings(undefined, { maxPushes: 45 }),
+      scope: 'user',
+      onSaveSetting,
+    });
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('');
+  });
+
+  it('keeps saved values when the in-flight snapshot predates the save', async () => {
+    let resolveSave!: (res: { requiresRestart: boolean }) => void;
+    const onSaveSetting = vi.fn(
+      () =>
+        new Promise<{ requiresRestart: boolean }>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '45',
+    );
+    const saveBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Save changes'))!;
+    act(() => saveBtn.click());
+
+    // The snapshot carries another client's serve change but still the old
+    // round value; the Save's round write must win after it resolves.
+    update({
+      settings: makeSettings({ centralDriver: true }, { maxPushes: 20 }),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    await act(async () => {
+      resolveSave({ requiresRestart: false });
+    });
+
+    expect(onSaveSetting).toHaveBeenCalledTimes(1);
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes').value,
+    ).toBe('45');
+    expect(
+      findControlByLabel<HTMLButtonElement>(
+        container,
+        'Central Autofix Driver',
+      ).getAttribute('aria-checked'),
+    ).toBe('true');
+  });
+
+  it('keeps a section committed by an earlier failed attempt when a retried Save succeeds', async () => {
+    const resolvers: Array<{
+      resolve: (res: { requiresRestart: boolean }) => void;
+      reject: (error: Error) => void;
+    }> = [];
+    const onSaveSetting = vi.fn(
+      () =>
+        new Promise<{ requiresRestart: boolean }>((resolve, reject) => {
+          resolvers.push({ resolve, reject });
+        }),
+    );
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '45',
+    );
+    act(() =>
+      findControlByLabel<HTMLButtonElement>(
+        container,
+        'Central Autofix Driver',
+      ).click(),
+    );
+    const saveBtn = () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.includes('Save changes'),
+      )!;
+
+    act(() => saveBtn().click());
+    expect(onSaveSetting).toHaveBeenCalledTimes(1);
+    expect(onSaveSetting.mock.calls[0]![0]).toBe(AUTOFIX_PR_SETTING_KEY);
+    await act(async () => {
+      resolvers[0]!.resolve({ requiresRestart: false });
+      await Promise.resolve();
+    });
+    expect(onSaveSetting).toHaveBeenCalledTimes(2);
+    expect(onSaveSetting.mock.calls[1]![0]).toBe(SERVE_AUTOFIX_PR_SETTING_KEY);
+    await act(async () => {
+      resolvers[1]!.reject(new Error('serve write failed'));
+    });
+    expect(container.textContent).toContain('serve write failed');
+
+    // A stale snapshot lands after the round section committed while the
+    // serve write had already failed; then the user retries the Save.
+    update({
+      settings: makeSettings(
+        { centralDriver: false, maxConcurrentRounds: 5 },
+        { maxPushes: 20 },
+      ),
+      scope: 'user',
+      onSaveSetting,
+    });
+    act(() => saveBtn().click());
+    expect(onSaveSetting).toHaveBeenCalledTimes(3);
+    expect(onSaveSetting.mock.calls[2]![0]).toBe(SERVE_AUTOFIX_PR_SETTING_KEY);
+    await act(async () => {
+      resolvers[2]!.resolve({ requiresRestart: true });
+    });
+
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes').value,
+    ).toBe('45');
+    expect(
+      findControlByLabel<HTMLButtonElement>(
+        container,
+        'Central Autofix Driver',
+      ).getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(container.textContent).not.toContain('serve write failed');
+  });
+
+  it('adopts an unsaved round section from an in-flight snapshot when only serve was saved', async () => {
+    let resolveSave!: (res: { requiresRestart: boolean }) => void;
+    const onSaveSetting = vi.fn(
+      () =>
+        new Promise<{ requiresRestart: boolean }>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    act(() =>
+      findControlByLabel<HTMLButtonElement>(
+        container,
+        'Central Autofix Driver',
+      ).click(),
+    );
+    const saveBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Save changes'))!;
+    act(() => saveBtn.click());
+
+    // The snapshot still carries the old serve value plus another client's
+    // unsaved round change.
+    update({
+      settings: makeSettings({ centralDriver: false }, { maxPushes: 33 }),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    await act(async () => {
+      resolveSave({ requiresRestart: true });
+    });
+
+    expect(onSaveSetting).toHaveBeenCalledTimes(1);
+    expect(onSaveSetting.mock.calls[0]![0]).toBe(SERVE_AUTOFIX_PR_SETTING_KEY);
+    expect(
+      findControlByLabel<HTMLButtonElement>(
+        container,
+        'Central Autofix Driver',
+      ).getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes').value,
+    ).toBe('33');
+  });
+
+  it('clears the audit fallback editor pending input and notice on discard', () => {
+    const container = renderCard(
+      {
+        settings: makeSettings(),
+        scope: 'user',
+        onSaveSetting: vi.fn(),
+      },
+      'en',
+    );
+
+    seedFallbackNotice(container, 'Audit Failover Models');
+    expect(container.textContent).toContain('Skipped empty entries');
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Audit Failover Models'),
+      'pending-audit(p)',
+    );
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '45',
+    );
+    const discardBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Discard'))!;
+    act(() => discardBtn.click());
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Audit Failover Models')
+        .value,
+    ).toBe('');
+
+    seedFallbackNotice(container, 'Audit Failover Models');
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '46',
+    );
+    expect(container.textContent).toContain('Skipped empty entries');
+    act(() => discardBtn.click());
+    expect(container.textContent).not.toContain('Skipped empty entries');
+  });
+
+  it('clears both fallback editors when the card switches to read-only workspace scope', () => {
+    const onSaveSetting = vi.fn();
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models'),
+      'pending-repair(p)',
+    );
+    seedFallbackNotice(container, 'Audit Failover Models');
+    expect(container.textContent).toContain('Skipped empty entries');
+
+    update({
+      settings: makeSettings(),
+      scope: 'workspace',
+      onSaveSetting,
+    });
+
+    expect(
+      container.querySelector('[data-testid="autofix-pr-scope-guard"]'),
+    ).toBeTruthy();
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Audit Failover Models')
+        .value,
+    ).toBe('');
+    expect(container.textContent).not.toContain('Skipped empty entries');
   });
 
   it('disables deleteMergedBranch unless onMerged is safe_closeout', () => {

@@ -15,11 +15,7 @@ import {
   type WorkspaceFilter,
 } from './SessionSortMenu';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
-import { isSessionReferenceSource } from '../../hooks/useAtMentionSources';
-import {
-  SESSION_DRAG_TYPE,
-  SessionDragContext,
-} from '../../hooks/useComposerWorkspace.js';
+import { useSidebarSessionDrag } from './useSidebarSessionDrag';
 import {
   classifySessionBackgroundState,
   getSidebarBackgroundTagVariant,
@@ -244,7 +240,11 @@ import {
   type SessionPrWorkspaceScope,
 } from './session-pr-refresh';
 import { useSessionPrActionsFactory } from './session-pr-actions';
-import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
+import {
+  getDaemonBaseUrl,
+  isLocalDaemon,
+  isPageOriginDaemon,
+} from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
@@ -1460,7 +1460,6 @@ export function WebShellSidebar({
   const actions = useActions();
   const workspaceActions = useWorkspaceActions();
   const workspace = useWorkspace();
-  const sessionDrag = useContext(SessionDragContext);
   const autofixPrCtx = useAutofixPrOptional();
   const prWatchSummary = useMemo(
     () =>
@@ -1856,7 +1855,6 @@ export function WebShellSidebar({
   );
   const workspaceFeatures =
     workspace.capabilities?.features ?? connection.capabilities?.features;
-  const canDragSessions = workspaceFeatures?.includes('session_references');
   const workspaceGitPrs =
     projectFeaturesEnabled &&
     (workspaceFeatures?.includes('workspace_github_prs') ||
@@ -3188,8 +3186,6 @@ export function WebShellSidebar({
               workspaceCwd:
                 nonEmptyCwd(getSessionWorkspaceCwd(session)) ??
                 session.workspaceCwd,
-              gitCwd: session.worktree?.path,
-              gitSessionId: session.worktree ? session.sessionId : undefined,
             })
         : undefined,
     [getSessionWorkspaceCwd, openPrConsole],
@@ -4653,6 +4649,7 @@ export function WebShellSidebar({
 
   const moveFollowState = {
     navigation: useWebShellNavigation(),
+    currentSessionId,
     currentSessionIdentity,
     handleLoadSession,
     lockedWorkspaceCwd,
@@ -4668,19 +4665,16 @@ export function WebShellSidebar({
       const {
         client,
         navigation,
+        currentSessionId: startingId,
         currentSessionIdentity: startingIdentity,
       } = moveFollowStateRef.current;
-      const sourceIdentity = getIdentityForSession(session);
-      const wasCurrent = startingIdentity === sourceIdentity;
-      const source = workspaces.find((entry) => entry.cwd === sourceCwd);
-      const recordMove = source
-        ? navigation?.trackSessionMove(
-            sessionId,
-            source.primary ? undefined : source.id,
-          )
-        : undefined;
-      const releaseSource = wasCurrent
-        ? navigation?.holdSessionForMove(sessionId)
+      const daemon = getDaemonBaseUrl();
+      // The daemon can close an open descendant before reporting which IDs moved.
+      const openInSource =
+        startingId &&
+        startingIdentity === getSessionIdentity(startingId, sourceCwd);
+      const releaseSource = openInSource
+        ? navigation?.holdSessionForMove(startingId)
         : undefined;
       setMoveSubmitting(true);
       setMoveError(undefined);
@@ -4691,25 +4685,31 @@ export function WebShellSidebar({
         });
         setMoveCandidate(null);
         const current = moveFollowStateRef.current;
-        if (recordMove && current.client === client) {
-          const target = workspaces.find(
-            (entry) => entry.cwd === result.workspaceCwd,
-          );
-          if (target) recordMove(target.primary ? undefined : target.id);
+        if (current.client !== client || getDaemonBaseUrl() !== daemon) return;
+        const movedIds = result.movedSessionIds ?? [sessionId];
+        const source = workspaces.find((entry) => entry.cwd === sourceCwd);
+        const target = workspaces.find(
+          (entry) => entry.cwd === result.workspaceCwd,
+        );
+        if (navigation && source && target) {
+          const from = source.primary ? undefined : source.id;
+          const to = target.primary ? undefined : target.id;
+          for (const id of movedIds) {
+            navigation.trackSessionMove(id, from)(to);
+          }
         }
-        // The daemon can clear the source attachment before the move response.
         if (
-          wasCurrent &&
+          openInSource &&
+          movedIds.includes(startingId) &&
           sidebarMountedRef.current &&
           !current.lockedWorkspaceCwd &&
-          current.client === client &&
           current.navigation?.historyRevision === navigation?.historyRevision &&
-          (current.currentSessionIdentity === sourceIdentity ||
-            current.currentSessionIdentity === null) &&
+          (current.currentSessionIdentity === startingIdentity ||
+            !current.currentSessionId) &&
           (releaseSource === undefined || releaseSource(true))
         ) {
           current.handleLoadSession(
-            sessionId,
+            startingId,
             result.workspaceCwd,
             undefined,
             releaseSource ? 'replace' : undefined,
@@ -4717,6 +4717,7 @@ export function WebShellSidebar({
         }
       } catch (err) {
         const body = (err as { body?: { code?: unknown } } | null)?.body;
+        setMoveCandidate(session);
         setMoveError(
           body?.code === 'session_busy'
             ? t('sidebar.moveRunningDisabled')
@@ -4735,12 +4736,17 @@ export function WebShellSidebar({
     },
     [
       bumpWorkspaceReload,
-      getIdentityForSession,
       getSessionWorkspaceCwd,
       sessionCatalogController,
       t,
       workspaces,
     ],
+  );
+
+  const { sessionDragProps, workspaceDropProps } = useSidebarSessionDrag(
+    workspaceFeatures?.includes('session_references') === true,
+    getMoveTargets,
+    submitMove,
   );
 
   const owner = livePresence?.coordinator;
@@ -6979,7 +6985,7 @@ export function WebShellSidebar({
         items.push({
           id: 'move',
           label: t('sidebar.moveToWorkspace'),
-          disabled: busy || running,
+          disabled: busy || running || moveSubmitting,
           disabledTitle: running ? t('sidebar.moveRunningDisabled') : undefined,
           opensDialog: true,
           onSelect: () => {
@@ -7130,6 +7136,7 @@ export function WebShellSidebar({
       menuGroups,
       menuGroupsWorkspaceCwd,
       getMoveTargets,
+      moveSubmitting,
       canMutateSessionMetadata,
       handleBindPrFromMenu,
       buildAutofixMenuActions,
@@ -7660,24 +7667,14 @@ export function WebShellSidebar({
           scheduledTaskMarker,
           worktreeLabel,
         });
-      const draggable =
-        canDragSessions &&
-        sessionDrag &&
-        !isEditing &&
-        !detailsReadOnly &&
-        isSessionReferenceSource(session);
+      const canMove = actions.some(
+        (item) => item.id === 'move' && !item.disabled,
+      );
       return withDetails(
         <SessionRowContainer
-          draggable={draggable || undefined}
-          onDragStart={(event) => {
-            if (!draggable) return;
-            sessionDrag.current = session;
-            event.dataTransfer.effectAllowed = 'copy';
-            event.dataTransfer.setData(SESSION_DRAG_TYPE, session.sessionId);
-          }}
-          onDragEnd={() => {
-            if (sessionDrag) sessionDrag.current = null;
-          }}
+          {...(!isEditing &&
+            !detailsReadOnly &&
+            sessionDragProps(session, canMove))}
           // Always allow touch long-press on actionable rows (useLongPress
           // ignores mouse pointers) so hybrid-pointer iPads with an attached
           // trackpad still get long-press when tapped by hand.
@@ -7987,8 +7984,7 @@ export function WebShellSidebar({
     },
     [
       buildSessionActions,
-      canDragSessions,
-      sessionDrag,
+      sessionDragProps,
       editingRecent,
       selectionMode,
       refreshSelectedSession,
@@ -10898,6 +10894,11 @@ export function WebShellSidebar({
                                 : undefined
                             }
                             temporarilyCollapsed={workspaceDrag !== null}
+                            sessionDropProps={
+                              !selectionMode && !moveSubmitting
+                                ? workspaceDropProps(ws.cwd)
+                                : undefined
+                            }
                             dragHandleProps={
                               !selectionMode &&
                               !lockedWorkspaceCwd &&

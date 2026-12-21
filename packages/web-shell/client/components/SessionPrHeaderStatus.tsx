@@ -459,8 +459,6 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
           number: pr.number,
           url: pr.url,
           workspaceCwd: session.workspaceCwd,
-          gitCwd: session.worktree?.path,
-          gitSessionId: session.worktree ? session.sessionId : undefined,
         })
     : undefined;
   const handleSummaryClick = (event: {
