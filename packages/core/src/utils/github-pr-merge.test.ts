@@ -528,6 +528,27 @@ describe('github-pr-merge', () => {
     }
   });
 
+  it('refuses queue-bound enable auto-merge when the repository does not allow auto-merge', async () => {
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({
+        mergeStateStatus: 'CLEAN',
+        isMergeQueueEnabled: true,
+        autoMergeAllowed: false,
+      }),
+    });
+    const res = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(res).toMatchObject({
+      kind: 'error',
+      reason: 'unprocessable',
+      message: 'Auto-merge is not enabled for this repository.',
+    });
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves a more specific error reason when GraphQL payload also includes a merge-state message', async () => {
     mockExecOnce({
       stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'BLOCKED' }),
@@ -662,6 +683,54 @@ describe('github-pr-merge', () => {
     ).find((arg) => arg.startsWith('query='));
     expect(precheckRetryQuery).not.toContain('isMergeQueueEnabled');
     expect(precheckRetryQuery).not.toContain('viewerMergeHeadlineText');
+  });
+
+  it('falls back through both missing schema fields in any order', async () => {
+    mockExecOnce({
+      error: new Error('exit 1'),
+      stdout: JSON.stringify({
+        errors: [
+          {
+            message:
+              "Field 'isMergeQueueEnabled' doesn't exist on type 'PullRequest'",
+          },
+        ],
+      }),
+      stderr:
+        "gh: Field 'isMergeQueueEnabled' doesn't exist on type 'PullRequest'",
+    });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        errors: [
+          {
+            message:
+              "Field 'viewerMergeHeadlineText' doesn't exist on type 'PullRequest'",
+          },
+        ],
+      }),
+    });
+    mockExecOnce({ stdout: makeMergeInfoGraphqlPayload() });
+
+    const res = await fetchGitHubPullRequestMergeInfo(
+      'https://ghe.example.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+    );
+    expect(res).toMatchObject({
+      kind: 'ok',
+      allowedMergeMethods: ['squash', 'merge'],
+    });
+    expect(execFile).toHaveBeenCalledTimes(3);
+    const queries = vi
+      .mocked(execFile)
+      .mock.calls.map((call) =>
+        (call[1] as string[]).find((arg) => arg.startsWith('query=')),
+      );
+    expect(queries[0]).toContain('isMergeQueueEnabled');
+    expect(queries[0]).toContain('viewerMergeHeadlineText');
+    expect(queries[1]).not.toContain('isMergeQueueEnabled');
+    expect(queries[1]).toContain('viewerMergeHeadlineText');
+    expect(queries[2]).not.toContain('isMergeQueueEnabled');
+    expect(queries[2]).not.toContain('viewerMergeHeadlineText');
   });
 
   it('disables auto-merge via GraphQL only when currently enabled', async () => {

@@ -494,6 +494,36 @@ describe('MergePrDialog', () => {
       )?.textContent,
     ).toContain('合并队列');
 
+    // Repository-level auto-merge disabled: no button; repo-disabled notice
+    // renders instead of queue/state hints recommending enabling auto-merge.
+    for (const status of ['clean', 'unstable'] as const) {
+      const repoDisabled = renderDialog({
+        mergeInfo: makeMergeInfo({
+          mergeStateStatus: status,
+          isMergeQueueEnabled: true,
+          autoMergeAllowed: false,
+        }),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        repoDisabled.portalRoot.querySelector(
+          '[data-web-shell-merge-pr-enable-auto]',
+        ),
+      ).toBeNull();
+      expect(
+        repoDisabled.portalRoot.querySelector(
+          '[data-web-shell-merge-pr-auto-unavailable]',
+        ),
+      ).not.toBeNull();
+      expect(
+        repoDisabled.portalRoot.querySelector(
+          '[data-web-shell-merge-pr-unstable-hint]',
+        ),
+      ).toBeNull();
+    }
+
     // P3: With auto-merge already enabled, the unstable hint must not say
     // "Auto-merge is unavailable in this state".
     const alreadyEnabled = renderDialog({

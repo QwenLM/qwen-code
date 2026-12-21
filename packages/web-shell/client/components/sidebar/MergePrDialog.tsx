@@ -250,7 +250,10 @@ export function MergePrDialog({
     (data?.mergeStateStatus === 'clean' ||
       data?.mergeStateStatus === 'has_hooks' ||
       data?.mergeStateStatus === 'unstable');
-  const showUnstableHint = isUnstable && data?.autoMergeRequest === null;
+  const showUnstableHint =
+    isUnstable &&
+    data?.autoMergeRequest === null &&
+    data?.autoMergeAllowed === true;
 
   // A successful merge-info read can still lag the refreshed panel, so compare
   // the two known heads instead of trusting merge info alone.
